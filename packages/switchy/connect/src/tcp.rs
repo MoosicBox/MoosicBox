@@ -3,19 +3,31 @@
 //! [`TcpBackend`] listens on a socket and dials peers' direct addresses. It
 //! hands out plain, unencrypted [`Channel::Pipe`]s; the connector (or
 //! [`crate::upgrade`]) proves identities, encrypts and multiplexes them.
+//!
+//! Its observer ([`Backend::observer`]) records
+//! [`EndpointEvent::Bound`] when it binds, every dial
+//! ([`EndpointEvent::DialStarted`], then `DialSucceeded` or `DialFailed`,
+//! with each address it tried in a [`EndpointEvent::Note`]), every socket it
+//! accepts ([`EndpointEvent::IncomingStarted`]; the connector's handshake
+//! follows, in its own events), accept errors, and
+//! [`EndpointEvent::Closed`]. Connections are numbered by their attempt.
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use switchy_async::util::CancellationToken;
-use switchy_p2p::{AddrHint, ConnectError, PeerAddr, RouteInfo, RouteKind, TransportLimits};
+use switchy_p2p::{
+    AddrHint, ConnectError, Detail, Details, EndpointEvent, IncomingAddr, Observer, PeerAddr,
+    Recorder, RouteInfo, RouteKind, TransportLimits,
+};
 use switchy_tcp::{GenericTcpListener as _, TcpListener, TcpStream};
 
-use crate::backend::{Backend, Channel, PipeSecurity};
+use crate::backend::{Backend, Channel, PipeSecurity, unreachable_reason};
+use crate::observe::BackendReport;
 
 /// How long a TCP connect may take, per address.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,6 +42,8 @@ pub struct TcpBackend {
     connect_timeout: Duration,
     closing: CancellationToken,
     closed: AtomicBool,
+    recorder: Recorder<EndpointEvent>,
+    next_attempt: AtomicU64,
 }
 
 impl TcpBackend {
@@ -47,6 +61,8 @@ impl TcpBackend {
                 other => io::Error::other(other),
             })?;
         let local = listener.local_addr()?;
+        let recorder = Recorder::default();
+        recorder.record(EndpointEvent::Bound { addrs: vec![local] });
         Ok(Self {
             listener: Mutex::new(Some(Arc::new(listener))),
             local,
@@ -54,6 +70,8 @@ impl TcpBackend {
             connect_timeout: CONNECT_TIMEOUT,
             closing: CancellationToken::new(),
             closed: AtomicBool::new(false),
+            recorder,
+            next_attempt: AtomicU64::new(1),
         })
     }
 
@@ -78,21 +96,43 @@ impl TcpBackend {
         self.local
     }
 
-    fn pipe(stream: TcpStream, remote: SocketAddr) -> Channel {
-        if let Err(error) = stream.set_nodelay(true) {
-            log::debug!("switchy_connect tcp: TCP_NODELAY refused for {remote}: {error}");
+    fn next_attempt(&self) -> u64 {
+        self.next_attempt.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The route a pipe over `stream` to `remote` takes: direct, with the
+    /// sockets (`local`, `remote`) and whether `TCP_NODELAY` is set
+    /// (`nodelay`) in its details.
+    fn route(stream: &TcpStream, remote: SocketAddr) -> RouteInfo {
+        let nodelay = match stream.set_nodelay(true) {
+            Ok(()) => true,
+            Err(error) => {
+                log::debug!("switchy_connect tcp: TCP_NODELAY refused for {remote}: {error}");
+                false
+            }
+        };
+        let mut details = Details::new();
+        details.insert("transport".to_string(), "tcp".into());
+        details.insert("remote".to_string(), remote.into());
+        if let Ok(local) = stream.local_addr() {
+            details.insert("local".to_string(), local.into());
         }
+        details.insert("nodelay".to_string(), nodelay.into());
+        RouteInfo {
+            kind: RouteKind::Direct,
+            remote: remote.to_string(),
+            rtt: None,
+            selected: true,
+            stats: None,
+            details,
+        }
+    }
+
+    fn pipe(stream: TcpStream, route: RouteInfo) -> Channel {
         Channel::Pipe {
             pipe: Box::new(stream),
             security: PipeSecurity::NONE,
-            route: RouteInfo {
-                kind: RouteKind::Direct,
-                remote: remote.to_string(),
-                rtt: None,
-                selected: true,
-                stats: None,
-                details: switchy_p2p::Details::new(),
-            },
+            route,
         }
     }
 }
@@ -104,7 +144,46 @@ impl Backend for TcpBackend {
     }
 
     fn can_reach(&self, addr: &PeerAddr) -> bool {
-        addr.direct().next().is_some()
+        !self.closed.load(Ordering::Acquire) && addr.direct().next().is_some()
+    }
+
+    fn reachability(&self, addr: &PeerAddr) -> Result<Vec<AddrHint>, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("the tcp backend is closed".to_string());
+        }
+        let direct: Vec<AddrHint> = addr.direct().map(AddrHint::Direct).collect();
+        if direct.is_empty() {
+            Err(unreachable_reason(addr))
+        } else {
+            Ok(direct)
+        }
+    }
+
+    fn observer(&self) -> Option<Observer<EndpointEvent>> {
+        Some(self.recorder.observer())
+    }
+
+    /// Its details: `listen` (the bound address), `external` (addresses it
+    /// also gives peers), `connect_timeout`, `closed`.
+    fn report(&self) -> BackendReport {
+        let mut details = Details::new();
+        details.insert("listen".to_string(), self.local.into());
+        details.insert(
+            "external".to_string(),
+            Detail::List(self.external.iter().copied().map(Detail::Addr).collect()),
+        );
+        details.insert("connect_timeout".to_string(), self.connect_timeout.into());
+        details.insert(
+            "closed".to_string(),
+            self.closed.load(Ordering::Acquire).into(),
+        );
+        BackendReport {
+            name: self.name().to_string(),
+            hints: self.local_hints(),
+            relays: Vec::new(),
+            details,
+            history: self.recorder.observer().history(),
+        }
     }
 
     fn local_hints(&self) -> Vec<AddrHint> {
@@ -120,36 +199,67 @@ impl Backend for TcpBackend {
         protocol: &[u8],
         limits: &TransportLimits,
     ) -> Result<Channel, ConnectError> {
-        let _ = (protocol, limits);
-        if self.closed.load(Ordering::Acquire) {
-            return Err(ConnectError::dial("the tcp backend is closed"));
-        }
-        let mut last_error = None;
-        for remote in addr.direct() {
-            let target = remote.to_string();
-            match switchy_async::time::timeout(self.connect_timeout, TcpStream::connect(&target))
-                .await
-            {
-                Ok(Ok(stream)) => return Ok(Self::pipe(stream, remote)),
-                Ok(Err(error)) => {
-                    log::debug!("switchy_connect tcp: {remote}: {error}");
-                    last_error = Some(format!("{remote}: {error}"));
-                }
-                Err(_) => {
-                    log::debug!("switchy_connect tcp: {remote}: timed out");
-                    last_error = Some(format!("{remote}: timed out"));
-                }
-            }
-        }
-        Err(ConnectError::dial(last_error.map_or_else(
-            || format!("{} has no direct address", addr.id.fmt_short()),
-            |error| {
-                format!(
-                    "no direct address of {} answered ({error})",
-                    addr.id.fmt_short()
+        let _ = limits;
+        let attempt = self.next_attempt();
+        let started = switchy_async::time::Instant::now();
+        self.recorder.record(EndpointEvent::DialStarted {
+            attempt,
+            peer: addr.id,
+            protocol: protocol.to_vec(),
+            hints: addr.direct().map(AddrHint::Direct).collect(),
+        });
+        let error = if self.closed.load(Ordering::Acquire) {
+            ConnectError::dial("the tcp backend is closed")
+        } else {
+            let mut last_error = None;
+            for remote in addr.direct() {
+                let target = remote.to_string();
+                let result = match switchy_async::time::timeout(
+                    self.connect_timeout,
+                    TcpStream::connect(&target),
                 )
-            },
-        )))
+                .await
+                {
+                    Ok(Ok(stream)) => {
+                        let route = Self::route(&stream, remote);
+                        self.recorder.record(EndpointEvent::DialSucceeded {
+                            attempt,
+                            connection: attempt,
+                            route: Some(route.clone()),
+                            elapsed: started.elapsed(),
+                        });
+                        return Ok(Self::pipe(stream, route));
+                    }
+                    Ok(Err(error)) => error.to_string(),
+                    Err(_) => "timed out".to_string(),
+                };
+                log::debug!("switchy_connect tcp: attempt={attempt} {remote}: {result}");
+                let mut details = Details::new();
+                details.insert("attempt".to_string(), attempt.into());
+                details.insert("addr".to_string(), remote.into());
+                details.insert("error".to_string(), result.clone().into());
+                self.recorder.record(EndpointEvent::Note {
+                    message: format!("{remote} did not answer: {result}"),
+                    details,
+                });
+                last_error = Some(format!("{remote}: {result}"));
+            }
+            ConnectError::dial(last_error.map_or_else(
+                || format!("{} has no direct address", addr.id.fmt_short()),
+                |error| {
+                    format!(
+                        "no direct address of {} answered ({error})",
+                        addr.id.fmt_short()
+                    )
+                },
+            ))
+        };
+        self.recorder.record(EndpointEvent::DialFailed {
+            attempt,
+            error: error.clone(),
+            elapsed: started.elapsed(),
+        });
+        Err(error)
     }
 
     async fn accept(&self) -> Option<Channel> {
@@ -162,9 +272,20 @@ impl Backend for TcpBackend {
             switchy_async::select! {
                 () = self.closing.cancelled() => return None,
                 accepted = listener.accept() => match accepted {
-                    Ok((stream, remote)) => return Some(Self::pipe(stream, remote)),
+                    Ok((stream, remote)) => {
+                        self.recorder.record(EndpointEvent::IncomingStarted {
+                            attempt: self.next_attempt(),
+                            from: IncomingAddr::Direct(remote),
+                        });
+                        let route = Self::route(&stream, remote);
+                        return Some(Self::pipe(stream, route));
+                    }
                     Err(error) => {
                         log::debug!("switchy_connect tcp: accept failed: {error}");
+                        self.recorder.record(EndpointEvent::Note {
+                            message: format!("accept failed: {error}"),
+                            details: Details::new(),
+                        });
                         if self.closed.load(Ordering::Acquire) {
                             return None;
                         }
@@ -188,7 +309,10 @@ impl Backend for TcpBackend {
     }
 
     async fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            self.recorder.record(EndpointEvent::Closed);
+            self.recorder.close();
+        }
         self.closing.cancel();
         // Accepts in flight return on the cancellation, dropping their handles.
         self.listener

@@ -52,6 +52,7 @@ use switchy_p2p::{
 };
 
 use crate::backend::{Pipe, PipeSecurity, Session};
+use crate::observe::Security;
 use crate::record::{self, RecordReader, RecordWriter};
 
 pub use crate::mux::MAX_DATAGRAM;
@@ -222,6 +223,7 @@ pub async fn dial_with(
             protocol.len()
         )));
     }
+    let started = switchy_async::time::Instant::now();
     let (reader, writer) = record::split(pipe);
     let mut channel = Handshake {
         reader: RecordReader::new(reader),
@@ -247,6 +249,7 @@ pub async fn dial_with(
         peer,
         protocol.to_vec(),
         route,
+        session_security(security, started.elapsed()),
         config,
     )))
 }
@@ -267,6 +270,7 @@ pub async fn accept_with(
     protocols: &[Vec<u8>],
     config: &UpgradeConfig,
 ) -> Result<Box<dyn Session>, ConnectError> {
+    let started = switchy_async::time::Instant::now();
     let (reader, writer) = record::split(pipe);
     let mut channel = Handshake {
         reader: RecordReader::new(reader),
@@ -302,8 +306,28 @@ pub async fn accept_with(
     let (peer, protocol) = with_timeout(config.handshake_timeout, handshake).await?;
     let Handshake { reader, writer } = channel;
     Ok(Box::new(crate::mux::start(
-        reader, writer, false, peer, protocol, route, config,
+        reader,
+        writer,
+        false,
+        peer,
+        protocol,
+        route,
+        session_security(security, started.elapsed()),
+        config,
     )))
+}
+
+/// How a session over a pipe with `security` is secured, its handshake
+/// having taken `handshake`.
+fn session_security(security: PipeSecurity, handshake: Duration) -> Security {
+    if security.skips_noise() {
+        Security::PipeBound { handshake }
+    } else {
+        Security::Noise {
+            protocol: NOISE_PARAMS.to_string(),
+            handshake,
+        }
+    }
 }
 
 async fn with_timeout<T>(

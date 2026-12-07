@@ -20454,6 +20454,8 @@ dependencies = [
  "async-trait",
  "log 0.4.34",
  "pretty_assertions",
+ "serde",
+ "serde_json",
  "snow",
  "switchy_async",
  "switchy_network",

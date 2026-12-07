@@ -114,6 +114,18 @@ impl Registry {
         }
     }
 
+    /// The links still open, oldest first.
+    pub fn live(&self) -> Vec<Arc<LinkInner>> {
+        let mut links: Vec<Arc<LinkInner>> = self
+            .links()
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|link| !link.is_closed())
+            .collect();
+        links.sort_by_key(|link| link.stable_id);
+        links
+    }
+
     /// Close every link, and stop handing out new ones.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);

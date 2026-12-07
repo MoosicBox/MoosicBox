@@ -40,6 +40,7 @@ use switchy_async::time::Instant;
 use switchy_p2p::RouteInfo;
 
 use super::stream::Counters;
+use crate::observe::ThrottleEvidence;
 
 /// Consecutive demand intervals whose rates must plateau. One flat interval
 /// happens by chance; four (four seconds at the default interval) is a
@@ -75,6 +76,8 @@ pub struct Meter {
     estimate: Option<u64>,
     throttled_until: Option<Instant>,
     strikes: u32,
+    /// What the latest detection saw.
+    evidence: Option<ThrottleEvidence>,
 }
 
 impl Meter {
@@ -139,6 +142,13 @@ impl Meter {
                 .saturating_mul(1 << self.strikes.saturating_sub(1).min(8))
                 .min(MAX_THROTTLE_HOLD);
             self.throttled_until = Some(now + hold);
+            self.evidence = Some(ThrottleEvidence {
+                rates: self.window.iter().copied().collect(),
+                rtt: Some(rtt),
+                min_rtt: Some(min_rtt),
+                hold,
+                strikes: self.strikes,
+            });
         }
     }
 
@@ -150,6 +160,17 @@ impl Meter {
     /// Whether it is throttled at `now`.
     pub fn is_throttled(&self, now: Instant) -> bool {
         self.throttled_until.is_some_and(|until| until > now)
+    }
+
+    /// How many times it was caught throttling (each time it went from
+    /// unthrottled to throttled).
+    pub const fn strikes(&self) -> u32 {
+        self.strikes
+    }
+
+    /// What the latest detection saw, while the route counts as throttled.
+    pub fn evidence(&self, now: Instant) -> Option<ThrottleEvidence> {
+        self.evidence.clone().filter(|_| self.is_throttled(now))
     }
 }
 
@@ -206,6 +227,17 @@ mod tests {
         );
         feed(&mut meter, &counters, &mut now, 1, 100_000, true, 80);
         assert!(meter.is_throttled(now));
+        assert_eq!(
+            meter.evidence(now),
+            Some(ThrottleEvidence {
+                rates: vec![100_000; PLATEAU_INTERVALS],
+                rtt: Some(Duration::from_millis(80)),
+                min_rtt: Some(Duration::from_millis(20)),
+                hold: THROTTLE_HOLD,
+                strikes: 1,
+            })
+        );
+        assert_eq!(meter.evidence(now + THROTTLE_HOLD), None);
         assert_eq!(meter.throughput(), Some(100_000));
         assert!(meter.is_throttled(now + THROTTLE_HOLD - Duration::from_secs(1)));
         assert!(!meter.is_throttled(now + THROTTLE_HOLD));

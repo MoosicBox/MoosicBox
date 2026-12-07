@@ -55,8 +55,19 @@
 //! streams the same way and agree on when a drained route may close.
 //! [`ROUTE_RETIRED`] and [`LINK_LOST`] are reserved close codes; any other
 //! code a peer closes a channel with closes the link.
+//!
+//! # Seeing what links do
+//!
+//! [`Connector::observer`] and [`Link::observer`] record everything (see
+//! [`crate::observe`]): every connect and each backend's dial in it, inbound
+//! channels, links opening and closing, every backend's own events; and per
+//! link, routes joining, every route decision with each candidate's score by
+//! criterion, switches and why, throttling and its evidence, and the paths
+//! under each route changing (a hole punch). [`Connector::report`] and
+//! [`Link::report`] snapshot it all, [`Connector::counters`] counts it.
 
 mod core;
+mod hub;
 mod meter;
 pub(crate) mod queue;
 mod registry;
@@ -69,9 +80,10 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use switchy_async::task::{JoinHandle, spawn};
 use switchy_async::time::timeout;
+use switchy_async::util::CancellationToken;
 use switchy_p2p::{
-    AddrHint, CloseReason, ConnectError, DatagramError, PeerAddr, PeerId, RouteInfo, SecretKey,
-    TransportLimits,
+    AddrHint, CloseReason, ConnectError, ConnectionEvent, DatagramError, IncomingAddr, Observer,
+    PeerAddr, PeerId, RouteInfo, SecretKey, TransportLimits,
 };
 
 pub use self::core::{
@@ -83,9 +95,14 @@ pub use self::meter::{
 };
 pub use self::registry::{MAX_PENDING_LINKS, MAX_PENDING_RAW};
 
-use self::core::{Dialer, Joined, LinkInner, dial_channel, error_rank};
+use self::core::{Dialer, Joined, LinkInner, dial_into, error_rank};
+use self::hub::{Attempt, Hub};
 use self::queue::Queue;
 use self::registry::Registry;
+use crate::observe::{
+    ConnectorCounters, ConnectorEvent, ConnectorReport, LinkReport, RouteDecision, SwitchReason,
+    ThrottleEvidence,
+};
 
 /// The most inbound channels one backend may have in their handshakes at
 /// once.
@@ -147,11 +164,24 @@ struct ConnectorInner {
     protocols: Arc<RwLock<Protocols>>,
     backends: Vec<Arc<dyn Backend>>,
     registry: Arc<Registry>,
+    hub: Arc<Hub>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// The tasks forwarding each backend's events, and what stops them.
+    forwarders: Mutex<Vec<JoinHandle<()>>>,
+    closing: CancellationToken,
 }
 
 impl Drop for ConnectorInner {
     fn drop(&mut self) {
+        self.hub.close();
+        for task in self
+            .forwarders
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            task.abort();
+        }
         for task in self
             .tasks
             .get_mut()
@@ -198,52 +228,36 @@ impl Connector {
             policy,
         } = config;
         let registry = Arc::new(Registry::new());
+        let hub = Arc::new(Hub::new());
         let protocols = Arc::new(RwLock::new(Protocols {
             link: protocols,
             raw: Vec::new(),
         }));
         let wire = read(&protocols).wire();
+        let closing = CancellationToken::new();
         let mut tasks = Vec::with_capacity(backends.len());
+        let mut forwarders = Vec::with_capacity(backends.len());
         for backend in &backends {
             if let Err(error) = backend.set_protocols(&wire) {
                 log::warn!("{}: setting protocols failed: {error}", backend.name());
             }
-            let backend = backend.clone();
-            let registry = registry.clone();
-            let (secret, policy, protocols) = (secret.clone(), policy.clone(), protocols.clone());
-            let pending = Arc::new(AtomicUsize::new(0));
-            tasks.push(spawn(async move {
-                while let Some(channel) = backend.accept().await {
-                    if registry.is_closed() {
-                        break;
-                    }
-                    if pending.load(Ordering::Acquire) >= MAX_PENDING_CHANNELS {
-                        log::debug!(
-                            "{}: {MAX_PENDING_CHANNELS} inbound channels in their handshakes; closing another",
-                            backend.name()
-                        );
-                        if let Channel::Session(session) = &channel {
-                            session.close(ROUTE_RETIRED, b"busy");
-                        }
-                        continue;
-                    }
-                    pending.fetch_add(1, Ordering::AcqRel);
-                    let guard = PendingGuard(pending.clone());
-                    let (backend, registry) = (backend.clone(), registry.clone());
-                    let (secret, policy, protocols) =
-                        (secret.clone(), policy.clone(), protocols.clone());
-                    spawn(async move {
-                        let _guard = guard;
-                        if let Err(error) = accept_channel(
-                            channel, &backend, &registry, &secret, &protocols, &policy,
-                        )
-                        .await
-                        {
-                            log::debug!("{}: inbound channel failed: {error}", backend.name());
-                        }
-                    });
-                }
-            }));
+            if let Some(observer) = backend.observer() {
+                forwarders.push(spawn(forward_backend_events(
+                    backend.name().to_string(),
+                    observer,
+                    hub.clone(),
+                    closing.clone(),
+                )));
+            }
+            let context = Inbound {
+                backend: backend.clone(),
+                registry: registry.clone(),
+                hub: hub.clone(),
+                secret: secret.clone(),
+                policy: policy.clone(),
+                protocols: protocols.clone(),
+            };
+            tasks.push(spawn(accept_loop(context)));
         }
         Self {
             inner: Arc::new(ConnectorInner {
@@ -252,8 +266,65 @@ impl Connector {
                 protocols,
                 backends,
                 registry,
+                hub,
                 tasks: Mutex::new(tasks),
+                forwarders: Mutex::new(forwarders),
+                closing,
             }),
+        }
+    }
+
+    /// What happens to it: every connect and each backend's dial in it,
+    /// backends skipped and why, inbound channels, links opening and
+    /// closing, and every backend's own events
+    /// ([`ConnectorEvent::Backend`]), with a bounded history. Each link's
+    /// own events are on [`Link::observer`].
+    #[must_use]
+    pub fn observer(&self) -> Observer<ConnectorEvent> {
+        self.inner.hub.recorder().observer()
+    }
+
+    /// Its counts since it started, per backend: dials, inbound channels,
+    /// routes by kind, hole punches, throttling, bytes (of live routes too).
+    #[must_use]
+    pub fn counters(&self) -> ConnectorCounters {
+        let mut counters = self.inner.hub.snapshot();
+        for link in self.inner.registry.live() {
+            for (backend, sent, received) in link.live_bytes() {
+                let backend = counters.backends.entry(backend).or_default();
+                backend.bytes_sent += sent;
+                backend.bytes_received += received;
+            }
+        }
+        counters
+    }
+
+    /// Everything about it now: its backends (hints, relays, details,
+    /// recent events), its open links ([`Link::report`]), its counters and
+    /// its recent events.
+    #[must_use]
+    pub fn report(&self) -> ConnectorReport {
+        let mut links: Vec<LinkReport> = self
+            .inner
+            .registry
+            .live()
+            .iter()
+            .map(|link| link.report())
+            .collect();
+        links.sort_by_key(|link| link.id);
+        ConnectorReport {
+            id: self.id(),
+            addr: self.addr(),
+            started_at: self.inner.hub.started_at,
+            backends: self
+                .inner
+                .backends
+                .iter()
+                .map(|backend| backend.report())
+                .collect(),
+            links,
+            counters: self.counters(),
+            history: self.inner.hub.recorder().observer().history(),
         }
     }
 
@@ -352,27 +423,30 @@ impl Connector {
         limits: &TransportLimits,
     ) -> Result<Link, ConnectError> {
         let registry = &self.inner.registry;
+        let attempt = Arc::new(Attempt::start(&self.inner.hub, None, addr, protocol));
+        let fail = |error: ConnectError| {
+            log::debug!("attempt={}: {error}", attempt.number);
+            attempt.finish(None, Some(error.clone()));
+            Err(error)
+        };
         if registry.is_closed() {
-            return Err(ConnectError::dial("the connector is closed"));
-        }
-        let reachable: Vec<Arc<dyn Backend>> = self
-            .inner
-            .backends
-            .iter()
-            .filter(|backend| backend.can_reach(addr))
-            .cloned()
-            .collect();
-        if reachable.is_empty() {
-            return Err(ConnectError::dial(format!(
-                "no backend can reach {}",
-                addr.id.fmt_short()
-            )));
+            return fail(ConnectError::dial("the connector is closed"));
         }
         // Peers see link ids: they come from secure bytes, never from the
         // general-purpose generator (whose state its outputs would reveal).
         let mut id: LinkId = [0; 16];
-        switchy_random::secure_fill_bytes(&mut id)
-            .map_err(|error| ConnectError::dial(format!("no randomness for a link id: {error}")))?;
+        if let Err(error) = switchy_random::secure_fill_bytes(&mut id) {
+            return fail(ConnectError::dial(format!(
+                "no randomness for a link id: {error}"
+            )));
+        }
+        let reachable = attempt.reachable(&self.inner.backends, addr);
+        if reachable.is_empty() {
+            return fail(ConnectError::dial(format!(
+                "no backend can reach {}",
+                addr.id.fmt_short()
+            )));
+        }
         let dialer = Arc::new(Dialer::new(
             addr.clone(),
             self.inner.secret.clone(),
@@ -387,40 +461,32 @@ impl Connector {
             self.inner.policy.clone(),
             Some(dialer.clone()),
             Arc::downgrade(registry),
+            self.inner.hub.clone(),
         );
         registry.insert(&inner);
+        let stable_id = inner.stable_id;
+        log::debug!(
+            "link={stable_id} attempt={}: connecting to {} over {} backends",
+            attempt.number,
+            addr.id.fmt_short(),
+            reachable.len()
+        );
 
         // Every dial runs to the end in the background; the first channel
         // up makes the link, later ones join it as standby routes.
         let results = Arc::new(Queue::new(None));
-        for backend in &reachable {
-            let (backend, dialer, results, weak, protocol) = (
+        for (backend, _) in &reachable {
+            let (backend, dialer, results, weak, protocol, attempt) = (
                 backend.clone(),
                 dialer.clone(),
                 results.clone(),
                 Arc::downgrade(&inner),
                 protocol.to_vec(),
+                attempt.clone(),
             );
             spawn(async move {
-                let result = dial_channel(&dialer, &backend, id, &protocol, true).await;
-                let result = match (result, weak.upgrade()) {
-                    (Ok(joined), Some(inner)) => {
-                        let added = inner.add_route(joined);
-                        if added {
-                            Ok(())
-                        } else {
-                            Err(ConnectError::dial("the link closed"))
-                        }
-                    }
-                    (Ok(joined), None) => {
-                        joined.session.close(ROUTE_RETIRED, b"link closed");
-                        Ok(())
-                    }
-                    (Err(error), _) => {
-                        log::debug!("{}: dial failed: {error}", backend.name());
-                        Err(error)
-                    }
-                };
+                let result =
+                    dial_into(&weak, &dialer, &backend, &attempt, id, &protocol, true).await;
                 results.push(result);
             });
         }
@@ -464,6 +530,20 @@ impl Connector {
         for backend in &self.inner.backends {
             backend.close().await;
         }
+        // The forwarders pass on what the backends recorded while closing,
+        // then end, and so does the history.
+        self.inner.closing.cancel();
+        let forwarders: Vec<JoinHandle<()>> = self
+            .inner
+            .forwarders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        for forwarder in forwarders {
+            let _ = forwarder.await;
+        }
+        self.inner.hub.close();
     }
 }
 
@@ -524,14 +604,131 @@ async fn read_hello(session: &Arc<dyn Session>) -> Result<Hello, ConnectError> {
     }
 }
 
+/// Pass `backend`'s endpoint events on to the connector's history (from
+/// the ones it still holds), until the backend's observer ends or the
+/// connector closes (then what is left is passed on first).
+async fn forward_backend_events(
+    backend: String,
+    observer: Observer<switchy_p2p::EndpointEvent>,
+    hub: Arc<Hub>,
+    closing: CancellationToken,
+) {
+    let forward = |next: Result<
+        switchy_p2p::Observed<switchy_p2p::EndpointEvent>,
+        switchy_p2p::Missed,
+    >| match next {
+        Ok(record) => hub.record(ConnectorEvent::Backend {
+            backend: backend.clone(),
+            event: record.event,
+        }),
+        Err(missed) => log::debug!("{backend}: {missed} of the backend's events"),
+    };
+    let mut events = observer.replay();
+    loop {
+        switchy_async::select! {
+            next = events.next() => match next {
+                Some(next) => forward(next),
+                None => return,
+            },
+            () = closing.cancelled() => {
+                while let Some(next) = events.try_next() {
+                    forward(next);
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// What a backend's inbound channels need.
+struct Inbound {
+    backend: Arc<dyn Backend>,
+    registry: Arc<Registry>,
+    hub: Arc<Hub>,
+    secret: SecretKey,
+    policy: RoutePolicy,
+    protocols: Arc<RwLock<Protocols>>,
+}
+
+impl Inbound {
+    fn failed(&self, from: Option<IncomingAddr>, reason: String) {
+        log::debug!(
+            "{}: inbound channel from {from:?} failed: {reason}",
+            self.backend.name()
+        );
+        self.hub.record(ConnectorEvent::InboundFailed {
+            backend: self.backend.name().to_string(),
+            from,
+            reason,
+        });
+    }
+
+    fn accepted(&self, session: &dyn Session) {
+        let (route, _) = self::core::route_info(self.backend.name(), session);
+        self.hub.record(ConnectorEvent::InboundAccepted {
+            backend: self.backend.name().to_string(),
+            peer: session.peer(),
+            route,
+            security: session.security(),
+        });
+    }
+}
+
+/// Where an inbound channel came from, as its route names it.
+fn channel_from(channel: &Channel) -> Option<IncomingAddr> {
+    let remote = match channel {
+        Channel::Pipe { route, .. } => route.remote.clone(),
+        Channel::Session(session) => session.routes().first()?.remote.clone(),
+    };
+    if remote.is_empty() {
+        return None;
+    }
+    Some(remote.parse().map_or(
+        IncomingAddr::Other {
+            description: remote,
+        },
+        IncomingAddr::Direct,
+    ))
+}
+
+/// Take a backend's inbound channels, each handled in its own task, at
+/// most [`MAX_PENDING_CHANNELS`] at once.
+async fn accept_loop(inbound: Inbound) {
+    let inbound = Arc::new(inbound);
+    let pending = Arc::new(AtomicUsize::new(0));
+    while let Some(channel) = inbound.backend.accept().await {
+        if inbound.registry.is_closed() {
+            break;
+        }
+        let from = channel_from(&channel);
+        if pending.load(Ordering::Acquire) >= MAX_PENDING_CHANNELS {
+            if let Channel::Session(session) = &channel {
+                session.close(ROUTE_RETIRED, b"busy");
+            }
+            inbound.failed(
+                from,
+                format!("busy: {MAX_PENDING_CHANNELS} inbound channels in their handshakes"),
+            );
+            continue;
+        }
+        pending.fetch_add(1, Ordering::AcqRel);
+        let guard = PendingGuard(pending.clone());
+        let inbound = inbound.clone();
+        spawn(async move {
+            let _guard = guard;
+            if let Err(error) = accept_channel(channel, &inbound).await {
+                inbound.failed(from, error.to_string());
+            }
+        });
+    }
+}
+
 /// The session of an inbound channel and the link protocol it is for:
 /// a pipe upgraded; `None` for a raw session, handed to
 /// [`Connector::accept_raw`].
 async fn channel_session(
     channel: Channel,
-    registry: &Arc<Registry>,
-    secret: &SecretKey,
-    protocols: &RwLock<Protocols>,
+    inbound: &Inbound,
 ) -> Result<Option<(Arc<dyn Session>, Vec<u8>)>, ConnectError> {
     match channel {
         Channel::Session(session) => {
@@ -539,11 +736,12 @@ async fn channel_session(
             if let Some(protocol) = wire.strip_prefix(LINK_PROTOCOL_PREFIX) {
                 let protocol = protocol.to_vec();
                 Ok(Some((Arc::from(session), protocol)))
-            } else if read(protocols).raw.contains(&wire) {
-                if let Err(session) = registry.raw.try_push(session, MAX_PENDING_RAW) {
+            } else if read(&inbound.protocols).raw.contains(&wire) {
+                inbound.accepted(session.as_ref());
+                if let Err(session) = inbound.registry.raw.try_push(session, MAX_PENDING_RAW) {
                     session.close(0, b"busy");
                     return Err(ConnectError::handshake(
-                        "too many raw sessions waiting to be accepted",
+                        format!("busy: {MAX_PENDING_RAW} raw sessions waiting to be accepted"),
                         None,
                     ));
                 }
@@ -564,8 +762,9 @@ async fn channel_session(
             security,
             route,
         } => {
-            let accepted = read(protocols).link.clone();
-            let session = crate::upgrade::accept(pipe, security, route, secret, &accepted).await?;
+            let accepted = read(&inbound.protocols).link.clone();
+            let session =
+                crate::upgrade::accept(pipe, security, route, &inbound.secret, &accepted).await?;
             let protocol = session.protocol();
             Ok(Some((Arc::from(session), protocol)))
         }
@@ -574,16 +773,9 @@ async fn channel_session(
 
 /// Accept one inbound channel: hand a raw one over, upgrade a pipe, read
 /// the link hello, and join the link it names (or start one).
-async fn accept_channel(
-    channel: Channel,
-    backend: &Arc<dyn Backend>,
-    registry: &Arc<Registry>,
-    secret: &SecretKey,
-    protocols: &RwLock<Protocols>,
-    policy: &RoutePolicy,
-) -> Result<(), ConnectError> {
-    let Some((session, protocol)) = channel_session(channel, registry, secret, protocols).await?
-    else {
+async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), ConnectError> {
+    let registry = &inbound.registry;
+    let Some((session, protocol)) = channel_session(channel, inbound).await? else {
         return Ok(());
     };
     let Hello {
@@ -620,16 +812,17 @@ async fn accept_channel(
             registry.next_stable_id(),
             key.0,
             key.1.clone(),
-            policy.clone(),
+            inbound.policy.clone(),
             None,
             Arc::downgrade(registry),
+            inbound.hub.clone(),
         ))
     });
     let Some((inner, created)) = found else {
         if busy {
             refuse(AckStatus::Busy, send, session).await;
             return Err(ConnectError::handshake(
-                format!("{MAX_PENDING_LINKS} new links are waiting to be accepted"),
+                format!("busy: {MAX_PENDING_LINKS} new links are waiting to be accepted"),
                 None,
             ));
         }
@@ -653,8 +846,9 @@ async fn accept_channel(
             None,
         ));
     }
+    inbound.accepted(session.as_ref());
     inner.add_route(Joined {
-        backend: backend.name().to_string(),
+        backend: inbound.backend.name().to_string(),
         session,
         generation,
         control: (send, recv),
@@ -667,6 +861,7 @@ async fn accept_channel(
 
 /// A route a link has, as reported by [`Link::routes`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinkRoute {
     /// Its id within the link (streams report the route they are on by it:
     /// [`Link::open_bi_routed`], [`Link::accept_bi_routed`]).
@@ -690,11 +885,14 @@ pub struct LinkRoute {
 }
 
 /// Something that happened to a link.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// [`Link::next_event`] queues the actionable ones (see
+/// [`LinkEvent::is_actionable`]); [`Link::observer`] records every one, the
+/// diagnostic ones too.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "type", rename_all = "snake_case"))]
 #[non_exhaustive]
-// Events are queued a few at a time; boxing the routes they carry would cost
-// every reader a pointer chase for no saving worth having.
-#[allow(clippy::large_enum_variant)]
 pub enum LinkEvent {
     /// New streams now go over `to` (it was `from`, if any).
     Switched {
@@ -702,6 +900,8 @@ pub enum LinkEvent {
         from: Option<LinkRoute>,
         /// The new one.
         to: LinkRoute,
+        /// Why.
+        reason: SwitchReason,
     },
     /// A route was replaced: new streams no longer go to it, and it closes
     /// once the streams open on it finish (or [`RoutePolicy::drain`] runs
@@ -723,6 +923,71 @@ pub enum LinkEvent {
         /// Why.
         reason: CloseReason,
     },
+    /// A channel joined the link as a route (diagnostic).
+    RouteAdded {
+        /// The route, as it joined.
+        route: LinkRoute,
+        /// Whether it joined as a standby (the link had a current route).
+        standby: bool,
+    },
+    /// The link evaluated its routes (diagnostic): recorded when what it
+    /// concluded, or the best or current route, changed, and with every
+    /// switch, not on every evaluation. The latest is in
+    /// [`LinkReport::decision`].
+    ///
+    /// The scores are the ones the link chose by: while it weighs a switch,
+    /// the current route is scored among all live routes and each
+    /// challenger among the challengers, so relative criteria (latency,
+    /// throughput) rank a challenger against the other alternatives.
+    Decided {
+        /// The evaluation, each candidate's score by criterion.
+        decision: RouteDecision,
+    },
+    /// A route was caught throttling (diagnostic; see [`PLATEAU_INTERVALS`]).
+    Throttled {
+        /// The route's id.
+        route: u32,
+        /// What the link measured.
+        evidence: ThrottleEvidence,
+    },
+    /// A throttled route's hold ran out (diagnostic).
+    Unthrottled {
+        /// The route's id.
+        route: u32,
+    },
+    /// Something happened underneath a route (diagnostic): a path of its
+    /// session opened, closed or was selected (a relayed path giving way to
+    /// a direct one is a hole punch).
+    Path {
+        /// The route's id.
+        route: u32,
+        /// What its session recorded.
+        event: ConnectionEvent,
+    },
+    /// The dialer lost every route and is redialing (diagnostic): one round,
+    /// whose dials are the connector's attempt `attempt`
+    /// ([`ConnectorEvent::ConnectStarted`]).
+    Reconnecting {
+        /// The connector's attempt number for this round.
+        attempt: u64,
+    },
+}
+
+impl LinkEvent {
+    /// Whether a consumer of the link acts on it (and so
+    /// [`Link::next_event`] queues it): [`Self::Switched`],
+    /// [`Self::RouteDraining`], [`Self::RouteClosed`], [`Self::Closed`].
+    /// The others explain what the link does, for [`Link::observer`].
+    #[must_use]
+    pub const fn is_actionable(&self) -> bool {
+        matches!(
+            self,
+            Self::Switched { .. }
+                | Self::RouteDraining { .. }
+                | Self::RouteClosed { .. }
+                | Self::Closed { .. }
+        )
+    }
 }
 
 /// One logical connection to a peer. Clones share it; dropping the last
@@ -842,13 +1107,34 @@ impl Link {
         self.inner.read_datagram().await
     }
 
-    /// The next thing that happens to the link.
+    /// The next actionable thing that happens to the link
+    /// ([`LinkEvent::is_actionable`]: switches, routes draining and closing,
+    /// the link closing). None is lost unless more than 256 go unread.
+    /// [`Self::observer`] has every event, the diagnostic ones too.
     ///
     /// # Errors
     ///
     /// * The link closed and every event was already read
     pub async fn next_event(&self) -> Result<LinkEvent, CloseReason> {
         self.inner.next_event().await
+    }
+
+    /// Everything that happens to the link, with a bounded history: routes
+    /// joining, every decision with each candidate's score by criterion,
+    /// switches and why, throttling and its evidence, the paths under each
+    /// route changing, redials. Reading it never slows the link: a reader
+    /// that falls behind learns how many events it missed.
+    #[must_use]
+    pub fn observer(&self) -> Observer<LinkEvent> {
+        self.inner.observer()
+    }
+
+    /// Everything about the link now: each route with its paths, security,
+    /// traffic, throttling evidence and session details, the latest
+    /// decision, switches by reason, and the recent history.
+    #[must_use]
+    pub fn report(&self) -> LinkReport {
+        self.inner.report()
     }
 
     /// Close the link and all its routes.

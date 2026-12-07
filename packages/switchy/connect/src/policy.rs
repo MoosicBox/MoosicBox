@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use switchy_p2p::{RouteInfo, RouteKind};
 
+use crate::observe::CriterionScore;
+
 /// A candidate route, as the policy sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -80,6 +82,22 @@ impl fmt::Debug for Criterion {
             Self::Prefer { order, weight } => write!(formatter, "Prefer({order:?}, {weight})"),
             Self::AvoidThrottled { weight } => write!(formatter, "AvoidThrottled({weight})"),
             Self::Custom { name, weight, .. } => write!(formatter, "Custom({name}, {weight})"),
+        }
+    }
+}
+
+/// Its name in decisions ([`CriterionScore::criterion`]): `latency`,
+/// `throughput`, `direct`, `prefer`, `avoid_throttled`, or `custom:` and the
+/// custom criterion's name.
+impl fmt::Display for Criterion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Latency { .. } => formatter.write_str("latency"),
+            Self::Throughput { .. } => formatter.write_str("throughput"),
+            Self::Direct { .. } => formatter.write_str("direct"),
+            Self::Prefer { .. } => formatter.write_str("prefer"),
+            Self::AvoidThrottled { .. } => formatter.write_str("avoid_throttled"),
+            Self::Custom { name, .. } => write!(formatter, "custom:{name}"),
         }
     }
 }
@@ -236,13 +254,31 @@ fn prefer_score(order: &[String], candidate: &Candidate) -> f64 {
 
 impl RoutePolicy {
     /// `candidate`'s score among `all`: each criterion's score times its
-    /// weight, summed.
+    /// weight, summed ([`Self::total`] of [`Self::breakdown`]).
     #[must_use]
     pub fn score(&self, candidate: &Candidate, all: &[Candidate]) -> f64 {
+        Self::total(&self.breakdown(candidate, all))
+    }
+
+    /// Each criterion's weight and score for `candidate` among `all`, in
+    /// the policy's order: what [`Self::score`] sums, and what links report
+    /// with each decision ([`crate::RouteDecision`]).
+    #[must_use]
+    pub fn breakdown(&self, candidate: &Candidate, all: &[Candidate]) -> Vec<CriterionScore> {
         self.criteria
             .iter()
-            .map(|criterion| criterion.weight() * criterion.score(candidate, all))
-            .sum()
+            .map(|criterion| CriterionScore {
+                criterion: criterion.to_string(),
+                weight: criterion.weight(),
+                score: criterion.score(candidate, all),
+            })
+            .collect()
+    }
+
+    /// The weighted total of a [`Self::breakdown`].
+    #[must_use]
+    pub fn total(breakdown: &[CriterionScore]) -> f64 {
+        breakdown.iter().map(|part| part.weight * part.score).sum()
     }
 
     /// Whether a candidate scoring `candidate` is better enough than the

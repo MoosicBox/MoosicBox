@@ -41,10 +41,12 @@ use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 use switchy_async::task::JoinHandle;
 use switchy_async::time::Instant;
 use switchy_p2p::{
-    CloseReason, DatagramError, PeerId, RecvStream, RouteInfo, RouteStats, SendStream, Stopped,
+    CloseReason, ConnectionEvent, DatagramError, Detail, Details, Observer, PeerId, Recorder,
+    RecvStream, RouteInfo, RouteStats, SendStream, Stopped,
 };
 
 use crate::backend::{BoxRecvStream, BoxSendStream, Session};
+use crate::observe::Security;
 use crate::record::{MAX_PLAINTEXT, RecordReader, RecordWriter};
 use crate::upgrade::UpgradeConfig;
 
@@ -189,6 +191,10 @@ struct State {
     rtt: Option<Duration>,
     ping: Option<(u64, Instant)>,
     next_ping: u64,
+    frames_sent: u64,
+    frames_received: u64,
+    pongs_received: u64,
+    recorder: Recorder<ConnectionEvent>,
 }
 
 struct Inner {
@@ -200,6 +206,10 @@ struct Inner {
     stream_window: u64,
     connection_window: u64,
     max_incoming: u32,
+    keepalive: Option<Duration>,
+    idle: Option<Duration>,
+    security: Security,
+    observer: Observer<ConnectionEvent>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -219,7 +229,9 @@ pub struct MuxSession {
     guard: Arc<Guard>,
 }
 
-/// Start the multiplexer over an authenticated, (if need be) encrypted pipe.
+/// Start the multiplexer over an authenticated, (if need be) encrypted pipe
+/// that `security` describes.
+#[allow(clippy::too_many_arguments)] // Each is one fact of the handshake, passed once.
 pub fn start(
     reader: RecordReader,
     writer: RecordWriter,
@@ -227,8 +239,13 @@ pub fn start(
     peer: PeerId,
     protocol: Vec<u8>,
     route: RouteInfo,
+    security: Security,
     config: &UpgradeConfig,
 ) -> MuxSession {
+    let recorder = Recorder::default();
+    recorder.record(ConnectionEvent::PathOpened {
+        path: route.clone(),
+    });
     let stream_window = u64::from(config.stream_window.max(1));
     let connection_window = u64::from(config.connection_window.max(1));
     let mut settings = vec![SETTINGS];
@@ -258,6 +275,10 @@ pub fn start(
         rtt: None,
         ping: None,
         next_ping: 0,
+        frames_sent: 0,
+        frames_received: 0,
+        pongs_received: 0,
+        recorder: recorder.clone(),
     };
     let inner = Arc::new(Inner {
         state: Mutex::new(state),
@@ -268,6 +289,10 @@ pub fn start(
         stream_window,
         connection_window,
         max_incoming: config.max_incoming_streams,
+        keepalive: config.keepalive_interval,
+        idle: config.idle_timeout,
+        security,
+        observer: recorder.observer(),
         tasks: Mutex::new(Vec::new()),
     });
     {
@@ -329,6 +354,10 @@ impl State {
             return;
         }
         log::debug!("switchy_connect session closed: {reason}");
+        self.recorder.record(ConnectionEvent::Closed {
+            reason: reason.clone(),
+        });
+        self.recorder.close();
         self.closed = Some(reason);
         if let Some(frame) = frame {
             self.push(frame);
@@ -475,6 +504,7 @@ impl Inner {
                 {
                     state.rtt = Some(at.elapsed());
                     state.ping = None;
+                    state.pongs_received += 1;
                 }
             }
             DATAGRAM => {
@@ -689,6 +719,49 @@ impl Inner {
         }]
     }
 
+    /// The session's own measurements and settings, by name (see
+    /// [`Session::details`] on [`MuxSession`]).
+    fn details(&self) -> Details {
+        let state = self.lock();
+        let mut details = Details::new();
+        let mut put = |name: &str, value: Detail| {
+            details.insert(name.to_string(), value);
+        };
+        put("multiplexer", "switchy_connect".into());
+        put("dialer", self.dialer.into());
+        put("stream_window", Detail::Bytes(self.stream_window));
+        put("connection_window", Detail::Bytes(self.connection_window));
+        if let Some(window) = state.peer_stream_window {
+            put("peer_stream_window", Detail::Bytes(window));
+        }
+        put(
+            "send_connection_credit",
+            Detail::Bytes(state.send_connection_credit),
+        );
+        put("max_incoming_streams", u64::from(self.max_incoming).into());
+        put("streams", (state.streams.len() as u64).into());
+        put(
+            "incoming_streams_open",
+            u64::from(state.incoming_open).into(),
+        );
+        put("frames_sent", state.frames_sent.into());
+        put("frames_received", state.frames_received.into());
+        put("queued_bytes", Detail::Bytes(state.outgoing_bytes as u64));
+        put("pings_sent", state.next_ping.into());
+        put("pongs_received", state.pongs_received.into());
+        if let Some(rtt) = state.rtt {
+            put("rtt", rtt.into());
+        }
+        if let Some(keepalive) = self.keepalive {
+            put("keepalive_interval", keepalive.into());
+        }
+        if let Some(idle) = self.idle {
+            put("idle_timeout", idle.into());
+        }
+        drop(state);
+        details
+    }
+
     fn halves(self: &Arc<Self>, guard: &Arc<Guard>, id: u32) -> (BoxSendStream, BoxRecvStream) {
         (
             Box::pin(MuxSendStream {
@@ -719,7 +792,11 @@ async fn read_loop(inner: Arc<Inner>, mut reader: RecordReader, idle: Option<Dur
         };
         match record {
             Ok(Some((frame, wire))) => {
-                inner.lock().stats.bytes_received += wire as u64;
+                {
+                    let mut state = inner.lock();
+                    state.stats.bytes_received += wire as u64;
+                    state.frames_received += 1;
+                }
                 if let Err((code, reason)) = inner.receive(&frame) {
                     inner.lock().abort(code, &reason);
                     return;
@@ -800,7 +877,11 @@ async fn write_loop(inner: Arc<Inner>, mut writer: RecordWriter, idle: Option<Du
             None => write.await,
         };
         match written {
-            Ok(wire) => inner.lock().stats.bytes_sent += wire as u64,
+            Ok(wire) => {
+                let mut state = inner.lock();
+                state.stats.bytes_sent += wire as u64;
+                state.frames_sent += 1;
+            }
             Err(error) => {
                 let reason = if error.kind() == io::ErrorKind::TimedOut {
                     CloseReason::TimedOut
@@ -854,6 +935,25 @@ impl Session for MuxSession {
 
     fn routes(&self) -> Vec<RouteInfo> {
         self.inner.routes()
+    }
+
+    /// Records [`ConnectionEvent::PathOpened`] for its pipe when it starts
+    /// and [`ConnectionEvent::Closed`] when it ends.
+    fn observer(&self) -> Option<Observer<ConnectionEvent>> {
+        Some(self.inner.observer.clone())
+    }
+
+    /// `multiplexer`, `dialer`, `stream_window`, `connection_window`,
+    /// `peer_stream_window`, `send_connection_credit`,
+    /// `max_incoming_streams`, `streams`, `incoming_streams_open`,
+    /// `frames_sent`, `frames_received`, `queued_bytes`, `pings_sent`,
+    /// `pongs_received`, `rtt`, `keepalive_interval`, `idle_timeout`.
+    fn details(&self) -> Details {
+        self.inner.details()
+    }
+
+    fn security(&self) -> Security {
+        self.inner.security.clone()
     }
 
     async fn open_bi(&self) -> Result<(BoxSendStream, BoxRecvStream), CloseReason> {

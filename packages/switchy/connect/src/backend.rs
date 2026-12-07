@@ -22,9 +22,11 @@ use std::pin::Pin;
 use async_trait::async_trait;
 use switchy_async::io::{AsyncRead, AsyncWrite};
 use switchy_p2p::{
-    AddrHint, CloseReason, ConnectError, DatagramError, PeerAddr, PeerId, RecvStream, RouteInfo,
-    SendStream, TransportLimits,
+    AddrHint, CloseReason, ConnectError, ConnectionEvent, DatagramError, Details, EndpointEvent,
+    Observer, PeerAddr, PeerId, RecvStream, RouteInfo, SendStream, TransportLimits,
 };
+
+use crate::observe::{BackendReport, Security};
 
 /// A stream's sending half, from any backend.
 pub type BoxSendStream = Pin<Box<dyn SendStream>>;
@@ -94,6 +96,26 @@ pub trait Session: Send + Sync + 'static {
 
     /// How it reaches the peer now.
     fn routes(&self) -> Vec<RouteInfo>;
+
+    /// What happens to it underneath (paths opening, closing and being
+    /// selected: a hole punch), with a bounded history; `None` when the
+    /// session has no observer. Links forward these events as
+    /// [`crate::LinkEvent::Path`].
+    fn observer(&self) -> Option<Observer<ConnectionEvent>> {
+        None
+    }
+
+    /// What the session knows about itself beyond [`Session::routes`]
+    /// (windows, frame and ping counts, congestion state), by name.
+    fn details(&self) -> Details {
+        Details::new()
+    }
+
+    /// How it is secured. A backend's session proved the peer itself, so
+    /// the default is [`Security::Native`] without a description.
+    fn security(&self) -> Security {
+        Security::Native { description: None }
+    }
 
     /// Open a bidirectional stream.
     ///
@@ -186,6 +208,47 @@ pub trait Backend: Send + Sync + 'static {
     /// backend.
     fn local_hints(&self) -> Vec<AddrHint>;
 
+    /// Whether a dial to `addr` could work, and why: the hints of `addr` it
+    /// would use (empty when it finds the peer by id), or why it cannot
+    /// reach the peer (no hint it dials, closed). Connectors report it
+    /// ([`crate::ConnectorEvent::DialStarted`],
+    /// [`crate::ConnectorEvent::BackendSkipped`]).
+    ///
+    /// The default goes by [`Backend::can_reach`] and gives every hint.
+    ///
+    /// # Errors
+    ///
+    /// * Why the backend cannot reach the peer, for people
+    fn reachability(&self, addr: &PeerAddr) -> Result<Vec<AddrHint>, String> {
+        if self.can_reach(addr) {
+            Ok(addr.hints.clone())
+        } else {
+            Err(unreachable_reason(addr))
+        }
+    }
+
+    /// What happens to it (relays, dials, incoming connections), with a
+    /// bounded history; `None` when it records nothing. Connectors forward
+    /// these events as [`crate::ConnectorEvent::Backend`].
+    fn observer(&self) -> Option<Observer<EndpointEvent>> {
+        None
+    }
+
+    /// Everything about it now. The default gives its name, hints and its
+    /// observer's history.
+    fn report(&self) -> BackendReport {
+        BackendReport {
+            name: self.name().to_string(),
+            hints: self.local_hints(),
+            relays: Vec::new(),
+            details: Details::new(),
+            history: self
+                .observer()
+                .map(|observer| observer.history())
+                .unwrap_or_default(),
+        }
+    }
+
     /// Dial `addr` for `protocol`, with `limits` for the connection (unset
     /// ones keep the backend's own). A [`Channel::Session`] must already have
     /// proven `addr.id` and agreed on `protocol`; a [`Channel::Pipe`] has
@@ -220,4 +283,22 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Stop dialing and accepting, and close what is open.
     async fn close(&self);
+}
+
+/// Why a backend that dials none of `addr`'s hints cannot reach it.
+#[must_use]
+pub fn unreachable_reason(addr: &PeerAddr) -> String {
+    if addr.hints.is_empty() {
+        format!(
+            "no hints for {} and no way to look it up",
+            addr.id.fmt_short()
+        )
+    } else {
+        let hints: Vec<String> = addr.hints.iter().map(ToString::to_string).collect();
+        format!(
+            "dials none of the hints for {} ({}) and cannot look it up",
+            addr.id.fmt_short(),
+            hints.join(", ")
+        )
+    }
 }

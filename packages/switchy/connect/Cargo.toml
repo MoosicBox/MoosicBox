@@ -16,10 +16,6 @@ examples = false
 [package.metadata.workspaces]
 group = "switchy"
 
-[package.metadata.cargo-machete]
-# `#[switchy_async::test(real_time)]` expands to `switchy_time` paths in the tests.
-ignored = ["switchy_time"]
-
 [dependencies]
 switchy_async = { workspace = true, features = [
     "io",
@@ -31,9 +27,11 @@ switchy_async = { workspace = true, features = [
 switchy_p2p = { workspace = true }
 switchy_random = { workspace = true, features = ["rand"] }
 switchy_tcp = { workspace = true, optional = true }
+switchy_time = { workspace = true, features = ["std"] }
 
 async-trait = { workspace = true }
 log = { workspace = true }
+serde = { workspace = true, optional = true, features = ["std"] }
 snow = { workspace = true, features = [
     "default-resolver",
     "std",
@@ -47,6 +45,7 @@ pretty_assertions = { workspace = true }
 # Tests run on the simulator: links measure and switch routes on a clock the
 # tests drive. Real-time tests (`#[switchy_async::test(real_time)]`) still wait
 # on the real clock.
+serde_json = { workspace = true, features = ["std"] }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
@@ -68,6 +67,7 @@ fail-on-warnings = [
     "switchy_p2p/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "switchy_tcp?/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
 ]
 
 # Deterministic tasks, timers, randomness and (with `tcp`) sockets, for the switchy simulator.
@@ -75,7 +75,11 @@ simulator = [
     "switchy_async/simulator",
     "switchy_random/simulator",
     "switchy_tcp?/simulator",
+    "switchy_time/simulator",
 ]
+# `Serialize`/`Deserialize` for reports, events and counters (and the
+# `switchy_p2p` types in them).
+serde = ["dep:serde", "switchy_p2p/serde"]
 # A pipe backend over TCP.
 tcp = ["dep:switchy_tcp", "switchy_tcp/tokio"]
 # In-memory pipes for tests (`switchy_connect::testing`).

@@ -12,6 +12,7 @@ use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 use switchy_p2p::{RecvStream, SendStream, Stopped};
 
 use crate::backend::{BoxRecvStream, BoxSendStream};
+use crate::observe::TrafficCounts;
 
 /// A route's counters.
 #[derive(Debug, Default)]
@@ -29,6 +30,36 @@ pub struct Counters {
     pub opened: AtomicU64,
     /// Streams this side accepted on it, ever.
     pub accepted: AtomicU64,
+    /// Datagrams the link sent on it.
+    pub datagrams_sent: AtomicU64,
+    /// Datagrams the link read from it.
+    pub datagrams_received: AtomicU64,
+}
+
+impl Counters {
+    /// What went over the route so far.
+    pub fn traffic(&self) -> TrafficCounts {
+        TrafficCounts {
+            streams_open: self.open.load(Ordering::Acquire) as u64,
+            streams_opened: self.opened.load(Ordering::Acquire),
+            streams_accepted: self.accepted.load(Ordering::Acquire),
+            bytes_sent: self.sent.load(Ordering::Relaxed),
+            bytes_received: self.received.load(Ordering::Relaxed),
+            datagrams_sent: self.datagrams_sent.load(Ordering::Relaxed),
+            datagrams_received: self.datagrams_received.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// `traffic` added to `total`.
+pub const fn add_traffic(total: &mut TrafficCounts, traffic: &TrafficCounts) {
+    total.streams_open += traffic.streams_open;
+    total.streams_opened += traffic.streams_opened;
+    total.streams_accepted += traffic.streams_accepted;
+    total.bytes_sent += traffic.bytes_sent;
+    total.bytes_received += traffic.bytes_received;
+    total.datagrams_sent += traffic.datagrams_sent;
+    total.datagrams_received += traffic.datagrams_received;
 }
 
 /// Held by both halves of a stream; the stream is open while it lives.

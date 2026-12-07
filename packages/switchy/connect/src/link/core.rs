@@ -9,27 +9,39 @@
 //! back ([`Control::Report`]) so throttling the acceptor sees (it often
 //! sends most of the bytes) counts too. When its current route fails, the
 //! acceptor fails over on its own at once, and the dialer's choice follows.
+//!
+//! Everything a link does is recorded as a [`LinkEvent`] in its observer;
+//! the actionable ones ([`LinkEvent::is_actionable`]) also go to the queue
+//! [`crate::Link::next_event`] reads. Route choices are made from the same
+//! scores the decisions report ([`LinkInner::scored`]). Logs name the link
+//! by its stable id and each route by its id (`link=` `route=`), and dials
+//! by their connector attempt (`attempt=`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use switchy_async::sync::watch;
 use switchy_async::task::{JoinHandle, spawn};
 use switchy_async::time::{Instant, sleep, timeout};
 use switchy_p2p::{
-    CloseReason, ConnectError, ConnectStage, DatagramError, PeerAddr, PeerId, RouteInfo, RouteKind,
-    SecretKey, TransportLimits,
+    AddrHint, CloseReason, ConnectError, ConnectStage, ConnectionEvent, DatagramError, Observer,
+    PeerAddr, PeerId, Recorder, RouteInfo, RouteKind, SecretKey, TransportLimits,
 };
 
+use super::hub::{Attempt, Hub};
 use super::meter::Meter;
 use super::queue::Queue;
 use super::registry::Registry;
-use super::stream::{Counters, Reservation};
+use super::stream::{Counters, Reservation, add_traffic};
 use super::wire::{AckStatus, Control, LinkId, VERSION};
 use super::{LinkEvent, LinkRoute};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
+use crate::observe::{
+    ConnectorEvent, DecisionOutcome, LinkReport, RouteDecision, RouteReport, ScoredRoute, Security,
+    SwitchReason, TrafficCounts,
+};
 use crate::policy::{Candidate, RoutePolicy};
 use crate::upgrade::UpgradeConfig;
 
@@ -85,7 +97,8 @@ pub const REDIAL_INTERVAL: Duration = Duration::from_secs(30);
 /// past it is closed at once.
 pub const MAX_ROUTES: usize = 4;
 
-/// Events kept for a caller that does not read them; older ones are dropped.
+/// Actionable events kept for a caller that does not read them; older ones
+/// are dropped.
 const EVENT_BACKLOG: usize = 256;
 
 /// Datagrams kept for a caller that does not read them; older ones are
@@ -140,10 +153,28 @@ pub struct Joined {
     pub control: (BoxSendStream, BoxRecvStream),
 }
 
+/// Whether a route went from relayed to direct (a hole punch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Punch {
+    /// Not seen relayed.
+    NotRelayed,
+    /// Seen relayed, not direct since.
+    Relayed,
+    /// Seen relayed, then direct.
+    WentDirect,
+}
+
 struct Route {
     id: u32,
     backend: String,
     session: Arc<dyn Session>,
+    security: Security,
+    observer: Option<Observer<ConnectionEvent>>,
+    joined_at: SystemTime,
+    /// Whether it was seen relayed, and then direct (counted once).
+    punch: Punch,
+    /// Whether a [`LinkEvent::Throttled`] is outstanding.
+    throttle_reported: bool,
     counters: Arc<Counters>,
     outbox: Arc<Queue<Control>>,
     draining: Option<Instant>,
@@ -199,6 +230,32 @@ impl Route {
         self.outbox.push(message);
     }
 
+    fn route_report(&self, current: bool, now: Instant) -> RouteReport {
+        RouteReport {
+            route: self.report(current, now),
+            security: self.security.clone(),
+            joined_at: self.joined_at,
+            traffic: self.counters.traffic(),
+            throttle: self.meter.evidence(now),
+            details: switchy_p2p::Details::new(),
+            path_history: Vec::new(),
+        }
+    }
+
+    /// Note that it was seen as `kind`: `true` the first time a route seen
+    /// relayed is seen direct.
+    fn saw_kind(&mut self, kind: &RouteKind) -> bool {
+        if kind.is_relayed() {
+            if self.punch == Punch::NotRelayed {
+                self.punch = Punch::Relayed;
+            }
+        } else if *kind == RouteKind::Direct && self.punch == Punch::Relayed {
+            self.punch = Punch::WentDirect;
+            return true;
+        }
+        false
+    }
+
     fn stop(self, code: u64, reason: &[u8]) {
         self.outbox.close();
         self.session.close(code, reason);
@@ -210,7 +267,7 @@ impl Route {
 
 /// The route a session reports (the one it sends on, else a direct one,
 /// else its first, else one named after the backend), and all its paths.
-fn route_info(backend: &str, session: &dyn Session) -> (RouteInfo, Vec<RouteInfo>) {
+pub fn route_info(backend: &str, session: &dyn Session) -> (RouteInfo, Vec<RouteInfo>) {
     let routes = session.routes();
     let index = routes
         .iter()
@@ -251,16 +308,38 @@ struct State {
     last_redial: Option<Instant>,
     /// Whether the link ever had a route (its first is not a switch).
     established: bool,
+    /// The latest route decision.
+    decision: Option<RouteDecision>,
+    /// What the latest recorded decision concluded, about which routes.
+    decided: Option<(u8, Option<u32>, Option<u32>)>,
+    /// Switches so far, by reason.
+    switches: BTreeMap<SwitchReason, u64>,
+    /// What went over routes that are gone.
+    retired: TrafficCounts,
 }
 
 /// Effects decided under the state lock and carried out after it.
 #[derive(Default)]
 struct Effects {
     events: Vec<LinkEvent>,
+    connector: Vec<ConnectorEvent>,
     stop: Vec<(Route, u64, Vec<u8>)>,
     changed: bool,
     lost: bool,
-    redial: Vec<Arc<dyn Backend>>,
+    /// Backends to redial, with the hints they would use, and those that
+    /// cannot reach the peer, with why.
+    redial: Vec<(Arc<dyn Backend>, Vec<AddrHint>)>,
+    redial_skipped: Vec<(String, String)>,
+}
+
+/// Which kind of outcome a decision is, to tell when it changed.
+const fn outcome_kind(outcome: &DecisionOutcome) -> u8 {
+    match outcome {
+        DecisionOutcome::Keep => 0,
+        DecisionOutcome::Switch { .. } => 1,
+        DecisionOutcome::NotBetterEnough { .. } => 2,
+        DecisionOutcome::Settling { .. } => 3,
+    }
 }
 
 /// A link's shared state.
@@ -274,7 +353,12 @@ pub struct LinkInner {
     state: Mutex<State>,
     changed: watch::Sender<u64>,
     closed: watch::Sender<Option<CloseReason>>,
+    /// The actionable events, for [`LinkInner::next_event`].
     events: Queue<LinkEvent>,
+    /// Every event.
+    recorder: Recorder<LinkEvent>,
+    hub: Arc<Hub>,
+    opened_at: SystemTime,
     incoming: Queue<(u32, BoxSendStream, BoxRecvStream)>,
     datagrams: Queue<Vec<u8>>,
     datagrams_wanted: AtomicBool,
@@ -284,6 +368,7 @@ pub struct LinkInner {
 
 impl LinkInner {
     /// A link with no routes yet; the dialer's when `dialer` is given.
+    #[allow(clippy::too_many_arguments)] // Each is one fact of the new link.
     pub fn new(
         id: LinkId,
         stable_id: u64,
@@ -292,6 +377,7 @@ impl LinkInner {
         policy: RoutePolicy,
         dialer: Option<Arc<Dialer>>,
         registry: Weak<Registry>,
+        hub: Arc<Hub>,
     ) -> Arc<Self> {
         let inner = Arc::new(Self {
             id,
@@ -304,6 +390,9 @@ impl LinkInner {
             changed: watch::channel(0).0,
             closed: watch::channel(None).0,
             events: Queue::new(Some(EVENT_BACKLOG)),
+            recorder: Recorder::default(),
+            hub,
+            opened_at: switchy_time::now(),
             incoming: Queue::new(None),
             datagrams: Queue::new(Some(DATAGRAM_BACKLOG)),
             datagrams_wanted: AtomicBool::new(false),
@@ -364,9 +453,26 @@ impl LinkInner {
             .send_modify(|version| *version = version.wrapping_add(1));
     }
 
+    /// Every event so far and from now on.
+    pub fn observer(&self) -> Observer<LinkEvent> {
+        self.recorder.observer()
+    }
+
+    /// Record `event`, and queue it for [`Self::next_event`] when it is
+    /// actionable.
+    fn record(&self, event: LinkEvent) {
+        if event.is_actionable() {
+            self.events.push(event.clone());
+        }
+        self.recorder.record(event);
+    }
+
     fn apply(self: &Arc<Self>, effects: Effects) {
+        for event in effects.connector {
+            self.hub.record(event);
+        }
         for event in effects.events {
-            self.events.push(event);
+            self.record(event);
         }
         for (route, code, reason) in effects.stop {
             route.stop(code, &reason);
@@ -377,9 +483,144 @@ impl LinkInner {
         if effects.lost {
             self.start_reconnect();
         }
-        for backend in effects.redial {
-            self.spawn_dial(backend, false);
+        if !effects.redial.is_empty() {
+            self.redial(effects.redial, effects.redial_skipped);
         }
+    }
+
+    /// Count what went over `route`, which is leaving the link.
+    fn retire(&self, state: &mut State, route: &Route) {
+        let traffic = route.counters.traffic();
+        add_traffic(
+            &mut state.retired,
+            &TrafficCounts {
+                streams_open: 0,
+                ..traffic
+            },
+        );
+        self.hub
+            .retired(&route.backend, traffic.bytes_sent, traffic.bytes_received);
+    }
+
+    /// Everything about the link now.
+    pub fn report(&self) -> LinkReport {
+        let now = Instant::now();
+        let (mut routes, sessions, decision, switches, mut traffic) = {
+            let state = lock(&self.state);
+            let order = state.current.into_iter().chain(
+                state
+                    .routes
+                    .keys()
+                    .copied()
+                    .filter(|id| Some(*id) != state.current),
+            );
+            let mut routes = Vec::with_capacity(state.routes.len());
+            let mut sessions = Vec::with_capacity(state.routes.len());
+            for id in order {
+                if let Some(route) = state.routes.get(&id) {
+                    routes.push(route.route_report(state.current == Some(id), now));
+                    sessions.push((route.session.clone(), route.observer.clone()));
+                }
+            }
+            (
+                routes,
+                sessions,
+                state.decision.clone(),
+                state.switches.clone(),
+                state.retired,
+            )
+        };
+        for (route, (session, observer)) in routes.iter_mut().zip(sessions) {
+            route.details = session.details();
+            route.path_history = observer
+                .map(|observer| observer.history())
+                .unwrap_or_default();
+            add_traffic(&mut traffic, &route.traffic);
+        }
+        LinkReport {
+            id: self.stable_id,
+            peer: self.peer,
+            protocol: self.protocol.clone(),
+            dialer: self.is_dialer(),
+            opened_at: self.opened_at,
+            routes,
+            decision,
+            traffic,
+            switches,
+            closed: self.close_reason(),
+            history: self.recorder.observer().history(),
+        }
+    }
+
+    /// The bytes each backend's live routes carried so far, sent and
+    /// received.
+    pub fn live_bytes(&self) -> Vec<(String, u64, u64)> {
+        lock(&self.state)
+            .routes
+            .values()
+            .map(|route| {
+                let traffic = route.counters.traffic();
+                (
+                    route.backend.clone(),
+                    traffic.bytes_sent,
+                    traffic.bytes_received,
+                )
+            })
+            .collect()
+    }
+
+    /// A route over `session`, its tasks running.
+    fn new_route(
+        self: &Arc<Self>,
+        generation: u32,
+        backend: String,
+        session: &Arc<dyn Session>,
+        (control_send, control_recv): (BoxSendStream, BoxRecvStream),
+        now: Instant,
+    ) -> Route {
+        let counters = Arc::new(Counters::default());
+        let outbox = Arc::new(Queue::new(None));
+        let (info, paths) = route_info(&backend, session.as_ref());
+        let observer = session.observer();
+        let mut route = Route {
+            id: generation,
+            backend,
+            session: session.clone(),
+            security: session.security(),
+            observer: observer.clone(),
+            joined_at: switchy_time::now(),
+            punch: Punch::NotRelayed,
+            throttle_reported: false,
+            counters: counters.clone(),
+            outbox: outbox.clone(),
+            draining: None,
+            peer_drained: None,
+            drained_sent: None,
+            meter: Meter::default(),
+            info,
+            paths,
+            remote: (false, None),
+            reported: None,
+            datagram_pump: false,
+            tasks: Vec::new(),
+        };
+        route.meter.sample(now, &route.info, &counters);
+        route.tasks = self.route_tasks(
+            generation,
+            session,
+            &counters,
+            outbox,
+            control_send,
+            control_recv,
+        );
+        if self.datagrams_wanted.load(Ordering::Acquire) {
+            route.tasks.push(self.datagram_pump(session, &counters));
+            route.datagram_pump = true;
+        }
+        if let Some(observer) = observer {
+            route.tasks.push(self.forward_paths(generation, &observer));
+        }
+        route
     }
 
     /// Add a joined channel as a route. `false` (and the channel closed)
@@ -389,7 +630,7 @@ impl LinkInner {
             backend,
             session,
             generation,
-            control: (control_send, control_recv),
+            control,
         } = joined;
         let now = Instant::now();
         let mut effects = Effects::default();
@@ -411,48 +652,43 @@ impl LinkInner {
             {
                 drop(state);
                 log::debug!(
-                    "link {}: closing a redundant channel from {backend}",
-                    self.peer.fmt_short()
+                    "link={} route={generation}: closing a redundant channel from {backend}",
+                    self.stable_id
                 );
                 session.close(ROUTE_RETIRED, b"redundant route");
                 return true;
             }
-            let counters = Arc::new(Counters::default());
-            let outbox = Arc::new(Queue::new(None));
-            let (info, paths) = route_info(&backend, session.as_ref());
-            let mut route = Route {
-                id: generation,
-                backend,
-                session: session.clone(),
-                counters: counters.clone(),
-                outbox: outbox.clone(),
-                draining: None,
-                peer_drained: None,
-                drained_sent: None,
-                meter: Meter::default(),
-                info,
-                paths,
-                remote: (false, None),
-                reported: None,
-                datagram_pump: false,
-                tasks: Vec::new(),
-            };
-            route.meter.sample(now, &route.info, &counters);
-            route.tasks = self.route_tasks(
-                generation,
-                &session,
-                &counters,
-                outbox,
-                control_send,
-                control_recv,
+            let mut route = self.new_route(generation, backend, &session, control, now);
+            route.saw_kind(&route.info.kind.clone());
+            self.hub.route_joined(&route.backend, &route.info.kind);
+            log::debug!(
+                "link={} route={generation}: {} joined ({:?} via {}, {:?})",
+                self.stable_id,
+                route.backend,
+                route.info.kind,
+                route.info.remote,
+                route.security
             );
-            if self.datagrams_wanted.load(Ordering::Acquire) {
-                route.tasks.push(self.datagram_pump(&session));
-                route.datagram_pump = true;
-            }
+            effects.events.push(LinkEvent::RouteAdded {
+                route: route.report(false, now),
+                standby: state.current.is_some(),
+            });
             state.routes.insert(generation, route);
             if state.current.is_none() {
-                self.make_current(&mut state, generation, None, now, &mut effects);
+                let reason = if state.established {
+                    SwitchReason::Failover
+                } else {
+                    SwitchReason::First
+                };
+                self.make_current(
+                    &mut state,
+                    generation,
+                    None,
+                    reason,
+                    None,
+                    now,
+                    &mut effects,
+                );
             }
             drop(state);
             effects.changed = true;
@@ -462,17 +698,31 @@ impl LinkInner {
         true
     }
 
-    /// Make `generation` the current route, recording a switch (unless it is
-    /// the link's first route) from `from`.
+    /// Make `generation` the current route for `reason`, recording the
+    /// decision (scored now, unless the caller scored the `candidates`) and
+    /// a switch from `from` (unless it is the link's first route).
+    #[allow(clippy::too_many_arguments)] // Each is one fact of the switch.
     fn make_current(
         &self,
         state: &mut State,
         generation: u32,
         from: Option<LinkRoute>,
+        reason: SwitchReason,
+        candidates: Option<Vec<ScoredRoute>>,
         now: Instant,
         effects: &mut Effects,
     ) {
+        let candidates = candidates.unwrap_or_else(|| self.scored(state, false, None, now));
         let previous = state.current.replace(generation);
+        self.note_decision(
+            state,
+            candidates,
+            previous,
+            DecisionOutcome::Switch {
+                reason: reason.clone(),
+            },
+            effects,
+        );
         state.challenger = None;
         state.lost_since = None;
         let Some(route) = state.routes.get_mut(&generation) else {
@@ -490,37 +740,119 @@ impl LinkInner {
                     .map(|route| route.report(false, now))
             });
             log::debug!(
-                "link {}: switched to {} ({})",
-                self.peer.fmt_short(),
+                "link={} route={generation}: switched from route={} ({reason:?}) to {} ({})",
+                self.stable_id,
+                from.as_ref()
+                    .map_or_else(|| "none".to_string(), |from| from.id.to_string()),
                 to.backend,
                 to.route.remote
             );
-            effects.events.push(LinkEvent::Switched { from, to });
+            *state.switches.entry(reason.clone()).or_default() += 1;
+            self.hub.switched(&reason);
+            effects
+                .events
+                .push(LinkEvent::Switched { from, to, reason });
+        } else {
+            log::debug!(
+                "link={} route={generation}: opened over {} ({})",
+                self.stable_id,
+                to.backend,
+                to.route.remote
+            );
+            effects.connector.push(ConnectorEvent::LinkOpened {
+                link: self.stable_id,
+                peer: self.peer,
+                protocol: self.protocol.clone(),
+                dialer: self.is_dialer(),
+            });
         }
         state.established = true;
         effects.changed = true;
+    }
+
+    /// Keep `outcome` (of scoring `candidates` with `current` the route new
+    /// streams went to) as the latest decision, recording it when what it
+    /// concluded, about which routes, changed (and on every switch).
+    fn note_decision(
+        &self,
+        state: &mut State,
+        candidates: Vec<ScoredRoute>,
+        current: Option<u32>,
+        outcome: DecisionOutcome,
+        effects: &mut Effects,
+    ) {
+        let best = candidates.first().map(|candidate| candidate.route);
+        let key = (outcome_kind(&outcome), current, best);
+        let decision = RouteDecision {
+            at: switchy_time::now(),
+            candidates,
+            current,
+            best,
+            outcome,
+        };
+        let switch = matches!(decision.outcome, DecisionOutcome::Switch { .. });
+        if switch || state.decided != Some(key) {
+            state.decided = Some(key);
+            log::trace!(
+                "link={}: decided {:?} (current route={current:?}, best route={best:?})",
+                self.stable_id,
+                decision.outcome
+            );
+            effects.events.push(LinkEvent::Decided {
+                decision: decision.clone(),
+            });
+        }
+        state.decision = Some(decision);
+    }
+
+    /// The routes the policy would choose among, scored, best first (ties
+    /// to the older route): the non-draining ones, or the draining ones,
+    /// other than `except`. Every route choice is made from these scores,
+    /// which are also what decisions report.
+    fn scored(
+        &self,
+        state: &State,
+        draining: bool,
+        except: Option<u32>,
+        now: Instant,
+    ) -> Vec<ScoredRoute> {
+        let live: Vec<(u32, Candidate)> = state
+            .routes
+            .iter()
+            .filter(|(id, route)| Some(**id) != except && route.draining.is_some() == draining)
+            .map(|(id, route)| (*id, route.candidate(now)))
+            .collect();
+        let all: Vec<Candidate> = live
+            .iter()
+            .map(|(_, candidate)| candidate.clone())
+            .collect();
+        let mut scored: Vec<ScoredRoute> = live
+            .into_iter()
+            .map(|(id, candidate)| {
+                let breakdown = self.policy.breakdown(&candidate, &all);
+                ScoredRoute {
+                    route: id,
+                    total: RoutePolicy::total(&breakdown),
+                    breakdown,
+                    backend: candidate.backend,
+                    kind: candidate.route.kind,
+                    rtt: candidate.route.rtt,
+                    throughput: candidate.throughput,
+                    throttled: candidate.throttled,
+                }
+            })
+            .collect();
+        scored.sort_by(|a, b| b.total.total_cmp(&a.total).then(a.route.cmp(&b.route)));
+        scored
     }
 
     /// The best route by the policy, among the non-draining ones (or the
     /// draining ones when there are no others), other than `except`.
     fn best(&self, state: &State, except: Option<u32>, now: Instant) -> Option<(u32, f64)> {
         let pick = |draining: bool| {
-            let live: Vec<(u32, Candidate)> = state
-                .routes
-                .iter()
-                .filter(|(id, route)| Some(**id) != except && route.draining.is_some() == draining)
-                .map(|(id, route)| (*id, route.candidate(now)))
-                .collect();
-            let all: Vec<Candidate> = live
-                .iter()
-                .map(|(_, candidate)| candidate.clone())
-                .collect();
-            live.iter()
-                .map(|(id, candidate)| (*id, self.policy.score(candidate, &all)))
-                .fold(None, |best: Option<(u32, f64)>, (id, score)| match best {
-                    Some((_, best_score)) if best_score >= score => best,
-                    _ => Some((id, score)),
-                })
+            self.scored(state, draining, except, now)
+                .first()
+                .map(|best| (best.route, best.total))
         };
         pick(false).or_else(|| pick(true))
     }
@@ -581,17 +913,84 @@ impl LinkInner {
         vec![accept, writer, reader]
     }
 
-    fn datagram_pump(self: &Arc<Self>, session: &Arc<dyn Session>) -> JoinHandle<()> {
+    fn datagram_pump(
+        self: &Arc<Self>,
+        session: &Arc<dyn Session>,
+        counters: &Arc<Counters>,
+    ) -> JoinHandle<()> {
         let weak = Arc::downgrade(self);
-        let session = session.clone();
+        let (session, counters) = (session.clone(), counters.clone());
         spawn(async move {
             while let Ok(datagram) = session.read_datagram().await {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
+                counters.datagrams_received.fetch_add(1, Ordering::Relaxed);
                 inner.datagrams.push(datagram);
             }
         })
+    }
+
+    /// Forward a route's session events (paths opening, closing, selected)
+    /// as [`LinkEvent::Path`], from the ones it still holds on, until the
+    /// session closes. A reader that falls behind loses events; the session
+    /// is never slowed.
+    fn forward_paths(
+        self: &Arc<Self>,
+        generation: u32,
+        observer: &Observer<ConnectionEvent>,
+    ) -> JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        let mut events = observer.replay();
+        spawn(async move {
+            while let Some(next) = events.next().await {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                match next {
+                    Ok(record) => inner.on_path_event(generation, record.event),
+                    Err(missed) => log::debug!(
+                        "link={} route={generation}: {missed} of the session's events",
+                        inner.stable_id
+                    ),
+                }
+            }
+        })
+    }
+
+    /// Something happened underneath route `generation`: record it, and
+    /// count a relayed path giving way to a direct one (a hole punch).
+    fn on_path_event(&self, generation: u32, event: ConnectionEvent) {
+        let mut state = lock(&self.state);
+        if state.closed.is_some() {
+            return;
+        }
+        let Some(route) = state.routes.get_mut(&generation) else {
+            return;
+        };
+        let went_direct = if let ConnectionEvent::PathSelected { from, to, .. } = &event {
+            log::debug!(
+                "link={} route={generation}: path selected: {:?} -> {:?} ({})",
+                self.stable_id,
+                from.as_ref().map(|from| &from.kind),
+                to.kind,
+                to.remote
+            );
+            if let Some(from) = from {
+                route.saw_kind(&from.kind);
+            }
+            route.saw_kind(&to.kind).then(|| route.backend.clone())
+        } else {
+            None
+        };
+        drop(state);
+        if let Some(backend) = went_direct {
+            self.hub.went_direct(&backend);
+        }
+        self.recorder.record(LinkEvent::Path {
+            route: generation,
+            event,
+        });
     }
 
     /// Watch a route's session and handle it closing.
@@ -620,10 +1019,11 @@ impl LinkInner {
                 return;
             };
             log::debug!(
-                "link {}: route via {} closed: {reason}",
-                self.peer.fmt_short(),
+                "link={} route={generation}: {} closed: {reason}",
+                self.stable_id,
                 route.backend
             );
+            self.retire(&mut state, &route);
             let was_current = state.current == Some(generation);
             let report = route.report(was_current, now);
             effects.events.push(LinkEvent::RouteClosed {
@@ -645,8 +1045,20 @@ impl LinkInner {
                     ..report
                 });
                 if let Some((next, _)) = self.best(&state, None, now) {
-                    self.make_current(&mut state, next, from.take(), now, &mut effects);
+                    self.make_current(
+                        &mut state,
+                        next,
+                        from.take(),
+                        SwitchReason::Failover,
+                        None,
+                        now,
+                        &mut effects,
+                    );
                 } else {
+                    log::debug!(
+                        "link={} route={generation}: the current route closed and no other is left",
+                        self.stable_id
+                    );
                     state.lost_since = Some(now);
                     effects.lost = true;
                 }
@@ -672,7 +1084,15 @@ impl LinkInner {
             match message {
                 Control::Current if !self.is_dialer() => {
                     if state.current != Some(generation) {
-                        self.make_current(&mut state, generation, None, now, &mut effects);
+                        self.make_current(
+                            &mut state,
+                            generation,
+                            None,
+                            SwitchReason::Peer,
+                            None,
+                            now,
+                            &mut effects,
+                        );
                     }
                 }
                 Control::Draining if !self.is_dialer() => {
@@ -687,7 +1107,15 @@ impl LinkInner {
                     if state.current == Some(generation)
                         && let Some((next, _)) = self.best(&state, Some(generation), now)
                     {
-                        self.make_current(&mut state, next, None, now, &mut effects);
+                        self.make_current(
+                            &mut state,
+                            next,
+                            None,
+                            SwitchReason::Peer,
+                            None,
+                            now,
+                            &mut effects,
+                        );
                     }
                     self.check_drained(&mut state);
                 }
@@ -701,7 +1129,13 @@ impl LinkInner {
                     throttled,
                     throughput,
                 } => {
-                    if let Some(route) = state.routes.get_mut(&generation) {
+                    if let Some(route) = state.routes.get_mut(&generation)
+                        && route.remote != (throttled, throughput)
+                    {
+                        log::trace!(
+                            "link={} route={generation}: the peer measures {throughput:?} B/s, throttled: {throttled}",
+                            self.stable_id
+                        );
                         route.remote = (throttled, throughput);
                     }
                 }
@@ -765,6 +1199,12 @@ impl LinkInner {
             .collect();
         for id in done {
             if let Some(route) = state.routes.remove(&id) {
+                log::debug!(
+                    "link={} route={id}: {} drained; retiring it",
+                    self.stable_id,
+                    route.backend
+                );
+                self.retire(state, &route);
                 effects.events.push(LinkEvent::RouteClosed {
                     route: route.report(false, now),
                     reason: CloseReason::LocallyClosed,
@@ -787,9 +1227,41 @@ impl LinkInner {
             if state.closed.is_some() {
                 return;
             }
-            for route in state.routes.values_mut() {
+            for (id, route) in &mut state.routes {
                 (route.info, route.paths) = route_info(&route.backend, route.session.as_ref());
+                if route.saw_kind(&route.info.kind.clone()) {
+                    log::debug!(
+                        "link={} route={id}: {} went direct",
+                        self.stable_id,
+                        route.backend
+                    );
+                    self.hub.went_direct(&route.backend);
+                }
+                let strikes = route.meter.strikes();
                 route.meter.sample(now, &route.info, &route.counters);
+                if route.meter.strikes() > strikes
+                    && let Some(evidence) = route.meter.evidence(now)
+                {
+                    log::debug!(
+                        "link={} route={id}: {} throttled ({evidence:?})",
+                        self.stable_id,
+                        route.backend
+                    );
+                    route.throttle_reported = true;
+                    self.hub.throttled(&route.backend);
+                    effects.events.push(LinkEvent::Throttled {
+                        route: *id,
+                        evidence,
+                    });
+                } else if route.throttle_reported && !route.meter.is_throttled(now) {
+                    log::debug!(
+                        "link={} route={id}: {} no longer counts as throttled",
+                        self.stable_id,
+                        route.backend
+                    );
+                    route.throttle_reported = false;
+                    effects.events.push(LinkEvent::Unthrottled { route: *id });
+                }
                 let report = (route.meter.is_throttled(now), route.meter.throughput());
                 if route.reported != Some(report) {
                     route.reported = Some(report);
@@ -811,63 +1283,105 @@ impl LinkInner {
     }
 
     /// Move to a candidate that has beaten the current route by the
-    /// policy's margin for its settle time.
+    /// policy's margin for its settle time, recording the decision.
     fn consider_switch(&self, state: &mut State, now: Instant, effects: &mut Effects) {
         let Some(current) = state.current else {
             return;
         };
-        let live: Vec<(u32, Candidate)> = state
-            .routes
-            .iter()
-            .filter(|(_, route)| route.draining.is_none())
-            .map(|(id, route)| (*id, route.candidate(now)))
-            .collect();
-        let all: Vec<Candidate> = live
-            .iter()
-            .map(|(_, candidate)| candidate.clone())
-            .collect();
-        let score = |id: u32| {
-            live.iter()
-                .find(|(other, _)| *other == id)
-                .map_or(0.0, |(_, candidate)| self.policy.score(candidate, &all))
-        };
-        let current_score = score(current);
-        let Some((best, best_score)) = self.best(state, Some(current), now) else {
-            state.challenger = None;
-            return;
-        };
-        if !self.policy.beats(best_score, current_score) {
-            state.challenger = None;
-            return;
-        }
-        match state.challenger {
-            Some((challenger, since)) if challenger == best => {
-                if now.duration_since(since) >= self.policy.settle {
-                    log::debug!(
-                        "link {}: route {best} ({best_score:.2}) beat {current} ({current_score:.2}) for {:?}",
-                        self.peer.fmt_short(),
-                        self.policy.settle
-                    );
-                    if let Some(old) = state.routes.get_mut(&current) {
-                        old.draining = Some(now);
-                        old.send(Control::Draining);
+        // The current route is scored among all the live routes; each
+        // challenger among the challengers, so relative criteria (latency,
+        // throughput) rank it against the other alternatives.
+        let mut candidates = self.scored(state, false, Some(current), now);
+        let challenger = candidates
+            .first()
+            .map(|candidate| (candidate.route, candidate.total));
+        let incumbent = self
+            .scored(state, false, None, now)
+            .into_iter()
+            .find(|candidate| candidate.route == current);
+        let (current_score, current_throttled) =
+            incumbent.as_ref().map_or((0.0, false), |candidate| {
+                (candidate.total, candidate.throttled)
+            });
+        candidates.extend(incumbent);
+        candidates.sort_by(|a, b| b.total.total_cmp(&a.total).then(a.route.cmp(&b.route)));
+        let outcome = match challenger {
+            Some((best, best_score)) if self.policy.beats(best_score, current_score) => {
+                match state.challenger {
+                    Some((challenger, since)) if challenger == best => {
+                        let held = now.duration_since(since);
+                        if held >= self.policy.settle {
+                            None
+                        } else {
+                            Some(DecisionOutcome::Settling {
+                                remaining: self.policy.settle.saturating_sub(held),
+                            })
+                        }
                     }
-                    let from = state
-                        .routes
-                        .get(&current)
-                        .map(|route| route.report(false, now));
-                    self.make_current(state, best, from.clone(), now, effects);
-                    if let Some(route) = from {
-                        effects.events.push(LinkEvent::RouteDraining {
-                            route: LinkRoute {
-                                draining: true,
-                                ..route
-                            },
-                        });
+                    _ => {
+                        state.challenger = Some((best, now));
+                        Some(DecisionOutcome::Settling {
+                            remaining: self.policy.settle,
+                        })
                     }
                 }
             }
-            _ => state.challenger = Some((best, now)),
+            Some((_, best_score)) if best_score > current_score => {
+                state.challenger = None;
+                Some(DecisionOutcome::NotBetterEnough {
+                    improvement: if current_score.abs() > f64::EPSILON {
+                        (best_score - current_score) / current_score.abs()
+                    } else {
+                        best_score - current_score
+                    },
+                })
+            }
+            _ => {
+                state.challenger = None;
+                Some(DecisionOutcome::Keep)
+            }
+        };
+        if let Some(outcome) = outcome {
+            self.note_decision(state, candidates, Some(current), outcome, effects);
+            return;
+        }
+        let Some((best, best_score)) = challenger else {
+            return;
+        };
+        log::debug!(
+            "link={} route={best}: scored {best_score:.2} over route={current}'s {current_score:.2} for {:?}",
+            self.stable_id,
+            self.policy.settle
+        );
+        if let Some(old) = state.routes.get_mut(&current) {
+            old.draining = Some(now);
+            old.send(Control::Draining);
+        }
+        let from = state
+            .routes
+            .get(&current)
+            .map(|route| route.report(false, now));
+        let reason = if current_throttled {
+            SwitchReason::Throttled
+        } else {
+            SwitchReason::Better
+        };
+        self.make_current(
+            state,
+            best,
+            from.clone(),
+            reason,
+            Some(candidates),
+            now,
+            effects,
+        );
+        if let Some(route) = from {
+            effects.events.push(LinkEvent::RouteDraining {
+                route: LinkRoute {
+                    draining: true,
+                    ..route
+                },
+            });
         }
     }
 
@@ -891,47 +1405,67 @@ impl LinkInner {
                 .routes
                 .values()
                 .any(|route| route.backend == name && route.draining.is_none());
-            if !live
-                && !state.dialing.contains(name)
-                && state.routes.len() < MAX_ROUTES
-                && backend.can_reach(&dialer.addr)
-            {
-                effects.redial.push(backend.clone());
+            if live || state.dialing.contains(name) || state.routes.len() >= MAX_ROUTES {
+                continue;
+            }
+            match backend.reachability(&dialer.addr) {
+                Ok(hints) => effects.redial.push((backend.clone(), hints)),
+                Err(reason) => effects.redial_skipped.push((name.to_string(), reason)),
             }
         }
     }
 
-    /// Dial `backend` for this link in the background.
-    fn spawn_dial(self: &Arc<Self>, backend: Arc<dyn Backend>, may_create: bool) {
+    /// Redial `backends` (with the hints each would use) for this link in
+    /// the background, as one connector attempt that also reports the
+    /// backends `skipped`.
+    fn redial(
+        self: &Arc<Self>,
+        backends: Vec<(Arc<dyn Backend>, Vec<AddrHint>)>,
+        skipped: Vec<(String, String)>,
+    ) {
         let Some(dialer) = self.dialer.clone() else {
             return;
         };
-        if !lock(&self.state).dialing.insert(backend.name().to_string()) {
+        let backends: Vec<(Arc<dyn Backend>, Vec<AddrHint>)> = {
+            let mut state = lock(&self.state);
+            backends
+                .into_iter()
+                .filter(|(backend, _)| state.dialing.insert(backend.name().to_string()))
+                .collect()
+        };
+        if backends.is_empty() {
             return;
         }
-        let weak = Arc::downgrade(self);
-        let (id, protocol) = (self.id, self.protocol.clone());
-        let task = spawn(async move {
-            let result = dial_channel(&dialer, &backend, id, &protocol, may_create).await;
-            let Some(inner) = weak.upgrade() else {
-                if let Ok(joined) = result {
-                    joined.session.close(ROUTE_RETIRED, b"link closed");
+        let attempt = Arc::new(Attempt::start(
+            &self.hub,
+            Some(self.stable_id),
+            &dialer.addr,
+            &self.protocol,
+        ));
+        log::debug!(
+            "link={} attempt={}: redialing {} backends without a route",
+            self.stable_id,
+            attempt.number,
+            backends.len()
+        );
+        for (backend, reason) in skipped {
+            attempt.skipped(&backend, reason);
+        }
+        for (backend, hints) in &backends {
+            attempt.dialing(backend.name(), hints.clone());
+        }
+        for (backend, _) in backends {
+            let weak = Arc::downgrade(self);
+            let (dialer, attempt) = (dialer.clone(), attempt.clone());
+            let (id, protocol) = (self.id, self.protocol.clone());
+            let task = spawn(async move {
+                let _ = dial_into(&weak, &dialer, &backend, &attempt, id, &protocol, false).await;
+                if let Some(inner) = weak.upgrade() {
+                    lock(&inner.state).dialing.remove(backend.name());
                 }
-                return;
-            };
-            lock(&inner.state).dialing.remove(backend.name());
-            match result {
-                Ok(joined) => {
-                    inner.add_route(joined);
-                }
-                Err(error) => log::debug!(
-                    "link {}: redial via {} failed: {error}",
-                    inner.peer.fmt_short(),
-                    backend.name()
-                ),
-            }
-        });
-        self.spawn_task(task);
+            });
+            self.spawn_task(task);
+        }
     }
 
     /// The link has no route left: the dialer redials with backoff, the
@@ -946,58 +1480,14 @@ impl LinkInner {
         let weak = Arc::downgrade(self);
         let dialer = self.dialer.clone();
         let window = self.policy.reconnect_window;
-        let (id, protocol) = (self.id, self.protocol.clone());
         let task = spawn(async move {
             let deadline = Instant::now() + window;
             let mut backoff = RECONNECT_BACKOFF_MIN;
             loop {
-                if let Some(dialer) = &dialer {
-                    let reachable: Vec<Arc<dyn Backend>> = dialer
-                        .backends
-                        .iter()
-                        .filter(|backend| backend.can_reach(&dialer.addr))
-                        .cloned()
-                        .collect();
-                    let done = Arc::new(Queue::new(None));
-                    for backend in &reachable {
-                        let (dialer, backend, done, protocol, weak) = (
-                            dialer.clone(),
-                            backend.clone(),
-                            done.clone(),
-                            protocol.clone(),
-                            weak.clone(),
-                        );
-                        // Detached: a dial that finishes after the link is
-                        // back still hands its channel to the link.
-                        spawn(async move {
-                            let result =
-                                dial_channel(&dialer, &backend, id, &protocol, false).await;
-                            match (result, weak.upgrade()) {
-                                (Ok(joined), Some(inner)) => {
-                                    inner.add_route(joined);
-                                }
-                                (Ok(joined), None) => {
-                                    joined.session.close(ROUTE_RETIRED, b"link closed");
-                                }
-                                (Err(error), _) => log::debug!(
-                                    "link reconnect via {} failed: {error}",
-                                    backend.name()
-                                ),
-                            }
-                            done.push(());
-                        });
-                    }
-                    for _ in 0..reachable.len() {
-                        if done.pop().await.is_none() {
-                            break;
-                        }
-                        let Some(inner) = weak.upgrade() else {
-                            return;
-                        };
-                        if lock(&inner.state).current.is_some() {
-                            break;
-                        }
-                    }
+                if let Some(dialer) = &dialer
+                    && !Self::reconnect_round(&weak, dialer).await
+                {
+                    return;
                 }
                 let Some(inner) = weak.upgrade() else {
                     return;
@@ -1015,8 +1505,8 @@ impl LinkInner {
                         .clone()
                         .unwrap_or(CloseReason::TimedOut);
                     log::debug!(
-                        "link {}: no route came back within {window:?}",
-                        inner.peer.fmt_short()
+                        "link={}: no route came back within {window:?}",
+                        inner.stable_id
                     );
                     inner.close(reason, LINK_LOST, b"no route left");
                     return;
@@ -1035,23 +1525,102 @@ impl LinkInner {
         self.spawn_task(task);
     }
 
+    /// One round of the dialer's reconnect: dial every backend that could
+    /// reach the peer, as one connector attempt, until a route is back or
+    /// every dial ended. `false` once the link is gone.
+    ///
+    /// Every channel a redial brings up joins the link (the first as its
+    /// current route, later ones as standbys or closed as redundant).
+    async fn reconnect_round(weak: &Weak<Self>, dialer: &Arc<Dialer>) -> bool {
+        let Some(inner) = weak.upgrade() else {
+            return false;
+        };
+        let (id, protocol) = (inner.id, inner.protocol.clone());
+        let attempt = Arc::new(Attempt::start(
+            &inner.hub,
+            Some(inner.stable_id),
+            &dialer.addr,
+            &protocol,
+        ));
+        inner.recorder.record(LinkEvent::Reconnecting {
+            attempt: attempt.number,
+        });
+        log::debug!(
+            "link={} attempt={}: no route left; redialing",
+            inner.stable_id,
+            attempt.number
+        );
+        drop(inner);
+        let reachable = attempt.reachable(&dialer.backends, &dialer.addr);
+        if reachable.is_empty() {
+            attempt.finish(
+                None,
+                Some(ConnectError::dial(format!(
+                    "no backend can reach {}",
+                    dialer.addr.id.fmt_short()
+                ))),
+            );
+        }
+        let done = Arc::new(Queue::new(None));
+        for (backend, _) in &reachable {
+            let (dialer, backend, done, protocol, weak, attempt) = (
+                dialer.clone(),
+                backend.clone(),
+                done.clone(),
+                protocol.clone(),
+                weak.clone(),
+                attempt.clone(),
+            );
+            // Detached: a dial that finishes after the link is back still
+            // hands its channel to the link.
+            spawn(async move {
+                let _ = dial_into(&weak, &dialer, &backend, &attempt, id, &protocol, false).await;
+                done.push(());
+            });
+        }
+        for _ in 0..reachable.len() {
+            if done.pop().await.is_none() {
+                break;
+            }
+            let Some(inner) = weak.upgrade() else {
+                return false;
+            };
+            if lock(&inner.state).current.is_some() {
+                break;
+            }
+        }
+        true
+    }
+
     /// Close the link: every route with `code`, and the link with `reason`.
     pub fn close(&self, reason: CloseReason, code: u64, message: &[u8]) {
-        let routes = {
+        let (routes, opened) = {
             let mut state = lock(&self.state);
             if state.closed.is_some() {
                 return;
             }
             state.closed = Some(reason.clone());
             state.current = None;
-            std::mem::take(&mut state.routes)
+            let routes = std::mem::take(&mut state.routes);
+            for route in routes.values() {
+                self.retire(&mut state, route);
+            }
+            (routes, state.established)
         };
+        log::debug!("link={}: closed: {reason}", self.stable_id);
         for route in routes.into_values() {
             route.stop(code, message);
         }
-        self.events.push(LinkEvent::Closed {
+        self.record(LinkEvent::Closed {
             reason: reason.clone(),
         });
+        self.recorder.close();
+        if opened {
+            self.hub.record(ConnectorEvent::LinkClosed {
+                link: self.stable_id,
+                reason: reason.clone(),
+            });
+        }
         self.events.close();
         self.incoming.close();
         self.datagrams.close();
@@ -1138,17 +1707,19 @@ impl LinkInner {
                     state
                         .routes
                         .get(&id)
-                        .map(|route| (id, route.session.clone()))
+                        .map(|route| (id, route.session.clone(), route.counters.clone()))
                 })
             };
-            let Some((id, session)) = target else {
+            let Some((id, session, counters)) = target else {
                 return Ok(());
             };
             if let Some(reason) = session.close_reason() {
                 self.on_route_closed(id, reason);
                 continue;
             }
-            return session.send_datagram(data.take().unwrap_or_default());
+            session.send_datagram(data.take().unwrap_or_default())?;
+            counters.datagrams_sent.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
         }
     }
 
@@ -1167,7 +1738,7 @@ impl LinkInner {
                 }
                 if !route.datagram_pump {
                     route.datagram_pump = true;
-                    let pump = self.datagram_pump(&route.session);
+                    let pump = self.datagram_pump(&route.session, &route.counters);
                     route.tasks.push(pump);
                 }
             }
@@ -1181,7 +1752,7 @@ impl LinkInner {
         })
     }
 
-    /// The next event.
+    /// The next actionable event.
     pub async fn next_event(&self) -> Result<LinkEvent, CloseReason> {
         self.events
             .pop()
@@ -1207,10 +1778,25 @@ impl Drop for LinkInner {
     fn drop(&mut self) {
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         if state.closed.is_none() {
+            let opened = state.established;
             for route in std::mem::take(&mut state.routes).into_values() {
+                let traffic = route.counters.traffic();
+                self.hub
+                    .retired(&route.backend, traffic.bytes_sent, traffic.bytes_received);
                 route.stop(0, b"link dropped");
             }
+            log::debug!("link={}: dropped", self.stable_id);
+            self.recorder.record(LinkEvent::Closed {
+                reason: CloseReason::LocallyClosed,
+            });
+            if opened {
+                self.hub.record(ConnectorEvent::LinkClosed {
+                    link: self.stable_id,
+                    reason: CloseReason::LocallyClosed,
+                });
+            }
         }
+        self.recorder.close();
         for task in self
             .tasks
             .get_mut()
@@ -1222,105 +1808,181 @@ impl Drop for LinkInner {
     }
 }
 
+/// Dial a channel for the link `weak` (whose id is `id`) through `backend`,
+/// add it to the link, and record how the dial ended under `attempt`.
+///
+/// # Errors
+///
+/// * Why the dial failed, or that the link closed meanwhile
+#[allow(clippy::too_many_arguments)] // The dial's context, passed once.
+pub async fn dial_into(
+    weak: &Weak<LinkInner>,
+    dialer: &Dialer,
+    backend: &Arc<dyn Backend>,
+    attempt: &Attempt,
+    id: LinkId,
+    protocol: &[u8],
+    may_create: bool,
+) -> Result<(), ConnectError> {
+    let result = dial_channel(dialer, backend, attempt, id, protocol, may_create).await;
+    let result = match (result, weak.upgrade()) {
+        (Ok(joined), Some(inner)) => {
+            if inner.add_route(joined) {
+                Ok(inner.stable_id)
+            } else {
+                Err(ConnectError::dial("the link closed"))
+            }
+        }
+        (Ok(joined), None) => {
+            joined.session.close(ROUTE_RETIRED, b"link closed");
+            Err(ConnectError::dial("the link closed"))
+        }
+        (Err(error), _) => Err(error),
+    };
+    attempt.dial_done(result.clone());
+    result.map(|_| ())
+}
+
 /// Dial one channel for link `id` through `backend` and run the dialer's
-/// side of the link handshake on it.
+/// side of the link handshake on it, recording how the dial went under
+/// `attempt` (whose [`Attempt::dialing`] the caller recorded).
 pub async fn dial_channel(
     dialer: &Dialer,
     backend: &Arc<dyn Backend>,
+    attempt: &Attempt,
     id: LinkId,
     protocol: &[u8],
     may_create: bool,
 ) -> Result<Joined, ConnectError> {
     let generation = dialer.next_generation.fetch_add(1, Ordering::Relaxed);
-    let channel = backend
-        .dial(&dialer.addr, &link_protocol(protocol), &dialer.limits)
-        .await?;
-    let session: Arc<dyn Session> = match channel {
-        Channel::Session(session) => Arc::from(session),
-        // A pipe's handshake is the connector's own: it carries links only,
-        // so it names the application's protocol.
-        Channel::Pipe {
-            pipe,
-            security,
-            route,
-        } => Arc::from(
-            crate::upgrade::dial_with(
+    let started = Instant::now();
+    let name = backend.name().to_string();
+    let failed = |error: ConnectError| {
+        log::debug!(
+            "attempt={} route={generation}: {name} failed: {error}",
+            attempt.number
+        );
+        attempt.hub().record(ConnectorEvent::DialFailed {
+            attempt: attempt.number,
+            backend: name.clone(),
+            error: error.clone(),
+            elapsed: started.elapsed(),
+        });
+        error
+    };
+    let channel = async {
+        let channel = backend
+            .dial(&dialer.addr, &link_protocol(protocol), &dialer.limits)
+            .await?;
+        let session: Arc<dyn Session> = match channel {
+            Channel::Session(session) => Arc::from(session),
+            // A pipe's handshake is the connector's own: it carries links
+            // only, so it names the application's protocol.
+            Channel::Pipe {
                 pipe,
                 security,
                 route,
-                &dialer.secret,
-                dialer.addr.id,
-                protocol,
-                &UpgradeConfig::default().with_limits(&dialer.limits),
-            )
-            .await?,
-        ),
+            } => Arc::from(
+                crate::upgrade::dial_with(
+                    pipe,
+                    security,
+                    route,
+                    &dialer.secret,
+                    dialer.addr.id,
+                    protocol,
+                    &UpgradeConfig::default().with_limits(&dialer.limits),
+                )
+                .await?,
+            ),
+        };
+        Ok::<_, ConnectError>(session)
     };
+    let session = channel.await.map_err(failed)?;
     if session.peer() != dialer.addr.id {
         session.close(ROUTE_RETIRED, b"wrong peer");
-        return Err(ConnectError::handshake(
+        return Err(failed(ConnectError::handshake(
             format!(
-                "{} reached {} instead of {}",
-                backend.name(),
+                "{name} reached {} instead of {}",
                 session.peer().fmt_short(),
                 dialer.addr.id.fmt_short()
             ),
             None,
-        ));
+        )));
     }
+    let (route, _) = route_info(&name, session.as_ref());
+    let security = session.security();
+    log::debug!(
+        "attempt={} route={generation}: {name} connected over {:?} ({}), {security:?}",
+        attempt.number,
+        route.kind,
+        route.remote
+    );
+    attempt.hub().record(ConnectorEvent::DialConnected {
+        attempt: attempt.number,
+        backend: name.clone(),
+        route,
+        security,
+        elapsed: started.elapsed(),
+    });
     let hello = Control::Hello {
         version: VERSION,
         link: id,
         generation,
         may_create,
     };
-    let handshake = async {
-        let (mut send, mut recv) = session.open_bi().await.map_err(|reason| {
-            ConnectError::handshake(format!("link handshake: {reason}"), Some(reason))
-        })?;
-        hello
-            .write(&mut send)
-            .await
-            .map_err(|error| ConnectError::handshake(format!("link handshake: {error}"), None))?;
-        match Control::read(&mut recv).await {
-            Ok(Some(Control::Ack(AckStatus::Accepted))) => Ok((send, recv)),
-            Ok(Some(Control::Ack(AckStatus::UnknownLink))) => Err(ConnectError::handshake(
-                "the peer no longer has this link",
-                None,
-            )),
-            Ok(Some(Control::Ack(AckStatus::Busy))) => Err(ConnectError::handshake(
-                "the peer has too many new links waiting",
-                None,
-            )),
-            Ok(Some(Control::Ack(AckStatus::UnsupportedVersion))) => Err(ConnectError::handshake(
-                "the peer speaks no link version this side does",
-                Some(CloseReason::VersionMismatch),
-            )),
-            Ok(_) => Err(ConnectError::handshake("link handshake: no answer", None)),
-            Err(error) => Err(ConnectError::handshake(
-                format!("link handshake: {error}"),
-                None,
-            )),
-        }
-    };
-    match timeout(HANDSHAKE_TIMEOUT, handshake).await {
+    match timeout(HANDSHAKE_TIMEOUT, link_handshake(session.as_ref(), hello)).await {
         Ok(Ok(control)) => Ok(Joined {
-            backend: backend.name().to_string(),
+            backend: name,
             session,
             generation,
             control,
         }),
         Ok(Err(error)) => {
             session.close(ROUTE_RETIRED, b"link handshake failed");
-            Err(error)
+            Err(failed(error))
         }
         Err(_) => {
             session.close(ROUTE_RETIRED, b"link handshake timed out");
-            Err(ConnectError::handshake(
+            Err(failed(ConnectError::handshake(
                 "link handshake timed out",
                 Some(CloseReason::TimedOut),
-            ))
+            )))
         }
+    }
+}
+
+/// The dialer's side of a channel's link handshake: send `hello` on a new
+/// control stream and read the acceptor's answer.
+async fn link_handshake(
+    session: &dyn Session,
+    hello: Control,
+) -> Result<(BoxSendStream, BoxRecvStream), ConnectError> {
+    let (mut send, mut recv) = session.open_bi().await.map_err(|reason| {
+        ConnectError::handshake(format!("link handshake: {reason}"), Some(reason))
+    })?;
+    hello
+        .write(&mut send)
+        .await
+        .map_err(|error| ConnectError::handshake(format!("link handshake: {error}"), None))?;
+    match Control::read(&mut recv).await {
+        Ok(Some(Control::Ack(AckStatus::Accepted))) => Ok((send, recv)),
+        Ok(Some(Control::Ack(AckStatus::UnknownLink))) => Err(ConnectError::handshake(
+            "the peer no longer has this link",
+            None,
+        )),
+        Ok(Some(Control::Ack(AckStatus::Busy))) => Err(ConnectError::handshake(
+            "the peer has too many new links waiting",
+            None,
+        )),
+        Ok(Some(Control::Ack(AckStatus::UnsupportedVersion))) => Err(ConnectError::handshake(
+            "the peer speaks no link version this side does",
+            Some(CloseReason::VersionMismatch),
+        )),
+        Ok(_) => Err(ConnectError::handshake("link handshake: no answer", None)),
+        Err(error) => Err(ConnectError::handshake(
+            format!("link handshake: {error}"),
+            None,
+        )),
     }
 }
 

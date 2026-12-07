@@ -21,6 +21,7 @@
 pub mod backend;
 pub mod link;
 mod mux;
+pub mod observe;
 pub mod p2p;
 pub mod policy;
 mod record;
@@ -41,6 +42,11 @@ mod tests;
 
 pub use backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Pipe, PipeSecurity, Session};
 pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
+pub use observe::{
+    BackendCounters, BackendReport, ConnectorCounters, ConnectorEvent, ConnectorReport,
+    CriterionScore, DecisionOutcome, LinkReport, RouteDecision, RouteReport, ScoredRoute, Security,
+    SwitchReason, ThrottleEvidence, TrafficCounts,
+};
 pub use p2p::P2pBackend;
 pub use policy::{Candidate, Criterion, RoutePolicy};
 #[cfg(feature = "tcp")]

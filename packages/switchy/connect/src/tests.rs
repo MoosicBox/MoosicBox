@@ -1102,6 +1102,7 @@ fn raw_mux(config: &UpgradeConfig) -> (crate::mux::MuxSession, MemoryPipe) {
         dialer_key().public(),
         PROTOCOL.to_vec(),
         route(),
+        crate::observe::Security::Native { description: None },
         config,
     );
     (session, b)

@@ -128,7 +128,7 @@ async fn switch_within(link: &Link, within: Duration) -> Option<(Option<String>,
     let deadline = Instant::now() + within;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if let LinkEvent::Switched { from, to } = event_within(link, left).await? {
+        if let LinkEvent::Switched { from, to, .. } = event_within(link, left).await? {
             return Some((from.map(|route| route.backend), to.backend));
         }
     }
