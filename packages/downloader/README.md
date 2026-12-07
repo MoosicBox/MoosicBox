@@ -532,8 +532,10 @@ Downloaded files are automatically organized in the following structure:
 Filenames are automatically sanitized to be filesystem-safe. A track's extension follows the
 container it is downloaded in (`.flac`, `.mp3`, `.m4a`, `.opus`, `.webm`, ...): its task
 starts with the extension of the track's catalog format, and the download renames it once the
-source says what it is. A segmented stream is saved transcoded to its codec's own file
-format.
+source says what it is. The download announces the new path before writing
+(`GenericProgressEvent::Path`), and the queue records it on the task right away, so
+progress and cancellation (which removes the partial file) follow the renamed file. A
+segmented stream is saved transcoded to its codec's own file format.
 
 ### Audio Tagging
 
