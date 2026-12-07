@@ -845,6 +845,50 @@ cat '{fixture}'"#,
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn the_real_runner_waits_out_a_program_still_open_for_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), "fresh", "echo ran");
+
+        // Open for writing (as a process forked while it was being written
+        // holds it), executing it fails with "Text file busy" until it closes
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .unwrap();
+        let released = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(writer);
+        });
+
+        let output = ProcessYtDlpRunner::new(&program)
+            .run(&[], Duration::from_secs(10))
+            .await
+            .unwrap();
+        released.join().unwrap();
+        assert_eq!(output.exit_code, Some(0));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ran");
+
+        // Busy for good, it gives up with the error
+        let _writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .unwrap();
+        let error = ProcessYtDlpRunner::new(&program)
+            .run(&[], Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                RunError::Io { source, .. }
+                    if source.kind() == std::io::ErrorKind::ExecutableFileBusy
+            ),
+            "{error:?}"
+        );
+    }
+
     #[test_log::test(switchy_async::test(real_time))]
     async fn the_real_runner_kills_runs_that_time_out() {
         let dir = tempfile::tempdir().unwrap();

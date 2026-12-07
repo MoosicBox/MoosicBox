@@ -92,6 +92,52 @@ impl ProcessYtDlpRunner {
     }
 }
 
+/// How many times a program that is still open for writing is tried again
+/// (see [`ProcessYtDlpRunner::spawn`]).
+const BUSY_RETRIES: u32 = 10;
+
+/// How long to wait before each of those tries.
+const BUSY_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+impl ProcessYtDlpRunner {
+    /// Starts the program with `args`.
+    ///
+    /// A program just written (a managed yt-dlp installed or updated a moment
+    /// ago) can briefly be "busy": a process forked elsewhere in this one while
+    /// the file was open for writing holds that file descriptor until it execs.
+    /// Starting it then fails with `ExecutableFileBusy`, so it is tried again a
+    /// few times before giving up.
+    ///
+    /// # Errors
+    ///
+    /// * If the program can't be started, or is still busy after the retries
+    async fn spawn(&self, args: &[OsString]) -> io::Result<switchy_async::process::Child> {
+        let mut retries = 0;
+        loop {
+            match switchy_async::process::Command::new(&self.program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Err(error)
+                    if error.kind() == io::ErrorKind::ExecutableFileBusy
+                        && retries < BUSY_RETRIES =>
+                {
+                    retries += 1;
+                    log::debug!(
+                        "spawn: '{}' is busy, trying again ({retries}/{BUSY_RETRIES})",
+                        self.program.display()
+                    );
+                    switchy_async::time::sleep(BUSY_RETRY_DELAY).await;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl YtDlpRunner for ProcessYtDlpRunner {
     fn program(&self) -> String {
@@ -113,13 +159,7 @@ impl YtDlpRunner for ProcessYtDlpRunner {
             }
         };
 
-        let mut child = switchy_async::process::Command::new(&self.program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(io_error)?;
+        let mut child = self.spawn(args).await.map_err(io_error)?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
