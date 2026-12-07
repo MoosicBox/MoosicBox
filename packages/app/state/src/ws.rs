@@ -860,9 +860,9 @@ impl AppState {
                     update.volume,
                     update
                         .playlist
-                        .map(|x| moosicbox_player::queue_tracks(update.session_id, x.items))
-                        .transpose()?,
+                        .map(|x| x.items.into_iter().map(Into::into).collect()),
                     update.quality,
+                    update.media_quality,
                     Some(update.session_id),
                     Some(update.profile.clone()),
                     Some(update.playback_target.into()),

@@ -6,7 +6,7 @@
 //!
 //! # Endpoints
 //!
-//! * Play operations: `play_track_endpoint`, `play_tracks_endpoint`, `play_album_endpoint`
+//! * Play operations: `play_media_endpoint` (tracks and videos), `play_album_endpoint`
 //! * Playback control: `pause_playback_endpoint`, `resume_playback_endpoint`, `stop_track_endpoint`
 //! * Seeking and position: `seek_track_endpoint`, `next_track_endpoint`, `previous_track_endpoint`
 //! * Status: `player_status_endpoint`
@@ -23,10 +23,14 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_media_api::MediaApis;
-use moosicbox_music_api::{MusicApi, SourceToMusicApi as _};
+use moosicbox_media_models::MediaItem;
+use moosicbox_music_api::{
+    SourceToMusicApi as _,
+    models::{AudioQualityTier, MediaKind, MediaQualityRequest, MediaRef},
+};
 use moosicbox_music_models::{
-    ApiSource, AudioFormat, PlaybackQuality, Track,
-    id::{Id, ParseIntegersError, parse_integer_ranges_to_ids},
+    ApiSource, AudioFormat, PlaybackQuality,
+    id::{Id, ParseIdsError, parse_id_ranges},
 };
 use moosicbox_profiles::api::ProfileName;
 use moosicbox_session::models::PlaybackTarget;
@@ -47,8 +51,7 @@ pub fn bind_services<
     scope: Scope<T>,
 ) -> Scope<T> {
     scope
-        .service(play_track_endpoint)
-        .service(play_tracks_endpoint)
+        .service(play_media_endpoint)
         .service(play_album_endpoint)
         .service(pause_playback_endpoint)
         .service(resume_playback_endpoint)
@@ -67,8 +70,7 @@ pub fn bind_services<
     tags((name = "Library")),
     paths(
         play_album_endpoint,
-        play_track_endpoint,
-        play_tracks_endpoint,
+        play_media_endpoint,
         stop_track_endpoint,
         seek_track_endpoint,
         update_playback_endpoint,
@@ -229,37 +231,85 @@ async fn get_player(
     }
 }
 
-/// Retrieves tracks from the music API by parsing track ID ranges.
-///
-/// Parses a string containing track IDs or ranges (e.g., "1,3-5,7") and fetches
-/// the corresponding tracks from the music API.
+/// The source named `source` (the library when `None`). The source is parsed from its name,
+/// so an unknown one is a bad request rather than a panic.
 ///
 /// # Errors
 ///
-/// * If failed to get the tracks from the `MusicApi`
-/// * If failed to parse the track ID ranges
-pub async fn get_track_or_ids_from_track_id_ranges(
-    api: &dyn MusicApi,
-    track_ids: &str,
-) -> Result<Vec<Track>> {
-    let track_ids = parse_integer_ranges_to_ids(track_ids).map_err(|e| match e {
-        ParseIntegersError::ParseId(id) => {
-            ErrorBadRequest(format!("Could not parse trackId '{id}'"))
-        }
-        ParseIntegersError::UnmatchedRange(range) => {
+/// * If no such source is registered
+fn api_source(source: Option<&str>) -> Result<ApiSource> {
+    source.map_or_else(
+        || Ok(ApiSource::library()),
+        |source| {
+            ApiSource::try_from(source)
+                .map_err(|_| ErrorBadRequest(format!("Invalid source '{source}'")))
+        },
+    )
+}
+
+/// Fetches the `kind` items listed in `ids` (comma separated, ranges for numeric ids) from
+/// `source`, in the order listed.
+///
+/// # Errors
+///
+/// * If the ids can't be parsed
+/// * If the source has no API for the kind, or an item isn't there
+/// * If fetching the items fails
+pub async fn get_media_items(
+    media_apis: &MediaApis,
+    kind: MediaKind,
+    ids: &str,
+    source: &ApiSource,
+) -> Result<Vec<MediaItem>> {
+    let ids = parse_id_ranges(ids, source).map_err(|e| match e {
+        ParseIdsError::ParseId(id) => ErrorBadRequest(format!("Could not parse id '{id}'")),
+        ParseIdsError::UnmatchedRange(range) => {
             ErrorBadRequest(format!("Unmatched range '{range}'"))
         }
-        ParseIntegersError::RangeTooLarge(range) => {
+        ParseIdsError::RangeTooLarge(range) => {
             ErrorBadRequest(format!("Range too large '{range}'"))
         }
     })?;
 
-    api.tracks(Some(track_ids.as_ref()), None, None, None, None)
-        .await
-        .map_err(|e| ErrorInternalServerError(format!("Failed to get tracks: {e:?}")))?
-        .with_rest_of_items_in_batches()
-        .await
-        .map_err(|e| ErrorInternalServerError(format!("Failed to get tracks: {e:?}")))
+    match kind {
+        MediaKind::Track => {
+            let api = media_apis
+                .music(source)
+                .ok_or_else(|| ErrorBadRequest(format!("Invalid source '{source}'")))?;
+            let tracks = api
+                .tracks(Some(&ids), None, None, None, None)
+                .await
+                .map_err(|e| ErrorInternalServerError(format!("Failed to get tracks: {e:?}")))?
+                .with_rest_of_items_in_batches()
+                .await
+                .map_err(|e| ErrorInternalServerError(format!("Failed to get tracks: {e:?}")))?;
+            ids.iter()
+                .map(|id| {
+                    tracks
+                        .iter()
+                        .find(|track| &track.id == id)
+                        .cloned()
+                        .map(MediaItem::Track)
+                        .ok_or_else(|| ErrorNotFound(format!("Track not found: {id}")))
+                })
+                .collect()
+        }
+        MediaKind::Video => {
+            let mut items = vec![];
+            for id in ids {
+                let media = MediaRef::new(kind, id.clone(), source.clone());
+                let item = media_apis.item(&media).await.map_err(|e| match e {
+                    moosicbox_media_api::Error::ApiNotFound { .. }
+                    | moosicbox_media_api::Error::SourceNotFound(_) => {
+                        ErrorBadRequest(e.to_string())
+                    }
+                    _ => ErrorInternalServerError(format!("Failed to get video {id}: {e:?}")),
+                })?;
+                items.push(item.ok_or_else(|| ErrorNotFound(format!("Video not found: {id}")))?);
+            }
+            Ok(items)
+        }
+    }
 }
 
 /// The playback quality for a request's `format`, `bitrate`, and `compressionLevel`.
@@ -303,6 +353,8 @@ pub struct PlayAlbumQuery {
     pub bitrate: Option<u32>,
     /// The compression level to encode `format` at (FLAC, 0 to 8)
     pub compression_level: Option<u8>,
+    /// The audio quality to fetch the tracks' sources at
+    pub quality: Option<AudioQualityTier>,
     /// API source for the album
     pub source: Option<ApiSource>,
     /// Audio zone ID for multi-room audio
@@ -326,6 +378,7 @@ pub struct PlayAlbumQuery {
             ("format" = Option<AudioFormat>, Query, description = "Audio format to play the tracks in"),
             ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
             ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the tracks' sources at"),
             ("source" = Option<ApiSource>, Query, description = "API source to fetch the tracks from"),
             ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to play from"),
         ),
@@ -374,6 +427,7 @@ pub async fn play_album_endpoint(
                 query.bitrate,
                 query.compression_level,
             )?,
+            MediaQualityRequest::audio_only(query.quality.unwrap_or_default()),
             query
                 .audio_zone_id
                 .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
@@ -384,120 +438,20 @@ pub async fn play_album_endpoint(
     Ok(Json(PlaybackStatus { success: true }))
 }
 
-/// Query parameters for playing a single track.
+/// Query parameters for playing media items (tracks or videos).
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct PlayTrackQuery {
-    /// Session ID to play the track on
+pub struct PlayMediaQuery {
+    /// Session ID to play the items on
     pub session_id: u64,
-    /// Track ID to play
-    pub track_id: i32,
-    /// Seek position in seconds within the track
-    pub seek: Option<f64>,
-    /// Playback volume (0.0 to 1.0)
-    pub volume: Option<f64>,
-    /// Remote host for playback
-    pub host: Option<String>,
-    /// Audio format for playback
-    pub format: Option<AudioFormat>,
-    /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
-    pub bitrate: Option<u32>,
-    /// The compression level to encode `format` at (FLAC, 0 to 8)
-    pub compression_level: Option<u8>,
-    /// API source for the track
-    pub source: Option<ApiSource>,
-    /// Audio zone ID for multi-room audio
-    pub audio_zone_id: Option<u64>,
-}
-
-#[cfg_attr(
-    feature = "openapi", utoipa::path(
-        tags = ["Player"],
-        post,
-        path = "/play/track",
-        description = "Play the given track for the specified host or local player",
-        params(
-            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("sessionId" = Option<u64>, Query, description = "Session ID to play the album on"),
-            ("trackId" = i32, Query, description = "Track ID to play"),
-            ("seek" = Option<f64>, Query, description = "Seek position to begin playback from"),
-            ("volume" = Option<f64>, Query, description = "Volume level to play at"),
-            ("host" = Option<String>, Query, description = "Remote host to fetch track audio from"),
-            ("format" = Option<AudioFormat>, Query, description = "Audio format to play the tracks in"),
-            ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
-            ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
-            ("source" = Option<ApiSource>, Query, description = "API source to fetch the tracks from"),
-            ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to play from"),
-        ),
-        responses(
-            (
-                status = 200,
-                description = "Success message",
-                body = Value,
-            )
-        )
-    )
-)]
-#[post("/play/track")]
-/// Plays a single track for the requested playback target.
-///
-/// # Errors
-///
-/// * If the source does not map to a configured music API
-/// * If the track ID does not resolve to an existing track
-/// * If a player instance cannot be created for the requested host
-/// * If the underlying playback call fails
-pub async fn play_track_endpoint(
-    query: web::Query<PlayTrackQuery>,
-    media_apis: MediaApis,
-    profile: ProfileName,
-) -> Result<Json<PlaybackStatus>> {
-    let music_apis = media_apis.music_apis();
-    let track_id = get_track_or_ids_from_track_id_ranges(
-        &**music_apis
-            .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-            .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-        query.track_id.to_string().as_str(),
-    )
-    .await?
-    .into_iter()
-    .next()
-    .ok_or_else(|| ErrorBadRequest(format!("Invalid trackId '{}'", query.track_id)))?;
-
-    get_player(query.host.as_deref())
-        .await?
-        .play_track(
-            query.session_id,
-            profile.into(),
-            track_id,
-            query.seek,
-            query.volume,
-            playback_quality(
-                query.format.unwrap_or_default(),
-                query.bitrate,
-                query.compression_level,
-            )?,
-            query
-                .audio_zone_id
-                .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
-            Some(DEFAULT_PLAYBACK_RETRY_OPTIONS),
-        )
-        .await?;
-
-    Ok(Json(PlaybackStatus { success: true }))
-}
-
-/// Query parameters for playing multiple tracks.
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayTracksQuery {
-    /// Session ID to play the tracks on
-    pub session_id: u64,
-    /// Comma-separated list of track IDs to play
-    pub track_ids: String,
-    /// Starting track position in the playlist
+    /// What the items are (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// Comma-separated list of the item ids to play (ranges for numeric ids)
+    pub ids: String,
+    /// Starting position in the list
     pub position: Option<u16>,
-    /// Seek position in seconds within the starting track
+    /// Seek position in seconds within the starting item
     pub seek: Option<f64>,
     /// Playback volume (0.0 to 1.0)
     pub volume: Option<f64>,
@@ -509,8 +463,10 @@ pub struct PlayTracksQuery {
     pub bitrate: Option<u32>,
     /// The compression level to encode `format` at (FLAC, 0 to 8)
     pub compression_level: Option<u8>,
-    /// API source for the tracks
-    pub source: Option<ApiSource>,
+    /// The audio quality to fetch the items' sources at
+    pub quality: Option<AudioQualityTier>,
+    /// The source the ids belong to (the library when not given)
+    pub source: Option<String>,
     /// Audio zone ID for multi-room audio
     pub audio_zone_id: Option<u64>,
 }
@@ -519,20 +475,22 @@ pub struct PlayTracksQuery {
     feature = "openapi", utoipa::path(
         tags = ["Player"],
         post,
-        path = "/play/tracks",
-        description = "Play the given tracks for the specified host or local player",
+        path = "/play/media",
+        description = "Play the given media items (tracks or videos, audio only) for the specified host or local player",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("sessionId" = Option<u64>, Query, description = "Session ID to play the album on"),
-            ("trackIds" = String, Query, description = "Comma-separated list of track IDs to play"),
-            ("position" = Option<u16>, Query, description = "Position in the list of tracks to play from"),
+            ("sessionId" = u64, Query, description = "Session ID to play the items on"),
+            ("type" = MediaKind, Query, description = "What the items are"),
+            ("ids" = String, Query, description = "Comma-separated list of item ids to play"),
+            ("position" = Option<u16>, Query, description = "Position in the list of items to play from"),
             ("seek" = Option<f64>, Query, description = "Seek position to begin playback from"),
             ("volume" = Option<f64>, Query, description = "Volume level to play at"),
-            ("host" = Option<String>, Query, description = "Remote host to fetch track audio from"),
-            ("format" = Option<AudioFormat>, Query, description = "Audio format to play the tracks in"),
+            ("host" = Option<String>, Query, description = "Remote host to fetch the items' audio from"),
+            ("format" = Option<AudioFormat>, Query, description = "Audio format to play the items in"),
             ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
             ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
-            ("source" = Option<ApiSource>, Query, description = "API source to fetch the tracks from"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the items' sources at"),
+            ("source" = Option<String>, Query, description = "API source to fetch the items from"),
             ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to play from"),
         ),
         responses(
@@ -544,35 +502,29 @@ pub struct PlayTracksQuery {
         )
     )
 )]
-#[post("/play/tracks")]
-/// Plays multiple tracks for the requested playback target.
+#[post("/play/media")]
+/// Plays media items (tracks or videos) for the requested playback target.
 ///
 /// # Errors
 ///
-/// * If the source does not map to a configured music API
-/// * If one or more track IDs cannot be parsed or resolved
+/// * If the source isn't registered, or has no API for the kind
+/// * If one or more ids cannot be parsed or resolved
 /// * If a player instance cannot be created for the requested host
 /// * If the underlying playback call fails
-pub async fn play_tracks_endpoint(
-    query: web::Query<PlayTracksQuery>,
+pub async fn play_media_endpoint(
+    query: web::Query<PlayMediaQuery>,
     profile: ProfileName,
     media_apis: MediaApis,
 ) -> Result<Json<PlaybackStatus>> {
-    let music_apis = media_apis.music_apis();
-    let track_ids = get_track_or_ids_from_track_id_ranges(
-        &**music_apis
-            .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-            .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-        &query.track_ids,
-    )
-    .await?;
+    let source = api_source(query.source.as_deref())?;
+    let items = get_media_items(&media_apis, query.kind, &query.ids, &source).await?;
 
     get_player(query.host.as_deref())
         .await?
-        .play_tracks(
+        .play_items(
             query.session_id,
             profile.into(),
-            track_ids,
+            items,
             query.position,
             query.seek,
             query.volume,
@@ -581,6 +533,7 @@ pub async fn play_tracks_endpoint(
                 query.bitrate,
                 query.compression_level,
             )?,
+            MediaQualityRequest::audio_only(query.quality.unwrap_or_default()),
             query
                 .audio_zone_id
                 .map(|audio_zone_id| PlaybackTarget::AudioZone { audio_zone_id }),
@@ -701,8 +654,13 @@ pub struct UpdatePlaybackQuery {
     pub volume: Option<f64>,
     /// Remote host for playback
     pub host: Option<String>,
-    /// Comma-separated list of track IDs
-    pub track_ids: Option<String>,
+    /// What the items in `ids` are (`TRACK` or `VIDEO`; tracks when not given)
+    #[serde(rename = "type")]
+    pub kind: Option<MediaKind>,
+    /// Comma-separated list of the queue's item ids
+    pub ids: Option<String>,
+    /// The audio quality to fetch the items' sources at
+    pub quality: Option<AudioQualityTier>,
     /// Audio format for playback
     pub format: Option<AudioFormat>,
     /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
@@ -713,8 +671,8 @@ pub struct UpdatePlaybackQuery {
     pub session_id: Option<u64>,
     /// Audio zone ID for multi-room audio
     pub audio_zone_id: Option<u64>,
-    /// API source for tracks
-    pub source: Option<ApiSource>,
+    /// The source `ids` belong to (the library when not given)
+    pub source: Option<String>,
 }
 
 #[cfg_attr(
@@ -732,13 +690,15 @@ pub struct UpdatePlaybackQuery {
             ("seek" = Option<f64>, Query, description = "Update the 'seek' status on the playback"),
             ("volume" = Option<f64>, Query, description = "Update the 'volume' status on the playback"),
             ("host" = Option<String>, Query, description = "Remote host to fetch track audio from"),
-            ("trackIds" = String, Query, description = "Comma-separated list of track IDs to update the playback with"),
+            ("type" = Option<MediaKind>, Query, description = "What the items in ids are"),
+            ("ids" = Option<String>, Query, description = "Comma-separated list of item ids to update the playback's queue with"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the items' sources at"),
             ("format" = Option<AudioFormat>, Query, description = "Update the 'format' status on the playback"),
             ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
             ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
             ("sessionId" = Option<u64>, Query, description = "Session ID to update the playback for"),
             ("audioZoneId" = Option<u64>, Query, description = "Audio zone ID to update the playback for"),
-            ("source" = Option<ApiSource>, Query, description = "Update the 'source' status on the playback"),
+            ("source" = Option<String>, Query, description = "The source the ids belong to"),
         ),
         responses(
             (
@@ -754,8 +714,8 @@ pub struct UpdatePlaybackQuery {
 ///
 /// # Errors
 ///
-/// * If the source does not map to a configured music API
-/// * If one or more provided track IDs cannot be parsed or resolved
+/// * If the source isn't registered, or has no API for the kind
+/// * If one or more provided ids cannot be parsed or resolved
 /// * If a player instance cannot be created for the requested host
 /// * If the underlying playback update call fails
 pub async fn update_playback_endpoint(
@@ -763,17 +723,9 @@ pub async fn update_playback_endpoint(
     profile: ProfileName,
     media_apis: MediaApis,
 ) -> Result<Json<PlaybackStatus>> {
-    let music_apis = media_apis.music_apis();
-    let track_ids = if let Some(track_ids) = &query.track_ids {
-        Some(
-            get_track_or_ids_from_track_id_ranges(
-                &**music_apis
-                    .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-                    .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-                track_ids,
-            )
-            .await?,
-        )
+    let items = if let Some(ids) = &query.ids {
+        let source = api_source(query.source.as_deref())?;
+        Some(get_media_items(&media_apis, query.kind.unwrap_or_default(), ids, &source).await?)
     } else {
         None
     };
@@ -788,11 +740,12 @@ pub async fn update_playback_endpoint(
             query.position,
             query.seek,
             query.volume,
-            track_ids,
+            items,
             query
                 .format
                 .map(|format| playback_quality(format, query.bitrate, query.compression_level))
                 .transpose()?,
+            query.quality.map(MediaQualityRequest::audio_only),
             query.session_id,
             Some(profile.into()),
             query

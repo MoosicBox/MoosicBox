@@ -9,10 +9,12 @@
 //! device's clock reports exactly what is audible through `TrackStarted`, `Progress`, and
 //! `TrackEnded` events.
 //!
-//! [`track_opener`] turns a [`Track`] into a track pipeline the sequencer can open at any
-//! position: the local file, an in-process transcode for a playback quality other than the
-//! source's (D12, without the legacy byte re-muxing, K18), or the server's stream, where a
-//! position is a server time seek.
+//! [`media_opener`] turns a [`MediaItem`] (a track or a video) into a track pipeline the
+//! sequencer can open at any position: the local file of a local track, an in-process
+//! transcode for a playback quality other than the source's (D12, without the legacy byte
+//! re-muxing, K18), or the server's stream (`/files/media`, its source resolved at the
+//! session's quality request, audio only), where a position is a server time seek. A
+//! video's audio is demuxed out of its container.
 
 use std::{sync::Arc, time::Duration};
 
@@ -26,10 +28,9 @@ use moosicbox_audio_pipeline::{
     models::{ChannelLayout, OutputFormat, SampleFormat, StreamSpec},
     nodes::{SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener},
 };
-use moosicbox_music_api::models::{
-    AudioQualityTier, ContainerFormat, MediaQualityRequest, StreamFormat,
-};
-use moosicbox_music_models::{AudioFormat, PlaybackQuality, Track};
+use moosicbox_media_models::{MediaItem, Playable as _};
+use moosicbox_music_api::models::{ContainerFormat, MediaQualityRequest, StreamFormat};
+use moosicbox_music_models::{AudioFormat, PlaybackQuality, TrackApiSource};
 use symphonia::core::formats::probe::Hint;
 
 use crate::PlayerSource;
@@ -319,28 +320,36 @@ impl PlaybackSession {
     }
 }
 
-/// Where a track's audio comes from.
+/// Where an item's audio comes from.
 #[derive(Debug, Clone)]
 pub enum TrackLocation {
     /// A local file.
     File(String),
     /// A server stream (`seek` appended for positions) with its request headers.
     Stream {
-        /// The track URL.
+        /// The item's URL.
         url: String,
         /// Request headers (profile, authentication).
         headers: Vec<(String, String)>,
+        /// Its length in bytes, when the server says (the source passed through as it is):
+        /// a container whose index is at its end (MP4) is read from there.
+        len: Option<u64>,
     },
 }
 
-/// The sample rate `track` plays at in `quality`: its own rate when its audio is played as
-/// is, `None` (the device's default) when it is transcoded, or its rate is unknown.
+/// The sample rate `item` plays at in `quality`.
+///
+/// That's its own rate when its audio is played as is, `None` (the device's default) when
+/// it is transcoded, or its rate is unknown (as a video's is until its source is resolved).
 #[must_use]
-pub fn playback_rate(track: &Track, quality: PlaybackQuality) -> Option<u32> {
+pub fn playback_rate(item: &MediaItem, quality: PlaybackQuality) -> Option<u32> {
     if quality_format(quality).is_some() {
         return None;
     }
-    track.sample_rate.filter(|rate| *rate > 0)
+    item.stream_format()
+        .and_then(|format| format.audio)
+        .and_then(|audio| audio.sample_rate)
+        .filter(|rate| *rate > 0)
 }
 
 /// The pipeline output format for a playback quality other than the source's, with its
@@ -387,11 +396,12 @@ fn encoded_extension(format: AudioFormat) -> Option<&'static str> {
     ContainerFormat::of_encoded(format).and_then(ContainerFormat::extension)
 }
 
-/// The probe hint for what the server serves: the source file's container when it's
-/// passed through, else the container the server's encoder writes (a time seek asked
-/// for as the source format is a transcode to that format).
+/// The probe hint for what the server serves: the source's container when it's passed
+/// through, else the container the server's encoder writes (a time seek asked for as the
+/// source format is a transcode to the nearest format it has an encoder for, so Opus in
+/// `WebM` comes as Ogg Opus).
 fn served_extension(
-    source_format: Option<AudioFormat>,
+    source_format: Option<&StreamFormat>,
     format: AudioFormat,
     start: Duration,
 ) -> Option<&'static str> {
@@ -400,10 +410,11 @@ fn served_extension(
     }
     let source_format = source_format?;
     if start.is_zero() {
-        StreamFormat::from_audio_format(source_format)
-            .and_then(|format| format.container.extension())
+        source_format.container.extension()
     } else {
-        encoded_extension(source_format)
+        source_format
+            .nearest_audio_format()
+            .and_then(encoded_extension)
     }
 }
 
@@ -416,7 +427,7 @@ fn hint_for(extension: Option<&str>) -> Hint {
 }
 
 /// Opens `location` from `start` as a track pipeline: decoded at `quality` (the source's
-/// own when its format is `Source` or matches).
+/// own when its format is `Source` or passes through as it).
 ///
 /// # Errors
 ///
@@ -424,7 +435,7 @@ fn hint_for(extension: Option<&str>) -> Hint {
 ///   is not in this build
 pub fn open_track(
     location: &TrackLocation,
-    source_format: Option<AudioFormat>,
+    source_format: Option<StreamFormat>,
     quality: PlaybackQuality,
     decode: DecodeOptions,
     start: Duration,
@@ -441,7 +452,7 @@ pub fn open_track(
 ///   is not in this build
 pub fn open_track_with_telemetry(
     location: &TrackLocation,
-    source_format: Option<AudioFormat>,
+    source_format: Option<StreamFormat>,
     quality: PlaybackQuality,
     decode: DecodeOptions,
     start: Duration,
@@ -460,7 +471,7 @@ pub fn open_track_with_telemetry(
                 PipelineBuilder::new(StartAt::new(SymphoniaDemuxer::open(path)?, start));
             builder.push(SymphoniaDecoder::new(decode));
             let transcode = quality.format != AudioFormat::Source
-                && source_format.is_none_or(|format| !quality.passes_through(format));
+                && source_format.is_none_or(|format| !format.passes_through(&quality));
             if transcode {
                 // Hear the file at another quality: decode, encode, decode, in process.
                 let output = quality_format(quality).ok_or_else(|| {
@@ -478,7 +489,7 @@ pub fn open_track_with_telemetry(
             }
             TrackFeed::start(builder, FEED_FRAMES)
         }
-        TrackLocation::Stream { url, headers } => {
+        TrackLocation::Stream { url, headers, len } => {
             use moosicbox_stream_utils::http_range_source::{HeaderHttpFetcher, HttpRangeSource};
 
             if let Some(telemetry) = &telemetry
@@ -496,14 +507,19 @@ pub fn open_track_with_telemetry(
             if let Some(telemetry) = &telemetry {
                 fetcher = fetcher.with_telemetry(Arc::clone(telemetry));
             }
-            let mut source = HttpRangeSource::with_fetcher(url, None, fetcher)
+            let len = if start.is_zero() { *len } else { None };
+            let mut source = HttpRangeSource::with_fetcher(url, len, fetcher)
                 .with_max_reconnects(3)
                 .with_cache_limit(64 * 1024 * 1024);
             if let Some(telemetry) = telemetry {
                 source = source.with_telemetry(telemetry);
             }
             let mut builder = PipelineBuilder::new_async(source);
-            let hint = hint_for(served_extension(source_format, quality.format, start));
+            let hint = hint_for(served_extension(
+                source_format.as_ref(),
+                quality.format,
+                start,
+            ));
             builder.reader(256 * 1024, move |reader| {
                 SymphoniaDemuxer::from_reader(reader, hint)
             });
@@ -513,15 +529,18 @@ pub fn open_track_with_telemetry(
     }
 }
 
-/// How the player reaches its tracks.
+/// How the player reaches its items.
 #[derive(Debug, Clone)]
 pub struct TrackContext {
     /// Local files or server streams.
     pub playback_type: crate::PlaybackType,
     /// The server, for streams.
     pub player_source: PlayerSource,
-    /// The quality to play at.
+    /// The quality to play at (what the server transcodes to).
     pub quality: PlaybackQuality,
+    /// The quality the server resolves each item's source at (see
+    /// [`crate::Playback::source_quality`]).
+    pub media_quality: MediaQualityRequest,
     /// Decoder settings.
     pub decode: DecodeOptions,
     /// The async runtime remote tracks are fetched on.
@@ -532,60 +551,94 @@ pub struct TrackContext {
     >,
 }
 
-/// The sequencer entry for `track` (tagged `tag`, starting at `start`).
+/// The sequencer entry for `item` (tagged `tag`, starting at `start`).
 #[must_use]
 pub fn sequenced(
-    track: &Track,
+    item: &MediaItem,
     tag: moosicbox_audio_pipeline::models::TrackTag,
     start: Duration,
-    previous: Option<&Track>,
+    previous: Option<&MediaItem>,
     context: &TrackContext,
 ) -> SequencedTrack {
     SequencedTrack {
         tag,
         start,
-        open: track_opener(track.clone(), context.clone()),
+        open: media_opener(item.clone(), context.clone()),
         // A continuous album stays gapless: no crossfade between its consecutive tracks.
-        crossfade_into: previous.is_none_or(|previous| previous.album_id != track.album_id),
+        crossfade_into: !previous.is_some_and(|previous| same_album(previous, item)),
     }
 }
 
-/// Opens `track` at any position (see [`open_track`]), resolving where it is from the
-/// playback type: the local file for local tracks played as files, otherwise the server
-/// stream.
+/// Whether `a` and `b` are tracks of one album.
+fn same_album(a: &MediaItem, b: &MediaItem) -> bool {
+    match (a, b) {
+        (MediaItem::Track(a), MediaItem::Track(b)) => a.album_id == b.album_id,
+        _ => false,
+    }
+}
+
+/// The local file `item`'s bytes are in, if they are local.
+///
+/// That's a library track scanned from a file. Videos have no local files (local video is a
+/// later spec), so even a library video streams from the source it was added from.
 #[must_use]
-pub fn track_opener(track: Track, context: TrackContext) -> TrackOpener {
+pub fn local_file(item: &MediaItem) -> Option<&str> {
+    match item {
+        MediaItem::Track(track) if matches!(track.track_source, TrackApiSource::Local) => {
+            track.file.as_deref()
+        }
+        MediaItem::Track(_) | MediaItem::Video(_) => None,
+    }
+}
+
+/// Opens `item` at any position (see [`open_track`]).
+///
+/// Where it is comes from its origin and the playback type: the local file of a local item
+/// played as files, otherwise the server stream of its source resolved at the context's
+/// quality request.
+#[must_use]
+pub fn media_opener(item: MediaItem, context: TrackContext) -> TrackOpener {
     Arc::new(move |start| {
-        let local_file = matches!(
-            context.playback_type,
-            crate::PlaybackType::File | crate::PlaybackType::Default
-        ) && matches!(
-            track.track_source,
-            moosicbox_music_models::TrackApiSource::Local
-        ) && track.file.is_some();
-        let location = if local_file {
-            TrackLocation::File(track.file.clone().unwrap_or_default())
+        let file = local_file(&item).filter(|_| {
+            matches!(
+                context.playback_type,
+                crate::PlaybackType::File | crate::PlaybackType::Default
+            )
+        });
+        let location = if let Some(file) = file {
+            TrackLocation::File(file.to_string())
         } else {
             let (url, headers) = context
                 .runtime
-                .block_on(crate::get_track_url(
-                    &track.id,
-                    &track.api_source,
+                .block_on(crate::get_media_url(
+                    &item.media_ref(),
                     &context.player_source,
                     context.quality,
-                    MediaQualityRequest::audio_only(AudioQualityTier::Highest),
+                    context.media_quality,
                     false,
                 ))
                 .map_err(|error| PipelineError::new(ErrorKind::Io, error.to_string()))?;
-            TrackLocation::Stream {
-                url,
-                headers: headers.unwrap_or_default().into_iter().collect(),
-            }
+            let headers = headers.unwrap_or_default().into_iter().collect::<Vec<_>>();
+            // Passed through, the source is the server's resource, of a known length;
+            // a transcode or a time seek is streamed without one
+            let len = if context.quality.format == AudioFormat::Source && start.is_zero() {
+                context
+                    .runtime
+                    .block_on(moosicbox_stream_utils::http_fetcher::probe_resource_len(
+                        &url, &headers,
+                    ))
+                    .inspect_err(|error| log::debug!("No length for {url}: {error}"))
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            TrackLocation::Stream { url, headers, len }
         };
         let _runtime = context.runtime.enter();
         open_track_with_telemetry(
             &location,
-            track.format,
+            item.stream_format(),
             context.quality,
             context.decode,
             start,
@@ -597,6 +650,8 @@ pub fn track_opener(track: Track, context: TrackContext) -> TrackOpener {
 #[cfg(all(test, feature = "format-flac", feature = "format-mp3"))]
 mod tests {
     use moosicbox_audio_pipeline::models::{Codec, RateControl};
+    use moosicbox_music_models::Track;
+    use moosicbox_video_models::Video;
 
     use super::*;
 
@@ -611,19 +666,21 @@ mod tests {
     fn streams_are_probed_as_what_the_server_serves() {
         let zero = Duration::ZERO;
         let later = Duration::from_secs(5);
+        let flac = StreamFormat::from_audio_format(AudioFormat::Flac).unwrap();
+        let mp3 = StreamFormat::from_audio_format(AudioFormat::Mp3).unwrap();
         // A transcode: the encoder's container.
         assert_eq!(
-            served_extension(Some(AudioFormat::Flac), AudioFormat::Mp3, zero),
+            served_extension(Some(&flac), AudioFormat::Mp3, zero),
             Some("mp3")
         );
         // Passed through: the source's own container.
         assert_eq!(
-            served_extension(Some(AudioFormat::Flac), AudioFormat::Source, zero),
+            served_extension(Some(&flac), AudioFormat::Source, zero),
             Some("flac")
         );
         // A time seek on the source format is a transcode to it.
         assert_eq!(
-            served_extension(Some(AudioFormat::Mp3), AudioFormat::Source, later),
+            served_extension(Some(&mp3), AudioFormat::Source, later),
             Some("mp3")
         );
         // Nothing known: no hint, the probe sniffs the stream.
@@ -657,16 +714,77 @@ mod tests {
 
     #[test]
     fn a_track_plays_at_its_own_rate_unless_transcoded() {
-        let track = Track {
+        let track = MediaItem::Track(Track {
+            format: Some(AudioFormat::Flac),
             sample_rate: Some(96_000),
             ..Track::default()
-        };
+        });
         let source = PlaybackQuality::new(AudioFormat::Source);
         assert_eq!(playback_rate(&track, source), Some(96_000));
         assert_eq!(
             playback_rate(&track, PlaybackQuality::new(AudioFormat::Mp3)),
             None
         );
-        assert_eq!(playback_rate(&Track::default(), source), None);
+        assert_eq!(
+            playback_rate(&MediaItem::Track(Track::default()), source),
+            None
+        );
+        // A video's rate is its source's, unknown until it's resolved
+        assert_eq!(
+            playback_rate(&MediaItem::Video(Video::default()), source),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_local_track_plays_from_its_file() {
+        let local = MediaItem::Track(Track {
+            file: Some("/music/a.flac".to_string()),
+            track_source: TrackApiSource::Local,
+            ..Track::default()
+        });
+        assert_eq!(local_file(&local), Some("/music/a.flac"));
+        // Added from a source: streamed from it
+        let added = MediaItem::Track(Track {
+            file: Some("/music/a.flac".to_string()),
+            track_source: TrackApiSource::Api(moosicbox_music_models::ApiSource::library()),
+            ..Track::default()
+        });
+        assert_eq!(local_file(&added), None);
+        // Videos have no local files, even in the library
+        assert_eq!(local_file(&MediaItem::Video(Video::default())), None);
+    }
+
+    #[test]
+    fn only_tracks_of_one_album_are_kept_gapless() {
+        let track = |album: u64| {
+            MediaItem::Track(Track {
+                album_id: album.into(),
+                ..Track::default()
+            })
+        };
+        let video = MediaItem::Video(Video::default());
+        assert!(same_album(&track(1), &track(1)));
+        assert!(!same_album(&track(1), &track(2)));
+        assert!(!same_album(&track(1), &video));
+        assert!(!same_album(&video, &video));
+    }
+
+    #[test]
+    fn a_video_source_passed_through_is_probed_as_its_container() {
+        use moosicbox_music_api::models::{AudioCodec, VideoCodec, VideoStreamInfo};
+
+        let webm = StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus)
+            .with_video(VideoStreamInfo::new(VideoCodec::Vp9));
+        assert_eq!(
+            served_extension(Some(&webm), AudioFormat::Source, Duration::ZERO),
+            Some("webm")
+        );
+        // Seeked, it's transcoded to Ogg Opus
+        #[cfg(feature = "format-opus")]
+        assert_eq!(
+            served_extension(Some(&webm), AudioFormat::Source, Duration::from_secs(1)),
+            Some("ogg")
+        );
     }
 }

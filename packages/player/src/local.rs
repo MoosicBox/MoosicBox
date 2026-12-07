@@ -22,7 +22,9 @@ use std::{
 use async_trait::async_trait;
 use moosicbox_audio_output::AudioOutputInfo;
 use moosicbox_audio_pipeline::models::{PipelineEvent, TrackTag};
-use moosicbox_music_models::{PlaybackQuality, id::Id};
+use moosicbox_media_models::{MediaItem, Playable as _};
+use moosicbox_music_api::models::{MediaQualityRequest, MediaRef};
+use moosicbox_music_models::PlaybackQuality;
 use moosicbox_session::models::UpdateSession;
 use switchy_async::{sync::watch, util::CancellationToken};
 
@@ -55,8 +57,9 @@ struct Queued {
     generation: u64,
     playback_id: u64,
     first: u16,
-    track_ids: Vec<Id>,
+    items: Vec<MediaRef>,
     quality: PlaybackQuality,
+    media_quality: MediaQualityRequest,
 }
 
 struct Shared {
@@ -150,14 +153,17 @@ impl Player for LocalPlayer {
         let seek = seek.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
 
         let queued = lock(&self.shared.queued).clone();
-        // Queued at another quality, the tracks are streamed again at the new one
+        // Queued at another quality, the items are streamed again at the new one
         let in_queue = queued.as_ref().is_some_and(|queued| {
-            (queued.playback_id, queued.quality) == (playback.id, playback.quality)
+            (queued.playback_id, queued.quality, queued.media_quality)
+                == (playback.id, playback.quality, playback.source_quality())
                 && position >= queued.first
-                && playback.tracks[usize::from(position)..]
+                && playback.items[usize::from(position)..]
                     .iter()
-                    .map(|track| &track.id)
-                    .eq(queued.track_ids[usize::from(position - queued.first)..].iter())
+                    .map(MediaItem::media_ref)
+                    .eq(queued.items[usize::from(position - queued.first)..]
+                        .iter()
+                        .cloned())
         });
         let generation = queued.as_ref().map_or(0, |queued| queued.generation);
         let wanted = tag(generation, position);
@@ -186,11 +192,10 @@ impl Player for LocalPlayer {
                 session.resume();
             }
             (_, seek) => {
-                // Its outputs opened at the first track's rate, to play it unresampled
+                // Its outputs opened at the first item's rate, to play it unresampled
                 let rate = playback
-                    .tracks
-                    .get(usize::from(position))
-                    .and_then(|track| playback_rate(track, playback.quality));
+                    .current_item()
+                    .and_then(|item| playback_rate(item, playback.quality));
                 let session = self.session_at(rate).await?;
                 self.queue(&session, &playback, seek.unwrap_or_default())
                     .await?;
@@ -567,27 +572,29 @@ impl LocalPlayer {
             playback_type: self.playback_type,
             player_source: self.source.clone(),
             quality: playback.quality,
+            media_quality: playback.source_quality(),
             decode: self.decode_options,
             runtime: switchy_async::runtime::Handle::current(),
             telemetry: Some(Arc::clone(&self.shared.http_telemetry)),
         };
-        let upcoming = &playback.tracks[usize::from(first)..];
+        let upcoming = &playback.items[usize::from(first)..];
         let tracks = upcoming
             .iter()
             .enumerate()
-            .map(|(offset, track)| {
+            .map(|(offset, item)| {
                 let position = first + u16::try_from(offset).unwrap_or(u16::MAX);
                 let from = if offset == 0 { start } else { Duration::ZERO };
                 let previous = offset.checked_sub(1).map(|offset| &upcoming[offset]);
-                sequenced(track, tag(generation, position), from, previous, &context)
+                sequenced(item, tag(generation, position), from, previous, &context)
             })
             .collect();
         lock(&self.shared.queued).replace(Queued {
             generation,
             playback_id: playback.id,
             first,
-            track_ids: upcoming.iter().map(|track| track.id.clone()).collect(),
+            items: upcoming.iter().map(MediaItem::media_ref).collect(),
             quality: playback.quality,
+            media_quality: playback.source_quality(),
         });
         self.shared.status.send_modify(|status| {
             status.ended.clear();

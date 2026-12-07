@@ -302,7 +302,8 @@ pub struct UpdateSession {
 impl UpdateSession {
     /// Checks if any playback-related fields have been updated.
     ///
-    /// Returns `true` if any playback field (play, stop, active, playing, position, volume, seek, or playlist) is set.
+    /// Returns `true` if any playback field (play, stop, active, playing, position, volume,
+    /// seek, playlist, repeat, or the media quality the players resolve sources at) is set.
     #[must_use]
     pub const fn playback_updated(&self) -> bool {
         self.play.is_some()
@@ -314,6 +315,7 @@ impl UpdateSession {
             || self.seek.is_some()
             || self.playlist.is_some()
             || self.repeat.is_some()
+            || self.media_quality.is_some()
     }
 }
 

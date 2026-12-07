@@ -20,21 +20,21 @@ use async_trait::async_trait;
 use flume::{Receiver, Sender, unbounded};
 use moosicbox_async_service::CancellationToken;
 use moosicbox_audio_output::{AudioOutputInfo, ChannelLayout, SampleFormat, StreamSpec};
-use moosicbox_music_api::{
-    SourceToMusicApi,
-    models::{AudioQualityTier, MediaQualityRequest},
-};
+use moosicbox_media_models::{ArtworkRef, MediaItem, Playable as _};
+use moosicbox_music_api::{SourceToMusicApi, models::StreamFormat};
+use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 use moosicbox_session::models::UpdateSession;
 use rupnp::{Device, Service};
 use switchy_async::sync::RwLock as AsyncRwLock;
 
 use moosicbox_player::{
     ApiPlaybackStatus, Playback, PlaybackHandler, PlaybackRetryOptions, Player, PlayerError,
-    PlayerSource, get_track_url, send_playback_event, trigger_playback_event,
+    PlayerSource, get_media_url, send_playback_event, trigger_playback_event,
 };
 
 use switchy_upnp::{
-    get_current_uri, get_transport_info, pause, play, seek as upnp_seek, set_av_transport_uri, stop,
+    DidlItem, get_current_uri, get_transport_info, pause, play, seek as upnp_seek,
+    set_av_transport_uri, stop,
 };
 
 use crate::listener::Handle;
@@ -431,6 +431,7 @@ impl UpnpPlayer {
                 None,
                 None,
                 None,
+                None,
                 true,
                 None,
             )
@@ -445,20 +446,22 @@ impl UpnpPlayer {
             return Err(PlayerError::NoPlayersPlaying);
         };
 
-        let track = &playback.tracks[playback.position as usize];
-        let track_id = &track.id;
+        let item = playback
+            .current_item()
+            .ok_or(PlayerError::PositionOutOfBounds(playback.position))?;
+        let media = item.media_ref();
         log::info!(
-            "update_av_transport: Updating UPnP AV Transport URI: {} {:?} {track:?}",
-            track_id,
+            "update_av_transport: Updating UPnP AV Transport URI: {media} {:?}",
             playback.abort,
         );
+        let source_format = item.stream_format();
+        let quality = renderer_quality(source_format.as_ref(), playback.quality);
 
-        let (transport_uri, _) = get_track_url(
-            track_id,
-            &track.api_source,
+        let (transport_uri, _) = get_media_url(
+            &media,
             &self.source,
-            playback.quality,
-            MediaQualityRequest::audio_only(AudioQualityTier::Highest),
+            quality,
+            playback.source_quality(),
             true,
         )
         .await?;
@@ -470,14 +473,13 @@ impl UpnpPlayer {
 
         log::debug!("update_av_transport: Set transport_uri={transport_uri}");
         // Describe the bytes the renderer will actually get (spec/audio-pipeline D15).
-        let (mime_type, features) = served_format(track.format, playback.quality);
+        let (mime_type, features) = served_format(source_format.as_ref(), quality);
 
-        let (local_transport_uri, headers) = get_track_url(
-            track_id,
-            &track.api_source,
+        let (local_transport_uri, headers) = get_media_url(
+            &media,
             &self.source,
-            playback.quality,
-            MediaQualityRequest::audio_only(AudioQualityTier::Highest),
+            quality,
+            playback.source_quality(),
             false,
         )
         .await?;
@@ -485,12 +487,7 @@ impl UpnpPlayer {
         // The size, only when the server states it exactly (a passthrough, or a transcode
         // with a fixed byte layout or a completed shared run).
         let size = exact_size(&local_transport_uri, headers).await;
-        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-        let duration = track.duration.ceil() as u32;
-        let title = track.title.clone();
-        let artist = track.artist.clone();
-        let album = track.album.clone();
-        let track_number = track.number;
+        let didl = didl_item(item, &transport_uri);
 
         set_av_transport_uri(
             &self.service,
@@ -499,12 +496,7 @@ impl UpnpPlayer {
             &transport_uri,
             &mime_type,
             Some(features.as_str()),
-            Some(title.as_str()),
-            Some(artist.as_str()),
-            Some(artist.as_str()),
-            Some(album.as_str()),
-            Some(track_number),
-            Some(duration),
+            &didl,
             size,
         )
         .await
@@ -739,24 +731,97 @@ fn is_same_uri(handed: &str, reported: &str) -> bool {
     reported == handed || reported == xml::escape::escape_str_attribute(handed)
 }
 
+/// The quality a renderer is served `source` at: `quality`, except that a source the
+/// catalog doesn't describe as audio a renderer plays (a video, whose source picks its
+/// container on resolution, or anything holding video) is transcoded to FLAC rather than
+/// passed through, so the renderer is never handed a video container.
+fn renderer_quality(source: Option<&StreamFormat>, quality: PlaybackQuality) -> PlaybackQuality {
+    let audio_only = source.is_some_and(|source| !source.has_video());
+    if quality.format != AudioFormat::Source || audio_only {
+        return quality;
+    }
+    "FLAC"
+        .parse::<AudioFormat>()
+        .map_or(quality, |flac| PlaybackQuality {
+            format: flac,
+            ..quality
+        })
+}
+
+/// The `DIDL-Lite` metadata a renderer shows for `item`, from what it plays as: its title,
+/// its subtitle (a track's artist, a video's channel) as creator and artist, its album and
+/// number when it's a track, its length, and its artwork (a thumbnail as it is, an album
+/// cover from the server that serves `transport_uri`).
+fn didl_item(item: &MediaItem, transport_uri: &str) -> DidlItem {
+    let (album, original_track_number) = match item {
+        MediaItem::Track(track) => (Some(track.album.clone()), Some(track.number)),
+        MediaItem::Video(_) => (None, None),
+    };
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    let duration = item.duration().ceil() as u32;
+    DidlItem {
+        title: Some(item.title().to_string()),
+        creator: item.subtitle().map(ToString::to_string),
+        artist: item.subtitle().map(ToString::to_string),
+        album: album.filter(|album| !album.is_empty()),
+        original_track_number,
+        duration: Some(duration),
+        album_art_uri: item
+            .artwork()
+            .and_then(|artwork| artwork_uri(&artwork, transport_uri)),
+    }
+}
+
+/// Where a renderer fetches `artwork`: a thumbnail's own URL, or an album's cover from the
+/// server serving `transport_uri` (`/files/albums/{id}/{size}`, with the same profile).
+fn artwork_uri(artwork: &ArtworkRef, transport_uri: &str) -> Option<String> {
+    match artwork {
+        ArtworkRef::Image(thumbnail) => Some(thumbnail.url.clone()),
+        ArtworkRef::AlbumCover {
+            album_id,
+            api_source,
+        } => {
+            let (base, query) = transport_uri.split_once("/files/")?;
+            let query = query.split_once('?').map_or("", |(_, query)| query);
+            let profile = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("moosicboxProfile="));
+            let mut uri = format!("{base}/files/albums/{album_id}/600x600");
+            let mut params = vec![];
+            if !api_source.is_library() {
+                params.push(format!("source={api_source}"));
+            }
+            if let Some(profile) = profile {
+                params.push(format!("moosicboxProfile={profile}"));
+            }
+            if !params.is_empty() {
+                uri.push('?');
+                uri.push_str(&params.join("&"));
+            }
+            Some(uri)
+        }
+    }
+}
+
 /// The MIME type and DLNA features (`protocolInfo`'s fourth field) of what the server serves
-/// for a track in `source` played at `quality`: the source file itself, or its transcode (a
-/// source already in the format is re-encoded when a bitrate is asked for).
-fn served_format(
-    source: Option<moosicbox_music_models::AudioFormat>,
-    quality: moosicbox_music_models::PlaybackQuality,
-) -> (String, String) {
+/// for an item whose source is `source` played at `quality`: the source itself, or its
+/// transcode (a source already in the format is re-encoded when a bitrate is asked for).
+fn served_format(source: Option<&StreamFormat>, quality: PlaybackQuality) -> (String, String) {
     const FLAGS: &str = "01700000000000000000000000000000";
-    let passthrough = quality.format == moosicbox_music_models::AudioFormat::Source
-        || source.is_some_and(|source| quality.passes_through(source));
-    let source = source.map(|format| format.as_ref().to_string());
+    let passthrough = quality.format == AudioFormat::Source
+        || source.is_some_and(|source| source.passes_through(&quality));
+    let content_type = source.and_then(StreamFormat::content_type);
+    let source = source
+        .and_then(StreamFormat::as_audio_format)
+        .map(|format| format.as_ref().to_string());
     let quality = quality.format.as_ref();
     let (mime_type, profile) = if passthrough {
         match source.as_deref() {
             Some("MP3") => ("audio/mpeg", Some("MP3")),
             Some("AAC") => ("audio/mp4", None),
             Some("OPUS") => ("audio/ogg", None),
-            _ => ("audio/flac", None),
+            // Its own container's type (audio/webm, audio/mp4, ...)
+            _ => (content_type.unwrap_or("audio/flac"), None),
         }
     } else {
         match quality {
@@ -799,17 +864,24 @@ async fn exact_size(url: &str, headers: Option<BTreeMap<String, String>>) -> Opt
 
 #[cfg(test)]
 mod served_format_tests {
+    use moosicbox_media_models::ArtworkRef;
+    use moosicbox_music_api::models::{AudioCodec, ContainerFormat, VideoCodec, VideoStreamInfo};
+    use moosicbox_music_models::{ApiSource, Track};
+    use moosicbox_video_models::{ChannelRef, Thumbnail, Video};
+
     use super::*;
+
+    fn stream(format: AudioFormat) -> Option<StreamFormat> {
+        StreamFormat::from_audio_format(format)
+    }
 
     #[test]
     fn didl_describes_what_is_served() {
-        let format = |name: &str| name.parse::<moosicbox_music_models::AudioFormat>().ok();
-        let flac = format("FLAC");
-        let source = moosicbox_music_models::PlaybackQuality::new(
-            moosicbox_music_models::AudioFormat::Source,
-        );
+        let format = |name: &str| name.parse::<AudioFormat>().ok();
+        let flac = format("FLAC").and_then(stream);
+        let source = PlaybackQuality::new(AudioFormat::Source);
         // A FLAC file passed through: its own type, time and byte seek, not converted.
-        let (mime, features) = served_format(flac, source);
+        let (mime, features) = served_format(flac.as_ref(), source);
         assert_eq!(mime, "audio/flac");
         assert!(
             features.starts_with("DLNA.ORG_OP=11;DLNA.ORG_CI=0;"),
@@ -817,7 +889,7 @@ mod served_format_tests {
         );
         if let Some(mp3) = format("MP3") {
             // FLAC to MP3: a fixed byte layout, so byte seek too; converted.
-            let (mime, features) = served_format(flac, mp3.into());
+            let (mime, features) = served_format(flac.as_ref(), mp3.into());
             assert_eq!(mime, "audio/mpeg");
             assert!(
                 features.starts_with("DLNA.ORG_PN=MP3;DLNA.ORG_OP=11;DLNA.ORG_CI=1;"),
@@ -826,24 +898,152 @@ mod served_format_tests {
         }
         if let Some(aac) = format("AAC") {
             // An AAC transcode is ADTS, time seek only.
-            let (mime, features) = served_format(flac, aac.into());
+            let (mime, features) = served_format(flac.as_ref(), aac.into());
             assert_eq!(mime, "audio/aac");
             assert!(
                 features.starts_with("DLNA.ORG_OP=10;DLNA.ORG_CI=1;"),
                 "{features}"
             );
             // An AAC file at a chosen bitrate is re-encoded, not passed through.
-            let quality = moosicbox_music_models::PlaybackQuality::new(aac).with_bitrate(Some(128));
-            let (mime, features) = served_format(Some(quality.format), quality);
+            let quality = PlaybackQuality::new(aac).with_bitrate(Some(128));
+            let (mime, features) = served_format(stream(aac).as_ref(), quality);
             assert_eq!(mime, "audio/aac");
             assert!(
                 features.starts_with("DLNA.ORG_OP=10;DLNA.ORG_CI=1;"),
                 "{features}"
             );
             // Without one it is the file itself.
-            let (mime, _) = served_format(Some(quality.format), quality.format.into());
+            let (mime, _) = served_format(stream(aac).as_ref(), quality.format.into());
             assert_eq!(mime, "audio/mp4");
         }
+        // Opus in WebM passed through is its own container's type
+        let webm = StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus);
+        let (mime, _) = served_format(Some(&webm), source);
+        assert_eq!(mime, "audio/webm");
+    }
+
+    #[test]
+    fn a_renderer_is_never_handed_a_video_container() {
+        let source = PlaybackQuality::new(AudioFormat::Source);
+        let flac = "FLAC".parse::<AudioFormat>().ok();
+        let transcoded = flac.unwrap_or(AudioFormat::Source);
+        // A video's source is picked on resolution: transcoded
+        assert_eq!(renderer_quality(None, source).format, transcoded);
+        // A source holding video: transcoded
+        let video = StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac)
+            .with_video(VideoStreamInfo::new(VideoCodec::H264));
+        assert_eq!(renderer_quality(Some(&video), source).format, transcoded);
+        // An audio source passes through
+        let audio = StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac);
+        assert_eq!(
+            renderer_quality(Some(&audio), source).format,
+            AudioFormat::Source
+        );
+        // A format asked for is kept
+        if let Ok(mp3) = "MP3".parse::<AudioFormat>() {
+            assert_eq!(renderer_quality(None, mp3.into()).format, mp3);
+        }
+    }
+
+    const URI: &str = "http://192.168.1.2:8001/files/media?type=TRACK&id=1&quality=HIGHEST&moosicboxProfile=master";
+
+    #[test]
+    fn a_videos_didl_has_its_channel_and_thumbnail() {
+        let tube = ApiSource::register("UpnpTube", "Upnp Tube");
+        let video = MediaItem::Video(Video {
+            title: "A video".to_string(),
+            duration: 61.2,
+            channel: Some(ChannelRef {
+                id: "chan".into(),
+                name: "The Channel".to_string(),
+            }),
+            thumbnails: vec![Thumbnail {
+                url: "https://img.example/a.jpg".to_string(),
+                width: Some(480),
+                height: Some(360),
+            }],
+            api_source: tube,
+            ..Video::default()
+        });
+
+        assert_eq!(
+            didl_item(&video, URI),
+            DidlItem {
+                title: Some("A video".to_string()),
+                creator: Some("The Channel".to_string()),
+                artist: Some("The Channel".to_string()),
+                album: None,
+                original_track_number: None,
+                duration: Some(62),
+                album_art_uri: Some("https://img.example/a.jpg".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_tracks_didl_has_its_artist_album_and_cover() {
+        let track = MediaItem::Track(Track {
+            title: "A track".to_string(),
+            artist: "An Artist".to_string(),
+            album: "An Album".to_string(),
+            album_id: 7.into(),
+            number: 3,
+            duration: 180.0,
+            artwork: Some("cover.jpg".to_string()),
+            api_source: ApiSource::library(),
+            ..Track::default()
+        });
+
+        assert_eq!(
+            didl_item(&track, URI),
+            DidlItem {
+                title: Some("A track".to_string()),
+                creator: Some("An Artist".to_string()),
+                artist: Some("An Artist".to_string()),
+                album: Some("An Album".to_string()),
+                original_track_number: Some(3),
+                duration: Some(180),
+                album_art_uri: Some(
+                    "http://192.168.1.2:8001/files/albums/7/600x600?moosicboxProfile=master"
+                        .to_string()
+                ),
+            }
+        );
+        // A track without a cover has no artwork
+        let MediaItem::Track(track) = track else {
+            unreachable!()
+        };
+        let bare = MediaItem::Track(Track {
+            artwork: None,
+            ..track
+        });
+        assert_eq!(didl_item(&bare, URI).album_art_uri, None);
+    }
+
+    #[test]
+    fn an_album_cover_from_a_source_names_it() {
+        let tidal = ApiSource::register("UpnpTidal", "Upnp Tidal");
+        assert_eq!(
+            artwork_uri(
+                &ArtworkRef::AlbumCover {
+                    album_id: "abc".into(),
+                    api_source: tidal,
+                },
+                "http://host/files/media?type=TRACK&id=abc&source=UpnpTidal",
+            ),
+            Some("http://host/files/albums/abc/600x600?source=UpnpTidal".to_string())
+        );
+        // Not a server URI: no cover
+        assert_eq!(
+            artwork_uri(
+                &ArtworkRef::AlbumCover {
+                    album_id: 1.into(),
+                    api_source: ApiSource::library(),
+                },
+                "http://elsewhere/stream",
+            ),
+            None
+        );
     }
 }
 
@@ -861,7 +1061,7 @@ mod ownership_tests {
     use super::*;
 
     const SERVICE_TYPE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
-    const OUR_URI: &str = "http://192.168.1.2:8001/track?trackId=1&source=LIBRARY";
+    const OUR_URI: &str = "http://192.168.1.2:8001/files/media?type=TRACK&id=1";
     const OTHER_URI: &str = "http://other-server/stream.mp3";
 
     struct NoMusicApis;
@@ -1074,6 +1274,7 @@ mod ownership_tests {
                 None,
                 None,
                 Some(vec![]),
+                None,
                 None,
                 Some(1),
                 Some("test".to_string()),

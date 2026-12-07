@@ -18,6 +18,7 @@ moosicbox_assert        = { workspace = true }
 moosicbox_async_service = { workspace = true }
 moosicbox_audio_output  = { workspace = true }
 moosicbox_logging       = { workspace = true, features = ["macros"] }
+moosicbox_media_models  = { workspace = true }
 moosicbox_music_api     = { workspace = true }
 moosicbox_music_models  = { workspace = true }
 moosicbox_player        = { workspace = true }
@@ -44,6 +45,7 @@ tokio        = { workspace = true, features = ["macros", "tracing"] }
 xml          = { workspace = true }
 
 [dev-dependencies]
+moosicbox_video_models = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "net", "tokio"] }
 test-log      = { workspace = true }
 tokio         = { workspace = true, features = ["io-util", "net", "rt"] }
@@ -56,6 +58,7 @@ fail-on-warnings = [
     "moosicbox_async_service/fail-on-warnings",
     "moosicbox_audio_output/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_player/fail-on-warnings",
@@ -77,6 +80,7 @@ api = [
 listener = []
 openapi = [
     "moosicbox_audio_output/openapi",
+    "moosicbox_media_models/openapi",
     "moosicbox_music_api/openapi",
     "moosicbox_player/openapi",
     "moosicbox_session/openapi",

@@ -770,6 +770,18 @@ mod tests {
     }
 
     #[test_log::test]
+    fn test_update_session_playback_updated_returns_true_when_media_quality_is_set() {
+        // Players resolve sources at it, so a new one restarts what's playing
+        let session = models::UpdateSession {
+            media_quality: Some(moosicbox_media_models::MediaQualityRequest::audio_only(
+                moosicbox_media_models::AudioQualityTier::Low,
+            )),
+            ..Default::default()
+        };
+        assert!(session.playback_updated());
+    }
+
+    #[test_log::test]
     fn test_update_session_playback_updated_false_when_only_name_changed() {
         // name is not a playback field, so playback_updated should return false
         let session = models::UpdateSession {

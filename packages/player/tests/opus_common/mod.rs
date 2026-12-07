@@ -88,7 +88,7 @@ pub fn play_into(
         open: Arc::new(move |start| {
             open_track(
                 &TrackLocation::File(opened.path()),
-                Some(AudioFormat::Opus),
+                moosicbox_music_api::models::StreamFormat::from_audio_format(AudioFormat::Opus),
                 PlaybackQuality::new(quality),
                 player_decode_options(),
                 start,

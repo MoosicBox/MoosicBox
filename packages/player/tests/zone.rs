@@ -29,7 +29,7 @@ fn track(name: &str) -> SequencedTrack {
         open: Arc::new(move |start| {
             open_track(
                 &TrackLocation::File(path.clone()),
-                Some(AudioFormat::Flac),
+                moosicbox_music_api::models::StreamFormat::from_audio_format(AudioFormat::Flac),
                 PlaybackQuality::new(AudioFormat::Source),
                 moosicbox_audio_decoder::DecodeOptions::default(),
                 start,

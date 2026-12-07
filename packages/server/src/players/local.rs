@@ -105,18 +105,10 @@ fn handle_server_playback_update(
         log::debug!("Handling server playback update");
 
         let mut update = update;
-        let tracks = match update
+        let items = update
             .playlist
             .take()
-            .map(|playlist| moosicbox_player::queue_tracks(update.session_id, playlist.items))
-            .transpose()
-        {
-            Ok(tracks) => tracks,
-            Err(e) => {
-                log::error!("Failed to update server player playback: {e:?}");
-                return;
-            }
-        };
+            .map(|playlist| playlist.items.into_iter().map(Into::into).collect());
 
         let updated = {
             {
@@ -220,8 +212,9 @@ fn handle_server_playback_update(
                 update.position,
                 update.seek,
                 update.volume,
-                tracks,
+                items,
                 None,
+                update.media_quality,
                 Some(update.session_id),
                 Some(update.profile),
                 Some(update.playback_target),

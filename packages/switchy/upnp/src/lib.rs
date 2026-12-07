@@ -401,86 +401,68 @@ static UPNP_NS: &str = "urn:schemas-upnp-org:metadata-1-0/upnp/";
 static DC_NS: &str = "http://purl.org/dc/elements/1.1/";
 static SEC_NS: &str = "http://www.sec.co.kr/";
 
-/// Sets the AV transport URI for a `UPnP` device with metadata.
-///
-/// # Errors
-///
-/// * If the action failed to execute
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// # use switchy_upnp::{get_device_and_service, set_av_transport_uri};
-/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// # let device_udn = "uuid:device-id";
-/// let (device, service) =
-///     get_device_and_service(device_udn, "urn:upnp-org:serviceId:AVTransport")?;
-/// set_av_transport_uri(
-///     &service,
-///     device.url(),
-///     0,
-///     "https://example.com/track.flac",
-///     "audio/flac",
-///     Some("DLNA.ORG_OP=11"),
-///     Some("Track Title"),
-///     Some("Creator"),
-///     Some("Artist"),
-///     Some("Album"),
-///     Some(1),
-///     Some(211),
-///     None,
-/// )
-/// .await?;
-/// # Ok(())
-/// # }
-/// ```
-#[allow(clippy::too_many_arguments)]
-pub async fn set_av_transport_uri(
-    service: &Service,
-    device_url: &Uri,
-    instance_id: u32,
-    transport_uri: &str,
-    mime_type: &str,
-    features: Option<&str>,
-    title: Option<&str>,
-    creator: Option<&str>,
-    artist: Option<&str>,
-    album: Option<&str>,
-    original_track_number: Option<u32>,
-    duration: Option<u32>,
-    size: Option<u64>,
-) -> Result<BTreeMap<String, String>, ActionError> {
+/// What a renderer shows for the item it plays: the `DIDL-Lite` metadata
+/// [`set_av_transport_uri`] sends with its URI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DidlItem {
+    /// The item's title (`dc:title`).
+    pub title: Option<String>,
+    /// Who made it (`dc:creator`).
+    pub creator: Option<String>,
+    /// Its artist (`upnp:artist`).
+    pub artist: Option<String>,
+    /// Its album (`upnp:album`).
+    pub album: Option<String>,
+    /// Its number on its album (`upnp:originalTrackNumber`).
+    pub original_track_number: Option<u32>,
+    /// Its length in seconds (the resource's `duration`).
+    pub duration: Option<u32>,
+    /// Where its artwork is (`upnp:albumArtURI`).
+    pub album_art_uri: Option<String>,
+}
+
+/// Removes extraneous whitespace from an XML document.
+fn compress_xml(xml: &str) -> String {
     static BRACKET_WHITESPACE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r">\s+<").expect("Invalid Regex"));
     static BETWEEN_WHITESPACE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\s{2,}").expect("Invalid Regex"));
 
-    // Remove extraneous whitespace
-    fn compress_xml(xml: &str) -> String {
-        BETWEEN_WHITESPACE
-            .replace_all(
-                BRACKET_WHITESPACE.replace_all(xml.trim(), "><").as_ref(),
-                " ",
-            )
-            .to_string()
-            .replace(['\r', '\n'], "")
-            .replace("\" >", "\">")
-    }
+    BETWEEN_WHITESPACE
+        .replace_all(
+            BRACKET_WHITESPACE.replace_all(xml.trim(), "><").as_ref(),
+            " ",
+        )
+        .to_string()
+        .replace(['\r', '\n'], "")
+        .replace("\" >", "\">")
+}
 
-    fn escape_xml(xml: &str) -> String {
-        xml::escape::escape_str_attribute(xml).to_string()
-    }
-
-    // A bare subtype ("flac") means `audio/<subtype>`; the fourth field is the DLNA
-    // features of the resource (`*` when unknown).
+/// The `DIDL-Lite` document describing `item`, served at `transport_uri`.
+///
+/// It is served as `mime_type` (a bare subtype such as `flac` means `audio/flac`) with the
+/// DLNA `features` (the fourth field of its `protocolInfo`, `*` when unknown) and `size` in
+/// bytes, if known.
+#[must_use]
+pub fn didl_metadata(
+    item: &DidlItem,
+    transport_uri: &str,
+    mime_type: &str,
+    features: Option<&str>,
+    size: Option<u64>,
+) -> String {
+    let escape = |value: &str| xml::escape::escape_str_attribute(value).to_string();
+    let element = |name: &str, value: Option<&str>| {
+        value.map_or_else(String::new, |value| {
+            format!("<{name}>{}</{name}>", escape(value))
+        })
+    };
     let mime_type = if mime_type.contains('/') {
         mime_type.to_string()
     } else {
         format!("audio/{mime_type}")
     };
     let features = features.unwrap_or("*");
-
-    let transport_uri = xml::escape::escape_str_attribute(transport_uri);
 
     let metadata = format!(
         r#"
@@ -496,33 +478,80 @@ pub async fn set_av_transport_uri(
                 {artist}
                 {album}
                 {original_track_number}
+                {album_art_uri}
                 <res{duration}{size} protocolInfo="http-get:*:{mime_type}:{features}">{transport_uri}</res>
             </item>
         </DIDL-Lite>
         "#,
-        title = title
-            .map(xml::escape::escape_str_attribute)
-            .map_or_else(String::new, |x| format!("<dc:title>{x}</dc:title>")),
-        creator = creator
-            .map(xml::escape::escape_str_attribute)
-            .map_or_else(String::new, |x| format!("<dc:creator>{x}</dc:creator>")),
-        artist = artist
-            .map(xml::escape::escape_str_attribute)
-            .map_or_else(String::new, |x| format!("<upnp:artist>{x}</upnp:artist>")),
-        album = album
-            .map(xml::escape::escape_str_attribute)
-            .map_or_else(String::new, |x| format!("<upnp:album>{x}</upnp:album>")),
-        original_track_number = original_track_number.map_or_else(String::new, |x| format!(
-            "<upnp:originalTrackNumber>{x}</upnp:originalTrackNumber>"
-        )),
-        duration = duration.map_or_else(String::new, |x| format!(
+        title = element("dc:title", item.title.as_deref()),
+        creator = element("dc:creator", item.creator.as_deref()),
+        artist = element("upnp:artist", item.artist.as_deref()),
+        album = element("upnp:album", item.album.as_deref()),
+        original_track_number = item.original_track_number.map_or_else(String::new, |x| {
+            format!("<upnp:originalTrackNumber>{x}</upnp:originalTrackNumber>")
+        }),
+        album_art_uri = element("upnp:albumArtURI", item.album_art_uri.as_deref()),
+        duration = item.duration.map_or_else(String::new, |x| format!(
             " duration=\"{}\"",
             duration_to_string(x)
         )),
         size = size.map_or_else(String::new, |x| format!(" size=\"{x}\"")),
+        transport_uri = escape(transport_uri),
     );
 
-    let metadata = escape_xml(&compress_xml(&metadata));
+    compress_xml(&metadata)
+}
+
+/// Sets the AV transport URI for a `UPnP` device, with the `DIDL-Lite` metadata of
+/// `item` (see [`didl_metadata`]).
+///
+/// # Errors
+///
+/// * If the action failed to execute
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// # use switchy_upnp::{DidlItem, get_device_and_service, set_av_transport_uri};
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// # let device_udn = "uuid:device-id";
+/// let (device, service) =
+///     get_device_and_service(device_udn, "urn:upnp-org:serviceId:AVTransport")?;
+/// set_av_transport_uri(
+///     &service,
+///     device.url(),
+///     0,
+///     "https://example.com/track.flac",
+///     "audio/flac",
+///     Some("DLNA.ORG_OP=11"),
+///     &DidlItem {
+///         title: Some("Track Title".to_string()),
+///         artist: Some("Artist".to_string()),
+///         album: Some("Album".to_string()),
+///         original_track_number: Some(1),
+///         duration: Some(211),
+///         ..DidlItem::default()
+///     },
+///     None,
+/// )
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+#[allow(clippy::too_many_arguments)]
+pub async fn set_av_transport_uri(
+    service: &Service,
+    device_url: &Uri,
+    instance_id: u32,
+    transport_uri: &str,
+    mime_type: &str,
+    features: Option<&str>,
+    item: &DidlItem,
+    size: Option<u64>,
+) -> Result<BTreeMap<String, String>, ActionError> {
+    let metadata = didl_metadata(item, transport_uri, mime_type, features, size);
+    let metadata = xml::escape::escape_str_attribute(&metadata).to_string();
+    let transport_uri = xml::escape::escape_str_attribute(transport_uri);
 
     let args = format!(
         r"
@@ -1335,6 +1364,54 @@ mod tests {
                 "Roundtrip conversion failed for {original}"
             );
         }
+    }
+
+    #[test_log::test]
+    fn didl_metadata_describes_the_item_and_its_resource() {
+        let item = DidlItem {
+            title: Some("Rock & Roll".to_string()),
+            creator: Some("The Channel".to_string()),
+            artist: Some("The Channel".to_string()),
+            album: None,
+            original_track_number: None,
+            duration: Some(125),
+            album_art_uri: Some("https://img.example/a.jpg?w=1&h=2".to_string()),
+        };
+
+        let didl = didl_metadata(
+            &item,
+            "http://server/files/media?type=VIDEO&id=abc",
+            "flac",
+            None,
+            Some(1234),
+        );
+
+        assert!(
+            didl.contains("<dc:title>Rock &amp; Roll</dc:title>"),
+            "{didl}"
+        );
+        assert!(
+            didl.contains("<upnp:artist>The Channel</upnp:artist>"),
+            "{didl}"
+        );
+        // What it doesn't have is left out
+        assert!(!didl.contains("upnp:album>"), "{didl}");
+        assert!(!didl.contains("originalTrackNumber"), "{didl}");
+        assert!(
+            didl.contains(
+                "<upnp:albumArtURI>https://img.example/a.jpg?w=1&amp;h=2</upnp:albumArtURI>"
+            ),
+            "{didl}"
+        );
+        assert!(
+            didl.contains(
+                r#"<res duration="00:02:05" size="1234" protocolInfo="http-get:*:audio/flac:*">http://server/files/media?type=VIDEO&amp;id=abc</res>"#
+            ),
+            "{didl}"
+        );
+        // And it reads back
+        let parsed = parse_track_metadata(&didl).unwrap();
+        assert_eq!(parsed.items.len(), 1);
     }
 
     #[test_log::test]

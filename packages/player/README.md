@@ -85,7 +85,7 @@ use moosicbox_player::{PlaybackHandler, Player};
 let mut handler = PlaybackHandler::new(player);
 
 // Control playback
-handler.play_track(session_id, profile, track, seek, volume, quality, playback_target, retry_options).await?;
+handler.play_item(session_id, profile, item, seek, volume, quality, media_quality, playback_target, retry_options).await?;
 handler.pause(retry_options).await?;
 handler.resume(retry_options).await?;
 handler.seek(position, retry_options).await?;
@@ -135,10 +135,11 @@ pub struct Playback {
     pub id: u64,
     pub session_id: u64,
     pub profile: String,
-    pub tracks: Vec<Track>,
+    pub items: Vec<MediaItem>, // tracks and videos
     pub playing: bool,
     pub position: u16,
-    pub quality: PlaybackQuality,
+    pub quality: PlaybackQuality,             // what the server transcodes to
+    pub media_quality: MediaQualityRequest,   // what sources are resolved at
     pub progress: f64,
     pub volume: Arc<AtomicF64>,
     pub playback_target: Option<PlaybackTarget>,
@@ -179,14 +180,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_playback(playback)
         .with_output(output);
 
-    // Play a track
-    handler.play_track(
+    // Play a track (any media item: a video plays its audio)
+    handler.play_item(
         session_id,
         profile,
-        track,
+        MediaItem::Track(track),
         None, // seek
         Some(0.8), // volume
         PlaybackQuality::default(),
+        MediaQualityRequest::default(), // the quality to resolve its source at
         None, // playback_target
         None, // retry_options
     ).await?;
@@ -195,26 +197,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-### Playing Tracks
+### Playing Media Items
+
+The queue holds `MediaItem`s: tracks and videos alike. A local track plays from its file
+(with the `File` or `Default` playback type); anything else streams from the server's
+`/files/media` route, its source resolved at the playback's audio tier with no video
+(players play audio only, demuxing it out of a video's container). A library video plays
+from the source it was added from.
 
 ```rust
+use moosicbox_media_models::MediaItem;
+use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 use moosicbox_player::PlaybackHandler;
-use moosicbox_music_models::{Track, AudioFormat, PlaybackQuality};
+use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 
 async fn play_example(
     handler: &mut PlaybackHandler,
-    track: Track,
+    items: Vec<MediaItem>,
     session_id: u64,
     profile: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Play a single track
-    handler.play_track(
+    // Play a queue of tracks and videos
+    handler.play_items(
         session_id,
         profile.clone(),
-        track,
+        items,
+        Some(0),
         None,
         Some(1.0),
         PlaybackQuality::new(AudioFormat::Source),
+        MediaQualityRequest::audio_only(AudioQualityTier::Lossless),
         None,
         None,
     ).await?;
@@ -246,6 +258,7 @@ async fn play_album_example(
         None, // seek
         Some(1.0), // volume
         PlaybackQuality::default(),
+        MediaQualityRequest::default(),
         None, // playback_target
         None, // retry_options
     ).await?;
@@ -345,22 +358,20 @@ on_playback_event(my_event_handler);
 When used with the MoosicBox Server, the player provides REST endpoints for playback control.
 All endpoints require a profile via either `moosicbox-profile` header or `moosicboxProfile` query parameter.
 
-### Play Track
+### Play Media Items
 
 ```bash
-POST /player/play/track?moosicboxProfile=default&sessionId=1&trackId=123&volume=0.8
+POST /player/play/media?moosicboxProfile=default&sessionId=1&type=TRACK&ids=123&volume=0.8
+POST /player/play/media?moosicboxProfile=default&sessionId=1&type=VIDEO&ids=dQw4w9WgXcQ&source=YouTube
 ```
+
+`type` is `TRACK` or `VIDEO`, `ids` a comma-separated list (ranges for numeric ids), and
+`quality` the audio tier to resolve their sources at.
 
 ### Play Album
 
 ```bash
 POST /player/play/album?moosicboxProfile=default&sessionId=1&albumId=456&position=0
-```
-
-### Play Multiple Tracks
-
-```bash
-POST /player/play/tracks?moosicboxProfile=default&sessionId=1&trackIds=123,124,125&position=0
 ```
 
 ### Pause/Resume
@@ -474,7 +485,7 @@ quality.validate()?;
 ```
 
 A stream from a server asks for the same settings with the `bitrate` and
-`compressionLevel` query parameters of `/files/track` (and of the player's `/play/*` and
+`compressionLevel` query parameters of `/files/media` (and of the player's `/play/*` and
 `/update-playback` endpoints).
 
 ### PlaybackRetryOptions
@@ -496,7 +507,7 @@ let retry_options = PlaybackRetryOptions {
 ```rust
 use moosicbox_player::PlayerError;
 
-match handler.play_track(/* ... */).await {
+match handler.play_item(/* ... */).await {
     Ok(()) => println!("Playback started"),
     Err(PlayerError::TrackNotFound(id)) => {
         eprintln!("Track {} not found", id);

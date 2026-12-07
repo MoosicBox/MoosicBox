@@ -15,7 +15,7 @@
 //!
 //! # Main Entry Points
 //!
-//! * [`PlaybackHandler`] - Manages playback operations for tracks and albums
+//! * [`PlaybackHandler`] - Manages playback of media items (tracks and videos) and albums
 //! * [`Player`] - Trait for implementing custom playback players
 //! * [`Playback`] - Represents an active playback session
 //! * [`PlayerError`] - Error types for player operations
@@ -25,6 +25,7 @@
 //! ```rust,no_run
 //! # use moosicbox_player::{PlaybackHandler, Player};
 //! # use moosicbox_music_models::{Track, PlaybackQuality};
+//! # use moosicbox_media_models::MediaItem;
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # struct MyPlayer;
 //! # impl std::fmt::Debug for MyPlayer {
@@ -47,17 +48,19 @@
 //! # let profile = "default".to_string();
 //! # let track = Track::default();
 //! # let quality = PlaybackQuality::default();
+//! # let media_quality = moosicbox_music_api::models::MediaQualityRequest::default();
 //! // Create a playback handler with a custom player implementation
 //! let mut handler = PlaybackHandler::new(player);
 //!
-//! // Play a track
-//! handler.play_track(
+//! // Play a track (or any media item, such as a video)
+//! handler.play_item(
 //!     session_id,
 //!     profile,
-//!     track,
+//!     MediaItem::Track(track),
 //!     None,           // seek position
 //!     Some(0.8),      // volume
 //!     quality,
+//!     media_quality,  // the quality to resolve its source at
 //!     None,           // playback target
 //!     None,           // retry options
 //! ).await?;
@@ -84,9 +87,12 @@ use futures::Future;
 use local_ip_address::local_ip;
 use moosicbox_audio_output::AudioOutputInfo;
 use moosicbox_json_utils::{ParseError, database::DatabaseFetchError};
-use moosicbox_media_models::ApiMediaItem;
-use moosicbox_music_api::{MusicApi, models::MediaQualityRequest};
-use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, id::Id};
+use moosicbox_media_models::{ApiMediaItem, MediaItem, Playable as _};
+use moosicbox_music_api::{
+    MusicApi,
+    models::{MediaQualityRequest, MediaRef},
+};
+use moosicbox_music_models::{AudioFormat, PlaybackQuality, id::Id};
 use moosicbox_session::{
     get_session_playlist,
     models::{
@@ -195,40 +201,6 @@ pub enum PlayerError {
     MissingProfile,
 }
 
-/// The tracks of `session_id`'s queue, for the player to play.
-///
-/// The player plays tracks; a queue with a video in it is refused until it plays media
-/// items (spec/media Phase 6).
-///
-/// # Errors
-///
-/// * [`PlayerError::InvalidSession`] if the queue has an item that isn't a track
-pub fn queue_tracks(session_id: u64, items: Vec<ApiMediaItem>) -> Result<Vec<Track>, PlayerError> {
-    items
-        .into_iter()
-        .map(|item| match item {
-            ApiMediaItem::Track(track) => Ok(track.into()),
-            ApiMediaItem::Video(video) => Err(PlayerError::InvalidSession {
-                session_id,
-                message: format!(
-                    "Video {} ({}) can't be played: the player only plays tracks",
-                    video.video_id, video.api_source
-                ),
-            }),
-        })
-        .collect()
-}
-
-/// The player's tracks as a session queue's items.
-#[must_use]
-pub fn queue_items(tracks: &[Track]) -> Vec<ApiMediaItem> {
-    tracks
-        .iter()
-        .cloned()
-        .map(|track| ApiMediaItem::Track(track.into()))
-        .collect()
-}
-
 /// Represents an active playback session.
 #[derive(Debug, Clone)]
 pub struct Playback {
@@ -238,14 +210,17 @@ pub struct Playback {
     pub session_id: u64,
     /// Profile name for this playback
     pub profile: String,
-    /// List of tracks in the playback queue
-    pub tracks: Vec<Track>,
+    /// The media items in the playback queue (tracks and videos)
+    pub items: Vec<MediaItem>,
     /// Whether playback is currently active
     pub playing: bool,
-    /// Current position in the track list
+    /// Current position in the queue
     pub position: u16,
-    /// Audio quality settings for playback
+    /// Audio quality settings for playback (what the server transcodes to)
     pub quality: PlaybackQuality,
+    /// The quality to resolve each item's source at: the session's request. Players play
+    /// audio only, so its audio tier is what they ask for (see [`Self::source_quality`])
+    pub media_quality: MediaQualityRequest,
     /// Current playback progress in seconds
     pub progress: f64,
     /// Playback volume (0.0 to 1.0)
@@ -257,10 +232,11 @@ pub struct Playback {
 }
 
 impl Playback {
-    /// Creates a new playback session.
+    /// Creates a new playback session, resolving sources at the default
+    /// [`MediaQualityRequest`] (see [`Self::with_media_quality`]).
     #[must_use]
     pub fn new(
-        tracks: Vec<Track>,
+        items: Vec<MediaItem>,
         position: Option<u16>,
         volume: AtomicF64,
         quality: PlaybackQuality,
@@ -272,15 +248,36 @@ impl Playback {
             id: switchy_random::rng().next_u64(),
             session_id,
             profile,
-            tracks,
+            items,
             playing: false,
             position: position.unwrap_or_default(),
             quality,
+            media_quality: MediaQualityRequest::default(),
             progress: 0.0,
             volume: Arc::new(volume),
             playback_target,
             abort: CancellationToken::new(),
         }
+    }
+
+    /// This playback resolving its sources at `media_quality`.
+    #[must_use]
+    pub const fn with_media_quality(mut self, media_quality: MediaQualityRequest) -> Self {
+        self.media_quality = media_quality;
+        self
+    }
+
+    /// The item at the current position, if there is one.
+    #[must_use]
+    pub fn current_item(&self) -> Option<&MediaItem> {
+        self.items.get(usize::from(self.position))
+    }
+
+    /// What players ask the server to resolve sources at: the session's audio tier, and no
+    /// video (players demux and play audio only).
+    #[must_use]
+    pub const fn source_quality(&self) -> MediaQualityRequest {
+        MediaQualityRequest::audio_only(self.media_quality.audio)
     }
 }
 
@@ -289,8 +286,8 @@ impl Playback {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ApiPlayback {
-    /// IDs of tracks in the playback queue
-    pub track_ids: Vec<String>,
+    /// The items in the playback queue
+    pub items: Vec<MediaRef>,
     /// Whether playback is currently active
     pub playing: bool,
     /// Current position in the track list
@@ -302,7 +299,7 @@ pub struct ApiPlayback {
 impl From<Playback> for ApiPlayback {
     fn from(value: Playback) -> Self {
         Self {
-            track_ids: value.tracks.iter().map(|t| t.id.to_string()).collect(),
+            items: value.items.iter().map(MediaItem::media_ref).collect(),
             playing: value.playing,
             position: value.position,
             seek: value.progress,
@@ -328,10 +325,11 @@ pub struct PlaybackStatus {
     pub success: bool,
 }
 
-/// Constructs the URL for streaming a track.
+/// Constructs the URL for streaming a media item from the server (`/files/media`).
 ///
-/// This function builds the complete URL for accessing a track's audio stream,
-/// including query parameters for format, quality, and authentication.
+/// This function builds the complete URL for accessing an item's audio stream,
+/// including query parameters for its kind, id, and source, the format to transcode to,
+/// the quality to resolve its source at, and authentication.
 ///
 /// # Panics
 ///
@@ -340,11 +338,9 @@ pub struct PlaybackStatus {
 /// # Errors
 ///
 /// * If an HTTP request fails
-/// * If failed to fetch the track
 #[allow(clippy::too_many_lines, clippy::unused_async)]
-pub async fn get_track_url(
-    track_id: &Id,
-    api_source: &ApiSource,
+pub async fn get_media_url(
+    media: &MediaRef,
     player_source: &PlayerSource,
     format: PlaybackQuality,
     quality: MediaQualityRequest,
@@ -416,8 +412,12 @@ pub async fn get_track_url(
         }
 
         serializer
-            .append_pair("trackId", &track_id.to_string())
+            .append_pair("type", media.kind.as_ref())
+            .append_pair("id", &media.id.to_string())
             .append_pair("quality", quality.audio.as_ref());
+        if quality.video.wants_video() {
+            serializer.append_pair("video", &quality.video.to_string());
+        }
 
         if let Some(profile) = headers
             .as_ref()
@@ -435,6 +435,7 @@ pub async fn get_track_url(
         if let Some(level) = format.compression_level {
             serializer.append_pair("compressionLevel", &level.to_string());
         }
+        let api_source = media.api_source();
         if !api_source.is_library() {
             serializer.append_pair("source", api_source.as_ref());
         }
@@ -444,7 +445,7 @@ pub async fn get_track_url(
 
     let query_string = format!("?{query_params}");
 
-    Ok((format!("{host}/files/track{query_string}"), headers))
+    Ok((format!("{host}/files/media{query_string}"), headers))
 }
 
 /// Retrieves the playlist ID associated with a session ID.
@@ -599,7 +600,7 @@ impl PlaybackHandler {
     /// Initializes the playback handler from an API session.
     ///
     /// This updates the playback state to match the provided API session configuration,
-    /// including tracks, position, volume, and playback target settings.
+    /// including its queue, position, volume, source quality, and playback target.
     ///
     /// # Errors
     ///
@@ -619,8 +620,9 @@ impl PlaybackHandler {
                 session.position,
                 session.seek,
                 session.volume,
-                Some(queue_tracks(session_id, session.playlist.items)?),
+                Some(session.playlist.items.into_iter().map(Into::into).collect()),
                 None,
+                Some(session.media_quality),
                 Some(session.session_id),
                 Some(profile),
                 session.playback_target,
@@ -673,8 +675,9 @@ impl PlaybackHandler {
                 init.position.or(session.position),
                 init.seek,
                 init.volume.or(session.volume),
-                Some(queue_tracks(session_id, session.playlist.items)?),
+                Some(session.playlist.items.into_iter().map(Into::into).collect()),
                 None,
+                Some(init.media_quality.unwrap_or(session.media_quality)),
                 Some(session.id),
                 Some(profile),
                 session.playback_target,
@@ -712,6 +715,7 @@ impl PlaybackHandler {
         seek: Option<f64>,
         volume: Option<f64>,
         quality: PlaybackQuality,
+        media_quality: MediaQualityRequest,
         playback_target: Option<PlaybackTarget>,
         retry_options: Option<PlaybackRetryOptions>,
     ) -> Result<(), PlayerError> {
@@ -730,56 +734,59 @@ impl PlaybackHandler {
                 })?
         };
 
-        self.play_tracks(
+        self.play_items(
             session_id,
             profile,
-            tracks,
+            tracks.into_iter().map(MediaItem::Track).collect(),
             position,
             seek,
             volume,
             quality,
+            media_quality,
             playback_target,
             retry_options,
         )
         .await
     }
 
-    /// Plays a single track.
+    /// Plays a single media item (a track or a video).
     ///
-    /// Begins playback of the specified track with optional seek position and volume settings.
+    /// Begins playback of the specified item with optional seek position and volume settings.
     ///
     /// # Errors
     ///
-    /// * If failed to play the track
+    /// * If failed to play the item
     #[allow(clippy::too_many_arguments)]
-    pub async fn play_track(
+    pub async fn play_item(
         &mut self,
         session_id: u64,
         profile: String,
-        track: Track,
+        item: MediaItem,
         seek: Option<f64>,
         volume: Option<f64>,
         quality: PlaybackQuality,
+        media_quality: MediaQualityRequest,
         playback_target: Option<PlaybackTarget>,
         retry_options: Option<PlaybackRetryOptions>,
     ) -> Result<(), PlayerError> {
-        self.play_tracks(
+        self.play_items(
             session_id,
             profile,
-            vec![track],
+            vec![item],
             None,
             seek,
             volume,
             quality,
+            media_quality,
             playback_target,
             retry_options,
         )
         .await
     }
 
-    /// Plays multiple tracks in sequence.
+    /// Plays multiple media items in sequence.
     ///
-    /// Begins playback of the specified tracks with optional starting position,
+    /// Begins playback of the specified items with optional starting position,
     /// seek offset, and volume settings. If a playback is already active, it will
     /// be stopped before starting the new one.
     ///
@@ -789,18 +796,19 @@ impl PlaybackHandler {
     ///
     /// # Errors
     ///
-    /// * If failed to play the tracks
+    /// * If failed to play the items
     /// * If failed to stop an existing playback
     #[allow(clippy::too_many_arguments)]
-    pub async fn play_tracks(
+    pub async fn play_items(
         &mut self,
         session_id: u64,
         profile: String,
-        tracks: Vec<Track>,
+        items: Vec<MediaItem>,
         position: Option<u16>,
         seek: Option<f64>,
         volume: Option<f64>,
         quality: PlaybackQuality,
+        media_quality: MediaQualityRequest,
         playback_target: Option<PlaybackTarget>,
         retry_options: Option<PlaybackRetryOptions>,
     ) -> Result<(), PlayerError> {
@@ -813,14 +821,15 @@ impl PlaybackHandler {
 
         {
             let playback = Playback::new(
-                tracks,
+                items,
                 position,
                 AtomicF64::new(volume.unwrap_or(1.0)),
                 quality,
                 session_id,
                 profile,
                 playback_target,
-            );
+            )
+            .with_media_quality(media_quality);
 
             self.playback.write().unwrap().replace(playback);
         }
@@ -830,8 +839,8 @@ impl PlaybackHandler {
 
     /// Starts playback for the current playback session.
     ///
-    /// This internal method initiates playback of all tracks in the session's playlist,
-    /// automatically advancing through tracks until completion or cancellation.
+    /// This internal method initiates playback of all items in the session's queue,
+    /// automatically advancing through them until completion or cancellation.
     ///
     /// # Panics
     ///
@@ -852,8 +861,8 @@ impl PlaybackHandler {
             let playback = binding.as_mut().ok_or(PlayerError::NoPlayersPlaying)?;
             log::info!("play_playback: playback={playback:?}");
 
-            if playback.tracks.is_empty() {
-                log::debug!("No tracks to play for {playback:?}");
+            if playback.items.is_empty() {
+                log::debug!("No items to play for {playback:?}");
                 return Ok(());
             }
 
@@ -869,9 +878,13 @@ impl PlaybackHandler {
         trigger_playback_event(&playback, &old);
 
         log::debug!(
-            "Playing playback: position={} tracks={:?}",
+            "Playing playback: position={} items={:?}",
             playback.position,
-            playback.tracks.iter().map(|t| &t.id).collect::<Vec<_>>()
+            playback
+                .items
+                .iter()
+                .map(|item| item.media_ref().to_string())
+                .collect::<Vec<_>>()
         );
 
         let mut player = self.clone();
@@ -889,9 +902,9 @@ impl PlaybackHandler {
                     .ok_or(PlayerError::NoPlayersPlaying)?;
 
                 #[allow(clippy::redundant_pub_crate)]
-                while playback.playing && (playback.position as usize) < playback.tracks.len() {
-                    let track_or_id = &playback.tracks[playback.position as usize];
-                    log::debug!("play_playback: track={track_or_id:?} seek={seek:?}");
+                while playback.playing && (playback.position as usize) < playback.items.len() {
+                    let item = playback.items[playback.position as usize].media_ref();
+                    log::debug!("play_playback: item={item} seek={seek:?}");
 
                     let seek = if seek.is_some() { seek.take() } else { None };
 
@@ -919,7 +932,7 @@ impl PlaybackHandler {
                     }
 
                     log::debug!(
-                        "play_playback: playback finished track={track_or_id:?} cancelled={}",
+                        "play_playback: playback finished item={item} cancelled={}",
                         playback.abort.is_cancelled()
                     );
 
@@ -934,7 +947,7 @@ impl PlaybackHandler {
                     }
 
                     let Some(next) = next_position(&playback, player.repeat()) else {
-                        log::debug!("Playback position at end of tracks. Breaking");
+                        log::debug!("Playback position at end of the queue. Breaking");
                         break;
                     };
 
@@ -946,10 +959,10 @@ impl PlaybackHandler {
                 }
 
                 log::debug!(
-                    "Finished playback on all tracks. playing={} position={} len={}",
+                    "Finished playback on all items. playing={} position={} len={}",
                     playback.playing,
                     playback.position,
-                    playback.tracks.len()
+                    playback.items.len()
                 );
 
                 {
@@ -1073,7 +1086,7 @@ impl PlaybackHandler {
                 .ok_or(PlayerError::NoPlayersPlaying)?
         };
 
-        if playback.position + 1 >= u16::try_from(playback.tracks.len()).unwrap() {
+        if playback.position + 1 >= u16::try_from(playback.items.len()).unwrap() {
             return Err(PlayerError::PositionOutOfBounds(playback.position + 1));
         }
 
@@ -1084,6 +1097,7 @@ impl PlaybackHandler {
             None,
             Some(playback.position + 1),
             seek,
+            None,
             None,
             None,
             None,
@@ -1139,6 +1153,7 @@ impl PlaybackHandler {
             None,
             None,
             None,
+            None,
             true,
             retry_options,
         )
@@ -1176,8 +1191,9 @@ impl PlaybackHandler {
     /// Updates playback state with multiple configuration options.
     ///
     /// This is the primary method for modifying playback state, including playing,
-    /// stopping, seeking, volume control, and playlist changes. It handles complex
-    /// state transitions like pause/resume and play/stop logic.
+    /// stopping, seeking, volume control, queue changes, and the qualities it plays at. It
+    /// handles complex state transitions like pause/resume and play/stop logic. A new
+    /// `quality` or `media_quality` restarts the playing item where it is.
     ///
     /// # Panics
     ///
@@ -1201,8 +1217,9 @@ impl PlaybackHandler {
         position: Option<u16>,
         seek: Option<f64>,
         volume: Option<f64>,
-        tracks: Option<Vec<Track>>,
+        items: Option<Vec<MediaItem>>,
         quality: Option<PlaybackQuality>,
+        media_quality: Option<MediaQualityRequest>,
         session_id: Option<u64>,
         profile: Option<String>,
         playback_target: Option<PlaybackTarget>,
@@ -1219,8 +1236,9 @@ impl PlaybackHandler {
             position={position:?}\n\t\
             seek={seek:?}\n\t\
             volume={volume:?}\n\t\
-            tracks={tracks:?}\n\t\
+            items={items:?}\n\t\
             quality={quality:?}\n\t\
+            media_quality={media_quality:?}\n\t\
             session_id={session_id:?}\n\t\
             profile={profile:?}\n\t\
             playback_target={playback_target:?}\n\t\
@@ -1247,7 +1265,7 @@ impl PlaybackHandler {
 
         let original = original.unwrap_or_else(|| {
             Playback::new(
-                tracks.clone().unwrap_or_default(),
+                items.clone().unwrap_or_default(),
                 position,
                 AtomicF64::new(volume.unwrap_or(1.0)),
                 quality.unwrap_or_default(),
@@ -1255,32 +1273,38 @@ impl PlaybackHandler {
                 profile.clone(),
                 playback_target.clone(),
             )
+            .with_media_quality(media_quality.unwrap_or_default())
         });
 
         let playing = playing.unwrap_or(original.playing);
-        let same_track = same_active_track(position, tracks.as_deref(), &original);
+        let same_track = same_active_track(position, items.as_deref(), &original);
         let wants_to_play = play.unwrap_or(false) || playing;
         let should_start = wants_to_play && (!original.playing || !same_track);
-        let should_seek = tracks.is_none() && seek.is_some();
+        let should_seek = items.is_none() && seek.is_some();
         let should_stop = stop.unwrap_or(false);
         let is_playing = (playing || should_start) && !should_stop;
         let should_resume = same_track && !original.playing && playing && seek.is_none();
         let should_pause = same_track && original.playing && !playing;
-        // The current track only picks up a new quality when it's streamed again, so
+        // The current item only picks up a new quality when it's streamed again, so
         // restart it where it is
         let should_restart_for_quality = same_track
             && original.playing
             && playing
-            && quality.is_some_and(|quality| quality != original.quality);
+            && (quality.is_some_and(|quality| quality != original.quality)
+                || media_quality.is_some_and(|media_quality| {
+                    MediaQualityRequest::audio_only(media_quality.audio)
+                        != original.source_quality()
+                }));
 
         let playback = Playback {
             id: original.id,
             session_id,
             profile,
             playback_target: playback_target.or_else(|| original.playback_target.clone()),
-            tracks: tracks.clone().unwrap_or_else(|| original.tracks.clone()),
+            items: items.clone().unwrap_or_else(|| original.items.clone()),
             playing: is_playing,
             quality: quality.unwrap_or(original.quality),
+            media_quality: media_quality.unwrap_or(original.media_quality),
             position: position.unwrap_or(original.position),
             progress: if play.unwrap_or(false) {
                 seek.unwrap_or(0.0)
@@ -1509,11 +1533,11 @@ pub trait Player: std::fmt::Debug + Send {
     fn get_source(&self) -> &PlayerSource;
 }
 
-/// The position to play once the current track finishes, given how
+/// The position to play once the current item finishes, given how
 /// playback repeats, or `None` when playback should stop.
 fn next_position(playback: &Playback, repeat: RepeatMode) -> Option<u16> {
     let next = playback.position + 1;
-    let at_end = usize::from(next) >= playback.tracks.len();
+    let at_end = usize::from(next) >= playback.items.len();
 
     match repeat {
         RepeatMode::One => Some(playback.position),
@@ -1524,31 +1548,32 @@ fn next_position(playback: &Playback, repeat: RepeatMode) -> Option<u16> {
 }
 
 #[cfg_attr(feature = "profiling", profiling::function)]
-/// Whether an update that sets `position` and/or `tracks` keeps the queue entry that's
+/// Whether an update that sets `position` and/or `items` keeps the queue entry that's
 /// playing now.
 ///
 /// While the queue stays the same, an entry is its position, so a duplicate of the
-/// current track elsewhere in the queue is a different entry. When the queue itself
+/// current item elsewhere in the queue is a different entry. When the queue itself
 /// changes, the playing entry may have moved (callers shift the position along with the
-/// edit), so it's the same entry when the same track is at the position it ends up at.
-fn same_active_track(position: Option<u16>, tracks: Option<&[Track]>, playback: &Playback) -> bool {
+/// edit), so it's the same entry when the same item is at the position it ends up at.
+fn same_active_track(
+    position: Option<u16>,
+    items: Option<&[MediaItem]>,
+    playback: &Playback,
+) -> bool {
     let position = position.unwrap_or(playback.position);
 
-    match tracks {
-        Some(tracks) if !same_queue(tracks, &playback.tracks) => {
-            tracks.get(usize::from(position)).map(|x| &x.id)
-                == playback
-                    .tracks
-                    .get(usize::from(playback.position))
-                    .map(|x| &x.id)
+    match items {
+        Some(items) if !same_queue(items, &playback.items) => {
+            items.get(usize::from(position)).map(MediaItem::media_ref)
+                == playback.current_item().map(MediaItem::media_ref)
         }
         _ => position == playback.position,
     }
 }
 
-/// Whether two queues hold the same tracks in the same order.
-fn same_queue(a: &[Track], b: &[Track]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id)
+/// Whether two queues hold the same items (by [`MediaRef`]) in the same order.
+fn same_queue(a: &[MediaItem], b: &[MediaItem]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.media_ref() == b.media_ref())
 }
 
 /// Global service port configuration.
@@ -1693,15 +1718,24 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
         has_change = true;
         Some(current.quality)
     };
-    let items = queue_items(&current.tracks);
-    let prev_items = queue_items(&previous.tracks);
-    let playlist = if items == prev_items {
+    let media_quality = if current.media_quality == previous.media_quality {
+        None
+    } else {
+        has_change = true;
+        Some(current.media_quality)
+    };
+    let playlist = if current.items == previous.items {
         None
     } else {
         has_change = true;
         Some(UpdateSessionPlaylist {
             session_playlist_id: 0,
-            items,
+            items: current
+                .items
+                .iter()
+                .cloned()
+                .map(ApiMediaItem::from)
+                .collect(),
         })
     };
 
@@ -1716,6 +1750,7 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
         position={position:?}\n\t\
         seek={seek:?}\n\t\
         quality={quality:?}\n\t\
+        media_quality={media_quality:?}\n\t\
         volume={volume:?}\n\t\
         playback_target={playback_target:?}\n\t\
         playlist={playlist:?}\
@@ -1736,7 +1771,7 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
         volume,
         playlist,
         quality,
-        media_quality: None,
+        media_quality,
         repeat: None,
         shuffle: None,
         buffering: None,
@@ -1812,57 +1847,12 @@ pub fn send_playback_event(update: &UpdateSession, playback: &Playback) {
 
 #[cfg(test)]
 mod tests {
+    use moosicbox_music_models::{ApiSource, Track};
+
     use super::*;
 
-    #[test_log::test]
-    fn a_queue_of_tracks_plays_and_round_trips() {
-        let tracks = vec![create_test_track(1), create_test_track(2)];
-        let items = queue_items(&tracks);
-        assert!(items.iter().all(|item| item.as_track().is_some()));
-        assert_eq!(
-            items
-                .iter()
-                .map(|item| item.id().clone())
-                .collect::<Vec<_>>(),
-            vec![Id::Number(1), Id::Number(2)]
-        );
-
-        let played = queue_tracks(7, items.clone()).unwrap();
-        assert_eq!(
-            played
-                .iter()
-                .map(|track| track.id.clone())
-                .collect::<Vec<_>>(),
-            vec![Id::Number(1), Id::Number(2)]
-        );
-        assert_eq!(queue_items(&played), items);
-        assert_eq!(queue_tracks(7, vec![]).unwrap(), vec![]);
-    }
-
-    #[test_log::test]
-    fn a_queue_with_a_video_is_refused() {
-        let mut items = queue_items(&[create_test_track(1)]);
-        items.push(
-            moosicbox_video_models::api::ApiVideo {
-                video_id: Id::String("abc".into()),
-                api_source: ApiSource::library(),
-                ..Default::default()
-            }
-            .into(),
-        );
-
-        let error = queue_tracks(7, items).unwrap_err();
-        assert!(
-            matches!(
-                &error,
-                PlayerError::InvalidSession { session_id: 7, message } if message.contains("abc")
-            ),
-            "{error:?}"
-        );
-    }
-
-    fn create_test_track(id: u64) -> Track {
-        Track {
+    fn create_test_track(id: u64) -> MediaItem {
+        MediaItem::Track(Track {
             id: id.into(),
             number: 1,
             title: format!("Track {id}"),
@@ -1888,7 +1878,7 @@ mod tests {
             track_source: moosicbox_music_models::TrackApiSource::Local,
             api_source: ApiSource::library(),
             sources: moosicbox_music_models::ApiSources::default(),
-        }
+        })
     }
 
     fn playback_at(position: u16) -> Playback {
@@ -1991,7 +1981,7 @@ mod tests {
         );
 
         // Same track at current position
-        assert!(same_active_track(None, Some(&playback.tracks), &playback));
+        assert!(same_active_track(None, Some(&playback.items), &playback));
     }
 
     #[test_log::test]
@@ -2104,7 +2094,7 @@ mod tests {
 
         assert_eq!(playback.session_id, 123);
         assert_eq!(playback.profile, "test-profile");
-        assert_eq!(playback.tracks.len(), 1);
+        assert_eq!(playback.items.len(), 1);
         assert!(!playback.playing);
         assert_eq!(playback.position, 0);
         assert!((playback.volume.load(std::sync::atomic::Ordering::SeqCst) - 0.8).abs() < 0.001);
@@ -2144,9 +2134,13 @@ mod tests {
 
         let api_playback: ApiPlayback = playback.into();
 
-        assert_eq!(api_playback.track_ids.len(), 2);
-        assert_eq!(api_playback.track_ids[0], "1");
-        assert_eq!(api_playback.track_ids[1], "2");
+        assert_eq!(
+            api_playback.items,
+            vec![
+                MediaRef::track(1, ApiSource::library()),
+                MediaRef::track(2, ApiSource::library())
+            ]
+        );
         assert!(api_playback.playing);
         assert_eq!(api_playback.position, 1);
         assert!((api_playback.seek - 45.5).abs() < 0.001);
@@ -2462,7 +2456,7 @@ mod tests {
         );
 
         let mut playback2 = playback1.clone();
-        playback2.tracks = vec![create_test_track(1), create_test_track(2)];
+        playback2.items = vec![create_test_track(1), create_test_track(2)];
 
         // Different tracks - should trigger event
         trigger_playback_event(&playback2, &playback1);
@@ -2630,7 +2624,7 @@ mod tests {
         );
 
         // When position (5) is out of bounds in provided tracks, tracks.get(5) returns None
-        // But playback has position 0, so playback.tracks.get(0) returns Some(track)
+        // But playback has position 0, so playback.items.get(0) returns Some(track)
         // Comparison is: None == Some(track) => false (tracks differ)
         assert!(!same_active_track(Some(5), Some(&tracks), &playback));
     }
@@ -2801,11 +2795,11 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_with_remote_source() {
+    async fn test_get_media_url_with_remote_source() {
         {
             use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 
-            let track_id = 42.into();
+            let track_id: Id = 42.into();
             let api_source = ApiSource::library();
             let player_source = PlayerSource::Remote {
                 host: "http://example.com:8080".to_string(),
@@ -2815,9 +2809,8 @@ mod tests {
             let format = PlaybackQuality::default();
             let quality = MediaQualityRequest::audio_only(AudioQualityTier::Low);
 
-            let (url, headers) = get_track_url(
-                &track_id,
-                &api_source,
+            let (url, headers) = get_media_url(
+                &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
                 format,
                 quality,
@@ -2827,8 +2820,8 @@ mod tests {
             .expect("Failed to get track URL");
 
             // Should construct a URL with the remote host
-            assert!(url.starts_with("http://example.com:8080/files/track"));
-            assert!(url.contains("trackId=42"));
+            assert!(url.starts_with("http://example.com:8080/files/media"));
+            assert!(url.contains("type=TRACK&id=42"));
             assert!(url.contains("quality=LOW"));
             // Headers should be None when not provided
             assert!(headers.is_none());
@@ -2836,11 +2829,11 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_with_remote_source_and_query_params() {
+    async fn test_get_media_url_with_remote_source_and_query_params() {
         {
             use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 
-            let track_id = 123.into();
+            let track_id: Id = 123.into();
             let api_source = ApiSource::library();
 
             let mut query = std::collections::BTreeMap::new();
@@ -2854,9 +2847,8 @@ mod tests {
             let format = PlaybackQuality::default();
             let quality = MediaQualityRequest::audio_only(AudioQualityTier::Highest);
 
-            let (url, _headers) = get_track_url(
-                &track_id,
-                &api_source,
+            let (url, _headers) = get_media_url(
+                &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
                 format,
                 quality,
@@ -2867,7 +2859,7 @@ mod tests {
 
             // Should include custom query params
             assert!(url.contains("customParam=customValue"));
-            assert!(url.contains("trackId=123"));
+            assert!(url.contains("type=TRACK&id=123"));
             assert!(url.contains("quality=HIGHEST"));
         }
     }
@@ -2884,9 +2876,8 @@ mod tests {
             ])),
         };
         let headers = || async {
-            get_track_url(
-                &1.into(),
-                &ApiSource::library(),
+            get_media_url(
+                &MediaRef::track(1, ApiSource::library()),
                 &player_source,
                 PlaybackQuality::default(),
                 moosicbox_music_api::models::MediaQualityRequest::audio_only(
@@ -2923,11 +2914,11 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_with_remote_source_and_headers() {
+    async fn test_get_media_url_with_remote_source_and_headers() {
         {
             use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 
-            let track_id = 456.into();
+            let track_id: Id = 456.into();
             let api_source = ApiSource::library();
 
             let mut headers = std::collections::BTreeMap::new();
@@ -2941,9 +2932,8 @@ mod tests {
             let format = PlaybackQuality::default();
             let quality = MediaQualityRequest::audio_only(AudioQualityTier::Low);
 
-            let (url, returned_headers) = get_track_url(
-                &track_id,
-                &api_source,
+            let (url, returned_headers) = get_media_url(
+                &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
                 format,
                 quality,
@@ -2967,11 +2957,11 @@ mod tests {
 
     #[cfg(feature = "format-flac")]
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_with_non_source_format() {
+    async fn test_get_media_url_with_non_source_format() {
         {
             use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 
-            let track_id = 789.into();
+            let track_id: Id = 789.into();
             let api_source = ApiSource::library();
             let player_source = PlayerSource::Remote {
                 host: "http://test.host".to_string(),
@@ -2981,9 +2971,8 @@ mod tests {
             let format = PlaybackQuality::new(moosicbox_music_models::AudioFormat::Flac);
             let quality = MediaQualityRequest::audio_only(AudioQualityTier::Low);
 
-            let (url, _headers) = get_track_url(
-                &track_id,
-                &api_source,
+            let (url, _headers) = get_media_url(
+                &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
                 format,
                 quality,
@@ -3001,18 +2990,16 @@ mod tests {
 
     #[cfg(all(feature = "format-flac", feature = "format-mp3"))]
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_carries_the_bitrate_and_compression_level() {
+    async fn test_get_media_url_carries_the_bitrate_and_compression_level() {
         let player_source = PlayerSource::Remote {
             host: "http://test.host".to_string(),
             query: None,
             headers: None,
         };
-        let track_id = Id::Number(5);
-        let api_source = ApiSource::library();
+        let media = MediaRef::track(Id::Number(5), ApiSource::library());
         let url = |quality| {
-            get_track_url(
-                &track_id,
-                &api_source,
+            get_media_url(
+                &media,
                 &player_source,
                 quality,
                 moosicbox_music_api::models::MediaQualityRequest::audio_only(
@@ -3041,11 +3028,11 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_with_source_format_omits_format_param() {
+    async fn test_get_media_url_with_source_format_omits_format_param() {
         {
             use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 
-            let track_id = 111.into();
+            let track_id: Id = 111.into();
             let api_source = ApiSource::library();
             let player_source = PlayerSource::Remote {
                 host: "http://test.host".to_string(),
@@ -3055,9 +3042,8 @@ mod tests {
             let format = PlaybackQuality::new(moosicbox_music_models::AudioFormat::Source);
             let quality = MediaQualityRequest::audio_only(AudioQualityTier::Low);
 
-            let (url, _headers) = get_track_url(
-                &track_id,
-                &api_source,
+            let (url, _headers) = get_media_url(
+                &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
                 format,
                 quality,
@@ -3072,11 +3058,11 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_library_source_omits_source_param() {
+    async fn test_get_media_url_library_source_omits_source_param() {
         {
             use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 
-            let track_id = 222.into();
+            let track_id: Id = 222.into();
             let api_source = ApiSource::library();
             let player_source = PlayerSource::Remote {
                 host: "http://test.host".to_string(),
@@ -3086,9 +3072,8 @@ mod tests {
             let format = PlaybackQuality::default();
             let quality = MediaQualityRequest::audio_only(AudioQualityTier::Low);
 
-            let (url, _headers) = get_track_url(
-                &track_id,
-                &api_source,
+            let (url, _headers) = get_media_url(
+                &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
                 format,
                 quality,
@@ -3103,22 +3088,21 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_get_track_url_with_local_source() {
+    async fn test_get_media_url_with_local_source() {
         {
             use moosicbox_music_api::models::{AudioQualityTier, MediaQualityRequest};
 
             // Set up SERVICE_PORT for local source
             set_service_port(8765);
 
-            let track_id = 333.into();
+            let track_id: Id = 333.into();
             let api_source = ApiSource::library();
             let player_source = PlayerSource::Local;
             let format = PlaybackQuality::default();
             let quality = MediaQualityRequest::audio_only(AudioQualityTier::Lossless);
 
-            let (url, headers) = get_track_url(
-                &track_id,
-                &api_source,
+            let (url, headers) = get_media_url(
+                &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
                 format,
                 quality,
@@ -3128,8 +3112,8 @@ mod tests {
             .expect("Failed to get track URL");
 
             // Should use local IP and configured port
-            assert!(url.starts_with("http://127.0.0.1:8765/files/track"));
-            assert!(url.contains("trackId=333"));
+            assert!(url.starts_with("http://127.0.0.1:8765/files/media"));
+            assert!(url.contains("type=TRACK&id=333"));
             assert!(url.contains("quality=LOSSLESS"));
             // Headers should be None for local source
             assert!(headers.is_none());
@@ -3302,31 +3286,32 @@ mod tests {
             .with_playback(Arc::clone(&playback_slot));
 
             let session_id = 777_001;
-            let tracks = vec![
-                Track {
+            let items = vec![
+                MediaItem::Track(Track {
                     id: Id::Number(1),
                     ..Track::default()
-                },
-                Track {
-                    id: Id::Number(2),
-                    ..Track::default()
-                },
+                }),
+                MediaItem::Video(moosicbox_video_models::Video {
+                    id: Id::String("abc".to_string()),
+                    ..moosicbox_video_models::Video::default()
+                }),
             ];
 
             handler
-                .play_tracks(
+                .play_items(
                     session_id,
                     "master".to_string(),
-                    tracks,
+                    items,
                     Some(0),
                     None,
                     Some(1.0),
                     PlaybackQuality::default(),
+                    MediaQualityRequest::default(),
                     Some(PlaybackTarget::AudioZone { audio_zone_id: 1 }),
                     None,
                 )
                 .await
-                .expect("play_tracks should succeed");
+                .expect("play_items should succeed");
 
             for _ in 0..100 {
                 let done = handler
@@ -3414,7 +3399,7 @@ mod tests {
                     handler
                         .update_playback(
                             true, None, None, None, None, None, None, None, quality, None, None,
-                            None, false, None,
+                            None, None, false, None,
                         )
                         .await
                 }
@@ -3440,5 +3425,255 @@ mod tests {
             assert_eq!(playback.position, 0);
             assert!(playback.playing);
         }
+    }
+
+    fn tube() -> ApiSource {
+        ApiSource::register("PlayerTube", "Player Tube")
+    }
+
+    fn test_video(id: &str) -> MediaItem {
+        MediaItem::Video(moosicbox_video_models::Video {
+            id: Id::String(id.to_string()),
+            title: format!("Video {id}"),
+            source: moosicbox_video_models::VideoSource::Api(tube()),
+            api_source: tube(),
+            ..moosicbox_video_models::Video::default()
+        })
+    }
+
+    static MEDIA_QUALITY_EVENTS: LazyLock<std::sync::Mutex<Vec<UpdateSession>>> =
+        LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+    fn record_media_quality_event(update: &UpdateSession, _playback: &Playback) {
+        if update.session_id == 778_001 {
+            MEDIA_QUALITY_EVENTS.lock().unwrap().push(update.clone());
+        }
+    }
+
+    static QUEUE_EVENTS: LazyLock<std::sync::Mutex<Vec<UpdateSession>>> =
+        LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+    fn record_queue_event(update: &UpdateSession, _playback: &Playback) {
+        if update.session_id == 778_002 {
+            QUEUE_EVENTS.lock().unwrap().push(update.clone());
+        }
+    }
+
+    #[derive(Debug)]
+    struct IdlePlayer;
+
+    #[async_trait]
+    impl Player for IdlePlayer {
+        async fn trigger_play(&self, _seek: Option<f64>) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_stop(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_pause(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_resume(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError> {
+            Ok(ApiPlaybackStatus {
+                active_playbacks: None,
+            })
+        }
+        fn get_source(&self) -> &PlayerSource {
+            &PlayerSource::Local
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_session_queue_of_tracks_and_videos_plays_as_its_items() {
+        let items = vec![
+            create_test_track(1),
+            test_video("abc"),
+            create_test_track(2),
+        ];
+        let media_quality = MediaQualityRequest::audio_only(
+            moosicbox_music_api::models::AudioQualityTier::Lossless,
+        )
+        .with_video(moosicbox_music_api::models::VideoPreference::Best);
+        let session = ApiSession {
+            session_id: 5,
+            position: Some(1),
+            playlist: moosicbox_session::models::ApiSessionPlaylist {
+                session_playlist_id: 9,
+                items: items.iter().cloned().map(ApiMediaItem::from).collect(),
+            },
+            media_quality,
+            ..ApiSession::default()
+        };
+        let mut handler = PlaybackHandler::new(IdlePlayer);
+
+        handler
+            .init_from_api_session("master".to_string(), session)
+            .await
+            .unwrap();
+
+        let playback = handler.playback.read().unwrap().clone().unwrap();
+        assert_eq!(playback.items, items);
+        assert_eq!(playback.current_item(), Some(&test_video("abc")));
+        assert_eq!(playback.media_quality, media_quality);
+        // Players play audio only: the session's tier, without video
+        assert_eq!(
+            playback.source_quality(),
+            MediaQualityRequest::audio_only(
+                moosicbox_music_api::models::AudioQualityTier::Lossless
+            )
+        );
+        assert_eq!(
+            ApiPlayback::from(playback).items,
+            vec![
+                MediaRef::track(1, ApiSource::library()),
+                MediaRef::video("abc", tube()),
+                MediaRef::track(2, ApiSource::library()),
+            ]
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_new_media_quality_is_kept_and_reported() {
+        on_playback_event(record_media_quality_event);
+
+        let mut handler = PlaybackHandler::new(IdlePlayer);
+        handler.playback.write().unwrap().replace(Playback::new(
+            vec![test_video("abc")],
+            Some(0),
+            AtomicF64::new(1.0),
+            PlaybackQuality::default(),
+            778_001,
+            "master".to_string(),
+            Some(PlaybackTarget::AudioZone { audio_zone_id: 1 }),
+        ));
+        let low =
+            MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low);
+
+        handler
+            .update_playback(
+                true,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(low),
+                None,
+                None,
+                None,
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let playback = handler.playback.read().unwrap().clone().unwrap();
+        assert_eq!(playback.media_quality, low);
+        let events = MEDIA_QUALITY_EVENTS.lock().unwrap().clone();
+        assert_eq!(
+            events
+                .iter()
+                .filter_map(|event| event.media_quality)
+                .collect::<Vec<_>>(),
+            vec![low]
+        );
+        assert!(events.iter().all(|event| event.playlist.is_none()));
+    }
+
+    #[test_log::test]
+    fn a_changed_queue_is_reported_as_its_items() {
+        on_playback_event(record_queue_event);
+
+        let before = Playback::new(
+            vec![create_test_track(1)],
+            Some(0),
+            AtomicF64::new(1.0),
+            PlaybackQuality::default(),
+            778_002,
+            "master".to_string(),
+            Some(PlaybackTarget::AudioZone { audio_zone_id: 1 }),
+        );
+        let mut after = before.clone();
+        after.items.push(test_video("abc"));
+
+        trigger_playback_event(&after, &before);
+        // Nothing changed: nothing reported
+        trigger_playback_event(&after, &after.clone());
+
+        let events = QUEUE_EVENTS.lock().unwrap().clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].playlist.as_ref().unwrap().items,
+            after
+                .items
+                .iter()
+                .cloned()
+                .map(ApiMediaItem::from)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(events[0].media_quality, None);
+    }
+
+    #[test_log::test]
+    fn a_video_and_a_track_with_its_id_are_different_entries() {
+        let playback = Playback::new(
+            vec![test_video("1"), create_test_track(1)],
+            Some(0),
+            AtomicF64::new(1.0),
+            PlaybackQuality::default(),
+            1,
+            "test".to_string(),
+            None,
+        );
+        // The queue edited so the track is where the video was
+        let edited = vec![create_test_track(1), test_video("1")];
+        assert!(!same_active_track(None, Some(&edited), &playback));
+        // The video moved along with the position
+        assert!(same_active_track(Some(1), Some(&edited), &playback));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_video_is_streamed_from_the_servers_media_route() {
+        let player_source = PlayerSource::Remote {
+            host: "http://example.com:8080".to_string(),
+            query: None,
+            headers: None,
+        };
+
+        let (url, _) = get_media_url(
+            &MediaRef::video("abc", tube()),
+            &player_source,
+            PlaybackQuality::default(),
+            MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            url,
+            "http://example.com:8080/files/media?type=VIDEO&id=abc&quality=LOW&source=PlayerTube"
+        );
+
+        // A request for video names it
+        let (url, _) = get_media_url(
+            &MediaRef::video("abc", tube()),
+            &player_source,
+            PlaybackQuality::default(),
+            MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low)
+                .with_video(moosicbox_music_api::models::VideoPreference::MaxHeight(720)),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(url.contains("&video=MAX_HEIGHT%3A720"), "{url}");
     }
 }

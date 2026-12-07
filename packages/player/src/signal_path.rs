@@ -4,8 +4,11 @@ use moosicbox_audio_pipeline::models::{
     Codec, Format, NodeDescriptor, NodeKind, NodeSnapshot, PipelineDescription, PipelineSnapshot,
     SampleFormat, SignalPath, SignalQuality, SignalStage, SignalStageKind, StreamSpec,
 };
-use moosicbox_music_models::{AudioFormat, Track};
+use moosicbox_media_models::{MediaItem, Playable as _};
+use moosicbox_music_api::models::StreamFormat;
+use moosicbox_music_models::{AudioFormat, TrackApiSource};
 use moosicbox_stream_utils::http_range_source::HttpSourceTelemetry;
+use moosicbox_video_models::VideoSource;
 
 use crate::{Playback, session::PlaybackSession};
 
@@ -30,9 +33,14 @@ pub fn build_signal_path(
         };
     };
 
-    let current_track = playback.tracks.get(usize::from(playback.position));
+    let current_track = playback.current_item();
     let live = playback.playing && session.is_some_and(|s| !s.is_paused() && !s.is_failed());
-    let track_summary = current_track.map(|t| format!("{} — {}", t.title, t.artist));
+    let track_summary = current_track.map(|item| {
+        item.subtitle().map_or_else(
+            || item.title().to_string(),
+            |subtitle| format!("{} — {subtitle}", item.title()),
+        )
+    });
 
     let outer = session.map(|s| (s.handle().describe(), s.handle().snapshot()));
     let inner = session.and_then(|s| s.sequencer().active_feed_detail());
@@ -182,35 +190,58 @@ fn output_sink_spec(desc: &PipelineDescription) -> Option<OutputSinkInfo> {
     })
 }
 
+/// What an item's catalog says about its audio, when it says (a video's format is its
+/// source's to pick).
+#[derive(Default)]
+struct CatalogAudio {
+    format: Option<AudioFormat>,
+    sample_rate: Option<u32>,
+    bit_depth: Option<u8>,
+    channels: Option<u8>,
+}
+
+impl CatalogAudio {
+    fn of(item: Option<&MediaItem>) -> Self {
+        let Some(format) = item.and_then(MediaItem::stream_format) else {
+            return Self::default();
+        };
+        let audio = format.audio;
+        Self {
+            format: StreamFormat::as_audio_format(&format),
+            sample_rate: audio.and_then(|audio| audio.sample_rate),
+            bit_depth: audio.and_then(|audio| audio.bit_depth),
+            channels: audio.and_then(|audio| audio.channels),
+        }
+    }
+}
+
 fn build_format_summary(
-    track: Option<&Track>,
+    track: Option<&MediaItem>,
     http_telemetry: Option<&HttpSourceTelemetry>,
     probed: Option<&ProbedSource>,
     output: Option<&OutputSinkInfo>,
 ) -> Option<String> {
+    let catalog = CatalogAudio::of(track);
     let codec_label = resolve_codec_label(track, http_telemetry, probed);
     let lossy = probed.and_then(|p| p.codec).is_some_and(codec_is_lossy)
         || codec_label.as_deref().is_some_and(format_str_is_lossy)
-        || track
-            .and_then(|t| t.format)
-            .is_some_and(audio_format_is_lossy);
-    let src_rate = track
-        .and_then(|t| t.sample_rate)
+        || catalog.format.is_some_and(audio_format_is_lossy);
+    let src_rate = catalog
+        .sample_rate
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.sample_rate)));
     let src_depth = if lossy {
         None
     } else {
-        track
-            .and_then(|t| t.bit_depth.map(|d| format!("{d}-bit")))
-            .or_else(|| {
-                probed.and_then(|p| {
-                    p.spec
-                        .map(|s| format_sample_format(s.source_format).to_string())
-                })
+        catalog.bit_depth.map(|d| format!("{d}-bit")).or_else(|| {
+            probed.and_then(|p| {
+                p.spec
+                    .map(|s| format_sample_format(s.source_format).to_string())
             })
+        })
     };
-    let src_ch = track
-        .and_then(|t| t.channels.map(u16::from))
+    let src_ch = catalog
+        .channels
+        .map(u16::from)
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.channels.count())));
 
     let mut left = Vec::new();
@@ -244,7 +275,7 @@ fn build_format_summary(
 }
 
 fn resolve_codec_label(
-    track: Option<&Track>,
+    track: Option<&MediaItem>,
     http_telemetry: Option<&HttpSourceTelemetry>,
     probed: Option<&ProbedSource>,
 ) -> Option<String> {
@@ -257,8 +288,8 @@ fn resolve_codec_label(
     {
         return Some(fmt.clone());
     }
-    track
-        .and_then(|t| t.format)
+    CatalogAudio::of(track)
+        .format
         .filter(|f| *f != AudioFormat::Source)
         .map(|f| f.to_string())
 }
@@ -308,43 +339,58 @@ fn build_volume_stage(volume: f64) -> (SignalStage, bool) {
     clippy::cast_precision_loss
 )]
 fn build_origin_stage(
-    track: &Track,
+    track: &MediaItem,
     http_telemetry: Option<&HttpSourceTelemetry>,
     probed: Option<&ProbedSource>,
 ) -> (SignalStage, bool) {
-    let origin_name = match &track.track_source {
-        moosicbox_music_models::TrackApiSource::Api(source) => source.to_string(),
-        moosicbox_music_models::TrackApiSource::Local => http_telemetry
-            .and_then(|t| t.headers.get("x-moosicbox-source-origin"))
-            .filter(|s| !s.eq_ignore_ascii_case("Library"))
-            .cloned()
-            .unwrap_or_else(|| track.api_source.to_string()),
+    // Where the bytes are from: the source a library item was added from, else its own
+    let bytes_source = match track {
+        MediaItem::Track(track) => match &track.track_source {
+            TrackApiSource::Api(source) => Some(source),
+            TrackApiSource::Local => None,
+        },
+        MediaItem::Video(video) => match &video.source {
+            VideoSource::Api(source) => Some(source),
+            VideoSource::Local => None,
+        },
     };
+    let origin_name = bytes_source.map_or_else(
+        || {
+            http_telemetry
+                .and_then(|t| t.headers.get("x-moosicbox-source-origin"))
+                .filter(|s| !s.eq_ignore_ascii_case("Library"))
+                .cloned()
+                .unwrap_or_else(|| track.media_ref().api_source().to_string())
+        },
+        ToString::to_string,
+    );
+    let catalog = CatalogAudio::of(Some(track));
 
     let fmt_str = resolve_codec_label(Some(track), http_telemetry, probed)
         .unwrap_or_else(|| "Source".to_string());
 
     let lossy = probed.and_then(|p| p.codec).is_some_and(codec_is_lossy)
         || format_str_is_lossy(&fmt_str)
-        || track.format.is_some_and(audio_format_is_lossy);
+        || catalog.format.is_some_and(audio_format_is_lossy);
 
-    let sample_rate = track
+    let sample_rate = catalog
         .sample_rate
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.sample_rate)));
     let bit_depth = if lossy {
         None
     } else {
-        track.bit_depth.map(|d| format!("{d}-bit")).or_else(|| {
+        catalog.bit_depth.map(|d| format!("{d}-bit")).or_else(|| {
             probed.and_then(|p| {
                 p.spec
                     .map(|s| format_sample_format(s.source_format).to_string())
             })
         })
     };
-    let channels = track
+    let channels = catalog
         .channels
         .map(u16::from)
         .or_else(|| probed.and_then(|p| p.spec.map(|s| s.channels.count())));
+    let duration = track.duration();
 
     let mut parts = vec![fmt_str];
     if let Some(rate) = sample_rate {
@@ -358,8 +404,8 @@ fn build_origin_stage(
     }
     let bitrate_kbps = http_telemetry
         .and_then(|t| t.total_bytes)
-        .filter(|&bytes| bytes > 0 && track.duration > 1.0)
-        .map(|bytes| ((bytes as f64 * 8.0) / (track.duration * 1000.0)).round() as u64);
+        .filter(|&bytes| bytes > 0 && duration > 1.0)
+        .map(|bytes| ((bytes as f64 * 8.0) / (duration * 1000.0)).round() as u64);
     if let Some(kbps) = bitrate_kbps
         && kbps > 0
     {
@@ -373,10 +419,20 @@ fn build_origin_stage(
         format!("{origin_name} Source"),
         parts.join(" · "),
     )
-    .with_badge(badge)
-    .with_detail("Track", track.title.clone())
-    .with_detail("Artist", track.artist.clone())
-    .with_detail("Album", track.album.clone());
+    .with_badge(badge);
+    stage = match track {
+        MediaItem::Track(track) => stage
+            .with_detail("Track", track.title.clone())
+            .with_detail("Artist", track.artist.clone())
+            .with_detail("Album", track.album.clone()),
+        MediaItem::Video(video) => {
+            let stage = stage.with_detail("Video", video.title.clone());
+            match &video.channel {
+                Some(channel) => stage.with_detail("Channel", channel.name.clone()),
+                None => stage,
+            }
+        }
+    };
     if let Some(rate) = sample_rate {
         stage = stage.with_detail("Sample Rate", format!("{rate} Hz"));
     }
@@ -386,8 +442,8 @@ fn build_origin_stage(
     if let Some(kbps) = bitrate_kbps {
         stage = stage.with_detail("Avg Bitrate", format!("~{kbps} kbps"));
     }
-    if let Some(file) = &track.file {
-        stage = stage.with_detail("File", file.clone());
+    if let Some(file) = crate::session::local_file(track) {
+        stage = stage.with_detail("File", file.to_string());
     }
     (stage, lossy)
 }

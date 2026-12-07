@@ -16,6 +16,8 @@ use moosicbox_audio_pipeline::{
     models::{ChannelLayout, PortKind, SampleFormat, StreamSpec},
     nodes::{CaptureSink, ClockedSink, DeviceCapture},
 };
+use moosicbox_media_models::MediaItem;
+use moosicbox_music_api::models::MediaQualityRequest;
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, TrackApiSource};
 use moosicbox_player::{Playback, PlaybackHandler, PlaybackType, PlayerSource, local::LocalPlayer};
 
@@ -106,7 +108,7 @@ async fn rig_labelled(tracks: Vec<Track>, label: Option<&str>) -> Rig {
         None => player,
     };
     player.playback.write().unwrap().replace(Playback::new(
-        tracks,
+        tracks.into_iter().map(MediaItem::Track).collect(),
         Some(0),
         AtomicF64::new(1.0),
         PlaybackQuality::new(AudioFormat::Source),
@@ -243,14 +245,20 @@ async fn the_device_opens_at_the_rate_of_the_track_played() {
 
     // A 44.1 kHz track played next reopens the device at its rate.
     rig.handler
-        .play_tracks(
+        .play_items(
             1,
             "master".to_string(),
-            vec![at_rate(2, "sine_s16_44100_stereo.flac", 2.0, 44_100)],
+            vec![MediaItem::Track(at_rate(
+                2,
+                "sine_s16_44100_stereo.flac",
+                2.0,
+                44_100,
+            ))],
             Some(0),
             None,
             None,
             PlaybackQuality::new(AudioFormat::Source),
+            MediaQualityRequest::default(),
             None,
             None,
         )
