@@ -46,6 +46,9 @@ impl LocalBrowsers {
     /// Browsers found by `detector`, read with the `preferred` yt-dlp when it
     /// runs, else a managed one `provisioner` installs.
     #[must_use]
+    // The async mutex's `new` is `const` with some `switchy_async` backends
+    // only
+    #[allow(clippy::missing_const_for_fn)]
     pub fn new(
         detector: BrowserDetector,
         provisioner: Arc<YtDlpProvisioner>,
