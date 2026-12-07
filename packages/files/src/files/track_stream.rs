@@ -23,7 +23,7 @@ use moosicbox_audio_decoder::{
 };
 use moosicbox_audio_encoder::pipeline::range::RangeProfile;
 use moosicbox_audio_pipeline::{
-    PipelineBuilder, PipelineError, PipelineHandle, PipelineOptions,
+    ErrorKind, PipelineBuilder, PipelineError, PipelineHandle, PipelineOptions,
     models::{Codec, MediaPos, OutputFormat, RateControl},
     nodes::{ByteStream, byte_stream},
 };
@@ -36,7 +36,10 @@ use moosicbox_stream_utils::{
 };
 use symphonia::core::formats::probe::Hint;
 
-use super::track::{BytesStreamItem, TrackBytes};
+use super::{
+    remote::{RefreshingFetcher, RemoteLocation},
+    track::{BytesStreamItem, TrackBytes},
+};
 use crate::files::filename_from_path_str;
 
 /// Bytes buffered between a transcode and its response body.
@@ -53,6 +56,8 @@ pub struct TranscodeOptions {
     pub decode: DecodeOptions,
     /// Bytes buffered between the encoder and the body; [`DEFAULT_BUFFER`] when `None`.
     pub buffer: Option<u64>,
+    /// Resolves a remote source again when its URL expires or is refused mid read.
+    pub refresh: Option<super::remote::SourceRefresher>,
 }
 
 /// The pipeline output format for a format and its encoder settings (an [`AudioFormat`]
@@ -125,12 +130,18 @@ pub fn decode_pipeline(
         MediaStreamSource::LocalFilePath { path, .. } => {
             PipelineBuilder::new(SymphoniaDemuxer::open(path)?)
         }
-        MediaStreamSource::RemoteUrl { url, headers, .. } => {
-            // The source's own request headers (authentication) go with every range.
-            let fetcher = HeaderHttpFetcher::new(headers.clone().unwrap_or_default());
+        MediaStreamSource::RemoteUrl { url, .. } => {
+            // The source's own request headers (authentication) go with every range, and
+            // its URL is renewed when it expires or is refused.
+            let location = RemoteLocation::new(source, options.refresh.clone())
+                .ok_or_else(|| PipelineError::new(ErrorKind::Io, "not a remote URL"))?;
             let mut builder = PipelineBuilder::new_async(
-                HttpRangeSource::with_fetcher(url.clone(), options.source_size, fetcher)
-                    .with_max_reconnects(3),
+                HttpRangeSource::with_fetcher(
+                    url.clone(),
+                    options.source_size,
+                    RefreshingFetcher::new(location),
+                )
+                .with_max_reconnects(3),
             );
             let hint = hint(source);
             builder.reader(256 * 1024, move |reader| {

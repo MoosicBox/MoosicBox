@@ -33,7 +33,7 @@ use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, TrackApiSo
 use pretty_assertions::assert_eq;
 use symphonia::core::formats::probe::Hint;
 
-const SERVER: &str = "http://localhost:8001/files/track";
+const SERVER: &str = "http://localhost:8001/files/media";
 
 fn source() -> MediaStreamSource {
     file_source(
@@ -196,7 +196,7 @@ fn read_media_playlist(playlist: &str) -> (String, Vec<(String, Duration)>) {
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn the_dash_manifest_reads_back_and_its_segments_are_the_whole_track() {
     let manifest_url =
-        format!("{SERVER}/dash/manifest.mpd?trackId=1&bitrates=128,320&segmentDuration=1");
+        format!("{SERVER}/dash/manifest.mpd?type=TRACK&id=1&bitrates=128,320&segmentDuration=1");
     let manifest = String::from_utf8(fetch(&manifest_url).await.unwrap()).unwrap();
 
     let stream = moosicbox_dash::parse(&manifest, Some(&manifest_url)).unwrap();
@@ -205,7 +205,7 @@ async fn the_dash_manifest_reads_back_and_its_segments_are_the_whole_track() {
     let init = stream.init.as_ref().unwrap();
     assert_eq!(
         init.url,
-        format!("{SERVER}/dash/init.mp4?trackId=1&segmentDuration=1&bitrate=320")
+        format!("{SERVER}/dash/init.mp4?type=TRACK&id=1&segmentDuration=1&bitrate=320")
     );
     assert!(
         stream.segments.len() >= 2,
@@ -214,7 +214,7 @@ async fn the_dash_manifest_reads_back_and_its_segments_are_the_whole_track() {
     );
     assert_eq!(
         stream.segments[0].url,
-        format!("{SERVER}/dash/1.m4s?trackId=1&segmentDuration=1&bitrate=320")
+        format!("{SERVER}/dash/1.m4s?type=TRACK&id=1&segmentDuration=1&bitrate=320")
     );
 
     let mut whole = fetch(&init.url).await.unwrap();
@@ -239,7 +239,7 @@ async fn the_dash_manifest_reads_back_and_its_segments_are_the_whole_track() {
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn the_hls_playlists_list_segments_that_are_the_whole_track() {
     let master_url =
-        format!("{SERVER}/hls/master.m3u8?trackId=1&bitrates=320,128&segmentDuration=1");
+        format!("{SERVER}/hls/master.m3u8?type=TRACK&id=1&bitrates=320,128&segmentDuration=1");
     let master = String::from_utf8(fetch(&master_url).await.unwrap()).unwrap();
 
     let variants: Vec<_> = master
@@ -250,8 +250,8 @@ async fn the_hls_playlists_list_segments_that_are_the_whole_track() {
     assert_eq!(
         variants,
         [
-            format!("{SERVER}/hls/media.m3u8?trackId=1&segmentDuration=1&bitrate=320"),
-            format!("{SERVER}/hls/media.m3u8?trackId=1&segmentDuration=1&bitrate=128"),
+            format!("{SERVER}/hls/media.m3u8?type=TRACK&id=1&segmentDuration=1&bitrate=320"),
+            format!("{SERVER}/hls/media.m3u8?type=TRACK&id=1&segmentDuration=1&bitrate=128"),
         ]
     );
     assert_eq!(
@@ -283,7 +283,7 @@ async fn the_hls_playlists_list_segments_that_are_the_whole_track() {
 
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn a_segment_decodes_on_its_own_after_the_init_segment() {
-    let query = "trackId=1&bitrate=128&segmentDuration=1";
+    let query = "type=TRACK&id=1&bitrate=128&segmentDuration=1";
     let mut bytes = fetch(&format!("{SERVER}/hls/init.mp4?{query}"))
         .await
         .unwrap();
@@ -299,9 +299,11 @@ async fn a_segment_decodes_on_its_own_after_the_init_segment() {
 
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn a_segment_past_the_end_is_not_found() {
-    let error = fetch(&format!("{SERVER}/dash/9999.m4s?trackId=1&bitrate=128"))
-        .await
-        .unwrap_err();
+    let error = fetch(&format!(
+        "{SERVER}/dash/9999.m4s?type=TRACK&id=1&bitrate=128"
+    ))
+    .await
+    .unwrap_err();
 
     assert!(matches!(error, SegmentedError::NotFound));
     assert_eq!(error.status(), 404);
@@ -310,8 +312,8 @@ async fn a_segment_past_the_end_is_not_found() {
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn an_invalid_rendition_is_a_bad_request() {
     for url in [
-        format!("{SERVER}/hls/master.m3u8?trackId=1&bitrates=0"),
-        format!("{SERVER}/hls/1.m4s?trackId=1&segmentDuration=60"),
+        format!("{SERVER}/hls/master.m3u8?type=TRACK&id=1&bitrates=0"),
+        format!("{SERVER}/hls/1.m4s?type=TRACK&id=1&segmentDuration=60"),
     ] {
         let error = fetch(&url).await.unwrap_err();
         assert_eq!(error.status(), 400, "{url}: {error}");
@@ -321,7 +323,7 @@ async fn an_invalid_rendition_is_a_bad_request() {
 /// The endpoints are routed where the playlists and manifests point.
 #[cfg(feature = "api")]
 #[actix_web::test]
-async fn the_endpoints_are_routed_under_files_track() {
+async fn the_endpoints_are_routed_under_files_media() {
     use actix_web::{App, http::StatusCode, test, web};
 
     let app = test::init_service(
@@ -336,7 +338,7 @@ async fn the_endpoints_are_routed_under_files_track() {
         }
     };
 
-    let master = status("/files/track/hls/master.m3u8?trackId=1&bitrates=128").await;
+    let master = status("/files/media/hls/master.m3u8?type=TRACK&id=1&bitrates=128").await;
     assert_eq!(master.status(), StatusCode::OK);
     assert_eq!(
         master.headers().get("content-type").unwrap(),
@@ -345,30 +347,30 @@ async fn the_endpoints_are_routed_under_files_track() {
     // HEAD is answered too (the server leaves out the body), and byte ranges
     let head = test::TestRequest::default()
         .method(actix_web::http::Method::HEAD)
-        .uri("/files/track/hls/master.m3u8?trackId=1&bitrates=128")
+        .uri("/files/media/hls/master.m3u8?type=TRACK&id=1&bitrates=128")
         .to_request();
     let head = test::call_service(&app, head).await;
     assert_eq!(head.status(), StatusCode::OK);
     assert_eq!(head.headers().get("accept-ranges").unwrap(), "bytes");
     let ranged = test::TestRequest::get()
-        .uri("/files/track/hls/master.m3u8?trackId=1&bitrates=128")
+        .uri("/files/media/hls/master.m3u8?type=TRACK&id=1&bitrates=128")
         .insert_header(("range", "bytes=0-6"))
         .to_request();
     let ranged = test::call_service(&app, ranged).await;
     assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(test::read_body(ranged).await, "#EXTM3U");
-    // Routed, then refused for want of a profile to find the track in
+    // Routed, then refused for want of a profile to find the item in
     for uri in [
-        "/files/track/hls/media.m3u8?trackId=1",
-        "/files/track/dash/manifest.mpd?trackId=1",
-        "/files/track/hls/init.mp4?trackId=1",
-        "/files/track/dash/12.m4s?trackId=1",
+        "/files/media/hls/media.m3u8?type=TRACK&id=1",
+        "/files/media/dash/manifest.mpd?type=TRACK&id=1",
+        "/files/media/hls/init.mp4?type=TRACK&id=1",
+        "/files/media/dash/12.m4s?type=TRACK&id=1",
     ] {
         assert_eq!(status(uri).await.status(), StatusCode::BAD_REQUEST, "{uri}");
     }
     for uri in [
-        "/files/track/rtsp/init.mp4?trackId=1",
-        "/files/track/hls/first.m4s?trackId=1",
+        "/files/media/rtsp/init.mp4?type=TRACK&id=1",
+        "/files/media/hls/first.m4s?type=TRACK&id=1",
     ] {
         assert_eq!(status(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
     }
@@ -432,7 +434,8 @@ fn best_lag(original: &[f32], decoded: &[f32], range: std::ops::RangeInclusive<i
 async fn the_edit_list_skips_exactly_the_encoders_priming() {
     let path = fixture("chirp_s16_44100_stereo.wav");
     let source = file_source(path.clone(), AudioFormat::Source);
-    let media_url = format!("{SERVER}/hls/media.m3u8?trackId=2&bitrate=256&segmentDuration=1");
+    let media_url =
+        format!("{SERVER}/hls/media.m3u8?type=TRACK&id=2&bitrate=256&segmentDuration=1");
 
     let (init, whole) = whole_stream(&source, &media_url).await;
 
@@ -450,7 +453,7 @@ async fn the_edit_list_skips_exactly_the_encoders_priming() {
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn playlists_and_the_first_segment_do_not_wait_for_the_whole_encode() {
     let source = long_track("progressive", 180);
-    let query = "trackId=3&bitrate=128";
+    let query = "type=TRACK&id=3&bitrate=128";
 
     let started = Instant::now();
     let manifest = fetch_from(&source, &format!("{SERVER}/dash/manifest.mpd?{query}"))
@@ -483,7 +486,8 @@ async fn playlists_and_the_first_segment_do_not_wait_for_the_whole_encode() {
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn a_segment_far_ahead_is_encoded_from_there_and_lines_up() {
     let source = long_track("seek", 120);
-    let media_url = format!("{SERVER}/hls/media.m3u8?trackId=4&bitrate=192&segmentDuration=2");
+    let media_url =
+        format!("{SERVER}/hls/media.m3u8?type=TRACK&id=4&bitrate=192&segmentDuration=2");
     let media = String::from_utf8(fetch_from(&source, &media_url).await.unwrap()).unwrap();
     let (init, segments) = read_media_playlist(&media);
     let init = fetch_from(&source, &resolve(&media_url, &init))

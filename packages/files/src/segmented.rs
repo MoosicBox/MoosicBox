@@ -32,7 +32,7 @@ use moosicbox_music_api::models::MediaStreamSource;
 use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 use thiserror::Error;
 
-use crate::files::{shared_run::track_key, track::TrackSourceError};
+use crate::files::{shared_run::track_key, track::MediaSourceError};
 
 pub mod adts;
 pub mod cache;
@@ -69,9 +69,9 @@ pub enum SegmentedError {
     /// The segment doesn't exist.
     #[error("Segment not found")]
     NotFound,
-    /// The track's source couldn't be resolved.
+    /// The item's source couldn't be resolved.
     #[error(transparent)]
-    Source(#[from] TrackSourceError),
+    Source(#[from] MediaSourceError),
     /// The track couldn't be encoded.
     #[error(transparent)]
     Pipeline(#[from] PipelineError),
@@ -91,13 +91,14 @@ impl SegmentedError {
     #[must_use]
     pub const fn status(&self) -> u16 {
         match self {
-            Self::BadRequest(_) | Self::Source(TrackSourceError::InvalidSource) => 400,
-            Self::NotFound | Self::Source(TrackSourceError::NotFound(_)) => 404,
+            Self::Source(error) if error.is_invalid_source() => 400,
+            Self::BadRequest(_) => 400,
+            Self::NotFound | Self::Source(MediaSourceError::NotFound(_)) => 404,
             Self::Pipeline(error) => match error.kind {
                 moosicbox_audio_pipeline::ErrorKind::Unsupported => 400,
                 _ => 500,
             },
-            Self::Source(TrackSourceError::MusicApi(_))
+            Self::Source(MediaSourceError::MediaApi(_))
             | Self::Io(_)
             | Self::Adts(_)
             | Self::Encode(_) => 500,
@@ -567,8 +568,8 @@ mod tests {
     #[test]
     fn replaces_the_bitrates_in_a_query() {
         assert_eq!(
-            query::with_bitrate("trackId=1&bitrates=320,128&moosicboxProfile=x", 128),
-            "trackId=1&moosicboxProfile=x&bitrate=128"
+            query::with_bitrate("type=TRACK&id=1&bitrates=320,128&moosicboxProfile=x", 128),
+            "type=TRACK&id=1&moosicboxProfile=x&bitrate=128"
         );
         assert_eq!(query::with_bitrate("Bitrate=1", 320), "bitrate=320");
         assert_eq!(query::with_bitrate("", 320), "bitrate=320");

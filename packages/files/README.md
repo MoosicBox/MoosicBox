@@ -16,15 +16,32 @@ Core features (always available):
 
 With optional features enabled:
 
-- **Track Management**: Handle audio track files, metadata, and streaming with pooling support (requires `files` feature)
+- **Media Streaming**: Serve any media item (tracks and videos) by `type`, `id`, and `source`: its source as it is or its audio transcoded, plus metadata and visualizations (requires `files` feature)
 - **Album/Artist Artwork**: Fetch, cache, and manage album and artist cover images (requires `files` feature)
-- **HTTP Range Support**: Parse HTTP byte range requests (requires `range` feature); enable `/track` range responses with `track-range`
-- **REST API Endpoints**: Actix-web endpoints for serving files, tracks, and artwork (requires `api` feature)
+- **HTTP Range Support**: Parse HTTP byte range requests (requires `range` feature); enable `/media` range responses with `track-range`
+- **REST API Endpoints**: Actix-web endpoints for serving files, media, and artwork (requires `api` feature)
 - **Audio Codec Support**: Decode/encode various audio formats including AAC, FLAC, MP3, and Opus (requires decoder/encoder features)
 
-### Serving tracks
+### Serving media
 
-`/track` responses are built by `track_http::serve_track_request` (transport neutral; the
+Every media route names its item with `type` (`TRACK` or `VIDEO`), `id`, and `source` (the
+library when not given):
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /files/media` | The item's bytes: its source, or its audio transcoded (`format`, `bitrate`, `compressionLevel`, `seek`) |
+| `GET /files/media/info` | The item's `MediaInfo`: title, subtitle, duration, artwork, `StreamFormat`, and the item |
+| `GET /files/medias/info` | Several items' `MediaInfo` (`ids`, comma separated, ranges for numeric ids) |
+| `GET /files/medias/url` | Several items' source URLs at a `quality` (and `video`) |
+| `GET /files/media/visualization` | The item's waveform points (`/stream` for them as it decodes) |
+
+The source is resolved at `quality` (`LOW`, `STANDARD`, `LOSSLESS`, `HI_RES`, `HIGHEST`) and
+`video` (`NONE`, `BEST`, `MAX_HEIGHT:<pixels>`), through `MediaApis`: a library item added
+from a source plays from that source. A remote source's URL is cached until shortly before
+its `expires_at`, and is resolved again when it's expiring or the upstream refuses it (`401`,
+`403`, `410`), before or while it's read (`files::remote`).
+
+`/media` responses are built by `track_http::serve_media_request` (transport neutral; the
 actix endpoint and the tunnel use it), in one of four tiers:
 
 - **Passthrough**: the file's own bytes with exact byte ranges
@@ -44,22 +61,22 @@ are.
 
 ### Segmented streaming (HLS and MPEG-DASH)
 
-With the `api` and `encoder-aac` features, a track can also be streamed in segments, for
-players that want HLS or DASH. The track is encoded to AAC-LC at each bitrate a client asks
+With the `api` and `encoder-aac` features, an item's audio can also be streamed in segments, for
+players that want HLS or DASH. It is encoded to AAC-LC at each bitrate a client asks
 for and packaged as fragmented MP4: one initialization segment and numbered media segments of
 about the requested duration, which played in order are the whole track. Every bitrate has
 the same segments, so a player can switch bitrates between any two of them.
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /files/track/hls/master.m3u8` | The HLS multivariant playlist: a media playlist per bitrate |
-| `GET /files/track/hls/media.m3u8` | The HLS media playlist of one bitrate |
-| `GET /files/track/dash/manifest.mpd` | The DASH manifest, with a representation per bitrate |
-| `GET /files/track/{hls,dash}/init.mp4` | The initialization segment of one bitrate |
-| `GET /files/track/{hls,dash}/{number}.m4s` | Media segment `number` (from 1) of one bitrate |
+| `GET /files/media/hls/master.m3u8` | The HLS multivariant playlist: a media playlist per bitrate |
+| `GET /files/media/hls/media.m3u8` | The HLS media playlist of one bitrate |
+| `GET /files/media/dash/manifest.mpd` | The DASH manifest, with a representation per bitrate |
+| `GET /files/media/{hls,dash}/init.mp4` | The initialization segment of one bitrate |
+| `GET /files/media/{hls,dash}/{number}.m4s` | Media segment `number` (from 1) of one bitrate |
 
-They all take the track's `trackId`, and optionally its `source` and source `quality`, as
-`/track` does, plus:
+They all take the item's `type` and `id`, and optionally its `source` and source `quality`, as
+`/media` does, plus:
 
 - `bitrates`: the bitrates a playlist or manifest lists, in kbps, comma separated (320, 256,
   192 and 128 when not given)
@@ -69,7 +86,7 @@ They all take the track's `trackId`, and optionally its `source` and source `qua
 
 Addresses in playlists and manifests are relative and keep the query they were requested
 with (so a `moosicboxProfile` or credentials there carry over), so a player only needs the
-first URL, for example `/files/track/hls/master.m3u8?trackId=123&moosicboxProfile=master`.
+first URL, for example `/files/media/hls/master.m3u8?type=TRACK&id=123&moosicboxProfile=master`.
 
 The first request for a bitrate starts encoding the track, and every request for that track and
 bitrate shares the encode. Where the segments are cut follows from the track's length, so the
@@ -329,7 +346,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 With the `files` feature enabled:
 
-- `files::track` - Track file management and streaming
+- `files::track` - Media sources (`get_media_source`), info, sizes, bytes, and visualizations
+- `files::remote` - Remote URLs renewed when they expire or are refused
 - `files::album` - Album cover art handling
 - `files::artist` - Artist artwork handling
 - `files::track_stream` - Transcodes on the audio pipeline (`transcode`, `transcode_to`)
@@ -337,7 +355,7 @@ With the `files` feature enabled:
 
 With the `api` feature enabled:
 
-- `api` - Actix-web endpoints for file serving, track streaming, and artwork delivery
+- `api` - Actix-web endpoints for file serving, media streaming, and artwork delivery
 - `api::bind_services(scope)` - Register all files endpoints on an Actix `Scope`
 
 With the `range` feature enabled:
@@ -361,7 +379,7 @@ The package provides several optional features:
 
 - `files` - Enable track management, album/artist handling, and audio file pooling
 - `range` - Enable HTTP range request support
-- `track-range` - Enable byte-range handling on the `/track` API endpoint
+- `track-range` - Enable byte-range handling on the `/media` API endpoint
 - `api` - Enable Actix-web API endpoints for file serving (implies `files` and `range`)
 - `openapi` - Enable OpenAPI/utoipa documentation support
 - `image` - Enable image processing with `moosicbox_image`

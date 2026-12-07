@@ -13,6 +13,8 @@ pub mod artist;
 /// Track audio streaming, metadata, and visualization.
 pub mod track;
 
+/// Remote sources whose URLs expire or get refused, renewed by resolving them again.
+pub mod remote;
 /// Track byte stream pooling and caching service.
 pub mod shared_run;
 pub mod track_stream;

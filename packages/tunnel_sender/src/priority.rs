@@ -51,14 +51,14 @@ impl TrafficClass {
     }
 
     /// The class of the response to an HTTP request for `path`, such as
-    /// `files/track` for audio.
+    /// `files/media` for audio.
     #[must_use]
     pub fn for_path(path: &str) -> Self {
         let path = path.trim_start_matches('/').to_ascii_lowercase();
         let segments = path.split('/').collect::<Vec<_>>();
 
         match segments.as_slice() {
-            ["files", "track" | "silence"] | ["files", "track", "hls" | "dash", _] => Self::Audio,
+            ["files", "media" | "silence"] | ["files", "media", "hls" | "dash", _] => Self::Audio,
             ["files", "albums" | "artists", _, _] => Self::Image,
             _ => Self::Api,
         }
@@ -204,15 +204,17 @@ mod tests {
 
     #[test]
     fn classes_by_path() {
-        assert_eq!(TrafficClass::for_path("files/track"), TrafficClass::Audio);
-        assert_eq!(TrafficClass::for_path("/FILES/Track"), TrafficClass::Audio);
+        assert_eq!(TrafficClass::for_path("files/media"), TrafficClass::Audio);
+        assert_eq!(TrafficClass::for_path("/FILES/Media"), TrafficClass::Audio);
+        // The old track route is gone
+        assert_eq!(TrafficClass::for_path("files/track"), TrafficClass::Api);
         assert_eq!(TrafficClass::for_path("files/silence"), TrafficClass::Audio);
         assert_eq!(
-            TrafficClass::for_path("files/track/hls/3.m4s"),
+            TrafficClass::for_path("files/media/hls/3.m4s"),
             TrafficClass::Audio
         );
         assert_eq!(
-            TrafficClass::for_path("files/track/dash/manifest.mpd"),
+            TrafficClass::for_path("files/media/dash/manifest.mpd"),
             TrafficClass::Audio
         );
         assert_eq!(
@@ -224,7 +226,7 @@ mod tests {
             TrafficClass::Image
         );
         assert_eq!(
-            TrafficClass::for_path("files/track/info"),
+            TrafficClass::for_path("files/media/info"),
             TrafficClass::Api
         );
         assert_eq!(TrafficClass::for_path("menu/albums"), TrafficClass::Api);

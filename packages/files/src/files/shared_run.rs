@@ -31,7 +31,10 @@ use moosicbox_music_api::models::{MediaStreamSource, StreamFormat};
 use moosicbox_music_models::PlaybackQuality;
 use switchy_async::sync::watch;
 
-use super::track_stream::{TranscodeOptions, transcode};
+use super::{
+    remote::SourceRefresher,
+    track_stream::{TranscodeOptions, transcode},
+};
 
 /// The default byte budget of the cache: completed runs beyond it are evicted.
 pub const DEFAULT_BUDGET: u64 = 512 * 1024 * 1024;
@@ -233,6 +236,18 @@ impl SharedRuns {
         source: &MediaStreamSource,
         format: impl Into<PlaybackQuality>,
     ) -> Arc<SharedRun> {
+        self.get_or_start_with(source, format, None)
+    }
+
+    /// [`Self::get_or_start`], a new run renewing a remote source's URL through `refresh`
+    /// when it expires or is refused.
+    #[must_use]
+    pub fn get_or_start_with(
+        self: &Arc<Self>,
+        source: &MediaStreamSource,
+        format: impl Into<PlaybackQuality>,
+        refresh: Option<SourceRefresher>,
+    ) -> Arc<SharedRun> {
         let format = format.into();
         let key = track_key(source, format);
         let now = self.clock.fetch_add(1, Ordering::Relaxed);
@@ -251,7 +266,7 @@ impl SharedRuns {
         );
         drop(runs);
         self.started.fetch_add(1, Ordering::Relaxed);
-        self.produce(key, source.clone(), format, Arc::clone(&run));
+        self.produce(key, source.clone(), format, refresh, Arc::clone(&run));
         run
     }
 
@@ -260,13 +275,18 @@ impl SharedRuns {
         key: String,
         source: MediaStreamSource,
         format: PlaybackQuality,
+        refresh: Option<SourceRefresher>,
         run: Arc<SharedRun>,
     ) {
         let runs = Arc::clone(self);
         switchy_async::runtime::Handle::current().spawn_with_name(
             "files: shared transcode run",
             async move {
-                let outcome = match transcode(&source, format, &TranscodeOptions::default()).await {
+                let options = TranscodeOptions {
+                    refresh,
+                    ..TranscodeOptions::default()
+                };
+                let outcome = match transcode(&source, format, &options).await {
                     Ok(bytes) => {
                         let mut stream = bytes.stream;
                         let mut outcome = Ok(());

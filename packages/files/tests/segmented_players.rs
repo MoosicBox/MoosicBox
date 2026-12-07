@@ -28,7 +28,7 @@ use std::{
 };
 
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-use moosicbox_files::api::segmented::{Resource, SegmentedTrackQuery, serve};
+use moosicbox_files::api::segmented::{Resource, SegmentedMediaQuery, serve};
 use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, TrackApiSource};
 use serde_json::Value;
@@ -68,7 +68,7 @@ async fn results(body: web::Json<Value>, harness: web::Data<Harness>) -> HttpRes
 async fn segmented(
     req: HttpRequest,
     path: web::Path<(String, String)>,
-    query: web::Query<SegmentedTrackQuery>,
+    query: web::Query<SegmentedMediaQuery>,
     harness: web::Data<Harness>,
 ) -> actix_web::Result<HttpResponse> {
     let (protocol, file) = path.into_inner();
@@ -149,13 +149,13 @@ async fn hls_js_dash_js_and_native_hls_play_seek_and_reach_the_end() {
             .route("/", web::get().to(page))
             .route("/results", web::post().to(results))
             .route(
-                "/files/track/{protocol}/{file}",
+                "/files/media/{protocol}/{file}",
                 web::route()
                     .method(actix_web::http::Method::GET)
                     .to(segmented),
             )
             .route(
-                "/files/track/{protocol}/{file}",
+                "/files/media/{protocol}/{file}",
                 web::route()
                     .method(actix_web::http::Method::HEAD)
                     .to(segmented),
@@ -182,7 +182,7 @@ async fn hls_js_dash_js_and_native_hls_play_seek_and_reach_the_end() {
             ])
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(format!(
-                "http://{address}/?query=trackId%3D1%26segmentDuration%3D4&seekTo={SEEK_TO}"
+                "http://{address}/?query=type%3DTRACK%26id%3D1%26segmentDuration%3D4&seekTo={SEEK_TO}"
             ))
             // A development shell's libraries can be too new for the browser's
             .env_remove("LD_LIBRARY_PATH")

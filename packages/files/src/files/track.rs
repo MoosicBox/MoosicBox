@@ -13,11 +13,13 @@ use flume::RecvError;
 use futures::prelude::*;
 use futures_core::Stream;
 use moosicbox_audio_decoder::DecodeError;
+use moosicbox_media_api::MediaApis;
+use moosicbox_media_models::{ApiMediaItem, ArtworkRef, MediaItem, Playable as _};
 use moosicbox_music_api::{
-    MusicApi, MusicApis, SourceToMusicApi as _,
-    models::{MediaQualityRequest, MediaStreamSource, StreamFormat},
+    MusicApi,
+    models::{MediaKind, MediaQualityRequest, MediaRef, MediaStreamSource, StreamFormat},
 };
-use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, id::Id};
+use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, id::Id};
 use moosicbox_stream_utils::{new_byte_writer_id, stalled_monitor::StalledReadMonitor};
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,7 @@ use symphonia::core::{
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use super::remote::{RemoteLocation, SourceRefresher};
 use crate::files::filename_from_path_str;
 
 /// Converts a source to its HTTP content-type header value (see
@@ -49,18 +52,30 @@ pub fn stream_format_to_content_type(format: &StreamFormat) -> Option<String> {
     format.content_type().map(str::to_string)
 }
 
-/// Errors that can occur when retrieving track source information.
+/// Errors that can occur when resolving where a media item's bytes come from.
 #[derive(Debug, Error)]
-pub enum TrackSourceError {
-    /// Track not found with the specified ID
-    #[error("Track not found: {0}")]
-    NotFound(Id),
-    /// Invalid or unsupported API source
-    #[error("Invalid source")]
-    InvalidSource,
-    /// Music API error
+pub enum MediaSourceError {
+    /// The item, or a playable stream for it, was not found
+    #[error("Not found: {0}")]
+    NotFound(MediaRef),
+    /// Resolving the item failed: its source isn't registered, has no API for its
+    /// kind, or the API failed
     #[error(transparent)]
-    MusicApi(#[from] moosicbox_music_api::Error),
+    MediaApi(#[from] moosicbox_media_api::Error),
+}
+
+impl MediaSourceError {
+    /// Whether the request named a source (or a kind of a source) that isn't there.
+    #[must_use]
+    pub const fn is_invalid_source(&self) -> bool {
+        matches!(
+            self,
+            Self::MediaApi(
+                moosicbox_media_api::Error::ApiNotFound { .. }
+                    | moosicbox_media_api::Error::SourceNotFound(_)
+            )
+        )
+    }
 }
 
 const TRACK_SOURCE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -68,8 +83,7 @@ const TRACK_SOURCE_CACHE_MAX_ENTRIES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct TrackSourceCacheKey {
-    source: String,
-    track_id: String,
+    media: String,
     quality: Option<String>,
 }
 
@@ -86,14 +100,12 @@ static TRACK_SOURCE_CACHE: std::sync::LazyLock<
 /// the cache still has time to be fetched.
 const TRACK_SOURCE_EXPIRY_MARGIN: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn track_source_cache_key(
-    source: &ApiSource,
-    track_id: &Id,
+fn media_source_cache_key(
+    media: &MediaRef,
     quality: Option<MediaQualityRequest>,
 ) -> TrackSourceCacheKey {
     TrackSourceCacheKey {
-        source: source.to_string(),
-        track_id: track_id.to_string(),
+        media: media.to_string(),
         quality: quality.map(|q| format!("{}:{}", q.audio, q.video)),
     }
 }
@@ -179,99 +191,127 @@ fn store_cached_track_source_at(
     );
 }
 
-/// Retrieves the track source information for a given track ID.
+/// Why a request's `type`, `id`, and `source` don't name a media item.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ParseMediaRefError {
+    /// The source isn't registered.
+    #[error("Invalid source '{0}'")]
+    InvalidSource(String),
+    /// The id isn't one of the source's (the library's are numbers).
+    #[error("Invalid id '{0}'")]
+    InvalidId(String),
+}
+
+/// The `kind` item `id` of the source named `source` (the library when `None`).
 ///
-/// Resolves the track through the music API and returns the appropriate source (local file or
-/// remote URL) for streaming the track at the requested quality.
+/// This is how an HTTP request names an item. The source is parsed from its name rather
+/// than deserialized, so an unknown one is an error instead of a panic.
 ///
 /// # Errors
 ///
-/// * `TrackSourceError::NotFound` - If the track was not found
-/// * `TrackSourceError::MusicApi` - If failed to get the track info
-/// * `TrackSourceError::InvalidSource` - If the `ApiSource` is invalid
-pub async fn get_track_id_source(
-    apis: MusicApis,
-    track_id: &Id,
-    source: ApiSource,
+/// * [`ParseMediaRefError::InvalidSource`] if no such source is registered
+/// * [`ParseMediaRefError::InvalidId`] if the id isn't one of the source's
+pub fn parse_media_ref(
+    kind: MediaKind,
+    id: &str,
+    source: Option<&str>,
+) -> Result<MediaRef, ParseMediaRefError> {
+    let source = parse_api_source(source)?;
+    let id = Id::try_from_str(id, &source).map_err(|_| ParseMediaRefError::InvalidId(id.into()))?;
+    Ok(MediaRef::new(kind, id, source))
+}
+
+/// The source named `source` (the library when `None`).
+///
+/// # Errors
+///
+/// * [`ParseMediaRefError::InvalidSource`] if no such source is registered
+pub fn parse_api_source(source: Option<&str>) -> Result<ApiSource, ParseMediaRefError> {
+    source.map_or_else(
+        || Ok(ApiSource::library()),
+        |source| {
+            ApiSource::try_from(source)
+                .map_err(|_| ParseMediaRefError::InvalidSource(source.to_string()))
+        },
+    )
+}
+
+/// Resolves where `media`'s bytes come from at `quality`.
+///
+/// The quality is the best audio and no video when `None`. The source's API for its kind
+/// resolves it (see [`MediaApis::resolve_source`]: a library item added from a source is
+/// resolved in that source).
+///
+/// A remote source is reused from a short-lived cache for up to five minutes, never past
+/// its own `expires_at` (less a margin, so a URL handed out still has time to be
+/// fetched). [`refresh_media_source`] resolves it again.
+///
+/// # Errors
+///
+/// * [`MediaSourceError::NotFound`] if there is no such item, or no playable stream for it
+/// * [`MediaSourceError::MediaApi`] if its source isn't registered, has no API for its
+///   kind, or the API fails
+pub async fn get_media_source(
+    media_apis: &MediaApis,
+    media: &MediaRef,
     quality: Option<MediaQualityRequest>,
-) -> Result<MediaStreamSource, TrackSourceError> {
-    let cache_key = track_source_cache_key(&source, track_id, quality);
+) -> Result<MediaStreamSource, MediaSourceError> {
+    let cache_key = media_source_cache_key(media, quality);
     if let Some(cached) = cached_track_source(&cache_key) {
-        log::debug!(
-            "get_track_id_source: cache hit track_id={track_id} quality={quality:?} source={source:?}"
-        );
+        log::debug!("get_media_source: cache hit media={media} quality={quality:?}");
         return Ok(cached);
     }
 
-    let track_api = apis
-        .get(&source)
-        .ok_or_else(|| TrackSourceError::NotFound(track_id.to_owned()))?;
+    log::debug!("get_media_source: media={media} quality={quality:?}");
 
-    log::debug!(
-        "get_track_id_source: track_id={track_id} quality={quality:?} source={:?}",
-        track_api.source()
-    );
-
-    let track = track_api
-        .track(track_id)
+    let resolved = media_apis
+        .resolve_source(media, quality.unwrap_or_default())
         .await?
-        .ok_or_else(|| TrackSourceError::NotFound(track_id.to_owned()))?;
-
-    log::debug!("get_track_id_source: track={track:?}");
-
-    let track_source: ApiSource = track.track_source.clone().into();
-
-    let (api, track) = if track_source == source {
-        (track_api, track)
-    } else {
-        let api = apis
-            .get(&track_source)
-            .ok_or_else(|| TrackSourceError::NotFound(track_id.to_owned()))?;
-
-        (
-            api.clone(),
-            api.track(
-                track
-                    .sources
-                    .get(&track_source)
-                    .ok_or_else(|| TrackSourceError::NotFound(track_id.to_owned()))?,
-            )
-            .await?
-            .ok_or_else(|| TrackSourceError::NotFound(track_id.to_owned()))?,
-        )
-    };
-
-    let resolved = get_track_source(&**api, &track, quality).await?;
+        .ok_or_else(|| MediaSourceError::NotFound(media.clone()))?;
     store_cached_track_source(cache_key, &resolved);
     Ok(resolved)
 }
 
-/// Retrieves the track source from a track object.
-///
-/// Gets the appropriate source (local file or remote URL) for streaming the track at the
-/// requested quality. This is a lower-level function used by `get_track_id_source`.
+/// Resolves `media` again (see [`get_media_source`]), dropping the cached source: for a
+/// remote URL that expired or was refused.
 ///
 /// # Errors
 ///
-/// * `TrackSourceError::NotFound` - If the track source was not found
-/// * `TrackSourceError::MusicApi` - If failed to get the track source
-/// * `TrackSourceError::InvalidSource` - If the `ApiSource` is invalid
-pub async fn get_track_source(
-    api: &dyn MusicApi,
-    track: &Track,
+/// * See [`get_media_source`]
+pub async fn refresh_media_source(
+    media_apis: &MediaApis,
+    media: &MediaRef,
     quality: Option<MediaQualityRequest>,
-) -> Result<MediaStreamSource, TrackSourceError> {
-    log::debug!(
-        "get_track_source: track_id={:?} quality={quality:?} source={:?}",
-        track.id,
-        api.source(),
-    );
+) -> Result<MediaStreamSource, MediaSourceError> {
+    forget_media_source(media, quality);
+    get_media_source(media_apis, media, quality).await
+}
 
-    log::debug!("Got track {track:?}. Getting source={:?}", api.source());
+/// Drops `media`'s cached source at `quality`, if there is one.
+pub fn forget_media_source(media: &MediaRef, quality: Option<MediaQualityRequest>) {
+    TRACK_SOURCE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&media_source_cache_key(media, quality));
+}
 
-    api.media_source(track.into(), quality.unwrap_or_default())
-        .await?
-        .ok_or_else(|| TrackSourceError::NotFound(track.id.clone()))
+/// What resolves a remote source again when its URL expired or was refused (see
+/// [`crate::files::remote`]): `media` at `quality`, through `media_apis`.
+#[must_use]
+pub fn media_source_refresher(
+    media_apis: MediaApis,
+    media: MediaRef,
+    quality: Option<MediaQualityRequest>,
+) -> super::remote::SourceRefresher {
+    super::remote::SourceRefresher::new(move || {
+        let media_apis = media_apis.clone();
+        let media = media.clone();
+        Box::pin(async move {
+            refresh_media_source(&media_apis, &media, quality)
+                .await
+                .map_err(|error| std::io::Error::other(error.to_string()))
+        })
+    })
 }
 
 /// Errors that can occur when retrieving track audio bytes.
@@ -442,7 +482,7 @@ pub async fn get_track_bytes(
     };
 
     if passthrough {
-        return passthrough_bytes(source, format, size, start, end).await;
+        return passthrough_bytes(source, format, size, start, end, None).await;
     }
     if start.is_some() || end.is_some() {
         // A transcode has no byte layout to select from up front.
@@ -461,8 +501,10 @@ pub async fn get_track_bytes(
     .await?)
 }
 
-/// The source file's own bytes (`start..end`, end exclusive), read directly from the file
-/// or fetched from the remote URL with the source's headers: no decoding, no cache.
+/// The source file's own bytes (`start..end`, end exclusive), with no decoding or cache.
+///
+/// They're read directly from the file or fetched from the remote URL with the source's
+/// headers. A remote URL is renewed through `refresh` when it's expiring or refused.
 ///
 /// # Errors
 ///
@@ -474,13 +516,16 @@ pub async fn passthrough_bytes(
     size: Option<u64>,
     start: Option<u64>,
     end: Option<u64>,
+    refresh: Option<SourceRefresher>,
 ) -> Result<TrackBytes, GetTrackBytesError> {
     match source {
         MediaStreamSource::LocalFilePath { path, .. } => {
             Ok(request_audio_bytes_from_file(path, format, size, start, end).await?)
         }
-        MediaStreamSource::RemoteUrl { url, headers, .. } => {
-            request_track_bytes_from_url(&url, headers.as_deref(), start, end, format, size).await
+        MediaStreamSource::RemoteUrl { .. } => {
+            let location = RemoteLocation::new(&source, refresh)
+                .ok_or(GetTrackBytesError::UnsupportedFormat)?;
+            request_track_bytes_from_url(location, start, end, format, size).await
         }
         // Its bytes are several resources: it's served through the pipeline
         MediaStreamSource::Segmented { .. } => Err(GetTrackBytesError::UnsupportedFormat),
@@ -650,8 +695,7 @@ const MAX_REMOTE_RECONNECT_ATTEMPTS: usize = 3;
 type HttpBytesStream = Pin<Box<dyn Stream<Item = Result<Bytes, switchy_http::Error>> + Send>>;
 
 struct ResumableUrlStreamState {
-    url: String,
-    headers: Vec<(String, String)>,
+    location: RemoteLocation,
     offset: u64,
     end: Option<u64>,
     stream: HttpBytesStream,
@@ -659,38 +703,18 @@ struct ResumableUrlStreamState {
     done: bool,
 }
 
+/// Requests bytes `offset..end` again, through `location` (renewed if its URL expired or
+/// is refused).
 async fn reconnect_track_url_stream(
-    url: &str,
-    headers: &[(String, String)],
+    location: &RemoteLocation,
     offset: u64,
     end: Option<u64>,
 ) -> Result<HttpBytesStream, std::io::Error> {
-    let client = switchy_http::Client::new();
-    let mut request = client.get(url);
-
-    for (key, value) in headers {
-        request = request.header(key, value);
-    }
-
-    if offset > 0 || end.is_some() {
-        let last = end.map_or_else(String::new, |end| end.saturating_sub(1).to_string());
-        request = request.header(
-            switchy_http::Header::Range.as_ref(),
-            &format!("bytes={offset}-{last}"),
-        );
-    }
-
-    let response = request.send().await.map_err(std::io::Error::other)?;
-    match response.status() {
-        switchy_http::models::StatusCode::PartialContent => {}
-        switchy_http::models::StatusCode::Ok if offset == 0 => {}
-        status => {
-            return Err(std::io::Error::other(format!(
-                "upstream reconnect for bytes from {offset} returned unexpected status {status}"
-            )));
-        }
-    }
-
+    let response = location.get_range(offset, end).await.map_err(|error| {
+        std::io::Error::other(format!(
+            "upstream reconnect for bytes from {offset} failed: {error}"
+        ))
+    })?;
     Ok(Box::pin(response.bytes_stream()))
 }
 
@@ -706,7 +730,7 @@ impl ResumableUrlStreamState {
             self.consecutive_failures,
             MAX_REMOTE_RECONNECT_ATTEMPTS,
         );
-        match reconnect_track_url_stream(&self.url, &self.headers, self.offset, self.end).await {
+        match reconnect_track_url_stream(&self.location, self.offset, self.end).await {
             Ok(new_stream) => {
                 self.stream = new_stream;
                 Ok(())
@@ -723,15 +747,13 @@ impl ResumableUrlStreamState {
 }
 
 fn resumable_url_bytes_stream(
-    url: String,
-    headers: Vec<(String, String)>,
+    location: RemoteLocation,
     start_offset: u64,
     end: Option<u64>,
     initial_stream: HttpBytesStream,
 ) -> BytesStream {
     let state = ResumableUrlStreamState {
-        url,
-        headers,
+        location,
         offset: start_offset,
         end,
         stream: initial_stream,
@@ -797,40 +819,27 @@ fn resumable_url_bytes_stream(
     .boxed()
 }
 
+/// A remote source's own bytes (`start..end`, end exclusive) through `location`: its URL
+/// is renewed when it's expiring or the upstream refuses it, and a stream cut short is
+/// resumed where it stopped.
 async fn request_track_bytes_from_url(
-    url: &str,
-    headers: Option<&[(String, String)]>,
+    location: RemoteLocation,
     start: Option<u64>,
     end: Option<u64>,
     format: AudioFormat,
     size: Option<u64>,
 ) -> Result<TrackBytes, GetTrackBytesError> {
     let _ = selected_byte_length(start, end, size)?;
-    let client = switchy_http::Client::new();
 
     log::debug!(
-        "request_track_bytes_from_url: Getting track source from url={url} headers={headers:?} start={start:?} end={end:?} format={format:?} size={size:?}"
+        "request_track_bytes_from_url: Getting track source start={start:?} end={end:?} format={format:?} size={size:?}"
     );
-
-    let mut head_request = client.head(url);
-    let mut request = client.get(url);
-
-    if let Some(headers) = headers {
-        for (key, value) in headers {
-            request = request.header(key, value);
-            head_request = head_request.header(key, value);
-        }
-    }
 
     // HEAD describes the entire object, never the selected Range response.
     let original_size = if let Some(size) = size {
         Some(size)
     } else {
-        let mut head = head_request.send().await?;
-        head.headers()
-            .get(switchy_http::Header::ContentLength.as_ref())
-            .map(|value| value.parse::<u64>())
-            .transpose()?
+        location.len().await?
     };
     let selected_size = selected_byte_length(start, end, original_size)?;
     if selected_size == Some(0) {
@@ -843,21 +852,12 @@ async fn request_track_bytes_from_url(
             filename: None,
         });
     }
-    if start.is_some() || end.is_some() {
-        // Public byte ranges are end-exclusive; HTTP ranges are inclusive.
-        let start = start.unwrap_or(0);
-        let last = end.map_or_else(String::new, |end| (end - 1).to_string());
-        request = request.header(
-            switchy_http::Header::Range.as_ref(),
-            &format!("bytes={start}-{last}"),
-        );
-    }
 
-    log::debug!("request_track_bytes_from_url: Sending request to url={url}");
-    let initial_stream: HttpBytesStream = Box::pin(request.send().await?.bytes_stream());
+    log::debug!("request_track_bytes_from_url: Sending request");
+    let response = location.get_range(start.unwrap_or(0), end).await?;
+    let initial_stream: HttpBytesStream = Box::pin(response.bytes_stream());
     let stream = resumable_url_bytes_stream(
-        url.to_owned(),
-        headers.unwrap_or_default().to_vec(),
+        location,
         start.unwrap_or(0),
         end.or(original_size),
         initial_stream,
@@ -900,102 +900,119 @@ pub enum TrackInfoError {
     /// Music API error
     #[error(transparent)]
     MusicApi(#[from] moosicbox_music_api::Error),
+    /// The media item was not found
+    #[error("Not found: {0}")]
+    MediaNotFound(MediaRef),
+    /// Looking the media item up failed
+    #[error(transparent)]
+    MediaApi(#[from] moosicbox_media_api::Error),
 }
 
-/// Track metadata information including ID, title, artist, album, and duration.
-#[derive(Debug, Serialize, Deserialize)]
+/// What a media item is, as any player shows it.
+///
+/// Its title, subtitle (a track's artist, a video's channel), length, and artwork, with
+/// the item itself and the stream format it's catalogued in (`None` when its source picks
+/// the format on resolution, as for videos).
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
-pub struct TrackInfo {
-    /// Unique track identifier
-    pub id: Id,
-    /// Track number within the album
-    pub number: u32,
-    /// Track title
+pub struct MediaInfo {
+    /// Which item it is.
+    pub media: MediaRef,
+    /// Its title.
     pub title: String,
-    /// Track duration in seconds
+    /// The artist or channel shown under the title.
+    pub subtitle: Option<String>,
+    /// Its length in seconds.
     pub duration: f64,
-    /// Album name
-    pub album: String,
-    /// Album identifier
-    pub album_id: Id,
-    /// Release date (ISO 8601 format if available)
-    pub date_released: Option<String>,
-    /// Artist name
-    pub artist: String,
-    /// Artist identifier
-    pub artist_id: Id,
-    /// Whether the track should be blurred (e.g., explicit content)
-    pub blur: bool,
+    /// Its artwork: an album cover or a thumbnail.
+    pub artwork: Option<ArtworkRef>,
+    /// The stream format its catalog lists, if any.
+    pub format: Option<StreamFormat>,
+    /// The item.
+    pub item: ApiMediaItem,
 }
 
-impl From<Track> for TrackInfo {
-    fn from(value: Track) -> Self {
+impl From<MediaItem> for MediaInfo {
+    fn from(item: MediaItem) -> Self {
         Self {
-            id: value.id,
-            number: value.number,
-            title: value.title,
-            duration: value.duration,
-            album: value.album,
-            album_id: value.album_id,
-            date_released: value.date_released,
-            artist: value.artist,
-            artist_id: value.artist_id,
-            blur: value.blur,
+            media: item.media_ref(),
+            title: item.title().to_string(),
+            subtitle: item.subtitle().map(ToString::to_string),
+            duration: item.duration(),
+            artwork: item.artwork(),
+            format: item.stream_format(),
+            item: item.into(),
         }
     }
 }
 
-/// Retrieves metadata information for multiple tracks.
-///
-/// Fetches track metadata (title, artist, album, duration, etc.) for a list of track IDs
-/// from the specified music API source.
+/// Describes the `kind` items `ids` of `source`, in the order asked for; ids the source
+/// doesn't have are left out.
 ///
 /// # Errors
 ///
-/// * `TrackInfoError::NotFound` - If any track was not found
-/// * `TrackInfoError::MusicApi` - If failed to get the track info
-pub async fn get_tracks_info(
-    api: &dyn MusicApi,
-    track_ids: &[Id],
-) -> Result<Vec<TrackInfo>, TrackInfoError> {
-    log::debug!("Getting tracks info {track_ids:?}");
+/// * [`TrackInfoError::MediaApi`] if the source has no API for `kind`, or it fails
+pub async fn get_medias_info(
+    media_apis: &MediaApis,
+    kind: MediaKind,
+    ids: &[Id],
+    source: &ApiSource,
+) -> Result<Vec<MediaInfo>, TrackInfoError> {
+    log::debug!("Getting {kind} info {ids:?} from {source}");
 
-    let tracks = api
-        .tracks(Some(track_ids), None, None, None, None)
-        .await?
-        .with_rest_of_items_in_batches()
-        .await?;
-
-    log::trace!("Got tracks {tracks:?}");
-
-    Ok(tracks.into_iter().map(Into::into).collect())
-}
-
-/// Retrieves metadata information for a single track.
-///
-/// Fetches track metadata (title, artist, album, duration, etc.) for a track ID from the
-/// specified music API source.
-///
-/// # Errors
-///
-/// * `TrackInfoError::NotFound` - If the track was not found
-/// * `TrackInfoError::MusicApi` - If failed to get the track info
-pub async fn get_track_info(
-    api: &dyn MusicApi,
-    track_id: &Id,
-) -> Result<TrackInfo, TrackInfoError> {
-    log::debug!("Getting track info {track_id}");
-
-    let track = api.track(track_id).await?;
-
-    log::trace!("Got track {track:?}");
-
-    let Some(track) = track else {
-        return Err(TrackInfoError::NotFound(track_id.to_owned()));
+    let items = match kind {
+        MediaKind::Track => {
+            let api = media_apis.music(source).ok_or_else(|| {
+                moosicbox_media_api::Error::ApiNotFound {
+                    kind,
+                    api_source: source.clone(),
+                }
+            })?;
+            let tracks = api
+                .tracks(Some(ids), None, None, None, None)
+                .await?
+                .with_rest_of_items_in_batches()
+                .await?;
+            ids.iter()
+                .filter_map(|id| tracks.iter().find(|track| &track.id == id).cloned())
+                .map(MediaItem::Track)
+                .collect::<Vec<_>>()
+        }
+        MediaKind::Video => {
+            let mut items = vec![];
+            for id in ids {
+                if let Some(item) = media_apis
+                    .item(&MediaRef::new(kind, id.clone(), source.clone()))
+                    .await?
+                {
+                    items.push(item);
+                }
+            }
+            items
+        }
     };
 
-    Ok(track.into())
+    Ok(items.into_iter().map(Into::into).collect())
+}
+
+/// Describes the item `media` (see [`MediaInfo`]).
+///
+/// # Errors
+///
+/// * [`TrackInfoError::MediaNotFound`] if the source doesn't have it
+/// * [`TrackInfoError::MediaApi`] if the source has no API for its kind, or it fails
+pub async fn get_media_info(
+    media_apis: &MediaApis,
+    media: &MediaRef,
+) -> Result<MediaInfo, TrackInfoError> {
+    log::debug!("Getting media info {media}");
+
+    media_apis
+        .item(media)
+        .await?
+        .map(Into::into)
+        .ok_or_else(|| TrackInfoError::MediaNotFound(media.clone()))
 }
 
 const DIV: u16 = u16::MAX / u8::MAX as u16;
@@ -1326,15 +1343,32 @@ fn stretch_and_smooth(mut ret_viz: Vec<u8>) -> Vec<u8> {
     ret_viz
 }
 
-/// Retrieves the file size of a track at the specified quality.
-///
-/// Gets the total size in bytes of the track audio data. This is useful for setting
-/// Content-Length headers and calculating download progress.
+/// The size in bytes of `source` served at `quality`, from the API that resolved it. This
+/// is useful for setting Content-Length headers and calculating download progress.
 ///
 /// # Errors
 ///
-/// * `TrackInfoError::NotFound` - If the track was not found
-/// * `TrackInfoError::MusicApi` - If failed to get the track size
+/// * [`TrackInfoError::MediaNotFound`] if the API can't size it
+/// * [`TrackInfoError::MediaApi`] if its source has no API for its kind, or it fails
+pub async fn get_or_init_media_size(
+    media_apis: &MediaApis,
+    source: &MediaStreamSource,
+    quality: PlaybackQuality,
+) -> Result<u64, TrackInfoError> {
+    log::debug!("Getting media size media={}", source.media());
+
+    media_apis
+        .media_size(source, quality)
+        .await?
+        .ok_or_else(|| TrackInfoError::MediaNotFound(source.media().clone()))
+}
+
+/// The size in bytes of a track's `source` at `quality`, from its music API.
+///
+/// # Errors
+///
+/// * [`TrackInfoError::NotFound`] if the API can't size it
+/// * [`TrackInfoError::MusicApi`] if the API fails
 pub async fn get_or_init_track_size(
     api: &dyn MusicApi,
     track_id: &Id,
@@ -1430,12 +1464,25 @@ mod tests {
         );
     }
 
+    fn location(url: &str) -> super::RemoteLocation {
+        super::RemoteLocation::new(
+            &super::MediaStreamSource::RemoteUrl {
+                url: url.to_string(),
+                format: super::StreamFormat::unknown_audio(),
+                media: super::MediaRef::track(1, moosicbox_music_models::ApiSource::library()),
+                headers: None,
+                expires_at: None,
+            },
+            None,
+        )
+        .unwrap()
+    }
+
     #[switchy_async::test]
     async fn remote_empty_and_invalid_ranges_do_not_issue_get() {
         // An unreachable URL proves validated known-size empty ranges need no request.
         let empty = super::request_track_bytes_from_url(
-            "http://127.0.0.1:1/unreachable",
-            None,
+            location("http://127.0.0.1:1/unreachable"),
             Some(10),
             Some(10),
             super::AudioFormat::Source,
@@ -1447,8 +1494,7 @@ mod tests {
         assert_eq!(empty.original_size, Some(10));
         assert!(empty.stream.collect::<Vec<_>>().await.is_empty());
         let error = super::request_track_bytes_from_url(
-            "http://127.0.0.1:1/unreachable",
-            None,
+            location("http://127.0.0.1:1/unreachable"),
             Some(11),
             None,
             super::AudioFormat::Source,
@@ -1512,8 +1558,7 @@ mod tests {
             assert_eq!(requests.len(), 2);
         });
         let track = super::request_track_bytes_from_url(
-            &url,
-            None,
+            location(&url),
             Some(2),
             Some(6),
             super::AudioFormat::Source,
@@ -1593,8 +1638,7 @@ mod tests {
         });
 
         let track = super::request_track_bytes_from_url(
-            &url,
-            None,
+            location(&url),
             None,
             None,
             super::AudioFormat::Source,
@@ -1665,8 +1709,7 @@ mod tests {
         });
 
         let track = super::request_track_bytes_from_url(
-            &url,
-            None,
+            location(&url),
             None,
             None,
             super::AudioFormat::Source,
@@ -1795,9 +1838,8 @@ mod tests {
     }
 
     fn cache_key(track_id: u64) -> TrackSourceCacheKey {
-        track_source_cache_key(
-            &ApiSource::library(),
-            &Id::Number(track_id),
+        media_source_cache_key(
+            &MediaRef::track(Id::Number(track_id), ApiSource::library()),
             Some(MediaQualityRequest::default()),
         )
     }
@@ -1897,7 +1939,10 @@ mod tests {
 
     #[test_log::test]
     fn the_cache_key_names_the_quality_request() {
-        let key = |quality| track_source_cache_key(&ApiSource::library(), &Id::Number(1), quality);
+        let key = |quality| {
+            media_source_cache_key(&MediaRef::video("abc", ApiSource::library()), quality)
+        };
+        assert_eq!(key(None).media, "VIDEO:LOCAL:abc");
         assert_eq!(key(None).quality, None);
         assert_eq!(
             key(Some(MediaQualityRequest::default())).quality.as_deref(),

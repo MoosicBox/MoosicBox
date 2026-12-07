@@ -156,7 +156,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = if output_encoding == AudioFormat::Source
         || source_format.as_audio_format() == Some(output_encoding)
     {
-        passthrough_bytes(source_track, output_encoding, None, None, None).await?
+        passthrough_bytes(source_track, output_encoding, None, None, None, None).await?
     } else {
         transcode(&source_track, output_encoding, &TranscodeOptions::default()).await?
     };

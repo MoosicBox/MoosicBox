@@ -34,7 +34,7 @@ use moosicbox_files::{
     files::{
         album::{AlbumCoverError, get_album_cover_bytes},
         artist::{ArtistCoverError, get_artist_cover_bytes},
-        track::{GetTrackBytesError, TrackSourceError, get_track_bytes},
+        track::{GetTrackBytesError, MediaSourceError, get_track_bytes},
     },
     get_content_length, sanitize_filename, save_bytes_stream_to_file_with_speed_listener,
 };
@@ -773,7 +773,7 @@ pub enum DownloadTrackError {
     MusicApi(#[from] moosicbox_music_api::Error),
     /// Failed to get track source
     #[error(transparent)]
-    TrackSource(#[from] TrackSourceError),
+    MediaSource(#[from] MediaSourceError),
     /// Failed to get track bytes
     #[error(transparent)]
     GetTrackBytes(#[from] GetTrackBytesError),
@@ -893,7 +893,7 @@ async fn download_track(
         Err(e) => Err(match e {
             DownloadTrackInnerError::DatabaseFetch(e) => DownloadTrackError::DatabaseFetch(e),
             DownloadTrackInnerError::MusicApi(e) => DownloadTrackError::MusicApi(e),
-            DownloadTrackInnerError::TrackSource(e) => DownloadTrackError::TrackSource(e),
+            DownloadTrackInnerError::MediaSource(e) => DownloadTrackError::MediaSource(e),
             DownloadTrackInnerError::GetTrackBytes(e) => DownloadTrackError::GetTrackBytes(e),
             DownloadTrackInnerError::IO(e) => DownloadTrackError::IO(e),
             DownloadTrackInnerError::GetContentLength(e) => DownloadTrackError::GetContentLength(e),
@@ -935,7 +935,7 @@ pub enum DownloadTrackInnerError {
     MusicApi(#[from] moosicbox_music_api::Error),
     /// Failed to get track source
     #[error(transparent)]
-    TrackSource(#[from] TrackSourceError),
+    MediaSource(#[from] MediaSourceError),
     /// Failed to get track bytes
     #[error(transparent)]
     GetTrackBytes(#[from] GetTrackBytesError),

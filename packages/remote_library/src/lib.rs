@@ -990,7 +990,10 @@ impl MusicApi for RemoteLibraryMusicApi {
         _quality: MediaQualityRequest,
     ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
         let track_id = track.id();
-        let url = format!("{host}/files/track?trackId={track_id}", host = self.host);
+        let url = format!(
+            "{host}/files/media?type=TRACK&id={track_id}",
+            host = self.host
+        );
 
         Ok(track
             .track(self)

@@ -446,7 +446,7 @@ async fn show_points(key: &str, points: Arc<[u8]>, complete: bool) {
 async fn stream_visualization(key: &str, query: &str, duration: f64) -> Result<(), LoadError> {
     let response = STATE
         .api_proxy_get_response(
-            format!("files/track/visualization/stream?{query}&duration={duration}"),
+            format!("files/media/visualization/stream?{query}&duration={duration}"),
             None,
         )
         .await
@@ -487,7 +487,7 @@ async fn stream_visualization(key: &str, query: &str, duration: f64) -> Result<(
 /// Loads a whole visualization at once from the server's original endpoint.
 async fn fetch_visualization(key: &str, query: &str) -> Result<(), String> {
     let value = STATE
-        .api_proxy_get(format!("files/track/visualization?{query}"), None)
+        .api_proxy_get(format!("files/media/visualization?{query}"), None)
         .await
         .map_err(|e| e.to_string())?;
     let points = serde_json::from_value::<Arc<[u8]>>(value)
@@ -563,7 +563,10 @@ async fn update_visualization(
     if request {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let max = (visualization_width / (BAR_WIDTH + GAP)).round() as usize;
-        let query = format!("trackId={}&source={}&max={max}", track.id, track.api_source);
+        let query = format!(
+            "type=TRACK&id={}&source={}&max={max}",
+            track.id, track.api_source
+        );
         switchy::unsync::task::spawn(load_visualization(key, query, track.duration));
     }
 

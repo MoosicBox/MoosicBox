@@ -1,4 +1,4 @@
-//! Segmented streaming endpoints: a track as HLS and MPEG-DASH (see
+//! Segmented streaming endpoints: a media item's audio as HLS and MPEG-DASH (see
 //! [`crate::segmented`]).
 //!
 //! Every endpoint answers `HEAD` as well as `GET`, and a single byte range
@@ -11,15 +11,13 @@ use actix_web::{
     web::{self, Bytes},
 };
 use moosicbox_media_api::MediaApis;
-use moosicbox_music_api::{
-    MusicApis,
-    models::{AudioQualityTier, MediaStreamSource},
+use moosicbox_music_api::models::{
+    AudioQualityTier, MediaKind, MediaStreamSource, VideoPreference,
 };
-use moosicbox_music_models::{ApiSource, id::Id};
 use serde::Deserialize;
 
 use crate::{
-    files::track::get_track_id_source,
+    files::track::{get_media_source, parse_media_ref},
     range::{ResolvedRange, parse_range_header},
     segmented::{
         self, DASH_CONTENT_TYPE, HLS_CONTENT_TYPE, Rendition, SEGMENT_CONTENT_TYPE, SegmentedError,
@@ -39,24 +37,27 @@ use crate::{
         init_segment_endpoint,
         media_segment_endpoint,
     ),
-    components(schemas(SegmentedTrackQuery))
+    components(schemas(SegmentedMediaQuery))
 )]
 pub struct Api;
 
-/// How long a client may keep a segment: a track's segments only change if
-/// the track's file does.
+/// How long a client may keep a segment: an item's segments only change if
+/// its source does.
 const SEGMENT_CACHE_CONTROL: &str = "private, max-age=3600";
 
 /// Query parameters of the segmented streaming endpoints.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct SegmentedTrackQuery {
-    /// Track ID to stream
-    pub track_id: u64,
-    /// API source for the track
-    pub source: Option<ApiSource>,
-    /// The quality to fetch the track's source at
+pub struct SegmentedMediaQuery {
+    /// What the item is (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// The item's id in `source`
+    pub id: String,
+    /// The source the id belongs to (the library when not given)
+    pub source: Option<String>,
+    /// The audio quality to fetch the item's source at
     pub quality: Option<AudioQualityTier>,
     /// The AAC bitrate of a media playlist or segment, in kbps (the highest
     /// offered when not given)
@@ -68,24 +69,29 @@ pub struct SegmentedTrackQuery {
     pub segment_duration: Option<f64>,
 }
 
-impl SegmentedTrackQuery {
+impl SegmentedMediaQuery {
     fn rendition(&self) -> Result<Rendition, SegmentedError> {
         Rendition::new(self.bitrate, self.segment_duration)
     }
 
-    /// The track the query names, found in `music_apis`.
+    /// The source of the item the query names, found in `media_apis` (audio only: the
+    /// segments are AAC).
     ///
     /// # Errors
     ///
-    /// * If the track, or its source, can't be found
-    pub async fn source(&self, music_apis: MusicApis) -> Result<MediaStreamSource, SegmentedError> {
-        Ok(get_track_id_source(
-            music_apis,
-            &Id::Number(self.track_id),
-            self.source.clone().unwrap_or_else(ApiSource::library),
-            self.quality.map(Into::into),
-        )
-        .await?)
+    /// * If the query doesn't name an item of a registered source
+    /// * If the item, or its source, can't be found
+    pub async fn source(
+        &self,
+        media_apis: &MediaApis,
+    ) -> Result<MediaStreamSource, SegmentedError> {
+        let media = parse_media_ref(self.kind, &self.id, self.source.as_deref())
+            .map_err(|error| SegmentedError::BadRequest(error.to_string()))?;
+        let quality = self.quality.map(|quality| {
+            moosicbox_music_api::models::MediaQualityRequest::audio_only(quality)
+                .with_video(VideoPreference::None)
+        });
+        Ok(get_media_source(media_apis, &media, quality).await?)
     }
 }
 
@@ -104,22 +110,22 @@ pub enum Resource {
     MediaSegment(u64),
 }
 
-/// The answer to `req`, for `resource` of the track `source` resolves to.
+/// The answer to `req`, for `resource` of the item `source` resolves to.
 ///
-/// The query is checked before the track is resolved, and the multivariant
-/// playlist doesn't need the track at all. The endpoints find the track in
-/// the server's music APIs; something serving a track of its own (such as a
+/// The query is checked before the item is resolved, and the multivariant
+/// playlist doesn't need the item at all. The endpoints find the item in
+/// the server's media APIs; something serving an item of its own (such as a
 /// test server) can pass it directly.
 ///
 /// # Errors
 ///
 /// * If a bitrate or the segment duration is invalid
-/// * If the track can't be found, read, or encoded
-/// * If the track has no segment of that number
+/// * If the item can't be found, read, or encoded
+/// * If the item has no segment of that number
 #[allow(clippy::future_not_send)]
 pub async fn serve(
     req: &HttpRequest,
-    query: &SegmentedTrackQuery,
+    query: &SegmentedMediaQuery,
     resource: Resource,
     source: impl Future<Output = Result<MediaStreamSource, SegmentedError>>,
 ) -> Result<HttpResponse> {
@@ -131,7 +137,7 @@ pub async fn serve(
 #[allow(clippy::future_not_send)]
 async fn serve_resource(
     req: &HttpRequest,
-    query: &SegmentedTrackQuery,
+    query: &SegmentedMediaQuery,
     resource: Resource,
     source: impl Future<Output = Result<MediaStreamSource, SegmentedError>>,
 ) -> Result<HttpResponse, SegmentedError> {
@@ -257,13 +263,14 @@ fn respond(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/hls/master.m3u8",
-        description = "Get the HLS multivariant playlist of a track: a media playlist per AAC bitrate",
+        path = "/media/hls/master.m3u8",
+        description = "Get the HLS multivariant playlist of a media item: a media playlist per AAC bitrate",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = u64, Query, description = "The track ID"),
-            ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the item's source at"),
             ("bitrates" = Option<String>, Query, description = "The bitrates to list, in kbps, comma separated"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
@@ -272,18 +279,18 @@ fn respond(
         )
     )
 )]
-#[route("/track/hls/master.m3u8", method = "GET", method = "HEAD")]
+#[route("/media/hls/master.m3u8", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
-/// Returns a track's HLS multivariant playlist.
+/// Returns an item's HLS multivariant playlist.
 ///
 /// # Errors
 ///
 /// * If a bitrate or the segment duration is invalid
 pub async fn hls_master_playlist_endpoint(
     req: HttpRequest,
-    query: web::Query<SegmentedTrackQuery>,
+    query: web::Query<SegmentedMediaQuery>,
 ) -> Result<HttpResponse> {
-    let no_source = async { Err(SegmentedError::BadRequest("No track".to_string())) };
+    let no_source = async { Err(SegmentedError::BadRequest("No item".to_string())) };
     serve(&req, &query, Resource::HlsMasterPlaylist, no_source).await
 }
 
@@ -291,13 +298,14 @@ pub async fn hls_master_playlist_endpoint(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/hls/media.m3u8",
-        description = "Get the HLS media playlist of a track at one AAC bitrate. The first request for a bitrate starts encoding the track.",
+        path = "/media/hls/media.m3u8",
+        description = "Get the HLS media playlist of a media item at one AAC bitrate. The first request for a bitrate starts encoding the item.",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = u64, Query, description = "The track ID"),
-            ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the item's source at"),
             ("bitrate" = Option<u32>, Query, description = "The AAC bitrate, in kbps"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
@@ -306,21 +314,20 @@ pub async fn hls_master_playlist_endpoint(
         )
     )
 )]
-#[route("/track/hls/media.m3u8", method = "GET", method = "HEAD")]
+#[route("/media/hls/media.m3u8", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
-/// Returns a track's HLS media playlist at one bitrate.
+/// Returns an item's HLS media playlist at one bitrate.
 ///
 /// # Errors
 ///
 /// * If the bitrate or the segment duration is invalid
-/// * If the track can't be found, read, or encoded
+/// * If the item can't be found, read, or encoded
 pub async fn hls_media_playlist_endpoint(
     req: HttpRequest,
-    query: web::Query<SegmentedTrackQuery>,
+    query: web::Query<SegmentedMediaQuery>,
     media_apis: MediaApis,
 ) -> Result<HttpResponse> {
-    let music_apis = media_apis.music_apis();
-    let source = query.source(music_apis);
+    let source = query.source(&media_apis);
     serve(&req, &query, Resource::HlsMediaPlaylist, source).await
 }
 
@@ -328,13 +335,14 @@ pub async fn hls_media_playlist_endpoint(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/dash/manifest.mpd",
-        description = "Get the MPEG-DASH manifest of a track, with a representation per AAC bitrate. The first request starts encoding the track at the first bitrate.",
+        path = "/media/dash/manifest.mpd",
+        description = "Get the MPEG-DASH manifest of a media item, with a representation per AAC bitrate. The first request starts encoding the item at the first bitrate.",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = u64, Query, description = "The track ID"),
-            ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the item's source at"),
             ("bitrates" = Option<String>, Query, description = "The bitrates to list, in kbps, comma separated"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
@@ -343,21 +351,20 @@ pub async fn hls_media_playlist_endpoint(
         )
     )
 )]
-#[route("/track/dash/manifest.mpd", method = "GET", method = "HEAD")]
+#[route("/media/dash/manifest.mpd", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
-/// Returns a track's MPEG-DASH manifest.
+/// Returns an item's MPEG-DASH manifest.
 ///
 /// # Errors
 ///
 /// * If a bitrate or the segment duration is invalid
-/// * If the track can't be found, read, or encoded
+/// * If the item can't be found, read, or encoded
 pub async fn dash_manifest_endpoint(
     req: HttpRequest,
-    query: web::Query<SegmentedTrackQuery>,
+    query: web::Query<SegmentedMediaQuery>,
     media_apis: MediaApis,
 ) -> Result<HttpResponse> {
-    let music_apis = media_apis.music_apis();
-    let source = query.source(music_apis);
+    let source = query.source(&media_apis);
     serve(&req, &query, Resource::DashManifest, source).await
 }
 
@@ -365,14 +372,15 @@ pub async fn dash_manifest_endpoint(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/{protocol}/init.mp4",
-        description = "Get the fragmented MP4 initialization segment of a track at one AAC bitrate",
+        path = "/media/{protocol}/init.mp4",
+        description = "Get the fragmented MP4 initialization segment of a media item at one AAC bitrate",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("protocol" = String, Path, description = "hls or dash"),
-            ("trackId" = u64, Query, description = "The track ID"),
-            ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the item's source at"),
             ("bitrate" = Option<u32>, Query, description = "The AAC bitrate, in kbps"),
         ),
         responses(
@@ -382,21 +390,20 @@ pub async fn dash_manifest_endpoint(
         )
     )
 )]
-#[route("/track/{protocol:hls|dash}/init.mp4", method = "GET", method = "HEAD")]
+#[route("/media/{protocol:hls|dash}/init.mp4", method = "GET", method = "HEAD")]
 #[allow(clippy::future_not_send)]
-/// Returns a track's initialization segment.
+/// Returns an item's initialization segment.
 ///
 /// # Errors
 ///
 /// * If the bitrate is invalid
-/// * If the track can't be found, read, or encoded
+/// * If the item can't be found, read, or encoded
 pub async fn init_segment_endpoint(
     req: HttpRequest,
-    query: web::Query<SegmentedTrackQuery>,
+    query: web::Query<SegmentedMediaQuery>,
     media_apis: MediaApis,
 ) -> Result<HttpResponse> {
-    let music_apis = media_apis.music_apis();
-    let source = query.source(music_apis);
+    let source = query.source(&media_apis);
     serve(&req, &query, Resource::InitSegment, source).await
 }
 
@@ -404,15 +411,16 @@ pub async fn init_segment_endpoint(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/{protocol}/{number}.m4s",
-        description = "Get a fragmented MP4 media segment of a track at one AAC bitrate, once it is encoded",
+        path = "/media/{protocol}/{number}.m4s",
+        description = "Get a fragmented MP4 media segment of a media item at one AAC bitrate, once it is encoded",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("protocol" = String, Path, description = "hls or dash"),
             ("number" = u64, Path, description = "The segment's number, from 1"),
-            ("trackId" = u64, Query, description = "The track ID"),
-            ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the item's source at"),
             ("bitrate" = Option<u32>, Query, description = "The AAC bitrate, in kbps"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
@@ -424,27 +432,26 @@ pub async fn init_segment_endpoint(
     )
 )]
 #[route(
-    "/track/{protocol:hls|dash}/{number:\\d+}.m4s",
+    "/media/{protocol:hls|dash}/{number:\\d+}.m4s",
     method = "GET",
     method = "HEAD"
 )]
 #[allow(clippy::future_not_send)]
-/// Returns one of a track's media segments.
+/// Returns one of a media item's media segments.
 ///
 /// # Errors
 ///
 /// * If the bitrate or the segment duration is invalid
-/// * If the track can't be found, read, or encoded
-/// * If the track has no segment of that number
+/// * If the item can't be found, read, or encoded
+/// * If the item has no segment of that number
 pub async fn media_segment_endpoint(
     req: HttpRequest,
     path: web::Path<(String, u64)>,
-    query: web::Query<SegmentedTrackQuery>,
+    query: web::Query<SegmentedMediaQuery>,
     media_apis: MediaApis,
 ) -> Result<HttpResponse> {
-    let music_apis = media_apis.music_apis();
     let (_, number) = path.into_inner();
-    let source = query.source(music_apis);
+    let source = query.source(&media_apis);
     serve(&req, &query, Resource::MediaSegment(number), source).await
 }
 

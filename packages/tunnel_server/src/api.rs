@@ -204,18 +204,18 @@ pub async fn auth_validate_signature_token_endpoint(_: SignatureAuthorized) -> R
     Ok(Json(json!({"valid": true})))
 }
 
-/// Proxy a request for a music track file through the tunnel.
+/// Proxy a request for a media item's stream (`/files/media`) through the tunnel.
 ///
 /// This endpoint validates the signature token and proxies the request to the
-/// client's tunnel connection to retrieve the track file.
+/// client's tunnel connection to retrieve the item's bytes.
 ///
 /// # Errors
 ///
 /// * Returns [`ErrorBadRequest`] if the request parameters are invalid.
 /// * Returns [`ErrorFailedDependency`] if the client is not connected.
 /// * Returns [`ErrorUnauthorized`] if the signature token is invalid.
-#[route("/files/track", method = "GET", method = "HEAD", method = "OPTIONS")]
-pub async fn track_endpoint(
+#[route("/files/media", method = "GET", method = "HEAD", method = "OPTIONS")]
+pub async fn media_endpoint(
     body: Option<Bytes>,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,

@@ -148,7 +148,7 @@ fn main() -> Result<(), std::io::Error> {
                 .service(api::auth_get_magic_token_endpoint)
                 .service(api::auth_magic_token_endpoint)
                 .service(api::auth_validate_signature_token_endpoint)
-                .service(api::track_endpoint)
+                .service(api::media_endpoint)
                 .service(api::artist_cover_endpoint)
                 .service(api::album_cover_endpoint)
                 .service(api::tunnel_endpoint);

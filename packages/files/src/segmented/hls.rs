@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn lists_a_media_playlist_per_bitrate() {
-        let playlist = master_playlist(&[320, 128], "trackId=1&bitrates=320,128");
+        let playlist = master_playlist(&[320, 128], "type=TRACK&id=1&bitrates=320,128");
 
         assert_eq!(
             playlist,
@@ -75,9 +75,9 @@ mod tests {
              #EXT-X-VERSION:7\n\
              #EXT-X-INDEPENDENT-SEGMENTS\n\
              #EXT-X-STREAM-INF:BANDWIDTH=336000,AVERAGE-BANDWIDTH=320000,CODECS=\"mp4a.40.2\"\n\
-             media.m3u8?trackId=1&bitrate=320\n\
+             media.m3u8?type=TRACK&id=1&bitrate=320\n\
              #EXT-X-STREAM-INF:BANDWIDTH=134400,AVERAGE-BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\n\
-             media.m3u8?trackId=1&bitrate=128\n"
+             media.m3u8?type=TRACK&id=1&bitrate=128\n"
         );
     }
 
@@ -86,7 +86,7 @@ mod tests {
         // 5 frames of 1024 samples at 1024 Hz, in segments of 2 frames
         let layout = SegmentLayout::new(5, 1_024, Duration::from_secs(2));
 
-        let playlist = media_playlist(&layout, 128, "trackId=1");
+        let playlist = media_playlist(&layout, 128, "type=TRACK&id=1");
 
         assert_eq!(
             playlist,
@@ -96,13 +96,13 @@ mod tests {
              #EXT-X-MEDIA-SEQUENCE:1\n\
              #EXT-X-PLAYLIST-TYPE:VOD\n\
              #EXT-X-INDEPENDENT-SEGMENTS\n\
-             #EXT-X-MAP:URI=\"init.mp4?trackId=1&bitrate=128\"\n\
+             #EXT-X-MAP:URI=\"init.mp4?type=TRACK&id=1&bitrate=128\"\n\
              #EXTINF:2.000000,\n\
-             1.m4s?trackId=1&bitrate=128\n\
+             1.m4s?type=TRACK&id=1&bitrate=128\n\
              #EXTINF:2.000000,\n\
-             2.m4s?trackId=1&bitrate=128\n\
+             2.m4s?type=TRACK&id=1&bitrate=128\n\
              #EXTINF:1.000000,\n\
-             3.m4s?trackId=1&bitrate=128\n\
+             3.m4s?type=TRACK&id=1&bitrate=128\n\
              #EXT-X-ENDLIST\n"
         );
     }

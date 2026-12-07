@@ -15,9 +15,9 @@
             // happened to /results: how long playback took to start, whether
             // a seek far ahead played on, and whether playback reached the end.
             const params = new URLSearchParams(location.search);
-            const query = params.get('query') ?? 'trackId=1';
+            const query = params.get('query') ?? 'type=TRACK&id=1';
             const seekTo = Number(params.get('seekTo') ?? '40');
-            const base = `${location.origin}/files/track`;
+            const base = `${location.origin}/files/media`;
 
             const log = (line) => {
                 document.getElementById('log').textContent += `${line}\n`;

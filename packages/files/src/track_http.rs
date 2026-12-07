@@ -1,7 +1,7 @@
-//! The `/track` response, independent of the server that sends it (spec/audio-pipeline
-//! Phase 7).
+//! The `/media` response, independent of the server that sends it (spec/audio-pipeline
+//! Phase 7, spec/media Phase 6).
 //!
-//! [`serve_track_request`] turns a track request (its query and headers) into a
+//! [`serve_media_request`] turns a media request (its query and headers) into a
 //! [`TrackHttp`]: status, headers, exact length when known, and a body stream. The HTTP
 //! endpoint and the tunnel both send what it returns, so they serve the same bytes the
 //! same way:
@@ -20,21 +20,21 @@ use std::{pin::Pin, time::Duration};
 use bytes::Bytes;
 use futures::{Stream, StreamExt as _};
 use moosicbox_audio_pipeline::models::TranscodeTier;
-use moosicbox_music_api::{
-    MusicApis, SourceToMusicApi as _,
-    models::{MediaQualityRequest, MediaStreamSource},
-};
-use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, id::Id};
+use moosicbox_media_api::MediaApis;
+use moosicbox_media_models::Playable as _;
+use moosicbox_music_api::models::{MediaQualityRequest, MediaRef, MediaStreamSource};
+use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality};
 use thiserror::Error;
 
 use crate::{
     dlna,
     files::{
         filename_from_path_str,
+        remote::SourceRefresher,
         shared_run::{DEFAULT_WAIT, SharedRuns},
         track::{
-            GetTrackBytesError, TrackBytes, TrackInfoError, TrackSourceError,
-            get_or_init_track_size, get_track_id_source, media_source_to_content_type,
+            GetTrackBytesError, MediaSourceError, TrackBytes, get_media_source,
+            get_or_init_media_size, media_source_refresher, media_source_to_content_type,
             passthrough_bytes,
         },
         track_stream::{self, TranscodeOptions},
@@ -118,7 +118,7 @@ impl TrackHttp {
 
 /// The response header naming how a track response was produced (D8).
 pub const TIER_HEADER: &str = "x-moosicbox-transcode-tier";
-/// The response header naming the track's origin source (`Library`, `Tidal`, `Qobuz`, ...).
+/// The response header naming the item's origin source (`Library`, `Tidal`, `Qobuz`, ...).
 pub const SOURCE_ORIGIN_HEADER: &str = "x-moosicbox-source-origin";
 /// The response header naming the track's original audio format before any server transcode.
 pub const SOURCE_FORMAT_HEADER: &str = "x-moosicbox-source-format";
@@ -134,33 +134,32 @@ const fn tier_name(tier: TranscodeTier) -> &'static str {
     }
 }
 
-/// Why a track request could not be served.
+/// Why a media request could not be served.
 #[derive(Debug, Error)]
-pub enum TrackRequestError {
+pub enum MediaRequestError {
     /// The request is malformed.
     #[error("{0}")]
     BadRequest(String),
-    /// The track was not found.
-    #[error("Track not found")]
+    /// The item was not found.
+    #[error("Not found")]
     NotFound,
-    /// The track's source could not be resolved.
+    /// The item's source could not be resolved.
     #[error(transparent)]
-    Source(#[from] TrackSourceError),
-    /// The track's bytes could not be produced.
+    Source(#[from] MediaSourceError),
+    /// The item's bytes could not be produced.
     #[error(transparent)]
     Bytes(#[from] GetTrackBytesError),
 }
 
-impl TrackRequestError {
+impl MediaRequestError {
     /// The HTTP status for this error.
     #[must_use]
     pub const fn status(&self) -> u16 {
         match self {
-            Self::BadRequest(_)
-            | Self::Source(TrackSourceError::InvalidSource)
-            | Self::Bytes(GetTrackBytesError::UnsupportedFormat) => 400,
+            Self::Source(error) if error.is_invalid_source() => 400,
+            Self::BadRequest(_) | Self::Bytes(GetTrackBytesError::UnsupportedFormat) => 400,
             Self::NotFound
-            | Self::Source(TrackSourceError::NotFound(_))
+            | Self::Source(MediaSourceError::NotFound(_))
             | Self::Bytes(GetTrackBytesError::NotFound) => 404,
             Self::Bytes(GetTrackBytesError::RangeNotSatisfiable(_)) => 416,
             Self::Bytes(GetTrackBytesError::Pipeline(error)) => match error.kind {
@@ -169,17 +168,15 @@ impl TrackRequestError {
                 moosicbox_audio_pipeline::ErrorKind::Seek => 416,
                 _ => 500,
             },
-            Self::Source(TrackSourceError::MusicApi(_)) | Self::Bytes(_) => 500,
+            Self::Source(_) | Self::Bytes(_) => 500,
         }
     }
 }
 
-/// A track request: what was asked for, and its request headers.
-pub struct TrackRequest<'a> {
-    /// The track.
-    pub track_id: u64,
-    /// The API that has it.
-    pub source: ApiSource,
+/// A media request: what was asked for, and its request headers.
+pub struct MediaRequest<'a> {
+    /// The item: its kind, id, and the source that has it.
+    pub media: MediaRef,
     /// The quality to resolve the source at (the best audio, no video, when `None`).
     pub quality: Option<MediaQualityRequest>,
     /// The format to serve (the source's own when `None`).
@@ -188,57 +185,52 @@ pub struct TrackRequest<'a> {
     pub bitrate: Option<u32>,
     /// The compression level to encode `format` at (FLAC only, 0 to 8).
     pub compression_level: Option<u8>,
-    /// Start this many seconds into the track.
+    /// Start this many seconds into the item.
     pub seek: Option<f64>,
     /// Looks up a request header by (case-insensitive) name.
     pub header: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
 }
 
-/// Serves a track request: resolves the track, reads the `Range`, DLNA time seek, and
-/// DLNA feature headers, and produces the response.
+/// Serves a media request.
+///
+/// It resolves the item's source (see [`get_media_source`]), reads the `Range`, DLNA time
+/// seek, and DLNA feature headers, and produces the response. A remote source's URL is
+/// resolved again when it's expiring or the upstream refuses it, before or while it's
+/// read.
 ///
 /// # Errors
 ///
-/// * If the request is malformed, the track is not found, or its bytes cannot be produced
-pub async fn serve_track_request(
-    music_apis: MusicApis,
-    request: TrackRequest<'_>,
-) -> Result<TrackHttp, TrackRequestError> {
+/// * If the request is malformed, the item is not found, or its bytes cannot be produced
+pub async fn serve_media_request(
+    media_apis: &MediaApis,
+    request: MediaRequest<'_>,
+) -> Result<TrackHttp, MediaRequestError> {
     // Settings that don't fit the format are refused before the track is looked up.
     let mut quality = PlaybackQuality::new(request.format.unwrap_or_default())
         .with_bitrate(request.bitrate)
         .with_compression_level(request.compression_level);
     quality
         .validate()
-        .map_err(|error| TrackRequestError::BadRequest(error.to_string()))?;
-    let api = music_apis
-        .get(&request.source)
-        .ok_or_else(|| TrackRequestError::BadRequest("Invalid source".to_string()))?;
-    let track_id = Id::Number(request.track_id);
-    let source = get_track_id_source(
-        music_apis.clone(),
-        &track_id,
-        request.source.clone(),
-        request.quality,
-    )
-    .await?;
+        .map_err(|error| MediaRequestError::BadRequest(error.to_string()))?;
+    let media = &request.media;
+    let source = get_media_source(media_apis, media, request.quality).await?;
     log::debug!(
-        "track track_id={} quality={:?} source={source:?}",
-        request.track_id,
+        "media media={media} quality={:?} source={source:?}",
         request.quality
     );
+    let refresh = media_source_refresher(media_apis.clone(), media.clone(), request.quality);
 
     // A DLNA renderer seeks by time with a header; it means the same as `seek`.
     let dlna_seek = (request.header)(dlna::TIME_SEEK_RANGE)
         .map(|value| {
             dlna::parse_time_seek_range(&value)
-                .map_err(|error| TrackRequestError::BadRequest(error.to_string()))
+                .map_err(|error| MediaRequestError::BadRequest(error.to_string()))
         })
         .transpose()?;
     let seek = match (request.seek, dlna_seek) {
         (Some(seconds), _) => Some(
             Duration::try_from_secs_f64(seconds)
-                .map_err(|_| TrackRequestError::BadRequest(format!("Invalid seek: {seconds}")))?,
+                .map_err(|_| MediaRequestError::BadRequest(format!("Invalid seek: {seconds}")))?,
         ),
         (None, Some(range)) => Some(range.start),
         (None, None) => None,
@@ -266,11 +258,12 @@ pub async fn serve_track_request(
     });
 
     let size = if seek.is_none() && is_passthrough(&source, quality) {
-        match get_or_init_track_size(&**api, &track_id, &source, quality).await {
+        // Not every source can say how big its stream is (a signed URL's size is its
+        // upstream's to tell): then it's streamed without a length
+        match get_or_init_media_size(media_apis, &source, quality).await {
             Ok(size) => Some(size),
-            Err(TrackInfoError::NotFound(_)) => return Err(TrackRequestError::NotFound),
             Err(error) => {
-                log::debug!("track size unknown: {error:?}");
+                log::debug!("media size unknown: {error:?}");
                 None
             }
         }
@@ -278,11 +271,11 @@ pub async fn serve_track_request(
         None
     };
 
-    let mut response = serve_track(&source, quality, seek, range, size).await?;
+    let mut response = serve(&source, quality, seek, range, size, Some(refresh)).await?;
 
     // DLNA and signal-path provenance headers.
     if (200..300).contains(&response.status) {
-        set_provenance_headers(&mut response, &request.source, &source, format);
+        set_provenance_headers(&mut response, &media.api_source(), &source, format);
         if (request.header)(dlna::TRANSFER_MODE).is_some() {
             response.set_header(dlna::TRANSFER_MODE, "Streaming");
         }
@@ -300,12 +293,12 @@ pub async fn serve_track_request(
             );
         }
         if let Some(range) = dlna_seek {
-            let duration = api
-                .track(&track_id)
+            let duration = media_apis
+                .item(media)
                 .await
                 .ok()
                 .flatten()
-                .and_then(|track| Duration::try_from_secs_f64(track.duration).ok());
+                .and_then(|item| Duration::try_from_secs_f64(item.duration()).ok());
             response.set_header(
                 dlna::TIME_SEEK_RANGE,
                 dlna::time_seek_range_response(range.start, duration),
@@ -400,15 +393,28 @@ pub async fn serve_track(
     range: Option<ByteRange>,
     size: Option<u64>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
+    serve(source, format.into(), seek, range, size, None).await
+}
+
+/// [`serve_track`], renewing a remote source's URL through `refresh` when it's expiring
+/// or refused.
+async fn serve(
+    source: &MediaStreamSource,
+    format: PlaybackQuality,
+    seek: Option<Duration>,
+    range: Option<ByteRange>,
+    size: Option<u64>,
+    refresh: Option<SourceRefresher>,
+) -> Result<TrackHttp, GetTrackBytesError> {
     let filename = match source {
         MediaStreamSource::LocalFilePath { path, .. } => filename_from_path_str(path),
         MediaStreamSource::RemoteUrl { .. } | MediaStreamSource::Segmented { .. } => None,
     };
-    let mut quality = format.into();
+    let mut quality = format;
     quality.format = served_format(source, quality.format, seek);
     let format = quality.format;
     let mut response = if seek.is_none() && is_passthrough(source, quality) {
-        let mut response = passthrough(source, format, range, size).await?;
+        let mut response = passthrough(source, format, range, size, refresh).await?;
         if response.status < 300
             && let Some(content_type) = media_source_to_content_type(source)
         {
@@ -417,11 +423,11 @@ pub async fn serve_track(
         response
     } else {
         let mut response = if seek.is_some() {
-            time_seek(source, quality, seek).await?
+            time_seek(source, quality, seek, refresh).await?
         } else if let Some(profile) = track_stream::range_profile(source, quality).await {
             range_addressable(source, format, &profile, range).await?
         } else {
-            shared_run(source, quality, range).await?
+            shared_run(source, quality, range, refresh).await?
         };
         // The type of the bytes produced (an AAC transcode is ADTS, Opus is Ogg).
         if response.status < 300
@@ -450,6 +456,7 @@ async fn passthrough(
     format: AudioFormat,
     range: Option<ByteRange>,
     size: Option<u64>,
+    refresh: Option<SourceRefresher>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
     let selected = match (range, size) {
         (Some(range), Some(size)) => match range.resolve(size) {
@@ -464,6 +471,7 @@ async fn passthrough(
         size,
         selected.map(|range| range.start),
         selected.map(|range| range.end),
+        refresh,
     )
     .await?;
     let tier = tier_name(TranscodeTier::Passthrough);
@@ -492,9 +500,11 @@ async fn time_seek(
     source: &MediaStreamSource,
     quality: PlaybackQuality,
     seek: Option<Duration>,
+    refresh: Option<SourceRefresher>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
     let options = TranscodeOptions {
         seek,
+        refresh,
         ..TranscodeOptions::default()
     };
     let bytes = track_stream::transcode(source, quality, &options).await?;
@@ -546,8 +556,9 @@ async fn shared_run(
     source: &MediaStreamSource,
     quality: PlaybackQuality,
     range: Option<ByteRange>,
+    refresh: Option<SourceRefresher>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
-    let run = SharedRuns::global().get_or_start(source, quality);
+    let run = SharedRuns::global().get_or_start_with(source, quality, refresh);
     let mut progress = run.progress();
     // A range waits until its first byte exists (a suffix range, until the length does).
     if let Some(range) = range {
@@ -809,11 +820,10 @@ mod tests {
             (Some(320), None, "FLAC has no bitrate setting"),
             (None, Some(9), "the compression level must be 0 to 8, not 9"),
         ] {
-            let result = serve_track_request(
-                MusicApis::new(),
-                TrackRequest {
-                    track_id: 1,
-                    source: ApiSource::library(),
+            let result = serve_media_request(
+                &MediaApis::new(),
+                MediaRequest {
+                    media: MediaRef::track(1, ApiSource::library()),
                     quality: None,
                     format: Some(AudioFormat::Flac),
                     bitrate,
@@ -824,7 +834,7 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(&result, Err(TrackRequestError::BadRequest(error)) if error == message),
+                matches!(&result, Err(MediaRequestError::BadRequest(error)) if error == message),
                 "{:?}",
                 result.err()
             );
@@ -833,16 +843,15 @@ mod tests {
 
     fn assert_send<T: Send>(_: &T) {}
 
-    /// The tunnel spawns track requests on a multi-threaded runtime: they must be `Send`.
+    /// The tunnel spawns media requests on a multi-threaded runtime: they must be `Send`.
     #[allow(dead_code)]
-    fn serving_is_send(music_apis: MusicApis, source: &MediaStreamSource) {
+    fn serving_is_send(media_apis: &MediaApis, source: &MediaStreamSource) {
         let header = |_: &str| None;
         assert_send(&serve_track(source, AudioFormat::Source, None, None, None));
-        assert_send(&serve_track_request(
-            music_apis,
-            TrackRequest {
-                track_id: 1,
-                source: ApiSource::library(),
+        assert_send(&serve_media_request(
+            media_apis,
+            MediaRequest {
+                media: MediaRef::track(1, ApiSource::library()),
                 quality: None,
                 format: None,
                 bitrate: None,

@@ -48,8 +48,11 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use bytes::Bytes;
-use moosicbox_music_api::{Error, models::AudioQualityTier};
-use moosicbox_music_models::{ApiSource, AudioFormat};
+use moosicbox_music_api::{
+    Error,
+    models::{AudioQualityTier, MediaKind, VideoPreference},
+};
+use moosicbox_music_models::AudioFormat;
 use moosicbox_ws::WebsocketMessageError;
 use serde::Deserialize;
 use serde_aux::prelude::*;
@@ -151,12 +154,16 @@ pub enum TunnelRequestError {
     MusicApi(#[from] Error),
 }
 
-/// Query parameters for retrieving track audio data.
+/// Query parameters for a media item's audio (the `files/media` route's).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GetTrackQuery {
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    track_id: i32,
+struct GetMediaQuery {
+    /// What the item is (`TRACK` or `VIDEO`).
+    #[serde(rename = "type")]
+    kind: MediaKind,
+    /// The item's id in `source`.
+    #[serde(deserialize_with = "deserialize_string_from_number")]
+    id: String,
     format: Option<AudioFormat>,
     /// The bitrate to encode `format` at, in kbps.
     #[serde(default, deserialize_with = "deserialize_option_number_from_string")]
@@ -165,19 +172,27 @@ struct GetTrackQuery {
     #[serde(default, deserialize_with = "deserialize_option_number_from_string")]
     compression_level: Option<u8>,
     quality: Option<AudioQualityTier>,
-    source: Option<ApiSource>,
-    /// Start this many seconds into the track.
+    /// The video to fetch the source with.
+    video: Option<VideoPreference>,
+    /// The source the id belongs to, by name (the library when not given).
+    source: Option<String>,
+    /// Start this many seconds into the item.
     #[serde(default, deserialize_with = "deserialize_option_number_from_string")]
     seek: Option<f64>,
 }
 
-/// Query parameters for retrieving track metadata information.
+/// Query parameters for a media item's metadata (the `files/media/info` route's).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GetTrackInfoQuery {
-    #[serde(deserialize_with = "deserialize_number_from_string")]
-    track_id: i32,
-    source: Option<ApiSource>,
+struct GetMediaInfoQuery {
+    /// What the item is (`TRACK` or `VIDEO`).
+    #[serde(rename = "type")]
+    kind: MediaKind,
+    /// The item's id in `source`.
+    #[serde(deserialize_with = "deserialize_string_from_number")]
+    id: String,
+    /// The source the id belongs to, by name (the library when not given).
+    source: Option<String>,
 }
 
 /// Message types received from the tunnel WebSocket connection.
@@ -289,22 +304,38 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_get_track_query_deserialization_with_track_id() {
-        // Test basic deserialization with just trackId (required field)
-        let json = r#"{"trackId":"789"}"#;
-        let query: GetTrackQuery = serde_json::from_str(json).expect("should deserialize");
-        assert_eq!(query.track_id, 789);
+    fn test_get_media_query_deserialization() {
+        let json = r#"{"type":"VIDEO","id":"abc","source":"YouTube","video":"NONE","seek":"1.5"}"#;
+        let query: GetMediaQuery = serde_json::from_str(json).expect("should deserialize");
+        assert_eq!(query.kind, MediaKind::Video);
+        assert_eq!(query.id, "abc");
+        assert_eq!(query.source.as_deref(), Some("YouTube"));
+        assert_eq!(query.video, Some(VideoPreference::None));
+        assert_eq!(query.seek, Some(1.5));
         assert!(query.format.is_none());
         assert!(query.quality.is_none());
-        assert!(query.source.is_none());
+
+        // A numeric id, as a number or a string
+        for json in [
+            r#"{"type":"TRACK","id":789}"#,
+            r#"{"type":"TRACK","id":"789"}"#,
+        ] {
+            let query: GetMediaQuery = serde_json::from_str(json).expect("should deserialize");
+            assert_eq!(query.kind, MediaKind::Track);
+            assert_eq!(query.id, "789");
+            assert!(query.source.is_none());
+        }
+
+        // The old track query names no item
+        assert!(serde_json::from_str::<GetMediaQuery>(r#"{"trackId":"789"}"#).is_err());
     }
 
     #[test_log::test]
-    fn test_get_track_info_query_deserialization_with_track_id() {
-        // Test basic deserialization with just trackId (required field)
-        let json = r#"{"trackId":"456"}"#;
-        let query: GetTrackInfoQuery = serde_json::from_str(json).expect("should deserialize");
-        assert_eq!(query.track_id, 456);
+    fn test_get_media_info_query_deserialization() {
+        let json = r#"{"type":"TRACK","id":"456"}"#;
+        let query: GetMediaInfoQuery = serde_json::from_str(json).expect("should deserialize");
+        assert_eq!(query.kind, MediaKind::Track);
+        assert_eq!(query.id, "456");
         assert!(query.source.is_none());
     }
 }

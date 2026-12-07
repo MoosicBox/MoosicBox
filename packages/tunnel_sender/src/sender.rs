@@ -33,9 +33,9 @@ use moosicbox_files::{
     api::AlbumCoverQuery,
     files::{
         album::{AlbumCoverError, get_album_cover},
-        track::get_track_info,
+        track::{get_media_info, parse_media_ref},
     },
-    track_http::{TrackRequest, serve_track_request},
+    track_http::{MediaRequest, serve_media_request},
 };
 use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_models::{ApiSource, id::Id};
@@ -63,7 +63,7 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    GetTrackInfoQuery, GetTrackQuery, SendBytesError, SendMessageError, TunnelMessage,
+    GetMediaInfoQuery, GetMediaQuery, SendBytesError, SendMessageError, TunnelMessage,
     TunnelRequestError,
 };
 use crate::{
@@ -1562,8 +1562,8 @@ impl TunnelSender {
     ///         8080,
     ///         42,
     ///         Method::Get,
-    ///         "files/track/info".to_string(),
-    ///         json!({"trackId": "123"}),
+    ///         "files/media/info".to_string(),
+    ///         json!({"type": "TRACK", "id": "123"}),
     ///         None,
     ///         None,
     ///         Some("default".to_string()),
@@ -1639,16 +1639,17 @@ impl TunnelSender {
         }
 
         let db = profile.as_ref().and_then(|x| PROFILES.get(x));
-        let music_apis = profile.as_ref().and_then(|x| {
-            moosicbox_media_api::profiles::PROFILES
-                .get(x)
-                .map(|apis| apis.music_apis())
-        });
+        let media_apis = profile
+            .as_ref()
+            .and_then(|x| moosicbox_media_api::profiles::PROFILES.get(x));
+        let music_apis = media_apis
+            .as_ref()
+            .map(moosicbox_media_api::MediaApis::music_apis);
 
         match path.to_lowercase().as_str() {
-            "files/track" => match method {
+            "files/media" => match method {
                 Method::Get => {
-                    let query = serde_json::from_value::<GetTrackQuery>(query)
+                    let query = serde_json::from_value::<GetMediaQuery>(query)
                         .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
                     // The same response the HTTP endpoint sends: tiers, exact ranges, time
                     // seeks, and errors that end the body (K21).
@@ -1668,23 +1669,27 @@ impl TunnelSender {
                         .unwrap_or_default();
                     let header =
                         move |name: &str| request_headers.get(&name.to_ascii_lowercase()).cloned();
-                    let request = TrackRequest {
-                        track_id: u64::try_from(query.track_id).map_err(|_| {
-                            TunnelRequestError::BadRequest(format!(
-                                "Invalid track id {}",
-                                query.track_id
-                            ))
-                        })?,
-                        source: query.source.clone().unwrap_or_else(ApiSource::library),
-                        quality: query.quality.map(Into::into),
+                    let quality = match (query.quality, query.video) {
+                        (None, None) => None,
+                        (quality, video) => Some(
+                            moosicbox_music_api::models::MediaQualityRequest::audio_only(
+                                quality.unwrap_or_default(),
+                            )
+                            .with_video(video.unwrap_or_default()),
+                        ),
+                    };
+                    let request = MediaRequest {
+                        media: parse_media_ref(query.kind, &query.id, query.source.as_deref())
+                            .map_err(|error| TunnelRequestError::BadRequest(error.to_string()))?,
+                        quality,
                         format: query.format,
                         bitrate: query.bitrate,
                         compression_level: query.compression_level,
                         seek: query.seek,
                         header: &header,
                     };
-                    let music_apis = music_apis.ok_or(TunnelRequestError::MissingProfile)?;
-                    match serve_track_request(music_apis, request).await {
+                    let media_apis = media_apis.ok_or(TunnelRequestError::MissingProfile)?;
+                    match serve_media_request(&media_apis, request).await {
                         Ok(response) => {
                             let mut response_headers: BTreeMap<String, String> =
                                 response.headers.into_iter().collect();
@@ -1702,7 +1707,7 @@ impl TunnelSender {
                             .await?;
                         }
                         Err(error) => {
-                            log::error!("Failed to serve track: {error}");
+                            log::error!("Failed to serve media: {error}");
                             self.send(
                                 request_id,
                                 error.status(),
@@ -1730,24 +1735,21 @@ impl TunnelSender {
                 }
                 _ => Err(TunnelRequestError::UnsupportedMethod),
             },
-            "files/track/info" => match method {
+            "files/media/info" => match method {
                 Method::Get => {
-                    let query = serde_json::from_value::<GetTrackInfoQuery>(query)
+                    let query = serde_json::from_value::<GetMediaInfoQuery>(query)
                         .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
 
                     let mut headers = BTreeMap::new();
                     headers.insert("content-type".to_string(), "application/json".to_string());
 
-                    let music_apis = music_apis.ok_or(TunnelRequestError::MissingProfile)?;
-                    let api = music_apis
-                        .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-                        .ok_or_else(|| {
-                            TunnelRequestError::BadRequest("Invalid source".to_string())
-                        })?;
+                    let media_apis = media_apis.ok_or(TunnelRequestError::MissingProfile)?;
+                    let media = parse_media_ref(query.kind, &query.id, query.source.as_deref())
+                        .map_err(|error| TunnelRequestError::BadRequest(error.to_string()))?;
 
-                    if let Ok(track_info) = get_track_info(&**api, &query.track_id.into()).await {
+                    if let Ok(info) = get_media_info(&media_apis, &media).await {
                         let mut bytes: Vec<u8> = Vec::new();
-                        serde_json::to_writer(&mut bytes, &track_info)?;
+                        serde_json::to_writer(&mut bytes, &info)?;
                         self.send(request_id, 200, &headers, Cursor::new(bytes), encoding)?;
                     }
 
@@ -2466,7 +2468,7 @@ mod tests {
             .request_classes
             .write()
             .unwrap()
-            .insert(7, TrafficClass::for_path("files/track"));
+            .insert(7, TrafficClass::for_path("files/media"));
 
         assert_eq!(sender.request_class(7), TrafficClass::Audio);
         assert_eq!(sender.request_class(8), TrafficClass::Api);

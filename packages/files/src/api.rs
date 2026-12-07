@@ -1,8 +1,9 @@
 //! HTTP API endpoints for file services using Actix-web.
 //!
-//! Provides REST endpoints for streaming audio tracks, fetching cover images (albums and artists),
-//! retrieving track metadata, and accessing visualization data. All endpoints support both HEAD and
-//! GET requests where applicable, with byte range support for audio streaming.
+//! Provides REST endpoints for streaming media items (tracks and videos, named by `type`, `id`,
+//! and `source`), fetching cover images (albums and artists), retrieving media metadata, and
+//! accessing visualization data. All endpoints support both HEAD and GET requests where
+//! applicable, with byte range support for audio streaming.
 
 #![allow(clippy::needless_for_each)]
 
@@ -20,13 +21,15 @@ use futures::{StreamExt, TryStreamExt as _};
 use moosicbox_media_api::MediaApis;
 use moosicbox_music_api::{
     SourceToMusicApi as _,
-    models::{AudioQualityTier, ImageCoverSize, MediaStreamSource},
+    models::{
+        AudioQualityTier, ImageCoverSize, MediaKind, MediaQualityRequest, MediaRef,
+        MediaStreamSource, VideoPreference,
+    },
 };
 use moosicbox_music_models::{
     ApiSource, AudioFormat,
-    id::{Id, IdType, ParseIdsError, parse_id_ranges, parse_integer_ranges_to_ids},
+    id::{Id, IdType, ParseIdsError, parse_id_ranges},
 };
-use moosicbox_parsing_utils::integer_range::ParseIntegersError;
 use serde::Deserialize;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
@@ -37,9 +40,10 @@ use crate::files::{
     album::{AlbumCoverError, get_album_cover},
     artist::{ArtistCoverError, get_artist_cover},
     track::{
-        GetSilenceBytesError, GetTrackBytesError, TrackInfo, TrackInfoError, TrackSourceError,
-        get_or_init_track_visualization, get_silence_bytes, get_track_id_source, get_track_info,
-        get_tracks_info, stream_track_visualization,
+        GetSilenceBytesError, GetTrackBytesError, MediaInfo, MediaSourceError, ParseMediaRefError,
+        TrackInfoError, get_media_info, get_media_source, get_medias_info,
+        get_or_init_track_visualization, get_silence_bytes, parse_api_source, parse_media_ref,
+        stream_track_visualization,
     },
 };
 
@@ -54,12 +58,12 @@ pub fn bind_services<
 ) -> Scope<T> {
     let scope = scope
         .service(get_silence_endpoint)
-        .service(track_endpoint)
-        .service(track_visualization_stream_endpoint)
-        .service(track_visualization_endpoint)
-        .service(track_info_endpoint)
-        .service(tracks_info_endpoint)
-        .service(track_urls_endpoint);
+        .service(media_endpoint)
+        .service(media_visualization_stream_endpoint)
+        .service(media_visualization_endpoint)
+        .service(media_info_endpoint)
+        .service(medias_info_endpoint)
+        .service(media_urls_endpoint);
     #[cfg(feature = "encoder-aac")]
     let scope = scope
         .service(segmented::hls_master_playlist_endpoint)
@@ -88,27 +92,30 @@ pub mod segmented;
     tags((name = "Files")),
     modifiers(&SegmentedStreamingPaths),
     paths(
-        track_visualization_endpoint,
-        track_visualization_stream_endpoint,
+        media_visualization_endpoint,
+        media_visualization_stream_endpoint,
         get_silence_endpoint,
-        track_endpoint,
-        track_info_endpoint,
-        tracks_info_endpoint,
+        media_endpoint,
+        media_info_endpoint,
+        medias_info_endpoint,
+        media_urls_endpoint,
         artist_cover_endpoint,
         artist_source_artwork_endpoint,
         album_artwork_endpoint,
         album_source_artwork_endpoint,
     ),
     components(schemas(
-        GetTrackVisualizationQuery,
-        GetTrackVisualizationStreamQuery,
+        GetMediaVisualizationQuery,
+        GetMediaVisualizationStreamQuery,
         crate::files::track::VisualizationUpdate,
-        GetTrackQuery,
-        GetTrackInfoQuery,
-        GetTracksInfoQuery,
+        GetMediaQuery,
+        GetMediaInfoQuery,
+        GetMediasInfoQuery,
+        GetMediaUrlsQuery,
         ArtistCoverQuery,
         AlbumCoverQuery,
-        TrackInfo,
+        MediaInfo,
+        MediaKind,
         AudioFormat,
         ApiSource,
     ))
@@ -128,97 +135,136 @@ impl utoipa::Modify for SegmentedStreamingPaths {
     }
 }
 
-impl From<TrackSourceError> for actix_web::Error {
-    fn from(e: TrackSourceError) -> Self {
+impl From<MediaSourceError> for actix_web::Error {
+    fn from(e: MediaSourceError) -> Self {
         match e {
-            TrackSourceError::NotFound(_) => ErrorNotFound(e.to_string()),
-            TrackSourceError::InvalidSource => ErrorBadRequest(e.to_string()),
-            TrackSourceError::MusicApi(_) => ErrorInternalServerError(e.to_string()),
+            MediaSourceError::NotFound(_) => ErrorNotFound(e.to_string()),
+            _ if e.is_invalid_source() => ErrorBadRequest(e.to_string()),
+            MediaSourceError::MediaApi(_) => ErrorInternalServerError(e.to_string()),
         }
     }
 }
 
 impl From<TrackInfoError> for actix_web::Error {
     fn from(e: TrackInfoError) -> Self {
-        ErrorInternalServerError(e.to_string())
+        match e {
+            TrackInfoError::MediaNotFound(_) | TrackInfoError::NotFound(_) => {
+                ErrorNotFound(e.to_string())
+            }
+            TrackInfoError::MediaApi(
+                moosicbox_media_api::Error::ApiNotFound { .. }
+                | moosicbox_media_api::Error::SourceNotFound(_),
+            ) => ErrorBadRequest(e.to_string()),
+            _ => ErrorInternalServerError(e.to_string()),
+        }
     }
 }
 
-/// Query parameters for retrieving track visualization data.
+impl From<ParseMediaRefError> for actix_web::Error {
+    fn from(e: ParseMediaRefError) -> Self {
+        ErrorBadRequest(e.to_string())
+    }
+}
+
+/// The item a request's `type`, `id`, and `source` name.
+///
+/// # Errors
+///
+/// * If the source isn't registered, or the id isn't one of its
+fn media_ref(kind: MediaKind, id: &str, source: Option<&str>) -> Result<MediaRef> {
+    Ok(parse_media_ref(kind, id, source)?)
+}
+
+/// The quality to resolve a source at: the `quality` tier and `video` preference asked for
+/// (the best audio and no video when neither is given).
+fn quality_request(
+    quality: Option<AudioQualityTier>,
+    video: Option<VideoPreference>,
+) -> Option<MediaQualityRequest> {
+    match (quality, video) {
+        (None, None) => None,
+        (quality, video) => Some(
+            MediaQualityRequest::audio_only(quality.unwrap_or_default())
+                .with_video(video.unwrap_or_default()),
+        ),
+    }
+}
+
+/// Query parameters for media visualization data.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct GetTrackVisualizationQuery {
-    /// Track ID to visualize
-    pub track_id: u64,
+pub struct GetMediaVisualizationQuery {
+    /// What the item is (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// The item's id in `source`
+    pub id: String,
     /// Maximum number of visualization data points to return
     pub max: Option<u16>,
-    /// API source for the track
-    pub source: Option<ApiSource>,
+    /// The source the id belongs to (the library when not given)
+    pub source: Option<String>,
 }
 
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/visualization",
-        description = "Get the track visualization data points",
+        path = "/media/visualization",
+        description = "Get a media item's visualization data points",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = u64, Query,
-                description = "The track ID"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
             ("max" = Option<u16>, Query,
                 description = "The maximum number of visualization data points to return"),
-            ("source" = Option<ApiSource>, Query,
-                description = "The track API source"),
+            ("source" = Option<String>, Query,
+                description = "The item's API source"),
         ),
         responses(
             (
                 status = 200,
-                description = "Track audio bytes",
+                description = "Visualization points",
                 body = Vec<u8>,
             )
         )
     )
 )]
-#[route("/track/visualization", method = "GET")]
-/// Returns waveform visualization data for a track.
+#[route("/media/visualization", method = "GET")]
+/// Returns waveform visualization data for a media item (a video's audio).
 ///
 /// # Errors
 ///
-/// * If `trackId` or `source` cannot be resolved to a valid track source
-/// * If visualization generation fails while reading or decoding track audio
-pub async fn track_visualization_endpoint(
-    query: web::Query<GetTrackVisualizationQuery>,
+/// * If `type`, `id`, or `source` don't name an item with a playable stream
+/// * If visualization generation fails while reading or decoding its audio
+pub async fn media_visualization_endpoint(
+    query: web::Query<GetMediaVisualizationQuery>,
     media_apis: MediaApis,
 ) -> Result<Json<Vec<u8>>> {
-    let music_apis = media_apis.music_apis();
-    let source = get_track_id_source(
-        music_apis,
-        &query.track_id.into(),
-        query.source.clone().unwrap_or_else(ApiSource::library),
-        Some(AudioQualityTier::Low.into()),
-    )
-    .await?;
+    let media = media_ref(query.kind, &query.id, query.source.as_deref())?;
+    let source = get_media_source(&media_apis, &media, Some(AudioQualityTier::Low.into())).await?;
 
     Ok(Json(
         get_or_init_track_visualization(&source, query.max.unwrap_or(333)).await?,
     ))
 }
 
-/// Query parameters for streaming track visualization data.
+/// Query parameters for streaming media visualization data.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct GetTrackVisualizationStreamQuery {
-    /// Track ID to visualize
-    pub track_id: u64,
+pub struct GetMediaVisualizationStreamQuery {
+    /// What the item is (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// The item's id in `source`
+    pub id: String,
     /// Maximum number of visualization data points to return
     pub max: Option<u16>,
-    /// API source for the track
-    pub source: Option<ApiSource>,
-    /// The track's length in seconds, used for the partial updates when the track's
-    /// container doesn't state its length
+    /// The source the id belongs to (the library when not given)
+    pub source: Option<String>,
+    /// The item's length in seconds, used for the partial updates when its container
+    /// doesn't state its length
     pub duration: Option<f64>,
 }
 
@@ -226,20 +272,20 @@ pub struct GetTrackVisualizationStreamQuery {
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/visualization/stream",
-        description = "Stream the track visualization data points while the track decodes, \
+        path = "/media/visualization/stream",
+        description = "Stream a media item's visualization data points while it decodes, \
             as newline-delimited JSON. Each line holds every point so far, how much of the \
-            track they cover, and whether they are the whole visualization (the last line).",
+            item they cover, and whether they are the whole visualization (the last line).",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = u64, Query,
-                description = "The track ID"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
             ("max" = Option<u16>, Query,
                 description = "The maximum number of visualization data points to return"),
-            ("source" = Option<ApiSource>, Query,
-                description = "The track API source"),
+            ("source" = Option<String>, Query,
+                description = "The item's API source"),
             ("duration" = Option<f64>, Query,
-                description = "The track's length in seconds, for tracks whose container \
+                description = "The item's length in seconds, for items whose container \
                     doesn't state it"),
         ),
         responses(
@@ -252,8 +298,8 @@ pub struct GetTrackVisualizationStreamQuery {
         )
     )
 )]
-#[route("/track/visualization/stream", method = "GET")]
-/// Streams waveform visualization data for a track while it decodes.
+#[route("/media/visualization/stream", method = "GET")]
+/// Streams waveform visualization data for a media item while it decodes.
 ///
 /// The response is newline-delimited JSON, one
 /// [`VisualizationUpdate`](crate::files::track::VisualizationUpdate) per line. A decode
@@ -261,20 +307,14 @@ pub struct GetTrackVisualizationStreamQuery {
 ///
 /// # Errors
 ///
-/// * If `trackId` or `source` cannot be resolved to a valid track source
-/// * If the track cannot be opened for decoding
-pub async fn track_visualization_stream_endpoint(
-    query: web::Query<GetTrackVisualizationStreamQuery>,
+/// * If `type`, `id`, or `source` don't name an item with a playable stream
+/// * If the item cannot be opened for decoding
+pub async fn media_visualization_stream_endpoint(
+    query: web::Query<GetMediaVisualizationStreamQuery>,
     media_apis: MediaApis,
 ) -> Result<HttpResponse> {
-    let music_apis = media_apis.music_apis();
-    let source = get_track_id_source(
-        music_apis,
-        &query.track_id.into(),
-        query.source.clone().unwrap_or_else(ApiSource::library),
-        Some(AudioQualityTier::Low.into()),
-    )
-    .await?;
+    let media = media_ref(query.kind, &query.id, query.source.as_deref())?;
+    let source = get_media_source(&media_apis, &media, Some(AudioQualityTier::Low.into())).await?;
 
     let duration = query
         .duration
@@ -282,7 +322,7 @@ pub async fn track_visualization_stream_endpoint(
     let updates = stream_track_visualization(&source, query.max.unwrap_or(333), duration)?;
     let lines = updates.map(|update| {
         let update = update.map_err(|e| {
-            log::error!("Failed to stream track visualization: {e:?}");
+            log::error!("Failed to stream media visualization: {e:?}");
             std::io::Error::other(e)
         })?;
         let mut line = serde_json::to_vec(&update).map_err(std::io::Error::other)?;
@@ -402,24 +442,29 @@ impl From<GetTrackBytesError> for actix_web::Error {
     }
 }
 
-/// Query parameters for streaming track audio.
+/// Query parameters for streaming a media item's audio.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct GetTrackQuery {
-    /// Track ID to stream
-    pub track_id: u64,
+pub struct GetMediaQuery {
+    /// What the item is (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// The item's id in `source`
+    pub id: String,
+    /// The source the id belongs to (the library when not given)
+    pub source: Option<String>,
     /// Audio format to return
     pub format: Option<AudioFormat>,
     /// The bitrate to encode `format` at, in kbps (MP3, AAC, and Opus)
     pub bitrate: Option<u32>,
     /// The compression level to encode `format` at (FLAC, 0 to 8)
     pub compression_level: Option<u8>,
-    /// Audio quality level
+    /// The audio quality to fetch the source at
     pub quality: Option<AudioQualityTier>,
-    /// API source for the track
-    pub source: Option<ApiSource>,
-    /// Start this many seconds into the track (a transcode that starts there)
+    /// The video to fetch the source with (`NONE`, `BEST`, or `MAX_HEIGHT:<pixels>`)
+    pub video: Option<VideoPreference>,
+    /// Start this many seconds into the item (a transcode that starts there)
     pub seek: Option<f64>,
 }
 
@@ -427,47 +472,45 @@ pub struct GetTrackQuery {
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         method(head, get),
-        path = "/track",
-        description = "Get the track file stream audio bytes with a chunked encoding",
+        path = "/media",
+        description = "Get a media item's stream bytes: its source as it is, or transcoded",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = u64, Query, description = "The track ID"),
-            ("format" = Option<AudioFormat>, Query, description = "The track format to return"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
+            ("format" = Option<AudioFormat>, Query, description = "The audio format to return"),
             ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
             ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
-            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to return"),
-            ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("seek" = Option<f64>, Query, description = "Start this many seconds into the track"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to fetch the source at"),
+            ("video" = Option<VideoPreference>, Query, description = "The video to fetch the source with"),
+            ("seek" = Option<f64>, Query, description = "Start this many seconds into the item"),
         ),
         responses(
             (
                 status = 200,
-                description = "Track audio bytes",
+                description = "The item's bytes",
             )
         )
     )
 )]
-#[route("/track", method = "GET", method = "HEAD")]
-#[allow(clippy::future_not_send, clippy::too_many_lines)]
-/// Streams track audio with optional byte-range support.
+#[route("/media", method = "GET", method = "HEAD")]
+#[allow(clippy::future_not_send)]
+/// Streams a media item's audio (or its source, video included) with optional byte-range
+/// support.
 ///
 /// # Errors
 ///
-/// * If the `source` query parameter is invalid
+/// * If `type`, `id`, or `source` don't name an item, or the source isn't registered
 /// * If the HTTP `Range` header is malformed or contains out-of-bounds values
-/// * If the track cannot be found for the resolved source
-/// * If reading or fetching track bytes fails
-///
-/// # Panics
-///
-/// * If a fallback content-type cannot be resolved for a remote source
-pub async fn track_endpoint(
+/// * If the item has no playable stream
+/// * If reading or fetching its bytes fails
+pub async fn media_endpoint(
     req: HttpRequest,
-    query: web::Query<GetTrackQuery>,
+    query: web::Query<GetMediaQuery>,
     media_apis: MediaApis,
 ) -> Result<HttpResponse> {
-    let music_apis = media_apis.music_apis();
-    log::debug!("{} /track {query:?}", req.method());
+    log::debug!("{} /media {query:?}", req.method());
     let headers = req.headers().clone();
     let header = move |name: &str| {
         // Byte ranges are honoured only with the track-range feature.
@@ -479,17 +522,16 @@ pub async fn track_endpoint(
             .and_then(|value| value.to_str().ok())
             .map(ToString::to_string)
     };
-    let request = crate::track_http::TrackRequest {
-        track_id: query.track_id,
-        source: query.source.clone().unwrap_or_else(ApiSource::library),
-        quality: query.quality.map(Into::into),
+    let request = crate::track_http::MediaRequest {
+        media: media_ref(query.kind, &query.id, query.source.as_deref())?,
+        quality: quality_request(query.quality, query.video),
         format: query.format,
         bitrate: query.bitrate,
         compression_level: query.compression_level,
         seek: query.seek,
         header: &header,
     };
-    let response = crate::track_http::serve_track_request(music_apis, request)
+    let response = crate::track_http::serve_media_request(&media_apis, request)
         .await
         .map_err(|error| {
             let status = actix_web::http::StatusCode::from_u16(error.status())
@@ -531,223 +573,208 @@ fn into_http_response(response: crate::track_http::TrackHttp) -> HttpResponse {
     }
 }
 
-/// Query parameters for retrieving track metadata.
+/// Query parameters for one media item's metadata.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct GetTrackInfoQuery {
-    /// Track ID to query
-    pub track_id: Id,
-    /// API source for the track
-    pub source: Option<ApiSource>,
+pub struct GetMediaInfoQuery {
+    /// What the item is (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// The item's id in `source`
+    pub id: String,
+    /// The source the id belongs to (the library when not given)
+    pub source: Option<String>,
 }
 
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/track/info",
-        description = "Get the track's metadata",
+        path = "/media/info",
+        description = "Get a media item's metadata",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = Id, Query, description = "The track ID"),
-            ("source" = Option<ApiSource>, Query, description = "The track API source"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
         ),
         responses(
             (
                 status = 200,
-                description = "Track info",
-                body = TrackInfo,
+                description = "The item's metadata",
+                body = MediaInfo,
             )
         )
     )
 )]
-#[route("/track/info", method = "GET")]
+#[route("/media/info", method = "GET")]
 #[allow(clippy::future_not_send)]
-/// Returns metadata for a single track.
+/// Returns metadata for a single media item.
 ///
 /// # Errors
 ///
-/// * If the `source` query parameter is invalid
-/// * If the track cannot be found
-/// * If metadata retrieval fails for the backing music API
-pub async fn track_info_endpoint(
-    query: web::Query<GetTrackInfoQuery>,
+/// * If `type`, `id`, or `source` don't name an item, or the source isn't registered
+/// * If the item cannot be found
+/// * If metadata retrieval fails for the backing API
+pub async fn media_info_endpoint(
+    query: web::Query<GetMediaInfoQuery>,
     media_apis: MediaApis,
-) -> Result<Json<TrackInfo>> {
-    let music_apis = media_apis.music_apis();
-    Ok(Json(
-        get_track_info(
-            &**music_apis
-                .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-                .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-            &query.track_id,
-        )
-        .await?,
-    ))
+) -> Result<Json<MediaInfo>> {
+    let media = media_ref(query.kind, &query.id, query.source.as_deref())?;
+    Ok(Json(get_media_info(&media_apis, &media).await?))
 }
 
-/// Query parameters for retrieving multiple tracks' metadata.
+/// Query parameters for several media items' metadata.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct GetTracksInfoQuery {
-    /// Comma-separated list of track IDs or ranges (e.g., "1,2,3-5")
-    pub track_ids: String,
-    /// API source for the tracks
-    pub source: Option<ApiSource>,
+pub struct GetMediasInfoQuery {
+    /// What the items are (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// Comma-separated list of ids or ranges (e.g., "1,2,3-5", ranges for numeric ids)
+    pub ids: String,
+    /// The source the ids belong to (the library when not given)
+    pub source: Option<String>,
 }
 
-#[cfg_attr(
-    feature = "openapi", utoipa::path(
-        tags = ["Files"],
-        get,
-        path = "/tracks/info",
-        description = "Get the track's info",
-        params(
-            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackIds" = String, Query, description = "The comma-separated list of track IDs"),
-            ("source" = Option<ApiSource>, Query, description = "The tracks' API source"),
-        ),
-        responses(
-            (
-                status = 200,
-                description = "Tracks info",
-                body = Vec<TrackInfo>,
-            )
-        )
-    )
-)]
-#[route("/tracks/info", method = "GET")]
-#[allow(clippy::future_not_send)]
-/// Returns metadata for multiple tracks.
-///
-/// # Errors
-///
-/// * If `trackIds` contains invalid IDs or malformed ranges
-/// * If the `source` query parameter is invalid
-/// * If metadata retrieval fails for the backing music API
-pub async fn tracks_info_endpoint(
-    query: web::Query<GetTracksInfoQuery>,
-    media_apis: MediaApis,
-) -> Result<Json<Vec<TrackInfo>>> {
-    let music_apis = media_apis.music_apis();
-    let ids = parse_integer_ranges_to_ids(&query.track_ids).map_err(|e| match e {
-        ParseIntegersError::ParseId(id) => {
-            ErrorBadRequest(format!("Could not parse trackId '{id}'"))
-        }
-        ParseIntegersError::UnmatchedRange(range) => {
+/// The ids `ids` lists (comma separated, ranges for numeric ids) in `source`.
+fn parse_ids(ids: &str, source: &ApiSource) -> Result<Vec<Id>> {
+    parse_id_ranges(ids, source).map_err(|e| match e {
+        ParseIdsError::ParseId(id) => ErrorBadRequest(format!("Could not parse id '{id}'")),
+        ParseIdsError::UnmatchedRange(range) => {
             ErrorBadRequest(format!("Unmatched range '{range}'"))
         }
-        ParseIntegersError::RangeTooLarge(range) => {
+        ParseIdsError::RangeTooLarge(range) => {
             ErrorBadRequest(format!("Range too large '{range}'"))
         }
-    })?;
-
-    Ok(Json(
-        get_tracks_info(
-            &**music_apis
-                .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-                .ok_or_else(|| ErrorBadRequest("Invalid source"))?,
-            &ids,
-        )
-        .await?,
-    ))
-}
-
-/// Query parameters for retrieving track streaming URLs.
-#[derive(Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct GetTrackUrlQuery {
-    /// Single track ID to get URL for
-    pub track_id: Option<String>,
-    /// Comma-separated list of track IDs or ranges (e.g., "1,2,3-5")
-    pub track_ids: Option<String>,
-    /// API source for the tracks
-    pub source: Option<ApiSource>,
-    /// Audio quality level for the URL
-    pub quality: AudioQualityTier,
+    })
 }
 
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Files"],
         get,
-        path = "/tracks/url",
-        description = "Get the tracks' stream URLs",
+        path = "/medias/info",
+        description = "Get several media items' metadata",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = Option<String>, Query, description = "Track ID"),
-            ("trackIds" = Option<String>, Query, description = "Comma-separated list of track IDs"),
-            ("source" = Option<ApiSource>, Query, description = "Track' API source"),
-            ("quality" = AudioQualityTier, Query, description = "Audio quality to get the URL for"),
+            ("type" = MediaKind, Query, description = "What the items are"),
+            ("ids" = String, Query, description = "The comma-separated list of ids"),
+            ("source" = Option<String>, Query, description = "The items' API source"),
         ),
         responses(
             (
                 status = 200,
-                description = "Tracks' stream URLs",
+                description = "The items' metadata, in the order asked for",
+                body = Vec<MediaInfo>,
+            )
+        )
+    )
+)]
+#[route("/medias/info", method = "GET")]
+#[allow(clippy::future_not_send)]
+/// Returns metadata for several media items, in the order asked for (ids the source
+/// doesn't have are left out).
+///
+/// # Errors
+///
+/// * If `ids` contains invalid ids or malformed ranges
+/// * If the source isn't registered, or has no API for the kind
+/// * If metadata retrieval fails for the backing API
+pub async fn medias_info_endpoint(
+    query: web::Query<GetMediasInfoQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<Vec<MediaInfo>>> {
+    let source = parse_api_source(query.source.as_deref())?;
+    let ids = parse_ids(&query.ids, &source)?;
+
+    Ok(Json(
+        get_medias_info(&media_apis, query.kind, &ids, &source).await?,
+    ))
+}
+
+/// Query parameters for media items' source stream URLs.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GetMediaUrlsQuery {
+    /// What the items are (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// A single id
+    pub id: Option<String>,
+    /// Comma-separated list of ids or ranges (e.g., "1,2,3-5", ranges for numeric ids)
+    pub ids: Option<String>,
+    /// The source the ids belong to (the library when not given)
+    pub source: Option<String>,
+    /// The audio quality to get the URLs for
+    pub quality: AudioQualityTier,
+    /// The video to get the URLs with (no video when not given)
+    pub video: Option<VideoPreference>,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        get,
+        path = "/medias/url",
+        description = "Get media items' source stream URLs",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("type" = MediaKind, Query, description = "What the items are"),
+            ("id" = Option<String>, Query, description = "An item's id"),
+            ("ids" = Option<String>, Query, description = "Comma-separated list of ids"),
+            ("source" = Option<String>, Query, description = "The items' API source"),
+            ("quality" = AudioQualityTier, Query, description = "Audio quality to get the URLs for"),
+            ("video" = Option<VideoPreference>, Query, description = "Video to get the URLs with"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "The items' stream URLs",
                 body = Vec<String>,
             )
         )
     )
 )]
-#[route("/tracks/url", method = "GET")]
-/// Returns direct remote stream URLs for one or more tracks.
+#[route("/medias/url", method = "GET")]
+/// Returns direct remote stream URLs for one or more media items (`ids`, then `id`).
 ///
 /// # Errors
 ///
-/// * If `trackId` or `trackIds` cannot be parsed
-/// * If the `source` query parameter is invalid
-/// * If any requested track cannot be found
-/// * If a track resolves to a local path instead of a remote URL
-pub async fn track_urls_endpoint(
-    query: web::Query<GetTrackUrlQuery>,
+/// * If `id` or `ids` cannot be parsed, or the source isn't registered
+/// * If any requested item cannot be found
+/// * If an item resolves to a local file or a segmented stream instead of a remote URL
+pub async fn media_urls_endpoint(
+    query: web::Query<GetMediaUrlsQuery>,
     media_apis: MediaApis,
 ) -> Result<Json<Vec<String>>> {
-    let music_apis = media_apis.music_apis();
-    let source = query.source.clone().unwrap_or_else(ApiSource::library);
+    let source = parse_api_source(query.source.as_deref())?;
     let mut ids = vec![];
-    if let Some(track_ids) = &query.track_ids {
-        ids.extend(parse_id_ranges(track_ids, &source).map_err(|e| match e {
-            ParseIdsError::ParseId(id) => {
-                ErrorBadRequest(format!("Could not parse trackId '{id}'"))
-            }
-            ParseIdsError::UnmatchedRange(range) => {
-                ErrorBadRequest(format!("Unmatched range '{range}'"))
-            }
-            ParseIdsError::RangeTooLarge(range) => {
-                ErrorBadRequest(format!("Range too large '{range}'"))
-            }
-        })?);
+    if let Some(item_ids) = &query.ids {
+        ids.extend(parse_ids(item_ids, &source)?);
     }
-    if let Some(track_id) = &query.track_id {
-        ids.push(Id::try_from_str(track_id, &source).map_err(ErrorBadRequest)?);
+    if let Some(id) = &query.id {
+        ids.push(Id::try_from_str(id, &source).map_err(ErrorBadRequest)?);
     }
-
-    let ids = ids;
-
-    let api = music_apis
-        .get(&source)
-        .ok_or_else(|| ErrorBadRequest("Invalid source"))?;
+    let quality =
+        MediaQualityRequest::audio_only(query.quality).with_video(query.video.unwrap_or_default());
 
     let mut urls = vec![];
-
     for id in ids {
-        let source = api
-            .media_source(id.clone().into(), query.quality.into())
-            .await
-            .map_err(ErrorInternalServerError)?
-            .ok_or_else(|| ErrorNotFound(format!("Track not found: {id}")))?;
-
-        match source {
+        let media = MediaRef::new(query.kind, id, source.clone());
+        match get_media_source(&media_apis, &media, Some(quality)).await? {
             MediaStreamSource::LocalFilePath { .. } => {
-                return Err(ErrorBadRequest("Invalid API source"));
+                return Err(ErrorBadRequest(format!(
+                    "{media} is a local file, without a URL"
+                )));
             }
             MediaStreamSource::RemoteUrl { url, .. } => urls.push(url),
             MediaStreamSource::Segmented { .. } => {
                 return Err(ErrorBadRequest(format!(
-                    "Track {id} is a segmented stream, without a single URL"
+                    "{media} is a segmented stream, without a single URL"
                 )));
             }
         }
