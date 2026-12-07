@@ -11379,6 +11379,7 @@ dependencies = [
  "moosicbox_json_utils",
  "moosicbox_profiles",
  "moosicbox_schema",
+ "moosicbox_youtube_models",
  "nanoid",
  "serde",
  "serde_with",

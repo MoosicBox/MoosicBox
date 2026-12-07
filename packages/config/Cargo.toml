@@ -19,6 +19,7 @@ moosicbox_auth = { workspace = true, optional = true }
 moosicbox_profiles = { workspace = true, optional = true, features = [
     "events",
 ] }
+moosicbox_youtube_models = { workspace = true, optional = true }
 
 # DB dependencies
 moosicbox_json_utils = { workspace = true, optional = true, features = [
@@ -58,6 +59,7 @@ fail-on-warnings = [
     "moosicbox_auth?/fail-on-warnings",
     "moosicbox_json_utils?/fail-on-warnings",
     "moosicbox_profiles?/fail-on-warnings",
+    "moosicbox_youtube_models?/fail-on-warnings",
     "switchy_database?/fail-on-warnings",
     "switchy_env?/fail-on-warnings",
     "switchy_fs?/fail-on-warnings",
@@ -79,6 +81,10 @@ file = [
     "dep:switchy_fs",
     "dep:thiserror",
 ]
+
+# `services.youtube` in a profile's config file: the YouTube provider's
+# settings (`moosicbox_youtube_models::config::YoutubeConfigLayer`)
+youtube = ["dep:moosicbox_youtube_models", "file"]
 
 api = [
     "db",

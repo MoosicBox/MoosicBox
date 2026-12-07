@@ -59,7 +59,7 @@ moosicbox_config = { path = "../config" }
 moosicbox_config = {
     path = "../config",
     default-features = false,
-    features = ["db"]  # Choose specific features: api, db, file, openapi
+    features = ["db"]  # Choose specific features: api, db, file, openapi, youtube
 }
 ```
 
@@ -222,6 +222,15 @@ fn load_configurations() -> Result<(), Box<dyn std::error::Error>> {
         qobuz: {
             appId: 'your-app-id',
             userAuthToken: 'your-auth-token',
+        },
+        // YouTube settings (with the `youtube` feature): the lowest layer,
+        // under the `YOUTUBE_*` environment and the profile's own settings
+        youtube: {
+            authMode: 'COOKIES',
+            cookies: { type: 'FILE', path: '/secrets/youtube-cookies.txt' },
+            poToken: 'PROVIDER_URL:http://127.0.0.1:4416',
+            ytdlp: { type: 'MANAGED', channel: 'STABLE' },
+            syncIntervalSecs: 3600,
         },
     },
 
@@ -438,6 +447,8 @@ pub enum AppType {
 - **`db`**: Enable database functionality for profiles and server identity
 - **`file`**: Enable file-based configuration loading with JSON5 support
 - **`openapi`**: Enable OpenAPI/utoipa schema generation for the API (implies `api`)
+- **`youtube`**: Read `services.youtube` in profile config files (`ProfileConfig::youtube`,
+  `moosicbox_youtube_models::config::YoutubeConfigLayer`; implies `file`)
 
 ## Default Behavior
 

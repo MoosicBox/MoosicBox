@@ -115,6 +115,15 @@ pub struct ProfileConfig {
     pub player: Option<PlayerConfig>,
 }
 
+impl ProfileConfig {
+    /// The profile's `services.youtube` settings, if its config file has any.
+    #[cfg(feature = "youtube")]
+    #[must_use]
+    pub fn youtube(&self) -> Option<&moosicbox_youtube_models::config::YoutubeConfigLayer> {
+        self.services.as_ref()?.youtube.as_ref()
+    }
+}
+
 /// Server network configuration.
 #[skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,7 +168,7 @@ pub struct FeatureFlags {
     pub experimental: Option<bool>,
 }
 
-/// Credentials for external music streaming services.
+/// Credentials and settings for external streaming services.
 #[skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +177,12 @@ pub struct ServiceCredentials {
     pub tidal: Option<TidalCredentials>,
     /// Qobuz service credentials
     pub qobuz: Option<QobuzCredentials>,
+    /// `YouTube` settings and credentials (auth mode, a cookie file or
+    /// pasted cookies, PO token, yt-dlp provisioning, ...), the lowest of
+    /// the provider's settings layers: the environment and the profile's
+    /// stored settings win over it, field by field
+    #[cfg(feature = "youtube")]
+    pub youtube: Option<moosicbox_youtube_models::config::YoutubeConfigLayer>,
 }
 
 /// Authentication credentials for Tidal streaming service.
@@ -509,6 +524,8 @@ pub fn load_merged_config(app_type: AppType, profile: &str) -> Result<MergedConf
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "youtube")]
+    use moosicbox_youtube_models as yt;
     use serial_test::serial;
     use switchy_fs::sync;
 
@@ -802,6 +819,77 @@ mod tests {
         let config = result.unwrap();
         assert_eq!(config.library_paths.as_ref().unwrap().len(), 1);
         assert_eq!(config.playback.as_ref().unwrap().gapless, Some(true));
+    }
+
+    #[cfg(feature = "youtube")]
+    #[test_log::test]
+    #[serial]
+    fn test_load_profile_config_with_youtube_settings() {
+        let temp_dir = switchy_fs::tempdir().unwrap();
+        let temp_path = temp_dir.path();
+        let profiles_dir = temp_path
+            .join("server")
+            .join("profiles")
+            .join("test_profile");
+        sync::create_dir_all(&profiles_dir).unwrap();
+        sync::write(
+            profiles_dir.join("config.json5"),
+            r#"{
+            services: {
+                youtube: {
+                    authMode: "COOKIES",
+                    cookies: { type: "FILE", path: "/secrets/youtube-cookies.txt" },
+                    poToken: "STATIC:token",
+                    ytdlp: { type: "MANAGED", channel: "NIGHTLY" },
+                    syncIntervalSecs: 3600,
+                },
+            },
+        }"#,
+        )
+        .unwrap();
+
+        use_dirs(temp_path, None);
+        let result = load_profile_config(AppType::Server, "test_profile");
+        reset_dirs();
+
+        let config = result.unwrap();
+        assert_eq!(
+            config.youtube(),
+            Some(&yt::config::YoutubeConfigLayer {
+                auth_mode: Some(yt::auth::AuthMode::Cookies),
+                cookies: Some(yt::auth::CookieSource::File {
+                    path: "/secrets/youtube-cookies.txt".into(),
+                }),
+                po_token: Some(yt::auth::PoTokenConfig::Static("token".into())),
+                ytdlp: Some(yt::ytdlp::YtDlpProvisioning::managed(
+                    yt::ytdlp::ReleaseChannel::Nightly
+                )),
+                sync_interval_secs: Some(3600),
+                ..yt::config::YoutubeConfigLayer::default()
+            })
+        );
+        assert!(config.services.as_ref().unwrap().tidal.is_none());
+    }
+
+    #[cfg(feature = "youtube")]
+    #[test_log::test]
+    fn test_profile_config_youtube_settings_are_optional() {
+        let config: ProfileConfig = json5::from_str("{}").unwrap();
+        assert_eq!(config.youtube(), None);
+
+        let config: ProfileConfig =
+            json5::from_str("{ services: { tidal: { accessToken: \"a\" } } }").unwrap();
+        assert_eq!(config.youtube(), None);
+    }
+
+    #[cfg(feature = "youtube")]
+    #[test_log::test]
+    fn test_profile_config_invalid_youtube_settings_are_an_error() {
+        let error = json5::from_str::<ProfileConfig>(
+            "{ services: { youtube: { cookies: { type: \"NOPE\" } } } }",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("NOPE"), "{error}");
     }
 
     #[test_log::test]
