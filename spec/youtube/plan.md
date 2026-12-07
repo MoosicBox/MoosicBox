@@ -8,10 +8,11 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 10 complete; Phase 11
+**Current Status:** 🟡 **In Progress** - Phases 0 through 10 complete, Phase 11
+implemented (its cookies-mode manual check waits for an account); Phase 12
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~80% complete
+**Completion Estimate:** ~90% complete
 
 ## Status Legend
 
@@ -1729,26 +1730,210 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       dev-dependency on `switchy_time` with `simulator` (from before this
       phase) unifies into them. Each passes tested on its own.
 
-## Phase 11: UI (audio-only presentation) 🔴 **NOT STARTED**
+## Phase 11: UI (audio-only presentation) 🟡 **IMPLEMENTED** (the cookies-mode manual check waits for an account)
 
-- [ ] Settings: YouTube section with auth mode selector, cookies paste or
+- [x] Settings: YouTube section with auth mode selector, cookies paste or
       upload, OAuth poll, PO-token config, yt-dlp provisioning and status
       (version, update now), preferred audio format
-- [ ] Search: Videos, Channels, and Playlists sections
-- [ ] Channel page (uploads plus playlists, paged), playlist page (paged),
+      `packages/app/native/ui/src/youtube.rs`: `youtube_settings` renders,
+      under YouTube's own sign-in in the music services' settings
+      (`settings::music_api_settings_section_with_extras`, the services'
+      extras by id), the sign-in (`Signed in with:`, whether credentials are
+      encrypted, the auth mode dropdown, "Upload cookies.txt" when the host
+      has a file picker, the browser form in browser-cookies mode, a note in
+      OAuth mode), the PO token, the account sync (last synced, interval,
+      "Sync now"), and yt-dlp (version, outdated and missing-runtime
+      warnings, JavaScript runtime, program, managed install, "Update now",
+      and the provisioning form). Form parsing is in the UI crate
+      (`auth_mode_from_form`, `browser_cookies_from_form`,
+      `po_token_from_form`, `provisioning_from_form`, `FormError`), with
+      `sync_report_message` and `update_outcome_message`. The paste form
+      (`Secret`) and the OAuth poll (`Poll`) are the generic source sign-in,
+      which follows the auth mode. The preferred audio format is the
+      provider's setting, now a dropdown: `SourceSetting.choices`
+      (`packages/music_api/models/src/lib.rs`, rendered by
+      `settings::setting_choice`; YouTube offers
+      `PreferredAudioFormat::ALL`). App routes
+      (`packages/app/native/src/youtube.rs`, feature `youtube`):
+      `/settings/youtube`, `/settings/youtube/{auth-mode, cookies-file,
+      browser-cookies, po-token, provisioning, provisioning/update, sync}`,
+      passing to the server's `/youtube` endpoints and answering with the
+      section (or, after a sign-in change, every service's settings);
+      `/settings/music-api-settings` brings the section along
+      (`youtube::settings_extras`). The
+      upload uses a new `Host::pick_file`/`can_pick_files`
+      (`packages/app/native/src/host.rs`; the Tauri host implements it on
+      desktop, `packages/app/tauri/src-tauri/src/host.rs`). Tests: the
+      `youtube` module (12), `settings` (`a_setting_with_choices_is_a_dropdown_of_them`,
+      `a_service_shows_its_own_settings_under_its_sign_in`),
+      `music_api/models` `a_setting_lists_its_choices_only_when_it_has_some`,
+      `youtube/tests/video_api.rs` (the format's choices), and
+      `packages/app/native/tests/youtube_settings.rs` (9: the app against a
+      server answering `/youtube` like the provider's routes: loading,
+      mode changes, refused sign-ins, invalid forms, PO token,
+      provisioning set/clear/update, sync, no file picker).
+- [x] Search: Videos, Channels, and Playlists sections
+      Built in spec/media Phase 7 (`packages/app/native/ui/src/search.rs`
+      `results_content`: music results, then "Videos", "Channels" and
+      "Playlists"); the provider's search maps InnerTube's mixed results onto
+      them (`YoutubeVideoApi::search`). Each source's tab now has an id
+      (`results_tab_id`, test `each_source_has_a_tab_for_its_results`), and
+      the screenshot `seeded-youtube-search` shows YouTube's sections.
+- [x] Channel page (uploads plus playlists, paged), playlist page (paged),
       video rows with thumbnail, channel, duration, and published date
-- [ ] Add to library, favorite, and download actions. "YouTube Opus 160k"
+      `channels.rs`: `channel_videos`/`channel_playlists` render a page
+      (`CHANNEL_PAGE_SIZE` 30) and a button that loads the next once
+      revealed (`cards_page`, `channel_videos_page_url`,
+      `channel_playlists_page_url`). `video_playlists.rs`: the page shows the
+      first page of videos (`VIDEO_PLAYLIST_PAGE_SIZE` 100) and
+      `video_playlist_rows` ends with a row that loads the next
+      (`/video-playlists/videos`); each row has the thumbnail and title, the
+      channel, the publish date, the time and the actions, under
+      `albums::media_table_with_columns`; the summary counts videos
+      (`videos_summary`). App routes in `packages/app/native/src/videos.rs`
+      (`channel_videos_route`, `channel_playlists_route` with
+      `offset`/`limit`, `video_playlist_videos_route`). Times of an hour or
+      more read `1:23:31` (`formatting::TimeFormat` gave `1:83:31`). Tests:
+      `channels.rs` (8), `video_playlists.rs` (6), `formatting.rs`, and
+      `packages/app/native/tests/video_pages.rs` (channel pages, a playlist's
+      later pages).
+- [x] Add to library, favorite, and download actions. "YouTube Opus 160k"
       style quality label in `formatting.rs`.
-- [ ] Replace the "Sign in to Tidal or Qobuz" copy with source-generic text
-- [ ] Screenshot baselines for the new pages (inside the Nix shell, LFS)
+      Library: `video_library.rs` (`VideoLibraryKind`,
+      `video_library_button`, `/video-library?kind=&source=&id=`, POST adds
+      and DELETE removes through `/video-api/{video,channel,playlist}`,
+      answered with the button by its id), on the channel and playlist pages
+      and in the video menu (`menus::video_menu`) for a source's items.
+      Favorite: liking videos (spec/media Phase 7) stays in the menu and
+      rows. Download: the video menu's "Download" (`media::video_origin`:
+      the source and id a video comes from) and the playlist page's
+      "Download" (`OnClick::Post`), sent by `routes::download` as
+      `videoId`, or a playlist's ids in batches of 50 `videoIds`. Quality:
+      `formatting::format_stream_quality` ("YouTube Opus 160k"; a lossless
+      stream's rate and depth; no source for a local file) and
+      `audio_codec_name`; the now playing page shows it for a video
+      (`media::video_quality_url`, app route `/video-quality`) from the new
+      `GET /video-api/video/stream-format` (`moosicbox_video_api_api`, the
+      format the video plays from at the default quality). Tests:
+      `formatting.rs` `stream_quality` (4), `media.rs`, `menus.rs`
+      (`test_a_source_video_is_added_to_the_library_and_downloaded`),
+      `video_library.rs` (3), `now_playing.rs`, `video_api/api/tests/api.rs`
+      (`a_videos_stream_format_is_the_one_it_plays_from`), `video_pages.rs`
+      (`source_items_are_added_to_and_removed_from_the_library`,
+      `videos_and_whole_video_playlists_are_downloaded`,
+      `a_video_plays_as_the_quality_of_its_stream`).
+- [x] Replace the "Sign in to Tidal or Qobuz" copy with source-generic text
+      The new releases page already named the signed-out services that list
+      new releases from the server (a video source never does); it now names
+      them as alternatives (`new_releases::or_list`: "Tidal, Qobuz or
+      Deezer"). The remaining music-only copy is generic: "None of your
+      services list new releases.", "This server has no services to sign in
+      to", the setup page's "streaming services", the search placeholder
+      "Search for music and videos", and the app's profile messages
+      (`routes.rs`). The egui layout snapshots `search-open` and `settings`
+      re-blessed.
+- [x] Screenshot baselines for the new pages (inside the Nix shell, LFS)
+      `packages/hyperchad/renderer/egui/scripts/scenarios/seeded-youtube-{search,channel,playlist,settings}.json`
+      and their baselines (`youtube-search`, `youtube-channel`,
+      `youtube-playlist`, `youtube-settings`, `youtube-yt-dlp`), committed
+      inside the Nix shell as LFS objects. The seeded server's YouTube is a
+      stand-in, `scripts/fake_youtube.py`: InnerTube from the captured
+      fixtures (a search for "blender", any `UC…` channel, any `VL…`
+      playlist, each list's next page, then empty pages), thumbnails
+      rewritten to PNGs made from their URLs, and a stand-in `yt-dlp` on the
+      server's `PATH` (version 2026.11.23, a Deno runtime). The server finds
+      it through the new `YOUTUBE_INNERTUBE_URL`
+      (`moosicbox_youtube::profiles::INNERTUBE_URL_ENV`,
+      `YoutubeProfiles::with_innertube_url[_from_env]`, read by
+      `packages/server/src/youtube.rs`; tests
+      `profiles_ask_the_innertube_endpoint_they_are_given` and
+      `the_innertube_endpoint_comes_from_the_environment` in
+      `youtube/tests/youtube_api.rs`). The suite's app is built with
+      `youtube` (`visual_suite.py`), which adds the YouTube search tab:
+      `seeded-search`, `seeded-shortcuts`, `seeded-search-as-you-type` and
+      `seeded-ime-search` re-blessed (the IME scenario's "No results" is the
+      library's now), and `seeded-external-link` scrolls once more on the
+      longer settings page. Python tests: `test_visual_suite.py`
+      `FakeYoutube` (6).
+
+### Phase 11 deviations
+
+- **YouTube's own settings sit under its sign-in, rendered with the music
+  services.** The generic source section keeps the paste form (`Secret`),
+  the OAuth poll (`Poll`) and the source settings; `YoutubeSettings` adds
+  the rest below it. It's rendered in the same answer, not loaded by a
+  placeholder: the egui renderer drops a `load` that the settings' periodic
+  section reload cancels and never asks again.
+- **The preferred audio format is a generic source setting with choices**
+  (`SourceSetting.choices`, a dropdown) rather than a YouTube-only control.
+- **Uploading cookies needs the host's file picker** (`Host::pick_file`;
+  the Tauri app on desktop). Elsewhere the cookies are pasted.
+- **The quality label comes from the server.** A video's catalogue entry
+  has no stream format (the source picks it on resolution), so the now
+  playing page asks `GET /video-api/video/stream-format` (the format the
+  video plays from at the default quality; a cached resolution answers at
+  once) and shows "YouTube Opus 137k" in place of "Video".
+- **"Favorite" is liking for videos** (spec/media Phase 7); channels and
+  playlists are saved to the library ("Add to Library"), which is also
+  what account sync fills. Whether a source item is already in the
+  library isn't looked up: the button starts at "Add to Library".
+- **The "Sign in to Tidal or Qobuz" copy was already generated** from the
+  server's sources that list new releases (spec/media); this phase made it
+  read as alternatives and made the rest of the music-only copy generic.
+- **Times of an hour or more were wrong everywhere** (`1:83:31`); fixed in
+  `TimeFormat`, whose tests had codified the bug.
+- **Listing downloads failed while a video downloaded** (500: the task's
+  `.opus` doesn't exist while its `.webm` is fetched). Found by the manual
+  check; `downloader::api::downloaded_len` counts a file not made yet as
+  nothing downloaded (`a_file_not_made_yet_has_nothing_downloaded`).
 
 #### Phase 11 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Screenshot tests pass
+- [x] `cargo fmt`
+      `cargo fmt --all -- --check` passes.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean workspace-wide (inside `nix develop`, so the Tauri app and its
+      new `pick_file` are linted too), and per package for
+      `moosicbox_app_native_ui` (default, `--no-default-features`, and with
+      only `youtube`), `moosicbox_app_native` (default,
+      `--no-default-features`, and with only `youtube`),
+      `moosicbox_downloader` and `moosicbox_youtube`. Tests:
+      `moosicbox_app_native_ui` 266 + 4 (egui layout, `search-open` and
+      `settings` re-blessed) + 2, `moosicbox_app_native` `youtube_settings`
+      9 and `video_pages` 9 (each run on its own, `LD_LIBRARY_PATH` unset),
+      `moosicbox_video_api_api` 12, `moosicbox_youtube` `youtube_api` 14 and
+      `video_api` (settings), `moosicbox_music_api_models`,
+      `moosicbox_media_api(_api)`, `moosicbox_downloader` `api` 34.
+- [x] Screenshot tests pass
+      `run-visual-suite` (inside `nix develop .#egui-visual-test`): every
+      scenario matches its baseline, the new `seeded-youtube-*` ones
+      included (stable over repeated runs), except `seeded-volume-drag` and
+      `wayland-seeded-volume-drag`, whose drag never lowers the volume
+      (recorded failing on the base in spec/media Phase 7).
+      `settings-disconnected` matches every capture but can fail its final
+      handshake ("stale request revision/frame") when the machine is busy
+      building; it passed 3 of 3 runs on an idle machine. The Python tests
+      pass (61).
 - [ ] Manual end to end: anonymous search → play → seek → add to favorites →
       download; cookies mode → liked sync
+      Anonymous, done against the real YouTube through the server's HTTP
+      API (what the app's routes call; the app's side of each step is
+      covered by `video_pages.rs`, `youtube_settings.rs` and the
+      screenshots): a server built with `--features all-encoders`, yt-dlp
+      2026.11.23 from the flake (Deno found): search "blender open movie
+      spring" (50 results, 48 videos), play "Spring - Blender Open Movie"
+      (`/files/media`, a 206 of `audio/webm`, source OPUS, 4 s to first
+      byte), seek by range (bytes 4000000-…) and by time (`seek=60`:
+      Ogg Opus, FLAC and MP3 transcodes, tier `time-seek`), the stream
+      format (WebM Opus, 137 434 bps: "YouTube Opus 137k"), like it, add
+      it to the library, and download it (finished as
+      `Blender_Studio/Spring___Blender_Open_Movie_WhWc3b3KhnY.opus`). Not
+      done: cookies mode and liked sync need a signed-in account's
+      cookies, which this environment doesn't have (as in Phase 0); the
+      sync itself is covered by `tests/account_sync.rs` and the app's
+      "Sync now" by `youtube_settings.rs`. A server built without
+      encoders (the visual suite's) refuses time seeks of a video with 400
+      "encoding … is not supported by this build", as for any source.
 
 ## Phase 12: Live Smoke Tests and Docs 🔴 **NOT STARTED**
 
