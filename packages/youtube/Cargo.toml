@@ -118,6 +118,10 @@ required-features = ["db", "ytdlp"]
 name              = "ytdlp_live"
 required-features = ["ytdlp"]
 
+[[test]]
+name              = "live_smoke"
+required-features = ["video-api", "ytdlp"]
+
 [features]
 default = ["api", "db", "openapi", "video-api", "ytdlp"]
 
