@@ -36,7 +36,8 @@ use moosicbox_youtube_models::{
     config::PacingConfig,
     innertube::{
         ChannelPage, ChannelTab, Guide, ItemsPage, PlayerResponse, PlaylistPage, SearchFilter,
-        SearchItem, SearchResults, WatchPage, YtChannel, YtChannelRef, YtPlaylist, YtVideo,
+        SearchItem, SearchResults, WatchPage, YoutubeAccount, YtChannel, YtChannelRef, YtPlaylist,
+        YtVideo,
     },
 };
 use serde_json::{Value, json};
@@ -1237,6 +1238,20 @@ impl InnerTubeClient {
     /// * If the request fails or the response has no guide
     pub async fn guide(&self) -> Result<Guide, InnerTubeError> {
         Ok(parse::guide(&self.post("guide", json!({})).await?)?)
+    }
+
+    /// The account the session is signed in as (the account menu's name,
+    /// handle, and avatar), or `None` when it is signed out.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails
+    pub async fn account(&self) -> Result<Option<YoutubeAccount>, InnerTubeError> {
+        let response = self.post("account/account_menu", json!({})).await?;
+        if parse::is_signed_out(&response) {
+            return Ok(None);
+        }
+        Ok(parse::account(&response))
     }
 
     /// The account's liked videos (`LL`).

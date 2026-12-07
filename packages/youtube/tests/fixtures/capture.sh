@@ -110,6 +110,7 @@ capture_innertube() {
     it browse '{"browseId":"VLLL"}' browse_liked_anonymous
     it browse '{"browseId":"FEplaylist_aggregation"}' browse_playlist_aggregation_anonymous
     it guide '{}' guide_anonymous
+    it account/account_menu '{}' account_menu_anonymous
 
     it next "{\"videoId\":\"$VIDEO\"}" next
     it next "{\"videoId\":\"$VIDEO\",\"playlistId\":\"$SHORT_PLAYLIST\"}" next_playlist

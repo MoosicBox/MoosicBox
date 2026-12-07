@@ -463,11 +463,46 @@ pub struct Guide {
     pub subscriptions: Vec<YtChannel>,
 }
 
+/// The account a signed-in session belongs to, as the account menu
+/// (`account/account_menu`) names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct YoutubeAccount {
+    /// The account's name.
+    pub name: Option<String>,
+    /// Its channel's handle (`@name`), when it has a channel.
+    pub handle: Option<String>,
+    /// Its avatar's URL (the largest the menu offers).
+    pub photo_url: Option<String>,
+}
+
+impl YoutubeAccount {
+    /// How to name the account to the user: its handle, else its name.
+    #[must_use]
+    pub fn display_name(&self) -> Option<&str> {
+        self.handle.as_deref().or(self.name.as_deref())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn accounts_are_named_by_handle_then_name() {
+        let mut account = YoutubeAccount {
+            name: Some("Me".to_string()),
+            handle: Some("@me".to_string()),
+            photo_url: None,
+        };
+        assert_eq!(account.display_name(), Some("@me"));
+        account.handle = None;
+        assert_eq!(account.display_name(), Some("Me"));
+        assert_eq!(YoutubeAccount::default().display_name(), None);
+    }
 
     #[test]
     fn search_filters_carry_the_web_clients_params() {

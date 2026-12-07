@@ -24,6 +24,8 @@
 //! * [`oauth`] - The OAuth device flow's wire format
 //! * [`status`] - What `/youtube/status` and `/youtube/provisioning` report
 //! * [`sync`] - What a sync of a signed-in account's library did
+//! * [`detect`] - Browser profiles found on a machine and whether they're
+//!   signed in to `YouTube`
 //!
 //! # Features
 //!
@@ -35,6 +37,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod detect;
 pub mod extract;
 pub mod health;
 pub mod innertube;

@@ -38,6 +38,7 @@ async-trait      = { workspace = true }
 base64           = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true, features = ["alloc"] }
 hex              = { workspace = true }
+home             = { workspace = true, optional = true }
 log              = { workspace = true }
 serde            = { workspace = true, optional = true, features = ["derive", "std"] }
 serde_json       = { workspace = true, features = ["std"] }
@@ -115,6 +116,14 @@ name              = "download"
 required-features = ["video-api", "ytdlp"]
 
 [[test]]
+name              = "detect"
+required-features = ["detect"]
+
+[[test]]
+name              = "detect_live"
+required-features = ["db", "detect"]
+
+[[test]]
 name              = "auth_live"
 required-features = ["db", "ytdlp"]
 
@@ -154,6 +163,7 @@ fail-on-warnings = [
 api = [
     "db",
     "dep:actix-web",
+    "detect",
     "dep:moosicbox_profiles",
     "switchy_database/api",
     "video-api",
@@ -170,6 +180,8 @@ db = [
     "dep:switchy_database",
     "dep:switchy_random",
 ]
+# Finding the local browsers signed in to YouTube (`detect`)
+detect = ["dep:home", "ytdlp"]
 # `utoipa` schemas
 openapi = [
     "dep:utoipa",

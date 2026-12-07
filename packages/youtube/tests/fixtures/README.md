@@ -91,6 +91,8 @@ its playlists, and its Creative Commons open movies.
 | `browse_liked_anonymous.json` | `browse {browseId: VLLL}` | `alerts`: "The playlist does not exist." |
 | `browse_playlist_aggregation_anonymous.json` | `browse {browseId: FEplaylist_aggregation}` | HTTP **401** with a Google API `error` body (`UNAUTHENTICATED`) |
 | `guide_anonymous.json` | `guide {}` | `guideSectionRenderer`s and a `guideSigninPromoRenderer` |
+| `account_menu_anonymous.json` | `account/account_menu {}` (captured 2026-12-07) | `mainAppWebResponseContext.loggedOut: true`; a `multiPageMenuRenderer` of settings links without a `header` |
+| `account_menu_signed_in.json` | **made by hand** from `account_menu_anonymous.json` | `loggedOut: false` (and `logged_in`/`yt_li` `1`) and a `header.activeAccountHeaderRenderer` (`accountName`, `channelHandle`, `accountPhoto.thumbnails`) for a made-up account, the shape yt-dlp and the web client read; replace it with a scrubbed capture once a signed-in run exists |
 
 ### Authenticated fixtures (to be captured)
 

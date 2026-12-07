@@ -17,7 +17,7 @@ use moosicbox_video_models::Thumbnail;
 use moosicbox_youtube_models::innertube::{
     ChannelPage, ChannelTab, Guide, ItemsPage, LiveStatus, Playability, PlayerResponse,
     PlaylistKind, PlaylistPage, PlaylistPanel, SearchItem, SearchResults, VideoDetails, Visibility,
-    WatchPage, YtChannel, YtChannelRef, YtPlaylist, YtVideo,
+    WatchPage, YoutubeAccount, YtChannel, YtChannelRef, YtPlaylist, YtVideo,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -1621,6 +1621,31 @@ pub fn guide(response: &Value) -> Result<Guide, ParseError> {
     Ok(Guide {
         signed_in: !is_signed_out(response),
         subscriptions,
+    })
+}
+
+/// The account a session is signed in as, from the account menu
+/// (`account/account_menu`).
+///
+/// That's its `activeAccountHeaderRenderer`'s name, handle, and largest
+/// avatar. `None` when the menu has no account (a signed-out session's menu
+/// offers to sign in instead); a signed-in answer without one is an unnamed
+/// account.
+#[must_use]
+pub fn account(response: &Value) -> Option<YoutubeAccount> {
+    let Some(header) = find_key(response, "activeAccountHeaderRenderer") else {
+        return (session_state(response) == Some(true)).then(YoutubeAccount::default);
+    };
+    Some(YoutubeAccount {
+        name: text_at(header, &["accountName"]),
+        handle: text_at(header, &["channelHandle"]),
+        photo_url: header
+            .get("accountPhoto")
+            .map(thumbnails)
+            .unwrap_or_default()
+            .into_iter()
+            .max_by_key(|thumbnail| thumbnail.width.unwrap_or(0))
+            .map(|thumbnail| thumbnail.url),
     })
 }
 

@@ -61,8 +61,11 @@
 //! # Features
 //!
 //! * `api` - The `/youtube` HTTP endpoints (`api::bind_services`: extractor
-//!   status, yt-dlp provisioning, signing in and out, and account sync);
-//!   needs `db`, `video-api`, and `ytdlp`
+//!   status, yt-dlp provisioning, signing in and out, browser detection,
+//!   and account sync); needs `db`, `detect`, `video-api`, and `ytdlp`
+//! * `detect` - Finding the local browsers signed in to `YouTube`
+//!   (`detect::BrowserDetector`: their profiles, whether each is signed in,
+//!   and its account); needs `ytdlp`
 //! * `db` - Settings and credentials persisted in the profile database
 //!   (encrypted at rest), and the auth modes (`auth`)
 //! * `openapi` - `utoipa` schemas
@@ -91,6 +94,9 @@ pub mod config;
 
 #[cfg(feature = "db")]
 pub mod db;
+
+#[cfg(feature = "detect")]
+pub mod detect;
 
 pub mod extract;
 

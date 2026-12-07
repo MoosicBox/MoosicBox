@@ -41,6 +41,7 @@ use super::{CookieReport, ExtractContext, ExtractError, StreamExtractor, is_vide
 use crate::innertube::auth::CookieJar;
 
 pub mod classify;
+pub mod cookies;
 pub mod json;
 #[cfg(feature = "db")]
 pub mod profile;
