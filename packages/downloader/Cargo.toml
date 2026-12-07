@@ -20,6 +20,7 @@ moosicbox_json_utils     = { workspace = true, features = ["serde_json"] }
 moosicbox_media_api      = { workspace = true }
 moosicbox_music_api      = { workspace = true }
 moosicbox_music_models   = { workspace = true }
+moosicbox_ogg_opus       = { workspace = true }
 moosicbox_os_interop     = { workspace = true }
 moosicbox_paging         = { workspace = true }
 moosicbox_remote_library = { workspace = true }
@@ -52,6 +53,8 @@ tokio               = { workspace = true }
 [dev-dependencies]
 actix-web = { workspace = true }
 # Keep the mock's trait surface aligned when workspace tests unify raw SQL support.
+moosicbox_audio_decoder   = { workspace = true, features = ["aac", "opus"] }
+moosicbox_audio_pipeline  = { workspace = true }
 moosicbox_downloader      = { workspace = true, features = ["raw-sql"] }
 moosicbox_menu_models     = { workspace = true }
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }
@@ -59,6 +62,7 @@ pretty_assertions         = { workspace = true }
 switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
 switchy_database          = { workspace = true, features = ["schema"] }
 switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
+symphonia                 = { workspace = true }
 tempfile                  = { workspace = true }
 test-log                  = { workspace = true }
 tokio                     = { workspace = true, features = ["macros", "rt", "tracing"] }
@@ -76,6 +80,7 @@ fail-on-warnings = [
     "moosicbox_media_api/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_ogg_opus/fail-on-warnings",
     "moosicbox_os_interop/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_remote_library/fail-on-warnings",

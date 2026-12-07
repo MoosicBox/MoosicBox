@@ -71,6 +71,7 @@ pub mod api;
 
 pub(crate) mod db;
 pub mod queue;
+pub mod remux;
 
 static DOWNLOAD_QUEUE: LazyLock<Arc<RwLock<DownloadQueue>>> =
     LazyLock::new(|| Arc::new(RwLock::new(DownloadQueue::new())));
