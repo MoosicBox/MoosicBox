@@ -18,6 +18,9 @@
 //!   formats ([`extract::ExtractedFormat`], each a
 //!   `moosicbox_media_models::StreamFormat`), when their URLs expire, and
 //!   the extractor's status
+//! * [`ytdlp::ManagedInstall`], [`ytdlp::UpdateOutcome`] - A managed yt-dlp
+//!   install and what an update check did
+//! * [`status`] - What `/youtube/status` and `/youtube/provisioning` report
 //!
 //! # Features
 //!
@@ -31,6 +34,7 @@ pub mod auth;
 pub mod config;
 pub mod extract;
 pub mod innertube;
+pub mod status;
 pub mod ytdlp;
 
 /// Implements `utoipa`'s schema traits for a type that (de)serializes as a

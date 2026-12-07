@@ -208,7 +208,11 @@ pub struct ExtractorStatus {
     /// Whether it looks outdated: `YouTube` refused URLs it extracted even
     /// after a fresh extraction, or it failed to solve `YouTube`'s challenges
     pub outdated: bool,
-    /// Why it isn't available, or why it looks outdated
+    /// The JavaScript runtimes it can use for `YouTube`'s signature and `n`
+    /// challenges (`deno-2.9.8`, ...): `None` when it couldn't tell, empty
+    /// when it found none (then it can't extract most videos)
+    pub js_runtimes: Option<Vec<String>>,
+    /// Why it isn't available, why it looks outdated, or what it lacks
     pub error: Option<String>,
 }
 
