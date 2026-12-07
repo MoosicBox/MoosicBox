@@ -73,18 +73,14 @@ impl TrackApiSourceFormat for TrackApiSource {
 
 /// Formats audio format values into human-readable strings.
 pub trait AudioFormatFormat {
-    /// Converts the audio format to a formatted string.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if this crate is built without the corresponding format feature
-    ///   and the audio format variant is encountered at runtime
+    /// Converts the audio format to a formatted string. A format this crate
+    /// isn't built for (another crate can enable it) is named as it displays.
     fn into_formatted(self) -> String;
 }
 
 impl AudioFormatFormat for AudioFormat {
     fn into_formatted(self) -> String {
-        #[allow(unreachable_patterns)]
+        #[allow(unreachable_patterns, clippy::match_wildcard_for_single_variants)]
         match self {
             #[cfg(feature = "aac")]
             Self::Aac => "AAC".to_string(),
@@ -95,10 +91,7 @@ impl AudioFormatFormat for AudioFormat {
             #[cfg(feature = "opus")]
             Self::Opus => "OPUS".to_string(),
             Self::Source => "N/A".to_string(),
-            #[cfg(not(feature = "_any-format"))]
-            _ => {
-                unimplemented!("Audio format is not enabled");
-            }
+            format => format.to_string(),
         }
     }
 }

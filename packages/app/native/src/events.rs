@@ -106,6 +106,8 @@ pub async fn handle_playback_update(update: ApiUpdateSession) {
     handle_playback_update_for_state(STATE.clone(), update).await;
 }
 
+// Only the visualization's update is awaited, and only with a canvas
+#[cfg_attr(not(feature = "_canvas"), allow(clippy::unused_async))]
 async fn handle_playback_update_for_state(
     app_state: moosicbox_app_state::AppState,
     update: ApiUpdateSession,

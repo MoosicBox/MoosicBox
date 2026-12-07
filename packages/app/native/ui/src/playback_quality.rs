@@ -124,9 +124,11 @@ fn compression_label(level: u8) -> String {
 
 /// Names a format for the quality picker.
 fn format_label(format: AudioFormat) -> String {
-    match format {
-        AudioFormat::Source => "Source (no transcoding)".to_string(),
-        format => format.to_string(),
+    // Not a `match`: without any format feature, `Source` is the only variant
+    if matches!(format, AudioFormat::Source) {
+        "Source (no transcoding)".to_string()
+    } else {
+        format.to_string()
     }
 }
 
