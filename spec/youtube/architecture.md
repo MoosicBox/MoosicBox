@@ -148,7 +148,8 @@ pub struct ExtractedFormat { pub format_id: String, pub itag: u32, pub url: Stri
                              pub manifest_url: Option<String>, pub headers: BTreeMap<String,String>,
                              pub format: StreamFormat, pub filesize: Option<u64>, pub http_chunk_size: Option<u64>,
                              pub language: Option<String>, pub language_preference: Option<i32>,
-                             pub is_drc: bool, pub has_drm: bool, pub note: Option<String>, pub expires_at: Option<SystemTime> }
+                             pub is_drc: bool, pub has_drm: bool, pub note: Option<String>, pub expires_at: Option<SystemTime>,
+                             pub available_at: Option<SystemTime> }
 pub enum StreamProtocol { Https, Hls, Dash, Other(String) }
 ```
 
@@ -242,6 +243,14 @@ Format selection is a pure function:
   `StreamCache::report_forbidden_url(video_id, url, ctx)` (Phase 9). Each
   request renews a refused URL up to twice, so a fresh URL refused too is
   reported as well and the stream ends with the `Outdated` error.
+- A fresh URL can be refused for a few seconds: googlevideo answers `403`
+  to some formats until yt-dlp's `available_at` (seen live on 2026-12-07:
+  4 to 14 s after the extraction, on popular music videos). Each format
+  carries it (`ExtractedFormat::available_at`), and the provider answers a
+  stream only once its URL works (`provider/stream.rs`
+  `availability_wait`, at most 30 s), as yt-dlp waits before it downloads.
+  Without the wait, the first request and the re-extraction's retry were
+  both refused and the video reported as needing a newer extractor.
 - Latency mitigation: the extract cache lasts until `expires_at - margin`
   (30 min; 30 min lifetime for URLs without an expiry), concurrent resolves
   of one video share one extraction, failures aren't cached, and
