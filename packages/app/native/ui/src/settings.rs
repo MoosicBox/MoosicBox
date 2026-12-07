@@ -111,8 +111,8 @@ pub fn settings_page_content(
                 (crate::devices::devices_section_loader())
             }
 
-            section hx-get="/settings/music-api-settings" hx-trigger="load" {
-                (music_api_settings_section(&music_api_settings, None))
+            section {
+                (music_api_settings_loader(music_api_settings))
             }
 
             (hidden_items())
@@ -370,11 +370,7 @@ fn about(version: &str) -> Containers {
 pub fn reload_server_sections() -> Containers {
     container! {
         div #settings-scan-settings-section hx-get="/settings/scan-settings" hx-trigger="load" {}
-        div
-            #settings-music-api-settings-section
-            hx-get="/settings/music-api-settings"
-            hx-trigger="load"
-        {}
+        (music_api_settings_loader(&[]))
         (crate::backups::backups_section_loader())
         div id=(SERVER_DATA_ID) hx-get=(SERVER_DATA_ROUTE) hx-trigger="load" {}
     }
@@ -803,13 +799,46 @@ pub fn music_api_settings_section_with_extras(
                 div color=#888 { "This server has no services to sign in to" }
             }
             @for settings in settings {
-                section {
-                    h2 { (settings.name) }
-                    (music_api_settings_content(settings, None))
-                    @if let Some(extra) = extras.get(&settings.id) {
-                        (extra)
-                    }
-                }
+                (music_api_service(settings, extras.get(&settings.id)))
+            }
+        }
+    }
+}
+
+/// The route that answers with the music services section.
+pub const MUSIC_API_SETTINGS_ROUTE: &str = "/settings/music-api-settings";
+
+/// Renders where a page loads the music services section into.
+///
+/// It shows the services in `settings` until the section the server
+/// answers with replaces this element. The answer has no trigger of its own, so the
+/// section loads once, and what changes inside it later (such as the
+/// browsers a search in `YouTube`'s section found) stays.
+#[must_use]
+pub fn music_api_settings_loader(settings: &[MusicApiSettings]) -> Containers {
+    container! {
+        div
+            #settings-music-api-settings-section
+            hx-get=(MUSIC_API_SETTINGS_ROUTE)
+            hx-trigger="load"
+            gap=10
+        {
+            @for settings in settings {
+                (music_api_service(settings, None))
+            }
+        }
+    }
+}
+
+/// Renders one music service's settings, with the settings only it has
+/// (`extra`) under its common ones.
+fn music_api_service(settings: &MusicApiSettings, extra: Option<&Containers>) -> Containers {
+    container! {
+        section {
+            h2 { (settings.name) }
+            (music_api_settings_content(settings, None))
+            @if let Some(extra) = extra {
+                (extra)
             }
         }
     }

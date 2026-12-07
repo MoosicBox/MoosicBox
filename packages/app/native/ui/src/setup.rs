@@ -178,8 +178,8 @@ pub fn music_step() -> Containers {
             section hx-get="/settings/scan-settings" hx-trigger="load" {
                 div #settings-scan-settings-section {}
             }
-            section hx-get="/settings/music-api-settings" hx-trigger="load" {
-                div #settings-music-api-settings-section {}
+            section {
+                (crate::settings::music_api_settings_loader(&[]))
             }
             div direction=row {
                 anchor

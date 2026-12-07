@@ -40,7 +40,7 @@ use moosicbox_youtube_models::{
 };
 use qrcode::{EcLevel, QrCode, render::svg};
 
-use crate::{albums::encode_query_value, settings::settings_button};
+use crate::{FOOTER_HEIGHT, albums::encode_query_value, settings::settings_button};
 
 /// The id `YouTube`'s source has on the server.
 pub const YOUTUBE_SOURCE_ID: &str = "Youtube";
@@ -97,6 +97,9 @@ pub const YOUTUBE_RECONNECT_BANNER_ID: &str = "youtube-reconnect-banner";
 /// Renders the banner asking to sign in to `YouTube` again, leading to the
 /// sign-in, when `reason` says the sign-in stopped working; an empty slot
 /// for it otherwise.
+///
+/// It floats in the corner above the player bar, clear of page titles and
+/// the scan notice.
 #[must_use]
 pub fn youtube_reconnect_banner(reason: Option<ReconnectReason>) -> Containers {
     let Some(reason) = reason else {
@@ -107,9 +110,9 @@ pub fn youtube_reconnect_banner(reason: Option<ReconnectReason>) -> Containers {
         div id=(YOUTUBE_RECONNECT_BANNER_ID) {
             div
                 position=fixed
-                top=10
-                left=calc(50% - 210)
-                width=420
+                bottom=(FOOTER_HEIGHT + 15)
+                right=20
+                width=360
                 padding=10
                 gap=4
                 border-radius=10
@@ -132,8 +135,9 @@ pub fn youtube_sign_in_page_content() -> Containers {
     container! {
         div padding=20 gap=10 {
             h1 { "YouTube" }
-            div hx-get=(YOUTUBE_SETTINGS_URL) hx-trigger="load" {
-                div id=(YOUTUBE_SETTINGS_ID) color=#888 { "Loading…" }
+            // The section replaces this, so it loads once
+            div id=(YOUTUBE_SETTINGS_ID) hx-get=(YOUTUBE_SETTINGS_URL) hx-trigger="load" color=#888 {
+                "Loading…"
             }
         }
     }
