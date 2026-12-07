@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 and 1 complete
+**Current Status:** 🟡 **In Progress** - Phases 0, 1, and 2 complete
 
-**Completion Estimate:** ~15% complete
+**Completion Estimate:** ~25% complete
 
 ## Status Legend
 
@@ -237,37 +237,141 @@ Recorded in `architecture.md` ("Notes on the types"):
       `clippier machete check --allow-incomplete --packages
       moosicbox_media_models` finds nothing unused.
 
-## Phase 2: Stream Sources and Quality Requests 🔴 **NOT STARTED**
+## Phase 2: Stream Sources and Quality Requests ✅ **COMPLETE**
 
-- [ ] `TrackSource` → `MediaStreamSource` with `StreamFormat`, `MediaRef`, and
+- [x] `TrackSource` → `MediaStreamSource` with `StreamFormat`, `MediaRef`, and
       `expires_at`
-- [ ] `TrackAudioQuality` → `MediaQualityRequest` / `AudioQualityTier`.
+      `packages/music_api/models/src/lib.rs`: `MediaStreamSource::{LocalFilePath,
+      RemoteUrl { expires_at }, Segmented}` with `format()`, `media()`,
+      `audio_format()`, `expires_at()`, `is_expired_at()`, and
+      `segmented_stream_format`; the media models' types are re-exported there.
+      Every constructor and match moved over (files, library, tidal, qobuz,
+      remote_library, downloader, aconverter, player/upnp tests). Providers set
+      `media` from `Playable::media_ref`.
+- [x] `TrackAudioQuality` → `MediaQualityRequest` / `AudioQualityTier`.
       Update Tidal and Qobuz quality mapping.
       `download_tasks.quality` stores `TrackAudioQuality` names
       (`FLAC_HIGHEST_RES`, ...): map them on read or migrate them
       (Phase 0 inventory finding).
-- [ ] `MusicApi::track_source` → `media_source`, `track_size` → `media_size`.
+      `TrackAudioQuality` is gone. `From<AudioQualityTier>` for
+      `TidalAudioQuality` (`packages/tidal/src/lib.rs`, lossy tiers → `High`) and
+      `QobuzAudioQuality` (`packages/qobuz/src/lib.rs`, lossy tiers → MP3, plus
+      `QobuzAudioQuality::stream_format`). The `quality` query parameter of
+      `/files/track*`, the segmented routes, `/files/tracks/url`, the tunnel, and
+      `/downloader/download` is an `AudioQualityTier`; the player's
+      `get_track_url` takes a `MediaQualityRequest`. Download tasks store the tier
+      (`DownloadItem::Track { quality: AudioQualityTier }`); migration
+      `2026-12-06-130000_rename_download_task_qualities` (sqlite + postgres)
+      renames stored values, tested in `packages/schema/src/lib.rs`
+      (`test_download_task_qualities_are_renamed_to_tiers`,
+      `download_task_qualities_are_renamed_to_tiers`).
+- [x] `MusicApi::track_source` → `media_source`, `track_size` → `media_size`.
       Update library, tidal, qobuz, and remote_library impls.
-- [ ] `files`: `stream_format_to_content_type`. The track-source cache honors
+      `packages/music_api/src/lib.rs` (trait + `CachedMusicApi`), all impls and
+      test impls. `media_source` keeps `TrackOrId` (a `MusicApi` only has
+      tracks); `MediaApis::resolve_source` (Phase 3) dispatches a `MediaRef` to
+      it. The library derives a file's format from its extension plus the
+      scanned audio properties (`library_stream_format` in
+      `packages/library/music_api/src/lib.rs`).
+- [x] `files`: `stream_format_to_content_type`. The track-source cache honors
       `expires_at`.
-- [ ] Demuxer: `select_track` picks the default audio track among mixed tracks.
+      `packages/files/src/files/track.rs`: `stream_format_to_content_type`,
+      `media_source_to_content_type`; the source cache keeps an entry for the
+      TTL cut short by `expires_at` less a 30 s margin, never stores a source
+      about to expire, and drops expired entries on read
+      (`track_source_cache_lifetime`, tests
+      `the_source_cache_lifetime_honors_expiry`,
+      `an_expired_source_is_not_served_from_the_cache`). Passthrough compares
+      `StreamFormat::as_audio_format` (`StreamFormat::passes_through`); time
+      seeks and segmented sources transcode to
+      `StreamFormat::nearest_audio_format` (Opus in WebM → Ogg Opus);
+      provenance headers use `StreamFormat::label` (`track_http.rs`). Shared
+      runs are keyed by `MediaRef` (`shared_run::track_key`).
+- [x] Demuxer: `select_track` picks the default audio track among mixed tracks.
       Container-based probe hints (`session.rs` `extension()` replaced).
-- [ ] `moosicbox_opus`: accept the `Channels::Discrete(n)` layout symphonia's
+      `packages/audio_decoder/src/pipeline.rs` `default_audio_track` (flagged
+      default audio track, else first playable audio track; tests
+      `the_default_audio_track_is_picked_among_mixed_tracks`,
+      `a_container_without_playable_audio_has_no_default_track`). Hints:
+      `packages/files/src/files/track_stream.rs` `hint` (container extension and
+      MIME), `packages/player/src/session.rs` `encoded_extension` /
+      `served_extension` via `ContainerFormat::{of_encoded, extension}`.
+- [x] `moosicbox_opus`: accept the `Channels::Discrete(n)` layout symphonia's
       Matroska reader reports when `n` matches the `OpusHead` channel count
       (take the positions from the head), so Opus in WebM decodes. Flip
       `audio_decoder/tests/video_containers.rs`
       `opus_in_webm_is_rejected_by_the_opus_decoder` into decode and seek tests
       (added by the Phase 0 spike).
-- [ ] Downloader: extension and tagging by container
-- [ ] Tests: the mixed audio+video fixture plays and seeks. Downloader
+      `packages/opus/src/decoder.rs` `discrete_channels_from_head` (+4 unit
+      tests); `opus_in_webm_decodes_whatever_the_hint_and_input` and
+      `opus_in_webm_seeks` (96 960 frames, peak 0.0897, seek lands at 48 000).
+- [x] Downloader: extension and tagging by container
+      `packages/downloader/src/lib.rs`: `downloaded_format`,
+      `downloaded_track_path`, `tag_type_for_container`, `tag_track_file(..,
+      container)`; `download_track_id` returns `DownloadedTrack { track, path }`
+      and the queue records a renamed file in `download_tasks.file_path`
+      (`queue.rs`). Task paths start with the catalog format's extension.
+- [x] Tests: the mixed audio+video fixture plays and seeks. Downloader
       extension per container.
+      `packages/audio_decoder/tests/video_containers.rs` (decoder level) and
+      `packages/files/tests/video_containers.rs` (server pipeline: VP9+Opus WebM
+      and H.264+AAC MP4 play, time-seek, and pass through as `video/*`).
+      Downloader: `downloads_are_named_for_their_container`,
+      `a_download_is_the_source_or_its_transcode`,
+      `downloads_are_tagged_in_their_container_format`,
+      `containers_without_tags_are_left_untouched`,
+      `a_track_saved_under_another_extension_updates_its_task_path`.
+
+### Phase 2 deviations
+
+- `MusicApi::media_source` takes `TrackOrId`, not a `MediaRef`: the trait only
+  serves tracks; kind dispatch is `MediaApis`' job (Phase 3).
+- The HTTP `quality` parameter is an `AudioQualityTier` (`HIGHEST`, ...), not a
+  whole `MediaQualityRequest`; a `video` parameter comes with `/files/media`
+  (Phase 6). Download tasks store a tier for the same reason (tracks have no
+  video).
+- `StreamFormat::{as_audio_format, from_audio_format}` now map through
+  `AudioFormat`'s names instead of `cfg(feature)` arms, so they hold whichever
+  format features the music models were built with (a consumer enabling
+  `moosicbox_music_models/flac` without `moosicbox_media_models/flac` silently
+  got `None` before). Added `StreamFormat::{unknown_audio, passes_through,
+  nearest_audio_format, label}` and `ContainerFormat::{of_encoded, extension}`.
+- `MediaStreamSource::media` is required: a source not from a catalog
+  (`aconverter`'s command-line file) uses `MediaRef::track(0, Local)`.
+- The `x-moosicbox-source-format` header is `StreamFormat::label()` (the
+  `AudioFormat` name when there is one, else the codec, else `SOURCE`).
+- Cancelling a download whose file was renamed for its container removes only
+  the task's original path; the partial file under the container's extension
+  stays until the task is retried (it then resumes or overwrites it).
 
 #### Phase 2 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test` (all packages)
-- [ ] `cargo machete`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean workspace-wide; `moosicbox_media_models` and
+      `moosicbox_music_api_models` also clean with `--no-default-features` and
+      `--no-default-features --features db`.
+- [x] `cargo test` (all packages)
+      Per package, every crate this phase touches and their server dependent
+      pass: media_models 37, video_models 13, music_api_models 5, music_api
+      125, music_api_api 15, files 126, downloader 119, player 108, upnp 13,
+      library 98, library_music_api 1, tidal 135, qobuz 124, remote_library 13,
+      schema 41, opus 111, tunnel_sender 57, app_native_ui 211, app_native 58,
+      server 28. Pre-existing, not from this phase (fail the same on the base
+      commit `99dde2419`): `audio_decoder` `truncated.rs` and the flaky
+      `segmented_decode.rs`. The workspace-wide run (`cargo test` at the root,
+      one feature set for every crate) hangs in `hyperchad_app`,
+      `moosicbox_app_ws`, and `moosicbox_audio_pipeline`'s websocket test
+      (untouched crates), and with those features some tests that pass per
+      package (`files` `k1_transcode_streams_before_source_ends`, `player`
+      `test_play_playback_advances_position_and_resets_seek_on_track_end`,
+      `app_native_ui` HTML assertions, which see ANSI-colored HTML) fail or
+      hang; `clippier`'s registry tests and the markdown `parity` tests fail
+      without network.
+- [x] `cargo machete`
+      No new findings: the dependencies this phase made unused
+      (`moosicbox_music_api_models`' `serde_json` and `switchy_database`) are
+      removed; the remaining reports are the ones on the base commit.
 
 ## Phase 3: `VideoApi`, `MediaApis`, Shared Auth 🔴 **NOT STARTED**
 

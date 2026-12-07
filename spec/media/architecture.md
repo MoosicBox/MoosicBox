@@ -174,6 +174,24 @@ pub enum MediaStreamSource {
 `expires_at` lets file serving re-resolve short-lived URLs such as YouTube's
 googlevideo URLs instead of caching them past their lifetime.
 
+As built in Phase 2:
+
+- `media` is required. Providers fill it from `Playable::media_ref`.
+- The files source cache keeps a source for its TTL (5 minutes) cut short by
+  `expires_at` less a 30 s margin, and drops it once expired.
+- Passthrough is `StreamFormat::passes_through(&PlaybackQuality)` (the
+  `AudioFormat` the source already is). Serving "in the source's format"
+  through a transcode (a time seek, a segmented source) uses
+  `StreamFormat::nearest_audio_format`, so Opus in WebM becomes Ogg Opus.
+- Probe hints come from the container (`ContainerFormat::extension`, plus the
+  MIME type); in-process transcodes are probed as the container their encoder
+  writes (`ContainerFormat::of_encoded`: ADTS for AAC, Ogg for Opus).
+- `MusicApi::media_source` keeps taking `TrackOrId`; `MediaApis` (Phase 3)
+  turns a `MediaRef` into the right call. HTTP `quality` parameters are an
+  `AudioQualityTier`.
+- The downloader names files for `StreamFormat.container` and tags only
+  containers with a tag format (FLAC, MP3, MP4).
+
 ### Provider traits
 
 ```
