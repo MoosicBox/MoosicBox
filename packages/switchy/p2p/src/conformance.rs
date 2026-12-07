@@ -7,6 +7,11 @@
 //! does not conform. Waits are bounded by [`TIMEOUT`] (on the runtime's
 //! clock, simulated or real).
 //!
+//! The suite also checks what backends let callers observe (see
+//! [`crate::observe`]): dials and incoming connections, refusals, closes and
+//! paths are recorded as they happen, kept in the history, and seen by live
+//! readers.
+//!
 //! ```rust,ignore
 //! struct Pair;
 //!
@@ -31,6 +36,8 @@ use crate::addr::PeerAddr;
 use crate::endpoint::{Connection, Endpoint, Incoming, RecvStream, SendStream, TransportLimits};
 use crate::error::{CloseReason, ConnectStage, DatagramError, StreamError};
 use crate::identity::SecretKey;
+use crate::observe::{ConnectionEvent, EndpointEvent, Observed, Observer};
+use crate::route::RouteInfo;
 
 /// The protocol the suite's endpoints accept.
 pub const PROTOCOL: &[u8] = b"switchy-p2p/conformance/1";
@@ -619,6 +626,475 @@ pub async fn datagrams<H: Harness>(harness: &H) {
     );
 }
 
+/// The first event `matches` picks from what `observer` still holds and
+/// then from what it records, waiting for it: its number and what `matches`
+/// made of it.
+async fn observed<E, T>(
+    what: &str,
+    source: &Observer<E>,
+    mut matches: impl FnMut(&E) -> Option<T>,
+) -> (u64, T)
+where
+    E: Clone + Send + std::fmt::Debug + 'static,
+{
+    within(what, async {
+        let mut events = source.replay();
+        loop {
+            match events.next().await {
+                Some(Ok(observed)) => {
+                    if let Some(found) = matches(&observed.event) {
+                        return (observed.seq, found);
+                    }
+                }
+                Some(Err(_missed)) => {}
+                None => panic!(
+                    "the observer stopped recording before {what}: {:#?}",
+                    source.history()
+                ),
+            }
+        }
+    })
+    .await
+}
+
+/// Whether `path` is the route `route` (same kind, same remote end).
+fn same_route(path: &RouteInfo, route: &RouteInfo) -> bool {
+    path.kind == route.kind && path.remote == route.remote
+}
+
+/// A history numbered without gaps, oldest first, its uptimes never going
+/// back.
+fn assert_well_formed<E: std::fmt::Debug>(what: &str, history: &[Observed<E>]) {
+    for pair in history.windows(2) {
+        assert_eq!(
+            pair[1].seq,
+            pair[0].seq + 1,
+            "{what}: the history skips or repeats events: {pair:#?}"
+        );
+        assert!(
+            pair[1].uptime >= pair[0].uptime,
+            "{what}: the history goes back in time: {pair:#?}"
+        );
+    }
+}
+
+/// A dial is recorded from start to success on the dialer (one attempt
+/// number, the connection's stable id), and the incoming connection from
+/// start to acceptance on the acceptor.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn dial_and_accept_are_observable<H: Harness>(harness: &H) {
+    let (a, b, dialed, accepted) = connected(harness).await;
+    let (b_id, a_id) = (b.id(), a.id());
+    let (started, attempt) = observed("DialStarted", &a.observer(), |event| match event {
+        EndpointEvent::DialStarted {
+            attempt,
+            peer,
+            protocol,
+            ..
+        } if *peer == b_id && protocol == PROTOCOL => Some(*attempt),
+        _ => None,
+    })
+    .await;
+    let (succeeded, (connection, elapsed)) =
+        observed("DialSucceeded", &a.observer(), |event| match event {
+            EndpointEvent::DialSucceeded {
+                attempt: number,
+                connection,
+                elapsed,
+                ..
+            } if *number == attempt => Some((*connection, *elapsed)),
+            _ => None,
+        })
+        .await;
+    assert!(started < succeeded, "the dial succeeded before it started");
+    assert_eq!(
+        connection,
+        dialed.stable_id(),
+        "DialSucceeded names another connection"
+    );
+    assert!(elapsed <= TIMEOUT, "the dial took {elapsed:?}");
+    let history = a.observer().history();
+    assert_well_formed("the dialer", &history);
+    assert!(
+        !history.iter().any(|observed| matches!(
+            &observed.event,
+            EndpointEvent::DialFailed { attempt: number, .. } if *number == attempt
+        )),
+        "the dial that succeeded also failed: {history:#?}"
+    );
+
+    let (accepted_seq, (attempt, peer, protocol)) =
+        observed("IncomingAccepted", &b.observer(), |event| match event {
+            EndpointEvent::IncomingAccepted {
+                attempt,
+                connection,
+                peer,
+                protocol,
+                ..
+            } if *connection == accepted.stable_id() => Some((*attempt, *peer, protocol.clone())),
+            _ => None,
+        })
+        .await;
+    assert_eq!(peer, a_id, "IncomingAccepted names another peer");
+    assert_eq!(protocol, PROTOCOL);
+    let (started_seq, ()) = observed("IncomingStarted", &b.observer(), |event| match event {
+        EndpointEvent::IncomingStarted {
+            attempt: number, ..
+        } if *number == attempt => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        started_seq < accepted_seq,
+        "the incoming connection was accepted before it started"
+    );
+    assert_well_formed("the acceptor", &b.observer().history());
+}
+
+/// A dial for a protocol the peer does not accept is recorded as failed on
+/// the dialer, and as refused or failed on the acceptor.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn refused_protocol_is_observable<H: Harness>(harness: &H) {
+    let (a, b) = harness.pair().await;
+    b.set_protocols(vec![PROTOCOL.to_vec()])
+        .expect("set protocols");
+    let acceptor = b.clone();
+    let accept = switchy_async::task::spawn(async move {
+        while let Some(incoming) = acceptor.accept().await {
+            let _ = incoming.accept().await;
+        }
+    });
+    let result = within(
+        "connect for a wrong protocol",
+        a.connect(&b.addr(), b"no-such-protocol", &TransportLimits::default()),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "a dial for an unaccepted protocol connected"
+    );
+    let (_, attempt) = observed("DialStarted", &a.observer(), |event| match event {
+        EndpointEvent::DialStarted {
+            attempt, protocol, ..
+        } if protocol == b"no-such-protocol" => Some(*attempt),
+        _ => None,
+    })
+    .await;
+    let (_, error) = observed("DialFailed", &a.observer(), |event| match event {
+        EndpointEvent::DialFailed {
+            attempt: number,
+            error,
+            ..
+        } if *number == attempt => Some(error.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        error.is_no_application_protocol(),
+        "DialFailed records {error:?}, not NO_APPLICATION_PROTOCOL"
+    );
+    let (ended, attempt) = observed(
+        "IncomingRefused or IncomingFailed",
+        &b.observer(),
+        |event| match event {
+            EndpointEvent::IncomingRefused { attempt, .. }
+            | EndpointEvent::IncomingFailed { attempt, .. } => Some(*attempt),
+            _ => None,
+        },
+    )
+    .await;
+    let (started, ()) = observed("IncomingStarted", &b.observer(), |event| match event {
+        EndpointEvent::IncomingStarted {
+            attempt: number, ..
+        } if *number == attempt => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(started < ended, "the refusal was recorded before its start");
+    let history = b.observer().history();
+    assert!(
+        !history
+            .iter()
+            .any(|observed| matches!(observed.event, EndpointEvent::IncomingAccepted { .. })),
+        "a refused dial was recorded as accepted: {history:#?}"
+    );
+    b.close().await;
+    within("the acceptor to stop", accept)
+        .await
+        .expect("accept task");
+}
+
+/// A closed connection records `Closed` with its reason on both sides, and
+/// a closed endpoint records `Closed`.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn close_is_observable<H: Harness>(harness: &H) {
+    let (a, _b, dialed, accepted) = connected(harness).await;
+    dialed.close(99, b"bye");
+    let expected = CloseReason::ApplicationClosed {
+        code: 99,
+        reason: b"bye".to_vec(),
+    };
+    let (_, reason) = observed(
+        "the acceptor's Closed",
+        &accepted.observer(),
+        |event| match event {
+            ConnectionEvent::Closed { reason } => Some(reason.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(reason, expected, "the acceptor recorded another reason");
+    let (_, reason) = observed(
+        "the dialer's Closed",
+        &dialed.observer(),
+        |event| match event {
+            ConnectionEvent::Closed { reason } => Some(reason.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(
+        reason,
+        CloseReason::LocallyClosed,
+        "the dialer recorded another reason"
+    );
+    a.close().await;
+    observed("the endpoint's Closed", &a.observer(), |event| {
+        matches!(event, EndpointEvent::Closed).then_some(())
+    })
+    .await;
+}
+
+/// Each side's selected route was recorded opening, and being selected.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn routes_are_observable<H: Harness>(harness: &H) {
+    let (_a, _b, dialed, accepted) = connected(harness).await;
+    let (mut send, mut recv) = within("open_bi", dialed.open_bi()).await.expect("open_bi");
+    send.write_all(b"ping").await.expect("write");
+    send.finish().expect("finish");
+    let (mut peer_send, mut peer_recv) = within("accept_bi", accepted.accept_bi())
+        .await
+        .expect("accept_bi");
+    let mut data = vec![];
+    within("read", peer_recv.read_to_end(&mut data))
+        .await
+        .expect("read");
+    peer_send.finish().expect("finish");
+    within("read", recv.read_to_end(&mut data))
+        .await
+        .expect("read");
+    for (side, connection) in [("dialer", &dialed), ("acceptor", &accepted)] {
+        let routes = connection.routes();
+        let selected: Vec<_> = routes.iter().filter(|route| route.selected).collect();
+        assert_eq!(
+            selected.len(),
+            1,
+            "the {side} must select exactly one route: {routes:?}"
+        );
+        let selected = selected[0];
+        let observer = connection.observer();
+        observed(
+            &format!("the {side}'s PathOpened for {}", selected.remote),
+            &observer,
+            |event| match event {
+                ConnectionEvent::PathOpened { path } if same_route(path, selected) => Some(()),
+                _ => None,
+            },
+        )
+        .await;
+        let (_, after) = observed(
+            &format!("the {side}'s PathSelected for {}", selected.remote),
+            &observer,
+            |event| match event {
+                ConnectionEvent::PathSelected { to, after, .. } if same_route(to, selected) => {
+                    Some(*after)
+                }
+                _ => None,
+            },
+        )
+        .await;
+        assert!(
+            after <= TIMEOUT,
+            "the {side} selected its route after {after:?}"
+        );
+        assert_well_formed(&format!("the {side}'s connection"), &observer.history());
+    }
+}
+
+/// What was recorded stays in the history after the connections and
+/// endpoints are gone.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn history_outlives_the_connection<H: Harness>(harness: &H) {
+    let (a, b, dialed, accepted) = connected(harness).await;
+    let (a_events, b_events) = (a.observer(), b.observer());
+    let (dialed_events, accepted_events) = (dialed.observer(), accepted.observer());
+    let (dialed_id, accepted_id) = (dialed.stable_id(), accepted.stable_id());
+    dialed.close(1, b"done");
+    within("the acceptor's close", accepted.closed()).await;
+    drop((dialed, accepted));
+    a.close().await;
+    b.close().await;
+    drop((a, b));
+
+    let has = |history: &[Observed<EndpointEvent>], wanted: &dyn Fn(&EndpointEvent) -> bool| {
+        history.iter().any(|observed| wanted(&observed.event))
+    };
+    let history = a_events.history();
+    assert!(
+        has(&history, &|event| matches!(
+            event,
+            EndpointEvent::DialSucceeded { connection, .. } if *connection == dialed_id
+        )),
+        "the dialer's history lost the dial: {history:#?}"
+    );
+    assert!(
+        has(&history, &|event| matches!(event, EndpointEvent::Closed)),
+        "the dialer's history lost its close: {history:#?}"
+    );
+    let history = b_events.history();
+    assert!(
+        has(&history, &|event| matches!(
+            event,
+            EndpointEvent::IncomingAccepted { connection, .. } if *connection == accepted_id
+        )),
+        "the acceptor's history lost the incoming connection: {history:#?}"
+    );
+    for (side, events) in [("dialer", &dialed_events), ("acceptor", &accepted_events)] {
+        let history = events.history();
+        assert!(
+            history
+                .iter()
+                .any(|observed| matches!(observed.event, ConnectionEvent::PathOpened { .. })),
+            "the {side}'s connection history lost its paths: {history:#?}"
+        );
+        assert!(
+            history
+                .iter()
+                .any(|observed| matches!(observed.event, ConnectionEvent::Closed { .. })),
+            "the {side}'s connection history lost its close: {history:#?}"
+        );
+    }
+}
+
+/// A subscription sees events as they happen and only from when it was
+/// taken; a replay sees what was recorded before it.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn subscribe_and_replay<H: Harness>(harness: &H) {
+    let (a, b) = harness.pair().await;
+    b.set_protocols(vec![PROTOCOL.to_vec()])
+        .expect("set protocols");
+    let acceptor = b.clone();
+    let accept = switchy_async::task::spawn(async move {
+        let mut connections = vec![];
+        while let Some(incoming) = acceptor.accept().await {
+            if let Ok(connection) = incoming.accept().await {
+                connections.push(connection);
+            }
+        }
+        connections.len()
+    });
+    let dialer = a.observer();
+    let mut live = dialer.subscribe();
+    let first = within(
+        "connect",
+        a.connect(&b.addr(), PROTOCOL, &TransportLimits::default()),
+    )
+    .await
+    .expect("connect");
+    let (started, succeeded) = within("the live DialStarted and DialSucceeded", async {
+        let mut started = None;
+        loop {
+            let observed = match live.next().await {
+                Some(Ok(observed)) => observed,
+                Some(Err(_missed)) => continue,
+                None => panic!("the observer stopped recording"),
+            };
+            match observed.event {
+                EndpointEvent::DialStarted { attempt, .. } => {
+                    started = Some((attempt, observed.seq));
+                }
+                EndpointEvent::DialSucceeded {
+                    attempt,
+                    connection,
+                    ..
+                } if connection == first.stable_id() => {
+                    let started = started.expect("DialSucceeded came before DialStarted");
+                    assert_eq!(started.0, attempt, "the live events are of two dials");
+                    break (started, observed.seq);
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+
+    let mut late = dialer.subscribe();
+    while let Some(next) = late.try_next() {
+        let observed = next.expect("a fresh subscription missed events");
+        assert!(
+            observed.seq > succeeded,
+            "a subscription saw an event from before it was taken: {observed:?}"
+        );
+    }
+    let mut replayed = dialer.replay();
+    let mut seen = vec![];
+    while let Some(next) = replayed.try_next() {
+        let observed = next.expect("a replay missed events");
+        seen.push(observed.seq);
+    }
+    assert!(
+        seen.contains(&started.1) && seen.contains(&succeeded),
+        "a replay did not see the dial: {seen:?} of {:#?}",
+        dialer.history()
+    );
+
+    let second = within(
+        "connect again",
+        a.connect(&b.addr(), PROTOCOL, &TransportLimits::default()),
+    )
+    .await
+    .expect("connect again");
+    within("the second dial, live", async {
+        loop {
+            match late.next().await {
+                Some(Ok(observed)) => {
+                    if let EndpointEvent::DialSucceeded { connection, .. } = observed.event
+                        && connection == second.stable_id()
+                    {
+                        break;
+                    }
+                }
+                Some(Err(_missed)) => {}
+                None => panic!("the observer stopped recording"),
+            }
+        }
+    })
+    .await;
+    drop((first, second));
+    b.close().await;
+    within("the acceptor to stop", accept)
+        .await
+        .expect("accept task");
+}
+
 /// Every test of the suite, in turn, each on a fresh pair.
 ///
 /// # Panics
@@ -637,4 +1113,49 @@ pub async fn run_all<H: Harness>(harness: &H) {
     endpoint_close_ends_accept(harness).await;
     routes_are_reported(harness).await;
     datagrams(harness).await;
+    dial_and_accept_are_observable(harness).await;
+    refused_protocol_is_observable(harness).await;
+    close_is_observable(harness).await;
+    routes_are_observable(harness).await;
+    history_outlives_the_connection(harness).await;
+    subscribe_and_replay(harness).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use crate::observe::{Missed, Recorder};
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_reader_behind_a_tiny_recorder_learns_what_it_missed() {
+        let recorder = Recorder::new(2);
+        let observer = recorder.observer();
+        let mut slow = observer.subscribe();
+        let mut replayed = observer.replay();
+        for event in 0..5_u32 {
+            recorder.record(event);
+        }
+        recorder.close();
+        for events in [&mut slow, &mut replayed] {
+            let mut got = vec![];
+            while let Some(next) = events.next().await {
+                got.push(next.map(|observed| observed.event));
+            }
+            assert_eq!(got, vec![Err(Missed { count: 3 }), Ok(3), Ok(4)]);
+        }
+        assert_eq!(
+            observer
+                .history()
+                .iter()
+                .map(|observed| (observed.seq, observed.event))
+                .collect::<Vec<_>>(),
+            vec![(3, 3), (4, 4)]
+        );
+        let mut late = observer.replay();
+        assert_eq!(
+            late.try_next().map(|next| next.map(|x| x.event)),
+            Some(Ok(3))
+        );
+    }
 }

@@ -10,6 +10,39 @@ use super::*;
 use crate::conformance::{self, Harness, PROTOCOL};
 use crate::{CloseReason, EndpointConfig, RouteKind, SecretKey};
 
+/// What `observer` still holds, without numbers and times.
+fn events<E: Clone + Send + 'static>(observer: &Observer<E>) -> Vec<E> {
+    observer
+        .history()
+        .into_iter()
+        .map(|observed| observed.event)
+        .collect()
+}
+
+/// The paths a connection recorded selecting: (from, to, after).
+fn selections(connection: &SimConnection) -> Vec<(Option<RouteKind>, RouteKind, Duration)> {
+    events(&connection.observer())
+        .into_iter()
+        .filter_map(|event| match event {
+            ConnectionEvent::PathSelected { from, to, after } => {
+                Some((from.map(|x| x.kind), to.kind, after))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The kinds of the paths a connection recorded opening.
+fn opened(connection: &SimConnection) -> Vec<RouteKind> {
+    events(&connection.observer())
+        .into_iter()
+        .filter_map(|event| match event {
+            ConnectionEvent::PathOpened { path } => Some(path.kind),
+            _ => None,
+        })
+        .collect()
+}
+
 fn config(node: &str) -> SimEndpointConfig {
     SimEndpointConfig::new(
         node,
@@ -118,6 +151,12 @@ conformance_tests!(
         endpoint_close_ends_accept,
         routes_are_reported,
         datagrams,
+        dial_and_accept_are_observable,
+        refused_protocol_is_observable,
+        close_is_observable,
+        routes_are_observable,
+        history_outlives_the_connection,
+        subscribe_and_replay,
     ]
 );
 
@@ -137,6 +176,12 @@ conformance_tests!(
         endpoint_close_ends_accept,
         routes_are_reported,
         datagrams,
+        dial_and_accept_are_observable,
+        refused_protocol_is_observable,
+        close_is_observable,
+        routes_are_observable,
+        history_outlives_the_connection,
+        subscribe_and_replay,
     ]
 );
 
@@ -154,6 +199,12 @@ conformance_tests!(
         close_reaches_the_peer,
         routes_are_reported,
         datagrams,
+        dial_and_accept_are_observable,
+        refused_protocol_is_observable,
+        close_is_observable,
+        routes_are_observable,
+        history_outlives_the_connection,
+        subscribe_and_replay,
     ]
 );
 
@@ -508,4 +559,390 @@ fn the_same_seed_replays_the_same_run() {
     let first = scenario_trace(21);
     assert_eq!(first, scenario_trace(21));
     assert_ne!(first, scenario_trace(22));
+}
+
+#[test_log::test]
+fn an_endpoint_records_its_relay_coming_and_going() {
+    simulate(30, || async {
+        let relay = SimRelay::spawn("relay", None).unwrap();
+        let a = SimEndpoint::bind(config("a").with_relay("relay")).unwrap();
+        a.online().await;
+        let url = relay.url();
+        let history = events(&a.observer());
+        assert_eq!(history[0], EndpointEvent::Bound { addrs: vec![] });
+        assert_eq!(history[1], EndpointEvent::AddrChanged { addr: a.addr() });
+        assert!(
+            matches!(
+                &history[2],
+                EndpointEvent::RelayConnected { url: connected, latency: Some(latency) }
+                    if *connected == url && *latency > Duration::ZERO
+            ),
+            "{history:#?}"
+        );
+        assert_eq!(
+            history[3],
+            EndpointEvent::HomeRelayChanged {
+                from: None,
+                to: Some(url.clone())
+            }
+        );
+        assert!(a.status().relays[0].home);
+        let details = a.details();
+        assert_eq!(details["node"], Detail::from("a"));
+        assert_eq!(details["home_relay"], Detail::from(url.as_str()));
+
+        switchy_network::node_down("relay");
+        switchy_async::time::sleep(REGISTER_EXPIRY + Duration::from_secs(1)).await;
+        let history = events(&a.observer());
+        assert!(
+            history.ends_with(&[
+                EndpointEvent::RelayDisconnected {
+                    url: url.clone(),
+                    reason: Some(format!("no answer for {REGISTER_EXPIRY:?}")),
+                },
+                EndpointEvent::HomeRelayChanged {
+                    from: Some(url.clone()),
+                    to: None
+                },
+            ]),
+            "{history:#?}"
+        );
+        let status = a.status();
+        assert!(!status.relays[0].home && !status.relays[0].connected);
+
+        a.close().await;
+        assert_eq!(events(&a.observer()).last(), Some(&EndpointEvent::Closed));
+        assert!(a.observer().is_closed());
+    });
+}
+
+#[test_log::test]
+fn a_refusing_relay_is_observable() {
+    simulate(31, || async {
+        let picky = SimRelay::spawn_with(
+            "picky",
+            SimRelayConfig::new().with_access(RelayAccess::Nobody {
+                reason: "members only".into(),
+            }),
+        )
+        .unwrap();
+        let open = SimRelay::spawn("open", None).unwrap();
+        let a = SimEndpoint::bind(config("a").with_relay("picky").with_relay("open")).unwrap();
+        a.online().await;
+        switchy_async::time::sleep(REGISTER_REFRESH * 2).await;
+
+        let history = events(&a.observer());
+        let refusals: Vec<_> = history
+            .iter()
+            .filter(|event| matches!(event, EndpointEvent::RelayRefused { .. }))
+            .collect();
+        assert_eq!(
+            refusals,
+            vec![&EndpointEvent::RelayRefused {
+                url: picky.url(),
+                reason: "members only".into()
+            }],
+            "refusals are recorded once, however often the relay repeats them"
+        );
+        assert!(history.contains(&EndpointEvent::HomeRelayChanged {
+            from: None,
+            to: Some(open.url())
+        }));
+        let addr = a.addr();
+        assert!(
+            !addr.hints.contains(&AddrHint::Relay(picky.url())),
+            "{addr:?}"
+        );
+        assert!(
+            addr.hints.contains(&AddrHint::Relay(open.url())),
+            "{addr:?}"
+        );
+        assert!(history.contains(&EndpointEvent::AddrChanged { addr }));
+        let status = a.status();
+        assert_eq!(status.relays[0].refused.as_deref(), Some("members only"));
+        assert!(!status.relays[0].home && !status.relays[0].connected);
+        assert!(status.relays[1].home && status.relays[1].connected);
+        assert!(picky.stats().refused >= 2, "{:?}", picky.stats());
+        assert_eq!(picky.details()["access"], Detail::from("nobody"));
+        assert_eq!(open.details()["registered"], Detail::Count(1));
+
+        // Admitted again, the relay becomes home once more.
+        picky.set_access(RelayAccess::Open);
+        switchy_async::time::sleep(REGISTER_REFRESH * 2).await;
+        let history = events(&a.observer());
+        assert!(
+            history.contains(&EndpointEvent::HomeRelayChanged {
+                from: Some(open.url()),
+                to: Some(picky.url())
+            }),
+            "{history:#?}"
+        );
+        assert!(a.addr().hints.contains(&AddrHint::Relay(picky.url())));
+        assert_eq!(a.status().relays[0].refused, None);
+    });
+}
+
+#[test_log::test]
+fn a_hole_punch_is_recorded_as_a_switch_from_relayed_to_direct() {
+    simulate(32, || async {
+        let (relay, a, b) = relayed_endpoints(None).await;
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        let connected = Instant::now();
+        switchy_async::time::sleep(Duration::from_secs(1)).await;
+        let relayed = RouteKind::Relayed { relay: relay.url() };
+        assert_eq!(opened(&dialed), vec![relayed.clone()]);
+
+        switchy_network::heal();
+        let healed = connected.elapsed();
+        switchy_async::time::sleep(PROBE_INTERVAL * 3).await;
+        for (side, connection) in [("dialer", &dialed), ("acceptor", &accepted)] {
+            let selections = selections(connection);
+            let [first, punched] = selections.as_slice() else {
+                panic!("the {side} selected {selections:?}");
+            };
+            assert_eq!(first, &(None, relayed.clone(), Duration::ZERO), "{side}");
+            assert_eq!(punched.0, Some(relayed.clone()), "{side}");
+            assert_eq!(punched.1, RouteKind::Direct, "{side}");
+            assert!(
+                punched.2 >= healed && punched.2 <= connected.elapsed() + Duration::from_secs(1),
+                "the {side} went direct {:?} after connecting, healed at {healed:?}",
+                punched.2
+            );
+            assert!(opened(connection).contains(&RouteKind::Direct), "{side}");
+        }
+        assert_eq!(selected(&dialed), RouteKind::Direct);
+    });
+}
+
+#[test_log::test]
+fn a_relay_only_connection_opens_only_relayed_paths() {
+    simulate(33, || async {
+        let (relay, a, b) = relayed_endpoints(None).await;
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        transfer(&dialed, &accepted, 64 * 1024).await;
+        switchy_async::time::sleep(PROBE_INTERVAL * 4).await;
+        let relayed = RouteKind::Relayed { relay: relay.url() };
+        for connection in [&dialed, &accepted] {
+            assert_eq!(opened(connection), vec![relayed.clone()]);
+            assert_eq!(
+                selections(connection),
+                vec![(None, relayed.clone(), Duration::ZERO)]
+            );
+        }
+        let routes = dialed.routes();
+        let route = routes.iter().find(|x| x.selected).unwrap();
+        assert_eq!(route.details["node"], Detail::from("relay"));
+        assert_eq!(route.details["alive"], Detail::Flag(true));
+        assert!(route.details.contains_key("last_heard_ago"), "{route:?}");
+    });
+}
+
+#[test_log::test]
+fn a_silent_path_is_recorded_closed_and_left() {
+    simulate(34, || async {
+        let (_relay, a, b) = relayed_endpoints(None).await;
+        let (dialed, _accepted) = connect(&a, &b).await;
+        switchy_async::time::sleep(PROBE_INTERVAL * 3).await;
+        assert_eq!(selected(&dialed), RouteKind::Direct);
+        switchy_network::partition(["a"], ["b"]);
+        switchy_async::time::sleep(PATH_ALIVE * 2).await;
+        let history = events(&dialed.observer());
+        assert!(
+            history.iter().any(|event| matches!(
+                event,
+                ConnectionEvent::PathClosed { path, reason: Some(_) }
+                    if path.kind == RouteKind::Direct
+            )),
+            "{history:#?}"
+        );
+        assert!(
+            history.iter().any(|event| matches!(
+                event,
+                ConnectionEvent::PathSelected { from: Some(from), to, after }
+                    if from.kind == RouteKind::Direct
+                        && to.kind.is_relayed()
+                        && *after > PROBE_INTERVAL * 3
+            )),
+            "{history:#?}"
+        );
+        assert!(selected(&dialed).is_relayed());
+    });
+}
+
+#[test_log::test]
+fn a_crash_is_recorded_as_a_reset_on_the_peer() {
+    simulate(35, || async {
+        let (a, b, dialed, accepted) = conformance::connected(&DirectPair).await;
+        switchy_network::node_down("b");
+        assert_eq!(dialed.closed().await, CloseReason::Reset);
+        assert_eq!(
+            events(&dialed.observer()).last(),
+            Some(&ConnectionEvent::Closed {
+                reason: CloseReason::Reset
+            })
+        );
+        assert!(dialed.observer().is_closed());
+        accepted.closed().await;
+        assert!(matches!(
+            events(&accepted.observer()).last(),
+            Some(ConnectionEvent::Closed {
+                reason: CloseReason::TransportError { .. }
+            })
+        ));
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(events(&b.observer()).last(), Some(&EndpointEvent::Closed));
+        assert!(!a.observer().is_closed());
+    });
+}
+
+#[test_log::test]
+fn refusing_and_ignoring_are_recorded() {
+    simulate(36, || async {
+        let a = SimEndpoint::bind(config("a")).unwrap();
+        let b = SimEndpoint::bind(config("b")).unwrap();
+        let acceptor = b.clone();
+        let refuse = switchy_async::task::spawn(async move {
+            acceptor.accept().await.unwrap().refuse();
+            acceptor.accept().await.unwrap().ignore();
+        });
+        let limits = TransportLimits {
+            max_idle_timeout: Some(Duration::from_secs(1)),
+            ..TransportLimits::default()
+        };
+        a.connect(&b.addr(), PROTOCOL, &limits).await.unwrap_err();
+        a.connect(&b.addr(), PROTOCOL, &limits).await.unwrap_err();
+        refuse.await.unwrap();
+        let reasons: Vec<_> = events(&b.observer())
+            .into_iter()
+            .filter_map(|event| match event {
+                EndpointEvent::IncomingRefused { attempt, reason } => Some((attempt, reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                (0, "refused by the application".to_owned()),
+                (1, "ignored by the application".to_owned())
+            ]
+        );
+        let failures: Vec<_> = events(&a.observer())
+            .into_iter()
+            .filter_map(|event| match event {
+                EndpointEvent::DialFailed { attempt, error, .. } => Some((attempt, error.stage)),
+                _ => None,
+            })
+            .collect();
+        // Refused, the dial hears so; ignored, it times out.
+        assert_eq!(
+            failures,
+            vec![
+                (0, crate::ConnectStage::Handshake),
+                (1, crate::ConnectStage::Dial)
+            ]
+        );
+    });
+}
+
+#[test_log::test]
+fn a_dial_without_a_route_is_recorded() {
+    simulate(37, || async {
+        let a = SimEndpoint::bind(config("a")).unwrap();
+        let nowhere = PeerAddr::new(SecretKey::generate().public());
+        a.connect(&nowhere, PROTOCOL, &TransportLimits::default())
+            .await
+            .unwrap_err();
+        let history = events(&a.observer());
+        assert!(
+            matches!(
+                history.as_slice(),
+                [
+                    EndpointEvent::Bound { .. },
+                    EndpointEvent::AddrChanged { .. },
+                    EndpointEvent::DialStarted { attempt: 0, .. },
+                    EndpointEvent::DialFailed {
+                        attempt: 0,
+                        elapsed: Duration::ZERO,
+                        ..
+                    },
+                ]
+            ),
+            "{history:#?}"
+        );
+    });
+}
+
+#[test_log::test]
+fn connections_report_their_transport() {
+    simulate(38, || async {
+        let (_a, _b, dialed, accepted) = conformance::connected(&DirectPair).await;
+        transfer(&dialed, &accepted, 256 * 1024).await;
+        let details = dialed.details();
+        for name in [
+            "srtt",
+            "rttvar",
+            "rto",
+            "cwnd",
+            "in_flight",
+            "retransmissions",
+            "streams",
+            "streams_opened",
+            "handshake",
+            "selected_path",
+        ] {
+            assert!(details.contains_key(name), "no {name} in {details:#?}");
+        }
+        assert_eq!(details["role"], Detail::from("dialer"));
+        assert_eq!(details["phase"], Detail::from("established"));
+        assert_eq!(details["streams_opened"], Detail::Count(1));
+        assert_eq!(accepted.details()["streams_accepted"], Detail::Count(1));
+        assert_eq!(accepted.details()["role"], Detail::from("acceptor"));
+    });
+}
+
+/// Every event a scenario's endpoints and connections recorded, with
+/// their numbers and uptimes but not their wall-clock times.
+fn observed_trace(seed: u64) -> Vec<String> {
+    fn lines<E: Clone + Send + std::fmt::Debug + 'static>(
+        who: &str,
+        observer: &Observer<E>,
+    ) -> Vec<String> {
+        observer
+            .history()
+            .iter()
+            .map(|x| format!("{who} #{} +{:?} {:?}", x.seq, x.uptime, x.event))
+            .collect()
+    }
+    simulate(seed, || async {
+        switchy_network::set_default_policy(lossy());
+        let (_relay, a, b) = relayed_endpoints(None).await;
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        transfer(&dialed, &accepted, 100_000).await;
+        switchy_network::heal();
+        switchy_async::time::sleep(PROBE_INTERVAL * 3).await;
+        transfer(&accepted, &dialed, 100_000).await;
+        dialed.close(3, b"done");
+        accepted.closed().await;
+        a.close().await;
+        b.close().await;
+        let mut trace = lines("a", &a.observer());
+        trace.extend(lines("b", &b.observer()));
+        trace.extend(lines("dialed", &dialed.observer()));
+        trace.extend(lines("accepted", &accepted.observer()));
+        trace
+    })
+}
+
+#[test_log::test]
+fn the_same_seed_records_the_same_events() {
+    let first = observed_trace(41);
+    assert!(
+        first.iter().any(|line| line.contains("PathSelected")),
+        "{first:#?}"
+    );
+    assert_eq!(first, observed_trace(41));
+    assert_ne!(first, observed_trace(42));
 }
