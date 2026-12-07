@@ -410,7 +410,7 @@ async fn a_videos_stream_format_is_the_one_it_plays_from() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, serde_json::to_value(&opus).unwrap());
+    assert_eq!(body, serde_json::to_value(opus).unwrap());
 
     // A video with no playable stream has no format
     let (status, body) = get(
