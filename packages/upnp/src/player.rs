@@ -455,7 +455,7 @@ impl UpnpPlayer {
             playback.abort,
         );
         let source_format = item.stream_format();
-        let quality = renderer_quality(source_format.as_ref(), playback.quality);
+        let quality = renderer_quality(item, source_format.as_ref(), playback.quality);
 
         let (transport_uri, _) = get_media_url(
             &media,
@@ -731,13 +731,22 @@ fn is_same_uri(handed: &str, reported: &str) -> bool {
     reported == handed || reported == xml::escape::escape_str_attribute(handed)
 }
 
-/// The quality a renderer is served `source` at: `quality`, except that a source the
-/// catalog doesn't describe as audio a renderer plays (a video, whose source picks its
-/// container on resolution, or anything holding video) is transcoded to FLAC rather than
-/// passed through, so the renderer is never handed a video container.
-fn renderer_quality(source: Option<&StreamFormat>, quality: PlaybackQuality) -> PlaybackQuality {
-    let audio_only = source.is_some_and(|source| !source.has_video());
-    if quality.format != AudioFormat::Source || audio_only {
+/// The quality a renderer is served `item` (its catalog's `source` format) at: `quality`,
+/// except that an item that may hold video (a video, whose source picks its container on
+/// resolution, unless its catalog says it's audio only; or anything whose catalog lists a
+/// video stream) is transcoded to FLAC rather than passed through, so the renderer is
+/// never handed a video container. A track whose format the catalog doesn't know (as
+/// Tidal's and Qobuz's) is audio, and keeps `quality`.
+fn renderer_quality(
+    item: &MediaItem,
+    source: Option<&StreamFormat>,
+    quality: PlaybackQuality,
+) -> PlaybackQuality {
+    let may_hold_video = match item {
+        MediaItem::Video(_) => source.is_none_or(StreamFormat::has_video),
+        MediaItem::Track(_) => source.is_some_and(StreamFormat::has_video),
+    };
+    if quality.format != AudioFormat::Source || !may_hold_video {
         return quality;
     }
     "FLAC"
@@ -927,21 +936,43 @@ mod served_format_tests {
         let source = PlaybackQuality::new(AudioFormat::Source);
         let flac = "FLAC".parse::<AudioFormat>().ok();
         let transcoded = flac.unwrap_or(AudioFormat::Source);
+        let video_item = MediaItem::Video(Video::default());
+        let track_item = MediaItem::Track(Track::default());
         // A video's source is picked on resolution: transcoded
-        assert_eq!(renderer_quality(None, source).format, transcoded);
+        assert_eq!(
+            renderer_quality(&video_item, None, source).format,
+            transcoded
+        );
         // A source holding video: transcoded
         let video = StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac)
             .with_video(VideoStreamInfo::new(VideoCodec::H264));
-        assert_eq!(renderer_quality(Some(&video), source).format, transcoded);
-        // An audio source passes through
+        assert_eq!(
+            renderer_quality(&video_item, Some(&video), source).format,
+            transcoded
+        );
+        assert_eq!(
+            renderer_quality(&track_item, Some(&video), source).format,
+            transcoded
+        );
+        // An audio source passes through, a video's included
         let audio = StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac);
         assert_eq!(
-            renderer_quality(Some(&audio), source).format,
+            renderer_quality(&track_item, Some(&audio), source).format,
+            AudioFormat::Source
+        );
+        assert_eq!(
+            renderer_quality(&video_item, Some(&audio), source).format,
+            AudioFormat::Source
+        );
+        // A track whose format its catalog doesn't know (Tidal's, Qobuz's) is audio: it
+        // passes through as before
+        assert_eq!(
+            renderer_quality(&track_item, None, source).format,
             AudioFormat::Source
         );
         // A format asked for is kept
         if let Ok(mp3) = "MP3".parse::<AudioFormat>() {
-            assert_eq!(renderer_quality(None, mp3.into()).format, mp3);
+            assert_eq!(renderer_quality(&video_item, None, mp3.into()).format, mp3);
         }
     }
 
