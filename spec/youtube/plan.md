@@ -1011,9 +1011,12 @@ returns `youtube_auth.api_auth()`, the `InnerTubeClient` is built with
 
 Note (from Phase 6): the server gives the `YouTube` provider its secret key
 (`SecretKey::from_env()`, else `SecretKey::load_or_create` on a key file in
-its config directory) through `YoutubeApiState::with_secret_key` and the
-shared `AuthOptions`, and builds one `YoutubeAuths` for the `/youtube` routes
-and the providers.
+its config directory) in the shared `AuthOptions`
+(`AuthOptions::with_secret_key`, and the config file's settings with
+`with_file_layer`), builds one `YoutubeAuths` from them, and passes it to the
+providers and to `YoutubeApiState::with_auths`. `YoutubeApiState`'s own
+`with_secret_key`/`with_file_layer` start a fresh registry, so calling them
+after `with_auths` would split the routes' sign-ins from the providers'.
 
 #### Phase 8 Verification Checklist
 

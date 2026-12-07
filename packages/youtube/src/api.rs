@@ -104,6 +104,11 @@ impl YoutubeApiState {
     /// This state with the config file's `services.youtube` settings, the
     /// lowest settings layer. Set it before serving: profiles' sign-ins made
     /// earlier keep the old settings.
+    ///
+    /// This starts a new [`YoutubeAuths`] registry, so a registry shared with
+    /// the provider through [`Self::with_auths`] is no longer used: to share
+    /// one, put the settings in its [`AuthOptions`] instead, or call this
+    /// before [`Self::with_auths`].
     #[must_use]
     pub fn with_file_layer(mut self, layer: Option<YoutubeConfigLayer>) -> Self {
         self.auths = YoutubeAuths::new(self.auths.options().clone().with_file_layer(layer));
@@ -112,6 +117,11 @@ impl YoutubeApiState {
 
     /// This state encrypting stored credentials with `key` (the server's
     /// secret key, when it has one). Set it before serving.
+    ///
+    /// This starts a new [`YoutubeAuths`] registry, so a registry shared with
+    /// the provider through [`Self::with_auths`] is no longer used: to share
+    /// one, put the key in its [`AuthOptions`] instead, or call this before
+    /// [`Self::with_auths`].
     #[must_use]
     pub fn with_secret_key(mut self, key: Option<SecretKey>) -> Self {
         self.auths = YoutubeAuths::new(self.auths.options().clone().with_secret_key(key));
@@ -119,7 +129,8 @@ impl YoutubeApiState {
     }
 
     /// This state signing profiles in through `auths` (shared with the
-    /// provider, so both see the same sign-in).
+    /// provider, so both see the same sign-in). The secret key and the
+    /// config file's settings are then `auths`' [`AuthOptions`].
     #[must_use]
     pub fn with_auths(mut self, auths: YoutubeAuths) -> Self {
         self.auths = auths;
