@@ -224,6 +224,147 @@ fn a_p2p_link_moves_from_the_relay_to_direct_and_keeps_its_stream() {
         stream.finish(256 * 1024).await;
         round_trip(&link, &accepted, b"direct").await;
         assert_eq!(link.routes().len(), 1, "{:?}", link.routes());
+        // The route reports every path of its connection, the direct one
+        // among them.
+        assert!(
+            current(&link)
+                .paths
+                .iter()
+                .any(|path| path.kind == RouteKind::Direct),
+            "{:?}",
+            current(&link)
+        );
+    });
+}
+
+/// A simulated endpoint whose first incoming connection never finishes its
+/// handshake (a peer that sent its first packet and went silent).
+#[derive(Clone)]
+struct StallFirst {
+    inner: SimEndpoint,
+    stalled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct StallIncoming {
+    inner: switchy_p2p::simulator::SimIncoming,
+    stall: bool,
+}
+
+#[async_trait::async_trait]
+impl switchy_p2p::Incoming for StallIncoming {
+    type Connection = switchy_p2p::simulator::SimConnection;
+
+    fn remote(&self) -> switchy_p2p::IncomingAddr {
+        self.inner.remote()
+    }
+
+    async fn accept(self) -> Result<Self::Connection, switchy_p2p::ConnectError> {
+        if self.stall {
+            std::future::pending::<()>().await;
+        }
+        self.inner.accept().await
+    }
+
+    fn refuse(self) {
+        self.inner.refuse();
+    }
+
+    fn ignore(self) {
+        self.inner.ignore();
+    }
+}
+
+#[async_trait::async_trait]
+impl switchy_p2p::Endpoint for StallFirst {
+    type Connection = switchy_p2p::simulator::SimConnection;
+    type Incoming = StallIncoming;
+
+    fn id(&self) -> switchy_p2p::PeerId {
+        self.inner.id()
+    }
+
+    fn addr(&self) -> switchy_p2p::PeerAddr {
+        self.inner.addr()
+    }
+
+    fn status(&self) -> switchy_p2p::EndpointStatus {
+        self.inner.status()
+    }
+
+    fn set_protocols(&self, protocols: Vec<Vec<u8>>) -> std::io::Result<()> {
+        self.inner.set_protocols(protocols)
+    }
+
+    async fn online(&self) {
+        self.inner.online().await;
+    }
+
+    async fn connect(
+        &self,
+        addr: &switchy_p2p::PeerAddr,
+        protocol: &[u8],
+        limits: &switchy_p2p::TransportLimits,
+    ) -> Result<Self::Connection, switchy_p2p::ConnectError> {
+        self.inner.connect(addr, protocol, limits).await
+    }
+
+    async fn accept(&self) -> Option<StallIncoming> {
+        let inner = self.inner.accept().await?;
+        let stall = !self.stalled.swap(true, std::sync::atomic::Ordering::AcqRel);
+        Some(StallIncoming { inner, stall })
+    }
+
+    async fn close(&self) {
+        self.inner.close().await;
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+}
+
+#[test_log::test]
+fn a_stalled_inbound_handshake_holds_up_nobody_else() {
+    simulate(36, || async {
+        let secrets: Vec<SecretKey> = (0..3).map(|_| SecretKey::generate()).collect();
+        let host = StallFirst {
+            inner: sim_endpoint("host", &secrets[0], None).await,
+            stalled: Arc::default(),
+        };
+        let host = connector(
+            secrets[0].clone(),
+            RoutePolicy::default(),
+            vec![Arc::new(P2pBackend::new(host))],
+        );
+        let silent = connector(
+            secrets[1].clone(),
+            RoutePolicy::default(),
+            vec![p2p_backend(sim_endpoint("silent", &secrets[1], None).await)],
+        );
+        let other = connector(
+            secrets[2].clone(),
+            RoutePolicy::default(),
+            vec![p2p_backend(sim_endpoint("other", &secrets[2], None).await)],
+        );
+        let host_addr = host.addr();
+        // The first peer's handshake stalls on the host...
+        let stalled = {
+            let (silent, host_addr) = (silent.clone(), host_addr.clone());
+            switchy_async::task::spawn(async move { silent.connect(&host_addr, PROTOCOL).await })
+        };
+        sleep(Duration::from_secs(1)).await;
+        // ...and another still links within a second.
+        let link = timeout(Duration::from_secs(2), other.connect(&host_addr, PROTOCOL))
+            .await
+            .expect("not held up by the stalled handshake")
+            .expect("a link");
+        let accepted = timeout(Duration::from_secs(2), host.accept())
+            .await
+            .expect("accept in time")
+            .expect("a link");
+        assert_eq!(accepted.peer(), other.id());
+        round_trip(&link, &accepted, b"past the stall").await;
+        stalled.abort();
     });
 }
 
@@ -233,7 +374,7 @@ mod tcp {
 
     use async_trait::async_trait;
     use switchy_network::LinkPolicy;
-    use switchy_p2p::{AddrHint, ConnectError, PeerAddr};
+    use switchy_p2p::{AddrHint, ConnectError, PeerAddr, TransportLimits};
 
     use pretty_assertions::assert_eq;
 
@@ -279,8 +420,14 @@ mod tcp {
             self.inner.local_hints()
         }
 
-        async fn dial(&self, addr: &PeerAddr, protocol: &[u8]) -> Result<Channel, ConnectError> {
-            switchy_network::in_node(self.node.clone(), self.inner.dial(addr, protocol)).await
+        async fn dial(
+            &self,
+            addr: &PeerAddr,
+            protocol: &[u8],
+            limits: &TransportLimits,
+        ) -> Result<Channel, ConnectError> {
+            switchy_network::in_node(self.node.clone(), self.inner.dial(addr, protocol, limits))
+                .await
         }
 
         async fn accept(&self) -> Option<Channel> {
@@ -525,6 +672,51 @@ mod tcp {
             let stream = OpenStream::open(&accepted, &link, 4096).await;
             switchy_network::heal();
             stream.finish(64 * 1024).await;
+        });
+    }
+
+    /// Both routes die; when the network comes back the dialer redials both
+    /// backends, and both answer, tcp first. The later channel must join the
+    /// link (as a standby, or closed as redundant with `ROUTE_RETIRED`), not
+    /// be dropped: a dropped channel closes with code 0, which the peer takes
+    /// as the whole link closing.
+    #[test_log::test]
+    fn every_channel_a_reconnect_brings_up_joins_the_link() {
+        simulate(35, || async {
+            let (a, b) = dual_hosts().await;
+            let (link, accepted) = connect(&a, &b).await;
+            on_tcp_with_p2p_standing_by(&link, &accepted).await;
+            // p2p's handshakes take longer, so its redial answers after tcp's.
+            switchy_network::set_link_policy_symmetric(
+                "a",
+                "b",
+                LinkPolicy::reliable()
+                    .with_latency(Duration::from_millis(100), Duration::from_millis(100)),
+            );
+            switchy_network::partition(["a", "a-tcp"], ["b", "b-tcp"]);
+            until("both routes are lost", Duration::from_secs(120), || {
+                link.routes().is_empty()
+            })
+            .await;
+            switchy_network::heal();
+            until("the link is back", Duration::from_secs(30), || {
+                link.routes().iter().any(|route| route.current)
+            })
+            .await;
+            // Well past the later channel's handshake.
+            sleep(Duration::from_secs(10)).await;
+            assert!(link.closed().now_or_never().is_none(), "the link closed");
+            assert!(
+                accepted.closed().now_or_never().is_none(),
+                "the peer closed the link"
+            );
+            assert!(
+                link.routes().iter().any(|route| route.backend == "p2p"),
+                "p2p's channel did not join: {:?}",
+                link.routes()
+            );
+            round_trip(&link, &accepted, b"after the outage").await;
+            round_trip(&accepted, &link, b"both ways").await;
         });
     }
 }

@@ -8,9 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use async_trait::async_trait;
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
-use switchy_p2p::{CloseReason, RecvStream, SendStream};
+use switchy_p2p::{RecvStream, SendStream, Stopped};
 
 use crate::backend::{BoxRecvStream, BoxSendStream};
 
@@ -26,6 +25,10 @@ pub struct Counters {
     pub blocked: AtomicU64,
     /// Streams open on it (a stream is open until both its halves are dropped).
     pub open: AtomicUsize,
+    /// Streams this side opened on it, ever.
+    pub opened: AtomicU64,
+    /// Streams this side accepted on it, ever.
+    pub accepted: AtomicU64,
 }
 
 /// Held by both halves of a stream; the stream is open while it lives.
@@ -110,7 +113,6 @@ impl AsyncWrite for CountedSend {
     }
 }
 
-#[async_trait]
 impl SendStream for CountedSend {
     fn finish(&mut self) -> io::Result<()> {
         self.inner.finish()
@@ -120,8 +122,8 @@ impl SendStream for CountedSend {
         self.inner.reset(code)
     }
 
-    async fn stopped(&mut self) -> Result<Option<u64>, CloseReason> {
-        self.inner.stopped().await
+    fn stopped(&self) -> Stopped {
+        self.inner.stopped()
     }
 }
 

@@ -11,10 +11,15 @@
 //!
 //! # Features
 //!
-//! * `simulator` (default): [`simulator`], a backend over the deterministic
+//! * `simulator`: `simulator`, a backend over the deterministic
 //!   simulated network of switchy simulations (`switchy_network`), with
 //!   relays, partitions, loss and crashes, for testing code built on this
-//!   contract.
+//!   contract. It is not a default feature, and production builds must not
+//!   enable it: it turns on `switchy_random/simulator`, which makes every
+//!   key and nonce in the build come from the simulation's seeded generator.
+//! * `serde`: `Serialize`/`Deserialize` for [`PeerId`] (text in
+//!   human-readable formats, 32 bytes otherwise, as iroh's keys) and
+//!   [`SecretKey`].
 //! * `test-utils`: `conformance`, the test suite every backend passes,
 //!   generic over any [`Endpoint`].
 //! * `iroh`: `iroh`, the iroh peer-to-peer backend (runs on Tokio).
@@ -88,7 +93,7 @@ pub mod route;
 pub use addr::{AddrHint, IncomingAddr, PeerAddr};
 pub use endpoint::{
     Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
-    TransportLimits,
+    Stopped, TransportLimits,
 };
 pub use error::{
     CloseReason, ConnectError, ConnectStage, DatagramError, NO_APPLICATION_PROTOCOL, StreamError,

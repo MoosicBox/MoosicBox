@@ -16,27 +16,59 @@
 //! share. Dropping every clone of an endpoint, or [`Endpoint::close`], closes
 //! it and its connections.
 
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use switchy_async::io::{AsyncRead, AsyncWrite};
 
-use crate::addr::{IncomingAddr, PeerAddr};
+use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::error::{CloseReason, ConnectError, DatagramError};
 use crate::identity::{PeerId, SecretKey};
 use crate::route::{RelayStatus, RouteInfo};
 
 /// Limits for a connection. `None` keeps the backend's default.
+///
+/// The contract carries bidirectional streams only, so no backend accepts
+/// unidirectional ones from a peer (QUIC backends advertise a limit of
+/// zero), and a peer cannot make an endpoint buffer data nobody reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransportLimits {
     /// Close the connection after this long without hearing from the peer.
     pub max_idle_timeout: Option<Duration>,
     /// Bidirectional streams the peer may have open at once.
     pub max_concurrent_bidi_streams: Option<u32>,
-    /// Bytes the peer may send on one stream before it is read.
+    /// Bytes the peer may send across all streams of the connection before
+    /// they are read: the most one connection makes this side buffer.
     pub receive_window: Option<u32>,
+    /// Bytes the peer may send on one stream before it is read (never more
+    /// than [`Self::receive_window`] when both are set).
+    pub stream_receive_window: Option<u32>,
 }
+
+impl TransportLimits {
+    /// These limits, with each one unset here taken from `fallback`.
+    #[must_use]
+    pub fn or(self, fallback: &Self) -> Self {
+        Self {
+            max_idle_timeout: self.max_idle_timeout.or(fallback.max_idle_timeout),
+            max_concurrent_bidi_streams: self
+                .max_concurrent_bidi_streams
+                .or(fallback.max_concurrent_bidi_streams),
+            receive_window: self.receive_window.or(fallback.receive_window),
+            stream_receive_window: self
+                .stream_receive_window
+                .or(fallback.stream_receive_window),
+        }
+    }
+}
+
+/// What [`SendStream::stopped`] returns: a future that owns what it needs,
+/// so it may be awaited after the stream is moved, dropped, or written to
+/// by another task.
+pub type Stopped = Pin<Box<dyn Future<Output = Result<Option<u64>, CloseReason>> + Send + 'static>>;
 
 /// What every backend's bind configuration includes.
 #[derive(Clone, Debug)]
@@ -60,6 +92,7 @@ impl EndpointConfig {
                 max_idle_timeout: None,
                 max_concurrent_bidi_streams: None,
                 receive_window: None,
+                stream_receive_window: None,
             },
         }
     }
@@ -106,6 +139,28 @@ pub trait Endpoint: Clone + Send + Sync + 'static {
     ///
     /// * The endpoint is closed
     fn set_protocols(&self, protocols: Vec<Vec<u8>>) -> io::Result<()>;
+
+    /// Whether a dial could use `hint` (a direct socket, a relay URL, its own
+    /// `Other` scheme), whatever this endpoint's own address shows now: an
+    /// endpoint that has no home relay yet can still dial through a relay.
+    ///
+    /// The default answers for the kinds of hint in [`Endpoint::addr`].
+    fn can_dial(&self, hint: &AddrHint) -> bool {
+        self.addr().hints.iter().any(|own| match (own, hint) {
+            (AddrHint::Direct(_), AddrHint::Direct(_))
+            | (AddrHint::Relay(_), AddrHint::Relay(_)) => true,
+            (AddrHint::Other { scheme, .. }, AddrHint::Other { scheme: wanted, .. }) => {
+                scheme == wanted
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether the endpoint can find a peer from its id alone (address
+    /// lookup), so a dial is worth trying whatever the hints.
+    fn can_look_up(&self) -> bool {
+        false
+    }
 
     /// Wait until peers can reach this endpoint through at least one of the
     /// hints in its address (for a relayed backend: it has a home relay).
@@ -233,7 +288,6 @@ pub trait Connection: Clone + Send + Sync + 'static {
 }
 
 /// The sending half of a stream.
-#[async_trait]
 pub trait SendStream: AsyncWrite + Send + Unpin + 'static {
     /// End the stream gracefully: the peer reads to the end of what was written.
     ///
@@ -249,13 +303,12 @@ pub trait SendStream: AsyncWrite + Send + Unpin + 'static {
     /// * The stream was already finished or reset
     fn reset(&mut self, code: u64) -> io::Result<()>;
 
-    /// Wait until the peer has read everything (`None`) or stopped reading
-    /// with a code (`Some`).
+    /// A future that resolves once the peer has read everything (`None`) or
+    /// stopped reading with a code (`Some`). It owns what it needs: it may be
+    /// awaited while another task writes, or after this half is dropped.
     ///
-    /// # Errors
-    ///
-    /// * The connection closed first
-    async fn stopped(&mut self) -> Result<Option<u64>, CloseReason>;
+    /// Its output is an error when the connection closed first.
+    fn stopped(&self) -> Stopped;
 }
 
 /// The receiving half of a stream.

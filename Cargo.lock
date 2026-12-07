@@ -20680,6 +20680,8 @@ dependencies = [
  "iroh-relay",
  "log 0.4.34",
  "pretty_assertions",
+ "serde",
+ "serde_json",
  "switchy_async",
  "switchy_log",
  "switchy_network",

@@ -60,6 +60,30 @@ impl<T> Queue<T> {
         true
     }
 
+    /// Add `item` unless the queue already holds `limit` items: then (or once
+    /// it is closed) `item` comes back.
+    ///
+    /// # Errors
+    ///
+    /// * `item` itself, when the queue is full or closed
+    pub fn try_push(&self, item: T, limit: usize) -> Result<(), T> {
+        {
+            let mut state = self.state();
+            if state.closed || state.items.len() >= limit {
+                return Err(item);
+            }
+            state.items.push_back(item);
+            drop(state);
+        }
+        self.notify.notify_one();
+        Ok(())
+    }
+
+    /// How many items it holds.
+    pub fn len(&self) -> usize {
+        self.state().items.len()
+    }
+
     /// Close it: consumers get what is left, then `None`.
     pub fn close(&self) {
         self.state().closed = true;

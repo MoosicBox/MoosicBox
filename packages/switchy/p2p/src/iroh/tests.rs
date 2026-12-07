@@ -246,6 +246,7 @@ async fn limits_apply_to_dialed_and_accepted_connections() {
         max_idle_timeout: Some(Duration::from_millis(300)),
         max_concurrent_bidi_streams: Some(4),
         receive_window: Some(1 << 20),
+        stream_receive_window: Some(1 << 18),
     };
     let connection = within(client.connect(&local_addr(&server), ALPN, &limits))
         .await
@@ -260,6 +261,61 @@ async fn limits_apply_to_dialed_and_accepted_connections() {
     );
     client.close().await;
     server.close().await;
+}
+
+// The contract has no unidirectional streams, so neither side may make the
+// other buffer any: with default limits as with set ones, a peer gets no
+// credit to open one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_may_open_no_unidirectional_streams() {
+    let server = bind_local(vec![ALPN.to_vec()]).await.unwrap();
+    let client = bind_local(Vec::new()).await.unwrap();
+    let accepting = {
+        let server = server.clone();
+        switchy_async::tokio::task::spawn(async move {
+            server.accept().await.unwrap().accept().await.unwrap()
+        })
+    };
+    let connection =
+        within(client.connect(&local_addr(&server), ALPN, &TransportLimits::default()))
+            .await
+            .unwrap();
+    let accepted = within(accepting).await.unwrap();
+    // A bidirectional stream works, so the handshake's limits have arrived.
+    let (mut send, _recv) = within(connection.open_bi()).await.unwrap();
+    send.write_all(b"x").await.unwrap();
+    let _ = within(accepted.accept_bi()).await.unwrap();
+    for (side, other) in [(&connection, &accepted), (&accepted, &connection)] {
+        let open = switchy_async::tokio::time::timeout(
+            Duration::from_millis(300),
+            side.as_iroh().open_uni(),
+        )
+        .await;
+        assert!(open.is_err(), "a unidirectional stream opened");
+        assert!(other.close_reason().is_none());
+    }
+    client.close().await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relay_hints_are_dialable_before_a_home_relay_is_chosen() {
+    let without = bind_local(Vec::new()).await.unwrap();
+    assert!(without.can_dial(&AddrHint::Direct(SocketAddr::from(([127, 0, 0, 1], 1)))));
+    assert!(!without.can_dial(&AddrHint::Relay("https://relay.example./".into())));
+    assert!(!without.can_look_up());
+    without.close().await;
+
+    // A relay nobody can reach: the endpoint never gets a home relay, but a
+    // hint naming any relay is still one it can dial through.
+    let config = test_utils::local_config(Vec::new()).with_relay(RelayMode::Custom {
+        urls: vec!["https://relay.example./".into()],
+    });
+    let with = IrohEndpoint::bind(&config).await.unwrap();
+    assert!(with.addr().relays().next().is_none(), "{:?}", with.addr());
+    assert!(with.can_dial(&AddrHint::Relay("https://other-relay.example./".into())));
+    assert!(!with.can_look_up());
+    with.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

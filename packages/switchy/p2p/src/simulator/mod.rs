@@ -71,7 +71,7 @@ pub use relay::{RelayStats, SimRelay};
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::{
     Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
-    TransportLimits,
+    Stopped, TransportLimits,
 };
 use crate::error::{
     CloseReason, ConnectError, DatagramError, NO_APPLICATION_PROTOCOL, StreamError,
@@ -279,6 +279,20 @@ fn random_bytes() -> [u8; 32] {
     bytes
 }
 
+/// The per-stream window for `limits`. The simulator has no connection-wide
+/// flow control, so a connection-wide window bounds each stream's instead
+/// (one stream may use all of it, as on a real connection).
+fn stream_window(limits: &TransportLimits) -> u32 {
+    let window = limits
+        .stream_receive_window
+        .or(limits.receive_window)
+        .unwrap_or(DEFAULT_WINDOW);
+    limits
+        .receive_window
+        .map_or(window, |connection| window.min(connection))
+        .max(1)
+}
+
 #[allow(clippy::cast_possible_truncation)] // saturated below
 fn millis(duration: Duration) -> u64 {
     duration.as_millis().min(u128::from(u64::MAX)) as u64
@@ -302,7 +316,7 @@ impl State {
         LocalSide {
             params: Params {
                 idle_ms: millis(limits.max_idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT)),
-                window: limits.receive_window.unwrap_or(DEFAULT_WINDOW).max(1),
+                window: stream_window(limits),
                 max_streams: limits
                     .max_concurrent_bidi_streams
                     .unwrap_or(DEFAULT_MAX_STREAMS),
@@ -876,6 +890,7 @@ impl Endpoint for SimEndpoint {
                     home: index == 0,
                     connected: relay.registered,
                     latency: relay.latency,
+                    preferred: index == 0,
                     refused: None,
                 })
                 .collect()
@@ -1315,7 +1330,6 @@ impl AsyncWrite for SimSendStream {
     }
 }
 
-#[async_trait]
 impl SendStream for SimSendStream {
     fn finish(&mut self) -> io::Result<()> {
         let id = self.id;
@@ -1339,19 +1353,23 @@ impl SendStream for SimSendStream {
         result.map_err(Into::into)
     }
 
-    async fn stopped(&mut self) -> Result<Option<u64>, CloseReason> {
-        let id = self.id;
-        poll_fn(|cx| {
-            self.op(|conn, _| {
-                let poll = conn.stopped(id);
-                if poll.is_pending() {
-                    conn.register(cx.waker());
-                }
-                poll
+    fn stopped(&self) -> Stopped {
+        let (guard, id) = (self.guard.clone(), self.id);
+        Box::pin(async move {
+            poll_fn(|cx| {
+                guard
+                    .shared
+                    .conn(guard.cid, |conn, _| {
+                        let poll = conn.stopped(id);
+                        if poll.is_pending() {
+                            conn.register(cx.waker());
+                        }
+                        poll
+                    })
+                    .unwrap_or(Poll::Ready(Err(gone())))
             })
-            .unwrap_or(Poll::Ready(Err(gone())))
+            .await
         })
-        .await
     }
 }
 

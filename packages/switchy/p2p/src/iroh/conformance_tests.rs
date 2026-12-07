@@ -44,6 +44,7 @@ conformance_tests!(
     large_transfer,
     many_concurrent_streams,
     reset_and_stop_codes,
+    stopped_outlives_its_stream,
     close_reaches_the_peer,
     endpoint_close_ends_accept,
     routes_are_reported,

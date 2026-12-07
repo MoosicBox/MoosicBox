@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use switchy_async::util::CancellationToken;
-use switchy_p2p::{AddrHint, ConnectError, PeerAddr, RouteInfo, RouteKind};
+use switchy_p2p::{AddrHint, ConnectError, PeerAddr, RouteInfo, RouteKind, TransportLimits};
 use switchy_tcp::{GenericTcpListener as _, TcpListener, TcpStream};
 
 use crate::backend::{Backend, Channel, PipeSecurity};
@@ -84,7 +84,7 @@ impl TcpBackend {
         }
         Channel::Pipe {
             pipe: Box::new(stream),
-            security: PipeSecurity { encrypted: false },
+            security: PipeSecurity::NONE,
             route: RouteInfo {
                 kind: RouteKind::Direct,
                 remote: remote.to_string(),
@@ -113,8 +113,13 @@ impl Backend for TcpBackend {
             .collect()
     }
 
-    async fn dial(&self, addr: &PeerAddr, protocol: &[u8]) -> Result<Channel, ConnectError> {
-        let _ = protocol;
+    async fn dial(
+        &self,
+        addr: &PeerAddr,
+        protocol: &[u8],
+        limits: &TransportLimits,
+    ) -> Result<Channel, ConnectError> {
+        let _ = (protocol, limits);
         if self.closed.load(Ordering::Acquire) {
             return Err(ConnectError::dial("the tcp backend is closed"));
         }

@@ -18,8 +18,13 @@ use crate::testing::{MemoryPipe, pipe_pair};
 use crate::upgrade::{self, UpgradeConfig};
 
 const PROTOCOL: &[u8] = b"test/1";
-const NOISE: PipeSecurity = PipeSecurity { encrypted: false };
-const ENCRYPTED: PipeSecurity = PipeSecurity { encrypted: true };
+const NOISE: PipeSecurity = PipeSecurity::NONE;
+const ENCRYPTED: PipeSecurity = PipeSecurity::bound([7; 32]);
+/// Encrypted, says the backend, but with nothing to bind identities to.
+const UNBOUND: PipeSecurity = PipeSecurity {
+    encrypted: true,
+    channel_binding: None,
+};
 
 fn dialer_key() -> SecretKey {
     SecretKey::from_bytes(&[1; 32])
@@ -204,7 +209,7 @@ async fn many_streams_flow_while_one_reader_stalls() {
     let mut received = Vec::new();
     stalled_recv.read_to_end(&mut received).await.unwrap();
     assert_eq!(received, expected);
-    let mut stalled_send = stalled_writer.await.unwrap();
+    let stalled_send = stalled_writer.await.unwrap();
     assert_eq!(stalled_send.stopped().await, Ok(None));
 }
 
@@ -461,9 +466,13 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 #[switchy_async::test]
 async fn an_encrypted_pipe_skips_noise_but_still_proves_identity() {
     let marker = b"plaintext-marker-0123456789";
-    // On an encrypted pipe, the connector adds no encryption of its own...
+    // On an encrypted, bound pipe, the connector adds no encryption of its
+    // own...
     let seen = tapped_transfer(ENCRYPTED, marker).await;
     assert!(contains(&seen, marker));
+    // ...but without a channel binding it trusts no pipe's encryption.
+    let seen = tapped_transfer(UNBOUND, marker).await;
+    assert!(!contains(&seen, marker));
     // ...and on a plain one, nothing of the payload shows.
     let seen = tapped_transfer(NOISE, marker).await;
     assert!(!contains(&seen, marker));
@@ -484,6 +493,127 @@ async fn an_encrypted_pipe_skips_noise_but_still_proves_identity() {
     )
     .await;
     assert!(dialer.is_err());
+}
+
+/// A party in the middle holding one encrypted pipe to each side (where
+/// the pipes' encryption ends at it, as at a relay terminating TLS) relays
+/// the identity handshake unchanged: the two pipes' channel bindings differ,
+/// so the proofs from one do not verify on the other and both sides refuse.
+#[switchy_async::test]
+async fn relayed_proofs_fail_across_pipes_with_different_bindings() {
+    let (dialer_end, relay_left) = pipe_pair();
+    let (relay_right, acceptor_end) = pipe_pair();
+    // The relay forwards bytes both ways, unchanged.
+    let relay = switchy_async::task::spawn(async move {
+        let (mut left_read, mut left_write) = switchy_async::io::split(relay_left);
+        let (mut right_read, mut right_write) = switchy_async::io::split(relay_right);
+        // Each direction ends the other pipe when its own ends, so a side
+        // that gives up ends the other's handshake at once.
+        let forward = async {
+            let _ = switchy_async::io::copy(&mut left_read, &mut right_write).await;
+            let _ = right_write.shutdown().await;
+        };
+        let back = async {
+            let _ = switchy_async::io::copy(&mut right_read, &mut left_write).await;
+            let _ = left_write.shutdown().await;
+        };
+        switchy_async::join!(forward, back);
+    });
+    let dialer_secret = dialer_key();
+    let acceptor_secret = acceptor_key();
+    let accepted = protocols();
+    let config = UpgradeConfig {
+        handshake_timeout: Duration::from_secs(5),
+        ..UpgradeConfig::default()
+    };
+    let dial = upgrade::dial_with(
+        Box::new(dialer_end),
+        PipeSecurity::bound([1; 32]),
+        route(),
+        &dialer_secret,
+        acceptor_secret.public(),
+        PROTOCOL,
+        &config,
+    );
+    let accept = upgrade::accept_with(
+        Box::new(acceptor_end),
+        PipeSecurity::bound([2; 32]),
+        route(),
+        &acceptor_secret,
+        &accepted,
+        &config,
+    );
+    let (dialed, accepted) = switchy_async::join!(dial, accept);
+    assert!(dialed.is_err(), "the dialer accepted relayed proofs");
+    assert!(accepted.is_err(), "the acceptor accepted relayed proofs");
+    relay.abort();
+}
+
+/// `stopped` is detached from its stream: taken before writing, it resolves
+/// once the peer read everything, after the stream was moved away, finished
+/// and dropped.
+#[switchy_async::test]
+async fn stopped_outlives_its_stream() {
+    let (dialer, acceptor) = sessions(NOISE, &UpgradeConfig::default()).await;
+    let (mut send, _recv) = dialer.open_bi().await.unwrap();
+    let stopped = send.stopped();
+    let writer = switchy_async::task::spawn(async move {
+        send.write_all(&pattern(100_000, 5)).await.unwrap();
+        send.finish().unwrap();
+    });
+    let (_peer_send, mut peer_recv) = acceptor.accept_bi().await.unwrap();
+    let mut received = Vec::new();
+    peer_recv.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received.len(), 100_000);
+    assert_eq!(received, pattern(100_000, 5));
+    writer.await.unwrap();
+    assert_eq!(stopped.await, Ok(None));
+}
+
+/// A stream limit meant as "unlimited" must not overflow the check of how
+/// far a peer's stream ids may skip ahead.
+#[switchy_async::test]
+async fn an_unbounded_stream_limit_does_not_overflow() {
+    let config = UpgradeConfig {
+        max_incoming_streams: u32::MAX,
+        ..UpgradeConfig::default()
+    };
+    let (dialer, acceptor) = sessions(NOISE, &config).await;
+    let echo = switchy_async::task::spawn(echo_once(acceptor.clone()));
+    let (mut send, mut recv) = dialer.open_bi().await.unwrap();
+    send.write_all(b"unbounded").await.unwrap();
+    send.finish().unwrap();
+    let mut echoed = Vec::new();
+    recv.read_to_end(&mut echoed).await.unwrap();
+    assert_eq!(echoed, b"unbounded");
+    echo.await.unwrap();
+    assert!(dialer.close_reason().is_none());
+    assert!(acceptor.close_reason().is_none());
+}
+
+/// Transport limits map onto the session's windows without growing them:
+/// the connection window is `receive_window`, the stream window
+/// `stream_receive_window`, never above the connection's.
+#[test]
+fn transport_limits_set_the_session_windows() {
+    let limits = switchy_p2p::TransportLimits {
+        receive_window: Some(1 << 20),
+        stream_receive_window: Some(1 << 22),
+        ..switchy_p2p::TransportLimits::default()
+    };
+    let config = UpgradeConfig::default().with_limits(&limits);
+    assert_eq!(config.connection_window, 1 << 20);
+    assert_eq!(config.stream_window, 1 << 20);
+    let limits = switchy_p2p::TransportLimits {
+        stream_receive_window: Some(64 * 1024),
+        ..switchy_p2p::TransportLimits::default()
+    };
+    let config = UpgradeConfig::default().with_limits(&limits);
+    assert_eq!(config.stream_window, 64 * 1024);
+    assert_eq!(
+        config.connection_window,
+        UpgradeConfig::default().connection_window
+    );
 }
 
 #[switchy_async::test]
@@ -901,7 +1031,10 @@ mod tcp {
                 pipe,
                 security,
                 route,
-            } = dialing.dial(&addr, PROTOCOL).await.unwrap()
+            } = dialing
+                .dial(&addr, PROTOCOL, &switchy_p2p::TransportLimits::default())
+                .await
+                .unwrap()
             else {
                 panic!("expected a pipe");
             };
@@ -944,7 +1077,10 @@ mod tcp {
 
         // A dial to nowhere fails at the dial stage.
         let nowhere = PeerAddr::new(acceptor_key().public());
-        let error = dialing.dial(&nowhere, PROTOCOL).await.unwrap_err();
+        let error = dialing
+            .dial(&nowhere, PROTOCOL, &switchy_p2p::TransportLimits::default())
+            .await
+            .unwrap_err();
         assert_eq!(error.stage, switchy_p2p::ConnectStage::Dial);
 
         dialer.close(0, b"");

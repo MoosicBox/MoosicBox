@@ -97,8 +97,15 @@ pub struct RoutePolicy {
     /// How often to re-score routes and look for new ones.
     pub interval: Duration,
     /// How long a replaced route may keep carrying its open streams before
-    /// it is closed.
-    pub drain: Duration,
+    /// it is closed; `None` keeps it until they are all finished, however
+    /// long that is (streams that last hours, an attach or a forward, keep
+    /// their route). Streams stay on the route they opened on: a consumer
+    /// that wants a long-lived stream on the new route reopens it when the
+    /// link reports [`crate::LinkEvent::RouteDraining`].
+    pub drain: Option<Duration>,
+    /// How long a link with no route left keeps trying to get one back (the
+    /// dialer redialing, the acceptor waiting for it) before it closes.
+    pub reconnect_window: Duration,
 }
 
 impl Default for RoutePolicy {
@@ -115,7 +122,8 @@ impl Default for RoutePolicy {
             min_improvement: 0.2,
             settle: Duration::from_secs(3),
             interval: Duration::from_secs(1),
-            drain: Duration::from_secs(120),
+            drain: Some(Duration::from_secs(120)),
+            reconnect_window: crate::link::RECONNECT_WINDOW,
         }
     }
 }

@@ -20,7 +20,7 @@ use switchy_async::task::{JoinHandle, spawn};
 use switchy_async::time::{Instant, sleep, timeout};
 use switchy_p2p::{
     CloseReason, ConnectError, ConnectStage, DatagramError, PeerAddr, PeerId, RouteInfo, RouteKind,
-    SecretKey,
+    SecretKey, TransportLimits,
 };
 
 use super::meter::Meter;
@@ -31,6 +31,24 @@ use super::wire::{AckStatus, Control, LinkId, VERSION};
 use super::{LinkEvent, LinkRoute};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
 use crate::policy::{Candidate, RoutePolicy};
+use crate::upgrade::UpgradeConfig;
+
+/// The prefix of what a link's channels name as their protocol to a backend
+/// that negotiates protocols itself (a QUIC ALPN).
+///
+/// The application's protocol follows it. A peer that does not speak links refuses it as
+/// an unknown protocol (so a caller can tell and fall back), and a peer
+/// that does tells link channels from raw ones on the same endpoint.
+pub const LINK_PROTOCOL_PREFIX: &[u8] = b"switchy-link/1:";
+
+/// The protocol a link for `protocol` uses on the wire of a backend that
+/// negotiates protocols itself.
+#[must_use]
+pub fn link_protocol(protocol: &[u8]) -> Vec<u8> {
+    let mut wire = LINK_PROTOCOL_PREFIX.to_vec();
+    wire.extend_from_slice(protocol);
+    wire
+}
 
 /// The close code of a route its link retired (replaced and drained, or not
 /// needed).
@@ -47,7 +65,8 @@ pub const LINK_LOST: u64 = 0x7377_636c_0002;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a link with no route left keeps trying to get one back (the
-/// dialer redialing, the acceptor waiting for it) before it closes.
+/// dialer redialing, the acceptor waiting for it) before it closes, by
+/// default ([`RoutePolicy::reconnect_window`]).
 pub const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
 
 /// The first wait between reconnect attempts; it doubles up to
@@ -85,17 +104,25 @@ pub struct Dialer {
     pub secret: SecretKey,
     /// The connector's backends.
     pub backends: Vec<Arc<dyn Backend>>,
+    /// Limits for the channels it dials.
+    pub limits: TransportLimits,
     /// The next channel generation.
     next_generation: AtomicU32,
 }
 
 impl Dialer {
     /// The dialer's context for a link to `addr`.
-    pub const fn new(addr: PeerAddr, secret: SecretKey, backends: Vec<Arc<dyn Backend>>) -> Self {
+    pub const fn new(
+        addr: PeerAddr,
+        secret: SecretKey,
+        backends: Vec<Arc<dyn Backend>>,
+        limits: TransportLimits,
+    ) -> Self {
         Self {
             addr,
             secret,
             backends,
+            limits,
             next_generation: AtomicU32::new(0),
         }
     }
@@ -114,15 +141,20 @@ pub struct Joined {
 }
 
 struct Route {
+    id: u32,
     backend: String,
     session: Arc<dyn Session>,
     counters: Arc<Counters>,
     outbox: Arc<Queue<Control>>,
     draining: Option<Instant>,
-    peer_drained: bool,
-    drained_sent: bool,
+    /// The acceptor's latest `Drained`: the streams it had opened and
+    /// accepted on the route then.
+    peer_drained: Option<(u64, u64)>,
+    /// What the acceptor's latest `Drained` said.
+    drained_sent: Option<(u64, u64)>,
     meter: Meter,
     info: RouteInfo,
+    paths: Vec<RouteInfo>,
     remote: (bool, Option<u64>),
     reported: Option<(bool, Option<u64>)>,
     datagram_pump: bool,
@@ -152,8 +184,10 @@ impl Route {
 
     fn report(&self, current: bool, now: Instant) -> LinkRoute {
         LinkRoute {
+            id: self.id,
             backend: self.backend.clone(),
             route: self.info.clone(),
+            paths: self.paths.clone(),
             current,
             draining: self.draining.is_some(),
             throughput: self.throughput(),
@@ -174,24 +208,29 @@ impl Route {
     }
 }
 
-/// The route a session reports: the one it sends on, else its first, else
-/// one named after the backend.
-fn route_info(backend: &str, session: &dyn Session) -> RouteInfo {
-    let mut routes = session.routes();
-    let index = routes.iter().position(|route| route.selected).unwrap_or(0);
-    if index < routes.len() {
-        routes.swap_remove(index)
-    } else {
-        RouteInfo {
-            kind: RouteKind::Other {
-                kind: backend.to_string(),
-            },
-            remote: String::new(),
-            rtt: None,
-            selected: true,
-            stats: None,
-        }
-    }
+/// The route a session reports (the one it sends on, else a direct one,
+/// else its first, else one named after the backend), and all its paths.
+fn route_info(backend: &str, session: &dyn Session) -> (RouteInfo, Vec<RouteInfo>) {
+    let routes = session.routes();
+    let index = routes
+        .iter()
+        .position(|route| route.selected)
+        .or_else(|| {
+            routes
+                .iter()
+                .position(|route| route.kind == RouteKind::Direct)
+        })
+        .unwrap_or(0);
+    let info = routes.get(index).cloned().unwrap_or_else(|| RouteInfo {
+        kind: RouteKind::Other {
+            kind: backend.to_string(),
+        },
+        remote: String::new(),
+        rtt: None,
+        selected: true,
+        stats: None,
+    });
+    (info, routes)
 }
 
 #[derive(Default)]
@@ -226,6 +265,7 @@ struct Effects {
 /// A link's shared state.
 pub struct LinkInner {
     pub(super) id: LinkId,
+    pub(super) stable_id: u64,
     pub(super) peer: PeerId,
     pub(super) protocol: Vec<u8>,
     policy: RoutePolicy,
@@ -234,7 +274,7 @@ pub struct LinkInner {
     changed: watch::Sender<u64>,
     closed: watch::Sender<Option<CloseReason>>,
     events: Queue<LinkEvent>,
-    incoming: Queue<(BoxSendStream, BoxRecvStream)>,
+    incoming: Queue<(u32, BoxSendStream, BoxRecvStream)>,
     datagrams: Queue<Vec<u8>>,
     datagrams_wanted: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -245,6 +285,7 @@ impl LinkInner {
     /// A link with no routes yet; the dialer's when `dialer` is given.
     pub fn new(
         id: LinkId,
+        stable_id: u64,
         peer: PeerId,
         protocol: Vec<u8>,
         policy: RoutePolicy,
@@ -253,6 +294,7 @@ impl LinkInner {
     ) -> Arc<Self> {
         let inner = Arc::new(Self {
             id,
+            stable_id,
             peer,
             protocol,
             policy,
@@ -376,17 +418,19 @@ impl LinkInner {
             }
             let counters = Arc::new(Counters::default());
             let outbox = Arc::new(Queue::new(None));
-            let info = route_info(&backend, session.as_ref());
+            let (info, paths) = route_info(&backend, session.as_ref());
             let mut route = Route {
+                id: generation,
                 backend,
                 session: session.clone(),
                 counters: counters.clone(),
                 outbox: outbox.clone(),
                 draining: None,
-                peer_drained: false,
-                drained_sent: false,
+                peer_drained: None,
+                drained_sent: None,
                 meter: Meter::default(),
                 info,
+                paths,
                 remote: (false, None),
                 reported: None,
                 datagram_pump: false,
@@ -506,8 +550,9 @@ impl LinkInner {
                     let Some(inner) = weak.upgrade() else {
                         return;
                     };
-                    let stream = Reservation::new(&counters).wrap(send, recv);
-                    if !inner.incoming.push(stream) {
+                    counters.accepted.fetch_add(1, Ordering::AcqRel);
+                    let (send, recv) = Reservation::new(&counters).wrap(send, recv);
+                    if !inner.incoming.push((generation, send, recv)) {
                         return;
                     }
                 }
@@ -630,8 +675,13 @@ impl LinkInner {
                     }
                 }
                 Control::Draining if !self.is_dialer() => {
-                    if let Some(route) = state.routes.get_mut(&generation) {
-                        route.draining.get_or_insert(now);
+                    if let Some(route) = state.routes.get_mut(&generation)
+                        && route.draining.is_none()
+                    {
+                        route.draining = Some(now);
+                        effects.events.push(LinkEvent::RouteDraining {
+                            route: route.report(false, now),
+                        });
                     }
                     if state.current == Some(generation)
                         && let Some((next, _)) = self.best(&state, Some(generation), now)
@@ -640,9 +690,9 @@ impl LinkInner {
                     }
                     self.check_drained(&mut state);
                 }
-                Control::Drained if self.is_dialer() => {
+                Control::Drained { opened, accepted } if self.is_dialer() => {
                     if let Some(route) = state.routes.get_mut(&generation) {
-                        route.peer_drained = true;
+                        route.peer_drained = Some((opened, accepted));
                     }
                     self.retire_drained(&mut state, now, &mut effects);
                 }
@@ -661,24 +711,34 @@ impl LinkInner {
     }
 
     /// The acceptor tells the dialer when a draining route has no streams
-    /// left.
+    /// left, with how many it opened and accepted there; again whenever
+    /// those counts change (a stream it had not seen yet arrived and
+    /// finished).
     fn check_drained(&self, state: &mut State) {
         if self.is_dialer() {
             return;
         }
         for route in state.routes.values_mut() {
-            if route.draining.is_some()
-                && !route.drained_sent
-                && route.counters.open.load(Ordering::Acquire) == 0
-            {
-                route.drained_sent = true;
-                route.send(Control::Drained);
+            if route.draining.is_none() || route.counters.open.load(Ordering::Acquire) != 0 {
+                continue;
+            }
+            let counts = (
+                route.counters.opened.load(Ordering::Acquire),
+                route.counters.accepted.load(Ordering::Acquire),
+            );
+            if route.drained_sent != Some(counts) {
+                route.drained_sent = Some(counts);
+                route.send(Control::Drained {
+                    opened: counts.0,
+                    accepted: counts.1,
+                });
             }
         }
     }
 
     /// The dialer closes draining routes whose streams are all done on both
-    /// sides, or whose drain time is up.
+    /// sides (the acceptor's latest `Drained` accounts for every stream this
+    /// side opened and accepted there), or whose drain time is up.
     fn retire_drained(&self, state: &mut State, now: Instant, effects: &mut Effects) {
         if !self.is_dialer() {
             return;
@@ -688,8 +748,16 @@ impl LinkInner {
             .iter()
             .filter(|(_, route)| {
                 route.draining.is_some_and(|since| {
-                    (route.peer_drained && route.counters.open.load(Ordering::Acquire) == 0)
-                        || now.duration_since(since) >= self.policy.drain
+                    let counters = &route.counters;
+                    let both_done = route.peer_drained.is_some_and(|(opened, accepted)| {
+                        accepted == counters.opened.load(Ordering::Acquire)
+                            && opened == counters.accepted.load(Ordering::Acquire)
+                    }) && counters.open.load(Ordering::Acquire) == 0;
+                    both_done
+                        || self
+                            .policy
+                            .drain
+                            .is_some_and(|drain| now.duration_since(since) >= drain)
                 })
             })
             .map(|(id, _)| *id)
@@ -719,7 +787,7 @@ impl LinkInner {
                 return;
             }
             for route in state.routes.values_mut() {
-                route.info = route_info(&route.backend, route.session.as_ref());
+                (route.info, route.paths) = route_info(&route.backend, route.session.as_ref());
                 route.meter.sample(now, &route.info, &route.counters);
                 let report = (route.meter.is_throttled(now), route.meter.throughput());
                 if route.reported != Some(report) {
@@ -787,7 +855,15 @@ impl LinkInner {
                         .routes
                         .get(&current)
                         .map(|route| route.report(false, now));
-                    self.make_current(state, best, from, now, effects);
+                    self.make_current(state, best, from.clone(), now, effects);
+                    if let Some(route) = from {
+                        effects.events.push(LinkEvent::RouteDraining {
+                            route: LinkRoute {
+                                draining: true,
+                                ..route
+                            },
+                        });
+                    }
                 }
             }
             _ => state.challenger = Some((best, now)),
@@ -859,13 +935,19 @@ impl LinkInner {
 
     /// The link has no route left: the dialer redials with backoff, the
     /// acceptor waits for it; either closes the link when nothing comes back
-    /// within [`RECONNECT_WINDOW`].
+    /// within the policy's [`RoutePolicy::reconnect_window`].
+    ///
+    /// Every channel a redial brings up joins the link (the first as its
+    /// current route, later ones as standbys or closed as redundant with
+    /// [`ROUTE_RETIRED`]): none is dropped, which would close it with code 0
+    /// and make the peer close the whole link.
     fn start_reconnect(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let dialer = self.dialer.clone();
+        let window = self.policy.reconnect_window;
         let (id, protocol) = (self.id, self.protocol.clone());
         let task = spawn(async move {
-            let deadline = Instant::now() + RECONNECT_WINDOW;
+            let deadline = Instant::now() + window;
             let mut backoff = RECONNECT_BACKOFF_MIN;
             loop {
                 if let Some(dialer) = &dialer {
@@ -875,29 +957,42 @@ impl LinkInner {
                         .filter(|backend| backend.can_reach(&dialer.addr))
                         .cloned()
                         .collect();
-                    let results = Arc::new(Queue::new(None));
+                    let done = Arc::new(Queue::new(None));
                     for backend in &reachable {
-                        let (dialer, backend, results, protocol) = (
+                        let (dialer, backend, done, protocol, weak) = (
                             dialer.clone(),
                             backend.clone(),
-                            results.clone(),
+                            done.clone(),
                             protocol.clone(),
+                            weak.clone(),
                         );
+                        // Detached: a dial that finishes after the link is
+                        // back still hands its channel to the link.
                         spawn(async move {
-                            results
-                                .push(dial_channel(&dialer, &backend, id, &protocol, false).await);
+                            let result =
+                                dial_channel(&dialer, &backend, id, &protocol, false).await;
+                            match (result, weak.upgrade()) {
+                                (Ok(joined), Some(inner)) => {
+                                    inner.add_route(joined);
+                                }
+                                (Ok(joined), None) => {
+                                    joined.session.close(ROUTE_RETIRED, b"link closed");
+                                }
+                                (Err(error), _) => log::debug!(
+                                    "link reconnect via {} failed: {error}",
+                                    backend.name()
+                                ),
+                            }
+                            done.push(());
                         });
                     }
                     for _ in 0..reachable.len() {
-                        let Some(result) = results.pop().await else {
+                        if done.pop().await.is_none() {
                             break;
-                        };
+                        }
                         let Some(inner) = weak.upgrade() else {
                             return;
                         };
-                        if let Ok(joined) = result {
-                            inner.add_route(joined);
-                        }
                         if lock(&inner.state).current.is_some() {
                             break;
                         }
@@ -919,7 +1014,7 @@ impl LinkInner {
                         .clone()
                         .unwrap_or(CloseReason::TimedOut);
                     log::debug!(
-                        "link {}: no route came back within {RECONNECT_WINDOW:?}",
+                        "link {}: no route came back within {window:?}",
                         inner.peer.fmt_short()
                     );
                     inner.close(reason, LINK_LOST, b"no route left");
@@ -970,8 +1065,10 @@ impl LinkInner {
     }
 
     /// Open a stream on the current route, waiting for one while the link
-    /// has none.
-    pub async fn open_bi(self: &Arc<Self>) -> Result<(BoxSendStream, BoxRecvStream), CloseReason> {
+    /// has none; with the route's id.
+    pub async fn open_bi(
+        self: &Arc<Self>,
+    ) -> Result<(u32, BoxSendStream, BoxRecvStream), CloseReason> {
         loop {
             let mut changed = self.changed.subscribe();
             let target = {
@@ -980,18 +1077,26 @@ impl LinkInner {
                     return Err(reason.clone());
                 }
                 state.current.and_then(|id| {
-                    state
-                        .routes
-                        .get(&id)
-                        .map(|route| (id, route.session.clone(), Reservation::new(&route.counters)))
+                    state.routes.get(&id).map(|route| {
+                        (
+                            id,
+                            route.session.clone(),
+                            route.counters.clone(),
+                            Reservation::new(&route.counters),
+                        )
+                    })
                 })
             };
-            let Some((id, session, reservation)) = target else {
+            let Some((id, session, counters, reservation)) = target else {
                 let _ = changed.changed().await;
                 continue;
             };
             match session.open_bi().await {
-                Ok((send, recv)) => return Ok(reservation.wrap(send, recv)),
+                Ok((send, recv)) => {
+                    counters.opened.fetch_add(1, Ordering::AcqRel);
+                    let (send, recv) = reservation.wrap(send, recv);
+                    return Ok((id, send, recv));
+                }
                 Err(reason) => {
                     drop(reservation);
                     self.on_route_closed(id, reason);
@@ -1000,8 +1105,8 @@ impl LinkInner {
         }
     }
 
-    /// The next stream the peer opened, on any route.
-    pub async fn accept_bi(&self) -> Result<(BoxSendStream, BoxRecvStream), CloseReason> {
+    /// The next stream the peer opened, on any route; with the route's id.
+    pub async fn accept_bi(&self) -> Result<(u32, BoxSendStream, BoxRecvStream), CloseReason> {
         self.incoming
             .pop()
             .await
@@ -1126,21 +1231,26 @@ pub async fn dial_channel(
     may_create: bool,
 ) -> Result<Joined, ConnectError> {
     let generation = dialer.next_generation.fetch_add(1, Ordering::Relaxed);
-    let channel = backend.dial(&dialer.addr, protocol).await?;
+    let channel = backend
+        .dial(&dialer.addr, &link_protocol(protocol), &dialer.limits)
+        .await?;
     let session: Arc<dyn Session> = match channel {
         Channel::Session(session) => Arc::from(session),
+        // A pipe's handshake is the connector's own: it carries links only,
+        // so it names the application's protocol.
         Channel::Pipe {
             pipe,
             security,
             route,
         } => Arc::from(
-            crate::upgrade::dial(
+            crate::upgrade::dial_with(
                 pipe,
                 security,
                 route,
                 &dialer.secret,
                 dialer.addr.id,
                 protocol,
+                &UpgradeConfig::default().with_limits(&dialer.limits),
             )
             .await?,
         ),
@@ -1175,6 +1285,10 @@ pub async fn dial_channel(
             Ok(Some(Control::Ack(AckStatus::Accepted))) => Ok((send, recv)),
             Ok(Some(Control::Ack(AckStatus::UnknownLink))) => Err(ConnectError::handshake(
                 "the peer no longer has this link",
+                None,
+            )),
+            Ok(Some(Control::Ack(AckStatus::Busy))) => Err(ConnectError::handshake(
+                "the peer has too many new links waiting",
                 None,
             )),
             Ok(Some(Control::Ack(AckStatus::UnsupportedVersion))) => Err(ConnectError::handshake(

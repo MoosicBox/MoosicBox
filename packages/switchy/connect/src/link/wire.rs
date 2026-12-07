@@ -42,6 +42,8 @@ pub enum AckStatus {
     UnknownLink,
     /// The acceptor speaks no version the dialer does.
     UnsupportedVersion,
+    /// The acceptor has too many new links waiting to be accepted.
+    Busy,
 }
 
 impl AckStatus {
@@ -50,6 +52,7 @@ impl AckStatus {
             Self::Accepted => 0,
             Self::UnknownLink => 1,
             Self::UnsupportedVersion => 2,
+            Self::Busy => 3,
         }
     }
 
@@ -57,6 +60,7 @@ impl AckStatus {
         match byte {
             0 => Self::Accepted,
             1 => Self::UnknownLink,
+            3 => Self::Busy,
             _ => Self::UnsupportedVersion,
         }
     }
@@ -84,8 +88,18 @@ pub enum Control {
     Current,
     /// The dialer retired this channel: open no new streams on it.
     Draining,
-    /// The acceptor has no streams left open on this (draining) channel.
-    Drained,
+    /// The acceptor has no streams left open on this (draining) channel,
+    /// having opened `opened` streams on it and accepted `accepted`. The
+    /// dialer retires the channel only when those match what it accepted
+    /// and opened: a stream the acceptor had not seen yet (its first bytes
+    /// still in flight) keeps the channel open, and the acceptor sends a new
+    /// `Drained` once it has seen and finished it.
+    Drained {
+        /// Streams the acceptor opened on the channel.
+        opened: u64,
+        /// Streams the acceptor accepted on the channel.
+        accepted: u64,
+    },
     /// The sender's measurements of this channel.
     Report {
         /// Whether the sender detected throttling on it.
@@ -121,7 +135,11 @@ impl Control {
             }
             Self::Current => body.push(CURRENT),
             Self::Draining => body.push(DRAINING),
-            Self::Drained => body.push(DRAINED),
+            Self::Drained { opened, accepted } => {
+                body.push(DRAINED);
+                body.extend_from_slice(&opened.to_be_bytes());
+                body.extend_from_slice(&accepted.to_be_bytes());
+            }
             Self::Report {
                 throttled,
                 throughput,
@@ -179,7 +197,19 @@ impl Control {
             ACK => Self::Ack(AckStatus::from_byte(*rest.first().ok_or_else(malformed)?)),
             CURRENT => Self::Current,
             DRAINING => Self::Draining,
-            DRAINED => Self::Drained,
+            DRAINED => {
+                if rest.len() < 16 {
+                    return Err(malformed());
+                }
+                let mut opened = [0; 8];
+                opened.copy_from_slice(&rest[..8]);
+                let mut accepted = [0; 8];
+                accepted.copy_from_slice(&rest[8..16]);
+                Self::Drained {
+                    opened: u64::from_be_bytes(opened),
+                    accepted: u64::from_be_bytes(accepted),
+                }
+            }
             REPORT => {
                 if rest.len() < 9 {
                     return Err(malformed());
@@ -247,9 +277,13 @@ mod tests {
             Control::Ack(AckStatus::Accepted),
             Control::Ack(AckStatus::UnknownLink),
             Control::Ack(AckStatus::UnsupportedVersion),
+            Control::Ack(AckStatus::Busy),
             Control::Current,
             Control::Draining,
-            Control::Drained,
+            Control::Drained {
+                opened: 3,
+                accepted: u64::MAX - 1,
+            },
             Control::Report {
                 throttled: true,
                 throughput: Some(12_345),

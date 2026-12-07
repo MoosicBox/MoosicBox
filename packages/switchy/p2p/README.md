@@ -18,9 +18,14 @@ same on every backend.
 
 ## Cargo Features
 
-- `default` = `["simulator"]`
+- `default` = `[]`
 - `simulator`: `switchy_p2p::simulator`, a backend over `switchy_network`, the
-  deterministic simulated network of switchy simulations.
+  deterministic simulated network of switchy simulations. For tests and
+  simulations only: it turns on `switchy_random/simulator`, which makes every
+  key and nonce in the build come from the simulation's seeded generator.
+- `serde`: `Serialize`/`Deserialize` for `PeerId` (hex text in human-readable
+  formats, 32 bytes otherwise, as iroh's keys) and `SecretKey`. `PeerId` also
+  parses iroh's base32 text.
 - `test-utils`: `switchy_p2p::conformance`, the test suite every backend
   passes, generic over any `Endpoint`.
 - `iroh`: `switchy_p2p::iroh`, the iroh backend. `IrohEndpoint` implements the
@@ -45,7 +50,9 @@ connections run a small transport of their own:
   selective acknowledgements, loss detection, retransmission timers and a
   congestion window;
 - streams as frames on that sequence, each with its own receive window
-  (`TransportLimits::receive_window`), and a limit on concurrent streams
+  (`TransportLimits::stream_receive_window`, bounded by `receive_window`, as
+  the simulator has no connection-wide window of its own), and a limit on
+  concurrent streams
   (`TransportLimits::max_concurrent_bidi_streams`);
 - an idle timeout (`TransportLimits::max_idle_timeout`, closing with
   `CloseReason::TimedOut`), kept from firing on quiet connections by path

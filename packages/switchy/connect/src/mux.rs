@@ -22,8 +22,11 @@
 //!
 //! Flow control is credit based: a sender may have at most the receiver's
 //! window of unread bytes outstanding per stream, and its connection window
-//! across all of them. Credit comes back (WINDOW) as the application reads,
-//! so a stream nobody reads stalls alone while the others keep moving.
+//! across all of them. Credit comes back (WINDOW) as the application reads.
+//! A stream nobody reads stalls alone while its unread bytes fit in the
+//! connection window; enough unread streams to fill that window stall every
+//! stream of the session, as on QUIC (the connection window bounds what one
+//! session makes the receiver buffer).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::poll_fn;
@@ -38,7 +41,7 @@ use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 use switchy_async::task::JoinHandle;
 use switchy_async::time::Instant;
 use switchy_p2p::{
-    CloseReason, DatagramError, PeerId, RecvStream, RouteInfo, RouteStats, SendStream,
+    CloseReason, DatagramError, PeerId, RecvStream, RouteInfo, RouteStats, SendStream, Stopped,
 };
 
 use crate::backend::{BoxRecvStream, BoxSendStream, Session};
@@ -140,7 +143,9 @@ struct Stream {
     peer_stopped: Option<u64>,
     peer_done: bool,
     write_waker: Option<Waker>,
-    stopped_waker: Option<Waker>,
+    stopped_wakers: Wakers,
+    /// Detached `stopped` futures watching it; it is kept while any are.
+    watchers: usize,
     send_handle: bool,
     /// The peer opened it.
     incoming: bool,
@@ -150,7 +155,7 @@ impl Stream {
     fn wake_all(&mut self) {
         wake(&mut self.read_waker);
         wake(&mut self.write_waker);
-        wake(&mut self.stopped_waker);
+        self.stopped_wakers.wake();
     }
 
     /// Whether the receiving side wants no more data.
@@ -562,14 +567,14 @@ impl Inner {
                 {
                     stream.peer_stopped = Some(code);
                     wake(&mut stream.write_waker);
-                    wake(&mut stream.stopped_waker);
+                    stream.stopped_wakers.wake();
                 }
             }
             DONE => {
                 body.end().ok_or_else(violation)?;
                 if let Some(stream) = self.stream(state, id)? {
                     stream.peer_done = true;
-                    wake(&mut stream.stopped_waker);
+                    stream.stopped_wakers.wake();
                 }
             }
             _ => {}
@@ -629,7 +634,7 @@ impl Inner {
             } else {
                 state.max_incoming_seen + 2
             };
-            if (id - first) / 2 >= self.max_incoming.max(1) * 2 {
+            if u64::from((id - first) / 2) >= u64::from(self.max_incoming.max(1)) * 2 {
                 return Err((PROTOCOL_VIOLATION, "stream id skips too far".into()));
             }
             state.max_incoming_seen = id;
@@ -665,7 +670,7 @@ impl Inner {
         let Some(stream) = state.streams.get(&id) else {
             return;
         };
-        if stream.send_handle || stream.recv_handle {
+        if stream.send_handle || stream.recv_handle || stream.watchers > 0 {
             return;
         }
         let stream = state.streams.remove(&id).expect("checked above");
@@ -688,7 +693,7 @@ impl Inner {
         (
             Box::pin(MuxSendStream {
                 inner: self.clone(),
-                _guard: guard.clone(),
+                guard: guard.clone(),
                 id,
             }),
             Box::pin(MuxRecvStream {
@@ -949,7 +954,7 @@ impl Session for MuxSession {
 /// A stream's sending half.
 struct MuxSendStream {
     inner: Arc<Inner>,
-    _guard: Arc<Guard>,
+    guard: Arc<Guard>,
     id: u32,
 }
 
@@ -1055,7 +1060,6 @@ impl AsyncWrite for MuxSendStream {
     }
 }
 
-#[async_trait]
 impl SendStream for MuxSendStream {
     fn finish(&mut self) -> io::Result<()> {
         let id = self.id;
@@ -1073,29 +1077,62 @@ impl SendStream for MuxSendStream {
         })
     }
 
-    async fn stopped(&mut self) -> Result<Option<u64>, CloseReason> {
-        let id = self.id;
-        poll_fn(|cx| {
-            let mut state = self.inner.lock();
-            let closed = state.closed.clone();
-            let stream = state
-                .streams
-                .get_mut(&id)
-                .expect("a held half keeps its stream");
-            let stopped = if let Some(code) = stream.peer_stopped {
-                Poll::Ready(Ok(Some(code)))
-            } else if stream.peer_done {
-                Poll::Ready(Ok(None))
-            } else if let Some(reason) = closed {
-                Poll::Ready(Err(reason))
-            } else {
-                register(&mut stream.stopped_waker, cx.waker());
-                Poll::Pending
-            };
-            drop(state);
-            stopped
+    fn stopped(&self) -> Stopped {
+        let mut state = self.inner.lock();
+        if let Some(stream) = state.streams.get_mut(&self.id) {
+            stream.watchers += 1;
+        }
+        drop(state);
+        Box::pin(StoppedWatch {
+            inner: self.inner.clone(),
+            _guard: self.guard.clone(),
+            id: self.id,
         })
-        .await
+    }
+}
+
+/// A detached [`SendStream::stopped`] future: it keeps its stream's state
+/// (not the stream) until it is dropped.
+struct StoppedWatch {
+    inner: Arc<Inner>,
+    _guard: Arc<Guard>,
+    id: u32,
+}
+
+impl Future for StoppedWatch {
+    type Output = Result<Option<u64>, CloseReason>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = self.inner.lock();
+        let closed = state.closed.clone();
+        let poll = match state.streams.get_mut(&self.id) {
+            None => Poll::Ready(Err(closed.unwrap_or(CloseReason::LocallyClosed))),
+            Some(stream) => {
+                if let Some(code) = stream.peer_stopped {
+                    Poll::Ready(Ok(Some(code)))
+                } else if stream.peer_done {
+                    Poll::Ready(Ok(None))
+                } else if let Some(reason) = closed {
+                    Poll::Ready(Err(reason))
+                } else {
+                    stream.stopped_wakers.register(cx.waker());
+                    Poll::Pending
+                }
+            }
+        };
+        drop(state);
+        poll
+    }
+}
+
+impl Drop for StoppedWatch {
+    fn drop(&mut self) {
+        let mut state = self.inner.lock();
+        if let Some(stream) = state.streams.get_mut(&self.id) {
+            stream.watchers = stream.watchers.saturating_sub(1);
+        }
+        Inner::release(&mut state, self.id, self.inner.connection_window);
+        drop(state);
     }
 }
 

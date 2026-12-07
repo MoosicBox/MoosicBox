@@ -2,7 +2,7 @@
 //! and closing the connector closes them all.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use switchy_p2p::{CloseReason, PeerId};
@@ -11,6 +11,17 @@ use super::Link;
 use super::core::LinkInner;
 use super::queue::Queue;
 use super::wire::LinkId;
+use crate::backend::Session;
+
+/// The most new links peers opened that may wait for
+/// [`crate::Connector::accept`]; a peer asking for another is refused (it
+/// sees the link refused as busy) until the application takes some.
+pub const MAX_PENDING_LINKS: usize = 64;
+
+/// The most raw sessions (channels for a protocol that is not a link one,
+/// see [`crate::Connector::set_raw_protocols`]) that may wait for
+/// [`crate::Connector::accept_raw`]; more are closed at once.
+pub const MAX_PENDING_RAW: usize = 64;
 
 /// What names a link: the peer, the protocol, its id, and whether this side
 /// dialed it (a host linked to itself has both sides of one link).
@@ -21,7 +32,10 @@ pub struct Registry {
     links: Mutex<BTreeMap<LinkKey, Weak<LinkInner>>>,
     /// New links peers opened, for [`crate::Connector::accept`].
     pub incoming: Queue<Link>,
+    /// Raw sessions, for [`crate::Connector::accept_raw`].
+    pub raw: Queue<Box<dyn Session>>,
     closed: AtomicBool,
+    next_stable_id: AtomicU64,
 }
 
 impl Registry {
@@ -31,8 +45,15 @@ impl Registry {
         Self {
             links: Mutex::new(BTreeMap::new()),
             incoming: Queue::new(None),
+            raw: Queue::new(None),
             closed: AtomicBool::new(false),
+            next_stable_id: AtomicU64::new(1),
         }
+    }
+
+    /// A new link's id, unique within this connector.
+    pub fn next_stable_id(&self) -> u64 {
+        self.next_stable_id.fetch_add(1, Ordering::Relaxed)
     }
 
     fn links(&self) -> MutexGuard<'_, BTreeMap<LinkKey, Weak<LinkInner>>> {
@@ -97,6 +118,7 @@ impl Registry {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.incoming.close();
+        self.raw.close();
         let links: Vec<Arc<LinkInner>> = self.links().values().filter_map(Weak::upgrade).collect();
         for link in links {
             link.close(CloseReason::LocallyClosed, 0, b"connector closed");

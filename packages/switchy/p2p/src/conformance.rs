@@ -355,6 +355,62 @@ async fn futures_join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output
     )
 }
 
+/// `stopped` returns a future that owns what it needs.
+///
+/// Taken before any write, it resolves after another task wrote, finished
+/// and dropped the stream; taken while the stream is held, it sees the
+/// peer's stop code.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn stopped_outlives_its_stream<H: Harness>(harness: &H) {
+    const SIZE: usize = 256 * 1024;
+    let (_a, _b, dialed, accepted) = connected(harness).await;
+
+    let (mut send, _recv) = within("open_bi", dialed.open_bi()).await.expect("open_bi");
+    let stopped = send.stopped();
+    let writer = switchy_async::task::spawn(async move {
+        send.write_all(&pattern(3, SIZE)).await.expect("write");
+        send.finish().expect("finish");
+    });
+    let (_peer_send, mut peer_recv) = within("accept_bi", accepted.accept_bi())
+        .await
+        .expect("accept_bi");
+    let mut received = vec![];
+    within("read", peer_recv.read_to_end(&mut received))
+        .await
+        .expect("read");
+    assert!(
+        received == pattern(3, SIZE),
+        "the reader got corrupted data"
+    );
+    within("writer", writer).await.expect("writer task");
+    assert_eq!(
+        within("stopped after the stream was dropped", stopped).await,
+        Ok(None),
+        "a stopped future taken before writing did not see the stream read"
+    );
+
+    let (mut send, _recv) = within("open_bi", dialed.open_bi()).await.expect("open_bi");
+    send.write_all(b"z").await.expect("write");
+    let stopped = send.stopped();
+    let (_peer_send, mut peer_recv) = within("accept_bi", accepted.accept_bi())
+        .await
+        .expect("accept_bi");
+    let mut first = [0; 1];
+    within("read", peer_recv.read_exact(&mut first))
+        .await
+        .expect("read the first byte");
+    peer_recv.stop(11).expect("stop");
+    assert_eq!(
+        within("stopped while the stream is held", stopped).await,
+        Ok(Some(11)),
+        "a detached stopped future did not report the peer's code"
+    );
+    drop(send);
+}
+
 /// A reset's code reaches the peer's reader; a stop's code reaches the
 /// peer's writer and its `stopped`.
 ///
@@ -576,6 +632,7 @@ pub async fn run_all<H: Harness>(harness: &H) {
     large_transfer(harness).await;
     many_concurrent_streams(harness).await;
     reset_and_stop_codes(harness).await;
+    stopped_outlives_its_stream(harness).await;
     close_reaches_the_peer(harness).await;
     endpoint_close_ends_accept(harness).await;
     routes_are_reported(harness).await;

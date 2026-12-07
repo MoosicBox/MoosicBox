@@ -29,6 +29,7 @@ async-trait   = { workspace = true }
 ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
 hex           = { workspace = true, features = ["std"] }
 log           = { workspace = true }
+serde         = { workspace = true, optional = true }
 thiserror     = { workspace = true, features = ["std"] }
 
 # The iroh backend (`iroh` feature).
@@ -45,7 +46,9 @@ switchy_log = { workspace = true, optional = true }
 iroh-relay = { workspace = true, optional = true, features = ["server"] }
 
 [features]
-default = ["simulator"]
+# Never `simulator`: it makes switchy_random's secure bytes (every key and
+# nonce in the build) come from the simulation's seeded generator.
+default = []
 
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
@@ -60,7 +63,12 @@ fail-on-warnings = [
 # never in a simulation.
 iroh = ["dep:bytes", "dep:iroh", "dep:switchy_log"]
 
-# The simulated backend, over switchy_network.
+# `Serialize`/`Deserialize` for `PeerId` and `SecretKey`, in iroh's formats.
+serde = ["dep:serde", "ed25519-dalek/serde"]
+
+# The simulated backend, over switchy_network. For tests and simulations
+# only: it switches switchy_random to the simulation's generator for the
+# whole build.
 simulator = [
     "dep:switchy_network",
     "dep:switchy_simulation",
@@ -78,6 +86,7 @@ iroh-test-relay = ["dep:iroh-relay", "iroh", "test-utils"]
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
+serde_json        = { workspace = true, features = ["std"] }
 switchy_async     = { workspace = true, features = ["macros", "tokio"] }
 switchy_time      = { workspace = true }
 test-log          = { workspace = true }

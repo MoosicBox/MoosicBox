@@ -1,15 +1,16 @@
 //! Upgrade a byte pipe into a [`Session`]: prove both identities, agree on
-//! a protocol, encrypt (unless the pipe already is), and multiplex streams.
+//! a protocol, encrypt (unless the pipe already is, end to end, with a
+//! channel binding), and multiplex streams.
 //!
 //! # The handshake
 //!
 //! Both sides first send a 6-byte prelude: the magic `SWCN`, the handshake
 //! version ([`VERSION`]) and the mode (0: Noise, 1: the pipe is already
-//! encrypted). Everything after it is records (a big-endian `u16` length and
+//! encrypted and bound, [`PipeSecurity::skips_noise`]). Everything after it is records (a big-endian `u16` length and
 //! that many bytes), bounded by [`MAX_HANDSHAKE_RECORD`] until the session
 //! starts.
 //!
-//! **Noise** (the pipe is not encrypted): `Noise_XX_25519_ChaChaPoly_BLAKE2s`,
+//! **Noise** (any pipe without a channel binding): `Noise_XX_25519_ChaChaPoly_BLAKE2s`,
 //! the dialer initiating, with a fresh X25519 static key per session. As in
 //! libp2p-noise, each side binds its identity to that key: the acceptor's
 //! second message and the dialer's third carry the sender's Ed25519
@@ -17,10 +18,14 @@
 //! Noise static public key. The dialer's third message also names the
 //! protocol. Every record after the handshake is a Noise transport message.
 //!
-//! **Already encrypted**: no Noise, but identities are still proven. The
-//! dialer sends a fresh nonce, its id and the protocol; the acceptor answers
-//! with its nonce, its id and its signature of the transcript (both nonces,
-//! both ids, the protocol); the dialer answers with its own signature of it.
+//! **Already encrypted and bound**: no Noise, but identities are still
+//! proven, over the pipe's channel binding. The dialer sends a fresh nonce,
+//! its id and the protocol; the acceptor answers with its nonce, its id and
+//! its signature of the transcript (the channel binding, both nonces, both
+//! ids, the protocol); the dialer answers with its own signature of it. The
+//! binding is what ties the proofs to this pipe: a party in the middle
+//! holding one pipe to each side has two different bindings, so the
+//! signatures it relays do not verify.
 //!
 //! Either way, the acceptor ends the handshake with a verdict: accepted, or
 //! refused with a code (`NO_APPLICATION_PROTOCOL` when it accepts no such
@@ -90,7 +95,11 @@ pub struct UpgradeConfig {
     pub idle_timeout: Option<Duration>,
     /// Bytes the peer may send on one stream before it is read.
     pub stream_window: u32,
-    /// Bytes the peer may send across all streams before they are read.
+    /// Bytes the peer may send across all streams before they are read: the
+    /// most one session makes this side buffer. Unread bytes count against
+    /// it until they are read, so streams nobody reads can together use it
+    /// up and stall every stream of the session (as on QUIC); keep it well
+    /// above `stream_window` times the streams that may go unread.
     pub connection_window: u32,
     /// Streams the peer may have open at once; more are refused (reset with
     /// `STREAM_REFUSED`, 2).
@@ -111,7 +120,10 @@ impl Default for UpgradeConfig {
 }
 
 impl UpgradeConfig {
-    /// This configuration with `limits` applied (unset ones keep theirs).
+    /// This configuration with `limits` applied (unset ones keep theirs):
+    /// [`TransportLimits::receive_window`] is the connection window,
+    /// [`TransportLimits::stream_receive_window`] the stream window (at most
+    /// the connection window).
     #[must_use]
     pub fn with_limits(mut self, limits: &TransportLimits) -> Self {
         if let Some(idle) = limits.max_idle_timeout {
@@ -124,9 +136,13 @@ impl UpgradeConfig {
             self.max_incoming_streams = streams;
         }
         if let Some(window) = limits.receive_window {
-            self.stream_window = window;
-            self.connection_window = self.connection_window.max(window.saturating_mul(4));
+            self.connection_window = window;
         }
+        if let Some(window) = limits.stream_receive_window {
+            self.stream_window = window;
+        }
+        // One stream never gets more than the whole connection.
+        self.stream_window = self.stream_window.min(self.connection_window);
         self
     }
 }
@@ -213,8 +229,10 @@ pub async fn dial_with(
     };
     let handshake = async {
         channel.prelude(security).await?;
-        if security.encrypted {
-            channel.dial_authenticated(secret, peer, protocol).await?;
+        if let Some(binding) = security.channel_binding.filter(|_| security.skips_noise()) {
+            channel
+                .dial_authenticated(secret, peer, protocol, &binding)
+                .await?;
         } else {
             channel.dial_noise(secret, peer, protocol).await?;
         }
@@ -256,11 +274,12 @@ pub async fn accept_with(
     };
     let handshake = async {
         channel.prelude(security).await?;
-        let (peer, protocol) = if security.encrypted {
-            channel.accept_authenticated(secret).await?
-        } else {
-            channel.accept_noise(secret).await?
-        };
+        let (peer, protocol) =
+            if let Some(binding) = security.channel_binding.filter(|_| security.skips_noise()) {
+                channel.accept_authenticated(secret, &binding).await?
+            } else {
+                channel.accept_noise(secret).await?
+            };
         if !protocols.contains(&protocol) {
             let reason = b"no application protocol";
             let mut refusal = vec![REFUSED];
@@ -322,7 +341,7 @@ struct Handshake {
 
 impl Handshake {
     async fn prelude(&mut self, security: PipeSecurity) -> Result<(), ConnectError> {
-        let mode = if security.encrypted {
+        let mode = if security.skips_noise() {
             MODE_ENCRYPTED
         } else {
             MODE_NOISE
@@ -506,6 +525,7 @@ impl Handshake {
         secret: &SecretKey,
         peer: PeerId,
         protocol: &[u8],
+        binding: &[u8; 32],
     ) -> Result<(), ConnectError> {
         let own = secret.public();
         let dialer_nonce = fresh_bytes::<NONCE_LENGTH>()?;
@@ -531,6 +551,7 @@ impl Handshake {
         }
         let transcript = transcript(
             b"acceptor",
+            binding,
             &dialer_nonce,
             acceptor_nonce,
             own,
@@ -547,6 +568,7 @@ impl Handshake {
     async fn accept_authenticated(
         &mut self,
         secret: &SecretKey,
+        binding: &[u8; 32],
     ) -> Result<(PeerId, Vec<u8>), ConnectError> {
         let own = secret.public();
         let hello = self.receive().await?;
@@ -561,6 +583,7 @@ impl Handshake {
         let acceptor_nonce = fresh_bytes::<NONCE_LENGTH>()?;
         let transcript = transcript(
             b"acceptor",
+            binding,
             dialer_nonce,
             &acceptor_nonce,
             peer,
@@ -583,11 +606,13 @@ impl Handshake {
     }
 }
 
-/// `prefix || role || dialer nonce || acceptor nonce || dialer id ||
-/// acceptor id || protocol length || protocol`; the role is replaced for the
-/// dialer's signature, so neither signature can stand in for the other.
+/// `prefix || role || channel binding || dialer nonce || acceptor nonce ||
+/// dialer id || acceptor id || protocol length || protocol`; the role is
+/// replaced for the dialer's signature, so neither signature can stand in
+/// for the other.
 fn transcript(
     role: &[u8],
+    binding: &[u8; 32],
     dialer_nonce: &[u8],
     acceptor_nonce: &[u8],
     dialer: PeerId,
@@ -596,6 +621,7 @@ fn transcript(
 ) -> Vec<u8> {
     let mut transcript = AUTH_PREFIX.to_vec();
     transcript.extend_from_slice(role);
+    transcript.extend_from_slice(binding);
     transcript.extend_from_slice(dialer_nonce);
     transcript.extend_from_slice(acceptor_nonce);
     transcript.extend_from_slice(dialer.as_bytes());

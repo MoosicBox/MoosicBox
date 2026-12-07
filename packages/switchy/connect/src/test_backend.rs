@@ -19,7 +19,7 @@ use switchy_async::sync::watch;
 use switchy_async::time::{Sleep, sleep};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, DatagramError, PeerAddr, PeerId, RecvStream, RouteInfo,
-    RouteKind, RouteStats, SendStream,
+    RouteKind, RouteStats, SendStream, Stopped, TransportLimits,
 };
 
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
@@ -323,7 +323,6 @@ impl AsyncWrite for FakeSend {
     }
 }
 
-#[async_trait]
 impl SendStream for FakeSend {
     fn finish(&mut self) -> io::Result<()> {
         let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -337,8 +336,8 @@ impl SendStream for FakeSend {
         self.finish()
     }
 
-    async fn stopped(&mut self) -> Result<Option<u64>, CloseReason> {
-        Ok(None)
+    fn stopped(&self) -> Stopped {
+        Box::pin(std::future::ready(Ok(None)))
     }
 }
 
@@ -464,7 +463,12 @@ impl Backend for FakeBackend {
         }]
     }
 
-    async fn dial(&self, addr: &PeerAddr, protocol: &[u8]) -> Result<Channel, ConnectError> {
+    async fn dial(
+        &self,
+        addr: &PeerAddr,
+        protocol: &[u8],
+        _limits: &TransportLimits,
+    ) -> Result<Channel, ConnectError> {
         let delay = *lock(&self.delay);
         if !delay.is_zero() {
             sleep(delay).await;

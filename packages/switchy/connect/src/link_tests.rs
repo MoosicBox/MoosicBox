@@ -10,8 +10,12 @@ use switchy_async::task::spawn;
 use switchy_async::time::{Instant, sleep, timeout};
 use switchy_p2p::{CloseReason, RouteKind, SecretKey};
 
-use crate::backend::Backend;
-use crate::link::{Connector, ConnectorConfig, Link, LinkEvent, RECONNECT_WINDOW};
+use switchy_p2p::TransportLimits;
+
+use crate::backend::{Backend, Channel};
+use crate::link::{
+    Connector, ConnectorConfig, Link, LinkEvent, MAX_PENDING_LINKS, RECONNECT_WINDOW,
+};
 use crate::policy::{Criterion, RoutePolicy};
 use crate::test_backend::{Clock, FakeBackend, FakeNet, RouteSpec};
 
@@ -323,9 +327,10 @@ async fn an_open_stream_finishes_on_its_route_across_a_switch() {
         &[("direct", 500)],
     );
     let (link, accepted) = connect(&a, &b).await;
-    let (mut send, mut recv) = link.open_bi().await.unwrap();
+    let (route, mut send, mut recv) = link.open_bi_routed().await.unwrap();
     send.write_all(b"before").await.unwrap();
-    let (mut peer_send, mut peer_recv) = accepted.accept_bi().await.unwrap();
+    let (peer_route, mut peer_send, mut peer_recv) = accepted.accept_bi_routed().await.unwrap();
+    assert_eq!(route, peer_route, "both sides name the route alike");
     let mut buffer = [0; 6];
     peer_recv.read_exact(&mut buffer).await.unwrap();
     assert_eq!(&buffer, b"before");
@@ -334,6 +339,23 @@ async fn an_open_stream_finishes_on_its_route_across_a_switch() {
         .await
         .expect("a switch");
     assert_eq!(switched.1, "direct");
+    // Consumers with long-lived streams learn which route to leave.
+    match event_within(&link, Duration::from_secs(1)).await {
+        Some(LinkEvent::RouteDraining { route: draining }) => {
+            assert_eq!(draining.id, route);
+            assert_eq!(draining.backend, "relay");
+            assert!(draining.draining);
+        }
+        other => panic!("expected the relay to drain, got {other:?}"),
+    }
+    let peer_draining = loop {
+        match event_within(&accepted, Duration::from_secs(5)).await {
+            Some(LinkEvent::RouteDraining { route }) => break route,
+            Some(_) => {}
+            None => panic!("the acceptor saw no route draining"),
+        }
+    };
+    assert_eq!(peer_draining.id, route);
     sleep(Duration::from_secs(2)).await;
     let relay = a.backend("relay").routes()[0].clone();
     assert!(
@@ -675,4 +697,109 @@ async fn the_connector_reports_every_backend_and_closes_everything() {
         .await
         .expect("the peer sees the close");
     assert!(a.connector.accept().await.is_none());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn links_report_their_ids_and_why_they_closed() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("direct", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let (first, _accepted) = connect(&a, &b).await;
+    let (second, _accepted_second) = connect(&a, &b).await;
+    assert_ne!(first.stable_id(), second.stable_id());
+    assert_eq!(first.stable_id(), first.clone().stable_id());
+    assert_eq!(first.close_reason(), None);
+    first.close(9, b"bye");
+    assert_eq!(first.close_reason(), Some(CloseReason::LocallyClosed));
+    assert_eq!(second.close_reason(), None);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn links_use_their_own_protocol_names_and_raw_ones_pass_through() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("direct", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    assert_eq!(link.protocol(), PROTOCOL);
+    assert_eq!(accepted.protocol(), PROTOCOL);
+    // A peer without links dialing the bare protocol is refused, as by an
+    // endpoint that does not speak it, so it can fall back.
+    let backend = a.backend("direct");
+    let bare = backend
+        .dial(&b.connector.addr(), PROTOCOL, &TransportLimits::default())
+        .await
+        .unwrap_err();
+    assert!(bare.is_no_application_protocol(), "{bare}");
+
+    // A raw protocol is handed over as it is.
+    b.connector.set_raw_protocols(vec![b"raw/1".to_vec()]);
+    let Channel::Session(raw) = backend
+        .dial(&b.connector.addr(), b"raw/1", &TransportLimits::default())
+        .await
+        .unwrap()
+    else {
+        panic!("a fake backend dials sessions");
+    };
+    let accepted_raw = timeout(Duration::from_secs(5), b.connector.accept_raw())
+        .await
+        .expect("a raw session in time")
+        .expect("a raw session");
+    assert_eq!(accepted_raw.protocol(), b"raw/1");
+    assert_eq!(accepted_raw.peer(), a.connector.id());
+    drop(raw);
+
+    // Protocols change at runtime: a link for a protocol no longer accepted
+    // fails, one newly accepted works.
+    b.connector.set_protocols(vec![b"test/2".to_vec()]);
+    assert_eq!(b.connector.protocols(), vec![b"test/2".to_vec()]);
+    let refused = a
+        .connector
+        .connect(&b.connector.addr(), PROTOCOL)
+        .await
+        .unwrap_err();
+    assert!(refused.is_no_application_protocol(), "{refused}");
+    let link = a
+        .connector
+        .connect(&b.connector.addr(), b"test/2")
+        .await
+        .expect("a link for the new protocol");
+    assert_eq!(link.protocol(), b"test/2");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn new_links_beyond_the_backlog_are_refused_as_busy() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("direct", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let mut links = Vec::new();
+    for _ in 0..MAX_PENDING_LINKS {
+        links.push(
+            a.connector
+                .connect(&b.connector.addr(), PROTOCOL)
+                .await
+                .expect("a link within the backlog"),
+        );
+    }
+    assert_eq!(links.len(), MAX_PENDING_LINKS);
+    let busy = a
+        .connector
+        .connect(&b.connector.addr(), PROTOCOL)
+        .await
+        .unwrap_err();
+    assert!(busy.to_string().contains("too many"), "{busy}");
+    // Taking one makes room.
+    let _taken = b.connector.accept().await.expect("a waiting link");
+    a.connector
+        .connect(&b.connector.addr(), PROTOCOL)
+        .await
+        .expect("a link once there is room");
 }

@@ -23,12 +23,30 @@
 //! moves to a candidate that has beaten the current route by
 //! [`RoutePolicy::min_improvement`] for [`RoutePolicy::settle`]. The old
 //! route drains: it carries the streams already open on it until both sides
-//! have finished them, or for at most [`RoutePolicy::drain`].
+//! have finished them, or for at most [`RoutePolicy::drain`] (when set).
+//!
+//! # Streams and routes
+//!
+//! A stream stays on the route it opened on: a link survives losing a route,
+//! but the streams on that route do not (they fail as the route's session
+//! closes). A switch is announced as [`LinkEvent::Switched`] and then
+//! [`LinkEvent::RouteDraining`] for the old route; a consumer with
+//! long-lived streams finds which route each is on from
+//! [`Link::open_bi_routed`] / [`Link::accept_bi_routed`] and reopens them on
+//! the new route when it sees that event (or [`LinkEvent::RouteClosed`]).
+//!
+//! # Protocols on the wire
+//!
+//! On backends that negotiate protocols themselves (QUIC ALPNs), a link's
+//! channels name the protocol [`link_protocol`] makes, so a peer without links
+//! refuses them as an unknown protocol and one endpoint can also serve raw
+//! connections for other protocols ([`Connector::set_raw_protocols`],
+//! [`Connector::accept_raw`]).
 //!
 //! When the current route fails, the link moves to the best remaining one at
 //! once; with none left it redials (backing off from
 //! [`RECONNECT_BACKOFF_MIN`] to [`RECONNECT_BACKOFF_MAX`]), and closes only
-//! when nothing comes back within [`RECONNECT_WINDOW`]. Backends that could
+//! when nothing comes back within [`RoutePolicy::reconnect_window`]. Backends that could
 //! reach the peer but have no route are redialed every [`REDIAL_INTERVAL`],
 //! so a better way that becomes available is found.
 //!
@@ -46,25 +64,68 @@ mod stream;
 mod wire;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use switchy_async::task::{JoinHandle, spawn};
 use switchy_async::time::timeout;
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, DatagramError, PeerAddr, PeerId, RouteInfo, SecretKey,
+    TransportLimits,
 };
 
 pub use self::core::{
-    HANDSHAKE_TIMEOUT, LINK_LOST, MAX_ROUTES, RECONNECT_BACKOFF_MAX, RECONNECT_BACKOFF_MIN,
-    RECONNECT_WINDOW, REDIAL_INTERVAL, ROUTE_RETIRED,
+    HANDSHAKE_TIMEOUT, LINK_LOST, LINK_PROTOCOL_PREFIX, MAX_ROUTES, RECONNECT_BACKOFF_MAX,
+    RECONNECT_BACKOFF_MIN, RECONNECT_WINDOW, REDIAL_INTERVAL, ROUTE_RETIRED, link_protocol,
 };
 pub use self::meter::{
     MAX_THROTTLE_HOLD, PLATEAU_BAND, PLATEAU_INTERVALS, RTT_RISE, THROTTLE_HOLD,
 };
+pub use self::registry::{MAX_PENDING_LINKS, MAX_PENDING_RAW};
 
 use self::core::{Dialer, Joined, LinkInner, dial_channel, error_rank};
 use self::queue::Queue;
 use self::registry::Registry;
+
+/// The most inbound channels one backend may have in their handshakes at
+/// once.
+///
+/// Past it new ones (a pipe's upgrade, a link hello) are closed at once, so
+/// peers that open channels and go silent cannot exhaust tasks or
+/// descriptors.
+pub const MAX_PENDING_CHANNELS: usize = 64;
+
+/// The protocols a connector accepts: for links, and raw.
+#[derive(Debug, Default)]
+struct Protocols {
+    link: Vec<Vec<u8>>,
+    raw: Vec<Vec<u8>>,
+}
+
+impl Protocols {
+    /// What backends that negotiate protocols accept: every link protocol
+    /// (prefixed) and every raw one.
+    fn wire(&self) -> Vec<Vec<u8>> {
+        self.link
+            .iter()
+            .map(|protocol| link_protocol(protocol))
+            .chain(self.raw.iter().cloned())
+            .collect()
+    }
+}
+
+fn read(protocols: &RwLock<Protocols>) -> std::sync::RwLockReadGuard<'_, Protocols> {
+    protocols.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Counts a backend's inbound channels in their handshakes.
+struct PendingGuard(Arc<AtomicUsize>);
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 use self::wire::{AckStatus, Control, LinkId, VERSION};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
 use crate::policy::RoutePolicy;
@@ -83,6 +144,7 @@ pub struct ConnectorConfig {
 struct ConnectorInner {
     secret: SecretKey,
     policy: RoutePolicy,
+    protocols: Arc<RwLock<Protocols>>,
     backends: Vec<Arc<dyn Backend>>,
     registry: Arc<Registry>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -136,24 +198,42 @@ impl Connector {
             policy,
         } = config;
         let registry = Arc::new(Registry::new());
-        let protocols = Arc::new(protocols);
+        let protocols = Arc::new(RwLock::new(Protocols {
+            link: protocols,
+            raw: Vec::new(),
+        }));
+        let wire = read(&protocols).wire();
         let mut tasks = Vec::with_capacity(backends.len());
         for backend in &backends {
-            if let Err(error) = backend.set_protocols(&protocols) {
+            if let Err(error) = backend.set_protocols(&wire) {
                 log::warn!("{}: setting protocols failed: {error}", backend.name());
             }
             let backend = backend.clone();
             let registry = registry.clone();
             let (secret, policy, protocols) = (secret.clone(), policy.clone(), protocols.clone());
+            let pending = Arc::new(AtomicUsize::new(0));
             tasks.push(spawn(async move {
                 while let Some(channel) = backend.accept().await {
                     if registry.is_closed() {
                         break;
                     }
+                    if pending.load(Ordering::Acquire) >= MAX_PENDING_CHANNELS {
+                        log::debug!(
+                            "{}: {MAX_PENDING_CHANNELS} inbound channels in their handshakes; closing another",
+                            backend.name()
+                        );
+                        if let Channel::Session(session) = &channel {
+                            session.close(ROUTE_RETIRED, b"busy");
+                        }
+                        continue;
+                    }
+                    pending.fetch_add(1, Ordering::AcqRel);
+                    let guard = PendingGuard(pending.clone());
                     let (backend, registry) = (backend.clone(), registry.clone());
                     let (secret, policy, protocols) =
                         (secret.clone(), policy.clone(), protocols.clone());
                     spawn(async move {
+                        let _guard = guard;
                         if let Err(error) = accept_channel(
                             channel, &backend, &registry, &secret, &protocols, &policy,
                         )
@@ -169,11 +249,59 @@ impl Connector {
             inner: Arc::new(ConnectorInner {
                 secret,
                 policy,
+                protocols,
                 backends,
                 registry,
                 tasks: Mutex::new(tasks),
             }),
         }
+    }
+
+    /// The protocols links are accepted for.
+    #[must_use]
+    pub fn protocols(&self) -> Vec<Vec<u8>> {
+        read(&self.inner.protocols).link.clone()
+    }
+
+    /// Replace the protocols links are accepted for (on every backend, and
+    /// for pipe upgrades from now on). Links already up are not affected.
+    pub fn set_protocols(&self, protocols: Vec<Vec<u8>>) {
+        self.inner
+            .protocols
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .link = protocols;
+        self.update_backends();
+    }
+
+    /// Replace the raw protocols: protocols accepted on backends that
+    /// negotiate protocols themselves (QUIC ALPNs) whose connections are not
+    /// links but handed over as they are, from [`Self::accept_raw`] (old
+    /// peers that dial the endpoint directly, say). Pipe backends carry
+    /// links only.
+    pub fn set_raw_protocols(&self, protocols: Vec<Vec<u8>>) {
+        self.inner
+            .protocols
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .raw = protocols;
+        self.update_backends();
+    }
+
+    fn update_backends(&self) {
+        let wire = read(&self.inner.protocols).wire();
+        for backend in &self.inner.backends {
+            if let Err(error) = backend.set_protocols(&wire) {
+                log::warn!("{}: setting protocols failed: {error}", backend.name());
+            }
+        }
+    }
+
+    /// The next raw session a peer opened for one of the raw protocols
+    /// ([`Self::set_raw_protocols`]); `None` once the connector is closed.
+    /// At most [`MAX_PENDING_RAW`] wait; more are closed at once.
+    pub async fn accept_raw(&self) -> Option<Box<dyn Session>> {
+        self.inner.registry.raw.pop().await
     }
 
     /// This host's identity.
@@ -199,13 +327,30 @@ impl Connector {
         }
     }
 
-    /// A link to `addr` for `protocol`, over the best route found first.
+    /// A link to `addr` for `protocol`, over the best route found first,
+    /// with the backends' own limits.
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::connect_with`]
+    pub async fn connect(&self, addr: &PeerAddr, protocol: &[u8]) -> Result<Link, ConnectError> {
+        self.connect_with(addr, protocol, &TransportLimits::default())
+            .await
+    }
+
+    /// A link to `addr` for `protocol`, over the best route found first,
+    /// its channels (the first and every later one) dialed with `limits`.
     ///
     /// # Errors
     ///
     /// * [`ConnectError`] when no backend reaches the peer (the error of the
     ///   most promising attempt)
-    pub async fn connect(&self, addr: &PeerAddr, protocol: &[u8]) -> Result<Link, ConnectError> {
+    pub async fn connect_with(
+        &self,
+        addr: &PeerAddr,
+        protocol: &[u8],
+        limits: &TransportLimits,
+    ) -> Result<Link, ConnectError> {
         let registry = &self.inner.registry;
         if registry.is_closed() {
             return Err(ConnectError::dial("the connector is closed"));
@@ -223,15 +368,20 @@ impl Connector {
                 addr.id.fmt_short()
             )));
         }
+        // Peers see link ids: they come from secure bytes, never from the
+        // general-purpose generator (whose state its outputs would reveal).
         let mut id: LinkId = [0; 16];
-        switchy_random::rng().fill(&mut id[..]);
+        switchy_random::secure_fill_bytes(&mut id)
+            .map_err(|error| ConnectError::dial(format!("no randomness for a link id: {error}")))?;
         let dialer = Arc::new(Dialer::new(
             addr.clone(),
             self.inner.secret.clone(),
             self.inner.backends.clone(),
+            *limits,
         ));
         let inner = LinkInner::new(
             id,
+            registry.next_stable_id(),
             addr.id,
             protocol.to_vec(),
             self.inner.policy.clone(),
@@ -374,23 +524,67 @@ async fn read_hello(session: &Arc<dyn Session>) -> Result<Hello, ConnectError> {
     }
 }
 
-/// Accept one inbound channel: upgrade a pipe, read the link hello, and
-/// join the link it names (or start one).
+/// The session of an inbound channel and the link protocol it is for:
+/// a pipe upgraded; `None` for a raw session, handed to
+/// [`Connector::accept_raw`].
+async fn channel_session(
+    channel: Channel,
+    registry: &Arc<Registry>,
+    secret: &SecretKey,
+    protocols: &RwLock<Protocols>,
+) -> Result<Option<(Arc<dyn Session>, Vec<u8>)>, ConnectError> {
+    match channel {
+        Channel::Session(session) => {
+            let wire = session.protocol();
+            if let Some(protocol) = wire.strip_prefix(LINK_PROTOCOL_PREFIX) {
+                let protocol = protocol.to_vec();
+                Ok(Some((Arc::from(session), protocol)))
+            } else if read(protocols).raw.contains(&wire) {
+                if let Err(session) = registry.raw.try_push(session, MAX_PENDING_RAW) {
+                    session.close(0, b"busy");
+                    return Err(ConnectError::handshake(
+                        "too many raw sessions waiting to be accepted",
+                        None,
+                    ));
+                }
+                Ok(None)
+            } else {
+                session.close(0, b"protocol not accepted");
+                Err(ConnectError::handshake(
+                    format!(
+                        "a channel for protocol {:?}, which is not accepted",
+                        String::from_utf8_lossy(&wire)
+                    ),
+                    None,
+                ))
+            }
+        }
+        Channel::Pipe {
+            pipe,
+            security,
+            route,
+        } => {
+            let accepted = read(protocols).link.clone();
+            let session = crate::upgrade::accept(pipe, security, route, secret, &accepted).await?;
+            let protocol = session.protocol();
+            Ok(Some((Arc::from(session), protocol)))
+        }
+    }
+}
+
+/// Accept one inbound channel: hand a raw one over, upgrade a pipe, read
+/// the link hello, and join the link it names (or start one).
 async fn accept_channel(
     channel: Channel,
     backend: &Arc<dyn Backend>,
     registry: &Arc<Registry>,
     secret: &SecretKey,
-    protocols: &[Vec<u8>],
+    protocols: &RwLock<Protocols>,
     policy: &RoutePolicy,
 ) -> Result<(), ConnectError> {
-    let session: Arc<dyn Session> = match channel {
-        Channel::Session(session) => Arc::from(session),
-        Channel::Pipe {
-            pipe,
-            security,
-            route,
-        } => Arc::from(crate::upgrade::accept(pipe, security, route, secret, protocols).await?),
+    let Some((session, protocol)) = channel_session(channel, registry, secret, protocols).await?
+    else {
+        return Ok(());
     };
     let Hello {
         mut send,
@@ -411,20 +605,34 @@ async fn accept_channel(
             Some(CloseReason::VersionMismatch),
         ));
     }
-    let key = (session.peer(), session.protocol(), link, false);
+    let key = (session.peer(), protocol, link, false);
+    let mut busy = false;
     let found = registry.get_or_create(&key, || {
-        may_create.then(|| {
-            LinkInner::new(
-                link,
-                key.0,
-                key.1.clone(),
-                policy.clone(),
-                None,
-                Arc::downgrade(registry),
-            )
-        })
+        if !may_create {
+            return None;
+        }
+        if registry.incoming.len() >= MAX_PENDING_LINKS {
+            busy = true;
+            return None;
+        }
+        Some(LinkInner::new(
+            link,
+            registry.next_stable_id(),
+            key.0,
+            key.1.clone(),
+            policy.clone(),
+            None,
+            Arc::downgrade(registry),
+        ))
     });
     let Some((inner, created)) = found else {
+        if busy {
+            refuse(AckStatus::Busy, send, session).await;
+            return Err(ConnectError::handshake(
+                format!("{MAX_PENDING_LINKS} new links are waiting to be accepted"),
+                None,
+            ));
+        }
         refuse(AckStatus::UnknownLink, send, session).await;
         return Err(ConnectError::handshake(
             "a channel for an unknown link",
@@ -460,10 +668,17 @@ async fn accept_channel(
 /// A route a link has, as reported by [`Link::routes`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRoute {
+    /// Its id within the link (streams report the route they are on by it:
+    /// [`Link::open_bi_routed`], [`Link::accept_bi_routed`]).
+    pub id: u32,
     /// The backend that provides it.
     pub backend: String,
-    /// The backend's report of it.
+    /// The backend's report of it: the path it sends on, else a direct one,
+    /// else its first.
     pub route: RouteInfo,
+    /// Every path the backend reports for it (an iroh connection's direct
+    /// and relayed paths, say), with their measurements.
+    pub paths: Vec<RouteInfo>,
     /// Whether new streams go to it.
     pub current: bool,
     /// Whether it is draining (replaced, finishing its open streams).
@@ -485,7 +700,15 @@ pub enum LinkEvent {
         /// The new one.
         to: LinkRoute,
     },
-    /// A route failed or finished draining and is gone.
+    /// A route was replaced: new streams no longer go to it, and it closes
+    /// once the streams open on it finish (or [`RoutePolicy::drain`] runs
+    /// out). Consumers with long-lived streams on it reopen them now.
+    RouteDraining {
+        /// The route.
+        route: LinkRoute,
+    },
+    /// A route failed or finished draining and is gone, with any stream
+    /// still open on it.
     RouteClosed {
         /// The route.
         route: LinkRoute,
@@ -536,6 +759,18 @@ impl Link {
         self.inner.routes()
     }
 
+    /// An id for this link, unique within its connector.
+    #[must_use]
+    pub fn stable_id(&self) -> u64 {
+        self.inner.stable_id
+    }
+
+    /// Why the link closed, once it has.
+    #[must_use]
+    pub fn close_reason(&self) -> Option<CloseReason> {
+        self.inner.close_reason()
+    }
+
     /// Open a bidirectional stream on the current route. While the link has
     /// no route (it is re-establishing one), this waits for one.
     ///
@@ -543,6 +778,17 @@ impl Link {
     ///
     /// * The link closed
     pub async fn open_bi(&self) -> Result<(BoxSendStream, BoxRecvStream), CloseReason> {
+        let (_, send, recv) = self.inner.open_bi().await?;
+        Ok((send, recv))
+    }
+
+    /// [`Self::open_bi`], with the id of the route the stream is on (see
+    /// [`LinkRoute::id`]).
+    ///
+    /// # Errors
+    ///
+    /// * The link closed
+    pub async fn open_bi_routed(&self) -> Result<(u32, BoxSendStream, BoxRecvStream), CloseReason> {
         self.inner.open_bi().await
     }
 
@@ -552,6 +798,19 @@ impl Link {
     ///
     /// * The link closed
     pub async fn accept_bi(&self) -> Result<(BoxSendStream, BoxRecvStream), CloseReason> {
+        let (_, send, recv) = self.inner.accept_bi().await?;
+        Ok((send, recv))
+    }
+
+    /// [`Self::accept_bi`], with the id of the route the stream is on (see
+    /// [`LinkRoute::id`]).
+    ///
+    /// # Errors
+    ///
+    /// * The link closed
+    pub async fn accept_bi_routed(
+        &self,
+    ) -> Result<(u32, BoxSendStream, BoxRecvStream), CloseReason> {
         self.inner.accept_bi().await
     }
 

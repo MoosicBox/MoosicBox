@@ -7,9 +7,15 @@ better route (by a configurable `RoutePolicy`) without breaking the streams
 already open.
 
 A backend may provide no more than an ordered byte pipe: `upgrade::dial` and
-`upgrade::accept` prove both identities (Noise XX, or signed nonces when the
-pipe is already encrypted), agree on a protocol, and multiplex flow-controlled
-streams and datagrams over it.
+`upgrade::accept` prove both identities (Noise XX, or, when the pipe is
+encrypted end to end and gives a channel binding, signatures over that
+binding), agree on a protocol, and multiplex flow-controlled streams and
+datagrams over it.
+
+On backends that negotiate protocols themselves (QUIC ALPNs), links use
+their own protocol names (`link_protocol`), so peers without links refuse
+them cleanly, and a `Connector` can hand raw connections for other protocols
+through `accept_raw` on the same endpoint.
 
 ## Features
 

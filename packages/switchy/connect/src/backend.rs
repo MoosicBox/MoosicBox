@@ -9,8 +9,9 @@
 //!   authenticated the peer (QUIC-like backends; iroh through `switchy_p2p`).
 //! * [`Channel::Pipe`]: one ordered, reliable byte pipe. The connector runs its
 //!   own handshake over it (identity proof, protocol choice and, unless the
-//!   pipe says it is already encrypted, encryption) and its own stream
-//!   multiplexer, so the pipe becomes a [`Session`] like any other.
+//!   pipe is encrypted end to end and bound to its peer, see
+//!   [`PipeSecurity`], encryption) and its own stream multiplexer, so the
+//!   pipe becomes a [`Session`] like any other.
 //!
 //! So the least a backend must provide is a byte pipe that reaches a host;
 //! everything else is either native to it or supplied here.
@@ -22,7 +23,7 @@ use async_trait::async_trait;
 use switchy_async::io::{AsyncRead, AsyncWrite};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, DatagramError, PeerAddr, PeerId, RecvStream, RouteInfo,
-    SendStream,
+    SendStream, TransportLimits,
 };
 
 /// A stream's sending half, from any backend.
@@ -38,11 +39,48 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Pipe for T {}
 
 /// What a pipe already guarantees, so the connector's handshake adds only
 /// what is missing.
+///
+/// The connector skips its own encryption only for a pipe that is
+/// encrypted *and* gives a channel binding: then both sides sign the
+/// binding with their identities, so a party in the middle (a relay or
+/// proxy where the pipe's encryption ends, holding two pipes) cannot pass
+/// the proofs from one pipe off on the other. Any other pipe, encrypted or
+/// not, gets the full Noise handshake.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PipeSecurity {
-    /// The pipe is already confidential and tamper-proof end to end (the
-    /// connector still proves identities over it).
+    /// The pipe is confidential and tamper-proof end to end: its encryption
+    /// ends at the peer, not at a relay, proxy or CDN on the way.
     pub encrypted: bool,
+    /// A secret both ends of this pipe, and nobody else, derive from its key
+    /// exchange (a TLS exporter value for this connection, say): equal at
+    /// both ends of one pipe, different for any other. Without one, an
+    /// encrypted pipe is still treated as unencrypted.
+    pub channel_binding: Option<[u8; 32]>,
+}
+
+impl PipeSecurity {
+    /// A pipe with no security of its own: the connector encrypts it.
+    pub const NONE: Self = Self {
+        encrypted: false,
+        channel_binding: None,
+    };
+
+    /// A pipe encrypted end to end, with the channel binding its key exchange
+    /// gives both ends.
+    #[must_use]
+    pub const fn bound(channel_binding: [u8; 32]) -> Self {
+        Self {
+            encrypted: true,
+            channel_binding: Some(channel_binding),
+        }
+    }
+
+    /// Whether the connector may rely on the pipe's encryption (and so runs
+    /// no Noise of its own).
+    #[must_use]
+    pub const fn skips_noise(&self) -> bool {
+        self.encrypted && self.channel_binding.is_some()
+    }
 }
 
 /// An authenticated connection that carries streams, from any backend.
@@ -145,16 +183,28 @@ pub trait Backend: Send + Sync + 'static {
     /// backend.
     fn local_hints(&self) -> Vec<AddrHint>;
 
-    /// Dial `addr` for `protocol`. A [`Channel::Session`] must already have
+    /// Dial `addr` for `protocol`, with `limits` for the connection (unset
+    /// ones keep the backend's own). A [`Channel::Session`] must already have
     /// proven `addr.id` and agreed on `protocol`; a [`Channel::Pipe`] has
-    /// done neither yet.
+    /// done neither yet (the connector applies `limits` to the session it
+    /// runs over the pipe).
     ///
     /// # Errors
     ///
     /// * [`ConnectError`] when the backend cannot reach the peer
-    async fn dial(&self, addr: &PeerAddr, protocol: &[u8]) -> Result<Channel, ConnectError>;
+    async fn dial(
+        &self,
+        addr: &PeerAddr,
+        protocol: &[u8],
+        limits: &TransportLimits,
+    ) -> Result<Channel, ConnectError>;
 
     /// The next inbound channel; `None` once the backend is closed.
+    ///
+    /// A backend must not hold this up for one peer: work that may stall on
+    /// the peer (a QUIC handshake, say) runs concurrently, bounded, and with
+    /// a timeout, so one silent peer cannot keep others out. (A pipe's
+    /// handshake is the connector's, which runs each concurrently.)
     async fn accept(&self) -> Option<Channel>;
 
     /// Replace the protocols accepted from peers (backends that negotiate

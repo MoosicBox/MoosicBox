@@ -48,7 +48,7 @@ use self::fallback::Refusals;
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::{
     Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
-    TransportLimits,
+    Stopped, TransportLimits,
 };
 use crate::error::{CloseReason, ConnectError, DatagramError};
 use crate::identity::PeerId;
@@ -158,9 +158,7 @@ impl IrohConfig {
         if !self.base.protocols.is_empty() {
             builder = builder.alpns(self.base.protocols.clone());
         }
-        if let Some(transport) = convert::transport_config(&self.base.limits) {
-            builder = builder.transport_config(transport);
-        }
+        builder = builder.transport_config(convert::transport_config(&self.base.limits));
         Ok(builder)
     }
 }
@@ -168,6 +166,10 @@ impl IrohConfig {
 struct Shared {
     endpoint: ::iroh::Endpoint,
     id: PeerId,
+    /// Whether it may dial through relays.
+    relays: bool,
+    /// Whether it looks peers up by id (iroh's address lookup).
+    lookup: bool,
     refusals: Refusals,
     /// The fallback watcher, stopped with the last clone.
     watcher: Option<AbortHandle>,
@@ -237,6 +239,11 @@ impl IrohEndpoint {
         Ok(Self {
             shared: Arc::new(Shared {
                 id: convert::peer_id(&endpoint.id()),
+                relays: config.relay != RelayMode::Disabled,
+                lookup: matches!(
+                    config.relay,
+                    RelayMode::Default | RelayMode::Fallback { .. }
+                ),
                 endpoint,
                 refusals,
                 watcher,
@@ -370,6 +377,7 @@ fn relay_statuses(
             home: false,
             connected: false,
             latency: None,
+            preferred: false,
             refused: None,
         })
     }
@@ -384,6 +392,9 @@ fn relay_statuses(
         for (_, url, latency) in report.relay_latency.iter() {
             let status = entry(&mut relays, url.to_string());
             status.latency = Some(status.latency.map_or(latency, |known| known.min(latency)));
+        }
+        if let Some(preferred) = &report.preferred_relay {
+            entry(&mut relays, preferred.to_string()).preferred = true;
         }
     }
     for (url, reason) in refused {
@@ -444,6 +455,21 @@ impl Endpoint for IrohEndpoint {
         Ok(())
     }
 
+    /// Direct sockets always; relays unless the endpoint was bound without
+    /// any ([`RelayMode::Disabled`]): iroh dials any relay a hint names,
+    /// home relay or not.
+    fn can_dial(&self, hint: &AddrHint) -> bool {
+        match hint {
+            AddrHint::Direct(_) => true,
+            AddrHint::Relay(_) => self.shared.relays,
+            AddrHint::Other { scheme, .. } => scheme == CUSTOM_SCHEME,
+        }
+    }
+
+    fn can_look_up(&self) -> bool {
+        self.shared.lookup
+    }
+
     async fn online(&self) {
         self.shared.endpoint.online().await;
     }
@@ -455,10 +481,8 @@ impl Endpoint for IrohEndpoint {
         limits: &TransportLimits,
     ) -> Result<IrohConnection, ConnectError> {
         let target = convert::endpoint_addr(addr)?;
-        let mut options = ::iroh::endpoint::ConnectOptions::new();
-        if let Some(config) = convert::transport_config(limits) {
-            options = options.with_transport_config(config);
-        }
+        let options = ::iroh::endpoint::ConnectOptions::new()
+            .with_transport_config(convert::transport_config(limits));
         let connecting = self
             .shared
             .endpoint
@@ -667,7 +691,6 @@ impl AsyncWrite for IrohSendStream {
     }
 }
 
-#[async_trait]
 impl SendStream for IrohSendStream {
     fn finish(&mut self) -> io::Result<()> {
         self.inner.finish().map_err(convert::closed_stream)
@@ -679,8 +702,9 @@ impl SendStream for IrohSendStream {
             .map_err(convert::closed_stream)
     }
 
-    async fn stopped(&mut self) -> Result<Option<u64>, CloseReason> {
-        convert::stopped_outcome(self.inner.stopped().await)
+    fn stopped(&self) -> Stopped {
+        let stopped = self.inner.stopped();
+        Box::pin(async move { convert::stopped_outcome(stopped.await) })
     }
 }
 

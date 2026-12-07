@@ -73,6 +73,9 @@ pub struct RelayStatus {
     pub connected: bool,
     /// The latest measured latency to it.
     pub latency: Option<Duration>,
+    /// Whether the latest network report found it the best relay to use
+    /// (the one a home relay is chosen from), whether or not it is home yet.
+    pub preferred: bool,
     /// Why it refuses this endpoint, when it does.
     pub refused: Option<String>,
 }

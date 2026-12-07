@@ -208,12 +208,12 @@ pub fn datagram_error(
     }
 }
 
-/// The QUIC transport configuration for `limits`; `None` keeps iroh's.
-pub fn transport_config(limits: &TransportLimits) -> Option<QuicTransportConfig> {
-    if *limits == TransportLimits::default() {
-        return None;
-    }
-    let mut builder = QuicTransportConfig::builder();
+/// The QUIC transport configuration for `limits` (iroh's defaults for the
+/// unset ones). Peers may open no unidirectional streams: the contract has
+/// none, so nothing would ever read them.
+pub fn transport_config(limits: &TransportLimits) -> QuicTransportConfig {
+    let mut builder =
+        QuicTransportConfig::builder().max_concurrent_uni_streams(VarInt::from_u32(0));
     if let Some(timeout) = limits.max_idle_timeout {
         builder = builder.max_idle_timeout(timeout.try_into().ok());
     }
@@ -223,7 +223,13 @@ pub fn transport_config(limits: &TransportLimits) -> Option<QuicTransportConfig>
     if let Some(window) = limits.receive_window {
         builder = builder.receive_window(VarInt::from_u32(window));
     }
-    Some(builder.build())
+    if let Some(window) = limits.stream_receive_window {
+        let window = limits
+            .receive_window
+            .map_or(window, |connection| window.min(connection));
+        builder = builder.stream_receive_window(VarInt::from_u32(window));
+    }
+    builder.build()
 }
 
 /// The routes of an iroh connection: one per open path.
