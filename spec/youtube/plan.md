@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 5 complete; Phase 6
+**Current Status:** 🟡 **In Progress** - Phases 0 through 6 complete; Phase 7
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~40% complete
+**Completion Estimate:** ~48% complete
 
 ## Status Legend
 
@@ -820,23 +820,159 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       `2026.11.23` (and `nix develop .#server` reports `JS runtimes:
       deno-2.9.8`).
 
-## Phase 6: Auth Modes 🔴 **NOT STARTED**
+## Phase 6: Auth Modes ✅ **COMPLETE**
 
-- [ ] `ApiAuth` for the YouTube source exposing the configured mode:
+- [x] `ApiAuth` for the YouTube source exposing the configured mode:
       `Secret`/form (cookies paste or upload), Poll (OAuth device flow,
       experimental flag), or none
-- [ ] Cookies-from-browser option (local server only), validated against
+    - PROOF: `packages/youtube/src/auth/mod.rs` `YoutubeAuth` (feature `db`,
+      on `moosicbox_api_auth` with `auth-poll` and `auth-secret`): one
+      `ApiAuth` per sign-in method, `api_auth()` picking the effective mode's
+      (`AuthMode::sign_in_method` in `packages/youtube/models/src/auth.rs`:
+      anonymous and cookies → `Secret`, OAuth → `Poll`, browser cookies →
+      none). The `Secret` form has one required, secret, multiline field,
+      `cookies`, with instructions; its handler checks the jar signs in
+      (`CookieJar::is_signed_in`, a `SAPISID`-family cookie) and stores it
+      in cookies mode. `submit_cookies` takes an uploaded jar the same way.
+      The `Poll` auth runs `auth/oauth.rs` `OAuthClient` (the TV client:
+      `POST https://www.youtube.com/o/oauth2/device/code`, then `…/token`
+      with the device grant; `DeviceAuthorization::url` is
+      `https://www.google.com/device?user_code=…`), stores the tokens and
+      switches to OAuth once approved, and `access_token()` refreshes them
+      60 s before they expire. `refresh()` sets each method's `AuthState`
+      from the stored settings; `set_mode` switches modes (cookies modes
+      need their cookies). `AuthStatus` (`models/src/status.rs`) gained
+      `signIn`, `experimental` (true for OAuth), and `credentialsEncrypted`.
+      `YoutubeAuths` keeps one `YoutubeAuth` per profile for the routes and
+      (Phase 7) the provider. The OAuth wire format is
+      `packages/youtube/models/src/oauth.rs` (`DeviceCode`, `TokenResponse`,
+      `TokenError` and its kinds).
+    - PROOF (InnerTube): `packages/youtube/src/innertube/auth.rs`
+      `Credentials` (`Anonymous | Cookies(jar) | Bearer(token)`, `apply`
+      adds `Cookie` + `SAPISIDHASH` or `Authorization: Bearer`) and the
+      `CredentialSource` trait; `InnerTubeClientBuilder::credentials` asks
+      the source once per request (`InnerTubeError::Credentials` when it
+      fails), and `cookies()` is now a fixed source. `YoutubeAuth`
+      implements `CredentialSource`.
+    - PROOF (routes): `packages/youtube/src/api.rs` `GET /auth`,
+      `PUT /auth/mode`, `POST /auth/cookies` (the body is the file, at most
+      256 KiB of UTF-8), `PUT /auth/browser-cookies`, `PUT /auth/po-token`,
+      `DELETE /auth`, all through the state's `YoutubeAuths`;
+      `YoutubeApiState::{with_secret_key, with_auths,
+      allow_remote_browser_cookies}`. Request bodies are
+      `SetAuthModeRequest`, `SetBrowserCookiesRequest`, `SetPoTokenRequest`
+      in `models/src/status.rs`; all are in the OpenAPI `Api`.
+    - Deviation: the anonymous mode exposes the cookies form rather than
+      none. Cookies mode can't be selected without a jar (the config
+      validation refuses it), so the form is how a profile gets from
+      anonymous to cookies; "none" is the browser-cookies mode, whose
+      credentials are a server setting.
+    - Note: OAuth with the `WEB` InnerTube client is unverified: Google
+      still answers the TV device flow (`live_oauth_device_flow_endpoints_answer`
+      checks the device code, `authorization_pending`, and `invalid_grant`
+      live on 2026-12-07), but approving a code needs a person with an
+      account, so whether `WEB` browse requests accept the TV client's
+      bearer token is not known. yt-dlp dropped OAuth, so extraction in OAuth
+      mode is anonymous (cookies are the mode for age-restricted videos).
+- [x] Cookies-from-browser option (local server only), validated against
       yt-dlp's supported browsers
-- [ ] Encrypted-at-rest cookie storage. Logout clears credentials.
-- [ ] PO-token config (`None | Static | ProviderUrl`)
-- [ ] Tests: each mode's persistence round-trip, header generation
+    - PROOF: `models/src/auth.rs` `SUPPORTED_BROWSERS` and
+      `SUPPORTED_KEYRINGS` (from yt-dlp 2026.11.23's `yt_dlp/cookies.py`) and
+      `BrowserCookies::check_supported` (`UnsupportedBrowserError`).
+      `YoutubeAuth::set_browser_cookies` checks them, exports the cookies
+      once (they must sign in), then saves the source in browser-cookies
+      mode. `packages/youtube/src/auth/browser.rs`
+      `export_browser_cookies` runs `yt-dlp --ignore-config
+      --cookies-from-browser B --cookies FILE` without a URL into a private
+      temporary directory (yt-dlp saves the jar on exit, then complains
+      about the missing URL; checked by hand and by
+      `live_yt_dlp_exports_a_firefox_profile` against a throwaway Firefox
+      profile), reporting yt-dlp's `ERROR:` line otherwise;
+      `YtDlpCookieExporter` uses the provisioner's yt-dlp. InnerTube uses the
+      exported jar for 30 minutes (`BROWSER_JAR_LIFETIME`).
+    - PROOF (local only): `PUT /youtube/auth/browser-cookies` answers 403
+      unless the request's peer is a loopback address (`LocalRequest`), or
+      the server allowed remote requests
+      (`YoutubeApiState::allow_remote_browser_cookies`). Browser cookies
+      from the config file or the environment are the operator's and aren't
+      checked.
+- [x] Encrypted-at-rest cookie storage. Logout clears credentials.
+    - PROOF: `packages/youtube/src/secrets.rs`: `SecretKey` (from
+      `YOUTUBE_SECRET_KEY`, 64 hex digits or base64; or
+      `SecretKey::load_or_create(path)`, which writes a random key to a
+      `0600` file), `seal`/`open` (XChaCha20-Poly1305, a random 24-byte
+      nonce, the column name as associated data, stored as
+      `enc:v1:<base64>`). `packages/youtube/src/db/mod.rs`: every function
+      that reads or writes credentials takes `Option<&SecretKey>`;
+      `cookies`, `oauth_access_token`, and `oauth_refresh_token` are sealed;
+      new `save_youtube_cookies`, `save_youtube_auth_mode`,
+      `save_youtube_po_token`, `get_youtube_visitor_data` (no key needed),
+      and `seal_youtube_credentials` (seals plain values once there is a
+      key; `YoutubeAuth::new` runs it). A sealed value without the key, or
+      with another, is `GetYoutubeConfigError::Sealed` naming the column.
+    - PROOF (logout): each method's `ApiAuth` logout hook and
+      `YoutubeAuth::logout` run `clear_youtube_credentials` (auth mode,
+      cookies, OAuth tokens; no key needed, so it also recovers from a lost
+      key) and re-read the mode; `DELETE /youtube/auth`.
+    - Deviation: no server-wide key existed in the workspace (the server
+      identity is a public id), so the key is this crate's: Phase 8 passes
+      `SecretKey::from_env()` or a key file under the server's config
+      directory to `YoutubeApiState::with_secret_key` and the provider's
+      `AuthOptions`. Without one, credentials are stored as written and
+      `AuthStatus::credentialsEncrypted` is false.
+    - Note: `chacha20poly1305` 0.11.0 (the latest; 0.10.1 was already in
+      `Cargo.lock` through `age`) is a new workspace dependency
+      (`default-features = false`, `alloc` here); `base64` and
+      `switchy_random` (`os_fill_bytes`) were already workspace
+      dependencies. The static PO token is a setting, stored as written and
+      reported only by kind.
+- [x] PO-token config (`None | Static | ProviderUrl`)
+    - PROOF: `models/src/auth.rs` `PoTokenConfig::check`
+      (`InvalidPoTokenError`): a static token without whitespace, `;`, `,`,
+      or `:`, a provider URL without `;` or `,`, the rules the yt-dlp
+      backend applied (it now calls `check`, `extract/ytdlp/mod.rs`).
+      `YoutubeAuth::set_po_token` checks, validates against every layer, and
+      saves (`save_youtube_po_token`); `PUT /youtube/auth/po-token` (`null`
+      clears it). The setting's forms and layering are Phase 2's.
+- [x] Tests: each mode's persistence round-trip, header generation
       (SAPISIDHASH), logout
+    - PROOF: `packages/youtube/tests/youtube_auth.rs` (15 tests, sqlite, a
+      fake OAuth transport and browser exporter): the anonymous form;
+      pasted cookies signing in, stored sealed, read back by a new
+      `YoutubeAuth` (a restart), and signing requests with `Cookie` and the
+      exact `SAPISIDHASH`; refused jars and forms; sign-out through the
+      generic `ApiAuth` and `YoutubeAuth::logout`; config-file cookie files
+      surviving sign-out, and a missing one failing; a lost key, and plain
+      values sealed once a key appears; browser cookies read, cached,
+      persisted, and signed out; unsupported, unreadable, and signed-out
+      browsers refused before saving; modes needing their cookies; OAuth
+      start/pending/approved, stored sealed, `Bearer` headers, refresh (the
+      refresh token kept), revocation, and sign-out; OAuth failures; the
+      generic background poll login; the PO token; one sign-in per profile.
+    - PROOF: `tests/youtube_api.rs` (+2: the auth endpoints, browser cookies
+      only from the server's machine through a stand-in yt-dlp script),
+      `tests/innertube_client.rs`
+      (`a_credential_source_signs_each_request_as_it_says_then`), unit
+      tests in `secrets.rs` (7), `auth/oauth.rs` (6), `auth/browser.rs` (3),
+      `db/mod.rs` (+4: sealed at rest, sealing plain values, per-column
+      saves, visitor data without a key), `innertube/visitor.rs`, and
+      `api.rs` (error statuses, OpenAPI paths); models: `auth.rs` (sign-in
+      methods, browsers, PO tokens), `oauth.rs` (3), `status.rs`.
+    - PROOF (live): `tests/auth_live.rs` (`--ignored`, inside the Nix
+      shell): the OAuth endpoints and the Firefox profile export pass.
 
 #### Phase 6 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
+      Clean, also with `--all-features`, `--no-default-features`, and each
+      of `db`, `ytdlp`, `api`, `openapi,api`, `db,ytdlp`, and
+      `fail-on-warnings` alone; `moosicbox_youtube_models` too.
+- [x] `cargo test -p moosicbox_youtube`
+      119 unit, 22 client, 15 parse, 10 cache, 13 extractor, 12 provision,
+      7 API, 15 auth tests pass (9 live tests ignored);
+      `moosicbox_youtube_models` 52. Also with `--no-default-features` and
+      `db` alone.
 
 ## Phase 7: `VideoApi` Implementation 🔴 **NOT STARTED**
 
@@ -852,6 +988,12 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
 - [ ] `cached()` wrapper
 - [ ] Tests with fake InnerTube (`switchy_http` test server) and fake runner
 
+Note (from Phase 6): the provider takes its profile's `YoutubeAuth` from the
+`YoutubeAuths` it shares with `YoutubeApiState` (`with_auths`): `auth()`
+returns `youtube_auth.api_auth()`, the `InnerTubeClient` is built with
+`.credentials(Arc::new(youtube_auth.clone()))`, and extractions use
+`ExtractContext::from_config(&youtube_auth.config().await?)`.
+
 #### Phase 7 Verification Checklist
 
 - [ ] `cargo fmt`
@@ -866,6 +1008,12 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
 - [ ] Registration, `MediaApis` insert in `profiles_event.rs`, the `/youtube`
       scope, OpenAPI
 - [ ] Config-file credentials support (`config/src/file.rs`)
+
+Note (from Phase 6): the server gives the `YouTube` provider its secret key
+(`SecretKey::from_env()`, else `SecretKey::load_or_create` on a key file in
+its config directory) through `YoutubeApiState::with_secret_key` and the
+shared `AuthOptions`, and builds one `YoutubeAuths` for the `/youtube` routes
+and the providers.
 
 #### Phase 8 Verification Checklist
 

@@ -57,7 +57,8 @@ packages/youtube/          moosicbox_youtube
                            guide; continuation-paged variants
   src/innertube/parse.rs   renderer → model mapping (videoRenderer, channelRenderer, lockupViewModel for
                            playlists/channel videos/related, rich and grid items, continuation items)
-  src/innertube/auth.rs    Netscape CookieJar, Cookie header, SAPISIDHASH signing
+  src/innertube/auth.rs    Netscape CookieJar, Cookie header, SAPISIDHASH signing; Credentials (Anonymous |
+                           Cookies | Bearer) and the per-request CredentialSource the client asks
   src/innertube/pacing.rs  min request interval, 429 retry/backoff, Sleeper (switchy_async; fake in tests)
   src/innertube/paging.rs  continuation tokens → moosicbox_paging windows
   src/innertube/transport.rs  Transport trait (switchy_http impl; fixture-serving fake in tests)
@@ -73,10 +74,18 @@ packages/youtube/          moosicbox_youtube
                            update_interval}; platform assets and release URLs (asset.rs), SHA2-256SUMS and
                            hashing (checksum.rs), ReleaseFetcher + HttpReleaseFetcher (fetch.rs),
                            ManagedInstaller: verify, probe, atomic swap (install.rs), AutoUpdater (update.rs)
-  src/auth.rs              Anonymous | Cookies | OAuth (PollAuth) | browser-cookies
-  src/db/                  youtube_config persistence
+  src/auth/mod.rs          (feature `db`) YoutubeAuth: the mode's ApiAuth (Secret cookies form | Poll OAuth |
+                           none for browser cookies), sign-in/out, PO token, InnerTube CredentialSource;
+                           YoutubeAuths (one per profile, shared by the routes and the provider), AuthOptions
+  src/auth/oauth.rs        OAuthClient: the TV device flow (device code, token poll, refresh) over Transport
+  src/auth/browser.rs      (feature `ytdlp`) export_browser_cookies / YtDlpCookieExporter: yt-dlp
+                           `--cookies-from-browser B --cookies FILE` without a URL
+  src/secrets.rs           (feature `db`) SecretKey (YOUTUBE_SECRET_KEY or a key file), seal/open
+                           (XChaCha20-Poly1305, column name as associated data)
+  src/db/                  youtube_config persistence (credentials sealed with the key)
   src/api.rs               /youtube/* actix routes: status, provisioning (get/set/clear/update) (Phase 5);
-                           cookie upload, sync (later phases)
+                           auth (get, mode, cookie upload, browser cookies, PO token, sign-out) (Phase 6);
+                           sync (later phases)
 ```
 
 ### StreamExtractor
@@ -190,17 +199,40 @@ Format selection is a pure function:
 
 ### Auth modes (all configurable)
 
-| Mode | Mechanism | Enables |
-|---|---|---|
-| Anonymous | visitorData only | search, browse, play public videos |
-| Cookies (pasted/uploaded) | Netscape cookies.txt stored in `youtube_config` (encrypted at rest with server key if available) | + age-restricted, account library, fewer bot checks; InnerTube uses SAPISIDHASH |
-| Cookies from browser | yt-dlp `--cookies-from-browser` (local server only) | same, extraction only; InnerTube reads exported jar |
-| OAuth device flow | `PollAuth` (TV client) - flagged experimental, may be blocked by Google | account library |
+| Mode | Mechanism | Enables | `ApiAuth` (`SignInMethod`) |
+|---|---|---|---|
+| Anonymous | visitorData only | search, browse, play public videos | `Secret` (the cookies form, to sign in) |
+| Cookies (pasted/uploaded) | Netscape cookies.txt stored in `youtube_config` (encrypted at rest with the server's secret key if available) | + age-restricted, account library, fewer bot checks; InnerTube uses SAPISIDHASH | `Secret` |
+| Cookies from browser | yt-dlp `--cookies-from-browser` (local server only) | same; InnerTube reads the jar yt-dlp exports (kept 30 min) | none (a server setting) |
+| OAuth device flow | `PollAuth` (TV client) - flagged experimental, may be blocked by Google | account library (InnerTube `Authorization: Bearer`) | `Poll` |
+
+`YoutubeAuth` builds one `ApiAuth` per sign-in method and `api_auth()`
+returns the one the effective mode calls for, so switching modes needs no
+new provider. Pasting a jar that signs in (it has a `SAPISID`-family cookie)
+switches to cookies mode; an approved device code stores the tokens and
+switches to OAuth; every method's logout clears the stored mode, cookies,
+and tokens. Access tokens are refreshed 60 s before they expire (one refresh
+at a time); a revoked refresh token (`invalid_grant`) is forgotten and the
+sign-in is `Expired`. Browser cookies are checked against yt-dlp's
+`SUPPORTED_BROWSERS`/`SUPPORTED_KEYRINGS` and exported once before they are
+saved; the `/youtube/auth/browser-cookies` route only takes requests from a
+loopback peer unless the server allows remote ones. Cookie sources set by the
+config file or the environment are the operator's and always apply.
 
 PO token: `None | Static(String) | ProviderUrl(Url)` (a bgutil-style HTTP
-provider), passed to yt-dlp as extractor args. The settings UI uses the
-`Secret`/form auth kind from `spec/media/` for cookies and the existing Poll UI
-for OAuth.
+provider), passed to yt-dlp as extractor args; `PoTokenConfig::check`
+refuses what `--extractor-args` can't carry before it is saved. The settings
+UI uses the `Secret`/form auth kind from `spec/media/` for cookies and the
+existing Poll UI for OAuth.
+
+Encryption at rest: with a `SecretKey` (32 bytes, `YOUTUBE_SECRET_KEY` as
+hex or base64, or a `0600` key file `SecretKey::load_or_create` makes), the
+`cookies`, `oauth_access_token`, and `oauth_refresh_token` columns are stored
+as `enc:v1:<base64(nonce || XChaCha20-Poly1305 ciphertext)>` with the column
+name as associated data. Plain values still read (and are sealed when a
+sign-in is built with a key); a sealed value without the key, or with
+another, is an error naming the column, and signing out (which reads
+nothing) clears it.
 
 ### Mapping
 
@@ -217,7 +249,7 @@ Ids stay as `Id::String`. The source id is `"Youtube"`.
 ### Persistence
 
 `youtube_config` (sqlite + postgres), one row per profile: auth_mode, cookies
-(a `CookieSource` as JSON; encrypted from Phase 6), po_token, preferred_audio_format,
+(a `CookieSource` as JSON, sealed with the secret key), po_token, preferred_audio_format,
 ytdlp_provisioning (JSON), extract_timeout_secs, max_concurrent_extractions,
 player_clients (JSON), min_request_interval_ms, max_retries, oauth_access_token,
 oauth_refresh_token, oauth_token_type, oauth_expires_at, visitor_data, updated.
