@@ -1,0 +1,11 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: parsed
+---
+{
+  "errorAlert": null,
+  "feedContinuation": null,
+  "feedItems": 0,
+  "signInPrompt": true,
+  "signedOut": true
+}

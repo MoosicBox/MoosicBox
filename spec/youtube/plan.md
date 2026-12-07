@@ -495,6 +495,12 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       fields that matter (ids in order, channels, counts, durations, live and
       upcoming, region lock against `gl`, owners, continuation tokens);
       unknown renderers injected into a real response change nothing.
+    - PROOF (verification follow-up): the four signed-out account fixtures
+      (`browse_{library,subscriptions,liked,playlist_aggregation}_anonymous`)
+      were asserted but had no snapshot, so only 26 of the 30 fixtures were
+      snapshotted. `anonymous_account_responses_are_told_apart` now
+      snapshots what each parses as (signed out, sign-in prompt, error alert,
+      empty feed), so all 30 have one.
     - PROOF: `packages/youtube/tests/innertube_client.rs` (21 tests) on a
       fake transport serving the fixtures: request shape, custom context and
       base URL, visitorData bootstrap/persistence/failing store, SAPISIDHASH

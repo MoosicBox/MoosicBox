@@ -641,6 +641,26 @@ fn anonymous_account_responses_are_told_apart() {
             "{name}"
         );
     }
+
+    // What each signed-out account response parses as: the client turns
+    // every one of them into `NotSignedIn`.
+    for name in [
+        "browse_library_anonymous",
+        "browse_subscriptions_anonymous",
+        "browse_liked_anonymous",
+        "browse_playlist_aggregation_anonymous",
+    ] {
+        let response = fixture(name);
+        let feed = parse::feed(&response);
+        let parsed = serde_json::json!({
+            "signedOut": parse::is_signed_out(&response),
+            "signInPrompt": parse::is_sign_in_prompt(&response),
+            "errorAlert": parse::error_alert(&response),
+            "feedItems": feed.items.len(),
+            "feedContinuation": feed.continuation,
+        });
+        settings().bind(|| insta::assert_json_snapshot!(name, parsed));
+    }
     assert_eq!(
         parse::error_alert(&fixture("browse_liked_anonymous")).as_deref(),
         Some("The playlist does not exist.")
