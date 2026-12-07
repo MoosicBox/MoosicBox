@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 6 complete; Phase 7
+**Current Status:** 🟡 **In Progress** - Phases 0 through 7 complete; Phase 8
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~48% complete
+**Completion Estimate:** ~56% complete
 
 ## Status Legend
 
@@ -974,31 +974,225 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       `moosicbox_youtube_models` 52. Also with `--no-default-features` and
       `db` alone.
 
-## Phase 7: `VideoApi` Implementation 🔴 **NOT STARTED**
+## Phase 7: `VideoApi` Implementation ✅ **COMPLETE**
 
-- [ ] `video(s)`, `channel`, `channel_videos`, `channel_playlists`,
+- [x] `video(s)`, `channel`, `channel_videos`, `channel_playlists`,
       `video_playlist`, `video_playlist_items`, and `search`
-- [ ] `video_source` (extractor → `MediaStreamSource::RemoteUrl` or
+    - PROOF: `packages/youtube/src/provider/mod.rs` `YoutubeVideoApi`
+      (feature `video-api`, re-exported from `lib.rs`) and its builder
+      (`YoutubeVideoApi::builder(auth, streams)`: transport, sleeper, base
+      URL, client context, stream sizer, sync sleeper). It is built from the
+      profile's `YoutubeAuth`: `auth()` is `youtube_auth.api_auth()`, the
+      `InnerTubeClient` signs requests through
+      `.credentials(Arc::new(youtube_auth.clone()))`, is paced as the
+      profile's settings say, and keeps `visitorData` in `youtube_config`
+      (`LibraryVisitorDataStore`). `video` is the `player` endpoint's
+      metadata (`convert::video_details`, with the publish date; an
+      unavailable video or an id that isn't 11 URL-safe characters is
+      `None`, the latter without a request); `videos(Some(ids))` looks each
+      up; `channel` is the home tab's header; `channel_videos`,
+      `channel_playlists`, and `video_playlist_items` are the client's
+      continuation-paged windows mapped through `convert` (50 per window by
+      default); `video_playlist` is the playlist browse page's header;
+      `search` is `search_paged(query, All)` mapped onto
+      `ApiGlobalSearchResult::{Video, Channel, VideoPlaylist}` with
+      `position` = offset + count. `YouTube` answering `400`/`404` or an
+      error alert is "not found" (`None`); `NotSignedIn` is
+      `Error::Unauthorized`; other failures are `Error::Other`.
+      `supports_search` and `supports_library` are true.
+- [x] `video_source` (extractor → `MediaStreamSource::RemoteUrl` or
       `Segmented`, with headers and `expires_at`), and `video_size` (filesize
       or content-length)
-- [ ] `add/remove_video|channel|playlist` → library via `api_sources`
-- [ ] Account sync (when authed): liked videos → favorites, subscriptions →
+    - PROOF: `provider/mod.rs` `video_source`: the video's YouTube id (an
+      id, a YouTube `Video`, or the YouTube id among a library video's
+      `sources`), the extraction context from
+      `ExtractContext::from_config(&youtube_auth.config().await?)`
+      (`extract_context`, which clears the `StreamCache` when the context
+      changed: other cookies or another PO token), the cached extraction
+      (`StreamCache::resolve`), and `select_format(formats, quality,
+      config.preferred_audio_format)`. `provider/stream.rs` `remote_url`
+      maps the format to `MediaStreamSource::RemoteUrl { url, format, media:
+      MediaRef::video(id, Youtube), headers (None when empty), expires_at:
+      the format's, else the extraction's }`. No direct format (live and
+      upcoming videos, DRM, SABR-only) is `Ok(None)` with the reason logged
+      (`unplayable_reason`); extractor failures are errors and aren't
+      cached.
+    - PROOF (size): `video_size` is the extraction's `filesize` of the
+      format whose URL the source has, from the cached extraction without
+      extracting (`StreamCache::peek`, new in `extract/cache.rs`); otherwise
+      `StreamSizer::size` (`provider/stream.rs` `HttpStreamSizer`: a
+      `Range: bytes=0-0` GET with the source's headers, the total from
+      `Content-Range`, or `Content-Length` when the server ignores the range;
+      googlevideo paces open-ended requests). A non-remote source is `None`.
+      Like the other providers, it is the source's own size.
+    - PROOF (production extractor): `extract/ytdlp/profile.rs`
+      `ProfileYtDlpExtractor` (features `db` + `ytdlp`): the yt-dlp the
+      profile's provisioning names with its extraction timeout and
+      concurrency, read on each use; one `YtDlpExtractor` (and its
+      concurrency bound) is kept until those settings change. Phase 8 builds
+      each profile's `StreamCache` over it.
+    - Deviation (`Segmented`): every source is a `RemoteUrl`. The selection
+      only picks direct HTTPS formats (architecture), and yt-dlp only
+      offers segmented formats (HLS, and DASH manifests) for live streams
+      and premieres, which are out of scope (Future Work). The workspace's
+      DASH reader (`moosicbox_dash`) refuses live (`dynamic`) manifests and
+      picks the best MP4/MPEG-TS audio itself, and there is no HLS reader,
+      so a `Segmented` mapping would have nothing it could play. A video
+      with only such formats resolves to `None`, logged with the reason.
+- [x] `add/remove_video|channel|playlist` → library via `api_sources`
+    - PROOF: `provider/mod.rs` `add_*`/`remove_*` run the library's flows
+      (`moosicbox_library::video::{add,remove}_{video,channel,video_playlist}`)
+      with the provider's `provider/library.rs` `Catalog` as the source:
+      the library row is linked to the YouTube id through `api_sources`, a
+      video brings its channel and a playlist its videos in order. `Catalog`
+      looks items up through `InnerTube` (or in what a sync already fetched)
+      and keeps no library, so the flows never call back into the provider.
+      The `/library/favorites/*` routes, which run the same flows with the
+      provider as the source, therefore work too (the provider's `add_*`
+      runs the flow, then the route's flow finds the item and saves it).
+      `videos(None)`, `channels`, and `video_playlists` list the library's
+      saved videos, saved channels, and playlists whose `sources` have a
+      YouTube id, as YouTube items: YouTube ids, the video's channel and the
+      playlist's owner as YouTube channels, and the library id kept in
+      `sources` (`provider/library.rs`). `moosicbox_library::video` gained
+      `refresh_video_playlist` (and `db::video::update_video_playlist`): a
+      library playlist brought up to date with its source (details, videos
+      in order, dropped videos and channels that were only there).
+- [x] Account sync (when authed): liked videos → favorites, subscriptions →
       channels, user playlists → video playlists. Manual trigger endpoint plus
       optional periodic sync.
-- [ ] `cached()` wrapper
-- [ ] Tests with fake InnerTube (`switchy_http` test server) and fake runner
+    - PROOF: `provider/sync.rs` `YoutubeVideoApi::sync_account`: one sync
+      per profile at a time (`YoutubeAuth::sync_lock`); not signed in is
+      `SyncError::NotSignedIn`. Subscriptions (`subscriptions_paged`) become
+      saved channels, liked videos (`liked_videos_paged`) saved videos,
+      and the account's playlists (`user_playlists_paged`, without `LL`)
+      library playlists, through the library flows with a `Catalog` that
+      already has the fetched items. What a sync brought in is kept by kind
+      in the new `youtube_synced_items` table
+      (`db::{get,set,clear}_youtube_synced_ids`): a later sync adds only
+      what is new, refreshes the playlists it synced
+      (`refresh_video_playlist`), and removes what the account dropped; an
+      item the user removed in MoosicBox isn't added again, a failed add is
+      retried next time, and failures are counted and logged
+      (`SyncReport`/`SyncCounts` in `models/src/sync.rs`). The finish time
+      is `youtube_config.last_synced_at` (`save_youtube_last_synced`).
+      Signing out forgets what syncs brought in (it stays in the library,
+      and another account's sync doesn't remove it).
+    - PROOF (manual): `api.rs` `GET /youtube/sync` (`SyncStatus`: signed
+      in, interval, last sync) and `POST /youtube/sync` (`SyncReport`; 401
+      when not signed in or YouTube signs the request out, 502 when YouTube
+      fails, 404 without the profile's provider), over the providers in
+      `YoutubeApiState::with_video_apis(YoutubeVideoApis)` (each profile's
+      provider; `remove` stops its periodic sync). Both are in the OpenAPI
+      `Api`.
+    - PROOF (periodic): `YoutubeVideoApi::start_periodic_sync` (stopped by
+      `stop_periodic_sync`, `YoutubeVideoApis::remove`, or dropping the
+      provider): every `sync_interval` after the last sync
+      (`sync_due_in`, surviving restarts through `last_synced_at`), while
+      signed in; with no interval, signed out, or after a failure it looks
+      again after `SYNC_RECHECK` (5 min). The interval is the new
+      `syncIntervalSecs` setting (`YoutubeConfigLayer::sync_interval_secs`,
+      `YOUTUBE_SYNC_INTERVAL_SECS`, the `youtube_config.sync_interval_secs`
+      column; at least `MIN_SYNC_INTERVAL`, 5 min; unset is no periodic
+      sync), read each time.
+    - PROOF (schema): migration `2026-12-07-120000_add_youtube_account_sync`
+      (sqlite + postgres): `youtube_config.sync_interval_secs` and
+      `last_synced_at`, and `youtube_synced_items(kind, youtube_id)`.
+    - PROOF (settings): the provider's `settings`/`set_settings` are
+      `preferredAudioFormat` and `syncIntervalSecs` (empty clears one;
+      unknown names and invalid values are refused before saving), saved
+      through the new `YoutubeAuth::save_settings`, which validates the
+      merged settings and keeps the sign-in.
+- [x] `cached()` wrapper
+    - PROOF: `VideoApi::cached()` wraps the provider in `CachedVideoApi`:
+      lookups (`video`, `channel`, `video_playlist`, including "not found")
+      are cached, streams never are (the provider's `StreamCache` keeps
+      extractions until shortly before they expire, shared by every
+      quality), and adding or removing through the wrapper reaches the
+      library. `YoutubeVideoApi` is cheap to clone (one `Arc`).
+- [x] Tests with fake InnerTube (`switchy_http` test server) and fake runner
+    - PROOF: `packages/youtube/tests/common/mod.rs`: a fake `InnerTube`
+      `Transport` answering with the captured fixtures (and signed-in
+      account feeds built from them, editable per test), a fake extractor
+      answering yt-dlp's `normal` and `live` captures (parsed by
+      `ytdlp::json::parse`), a recording stream sizer, and a sqlite profile
+      at the capture time.
+    - PROOF: `tests/video_api.rs` (13): browsing and its failures,
+      continuation paging, search, streams (Opus by default, AAC when
+      preferred, muxed when video is wanted, library videos by their
+      YouTube id, one extraction for every quality, the cache cleared when
+      signing in changes the context), live/unknown/failing videos, sizes,
+      settings, the shared sign-in signing requests, the library through
+      the provider and through the library's own flows, and `cached()`.
+      `tests/account_sync.rs` (7): anonymous, a first sync, later syncs
+      adding and removing, playlist refresh and user removals, a failing
+      list, signing out, and the periodic sync's schedule.
+      `tests/youtube_api.rs` (+2): the sync endpoints, and
+      `ProfileYtDlpExtractor` following the provisioning (stand-in yt-dlp
+      scripts). `tests/stream_cache.rs` (+1, `peek`). Unit tests:
+      `provider/mod.rs` (3), `provider/stream.rs` (4, including
+      `HttpStreamSizer` against a local raw-HTTP server), `provider/sync.rs`
+      (1), `db/mod.rs` (+1), `api.rs` (sync error statuses), models
+      `sync.rs` (2) and `config.rs` (the sync interval).
+      `packages/library/tests/video_library.rs` (+2, sqlite and postgres):
+      `refresh_video_playlist`.
+    - Deviation: the fake InnerTube is a fake `Transport` (as in Phase 3's
+      client tests) rather than an HTTP test server: it answers each request
+      by endpoint and body, records them, and can fail an endpoint. The
+      HTTP layer itself is covered by `innertube/transport.rs`'s and
+      `HttpStreamSizer`'s tests against local servers.
 
-Note (from Phase 6): the provider takes its profile's `YoutubeAuth` from the
-`YoutubeAuths` it shares with `YoutubeApiState` (`with_auths`): `auth()`
-returns `youtube_auth.api_auth()`, the `InnerTubeClient` is built with
-`.credentials(Arc::new(youtube_auth.clone()))`, and extractions use
-`ExtractContext::from_config(&youtube_auth.config().await?)`.
+### Phase 7 deviations
+
+- **`Segmented`**: no `Segmented` sources (see the second checkbox).
+- **The provider's library is the `MoosicBox` library**: YouTube keeps no
+  library the provider writes to (no likes, subscriptions, or saved
+  playlists are changed on the account: account writes count against the
+  account and the spec's sync is one way). Adding a YouTube item puts it in
+  the library linked through `api_sources`, and the provider lists the
+  library's YouTube items by their YouTube ids.
+- **New setting and schema**: `syncIntervalSecs` (config layers, env, DB
+  column) and the `youtube_synced_items` table, for the periodic sync and
+  for removing what the account dropped without touching what the user
+  added.
+- **`ProfileYtDlpExtractor`**: added so the provider's extractor follows a
+  profile's provisioning changes (Phase 8 wiring needs it).
+
+Notes for Phase 8: build each profile's `StreamCache` over
+`ProfileYtDlpExtractor::new(auth, provisioner)`, the provider with
+`YoutubeVideoApi::builder(auth, cache).build().await`, insert it into
+`MediaApis` (wrapped with `.cached()`) and into the `YoutubeVideoApis`
+passed to `YoutubeApiState::with_video_apis`, call
+`start_periodic_sync()`, and give the state the cache
+(`with_stream_cache`) for the outdated flag. Phase 9's 403 handling should
+call `StreamCache::report_forbidden` (the provider's `video_source` returns
+the cached URL until it is stale).
 
 #### Phase 7 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube`
+- [x] `cargo fmt`
+      `cargo fmt --all -- --check` is clean.
+- [x] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
+      Clean, also with `--all-features` and `--no-default-features` plus
+      each of `db`, `ytdlp`, `db,ytdlp`, `video-api`, `video-api,ytdlp`,
+      `api`, `openapi,api`, `openapi,video-api`, and `fail-on-warnings`;
+      `moosicbox_youtube_models` (all features) and `moosicbox_library`
+      too. `cargo doc -p moosicbox_youtube` is clean with `-D warnings`.
+- [x] `cargo test -p moosicbox_youtube`
+      128 unit, 7 account sync, 22 client, 15 parse, 11 cache, 13 provider,
+      9 API, 15 auth, 13 extractor, 12 provision tests pass (9 live tests
+      ignored); `moosicbox_youtube_models` 54; `moosicbox_library`
+      `video_library` 18; `moosicbox_schema` 38. Also with
+      `--no-default-features` and `video-api` alone. The postgres variants
+      (`*_on_postgres`, the new migration) need `POSTGRES_TEST_URL`, which
+      wasn't set here, so they returned early.
+    - Note: `ytdlp_extractor`'s
+      `process::the_real_runner_kills_runs_that_time_out` (last changed in
+      Phase 5) failed in 2 of 7 runs here with `ETXTBSY` ("Text file
+      busy"): it executes a script it just wrote while other tests in the
+      binary spawn processes, the classic race where a forked child still
+      holds the write descriptor. It passes on rerun; this phase doesn't
+      touch it.
 
 ## Phase 8: Server and App Wiring 🔴 **NOT STARTED**
 

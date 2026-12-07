@@ -51,7 +51,14 @@ them directly.
 ```
 packages/youtube/models/   moosicbox_youtube_models  (InnerTube models (innertube.rs), config enums, extractor format types)
 packages/youtube/          moosicbox_youtube
-  src/lib.rs               YoutubeVideoApi + builder, API_SOURCE registration ("Youtube", "YouTube")
+  src/lib.rs               API_SOURCE registration ("Youtube", "YouTube"); re-exports YoutubeVideoApi(s)
+  src/provider/mod.rs      (feature `video-api`) YoutubeVideoApi + builder: the VideoApi (InnerTube browse and
+                           search, video_source/video_size, settings, auth), YoutubeVideoApis (one per profile)
+  src/provider/stream.rs   selected format → MediaStreamSource::RemoteUrl (headers, expires_at); StreamSizer +
+                           HttpStreamSizer (Range bytes=0-0 → Content-Range total)
+  src/provider/library.rs  the library's YouTube items by YouTube id; Catalog (the provider as the library flows'
+                           source, with prefetched items, no library of its own)
+  src/provider/sync.rs     account sync (subscriptions, likes, playlists → library), periodic sync
   src/innertube/mod.rs     InnerTubeClient + builder: WEB client context (hl/gl, visitorData), endpoints:
                            search, browse (channel tabs, playlists, account feeds), next, player (metadata),
                            guide; continuation-paged variants
@@ -69,7 +76,8 @@ packages/youtube/          moosicbox_youtube
   src/extract/cache.rs     StreamCache: resolved-stream cache keyed by video id, honoring expiry, 403 re-resolve
   src/extract/ytdlp/       (feature `ytdlp`) YtDlpExtractor and its args (mod.rs), YtDlpRunner trait +
                            ProcessYtDlpRunner (runner.rs), `-J` JSON → ExtractedVideo (json.rs),
-                           stderr → ExtractError (classify.rs), JS runtime probe (runtime.rs)
+                           stderr → ExtractError (classify.rs), JS runtime probe (runtime.rs),
+                           ProfileYtDlpExtractor: the yt-dlp a profile's settings name (profile.rs, `db`)
   src/extract/ytdlp/provision/  YtDlpProvisioner (mod.rs): System | Path | Managed{channel, auto_update,
                            update_interval}; platform assets and release URLs (asset.rs), SHA2-256SUMS and
                            hashing (checksum.rs), ReleaseFetcher + HttpReleaseFetcher (fetch.rs),
@@ -85,7 +93,7 @@ packages/youtube/          moosicbox_youtube
   src/db/                  youtube_config persistence (credentials sealed with the key)
   src/api.rs               /youtube/* actix routes: status, provisioning (get/set/clear/update) (Phase 5);
                            auth (get, mode, cookie upload, browser cookies, PO token, sign-out) (Phase 6);
-                           sync (later phases)
+                           sync (get status, sync now) (Phase 7)
 ```
 
 ### StreamExtractor
@@ -241,7 +249,8 @@ nothing) clears it.
 | video | `Video` (`channel`, `thumbnails`, `published_at`, `is_live`) |
 | channel (`UC…`, @handle) | `Channel`; tabs: uploads → `channel_videos`, playlists → `channel_playlists` |
 | playlist (`PL…`, `OLAK…`, `LL`, `WL`) | `VideoPlaylist` + `video_playlist_items` |
-| likes / subscriptions / user playlists | library sync (when authed): liked → favorite videos, subscriptions → favorite channels |
+| likes / subscriptions / user playlists | library sync (when authed): liked → saved videos, subscriptions → saved channels, playlists → library video playlists |
+| the user's videos, channels, playlists | the library's items from YouTube (linked through `api_sources`), listed by YouTube id |
 | continuation tokens | `PagingResponse` with opaque cursor state per (endpoint, query) |
 
 Ids stay as `Id::String`. The source id is `"Youtube"`.
@@ -252,8 +261,10 @@ Ids stay as `Id::String`. The source id is `"Youtube"`.
 (a `CookieSource` as JSON, sealed with the secret key), po_token, preferred_audio_format,
 ytdlp_provisioning (JSON), extract_timeout_secs, max_concurrent_extractions,
 player_clients (JSON), min_request_interval_ms, max_retries, oauth_access_token,
-oauth_refresh_token, oauth_token_type, oauth_expires_at, visitor_data, updated.
-The `yt_config` table is dropped.
+oauth_refresh_token, oauth_token_type, oauth_expires_at, visitor_data, updated, and
+(Phase 7) sync_interval_secs and last_synced_at. `youtube_synced_items(kind,
+youtube_id)` holds what the last account sync brought into the library, by kind
+(`VIDEO`, `CHANNEL`, `VIDEO_PLAYLIST`). The `yt_config` table is dropped.
 
 ### Configuration layering
 
@@ -268,7 +279,8 @@ The `yt_config` table is dropped.
 - `YoutubeConfig::from_layers` merges, fills defaults (anonymous, no PO token,
   `AUTO` audio format, yt-dlp from the `PATH`, 60 s extraction timeout, 2
   concurrent extractions, 100 ms between InnerTube requests, 3 retries on
-  `429`), and validates. An unset auth mode follows the cookie source.
+  `429`, no periodic account sync), and validates (a sync interval is at
+  least 5 minutes). An unset auth mode follows the cookie source.
   `active_cookies()` gives the cookies only when the auth mode reads them, so
   switching to anonymous keeps a stored jar without sending it.
 - String forms (env, DB): `AuthMode` `ANONYMOUS | COOKIES | BROWSER_COOKIES |
@@ -277,6 +289,32 @@ The `yt_config` table is dropped.
   `BROWSER[+KEYRING][:PROFILE][::CONTAINER]` form. `CookieSource` and
   `YtDlpProvisioning` are JSON tagged by `type`. `Debug` and error messages
   never print cookie jars, static PO tokens, or OAuth tokens.
+
+### Provider (Phase 7)
+
+- `YoutubeVideoApi` is built per profile from the profile's `YoutubeAuth`
+  (shared with the routes through `YoutubeAuths`) and its `StreamCache`
+  (over `ProfileYtDlpExtractor`). `auth()` is `youtube_auth.api_auth()`,
+  InnerTube requests take their credentials from the `YoutubeAuth`, and
+  extractions run with `ExtractContext::from_config` of the profile's
+  settings; a changed context clears the stream cache.
+- `video_source` selects a format (`select_format`) and returns it as a
+  `RemoteUrl` with its headers and `expires_at`; a video with no direct
+  format (live, upcoming) has no source. `video_size` is the extraction's
+  file size, else a one-byte `Range` request's `Content-Range` total.
+- The user's videos, channels, and playlists are the `MoosicBox` library's
+  YouTube items: `add_*`/`remove_*` run `moosicbox_library::video`'s flows
+  with the provider's `Catalog` (no library of its own, so the flows don't
+  recurse), and the listings show library items by their YouTube ids. The
+  account isn't written to.
+- Account sync (signed in only, one at a time per profile): subscriptions,
+  liked videos, and the account's playlists (not `LL`) into the library;
+  later syncs add what is new, refresh synced playlists
+  (`refresh_video_playlist`), and remove what the account dropped, leaving
+  what the user added or removed. `POST /youtube/sync` runs one now; a
+  background task runs one every `syncIntervalSecs` after the last.
+- Settings (`VideoApi::settings`): `preferredAudioFormat` and
+  `syncIntervalSecs`, the profile's database layer.
 
 ### Server and app wiring
 
