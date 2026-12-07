@@ -528,18 +528,19 @@ mod simulated {
         what: &str,
         check: impl Fn(&LinkEvent) -> bool + Send + Sync,
     ) -> LinkEvent {
-        let mut found = None;
-        crate::link_tests::until(Duration::from_secs(60), || {
-            found = link
-                .observer()
-                .history()
-                .into_iter()
-                .map(|record| record.event)
-                .find(|event| check(event));
-            found.is_some()
-        })
-        .await;
-        found.unwrap_or_else(|| panic!("{what}"))
+        let deadline = switchy_time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let history = link.observer().history();
+            if let Some(found) = history.iter().find(|record| check(&record.event)) {
+                return found.event.clone();
+            }
+            assert!(
+                switchy_time::Instant::now() < deadline,
+                "{what}: not within 60s; the link recorded {:#?}",
+                events(&history)
+            );
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     fn punched(link: &Link) -> bool {
@@ -780,6 +781,237 @@ mod simulated {
             assert_eq!(counters.switches[&SwitchReason::Throttled], 1);
             writer.abort();
             reader.abort();
+        });
+    }
+
+    /// The first switch `link` recorded with `reason` after `after` (a
+    /// sequence number), with the sequence number it was recorded at.
+    #[cfg(feature = "tcp")]
+    fn switch_after(link: &Link, after: u64, reason: &SwitchReason) -> Option<(u64, LinkEvent)> {
+        link.observer().history().into_iter().find_map(|record| {
+            (record.seq > after
+                && matches!(&record.event, LinkEvent::Switched { reason: r, .. } if r == reason))
+            .then_some((record.seq, record.event))
+        })
+    }
+
+    /// One link over p2p (simulated, relayed at first) and tcp, told
+    /// through its connector's and its own events and reports: each
+    /// backend's dial, the relay caught throttling, the decision to leave
+    /// it with each criterion's score, the switch to tcp, the hole punch
+    /// that takes p2p direct, and the switch back once the throttle's hold
+    /// runs out; then the counters that sum it up.
+    #[cfg(feature = "tcp")]
+    #[test_log::test]
+    #[allow(clippy::too_many_lines)] // One story, told in order.
+    fn a_link_tells_the_whole_story_of_a_throttled_relay_and_a_hole_punch() {
+        simulate(44, || async {
+            let (_relay, a, b) = throttling_hosts().await;
+            let (link, accepted) = connect(&a, &b).await;
+            assert_eq!(current(&link).backend, "p2p");
+            assert!(current(&link).route.kind.is_relayed());
+            let p2p_route = current(&link).id;
+            switchy_network::set_link_policy_symmetric("a-tcp", "b-tcp", LinkPolicy::reliable());
+            until("tcp stands by", Duration::from_secs(20), || {
+                link.routes().len() == 2
+            })
+            .await;
+
+            // Each backend's dial, under the connect (or redial) it was part of.
+            let history = events(&a.observer().history());
+            for backend in ["p2p", "tcp"] {
+                let (attempt, hints) = history
+                    .iter()
+                    .find_map(|event| match event {
+                        ConnectorEvent::DialStarted {
+                            attempt,
+                            backend: dialed,
+                            hints,
+                        } if dialed == backend => Some((*attempt, hints.clone())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{backend} dialed: {history:#?}"));
+                assert!(!hints.is_empty(), "{backend} was given hints");
+                assert!(
+                    history.iter().any(|event| matches!(
+                        event,
+                        ConnectorEvent::DialConnected { attempt: a, backend: dialed, .. }
+                            if *a == attempt && dialed == backend
+                    )),
+                    "{backend} connected under attempt {attempt}: {history:#?}"
+                );
+                assert!(
+                    history.iter().any(|event| matches!(
+                        event,
+                        ConnectorEvent::ConnectFinished { attempt: a, link: Some(id), error: None, .. }
+                            if *a == attempt && *id == link.stable_id()
+                    )),
+                    "attempt {attempt} joined the link: {history:#?}"
+                );
+            }
+
+            // Load the relayed route until the relay's limit shows.
+            let (mut send, _recv) = link.open_bi().await.expect("open");
+            let writer = switchy_async::task::spawn(async move {
+                use switchy_async::io::AsyncWriteExt as _;
+                let chunk = vec![7; 16 * 1024];
+                while send.write_all(&chunk).await.is_ok() {}
+            });
+            let (_peer_send, mut peer_recv) = accepted.accept_bi().await.expect("accept");
+            let reader = switchy_async::task::spawn(async move {
+                use switchy_async::io::AsyncReadExt as _;
+                let mut buffer = vec![0; 64 * 1024];
+                while peer_recv.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+            });
+
+            let LinkEvent::Throttled { route, evidence } =
+                until_event(&link, "the relayed route is caught", |event| {
+                    matches!(event, LinkEvent::Throttled { .. })
+                })
+                .await
+            else {
+                unreachable!();
+            };
+            assert_eq!(route, p2p_route);
+            assert!(is_plateau(&evidence), "{evidence:?}");
+
+            let mut away = None;
+            until("the link leaves the relay", Duration::from_secs(60), || {
+                away = switch_after(&link, 0, &SwitchReason::Throttled);
+                away.is_some()
+            })
+            .await;
+            let Some((away_seq, LinkEvent::Switched { from, to, .. })) = away else {
+                unreachable!();
+            };
+            assert_eq!(from.map(|route| route.id), Some(p2p_route));
+            assert_eq!(to.backend, "tcp");
+            writer.abort();
+            reader.abort();
+            // New streams go over tcp now.
+            round_trip(&link, &accepted, &[9; 4000]).await;
+            let decision = link
+                .observer()
+                .history()
+                .into_iter()
+                .rev()
+                .filter(|record| record.seq < away_seq)
+                .find_map(|record| match record.event {
+                    LinkEvent::Decided { decision } => Some(decision),
+                    _ => None,
+                })
+                .expect("the switch's decision");
+            assert_eq!(
+                decision.outcome,
+                DecisionOutcome::Switch {
+                    reason: SwitchReason::Throttled
+                }
+            );
+            assert_eq!(decision.current, Some(p2p_route));
+            assert_eq!(decision.best, Some(to.id));
+            for candidate in &decision.candidates {
+                let criteria: Vec<&str> = candidate
+                    .breakdown
+                    .iter()
+                    .map(|part| part.criterion.as_str())
+                    .collect();
+                assert_eq!(criteria, ["avoid_throttled", "prefer"], "{candidate:?}");
+            }
+            assert_eq!(avoid_throttled(&decision, "p2p"), (true, Some((4.0, 0.0))));
+            assert_eq!(avoid_throttled(&decision, "tcp"), (false, Some((4.0, 1.0))));
+
+            // The partition heals: p2p punches through to a direct path, and
+            // the link hears it from its route's connection.
+            switchy_network::heal();
+            let LinkEvent::Path { route, event } =
+                until_event(&link, "the hole punch reaches the link", |event| {
+                    matches!(
+                        event,
+                        LinkEvent::Path {
+                            event: ConnectionEvent::PathSelected { from: Some(from), to, .. },
+                            ..
+                        } if from.kind.is_relayed() && to.kind == RouteKind::Direct
+                    )
+                })
+                .await
+            else {
+                unreachable!();
+            };
+            assert_eq!(route, p2p_route);
+            let ConnectionEvent::PathSelected { after, .. } = event else {
+                unreachable!();
+            };
+            assert!(after > Duration::ZERO, "{after:?}");
+
+            // The link left the relayed route to drain and redialed p2p,
+            // which now reaches the peer directly: a new route, better than
+            // tcp by the policy's preference.
+            let mut back = None;
+            until("the link returns to p2p", Duration::from_secs(60), || {
+                back = switch_after(&link, away_seq, &SwitchReason::Better);
+                back.is_some()
+            })
+            .await;
+            let Some((_, LinkEvent::Switched { from, to, .. })) = back else {
+                unreachable!();
+            };
+            assert_eq!(from.map(|route| route.backend), Some("tcp".to_string()));
+            assert_eq!(to.backend, "p2p");
+            assert_eq!(to.route.kind, RouteKind::Direct);
+            assert_ne!(to.id, p2p_route);
+            // And the relayed route's throttle hold runs out in time.
+            until_event(
+                &link,
+                "the throttle's hold runs out",
+                |event| matches!(event, LinkEvent::Unthrottled { route } if *route == p2p_route),
+            )
+            .await;
+
+            // The reports say the same.
+            let report = link.report();
+            let direct = report
+                .routes
+                .iter()
+                .find(|route| route.route.id == to.id)
+                .expect("the direct p2p route");
+            assert!(direct.route.current);
+            assert_eq!(direct.route.route.kind, RouteKind::Direct);
+            assert_eq!(direct.security, Security::Native { description: None });
+            assert!(
+                direct.path_history.iter().any(|record| matches!(
+                    &record.event,
+                    ConnectionEvent::PathSelected { to, .. } if to.kind == RouteKind::Direct
+                )),
+                "{:#?}",
+                direct.path_history
+            );
+            assert_eq!(report.switches[&SwitchReason::Throttled], 1);
+            assert!(report.switches[&SwitchReason::Better] >= 1);
+            assert_eq!(
+                report
+                    .decision
+                    .as_ref()
+                    .and_then(|decision| decision.current),
+                Some(to.id)
+            );
+            assert!(report.traffic.bytes_sent > 0, "{report:#?}");
+
+            let counters = a.counters();
+            assert_eq!(counters.connects_failed, 0, "{counters:#?}");
+            assert_eq!(counters.links_opened, 1, "{counters:#?}");
+            assert_eq!(counters.switches[&SwitchReason::Throttled], 1);
+            for name in ["p2p", "tcp"] {
+                let backend = &counters.backends[name];
+                assert!(backend.dials >= 1, "{name}: {counters:#?}");
+                assert!(backend.dials_connected >= 1, "{name}: {counters:#?}");
+                assert!(backend.bytes_sent > 0, "{name}: {counters:#?}");
+            }
+            let p2p = &counters.backends["p2p"];
+            assert_eq!(p2p.throttled, 1, "{counters:#?}");
+            assert_eq!(p2p.went_direct, 1, "{counters:#?}");
+            assert_eq!(p2p.routes.get("relayed"), Some(&1), "{counters:#?}");
+            assert_eq!(p2p.routes.get("direct"), Some(&1), "{counters:#?}");
+            assert_eq!(counters.backends["tcp"].throttled, 0);
         });
     }
 
