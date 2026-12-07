@@ -273,6 +273,10 @@ impl switchy_p2p::Incoming for StallIncoming {
         self.inner.refuse();
     }
 
+    fn refuse_with(self, reason: &str) {
+        self.inner.refuse_with(reason);
+    }
+
     fn ignore(self) {
         self.inner.ignore();
     }
@@ -372,6 +376,64 @@ fn a_stalled_inbound_handshake_holds_up_nobody_else() {
             .expect("a link");
         assert_eq!(accepted.peer(), other.id());
         round_trip(&link, &accepted, b"past the stall").await;
+        stalled.abort();
+    });
+}
+
+/// A connection past the backend's handshake limit is refused, and the
+/// endpoint records why: the backlog, not the application.
+#[test_log::test]
+fn a_busy_backend_records_why_it_refused() {
+    simulate(38, || async {
+        let secrets: Vec<SecretKey> = (0..3).map(|_| SecretKey::generate()).collect();
+        let endpoint = StallFirst {
+            inner: sim_endpoint("host", &secrets[0], None).await,
+            stalled: Arc::default(),
+        };
+        let observer = endpoint.observer();
+        let host = connector(
+            secrets[0].clone(),
+            RoutePolicy::default(),
+            vec![Arc::new(P2pBackend::new(endpoint).with_admission(
+                None,
+                1,
+                Duration::from_secs(600),
+            ))],
+        );
+        let silent = connector(
+            secrets[1].clone(),
+            RoutePolicy::default(),
+            vec![p2p_backend(sim_endpoint("silent", &secrets[1], None).await)],
+        );
+        let other = connector(
+            secrets[2].clone(),
+            RoutePolicy::default(),
+            vec![p2p_backend(sim_endpoint("other", &secrets[2], None).await)],
+        );
+        let host_addr = host.addr();
+        // The first peer's handshake stalls, holding the only slot...
+        let stalled = {
+            let (silent, host_addr) = (silent.clone(), host_addr.clone());
+            switchy_async::task::spawn(async move { silent.connect(&host_addr, PROTOCOL).await })
+        };
+        sleep(Duration::from_secs(1)).await;
+        // ...so the next is refused.
+        let refused = timeout(Duration::from_secs(10), other.connect(&host_addr, PROTOCOL))
+            .await
+            .expect("refused in time");
+        assert!(refused.is_err(), "connected past the limit");
+        let reasons: Vec<String> = observer
+            .history()
+            .into_iter()
+            .filter_map(|record| match record.event {
+                switchy_p2p::EndpointEvent::IncomingRefused { reason, .. } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            reasons.contains(&"busy: 1 handshakes running".to_string()),
+            "{reasons:?}"
+        );
         stalled.abort();
     });
 }

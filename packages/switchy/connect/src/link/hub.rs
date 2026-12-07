@@ -4,7 +4,14 @@
 //! counts it, so the counters can never disagree with the events. What
 //! links learn about their routes (how each joined, hole punches,
 //! throttling, switches, bytes) is counted through the other methods.
+//!
+//! Backends' own events ([`ConnectorEvent::Backend`]) go to the live
+//! observer only: they are kept in each backend's own history
+//! ([`crate::BackendReport::history`]), so a chatty backend (iroh's network
+//! reports, say) never pushes the connector's own events out of
+//! [`crate::ConnectorReport::history`].
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -12,13 +19,19 @@ use std::time::{Duration, SystemTime};
 use switchy_async::time::Instant;
 use switchy_p2p::{AddrHint, ConnectError, PeerAddr, Recorder, RouteKind};
 
+use super::stream::ByteTotals;
 use crate::backend::Backend;
 use crate::observe::{BackendCounters, ConnectorCounters, ConnectorEvent, SwitchReason};
 
 /// A connector's records, shared with its links.
 pub struct Hub {
+    /// Every event, backends' too: the live observer.
     recorder: Recorder<ConnectorEvent>,
+    /// The connector's own events: the report's history.
+    own: Recorder<ConnectorEvent>,
     counters: Mutex<ConnectorCounters>,
+    /// Each backend's bytes, counted as they move.
+    bytes: Mutex<BTreeMap<String, Arc<ByteTotals>>>,
     next_attempt: AtomicU64,
     /// When the connector started.
     pub started_at: SystemTime,
@@ -45,7 +58,9 @@ impl Hub {
     pub fn new() -> Self {
         Self {
             recorder: Recorder::default(),
+            own: Recorder::default(),
             counters: Mutex::new(ConnectorCounters::default()),
+            bytes: Mutex::new(BTreeMap::new()),
             next_attempt: AtomicU64::new(1),
             started_at: switchy_time::now(),
         }
@@ -59,14 +74,47 @@ impl Hub {
         counters.backends.entry(name.to_string()).or_default()
     }
 
-    /// The event recorder (for its observer).
+    /// The recorder of every event (for the live observer).
     pub const fn recorder(&self) -> &Recorder<ConnectorEvent> {
         &self.recorder
     }
 
+    /// The connector's own recent events (not its backends'), oldest first.
+    pub fn own_history(&self) -> Vec<switchy_p2p::Observed<ConnectorEvent>> {
+        self.own.observer().history()
+    }
+
+    /// Pass a backend's own event on to the live observer (its history is
+    /// the backend's).
+    pub fn forward(&self, event: ConnectorEvent) {
+        self.recorder.record(event);
+    }
+
     /// The counters so far.
     pub fn snapshot(&self) -> ConnectorCounters {
-        self.counters().clone()
+        let mut counters = self.counters().clone();
+        for (backend, bytes) in self
+            .bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            let backend = Self::backend(&mut counters, backend);
+            backend.bytes_sent = bytes.sent.load(Ordering::Relaxed);
+            backend.bytes_received = bytes.received.load(Ordering::Relaxed);
+        }
+        counters
+    }
+
+    /// The byte totals of `backend`'s routes, which its routes' streams
+    /// add to as they move bytes.
+    pub fn bytes(&self, backend: &str) -> Arc<ByteTotals> {
+        self.bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(backend.to_string())
+            .or_default()
+            .clone()
     }
 
     /// A new connect's number.
@@ -117,6 +165,7 @@ impl Hub {
                 _ => {}
             }
         }
+        self.own.record(event.clone());
         self.recorder.record(event);
     }
 
@@ -143,23 +192,16 @@ impl Hub {
         *self.counters().switches.entry(reason.clone()).or_default() += 1;
     }
 
-    /// A route of `backend` that carried `sent` and `received` bytes is gone.
-    pub fn retired(&self, backend: &str, sent: u64, received: u64) {
-        let mut counters = self.counters();
-        let backend = Self::backend(&mut counters, backend);
-        backend.bytes_sent += sent;
-        backend.bytes_received += received;
-        drop(counters);
-    }
-
     /// Close the event history (the connector closed).
     pub fn close(&self) {
+        self.own.close();
         self.recorder.close();
     }
 }
 
 /// One connect (or a link's redial): its number, and recording how it ends,
-/// once.
+/// once. Dropped before it ended (its dials were cancelled: a link closing
+/// aborts its redials), it records that it was abandoned.
 pub struct Attempt {
     hub: Arc<Hub>,
     /// Its number.
@@ -296,5 +338,19 @@ impl Attempt {
             error,
             elapsed: self.elapsed(),
         });
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        if !self.state().finished {
+            log::debug!("attempt={}: abandoned", self.number);
+            self.finish(
+                None,
+                Some(ConnectError::dial(
+                    "abandoned: its dials were cancelled before any finished",
+                )),
+            );
+        }
     }
 }

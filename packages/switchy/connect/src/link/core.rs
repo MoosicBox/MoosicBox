@@ -26,21 +26,21 @@ use switchy_async::sync::watch;
 use switchy_async::task::{JoinHandle, spawn};
 use switchy_async::time::{Instant, sleep, timeout};
 use switchy_p2p::{
-    AddrHint, CloseReason, ConnectError, ConnectStage, ConnectionEvent, DatagramError, Observer,
-    PeerAddr, PeerId, Recorder, RouteInfo, RouteKind, SecretKey, TransportLimits,
+    AddrHint, CloseReason, ConnectError, ConnectStage, ConnectionEvent, DatagramError, Observed,
+    Observer, PeerAddr, PeerId, Recorder, RouteInfo, RouteKind, SecretKey, TransportLimits,
 };
 
 use super::hub::{Attempt, Hub};
 use super::meter::Meter;
 use super::queue::Queue;
 use super::registry::Registry;
-use super::stream::{Counters, Reservation, add_traffic};
+use super::stream::{ByteTotals, Counters, Reservation, add_traffic};
 use super::wire::{AckStatus, Control, LinkId, VERSION};
 use super::{LinkEvent, LinkRoute};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
 use crate::observe::{
     ConnectorEvent, DecisionOutcome, LinkReport, RouteDecision, RouteReport, ScoredRoute, Security,
-    SwitchReason, TrafficCounts,
+    SwitchReason, ThrottleEvidence, ThrottleSource, TrafficCounts,
 };
 use crate::policy::{Candidate, RoutePolicy};
 use crate::upgrade::UpgradeConfig;
@@ -153,15 +153,31 @@ pub struct Joined {
     pub control: (BoxSendStream, BoxRecvStream),
 }
 
-/// Whether a route went from relayed to direct (a hole punch).
+/// Whether a route that started relayed went direct (a hole punch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Punch {
-    /// Not seen relayed.
+    /// It did not start relayed.
     NotRelayed,
-    /// Seen relayed, not direct since.
+    /// It started relayed, and has not been seen direct since.
     Relayed,
-    /// Seen relayed, then direct.
+    /// It started relayed, then went direct.
     WentDirect,
+}
+
+/// How a session reached the peer when it started: where its first
+/// recorded path selection moved from (or to, when nothing was selected
+/// before), else `now`, how it reaches the peer now. A hole punch that beat
+/// the link handshake still counts as starting relayed.
+fn started_kind(now: &RouteKind, history: &[Observed<ConnectionEvent>]) -> RouteKind {
+    history
+        .iter()
+        .find_map(|record| match &record.event {
+            ConnectionEvent::PathSelected { from, to, .. } => {
+                Some(from.as_ref().unwrap_or(to).kind.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| now.clone())
 }
 
 struct Route {
@@ -173,8 +189,10 @@ struct Route {
     joined_at: SystemTime,
     /// Whether it was seen relayed, and then direct (counted once).
     punch: Punch,
-    /// Whether a [`LinkEvent::Throttled`] is outstanding.
+    /// Whether a [`LinkEvent::Throttled`] of this side's is outstanding.
     throttle_reported: bool,
+    /// What the peer reported while it reports the route throttled.
+    peer_throttle: Option<ThrottleEvidence>,
     counters: Arc<Counters>,
     outbox: Arc<Queue<Control>>,
     draining: Option<Instant>,
@@ -236,20 +254,19 @@ impl Route {
             security: self.security.clone(),
             joined_at: self.joined_at,
             traffic: self.counters.traffic(),
-            throttle: self.meter.evidence(now),
+            throttle: self
+                .meter
+                .evidence(now)
+                .or_else(|| self.peer_throttle.clone()),
             details: switchy_p2p::Details::new(),
             path_history: Vec::new(),
         }
     }
 
-    /// Note that it was seen as `kind`: `true` the first time a route seen
-    /// relayed is seen direct.
+    /// Note that it was seen as `kind`: `true` the first time a route that
+    /// started relayed is seen direct (a hole punch, counted once).
     fn saw_kind(&mut self, kind: &RouteKind) -> bool {
-        if kind.is_relayed() {
-            if self.punch == Punch::NotRelayed {
-                self.punch = Punch::Relayed;
-            }
-        } else if *kind == RouteKind::Direct && self.punch == Punch::Relayed {
+        if *kind == RouteKind::Direct && self.punch == Punch::Relayed {
             self.punch = Punch::WentDirect;
             return true;
         }
@@ -358,6 +375,8 @@ pub struct LinkInner {
     /// Every event.
     recorder: Recorder<LinkEvent>,
     hub: Arc<Hub>,
+    /// The link's bytes, counted as they move (on routes since gone too).
+    bytes: Arc<ByteTotals>,
     opened_at: SystemTime,
     incoming: Queue<(u32, BoxSendStream, BoxRecvStream)>,
     datagrams: Queue<Vec<u8>>,
@@ -392,6 +411,7 @@ impl LinkInner {
             events: Queue::new(Some(EVENT_BACKLOG)),
             recorder: Recorder::default(),
             hub,
+            bytes: Arc::new(ByteTotals::default()),
             opened_at: switchy_time::now(),
             incoming: Queue::new(None),
             datagrams: Queue::new(Some(DATAGRAM_BACKLOG)),
@@ -488,8 +508,9 @@ impl LinkInner {
         }
     }
 
-    /// Count what went over `route`, which is leaving the link.
-    fn retire(&self, state: &mut State, route: &Route) {
+    /// Count what went over `route`, which is leaving the link (its bytes
+    /// were counted toward the link's and its backend's as they moved).
+    fn retire(state: &mut State, route: &Route) {
         let traffic = route.counters.traffic();
         add_traffic(
             &mut state.retired,
@@ -498,8 +519,6 @@ impl LinkInner {
                 ..traffic
             },
         );
-        self.hub
-            .retired(&route.backend, traffic.bytes_sent, traffic.bytes_received);
     }
 
     /// Everything about the link now.
@@ -537,6 +556,9 @@ impl LinkInner {
                 .unwrap_or_default();
             add_traffic(&mut traffic, &route.traffic);
         }
+        // Bytes as they moved: of streams outliving their route too.
+        traffic.bytes_sent = self.bytes.sent.load(Ordering::Relaxed);
+        traffic.bytes_received = self.bytes.received.load(Ordering::Relaxed);
         LinkReport {
             id: self.stable_id,
             peer: self.peer,
@@ -552,23 +574,6 @@ impl LinkInner {
         }
     }
 
-    /// The bytes each backend's live routes carried so far, sent and
-    /// received.
-    pub fn live_bytes(&self) -> Vec<(String, u64, u64)> {
-        lock(&self.state)
-            .routes
-            .values()
-            .map(|route| {
-                let traffic = route.counters.traffic();
-                (
-                    route.backend.clone(),
-                    traffic.bytes_sent,
-                    traffic.bytes_received,
-                )
-            })
-            .collect()
-    }
-
     /// A route over `session`, its tasks running.
     fn new_route(
         self: &Arc<Self>,
@@ -578,7 +583,10 @@ impl LinkInner {
         (control_send, control_recv): (BoxSendStream, BoxRecvStream),
         now: Instant,
     ) -> Route {
-        let counters = Arc::new(Counters::default());
+        let counters = Arc::new(Counters::new(vec![
+            self.bytes.clone(),
+            self.hub.bytes(&backend),
+        ]));
         let outbox = Arc::new(Queue::new(None));
         let (info, paths) = route_info(&backend, session.as_ref());
         let observer = session.observer();
@@ -591,6 +599,7 @@ impl LinkInner {
             joined_at: switchy_time::now(),
             punch: Punch::NotRelayed,
             throttle_reported: false,
+            peer_throttle: None,
             counters: counters.clone(),
             outbox: outbox.clone(),
             draining: None,
@@ -686,8 +695,20 @@ impl LinkInner {
                 return true;
             }
             let mut route = self.new_route(generation, backend, &session, control, now);
-            route.saw_kind(&route.info.kind.clone());
-            self.hub.route_joined(&route.backend, &route.info.kind);
+            let started = started_kind(
+                &route.info.kind,
+                &route
+                    .observer
+                    .as_ref()
+                    .map(Observer::history)
+                    .unwrap_or_default(),
+            );
+            if started.is_relayed() {
+                // Already direct, it went direct before it joined: the
+                // session's history, replayed to the route, counts the punch.
+                route.punch = Punch::Relayed;
+            }
+            self.hub.route_joined(&route.backend, &started);
             log::debug!(
                 "link={} route={generation}: {} joined ({:?} via {}, {:?})",
                 self.stable_id,
@@ -739,12 +760,22 @@ impl LinkInner {
         now: Instant,
         effects: &mut Effects,
     ) {
-        let candidates = candidates.unwrap_or_else(|| self.scored(state, false, None, now));
+        // Scored among the set it was chosen from: the live routes, or the
+        // draining ones when no live route is left (see `best`).
+        let candidates = candidates.unwrap_or_else(|| {
+            let live = self.scored(state, false, None, now);
+            if live.is_empty() {
+                self.scored(state, true, None, now)
+            } else {
+                live
+            }
+        });
         let previous = state.current.replace(generation);
         self.note_decision(
             state,
             candidates,
             previous,
+            Some(generation),
             DecisionOutcome::Switch {
                 reason: reason.clone(),
             },
@@ -798,13 +829,15 @@ impl LinkInner {
     }
 
     /// Keep `outcome` (of scoring `candidates` with `current` the route new
-    /// streams went to) as the latest decision, recording it when what it
-    /// concluded, about which routes, changed (and on every switch).
+    /// streams went to, and `chosen` the one they go to after it) as the
+    /// latest decision, recording it when what it concluded, about which
+    /// routes, changed (and on every switch).
     fn note_decision(
         &self,
         state: &mut State,
         candidates: Vec<ScoredRoute>,
         current: Option<u32>,
+        chosen: Option<u32>,
         outcome: DecisionOutcome,
         effects: &mut Effects,
     ) {
@@ -815,13 +848,14 @@ impl LinkInner {
             candidates,
             current,
             best,
+            chosen,
             outcome,
         };
         let switch = matches!(decision.outcome, DecisionOutcome::Switch { .. });
         if switch || state.decided != Some(key) {
             state.decided = Some(key);
             log::trace!(
-                "link={}: decided {:?} (current route={current:?}, best route={best:?})",
+                "link={}: decided {:?} (current route={current:?}, best route={best:?}, chosen route={chosen:?})",
                 self.stable_id,
                 decision.outcome
             );
@@ -1003,9 +1037,6 @@ impl LinkInner {
                 to.kind,
                 to.remote
             );
-            if let Some(from) = from {
-                route.saw_kind(&from.kind);
-            }
             route.saw_kind(&to.kind).then(|| route.backend.clone())
         } else {
             None
@@ -1050,7 +1081,7 @@ impl LinkInner {
                 self.stable_id,
                 route.backend
             );
-            self.retire(&mut state, &route);
+            Self::retire(&mut state, &route);
             let was_current = state.current == Some(generation);
             let report = route.report(was_current, now);
             effects.events.push(LinkEvent::RouteClosed {
@@ -1156,20 +1187,69 @@ impl LinkInner {
                     throttled,
                     throughput,
                 } => {
-                    if let Some(route) = state.routes.get_mut(&generation)
-                        && route.remote != (throttled, throughput)
-                    {
-                        log::trace!(
-                            "link={} route={generation}: the peer measures {throughput:?} B/s, throttled: {throttled}",
-                            self.stable_id
-                        );
-                        route.remote = (throttled, throughput);
+                    if let Some(route) = state.routes.get_mut(&generation) {
+                        self.on_peer_report(route, throttled, throughput, &mut effects);
                     }
                 }
                 _ => {}
             }
         }
         self.apply(effects);
+    }
+
+    /// The peer reported what it measures on `route`: its throughput, and
+    /// whether it is throttled, recorded (as the peer's) when that changes.
+    fn on_peer_report(
+        &self,
+        route: &mut Route,
+        throttled: bool,
+        throughput: Option<u64>,
+        effects: &mut Effects,
+    ) {
+        let generation = route.id;
+        if route.remote == (throttled, throughput) {
+            return;
+        }
+        log::trace!(
+            "link={} route={generation}: the peer measures {throughput:?} B/s, throttled: {throttled}",
+            self.stable_id
+        );
+        let was_throttled = route.remote.0;
+        route.remote = (throttled, throughput);
+        if throttled && !was_throttled {
+            let evidence = ThrottleEvidence {
+                source: ThrottleSource::Peer,
+                rates: throughput.into_iter().collect(),
+                rtt: route.info.rtt,
+                min_rtt: route.meter.min_rtt(),
+                hold: Duration::ZERO,
+                strikes: 0,
+            };
+            log::debug!(
+                "link={} route={generation}: {} throttled, the peer reports ({evidence:?})",
+                self.stable_id,
+                route.backend
+            );
+            route.peer_throttle = Some(evidence.clone());
+            self.hub.throttled(&route.backend);
+            effects.events.push(LinkEvent::Throttled {
+                route: generation,
+                evidence,
+            });
+        } else if !throttled && was_throttled {
+            log::debug!(
+                "link={} route={generation}: {} no longer throttled, the peer reports",
+                self.stable_id,
+                route.backend
+            );
+            route.peer_throttle = None;
+            effects.events.push(LinkEvent::Unthrottled {
+                route: generation,
+                source: ThrottleSource::Peer,
+            });
+        } else if let Some(evidence) = &mut route.peer_throttle {
+            evidence.rates = throughput.into_iter().collect();
+        }
     }
 
     /// The acceptor tells the dialer when a draining route has no streams
@@ -1231,7 +1311,7 @@ impl LinkInner {
                     self.stable_id,
                     route.backend
                 );
-                self.retire(state, &route);
+                Self::retire(state, &route);
                 effects.events.push(LinkEvent::RouteClosed {
                     route: route.report(false, now),
                     reason: CloseReason::LocallyClosed,
@@ -1287,7 +1367,10 @@ impl LinkInner {
                         route.backend
                     );
                     route.throttle_reported = false;
-                    effects.events.push(LinkEvent::Unthrottled { route: *id });
+                    effects.events.push(LinkEvent::Unthrottled {
+                        route: *id,
+                        source: ThrottleSource::Local,
+                    });
                 }
                 let report = (route.meter.is_throttled(now), route.meter.throughput());
                 if route.reported != Some(report) {
@@ -1369,7 +1452,8 @@ impl LinkInner {
             }
         };
         if let Some(outcome) = outcome {
-            self.note_decision(state, candidates, Some(current), outcome, effects);
+            let current = Some(current);
+            self.note_decision(state, candidates, current, current, outcome, effects);
             return;
         }
         let Some((best, best_score)) = challenger else {
@@ -1648,7 +1732,7 @@ impl LinkInner {
             state.current = None;
             let routes = std::mem::take(&mut state.routes);
             for route in routes.values() {
-                self.retire(&mut state, route);
+                Self::retire(&mut state, route);
             }
             (routes, state.established)
         };
@@ -1825,9 +1909,6 @@ impl Drop for LinkInner {
         if state.closed.is_none() {
             let opened = state.established;
             for route in std::mem::take(&mut state.routes).into_values() {
-                let traffic = route.counters.traffic();
-                self.hub
-                    .retired(&route.backend, traffic.bytes_sent, traffic.bytes_received);
                 route.stop(0, b"link dropped");
             }
             log::debug!("link={}: dropped", self.stable_id);
@@ -1912,20 +1993,13 @@ pub async fn dial_channel(
     may_create: bool,
 ) -> Result<Joined, ConnectError> {
     let generation = dialer.next_generation.fetch_add(1, Ordering::Relaxed);
-    let started = Instant::now();
-    let name = backend.name().to_string();
-    let failed = |error: ConnectError| {
-        log::debug!(
-            "attempt={} route={generation}: {name} failed: {error}",
-            attempt.number
-        );
-        attempt.hub().record(ConnectorEvent::DialFailed {
-            attempt: attempt.number,
-            backend: name.clone(),
-            error: error.clone(),
-            elapsed: started.elapsed(),
-        });
-        error
+    let name = backend.name();
+    let mut dial = DialRecord {
+        attempt,
+        backend: name,
+        generation,
+        started: Instant::now(),
+        ended: false,
     };
     let channel = async {
         let channel = backend
@@ -1954,10 +2028,13 @@ pub async fn dial_channel(
         };
         Ok::<_, ConnectError>(session)
     };
-    let session = channel.await.map_err(failed)?;
+    let session = match channel.await {
+        Ok(session) => session,
+        Err(error) => return Err(dial.failed(error)),
+    };
     if session.peer() != dialer.addr.id {
         session.close(ROUTE_RETIRED, b"wrong peer");
-        return Err(failed(ConnectError::handshake(
+        return Err(dial.failed(ConnectError::handshake(
             format!(
                 "{name} reached {} instead of {}",
                 session.peer().fmt_short(),
@@ -1966,21 +2043,7 @@ pub async fn dial_channel(
             None,
         )));
     }
-    let (route, _) = route_info(&name, session.as_ref());
-    let security = session.security();
-    log::debug!(
-        "attempt={} route={generation}: {name} connected over {:?} ({}), {security:?}",
-        attempt.number,
-        route.kind,
-        route.remote
-    );
-    attempt.hub().record(ConnectorEvent::DialConnected {
-        attempt: attempt.number,
-        backend: name.clone(),
-        route,
-        security,
-        elapsed: started.elapsed(),
-    });
+    dial.connected(session.as_ref());
     let hello = Control::Hello {
         version: VERSION,
         link: id,
@@ -1988,22 +2051,85 @@ pub async fn dial_channel(
         may_create,
     };
     match timeout(HANDSHAKE_TIMEOUT, link_handshake(session.as_ref(), hello)).await {
-        Ok(Ok(control)) => Ok(Joined {
-            backend: name,
-            session,
-            generation,
-            control,
-        }),
+        Ok(Ok(control)) => {
+            dial.ended = true;
+            Ok(Joined {
+                backend: name.to_string(),
+                session,
+                generation,
+                control,
+            })
+        }
         Ok(Err(error)) => {
             session.close(ROUTE_RETIRED, b"link handshake failed");
-            Err(failed(error))
+            Err(dial.failed(error))
         }
         Err(_) => {
             session.close(ROUTE_RETIRED, b"link handshake timed out");
-            Err(failed(ConnectError::handshake(
+            Err(dial.failed(ConnectError::handshake(
                 "link handshake timed out",
                 Some(CloseReason::TimedOut),
             )))
+        }
+    }
+}
+
+/// Records how one backend's dial for a connector attempt goes. Dropped
+/// before the dial ended (the dial was cancelled: its link closed, say), it
+/// records the dial as failed, so every `DialStarted` has an end.
+struct DialRecord<'a> {
+    attempt: &'a Attempt,
+    backend: &'a str,
+    generation: u32,
+    started: Instant,
+    ended: bool,
+}
+
+impl DialRecord<'_> {
+    /// The dial produced a channel (its link handshake follows).
+    fn connected(&self, session: &dyn Session) {
+        let (route, _) = route_info(self.backend, session);
+        let security = session.security();
+        log::debug!(
+            "attempt={} route={}: {} connected over {:?} ({}), {security:?}",
+            self.attempt.number,
+            self.generation,
+            self.backend,
+            route.kind,
+            route.remote
+        );
+        self.attempt.hub().record(ConnectorEvent::DialConnected {
+            attempt: self.attempt.number,
+            backend: self.backend.to_string(),
+            route,
+            security,
+            elapsed: self.started.elapsed(),
+        });
+    }
+
+    /// The dial failed with `error`.
+    fn failed(&mut self, error: ConnectError) -> ConnectError {
+        self.ended = true;
+        log::debug!(
+            "attempt={} route={}: {} failed: {error}",
+            self.attempt.number,
+            self.generation,
+            self.backend
+        );
+        self.attempt.hub().record(ConnectorEvent::DialFailed {
+            attempt: self.attempt.number,
+            backend: self.backend.to_string(),
+            error: error.clone(),
+            elapsed: self.started.elapsed(),
+        });
+        error
+    }
+}
+
+impl Drop for DialRecord<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.failed(ConnectError::dial("cancelled: the dial was abandoned"));
         }
     }
 }
@@ -2049,5 +2175,66 @@ pub const fn error_rank(error: &ConnectError) -> u8 {
         (ConnectStage::Handshake, Some(_)) => 2,
         (ConnectStage::Handshake, None) => 1,
         (ConnectStage::Dial, _) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use pretty_assertions::assert_eq;
+    use switchy_p2p::{ConnectionEvent, Details, Observed, RouteInfo, RouteKind};
+
+    use super::started_kind;
+
+    fn path(kind: RouteKind) -> RouteInfo {
+        RouteInfo {
+            kind,
+            remote: String::new(),
+            rtt: None,
+            selected: true,
+            stats: None,
+            details: Details::new(),
+        }
+    }
+
+    fn observed(event: ConnectionEvent) -> Observed<ConnectionEvent> {
+        Observed {
+            seq: 0,
+            at: SystemTime::UNIX_EPOCH,
+            uptime: Duration::ZERO,
+            event,
+        }
+    }
+
+    fn relayed() -> RouteKind {
+        RouteKind::Relayed {
+            relay: "relay".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_session_starts_as_its_first_selection_says() {
+        // No selection recorded: as it is now.
+        assert_eq!(started_kind(&RouteKind::Direct, &[]), RouteKind::Direct);
+        // Punched through before it joined: it started relayed.
+        let punched = [
+            observed(ConnectionEvent::PathOpened {
+                path: path(relayed()),
+            }),
+            observed(ConnectionEvent::PathSelected {
+                from: Some(path(relayed())),
+                to: path(RouteKind::Direct),
+                after: Duration::from_millis(5),
+            }),
+        ];
+        assert_eq!(started_kind(&RouteKind::Direct, &punched), relayed());
+        // A first selection with nothing before it: what it selected.
+        let first = [observed(ConnectionEvent::PathSelected {
+            from: None,
+            to: path(relayed()),
+            after: Duration::ZERO,
+        })];
+        assert_eq!(started_kind(&RouteKind::Direct, &first), relayed());
     }
 }

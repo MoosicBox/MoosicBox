@@ -40,7 +40,7 @@ use switchy_async::time::Instant;
 use switchy_p2p::RouteInfo;
 
 use super::stream::Counters;
-use crate::observe::ThrottleEvidence;
+use crate::observe::{ThrottleEvidence, ThrottleSource};
 
 /// Consecutive demand intervals whose rates must plateau. One flat interval
 /// happens by chance; four (four seconds at the default interval) is a
@@ -143,6 +143,7 @@ impl Meter {
                 .min(MAX_THROTTLE_HOLD);
             self.throttled_until = Some(now + hold);
             self.evidence = Some(ThrottleEvidence {
+                source: ThrottleSource::Local,
                 rates: self.window.iter().copied().collect(),
                 rtt: Some(rtt),
                 min_rtt: Some(min_rtt),
@@ -166,6 +167,11 @@ impl Meter {
     /// unthrottled to throttled).
     pub const fn strikes(&self) -> u32 {
         self.strikes
+    }
+
+    /// The lowest round-trip time seen on the route.
+    pub const fn min_rtt(&self) -> Option<Duration> {
+        self.min_rtt
     }
 
     /// What the latest detection saw, while the route counts as throttled.
@@ -230,6 +236,7 @@ mod tests {
         assert_eq!(
             meter.evidence(now),
             Some(ThrottleEvidence {
+                source: ThrottleSource::Local,
                 rates: vec![100_000; PLATEAU_INTERVALS],
                 rtt: Some(Duration::from_millis(80)),
                 min_rtt: Some(Duration::from_millis(20)),

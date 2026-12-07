@@ -15,7 +15,10 @@
 //! ([`Backend::observer`], [`Backend::report`]) and each connection's
 //! ([`Session::observer`], [`Session::details`]). Admission refusals happen
 //! before the endpoint hands a connection over, so the endpoint's
-//! `IncomingRefused` is the backend's own record of them.
+//! `IncomingRefused` is the backend's own record of them, with why
+//! (`refused by the admission policy`, or `busy: N handshakes running`); a handshake given
+//! up past its timeout is the endpoint's `IncomingFailed` (every backend
+//! records a handshake whose future is dropped as failed).
 
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -267,7 +270,7 @@ async fn accept_loop<E: Endpoint>(
             Admission::Accept { permit } => permit,
             Admission::Refuse => {
                 log::debug!("{name}: refusing a connection from {remote:?}");
-                incoming.refuse();
+                incoming.refuse_with("refused by the admission policy");
                 continue;
             }
             Admission::Ignore => {
@@ -276,11 +279,9 @@ async fn accept_loop<E: Endpoint>(
             }
         };
         if pending.load(Ordering::Acquire) >= admitting.max_pending {
-            log::debug!(
-                "{name}: {} handshakes running; refusing a connection from {remote:?}",
-                admitting.max_pending
-            );
-            incoming.refuse();
+            let reason = format!("busy: {} handshakes running", admitting.max_pending);
+            log::debug!("{name}: {reason}; refusing a connection from {remote:?}");
+            incoming.refuse_with(&reason);
             continue;
         }
         pending.fetch_add(1, Ordering::AcqRel);

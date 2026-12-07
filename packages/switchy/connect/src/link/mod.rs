@@ -101,7 +101,7 @@ use self::queue::Queue;
 use self::registry::Registry;
 use crate::observe::{
     ConnectorCounters, ConnectorEvent, ConnectorReport, LinkReport, RouteDecision, SwitchReason,
-    ThrottleEvidence,
+    ThrottleEvidence, ThrottleSource,
 };
 
 /// The most inbound channels one backend may have in their handshakes at
@@ -277,26 +277,22 @@ impl Connector {
     /// What happens to it: every connect and each backend's dial in it,
     /// backends skipped and why, inbound channels, links opening and
     /// closing, and every backend's own events
-    /// ([`ConnectorEvent::Backend`]), with a bounded history. Each link's
-    /// own events are on [`Link::observer`].
+    /// ([`ConnectorEvent::Backend`]), with a bounded history shared by all
+    /// of them. [`Self::report`]'s history keeps the connector's own events
+    /// apart (each backend's are in its [`BackendReport`](crate::BackendReport)),
+    /// so a chatty backend never pushes them out. Each link's own events
+    /// are on [`Link::observer`].
     #[must_use]
     pub fn observer(&self) -> Observer<ConnectorEvent> {
         self.inner.hub.recorder().observer()
     }
 
     /// Its counts since it started, per backend: dials, inbound channels,
-    /// routes by kind, hole punches, throttling, bytes (of live routes too).
+    /// routes by kind, hole punches, throttling, bytes (counted as they
+    /// move, so they never go down).
     #[must_use]
     pub fn counters(&self) -> ConnectorCounters {
-        let mut counters = self.inner.hub.snapshot();
-        for link in self.inner.registry.live() {
-            for (backend, sent, received) in link.live_bytes() {
-                let backend = counters.backends.entry(backend).or_default();
-                backend.bytes_sent += sent;
-                backend.bytes_received += received;
-            }
-        }
-        counters
+        self.inner.hub.snapshot()
     }
 
     /// Everything about it now: its backends (hints, relays, details,
@@ -324,7 +320,7 @@ impl Connector {
                 .collect(),
             links,
             counters: self.counters(),
-            history: self.inner.hub.recorder().observer().history(),
+            history: self.inner.hub.own_history(),
         }
     }
 
@@ -647,8 +643,8 @@ async fn read_hello(session: &Arc<dyn Session>) -> Result<Hello, ConnectError> {
     }
 }
 
-/// Pass `backend`'s endpoint events on to the connector's history (from
-/// the ones it still holds), until the backend's observer ends or the
+/// Pass `backend`'s endpoint events on to the connector's live observer
+/// (from the ones it still holds), until the backend's observer ends or the
 /// connector closes (then what is left is passed on first).
 async fn forward_backend_events(
     backend: String,
@@ -660,7 +656,7 @@ async fn forward_backend_events(
         switchy_p2p::Observed<switchy_p2p::EndpointEvent>,
         switchy_p2p::Missed,
     >| match next {
-        Ok(record) => hub.record(ConnectorEvent::Backend {
+        Ok(record) => hub.forward(ConnectorEvent::Backend {
             backend: backend.clone(),
             event: record.event,
         }),
@@ -998,17 +994,22 @@ pub enum LinkEvent {
         /// The evaluation, each candidate's score by criterion.
         decision: RouteDecision,
     },
-    /// A route was caught throttling (diagnostic; see [`PLATEAU_INTERVALS`]).
+    /// A route was caught throttling (diagnostic; see [`PLATEAU_INTERVALS`]),
+    /// by this side or by the peer, which reported it
+    /// ([`ThrottleEvidence::source`]).
     Throttled {
         /// The route's id.
         route: u32,
         /// What the link measured.
         evidence: ThrottleEvidence,
     },
-    /// A throttled route's hold ran out (diagnostic).
+    /// A throttled route's hold ran out, or the peer no longer reports it
+    /// throttled (diagnostic).
     Unthrottled {
         /// The route's id.
         route: u32,
+        /// Whose throttling ended.
+        source: ThrottleSource,
     },
     /// Something happened underneath a route (diagnostic): a path of its
     /// session opened, closed or was selected (a relayed path giving way to

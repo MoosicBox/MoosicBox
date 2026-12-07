@@ -34,9 +34,43 @@ pub struct Counters {
     pub datagrams_sent: AtomicU64,
     /// Datagrams the link read from it.
     pub datagrams_received: AtomicU64,
+    /// Totals its bytes also count toward as they move (its link's, its
+    /// backend's), so those never miss bytes of a route that is gone.
+    pub totals: Vec<Arc<ByteTotals>>,
+}
+
+/// Bytes moved, counted as they move, across routes.
+#[derive(Debug, Default)]
+pub struct ByteTotals {
+    /// Bytes written by the application.
+    pub sent: AtomicU64,
+    /// Bytes read by the application.
+    pub received: AtomicU64,
 }
 
 impl Counters {
+    /// A route's counters, its bytes also counted in `totals`.
+    pub fn new(totals: Vec<Arc<ByteTotals>>) -> Self {
+        Self {
+            totals,
+            ..Self::default()
+        }
+    }
+
+    fn add_sent(&self, bytes: u64) {
+        self.sent.fetch_add(bytes, Ordering::Relaxed);
+        for totals in &self.totals {
+            totals.sent.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    fn add_received(&self, bytes: u64) {
+        self.received.fetch_add(bytes, Ordering::Relaxed);
+        for totals in &self.totals {
+            totals.received.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
     /// What went over the route so far.
     pub fn traffic(&self) -> TrafficCounts {
         TrafficCounts {
@@ -123,9 +157,7 @@ impl AsyncWrite for CountedSend {
         let poll = self.inner.as_mut().poll_write(cx, buf);
         match &poll {
             Poll::Ready(Ok(written)) => {
-                self.counters
-                    .sent
-                    .fetch_add(*written as u64, Ordering::Relaxed);
+                self.counters.add_sent(*written as u64);
             }
             Poll::Pending => {
                 self.counters.blocked.fetch_add(1, Ordering::Relaxed);
@@ -174,9 +206,7 @@ impl AsyncRead for CountedRecv {
         let poll = self.inner.as_mut().poll_read(cx, buf);
         if matches!(poll, Poll::Ready(Ok(()))) {
             let read = buf.filled().len().saturating_sub(before);
-            self.counters
-                .received
-                .fetch_add(read as u64, Ordering::Relaxed);
+            self.counters.add_received(read as u64);
         }
         poll
     }

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use switchy_async::time::timeout;
 use switchy_p2p::{ConnectionEvent, Missed, Observed, RouteKind, SecretKey, TransportLimits};
 
@@ -393,6 +394,7 @@ async fn a_link_records_routes_decisions_and_switches() {
     // Each candidate's score by criterion, best first; the totals are the
     // weighted sums the link chose by.
     assert_eq!(switch.best, Some(switch.candidates[0].route));
+    assert_eq!(switch.chosen, Some(to.id));
     assert_eq!(switch.candidates[0].backend, "direct");
     assert_eq!(switch.candidates[1].backend, "relay");
     let direct_criterion = |backend: usize| {
@@ -423,6 +425,98 @@ async fn a_link_records_routes_decisions_and_switches() {
     assert_eq!(
         a.connector.counters().switches,
         BTreeMap::from([(SwitchReason::Better, 1)])
+    );
+    // Its decision names the route its peer moved it to.
+    let followed = events(&accepted.observer().history());
+    let (decision, moved_to) = followed
+        .windows(2)
+        .find_map(|pair| match pair {
+            [
+                LinkEvent::Decided { decision },
+                LinkEvent::Switched {
+                    to,
+                    reason: SwitchReason::Peer,
+                    ..
+                },
+            ] => Some((decision.clone(), to.id)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the acceptor's switch and its decision: {followed:#?}"));
+    assert_eq!(decision.chosen, Some(moved_to), "{decision:#?}");
+    assert_eq!(
+        accepted
+            .report()
+            .decision
+            .and_then(|decision| decision.chosen),
+        Some(moved_to)
+    );
+}
+
+/// A failover with only a draining route left falls back to it, and its
+/// decision scores the draining routes it chose from and names the route.
+#[test_log::test(switchy_async::test)]
+async fn a_failover_to_a_draining_route_decides_for_it() {
+    let _clock = Clock::drive();
+    let policy = RoutePolicy {
+        settle: Duration::from_secs(2),
+        ..RoutePolicy::default()
+    };
+    let (a, b) = crate::link_tests::pair(
+        &[
+            ("relay", RouteSpec::relayed(30)),
+            ("direct", RouteSpec::direct(30)),
+        ],
+        &policy,
+        &[("direct", 200)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    // A stream left open keeps the relayed route draining once it is left.
+    let (mut send, _recv) = link.open_bi().await.expect("open");
+    send.write_all(b"held").await.expect("write");
+    let _held = timeout(Duration::from_secs(5), accepted.accept_bi())
+        .await
+        .expect("accept in time")
+        .expect("accept");
+    let relay = link.routes()[0].id;
+    let LinkEvent::Switched { to, .. } = timeout(Duration::from_secs(10), link.next_event())
+        .await
+        .expect("a switch in time")
+        .expect("an event")
+    else {
+        panic!("a switch first");
+    };
+    assert_eq!(to.backend, "direct");
+    for route in a.backend("direct").live_routes() {
+        route.fail();
+    }
+    let switched = loop {
+        if let LinkEvent::Switched { to, reason, .. } =
+            timeout(Duration::from_secs(10), link.next_event())
+                .await
+                .expect("an event in time")
+                .expect("an event")
+        {
+            break (to, reason);
+        }
+    };
+    assert_eq!(switched.0.id, relay, "{switched:#?}");
+    assert_eq!(switched.1, SwitchReason::Failover);
+    let decision = link.report().decision.expect("a decision");
+    assert_eq!(
+        decision.outcome,
+        DecisionOutcome::Switch {
+            reason: SwitchReason::Failover
+        }
+    );
+    assert_eq!(decision.chosen, Some(relay), "{decision:#?}");
+    assert_eq!(decision.best, Some(relay), "{decision:#?}");
+    assert_eq!(
+        decision
+            .candidates
+            .iter()
+            .map(|candidate| candidate.route)
+            .collect::<Vec<_>>(),
+        [relay]
     );
 }
 
@@ -642,6 +736,318 @@ async fn channels_that_do_not_join_their_link_are_recorded() {
     assert_eq!(counters.backends["slow"].routes_refused, 1, "{counters:#?}");
 }
 
+/// A link closing aborts its periodic redial in flight: the dial and the
+/// redial are recorded as cancelled, so every start has an end.
+#[test_log::test(switchy_async::test)]
+async fn a_redial_cancelled_by_its_link_closing_is_recorded() {
+    let _clock = Clock::drive();
+    let (a, b) = crate::link_tests::pair(
+        &[
+            ("ok", RouteSpec::direct(20)),
+            ("slow", RouteSpec::direct(20)),
+        ],
+        &RoutePolicy::default(),
+        // Longer than the test: every dial of "slow" is in flight until it
+        // is cancelled.
+        &[("slow", 3_600_000)],
+    );
+    let (link, _accepted) = connect(&a, &b).await;
+    crate::link_tests::until(crate::link::REDIAL_INTERVAL * 2, || {
+        a.connector.counters().redials == 1
+    })
+    .await;
+    let redial = events(&a.connector.observer().history())
+        .iter()
+        .find_map(|event| match event {
+            ConnectorEvent::ConnectStarted {
+                attempt,
+                link: Some(_),
+                ..
+            } => Some(*attempt),
+            _ => None,
+        })
+        .expect("the redial started");
+    link.close(0, b"done");
+    // The aborted redial's future is dropped as the runtime gets to it.
+    crate::link_tests::until(Duration::from_secs(5), || {
+        a.connector.counters().redials_failed == 1
+    })
+    .await;
+    let history = events(&a.connector.observer().history());
+    assert!(
+        history.iter().any(|event| matches!(
+            event,
+            ConnectorEvent::DialFailed { attempt, backend, error, .. }
+                if *attempt == redial && backend == "slow" && error.to_string().contains("cancelled")
+        )),
+        "{history:#?}"
+    );
+    assert!(
+        history.iter().any(|event| matches!(
+            event,
+            ConnectorEvent::ConnectFinished { attempt, redial: Some(id), link: None, error: Some(_), .. }
+                if *attempt == redial && *id == link.stable_id()
+        )),
+        "{history:#?}"
+    );
+    let counters = a.connector.counters();
+    assert_eq!(counters.redials_failed, 1, "{counters:#?}");
+    // Only the connect's own dial of "slow" is still in flight.
+    let slow = &counters.backends["slow"];
+    assert_eq!(slow.dials, slow.dials_failed + 1, "{counters:#?}");
+}
+
+/// A throttle only the peer measures (it does the sending) is recorded on
+/// this side too, as the peer's, before the switch it causes: the event, the
+/// counter, the route's report.
+#[test_log::test(switchy_async::test)]
+async fn a_throttle_the_peer_reports_is_recorded_before_the_switch() {
+    let _clock = Clock::drive();
+    let (a, b) = crate::link_tests::pair(
+        &[
+            ("fast", RouteSpec::direct(20)),
+            ("spare", RouteSpec::direct(30)),
+        ],
+        &RoutePolicy::default(),
+        &[("spare", 100)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    crate::link_tests::until(Duration::from_secs(2), || {
+        link.routes().len() == 2 && accepted.routes().len() == 2
+    })
+    .await;
+    let fast = link.routes()[0].clone();
+    assert_eq!(fast.backend, "fast");
+    let route = a.backend("fast").routes()[0].clone();
+    route.set_cap(Some(100_000));
+    route.set_rtt(Duration::from_millis(120));
+    // The acceptor sends; the dialer only reads.
+    let (mut send, _recv) = accepted.open_bi().await.expect("open");
+    let writer = switchy_async::task::spawn(async move {
+        let chunk = vec![7; 16 * 1024];
+        while send.write_all(&chunk).await.is_ok() {}
+    });
+    let (_send, mut recv) = link.accept_bi().await.expect("accept");
+    let reader = switchy_async::task::spawn(async move {
+        let mut buffer = vec![0; 64 * 1024];
+        while recv.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+    });
+    let switched = loop {
+        if let LinkEvent::Switched { from, reason, .. } =
+            timeout(Duration::from_secs(30), link.next_event())
+                .await
+                .expect("a switch in time")
+                .expect("an event")
+        {
+            break (from, reason);
+        }
+    };
+    assert_eq!(switched.0.map(|from| from.id), Some(fast.id));
+    assert_eq!(switched.1, SwitchReason::Throttled);
+    let history = events(&link.observer().history());
+    let throttled = history
+        .iter()
+        .position(|event| matches!(event, LinkEvent::Throttled { route, .. } if *route == fast.id))
+        .unwrap_or_else(|| panic!("the throttle was recorded: {history:#?}"));
+    let switch = history
+        .iter()
+        .position(|event| matches!(event, LinkEvent::Switched { .. }))
+        .expect("the switch");
+    assert!(throttled < switch, "{history:#?}");
+    let LinkEvent::Throttled { evidence, .. } = &history[throttled] else {
+        unreachable!();
+    };
+    assert_eq!(evidence.source, crate::observe::ThrottleSource::Peer);
+    assert_eq!(evidence.hold, Duration::ZERO);
+    // The acceptor caught it itself.
+    assert!(
+        events(&accepted.observer().history())
+            .iter()
+            .any(|event| matches!(
+                event,
+                LinkEvent::Throttled { evidence, .. }
+                    if evidence.source == crate::observe::ThrottleSource::Local
+            )),
+        "{:#?}",
+        accepted.observer().history()
+    );
+    assert_eq!(a.connector.counters().backends["fast"].throttled, 1);
+    let report = link.report();
+    let fast_report = report
+        .routes
+        .iter()
+        .find(|route| route.route.id == fast.id)
+        .expect("the throttled route, draining");
+    assert_eq!(
+        fast_report
+            .throttle
+            .as_ref()
+            .map(|evidence| evidence.source),
+        Some(crate::observe::ThrottleSource::Peer),
+        "{fast_report:#?}"
+    );
+    writer.abort();
+    reader.abort();
+}
+
+/// A chatty backend's own events reach the live observer and its own
+/// history, but never push the connector's own events out of its report.
+#[test_log::test(switchy_async::test)]
+async fn a_chatty_backend_does_not_crowd_out_the_connectors_events() {
+    let _clock = Clock::drive();
+    let (a, b) = crate::link_tests::pair(
+        &[("direct", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let mut live = a.connector.observer().subscribe();
+    let (link, _accepted) = connect(&a, &b).await;
+    let backend = a.backend("direct");
+    let note = |n: u64| switchy_p2p::EndpointEvent::Note {
+        message: format!("note {n}"),
+        details: switchy_p2p::Details::new(),
+    };
+    let notes = switchy_p2p::observe::DEFAULT_HISTORY as u64 * 2;
+    for n in 0..notes {
+        backend.record(note(n));
+    }
+    let last = note(notes - 1);
+    crate::link_tests::until(Duration::from_secs(5), || {
+        a.connector
+            .observer()
+            .history()
+            .last()
+            .map(|record| &record.event)
+            == Some(&ConnectorEvent::Backend {
+                backend: "direct".to_string(),
+                event: last.clone(),
+            })
+    })
+    .await;
+    // The live observer had them.
+    let mut forwarded = 0;
+    while let Some(next) = live.try_next() {
+        if let Ok(record) = next
+            && matches!(record.event, ConnectorEvent::Backend { .. })
+        {
+            forwarded += 1;
+        }
+    }
+    assert!(forwarded > 0);
+    // The report keeps the connector's own events, the connect's first.
+    let report = a.connector.report();
+    let own = events(&report.history);
+    assert!(
+        matches!(own.first(), Some(ConnectorEvent::ConnectStarted { .. })),
+        "{own:#?}"
+    );
+    assert!(
+        own.contains(&ConnectorEvent::LinkOpened {
+            link: link.stable_id(),
+            peer: b.connector.id(),
+            protocol: PROTOCOL.to_vec(),
+            dialer: true,
+        }),
+        "{own:#?}"
+    );
+    assert!(
+        !own.iter()
+            .any(|event| matches!(event, ConnectorEvent::Backend { .. })),
+        "{own:#?}"
+    );
+    // The backend's own history has them.
+    let direct = report
+        .backends
+        .iter()
+        .find(|backend| backend.name == "direct")
+        .expect("the backend's report");
+    assert_eq!(
+        direct.history.last().map(|record| &record.event),
+        Some(&last)
+    );
+}
+
+/// Bytes are counted as they move: a connector's and a link's byte counts
+/// never go down while routes come and go, and bytes of a route that is
+/// gone still count.
+#[test_log::test(switchy_async::test)]
+async fn byte_counts_never_go_down_as_routes_come_and_go() {
+    let _clock = Clock::drive();
+    let policy = RoutePolicy {
+        settle: Duration::from_secs(2),
+        ..RoutePolicy::default()
+    };
+    let (a, b) = crate::link_tests::pair(
+        &[
+            ("relay", RouteSpec::relayed(30)),
+            ("direct", RouteSpec::direct(30)),
+        ],
+        &policy,
+        &[("direct", 200)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    // A stream on the relayed route keeps moving bytes through the switch.
+    let (mut send, mut recv) = link.open_bi().await.expect("open");
+    let mut written = 0_u64;
+    let (mut peer_send, mut peer_recv) = {
+        send.write_all(&[1; 100]).await.expect("write");
+        written += 100;
+        timeout(Duration::from_secs(5), accepted.accept_bi())
+            .await
+            .expect("accept in time")
+            .expect("accept")
+    };
+    let mut last = (0, 0);
+    let mut check = |link: &Link, a: &crate::Connector| {
+        let sent = a.counters().backends["relay"].bytes_sent;
+        let link_sent = link.report().traffic.bytes_sent;
+        assert!(
+            sent >= last.0 && link_sent >= last.1,
+            "went down: {last:?} -> {sent}, {link_sent}"
+        );
+        last = (sent, link_sent);
+    };
+    let mut switched = false;
+    for _ in 0..200 {
+        send.write_all(&[2; 100]).await.expect("write");
+        written += 100;
+        let mut buffer = [0; 100];
+        peer_recv.read_exact(&mut buffer).await.expect("read");
+        check(&link, &a.connector);
+        if !switched
+            && link
+                .routes()
+                .first()
+                .is_some_and(|route| route.backend == "direct")
+        {
+            switched = true;
+        }
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(switched, "the link moved to the direct route");
+    send.finish().expect("finish");
+    let mut rest = Vec::new();
+    peer_recv
+        .read_to_end(&mut rest)
+        .await
+        .expect("read the rest");
+    peer_send.finish().expect("finish");
+    let _ = recv.read_to_end(&mut Vec::new()).await;
+    drop((send, recv, peer_send, peer_recv));
+    // The relayed route drains and retires; its bytes still count.
+    crate::link_tests::until(Duration::from_secs(10), || {
+        check(&link, &a.connector);
+        link.routes().iter().all(|route| route.backend != "relay")
+    })
+    .await;
+    assert_eq!(a.connector.counters().backends["relay"].bytes_sent, written);
+    assert_eq!(link.report().traffic.bytes_sent, written);
+    assert_eq!(
+        b.connector.counters().backends["relay"].bytes_received,
+        written
+    );
+}
+
 /// The links' events and reports over real backends, in a simulation.
 mod simulated {
     use pretty_assertions::assert_eq;
@@ -659,6 +1065,75 @@ mod simulated {
     use crate::link::{PLATEAU_BAND, PLATEAU_INTERVALS};
     #[cfg(feature = "tcp")]
     use crate::policy::Criterion;
+
+    /// An inbound handshake the [`crate::p2p::P2pBackend`] gives up on (past
+    /// its timeout) is recorded by the endpoint as failed, after it started.
+    #[test_log::test]
+    fn an_inbound_handshake_past_its_timeout_is_recorded() {
+        simulate(37, || async {
+            let secrets: Vec<SecretKey> = (0..2).map(|_| SecretKey::generate()).collect();
+            let endpoint = sim_endpoint("host", &secrets[0], None).await;
+            let observer = switchy_p2p::Endpoint::observer(&endpoint);
+            let host = connector(
+                secrets[0].clone(),
+                RoutePolicy::default(),
+                vec![std::sync::Arc::new(
+                    crate::p2p::P2pBackend::new(endpoint).with_admission(
+                        None,
+                        crate::p2p::MAX_PENDING_HANDSHAKES,
+                        Duration::ZERO,
+                    ),
+                )],
+            );
+            let peer = connector(
+                secrets[1].clone(),
+                RoutePolicy::default(),
+                vec![p2p_backend(sim_endpoint("peer", &secrets[1], None).await)],
+            );
+            let dial = {
+                let (peer, addr) = (peer.clone(), host.addr());
+                switchy_async::task::spawn(async move {
+                    let _ = peer
+                        .connect(&addr, crate::cross_backend_tests::PROTOCOL)
+                        .await;
+                })
+            };
+            let failed = || {
+                observer
+                    .history()
+                    .into_iter()
+                    .find_map(|record| match record.event {
+                        switchy_p2p::EndpointEvent::IncomingFailed { attempt, .. } => {
+                            Some((record.seq, attempt))
+                        }
+                        _ => None,
+                    })
+            };
+            until("the handshake is given up", Duration::from_secs(20), || {
+                failed().is_some()
+            })
+            .await;
+            let (failed_seq, attempt) = failed().expect("the failure");
+            let history = observer.history();
+            assert!(
+                history.iter().any(|record| record.seq < failed_seq
+                    && matches!(
+                        record.event,
+                        switchy_p2p::EndpointEvent::IncomingStarted { attempt: started, .. }
+                            if started == attempt
+                    )),
+                "{history:#?}"
+            );
+            assert!(
+                !history.iter().any(|record| matches!(
+                    record.event,
+                    switchy_p2p::EndpointEvent::IncomingAccepted { .. }
+                )),
+                "{history:#?}"
+            );
+            dial.abort();
+        });
+    }
 
     /// Wait for a link event matching `check` in `link`'s history.
     #[cfg(feature = "tcp")]
@@ -1102,7 +1577,7 @@ mod simulated {
             until_event(
                 &link,
                 "the throttle's hold runs out",
-                |event| matches!(event, LinkEvent::Unthrottled { route } if *route == p2p_route),
+                |event| matches!(event, LinkEvent::Unthrottled { route, .. } if *route == p2p_route),
             )
             .await;
 
@@ -1198,7 +1673,8 @@ mod simulated {
             tcp.path_history.first().map(|record| &record.event),
             Some(ConnectionEvent::PathOpened { .. })
         ));
-        // The tcp backend's own events reach the connector.
+        // The tcp backend's own events reach the connector's observer, not
+        // its report's history (they are in the backend's).
         let tcp_backend = report
             .backends
             .iter()
@@ -1208,11 +1684,17 @@ mod simulated {
             tcp_backend.history.first().map(|record| &record.event),
             Some(EndpointEvent::Bound { .. })
         ));
-        assert!(report.history.iter().any(|record| matches!(
+        assert!(connector.observer().history().iter().any(|record| matches!(
             &record.event,
             ConnectorEvent::Backend { backend, event: EndpointEvent::Bound { .. } }
                 if backend == "tcp"
         )));
+        assert!(
+            !report
+                .history
+                .iter()
+                .any(|record| matches!(record.event, ConnectorEvent::Backend { .. }))
+        );
     }
 
     /// `report` as JSON, with its fields, tags and counts, and back.

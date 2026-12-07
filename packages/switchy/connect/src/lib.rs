@@ -47,7 +47,7 @@ pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
 pub use observe::{
     BackendCounters, BackendReport, ConnectorCounters, ConnectorEvent, ConnectorReport,
     CriterionScore, DecisionOutcome, LinkReport, RouteDecision, RouteReport, ScoredRoute, Security,
-    SwitchReason, ThrottleEvidence, TrafficCounts,
+    SwitchReason, ThrottleEvidence, ThrottleSource, TrafficCounts,
 };
 pub use p2p::P2pBackend;
 pub use policy::{Candidate, Criterion, RoutePolicy};

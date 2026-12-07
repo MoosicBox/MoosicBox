@@ -388,6 +388,7 @@ pub struct FakeBackend {
     delay: Mutex<Duration>,
     fail_dials: AtomicBool,
     routes: Mutex<Vec<Arc<FakeRoute>>>,
+    recorder: switchy_p2p::Recorder<switchy_p2p::EndpointEvent>,
 }
 
 impl FakeBackend {
@@ -413,6 +414,7 @@ impl FakeBackend {
             delay: Mutex::new(Duration::ZERO),
             fail_dials: AtomicBool::new(false),
             routes: Mutex::new(Vec::new()),
+            recorder: switchy_p2p::Recorder::default(),
         })
     }
 
@@ -428,6 +430,11 @@ impl FakeBackend {
     /// Whether its dials fail.
     pub fn set_fail_dials(&self, fail: bool) {
         self.fail_dials.store(fail, Ordering::Release);
+    }
+
+    /// Record `event` as its endpoint's own.
+    pub fn record(&self, event: switchy_p2p::EndpointEvent) {
+        self.recorder.record(event);
     }
 
     /// The channels it dialed, oldest first.
@@ -536,6 +543,10 @@ impl Backend for FakeBackend {
 
     async fn accept(&self) -> Option<Channel> {
         self.listener.queue.pop().await
+    }
+
+    fn observer(&self) -> Option<switchy_p2p::Observer<switchy_p2p::EndpointEvent>> {
+        Some(self.recorder.observer())
     }
 
     fn set_protocols(&self, protocols: &[Vec<u8>]) -> io::Result<()> {

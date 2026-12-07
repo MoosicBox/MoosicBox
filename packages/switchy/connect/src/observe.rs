@@ -17,11 +17,14 @@
 //!   joining, decisions, switches, throttling, the paths underneath each
 //!   route changing). Each keeps a bounded history, so a link can be
 //!   diagnosed after the fact; a reader that falls behind learns how many
-//!   events it missed and never slows the link.
+//!   events it missed and never slows the link. A report's history keeps
+//!   the connector's own events apart from its backends' (each in its
+//!   [`BackendReport`]), so a chatty backend never pushes them out.
 //! * **Counters**: [`ConnectorCounters`], per backend since the connector
-//!   started: dials and their outcomes, inbound channels, routes by kind
-//!   (direct, relayed: the hole-punching success rate), switches by reason,
-//!   throttling detected, bytes.
+//!   started: dials and their outcomes, inbound channels, routes by how
+//!   they started (direct, relayed) and how many that started relayed went
+//!   direct (`went_direct / routes["relayed"]` is the hole-punching success
+//!   rate), switches by reason, throttling detected, bytes.
 //!
 //! Every event and log line names its link and route by id (`link=` and
 //! `route=` in logs), so the three views and the logs line up. Secrets never
@@ -293,10 +296,30 @@ pub struct RouteDecision {
     pub candidates: Vec<ScoredRoute>,
     /// The route new streams went to before it.
     pub current: Option<u32>,
-    /// The best candidate.
+    /// The best candidate, by this side's scores.
     pub best: Option<u32>,
+    /// The route new streams go to after it: the one switched to, for a
+    /// switch (on the side that accepted the link, the route its peer moved
+    /// it to, which need not be its own `best`; after a failover with only
+    /// draining routes left, the draining route it fell back to), else the
+    /// current one.
+    pub chosen: Option<u32>,
     /// What it concluded.
     pub outcome: DecisionOutcome,
+}
+
+/// Who caught a route throttling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum ThrottleSource {
+    /// This side measured it (it was sending on the route).
+    Local,
+    /// The peer measured it and reported it over the route's control
+    /// stream (it was sending; often the side that accepted the link, which
+    /// sends most of the bytes).
+    Peer,
 }
 
 /// Evidence that a route is throttled (see the meter's docs on
@@ -304,6 +327,12 @@ pub struct RouteDecision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThrottleEvidence {
+    /// Who measured it. The peer reports only that the route is throttled
+    /// and its throughput: for [`ThrottleSource::Peer`], `rates` is that
+    /// throughput (when it reported one), `rtt` and `min_rtt` are this
+    /// side's, `hold` is zero (it counts as long as the peer reports it) and
+    /// `strikes` is zero.
+    pub source: ThrottleSource,
     /// The rates of the plateau, bytes per second, oldest first.
     pub rates: Vec<u64>,
     /// The round-trip time when detected.
@@ -348,7 +377,8 @@ pub struct RouteReport {
     pub joined_at: SystemTime,
     /// What went over it.
     pub traffic: TrafficCounts,
-    /// The latest throttling evidence, while it counts as throttled.
+    /// The latest throttling evidence, while it counts as throttled: this
+    /// side's, else the peer's report.
     pub throttle: Option<ThrottleEvidence>,
     /// What the backend knows about its session beyond the paths.
     pub details: Details,
@@ -420,12 +450,17 @@ pub struct BackendCounters {
     /// Channels (dialed or accepted) that came up but were closed instead of
     /// joining their link ([`ConnectorEvent::RouteRefused`]).
     pub routes_refused: u64,
-    /// Routes that joined a link, by how they reached the peer when they
-    /// joined: `direct`, `relayed`, or the `Other` kind's name.
+    /// Routes that joined a link, by how their session reached the peer
+    /// when it started: `direct`, `relayed`, or the `Other` kind's name. A
+    /// session that started relayed and punched through before it joined
+    /// counts as `relayed`.
     pub routes: BTreeMap<String, u64>,
-    /// Routes that started relayed and went direct (hole punches).
+    /// Of the routes counted `relayed`, those that went direct (hole
+    /// punches), each once: `went_direct / routes["relayed"]` is the
+    /// hole-punching success rate.
     pub went_direct: u64,
-    /// Times a route of it was detected throttled.
+    /// Times a route of it was caught throttling, by this side or as the
+    /// peer reported ([`LinkEvent::Throttled`] events recorded).
     pub throttled: u64,
     /// Bytes sent over its routes.
     pub bytes_sent: u64,
@@ -475,6 +510,8 @@ pub struct ConnectorReport {
     pub links: Vec<LinkReport>,
     /// Its counts.
     pub counters: ConnectorCounters,
-    /// Its recent events, oldest first.
+    /// Its own recent events, oldest first: not its backends' (each
+    /// backend's are in its [`BackendReport::history`]), so they never push
+    /// the connector's out.
     pub history: Vec<Observed<ConnectorEvent>>,
 }

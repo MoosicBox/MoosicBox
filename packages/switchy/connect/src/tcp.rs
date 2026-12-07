@@ -10,7 +10,10 @@
 //! with each address it tried in a [`EndpointEvent::Note`]), every socket it
 //! accepts ([`EndpointEvent::IncomingStarted`]; the connector's handshake
 //! follows, in its own events), accept errors, and
-//! [`EndpointEvent::Closed`]. Connections are numbered by their attempt.
+//! [`EndpointEvent::Closed`]. Dials and accepted sockets are numbered by
+//! their endpoint attempt (from 0, as `switchy_p2p` endpoints number
+//! theirs), logged as `endpoint_attempt=`: a different number from the
+//! connector's own `attempt=`.
 
 use std::io;
 use std::net::SocketAddr;
@@ -71,7 +74,7 @@ impl TcpBackend {
             closing: CancellationToken::new(),
             closed: AtomicBool::new(false),
             recorder,
-            next_attempt: AtomicU64::new(1),
+            next_attempt: AtomicU64::new(0),
         })
     }
 
@@ -133,6 +136,30 @@ impl TcpBackend {
             pipe: Box::new(stream),
             security: PipeSecurity::NONE,
             route,
+        }
+    }
+}
+
+/// Records a dial whose future was dropped before it finished (a caller's
+/// timeout, a link closing) as failed, so every `DialStarted` has an end.
+/// Disarmed once the dial finished.
+struct Unfinished<'a> {
+    recorder: &'a Recorder<EndpointEvent>,
+    attempt: u64,
+    started: switchy_async::time::Instant,
+    armed: bool,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let attempt = self.attempt;
+            log::debug!("switchy_connect tcp: endpoint_attempt={attempt}: the dial was abandoned");
+            self.recorder.record(EndpointEvent::DialFailed {
+                attempt,
+                error: ConnectError::dial("the dial was abandoned"),
+                elapsed: self.started.elapsed(),
+            });
         }
     }
 }
@@ -208,6 +235,12 @@ impl Backend for TcpBackend {
             protocol: protocol.to_vec(),
             hints: addr.direct().map(AddrHint::Direct).collect(),
         });
+        let mut unfinished = Unfinished {
+            recorder: &self.recorder,
+            attempt,
+            started,
+            armed: true,
+        };
         let error = if self.closed.load(Ordering::Acquire) {
             ConnectError::dial("the tcp backend is closed")
         } else {
@@ -221,6 +254,7 @@ impl Backend for TcpBackend {
                 .await
                 {
                     Ok(Ok(stream)) => {
+                        unfinished.armed = false;
                         let route = Self::route(&stream, remote);
                         self.recorder.record(EndpointEvent::DialSucceeded {
                             attempt,
@@ -233,7 +267,7 @@ impl Backend for TcpBackend {
                     Ok(Err(error)) => error.to_string(),
                     Err(_) => "timed out".to_string(),
                 };
-                log::debug!("switchy_connect tcp: attempt={attempt} {remote}: {result}");
+                log::debug!("switchy_connect tcp: endpoint_attempt={attempt} {remote}: {result}");
                 let mut details = Details::new();
                 details.insert("attempt".to_string(), attempt.into());
                 details.insert("addr".to_string(), remote.into());
@@ -254,6 +288,7 @@ impl Backend for TcpBackend {
                 },
             ))
         };
+        unfinished.armed = false;
         self.recorder.record(EndpointEvent::DialFailed {
             attempt,
             error: error.clone(),
