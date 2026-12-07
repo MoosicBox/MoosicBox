@@ -2954,6 +2954,247 @@ follows a solved CAPTCHA wasn't checked and doesn't change the decision.
       In the app: Settings → YouTube → "Sign in with your phone", scan the
       QR code and approve; and "Find signed-in browsers" → "Use … from …".
 
+## Browsing, Video Page, and Downloads Polish (Phases 18–23)
+
+Added 2026-12-07 after the user's first real use. Sign-in is good. Finding,
+playing, and downloading videos is rough:
+
+- **No artwork anywhere.** The native client fetches `i.ytimg.com` and
+  `yt3.ggpht.com` itself (`ArtworkRef::Image` holds the raw URL,
+  `ui/src/media.rs` `artwork_url`/`thumbnail_img`). A failed fetch silently
+  shows `album.svg`. The visual harness rewrites every thumbnail to localhost,
+  so this path was never exercised.
+- **Search results open the channel.** `media::item_page_url` sends videos to
+  `/channels`, and no video page exists.
+- **The channel page is thin.** It reuses `artist_layout` with Videos and
+  Playlists sections only, and has no tabs, sort, search, banner, or about.
+  `VideoApi::channel_videos`/`channel_playlists` take only an offset and a
+  limit. Every page request re-walks InnerTube continuations from the first
+  page (`innertube/paging.rs`).
+- **Metadata is dropped.** `convert.rs` drops the published date for list
+  items, view counts, shorts/members/live flags, like count, channel video
+  count, and the owner avatar. The watch (`next`) parser exists but is never
+  used. Chapters aren't parsed.
+- **Downloading is undiscoverable.** In the user's words: "dont know what
+  button to press, or action to do to do it". Download is only inside the
+  "more" menu and on the playlist page, and nothing confirms that it started
+  or shows where it went. Finished tasks report 0 progress and 0 bytes.
+- **Playing is slow.** `PlayVideos`/`QueueVideos` re-fetch every video through
+  a player request, one at a time.
+
+### Design Decisions (RESOLVED)
+
+#### B1. The server serves all artwork ✅
+
+- **Decision**: video, channel, and video-playlist artwork is served by the
+  server, like album covers. Routes are `/files/videos/{id}/{w}x{h}`,
+  `/files/channels/{id}/{w}x{h}`, and `/files/video-playlists/{id}/{w}x{h}`,
+  each with `?source=&profile=`. The server picks the smallest thumbnail at
+  least the requested size, fetches it, resizes and encodes it with
+  `moosicbox_image`, and caches it on disk. A cache miss for an entity that
+  isn't stored is resolved through `VideoApi`.
+- **Client side**: `ArtworkRef` gains entity-keyed variants (or `Image`
+  carries the entity) so `artwork_url` always builds a server URL. Clients
+  never fetch remote image hosts.
+- **Errors**: image fetch failures are logged at warn level in the egui
+  renderer.
+- **Root cause**: reproduce why the direct fetch fails today and record it.
+
+#### B2. A video page; titles open pages ✅
+
+- **Decision**: add `/videos?videoId=&source=`. A video's thumbnail and title
+  open its page, the channel name opens the channel, and the hover play button
+  plays immediately. This applies everywhere: search, channel tabs, playlist
+  rows, related videos, the queue, and now-playing.
+- **Page contents**:
+    * a large thumbnail
+    * title, channel card (avatar, subscribers, link), views, date, duration
+    * actions: Play, Play next, Add to queue, Like, Add to library,
+      **Download**, Add to playlist
+    * a collapsible description with links and timestamps that seek
+    * chapters shown as a tracklist: clicking one plays from it, and the player
+      and now-playing show the current chapter
+    * related videos, plus an "autoplay related when the queue ends" setting
+      (off by default)
+
+#### B3. A real channel page ✅
+
+- **Header**: banner, avatar, name, handle, subscribers, video count,
+  Add to library, Play, and Shuffle.
+- **Tabs as routes**: Home (featured shelves), Videos, Shorts, Live,
+  Podcasts, Playlists, and About. Each tab is shown only when the channel has
+  it, according to the browse response's tab list.
+- **Sort**: Latest, Popular, and Oldest where YouTube offers the chips.
+- **Search within channel**: YouTube's channel search.
+- **Paging**: infinite scroll everywhere.
+- **Play and Shuffle**: act on the current tab and sort, and keep loading past
+  the first page as the queue drains.
+- **Generic model**: `VideoApi` gains generic `ChannelTab`, `ChannelSort`,
+  `channel_tabs`, `channel_tab_items`, `channel_search`, and `channel_about`,
+  with capability flags so other video sources can opt in.
+
+#### B4. Continuation cursors are cached server-side ✅
+
+- **Decision**: InnerTube cursors are kept in a TTL'd cache keyed by
+  (endpoint, params, query, sort, offset). Page N+1 continues from page N's
+  token instead of re-walking from the start. A cache miss falls back to the
+  walk.
+
+#### B5. Downloading is obvious ✅
+
+- **Where**: a visible Download button on the video page (primary row), on
+  every video row (an inline icon beside play and queue, not only in the menu),
+  on playlist pages ("Download all"), and on channel tabs ("Download all in
+  this tab", confirming the count).
+- **Feedback**: a toast ("Downloading “X” · View downloads"), and per-item state
+  on rows and the video page (queued, then downloading with %, then downloaded
+  ✓, or failed with a retry), fed by WS download events.
+- **Downloads page**: a nav entry. Finished tasks show their real size and
+  progress (this fixes the pre-existing bug), with readable errors.
+- **Afterwards**: downloaded videos appear in Library → Videos with a
+  "Downloaded" filter, and play from the local file.
+
+#### B6. Fast play and queue ✅
+
+- **Decision**: play and queue actions send the `ApiVideo` data the page
+  already has, or fetch it in one batch call. Streams resolve lazily at play
+  time with next-item prefetch, so there is never a player request per queued
+  video up front.
+
+## Phase 18: Artwork Through the Server 🔴 **NOT STARTED**
+
+- [ ] Reproduce and record why direct thumbnail fetches fail in the app
+- [ ] `/files/videos|channels|video-playlists/{id}/{w}x{h}` routes: thumbnail
+      selection, fetch, resize/encode, disk cache, `VideoApi` resolution on a
+      miss, correct cache headers, 404 when nothing exists
+- [ ] Entity-keyed `ArtworkRef`. `artwork_url`/`thumbnail_img` build server
+      URLs honoring the requested size (1x and 2x srcset).
+- [ ] egui logs image failures at warn level
+- [ ] Visual harness: the fake YouTube serves thumbnails on its own hosts and
+      the app gets them only through the server proxy (no localhost rewrite on
+      the client side)
+- [ ] Tests: selection by size, caching, miss resolution, error paths, and URL
+      building for every surface (search, channel, playlist, queue,
+      now-playing, player bar)
+
+#### Phase 18 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Touched packages' tests (each run on its own)
+- [ ] Live: the real server shows real YouTube thumbnails in the app (screenshot recorded)
+
+## Phase 19: Metadata Fidelity, Cursor Cache, Fast Play 🔴 **NOT STARTED**
+
+- [ ] `convert.rs` keeps:
+    * the published date for list items (relative text → approximate date,
+      raw text kept)
+    * view count
+    * short, members-only, and live/upcoming flags
+    * like count, keywords, category
+    * channel video count
+- [ ] `ChannelRef` gains the avatar. The owner avatar is parsed from watch and
+      lockup data.
+- [ ] Chapters: parse them from the watch page (macro markers) with a
+      description-timestamp fallback, into `Video.chapters`
+      (`Chapter { title, start, thumbnails }`)
+- [ ] `VideoApi::video_page` (watch: details, chapters, related, channel
+      subscriber count) wired to `client.watch`
+- [ ] Cursor cache (B4) for search, channel tabs, and playlists
+- [ ] Fast play and queue (B6): play actions carry `ApiVideo`, plus a batch
+      `/video-api/videos` lookup
+- [ ] Tests: fixtures for each new field, chapter parsing (both sources),
+      cursor cache hit/miss/expiry, and that play actions make no per-video
+      player request
+
+#### Phase 19 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Touched packages' tests
+
+## Phase 20: Video Page and Click Behavior 🔴 **NOT STARTED**
+
+- [ ] `/videos` native route and UI page per B2
+- [ ] Description: linkified URLs, and timestamps that play from that time
+- [ ] Chapters tracklist with play-from-chapter. The current chapter shows in
+      the player bar and now-playing.
+- [ ] Related videos list, and the autoplay-related setting (off by default)
+      in the session/queue logic
+- [ ] Click behavior (B2) on every surface, with tests updated (search,
+      `media.rs`)
+- [ ] Tests: route tests with `FakeVideoApi`, chapter seeking, autoplay on
+      queue end
+
+#### Phase 20 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Touched packages' tests
+
+## Phase 21: Channel Page 🔴 **NOT STARTED**
+
+- [ ] `VideoApi` channel extensions (B3) and the YouTube impl:
+    * the tab list from the browse response
+    * per-tab browse params, including Shorts, Live, and Podcasts
+    * sort chips via continuation
+    * channel search (browse with the search params and a query)
+    * about (description, links, join date, total views, video count, banner)
+- [ ] Generic `/video-api/channel/*` endpoints for the above
+- [ ] UI per B3: header, tab routes, sort control, search box, Home shelves,
+      About, infinite scroll, back navigation that returns to where the user
+      came from
+- [ ] Play/Shuffle on the current tab and sort, with lazy queue extension
+- [ ] Capture fixtures for every tab, sort, search, and about. Parser tests,
+      route tests, and UI tests.
+
+#### Phase 21 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Touched packages' tests
+
+## Phase 22: Downloads You Can Find 🔴 **NOT STARTED**
+
+- [ ] Download actions on every surface (B5), with "Download all" confirming
+      the count
+- [ ] Toast plus per-item download state from WS events (queued,
+      downloading %, done, failed + retry)
+- [ ] Downloads page reachable from the nav. Fix progress and bytes for
+      finished tasks. Readable errors.
+- [ ] Library → Videos "Downloaded" filter. Downloaded videos play from the
+      local file.
+- [ ] Tests: the state machine from events, the finished-task stats fix, local
+      playback of a downloaded video
+
+#### Phase 22 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Touched packages' tests
+
+## Phase 23: Visual and End-to-End Coverage 🔴 **NOT STARTED**
+
+- [ ] Seeded scenarios and baselines:
+    * the video page (with chapters, description expanded, related)
+    * each channel tab, sorting, channel search, About
+    * download states (row badge, toast, downloads page)
+    * artwork everywhere
+
+  Commit the PNGs inside the Nix shell.
+- [ ] Live smoke additions: video page fetch, channel tabs/sort/search, and a
+      thumbnail through the proxy
+- [ ] Live run of the real app against real YouTube: search → open a video →
+      play → chapter seek → download → find it in the library, with
+      screenshots recorded here
+
+#### Phase 23 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Visual suite passes
+- [ ] Manual (user): the same flow on their machine
+
 ## Future Work (out of scope)
 
 - Native Rust `StreamExtractor` (InnerTube `player` + rquickjs decipher + PO token)
