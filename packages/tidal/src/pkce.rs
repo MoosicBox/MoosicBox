@@ -19,8 +19,8 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use moosicbox_api_auth::poll::DeviceAuthorization;
 use moosicbox_json_utils::serde_json::{ToNestedValue as _, ToValue as _};
-use moosicbox_music_api::auth::poll::DeviceAuthorization;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use switchy::database::profiles::LibraryDatabase;

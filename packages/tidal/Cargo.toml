@@ -14,6 +14,7 @@ version     = "0.5.0"
 examples = true
 
 [dependencies]
+moosicbox_api_auth = { workspace = true, features = ["auth-poll"] }
 moosicbox_assert = { workspace = true }
 moosicbox_dash = { workspace = true, features = ["std"] }
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
@@ -23,7 +24,7 @@ moosicbox_json_utils = { workspace = true, features = [
     "serde_json",
 ] }
 moosicbox_menu_models = { workspace = true }
-moosicbox_music_api = { workspace = true, features = ["auth-poll"] }
+moosicbox_music_api = { workspace = true }
 moosicbox_music_api_helpers = { workspace = true }
 moosicbox_music_models = { workspace = true, features = ["aac", "flac"] }
 moosicbox_paging = { workspace = true }
@@ -72,6 +73,7 @@ default = ["api", "db", "openapi", "scan"]
 embedded-client = ["dep:sshenv_vault"]
 
 fail-on-warnings = [
+    "moosicbox_api_auth/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_dash/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",

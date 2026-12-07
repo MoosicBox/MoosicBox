@@ -204,7 +204,7 @@ impl PollAuth {
     pub async fn complete(&self, device_code: &str, pasted_url: &str) -> Result<(), BoxError> {
         let Some(complete) = &self.complete else {
             return Err(Box::new(std::io::Error::other(
-                "This music service doesn't take a pasted address",
+                "This service doesn't take a pasted address",
             )));
         };
 

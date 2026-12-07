@@ -10844,6 +10844,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_api_auth"
+version = "0.5.0"
+dependencies = [
+ "log 0.4.34",
+ "pretty_assertions",
+ "switchy_async",
+ "test-log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_app"
 version = "0.5.0"
 dependencies = [
@@ -11822,7 +11833,7 @@ dependencies = [
  "actix-web",
  "async-trait",
  "futures",
- "log 0.4.34",
+ "moosicbox_api_auth",
  "moosicbox_menu_models",
  "moosicbox_music_api_models",
  "moosicbox_music_models",
@@ -11842,6 +11853,7 @@ dependencies = [
  "async-trait",
  "futures",
  "log 0.4.34",
+ "moosicbox_api_auth",
  "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -12079,6 +12091,7 @@ dependencies = [
  "itertools 0.15.0",
  "log 0.4.34",
  "md5",
+ "moosicbox_api_auth",
  "moosicbox_assert",
  "moosicbox_date_utils",
  "moosicbox_files",
@@ -12444,6 +12457,7 @@ dependencies = [
  "futures",
  "itertools 0.15.0",
  "log 0.4.34",
+ "moosicbox_api_auth",
  "moosicbox_assert",
  "moosicbox_dash",
  "moosicbox_date_utils",

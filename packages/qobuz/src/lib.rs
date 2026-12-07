@@ -49,6 +49,7 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose};
 use itertools::Itertools;
 use models::{QobuzAlbum, QobuzArtist, QobuzRelease, QobuzSearchResults, QobuzTrack};
+use moosicbox_api_auth::{Account, ApiAuth};
 use moosicbox_files::get_content_length;
 use moosicbox_json_utils::{
     MissingValue, ParseError, ToValueType,
@@ -57,7 +58,6 @@ use moosicbox_json_utils::{
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api::{
     MusicApi, TrackOrId,
-    auth::{Account, ApiAuth},
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
         AudioCodec, AudioQualityTier, ContainerFormat, ImageCoverSize, ImageCoverSource,
@@ -78,10 +78,10 @@ use url::form_urlencoded;
 
 use crate::models::QobuzImage;
 
+#[cfg(not(feature = "db"))]
+use moosicbox_api_auth::username_password::UsernamePasswordAuth;
 #[cfg(feature = "db")]
 use moosicbox_json_utils::database::DatabaseFetchError;
-#[cfg(not(feature = "db"))]
-use moosicbox_music_api::auth::username_password::UsernamePasswordAuth;
 #[cfg(feature = "db")]
 use switchy::database::{DatabaseError, profiles::LibraryDatabase};
 
@@ -2519,7 +2519,7 @@ pub struct QobuzMusicApiBuilder {
 #[cfg_attr(feature = "db", allow(clippy::unnecessary_wraps))]
 fn sign_in_auth(
     #[cfg(feature = "db")] db: LibraryDatabase,
-) -> Result<moosicbox_music_api::auth::Auth, QobuzConfigError> {
+) -> Result<moosicbox_api_auth::Auth, QobuzConfigError> {
     #[cfg(feature = "db")]
     {
         Ok(sign_in::poll_auth(db).into())
@@ -2668,7 +2668,7 @@ impl QobuzMusicApi {
     }
 
     #[cfg(test)]
-    fn auth_state(&self) -> moosicbox_music_api::auth::AuthState {
+    fn auth_state(&self) -> moosicbox_api_auth::AuthState {
         self.auth.state()
     }
 }
@@ -3187,7 +3187,7 @@ impl MusicApi for QobuzMusicApi {
 mod tests {
     use std::collections::BTreeMap;
 
-    use moosicbox_music_api::auth::AuthState;
+    use moosicbox_api_auth::AuthState;
     use moosicbox_music_models::AlbumType;
 
     use crate::*;

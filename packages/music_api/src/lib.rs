@@ -9,7 +9,6 @@
 //! * [`MusicApi`] - Main trait for music API implementations
 //! * [`MusicApis`] - Collection of music APIs indexed by source
 //! * [`CachedMusicApi`] - Caching wrapper for any music API
-//! * [`auth`] - Authentication configurations (poll-based, username/password)
 //! * [`profiles`] - Profile-based music API registry
 //!
 //! # Example
@@ -36,12 +35,12 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
-use auth::ApiAuth;
 use models::{
     AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
     ImageCoverSize, ImageCoverSource, MediaQualityRequest, MediaStreamSource, TrackOrder,
     TrackOrderDirection, search::api::ApiSearchResultsResponse,
 };
+use moosicbox_api_auth::ApiAuth;
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_models::{
     Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id, lyrics::Lyrics,
@@ -51,7 +50,6 @@ use switchy_async::sync::{Mutex, RwLock};
 
 pub use moosicbox_music_api_models as models;
 
-pub mod auth;
 pub mod profiles;
 
 /// Collection of music API implementations indexed by source.
@@ -165,6 +163,9 @@ pub enum Error {
     /// Authentication failed or is required.
     #[error("Unauthorized")]
     Unauthorized,
+    /// Authentication failed.
+    #[error(transparent)]
+    Auth(#[from] moosicbox_api_auth::Error),
     /// Other error occurred.
     #[error(transparent)]
     Other(#[from] Box<dyn std::error::Error + Send + Sync>),

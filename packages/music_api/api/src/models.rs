@@ -4,11 +4,9 @@
 //! authentication methods, and conversion utilities from the core music API types
 //! to their HTTP API equivalents.
 
+use moosicbox_api_auth::{Account, Auth};
+use moosicbox_music_api::MusicApi;
 pub use moosicbox_music_api::models::SourceSetting;
-use moosicbox_music_api::{
-    MusicApi,
-    auth::{Account, Auth},
-};
 use serde::{Deserialize, Serialize};
 
 /// Observable authentication lifecycle for a music source.
@@ -43,24 +41,22 @@ pub enum AuthState {
     },
 }
 
-impl From<moosicbox_music_api::auth::AuthState> for AuthState {
-    fn from(value: moosicbox_music_api::auth::AuthState) -> Self {
+impl From<moosicbox_api_auth::AuthState> for AuthState {
+    fn from(value: moosicbox_api_auth::AuthState) -> Self {
         match value {
-            moosicbox_music_api::auth::AuthState::NotConfigured => Self::NotConfigured,
-            moosicbox_music_api::auth::AuthState::AuthenticationRequired => {
-                Self::AuthenticationRequired
-            }
-            moosicbox_music_api::auth::AuthState::AwaitingAuthorization {
+            moosicbox_api_auth::AuthState::NotConfigured => Self::NotConfigured,
+            moosicbox_api_auth::AuthState::AuthenticationRequired => Self::AuthenticationRequired,
+            moosicbox_api_auth::AuthState::AwaitingAuthorization {
                 url,
                 needs_pasted_url,
             } => Self::AwaitingAuthorization {
                 url,
                 needs_pasted_url,
             },
-            moosicbox_music_api::auth::AuthState::Validating => Self::Validating,
-            moosicbox_music_api::auth::AuthState::Authenticated => Self::Authenticated,
-            moosicbox_music_api::auth::AuthState::Expired => Self::Expired,
-            moosicbox_music_api::auth::AuthState::Failed { message } => Self::Failed { message },
+            moosicbox_api_auth::AuthState::Validating => Self::Validating,
+            moosicbox_api_auth::AuthState::Authenticated => Self::Authenticated,
+            moosicbox_api_auth::AuthState::Expired => Self::Expired,
+            moosicbox_api_auth::AuthState::Failed { message } => Self::Failed { message },
         }
     }
 }

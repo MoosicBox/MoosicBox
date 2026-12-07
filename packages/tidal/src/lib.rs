@@ -66,6 +66,10 @@ use switchy::database::{DatabaseError, profiles::LibraryDatabase};
 use async_recursion::async_recursion;
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose};
+use moosicbox_api_auth::{
+    Account, ApiAuth,
+    poll::{DeviceAuthorization, PollAuth},
+};
 use moosicbox_files::get_content_length;
 use moosicbox_json_utils::{
     MissingValue, ParseError, ToValueType, database::AsModelResult as _, serde_json::ToValue,
@@ -73,10 +77,6 @@ use moosicbox_json_utils::{
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api::{
     MusicApi, TrackOrId,
-    auth::{
-        Account, ApiAuth,
-        poll::{DeviceAuthorization, PollAuth},
-    },
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
         AudioQualityTier, ImageCoverSize, ImageCoverSource, MediaQualityRequest, MediaStreamSource,
@@ -3243,7 +3243,7 @@ impl TidalMusicApi {
     }
 
     #[cfg(test)]
-    fn auth_state(&self) -> moosicbox_music_api::auth::AuthState {
+    fn auth_state(&self) -> moosicbox_api_auth::AuthState {
         self.auth.state()
     }
 }
@@ -3942,7 +3942,7 @@ impl MusicApi for TidalMusicApi {
 
 #[cfg(test)]
 mod tests {
-    use moosicbox_music_api::auth::AuthState;
+    use moosicbox_api_auth::AuthState;
 
     use super::*;
     use pretty_assertions::assert_eq;
@@ -4352,7 +4352,7 @@ mod tests {
 
         let authorization = api
             .auth
-            .begin_poll_login(moosicbox_music_api::auth::poll::AuthorizationRequest::default())
+            .begin_poll_login(moosicbox_api_auth::poll::AuthorizationRequest::default())
             .await
             .unwrap();
 

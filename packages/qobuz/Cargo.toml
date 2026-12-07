@@ -14,6 +14,7 @@ version     = "0.5.0"
 examples = true
 
 [dependencies]
+moosicbox_api_auth = { workspace = true, features = ["auth-poll", "auth-username-password"] }
 moosicbox_assert = { workspace = true }
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_files = { workspace = true, features = ["format-flac"] }
@@ -22,10 +23,7 @@ moosicbox_json_utils = { workspace = true, features = [
     "serde_json",
 ] }
 moosicbox_menu_models = { workspace = true }
-moosicbox_music_api = { workspace = true, features = [
-    "auth-poll",
-    "auth-username-password",
-] }
+moosicbox_music_api = { workspace = true }
 moosicbox_music_api_helpers = { workspace = true }
 moosicbox_music_models = { workspace = true, features = ["flac"] }
 moosicbox_paging = { workspace = true }
@@ -69,6 +67,7 @@ test-log                    = { workspace = true }
 default = ["api", "db", "openapi", "scan"]
 
 fail-on-warnings = [
+    "moosicbox_api_auth/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",

@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moosicbox_music_api::auth::poll::{AuthorizationRequest, DeviceAuthorization, PollAuth};
+use moosicbox_api_auth::poll::{AuthorizationRequest, DeviceAuthorization, PollAuth};
 use switchy::database::profiles::LibraryDatabase;
 
 use crate::Error;

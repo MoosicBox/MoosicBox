@@ -1,10 +1,19 @@
-//! Authentication types and handlers for music APIs.
+//! Authentication for `MoosicBox` media sources, shared by music and video APIs.
 //!
-//! This module provides authentication configurations for different auth methods:
-//! * Poll-based authentication (requires `auth-poll` feature)
-//! * Username/password authentication (requires `auth-username-password` feature)
+//! A source describes how it signs in with an [`Auth`] kind:
 //!
-//! The [`ApiAuth`] type manages authentication state and credentials validation.
+//! * Poll-based device authorization (requires the `auth-poll` feature)
+//! * Username and password (requires the `auth-username-password` feature)
+//! * A form of labelled secret fields, such as pasted cookies or an API key
+//!   (requires the `auth-secret` feature)
+//!
+//! [`ApiAuth`] tracks the source's sign-in state ([`AuthState`]) and runs its
+//! credential, sign-out and account hooks.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+#![allow(clippy::type_complexity)]
 
 use std::{
     future::Future,
@@ -13,9 +22,24 @@ use std::{
     sync::{Arc, RwLock, atomic::AtomicBool},
 };
 
-use crate::Error;
+/// Errors from authentication.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// An auth kind was built without a handler it needs.
+    #[error("Missing handler: {0}")]
+    MissingHandler(&'static str),
+    /// An auth kind was configured with something invalid.
+    #[error("Invalid auth configuration: {0}")]
+    InvalidConfiguration(String),
+    /// Authentication failed or is required.
+    #[error("Unauthorized")]
+    Unauthorized,
+    /// Other error occurred.
+    #[error(transparent)]
+    Other(#[from] Box<dyn std::error::Error + Send + Sync>),
+}
 
-/// Observable authentication lifecycle for a music source.
+/// Observable authentication lifecycle for a media source.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AuthState {
     /// No stored source configuration exists.
@@ -44,7 +68,7 @@ pub enum AuthState {
     },
 }
 
-/// What a music service says about the signed-in account. Each part is
+/// What a media service says about the signed-in account. Each part is
 /// `None` where the service doesn't say.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Account {
@@ -71,7 +95,11 @@ pub mod poll;
 #[cfg(feature = "auth-username-password")]
 pub mod username_password;
 
-/// Authentication configuration for a music API.
+/// Secret form authentication implementation.
+#[cfg(feature = "auth-secret")]
+pub mod secret;
+
+/// Authentication configuration for a media API.
 #[derive(Debug, Clone)]
 pub enum Auth {
     /// Poll-based authentication.
@@ -80,6 +108,9 @@ pub enum Auth {
     /// Username and password authentication.
     #[cfg(feature = "auth-username-password")]
     UsernamePassword(username_password::UsernamePasswordAuth),
+    /// A form of labelled secret fields.
+    #[cfg(feature = "auth-secret")]
+    Secret(secret::SecretAuth),
     /// No authentication.
     None,
 }
@@ -108,6 +139,12 @@ pub trait AuthExt {
     /// Consumes self and returns username/password authentication if applicable.
     #[cfg(feature = "auth-username-password")]
     fn into_username_password(self) -> Option<username_password::UsernamePasswordAuth>;
+    /// Returns a reference to secret form authentication if applicable.
+    #[cfg(feature = "auth-secret")]
+    fn as_secret(&self) -> Option<&secret::SecretAuth>;
+    /// Consumes self and returns secret form authentication if applicable.
+    #[cfg(feature = "auth-secret")]
+    fn into_secret(self) -> Option<secret::SecretAuth>;
 }
 
 impl Auth {
@@ -137,6 +174,20 @@ impl Auth {
     #[must_use]
     pub fn into_username_password(self) -> Option<username_password::UsernamePasswordAuth> {
         <Self as AuthExt>::into_username_password(self)
+    }
+
+    /// Returns a reference to secret form authentication if applicable.
+    #[cfg(feature = "auth-secret")]
+    #[must_use]
+    pub fn as_secret(&self) -> Option<&secret::SecretAuth> {
+        <Self as AuthExt>::as_secret(self)
+    }
+
+    /// Consumes self and returns secret form authentication if applicable.
+    #[cfg(feature = "auth-secret")]
+    #[must_use]
+    pub fn into_secret(self) -> Option<secret::SecretAuth> {
+        <Self as AuthExt>::into_secret(self)
     }
 }
 
@@ -171,6 +222,23 @@ impl AuthExt for Auth {
     #[cfg(feature = "auth-username-password")]
     fn into_username_password(self) -> Option<username_password::UsernamePasswordAuth> {
         let Self::UsernamePassword(x) = self else {
+            return None;
+        };
+
+        Some(x)
+    }
+    #[cfg(feature = "auth-secret")]
+    fn as_secret(&self) -> Option<&secret::SecretAuth> {
+        let Self::Secret(x) = self else {
+            return None;
+        };
+
+        Some(x)
+    }
+
+    #[cfg(feature = "auth-secret")]
+    fn into_secret(self) -> Option<secret::SecretAuth> {
+        let Self::Secret(x) = self else {
             return None;
         };
 
@@ -348,7 +416,7 @@ impl ApiAuthBuilder {
     }
 }
 
-/// Authentication handler for a music API.
+/// Authentication handler for a media API.
 #[derive(Clone)]
 pub struct ApiAuth {
     logged_in: Arc<AtomicBool>,
@@ -488,7 +556,7 @@ impl ApiAuth {
     pub async fn logout(&self) -> Result<(), Box<dyn std::error::Error + Send>> {
         let Some(logout) = &self.logout else {
             return Err(Box::new(std::io::Error::other(
-                "this music service can't sign out",
+                "this service can't sign out",
             )));
         };
         logout().await?;
@@ -623,6 +691,41 @@ impl ApiAuth {
         Ok(())
     }
 
+    /// Signs in with a filled-in secret form: checks the values against the
+    /// source's form, then hands them to the source. While the source checks
+    /// them the state is [`AuthState::Validating`]; then it's
+    /// [`AuthState::Authenticated`] if they sign in,
+    /// [`AuthState::AuthenticationRequired`] if not, or [`AuthState::Failed`]
+    /// if the source fails to check them. Values that don't fit the form are
+    /// refused without changing the state.
+    ///
+    /// # Errors
+    ///
+    /// * If the source doesn't use secret form authentication
+    /// * If the values don't fit the form
+    /// * If the source fails to check them
+    #[cfg(feature = "auth-secret")]
+    pub async fn submit_secret(
+        &self,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, Box<dyn std::error::Error + Send>> {
+        let Some(secret) = self.as_secret().cloned() else {
+            return Err(Box::new(std::io::Error::other(
+                "Source doesn't use secret form authentication",
+            )));
+        };
+        let values = secret
+            .validate(values)
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
+
+        self.attempt_login(move |_| {
+            let secret = secret.clone();
+            let values = values.clone();
+            async move { secret.submit(values).await }
+        })
+        .await
+    }
+
     /// Returns a reference to poll authentication if applicable.
     #[cfg(feature = "auth-poll")]
     #[must_use]
@@ -650,6 +753,20 @@ impl ApiAuth {
     pub fn into_username_password(self) -> Option<username_password::UsernamePasswordAuth> {
         <Self as AuthExt>::into_username_password(self)
     }
+
+    /// Returns a reference to secret form authentication if applicable.
+    #[cfg(feature = "auth-secret")]
+    #[must_use]
+    pub fn as_secret(&self) -> Option<&secret::SecretAuth> {
+        <Self as AuthExt>::as_secret(self)
+    }
+
+    /// Consumes self and returns secret form authentication if applicable.
+    #[cfg(feature = "auth-secret")]
+    #[must_use]
+    pub fn into_secret(self) -> Option<secret::SecretAuth> {
+        <Self as AuthExt>::into_secret(self)
+    }
 }
 
 impl AuthExt for ApiAuth {
@@ -671,6 +788,15 @@ impl AuthExt for ApiAuth {
     #[cfg(feature = "auth-username-password")]
     fn into_username_password(self) -> Option<username_password::UsernamePasswordAuth> {
         self.auth.into_username_password()
+    }
+    #[cfg(feature = "auth-secret")]
+    fn as_secret(&self) -> Option<&secret::SecretAuth> {
+        self.auth.as_secret()
+    }
+
+    #[cfg(feature = "auth-secret")]
+    fn into_secret(self) -> Option<secret::SecretAuth> {
+        self.auth.into_secret()
     }
 }
 
@@ -1256,5 +1382,119 @@ mod test {
                 .await
                 .is_err()
         );
+    }
+
+    #[cfg(feature = "auth-secret")]
+    fn key_form(valid: &'static str) -> super::secret::SecretAuth {
+        super::secret::SecretAuth::builder()
+            .with_field(super::secret::SecretField::new("key", "Key"))
+            .with_handler(move |values| async move {
+                if values["key"] == "broken" {
+                    return Err(Box::new(std::io::Error::other("source unreachable"))
+                        as Box<dyn std::error::Error + Send>);
+                }
+                Ok(values["key"] == valid)
+            })
+            .build()
+            .unwrap()
+    }
+
+    #[cfg(feature = "auth-secret")]
+    #[test_log::test]
+    fn secret_auth_is_reachable_through_the_auth_kind() {
+        let api_auth = ApiAuth::builder().with_auth(key_form("right")).build();
+
+        assert!(api_auth.as_secret().is_some());
+        assert!(matches!(*api_auth, Auth::Secret(_)));
+        assert!(api_auth.into_secret().is_some());
+        assert!(Auth::None.as_secret().is_none());
+        assert!(
+            ApiAuth::builder()
+                .without_auth()
+                .build()
+                .into_secret()
+                .is_none()
+        );
+    }
+
+    #[cfg(feature = "auth-secret")]
+    #[test_log::test(switchy_async::test)]
+    async fn submitting_the_right_secret_signs_in() {
+        let auth = ApiAuth::builder()
+            .with_auth(key_form("right"))
+            .with_configured(true)
+            .build();
+
+        let values = std::iter::once(("key".to_string(), "right".to_string())).collect();
+        assert!(auth.submit_secret(values).await.unwrap());
+
+        assert!(auth.is_logged_in().await.unwrap());
+        assert_eq!(auth.state(), AuthState::Authenticated);
+    }
+
+    #[cfg(feature = "auth-secret")]
+    #[test_log::test(switchy_async::test)]
+    async fn submitting_a_rejected_secret_leaves_sign_in_required() {
+        let auth = ApiAuth::builder().with_auth(key_form("right")).build();
+
+        let values = std::iter::once(("key".to_string(), "wrong".to_string())).collect();
+        assert!(!auth.submit_secret(values).await.unwrap());
+
+        assert_eq!(auth.state(), AuthState::AuthenticationRequired);
+    }
+
+    #[cfg(feature = "auth-secret")]
+    #[test_log::test(switchy_async::test)]
+    async fn a_source_failing_to_check_a_secret_fails_the_sign_in() {
+        let auth = ApiAuth::builder().with_auth(key_form("right")).build();
+
+        let values = std::iter::once(("key".to_string(), "broken".to_string())).collect();
+        assert!(auth.submit_secret(values).await.is_err());
+
+        assert_eq!(
+            auth.state(),
+            AuthState::Failed {
+                message: "source unreachable".to_string()
+            }
+        );
+    }
+
+    #[cfg(feature = "auth-secret")]
+    #[test_log::test(switchy_async::test)]
+    async fn an_incomplete_secret_form_is_refused_without_changing_the_state() {
+        let auth = ApiAuth::builder()
+            .with_auth(key_form("right"))
+            .with_logged_in(true)
+            .build();
+
+        let error = auth
+            .submit_secret(std::collections::BTreeMap::new())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), "Key is required");
+        assert_eq!(auth.state(), AuthState::Authenticated);
+    }
+
+    #[cfg(feature = "auth-secret")]
+    #[test_log::test(switchy_async::test)]
+    async fn submitting_a_secret_to_a_source_without_a_secret_form_fails() {
+        let auth = ApiAuth::builder().without_auth().build();
+
+        assert!(
+            auth.submit_secret(std::collections::BTreeMap::new())
+                .await
+                .is_err()
+        );
+        assert_eq!(auth.state(), AuthState::NotConfigured);
+    }
+
+    #[cfg(feature = "auth-username-password")]
+    #[test_log::test]
+    fn username_password_auth_without_a_handler_fails_to_build() {
+        assert!(matches!(
+            super::username_password::UsernamePasswordAuth::builder().build(),
+            Err(super::Error::MissingHandler("handle_login"))
+        ));
     }
 }

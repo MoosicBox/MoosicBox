@@ -63,7 +63,7 @@ impl UsernamePasswordAuthBuilder {
     pub fn build(self) -> Result<UsernamePasswordAuth, Error> {
         let handle_login = self
             .handle_login
-            .ok_or_else(|| Error::Other(Box::new(std::io::Error::other("handle_login missing"))))?;
+            .ok_or(Error::MissingHandler("handle_login"))?;
 
         Ok(UsernamePasswordAuth { handle_login })
     }

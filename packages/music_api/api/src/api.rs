@@ -266,7 +266,7 @@ pub async fn auth_music_api_endpoint(
 
                 // A browser on the asking device reaches this server where
                 // that device did, for sources that redirect back here
-                let request = moosicbox_music_api::auth::poll::AuthorizationRequest {
+                let request = moosicbox_api_auth::poll::AuthorizationRequest {
                     server_url: Some(format!("{}://{}", connection.scheme(), connection.host())),
                 };
 
