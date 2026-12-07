@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0, 1, and 2 complete; Phase 3 onward
-build on `spec/media/` Phases 1–6
+**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, and 3 complete; Phase 4
+onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~15% complete
+**Completion Estimate:** ~25% complete
 
 ## Status Legend
 
@@ -385,28 +385,146 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       `clippier machete check --allow-incomplete --packages
       moosicbox_youtube,moosicbox_youtube_models` finds nothing unused.
 
-## Phase 3: InnerTube Client 🔴 **NOT STARTED**
+## Phase 3: InnerTube Client ✅ **COMPLETE**
 
-- [ ] Client context (WEB clientName and version, hl/gl, visitorData
+- [x] Client context (WEB clientName and version, hl/gl, visitorData
       bootstrap and persistence), plus SAPISIDHASH auth header when cookies
       are present
-- [ ] Endpoints: search (with filter params), browse (channel tabs, playlist),
+    - PROOF: `packages/youtube/src/innertube/mod.rs`: `ClientContext`
+      (`WEB`, `DEFAULT_CLIENT_VERSION` `2.20261203.03.00`, `hl`/`gl`,
+      `User-Agent`), `InnerTubeClient` and `InnerTubeClientBuilder`
+      (transport, sleeper, context, base URL, cookies, visitorData, store,
+      pacing, retry policy, timeout). Every request carries
+      `context.client`, `X-YouTube-Client-Name`/`-Version`, `Origin`, and,
+      once known, `visitorData` and `X-Goog-Visitor-Id`.
+    - PROOF (visitorData): a request without one gets
+      `responseContext.visitorData` (verified live on 2026-12-06); the client
+      keeps it (else the `visitor_data` tracking parameter), saves it through
+      `innertube/visitor.rs` `VisitorDataStore` (`MemoryVisitorDataStore`,
+      and `LibraryVisitorDataStore` on `youtube_config.visitor_data` behind
+      `db`), loads the stored one before the first request, and
+      `bootstrap_visitor_data()` makes a `guide` request when there is none.
+    - PROOF (signing): `innertube/auth.rs` `CookieJar` (Netscape
+      `cookies.txt`, `#HttpOnly_` lines, domain/path/expiry matching; `Debug`
+      and errors never show values) and `sapisidhash()`:
+      `SAPISIDHASH <t>_<sha1("<t> <SAPISID> <origin>")>` plus
+      `SAPISID1PHASH`/`SAPISID3PHASH`, falling back to `__Secure-3PAPISID`
+      as yt-dlp does. Cookied requests add `Cookie`, `Authorization`,
+      `X-Origin`, and `X-Goog-AuthUser`, timed by `switchy_time`.
+    - Note: the client takes a parsed `CookieJar`. Building it from a
+      `CookieSource::File` or a browser profile is Phase 6's (auth modes).
+- [x] Endpoints: search (with filter params), browse (channel tabs, playlist),
       next, player (metadata only), and the authed library feeds (liked,
       subscriptions, user playlists)
-- [ ] Renderer parsing → models (`videoRenderer`, `lockupViewModel`,
+    - PROOF: `InnerTubeClient::{search, search_continuation, channel,
+      browse_continuation, playlist, playlist_continuation, watch,
+      related_continuation, player, guide, liked_videos, watch_later,
+      subscriptions, user_playlists}`. `SearchFilter` and `ChannelTab`
+      (`packages/youtube/models/src/innertube.rs`) carry the web client's
+      `params`. Account feeds answered signed out (`loggedOut`, a sign-in
+      prompt, or `401`) are `InnerTubeError::NotSignedIn`.
+    - Note: `player` requests always use `hl=en`: its playability reasons
+      are classified by their wording. Without a `signatureTimestamp` a
+      playable video answers `UNPLAYABLE` "The page needs to be reloaded."
+      with full metadata (`Playability::MetadataOnly`); restricted videos
+      answer as with one (age, members, region, removed; checked live).
+- [x] Renderer parsing → models (`videoRenderer`, `lockupViewModel`,
       `channelRenderer`, `playlistRenderer`, grid and rich items,
       continuations). Unknown renderers are skipped with a debug log, never a
       failure.
-- [ ] Continuation paging mapped to `PagingResponse`
-- [ ] Pacing: configurable rate limit and retry with backoff on 429
-- [ ] Tests: every Phase 0 fixture parses into expected snapshots. Unknown
+    - PROOF: `packages/youtube/src/innertube/parse.rs`: a container walker
+      (`sectionListRenderer`, `itemSectionRenderer`, `richGridRenderer`,
+      `richItemRenderer`, `gridRenderer`, shelves, horizontal/vertical/
+      expanded lists, `playlistVideoListRenderer`, `playlistPanelRenderer`,
+      `secondaryResults`) over `videoRenderer`, `compactVideoRenderer`,
+      `gridVideoRenderer`, `playlistVideoRenderer`,
+      `playlistPanelVideoRenderer`, `channelVideoPlayerRenderer`,
+      `channelRenderer`, `gridChannelRenderer`, `playlistRenderer`,
+      `gridPlaylistRenderer`, `compactPlaylistRenderer`, and
+      `lockupViewModel` (video, playlist, podcast, mix), plus
+      `continuationItemRenderer`/`continuationItemViewModel` and the
+      `onResponseReceived{Actions,Commands,Endpoints}` continuation pages.
+      Page parsers: `search`, `continuation`, `video_continuation`,
+      `channel` (header view model or `c4TabbedHeaderRenderer`), `playlist`,
+      `watch`, `player` (`Playability`: OK, metadata-only, age-restricted,
+      login required, members-only, region-locked against `gl`, upcoming
+      with its start, unplayable, unavailable), `guide`, `feed`. Anything
+      else is a `log::debug!` and skipped.
+    - PROOF: the models are `moosicbox_youtube_models::innertube`
+      (`YtVideo`, `YtChannel`, `YtPlaylist`, `SearchItem`, `ItemsPage`,
+      `ChannelPage`, `PlaylistPage`, `WatchPage`, `PlayerResponse`,
+      `VideoDetails`, `Guide`); `innertube/convert.rs` maps them onto
+      `moosicbox_video_models` (`Video`, `Channel`, `VideoPlaylist`) with the
+      `Youtube` source and `Id::String` ids.
+    - Deviations, from what the fixtures show: lists only give relative
+      publish times ("3 weeks ago"), kept as `published_text`;
+      `Video::published_at` comes from `player` or the watch page. A
+      channel's own page leaves its name out of its uploads and playlists
+      (the playlist byline is just "Playlist"), so `parse::fill_channel`
+      fills it in from the page (and the client on continuation pages).
+      Related videos link their channel from the avatar, not the byline.
+      Shorts shelves (`gridShelfViewModel`), paid films (`movieRenderer`),
+      ads, and posts are skipped. `playlistRenderer`, `gridPlaylistRenderer`,
+      `playlistVideoRenderer`, and `gridVideoRenderer` no longer appear in
+      any capture; they are parsed from hand-written JSON in the unit tests.
+- [x] Continuation paging mapped to `PagingResponse`
+    - PROOF: `innertube/paging.rs`: `Cursor` (items so far and the next
+      token, shared by every window of one list) and `paged()`, which
+      fetches pages until an `offset`/`limit` window is covered and returns
+      `Page::WithHasMore`. A failed fetch keeps the token; an empty page
+      handing back its own token, or `MAX_EMPTY_PAGES` empty pages, ends the
+      list. Client: `search_paged`, `channel_paged`,
+      `channel_videos_paged`, `channel_playlists_paged`,
+      `playlist_videos_paged`, `liked_videos_paged`, `subscriptions_paged`,
+      `user_playlists_paged`.
+- [x] Pacing: configurable rate limit and retry with backoff on 429
+    - PROOF: `innertube/pacing.rs`: `Pacer` (each request reserves the next
+      slot `min_request_interval` after the previous one, on
+      `switchy_time::Instant`), `RetryPolicy` (`max_retries` from
+      `PacingConfig`; 1 s doubling to 60 s, or the server's `Retry-After`
+      seconds, capped), and the `Sleeper` trait (`RuntimeSleeper` on
+      `switchy_async::time`). `InnerTubeError::RateLimited { retries }`
+      after the last retry; other statuses are `Http { status, message }`
+      (`401` is `NotSignedIn`).
+- [x] Tests: every Phase 0 fixture parses into expected snapshots. Unknown
       renderer tolerance. 429 retry under `switchy_time`.
+    - PROOF: `packages/youtube/tests/innertube_parse.rs` (15 tests):
+      `every_fixture_is_covered` lists all 30 files in
+      `tests/fixtures/innertube/`, each parsed into an `insta` JSON snapshot
+      (`tests/snapshots/*.snap`, 30 snapshots) with explicit checks of the
+      fields that matter (ids in order, channels, counts, durations, live and
+      upcoming, region lock against `gl`, owners, continuation tokens);
+      unknown renderers injected into a real response change nothing.
+    - PROOF: `packages/youtube/tests/innertube_client.rs` (21 tests) on a
+      fake transport serving the fixtures: request shape, custom context and
+      base URL, visitorData bootstrap/persistence/failing store, SAPISIDHASH
+      at a simulated time, pacing, `429` backoff, `Retry-After`, giving up
+      after the configured retries (all on the simulated `switchy_time`
+      clock through a sleeper that advances it), error mapping, account
+      feeds signed out and signed in, paging through search, channel tab,
+      and playlist continuations, watch pages and player metadata.
+    - PROOF: unit tests in `innertube/{auth,pacing,paging,parse,transport,
+      convert,visitor}.rs` (44, including `HttpTransport` against a local
+      TCP server and the `youtube_config` visitor store on sqlite), and 5 in
+      `models/src/innertube.rs`.
+    - PROOF (live): `packages/youtube/tests/innertube_live.rs` (4
+      `#[ignore]`d tests: search paging and visitorData, channel tabs and
+      playlists, watch page and player, account feeds signed out) passed
+      against YouTube on 2026-12-06.
+    - Note: SHA-1 for `SAPISIDHASH` comes from the `sha1` crate (0.11.0,
+      already in `Cargo.lock`), added to the workspace dependencies.
 
 #### Phase 3 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
+      Clean, also with `-p moosicbox_youtube_models`, `--no-default-features`,
+      `--all-features`, `fail-on-warnings`, and each of `db`, `openapi`,
+      `api,ytdlp` alone.
+- [x] `cargo test -p moosicbox_youtube`
+      96 tests pass (60 unit, 21 client, 15 parse; 4 live tests ignored);
+      `moosicbox_youtube_models` 35. With `--no-default-features`, 48 unit
+      tests plus the same integration tests.
 
 ## Phase 4: StreamExtractor and yt-dlp Backend 🔴 **NOT STARTED**
 

@@ -49,13 +49,20 @@ them directly.
 ### Crates
 
 ```
-packages/youtube/models/   moosicbox_youtube_models  (InnerTube DTOs, config enums, extractor format types)
+packages/youtube/models/   moosicbox_youtube_models  (InnerTube models (innertube.rs), config enums, extractor format types)
 packages/youtube/          moosicbox_youtube
   src/lib.rs               YoutubeVideoApi + builder, API_SOURCE registration ("Youtube", "YouTube")
-  src/innertube/           client contexts, request signing (visitorData, SAPISIDHASH when cookied),
-                           endpoints: search, browse, next, player(metadata), guide/library
+  src/innertube/mod.rs     InnerTubeClient + builder: WEB client context (hl/gl, visitorData), endpoints:
+                           search, browse (channel tabs, playlists, account feeds), next, player (metadata),
+                           guide; continuation-paged variants
   src/innertube/parse.rs   renderer → model mapping (videoRenderer, channelRenderer, lockupViewModel for
                            playlists/channel videos/related, rich and grid items, continuation items)
+  src/innertube/auth.rs    Netscape CookieJar, Cookie header, SAPISIDHASH signing
+  src/innertube/pacing.rs  min request interval, 429 retry/backoff, Sleeper (switchy_async; fake in tests)
+  src/innertube/paging.rs  continuation tokens → moosicbox_paging windows
+  src/innertube/transport.rs  Transport trait (switchy_http impl; fixture-serving fake in tests)
+  src/innertube/visitor.rs visitorData persistence (memory, youtube_config)
+  src/innertube/convert.rs InnerTube models → moosicbox_video_models
   src/extract/mod.rs       StreamExtractor trait, StreamFormatSelection
   src/extract/ytdlp.rs     YtDlpExtractor (+ YtDlpRunner trait for process abstraction/fakes)
   src/extract/provision.rs YtDlpProvisioning: System | Path | Managed{channel, auto_update}
