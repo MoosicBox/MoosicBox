@@ -59,6 +59,7 @@ pub fn bind_services<
     let scope = scope
         .service(get_silence_endpoint)
         .service(media_endpoint)
+        .service(media_prefetch_endpoint)
         .service(media_visualization_stream_endpoint)
         .service(media_visualization_endpoint)
         .service(media_info_endpoint)
@@ -96,6 +97,7 @@ pub mod segmented;
         media_visualization_stream_endpoint,
         get_silence_endpoint,
         media_endpoint,
+        media_prefetch_endpoint,
         media_info_endpoint,
         medias_info_endpoint,
         media_urls_endpoint,
@@ -109,6 +111,7 @@ pub mod segmented;
         GetMediaVisualizationStreamQuery,
         crate::files::track::VisualizationUpdate,
         GetMediaQuery,
+        GetMediaPrefetchQuery,
         GetMediaInfoQuery,
         GetMediasInfoQuery,
         GetMediaUrlsQuery,
@@ -539,6 +542,66 @@ pub async fn media_endpoint(
             actix_web::Error::from(actix_web::error::InternalError::new(error, status))
         })?;
     Ok(into_http_response(response))
+}
+
+/// Query parameters for resolving a media item's stream ahead of playing it.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GetMediaPrefetchQuery {
+    /// What the item is (`TRACK` or `VIDEO`)
+    #[serde(rename = "type")]
+    pub kind: MediaKind,
+    /// The item's id in `source`
+    pub id: String,
+    /// The source the id belongs to (the library when not given)
+    pub source: Option<String>,
+    /// The audio quality the source will be fetched at
+    pub quality: Option<AudioQualityTier>,
+    /// The video the source will be fetched with (`NONE`, `BEST`, or `MAX_HEIGHT:<pixels>`)
+    pub video: Option<VideoPreference>,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        post,
+        path = "/media/prefetch",
+        description = "Resolve a media item's stream ahead of playing it (the next item in a queue), so the request that plays it starts at once. A YouTube video's stream takes yt-dlp a few seconds to resolve.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("type" = MediaKind, Query, description = "What the item is"),
+            ("id" = String, Query, description = "The item's id"),
+            ("source" = Option<String>, Query, description = "The item's API source"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality the source will be fetched at"),
+            ("video" = Option<VideoPreference>, Query, description = "The video the source will be fetched with"),
+        ),
+        responses(
+            (
+                status = 204,
+                description = "The item's stream is resolved (and cached for the request that plays it)",
+            )
+        )
+    )
+)]
+#[route("/media/prefetch", method = "POST")]
+#[allow(clippy::future_not_send)]
+/// Resolves a media item's stream ahead of playing it: it's then cached for the
+/// `/files/media` request asking for it at the same quality.
+///
+/// # Errors
+///
+/// * If `type`, `id`, or `source` don't name an item, or the source isn't registered
+/// * If the item has no playable stream, or resolving it fails
+pub async fn media_prefetch_endpoint(
+    query: web::Query<GetMediaPrefetchQuery>,
+    media_apis: MediaApis,
+) -> Result<HttpResponse> {
+    let media = media_ref(query.kind, &query.id, query.source.as_deref())?;
+    let quality = quality_request(query.quality, query.video);
+    log::debug!("POST /media/prefetch media={media} quality={quality:?}");
+    get_media_source(&media_apis, &media, quality).await?;
+    Ok(HttpResponse::NoContent().finish())
 }
 
 /// The response for `source` in `format`; see [`crate::track_http::serve_track`].

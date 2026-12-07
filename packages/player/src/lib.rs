@@ -338,7 +338,7 @@ pub struct PlaybackStatus {
 /// # Errors
 ///
 /// * If an HTTP request fails
-#[allow(clippy::too_many_lines, clippy::unused_async)]
+#[allow(clippy::unused_async)]
 pub async fn get_media_url(
     media: &MediaRef,
     player_source: &PlayerSource,
@@ -346,6 +346,98 @@ pub async fn get_media_url(
     quality: MediaQualityRequest,
     use_local_network_ip: bool,
 ) -> Result<(String, Option<BTreeMap<String, String>>), PlayerError> {
+    Ok(media_route_url(
+        "/files/media",
+        media,
+        player_source,
+        format,
+        quality,
+        use_local_network_ip,
+    ))
+}
+
+/// Asks the server to resolve `media`'s stream at `quality` ahead of playing it.
+///
+/// `POST /files/media/prefetch` resolves it into the server's source cache, so the
+/// request that plays it starts at once: a server resolving a `YouTube` video's stream
+/// runs yt-dlp, which takes a few seconds.
+///
+/// # Panics
+///
+/// * If the `SERVICE_PORT` or `REMOTE_REQUEST_HEADERS` `RwLock` is poisoned
+///
+/// # Errors
+///
+/// * If the request fails, or the server can't resolve the item
+pub async fn prefetch_media(
+    media: &MediaRef,
+    player_source: &PlayerSource,
+    quality: MediaQualityRequest,
+) -> Result<(), PlayerError> {
+    let (url, headers) = media_route_url(
+        "/files/media/prefetch",
+        media,
+        player_source,
+        PlaybackQuality::new(AudioFormat::Source),
+        quality,
+        false,
+    );
+    let mut request = CLIENT.post(&url);
+    for (name, value) in headers.unwrap_or_default() {
+        request = request.header(&name, &value);
+    }
+    let response = request.send().await?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(PlayerError::Playback(format!(
+            "The server could not resolve {media} ahead of playing it: {}",
+            u16::from(status)
+        )));
+    }
+    Ok(())
+}
+
+/// Starts resolving the item playback moves to after the one at its position, unless it
+/// plays from a local file (see [`prefetch_media`]). Failing is only logged: the item is
+/// resolved again when it plays.
+fn prefetch_next(playback: &Playback, repeat: RepeatMode, player_source: &PlayerSource) {
+    let Some(next) = item_to_prefetch(playback, repeat) else {
+        return;
+    };
+    let media = next.media_ref();
+    let source = player_source.clone();
+    let quality = playback.source_quality();
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "player: prefetch the next item",
+        async move {
+            match prefetch_media(&media, &source, quality).await {
+                Ok(()) => log::debug!("prefetch_next: resolved {media} ahead"),
+                Err(error) => log::debug!("prefetch_next: {media}: {error}"),
+            }
+        },
+    );
+}
+
+/// The item playback moves to after the one at its position, when it is another entry
+/// that doesn't play from a local file: the one whose stream is worth resolving ahead.
+fn item_to_prefetch(playback: &Playback, repeat: RepeatMode) -> Option<&MediaItem> {
+    next_position(playback, repeat)
+        .filter(|next| *next != playback.position)
+        .and_then(|next| playback.items.get(usize::from(next)))
+        .filter(|next| session::local_file(next).is_none())
+}
+
+/// The URL of the server's `route` for `media` (see [`get_media_url`]), and the headers
+/// to request it with.
+#[allow(clippy::too_many_lines)]
+fn media_route_url(
+    route: &str,
+    media: &MediaRef,
+    player_source: &PlayerSource,
+    format: PlaybackQuality,
+    quality: MediaQualityRequest,
+    use_local_network_ip: bool,
+) -> (String, Option<BTreeMap<String, String>>) {
     let (host, query, headers) = match player_source {
         PlayerSource::Remote {
             host,
@@ -445,7 +537,7 @@ pub async fn get_media_url(
 
     let query_string = format!("?{query_params}");
 
-    Ok((format!("{host}/files/media{query_string}"), headers))
+    (format!("{host}{route}{query_string}"), headers)
 }
 
 /// Retrieves the playlist ID associated with a session ID.
@@ -849,6 +941,7 @@ impl PlaybackHandler {
     /// # Errors
     ///
     /// * If failed to play the existing playback
+    #[allow(clippy::too_many_lines)]
     pub async fn play_playback(
         &mut self,
         seek: Option<f64>,
@@ -907,6 +1000,9 @@ impl PlaybackHandler {
                     log::debug!("play_playback: item={item} seek={seek:?}");
 
                     let seek = if seek.is_some() { seek.take() } else { None };
+
+                    // The next item's stream resolves while this one plays.
+                    prefetch_next(&playback, player.repeat(), player.player.get_source());
 
                     log::debug!("player cancelled={}", playback.abort.is_cancelled());
                     switchy_async::select! {
@@ -3675,5 +3771,46 @@ mod tests {
         .await
         .unwrap();
         assert!(url.contains("&video=MAX_HEIGHT%3A720"), "{url}");
+    }
+
+    #[test_log::test]
+    fn the_next_item_is_resolved_ahead_unless_it_plays_from_a_file() {
+        let local_track = |id: u64| match create_test_track(id) {
+            MediaItem::Track(track) => MediaItem::Track(Track {
+                file: Some(format!("/music/{id}.flac")),
+                track_source: moosicbox_music_models::TrackApiSource::Local,
+                ..track
+            }),
+            MediaItem::Video(_) => unreachable!(),
+        };
+        let queue = |position: u16| {
+            Playback::new(
+                vec![local_track(1), test_video("abc"), create_test_track(2)],
+                Some(position),
+                AtomicF64::new(1.0),
+                PlaybackQuality::default(),
+                1,
+                "test".to_string(),
+                None,
+            )
+        };
+        let next = |position: u16, repeat: RepeatMode| {
+            item_to_prefetch(&queue(position), repeat).map(MediaItem::media_ref)
+        };
+
+        // A video and a track without a local file are resolved by the server.
+        assert_eq!(
+            next(0, RepeatMode::Off),
+            Some(test_video("abc").media_ref())
+        );
+        assert_eq!(
+            next(1, RepeatMode::Off),
+            Some(create_test_track(2).media_ref())
+        );
+        // Nothing follows the end; repeating one plays the same entry again.
+        assert_eq!(next(2, RepeatMode::Off), None);
+        assert_eq!(next(1, RepeatMode::One), None);
+        // Repeating all wraps to a local file, which needs no resolving.
+        assert_eq!(next(2, RepeatMode::All), None);
     }
 }

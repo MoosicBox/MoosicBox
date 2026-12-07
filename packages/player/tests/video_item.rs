@@ -74,33 +74,35 @@ fn local(id: &str, name: &str, format: StreamFormat) -> MediaStreamSource {
     }
 }
 
+/// The video source's streams: what it was asked to resolve.
+static STREAMS: std::sync::OnceLock<moosicbox_media_api::test_utils::FakeStreams> =
+    std::sync::OnceLock::new();
+
 /// The server: the files routes for the profile, whose video source has the fixtures.
 /// Started once for every test.
 static SERVER: LazyLock<String> = LazyLock::new(|| {
-    let apis = MediaApis::from_apis(
-        [],
-        [FakeVideoApi::new(tube())
-            .with_videos(vec![video("webm"), video("mp4")])
-            .with_streams(
+    let api = FakeVideoApi::new(tube())
+        .with_videos(vec![video("webm"), video("mp4"), video("ahead")])
+        .with_streams(
+            "webm",
+            vec![local(
                 "webm",
-                vec![local(
-                    "webm",
-                    "vp9_opus.webm",
-                    StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus)
-                        .with_video(VideoStreamInfo::new(VideoCodec::Vp9)),
-                )],
-            )
-            .with_streams(
+                "vp9_opus.webm",
+                StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus)
+                    .with_video(VideoStreamInfo::new(VideoCodec::Vp9)),
+            )],
+        )
+        .with_streams(
+            "mp4",
+            vec![local(
                 "mp4",
-                vec![local(
-                    "mp4",
-                    "h264_aac.mp4",
-                    StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac)
-                        .with_video(VideoStreamInfo::new(VideoCodec::H264)),
-                )],
-            )
-            .boxed()],
-    );
+                "h264_aac.mp4",
+                StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac)
+                    .with_video(VideoStreamInfo::new(VideoCodec::H264)),
+            )],
+        );
+    STREAMS.get_or_init(|| api.streams.clone());
+    let apis = MediaApis::from_apis([], [api.boxed()]);
     moosicbox_profiles::PROFILES.add(PROFILE.to_string());
     moosicbox_media_api::profiles::PROFILES.upsert(PROFILE.to_string(), apis);
 
@@ -121,6 +123,18 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
     });
     format!("http://{}", address_rx.recv().unwrap())
 });
+
+/// The server, as the player reaches it for the profile.
+fn server_source() -> PlayerSource {
+    PlayerSource::Remote {
+        host: SERVER.clone(),
+        query: None,
+        headers: Some(BTreeMap::from([(
+            "moosicbox-profile".to_string(),
+            PROFILE.to_string(),
+        )])),
+    }
+}
 
 struct Rig {
     handler: PlaybackHandler,
@@ -149,14 +163,7 @@ async fn rig(id: &str, quality: PlaybackQuality) -> Rig {
             Ok(Box::new(sink) as Box<dyn moosicbox_audio_pipeline::Sink>)
         })
     };
-    let source = PlayerSource::Remote {
-        host: SERVER.clone(),
-        query: None,
-        headers: Some(BTreeMap::from([(
-            "moosicbox-profile".to_string(),
-            PROFILE.to_string(),
-        )])),
-    };
+    let source = server_source();
     let player = LocalPlayer::new(source, Some(PlaybackType::Stream))
         .await
         .unwrap()
@@ -311,4 +318,28 @@ async fn a_video_is_transcoded_by_the_server() {
         );
         rig.close().await;
     }
+}
+
+/// The player asks the server to resolve the next item while the current one plays
+/// (spec/youtube Phase 9): a `YouTube` stream takes yt-dlp seconds to resolve.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn the_next_item_is_resolved_ahead_through_the_server() {
+    let source = server_source();
+    let quality = MediaQualityRequest::audio_only(AudioQualityTier::Highest);
+    let ahead = MediaRef::video("ahead", tube());
+    let id = Id::String("ahead".to_string());
+    let before = STREAMS.get().map_or(0, |streams| streams.resolutions(&id));
+
+    moosicbox_player::prefetch_media(&ahead, &source, quality)
+        .await
+        .unwrap();
+
+    assert_eq!(STREAMS.get().unwrap().resolutions(&id), before + 1);
+
+    // An item the server doesn't have can't be resolved ahead.
+    let error =
+        moosicbox_player::prefetch_media(&MediaRef::video("gone", tube()), &source, quality)
+            .await
+            .unwrap_err();
+    assert!(error.to_string().contains("404"), "{error}");
 }

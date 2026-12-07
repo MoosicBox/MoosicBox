@@ -241,9 +241,15 @@ fn register_with(upstream: &Upstream) {
             video("signed"),
             video("stale"),
             video("signed-flac"),
+            video("prefetched"),
         ])
         .with_streams("webm", vec![local("webm", "vp9_opus.webm", webm_format())])
         .with_streams("mp4", vec![local("mp4", "h264_aac.mp4", mp4_format())])
+        // A remote stream (a local file's path is never cached)
+        .with_streams(
+            "prefetched",
+            vec![remote("prefetched", upstream.url("/fresh"), None)],
+        )
         // Refused, then fresh
         .with_streams(
             "signed",
@@ -609,4 +615,55 @@ async fn an_expired_url_is_resolved_again_before_it_is_fetched() {
             .refused_urls()
             .contains(&upstream.url("/stale"))
     );
+}
+
+#[actix_web::test]
+async fn a_prefetched_item_plays_from_the_source_it_resolved() {
+    register();
+    let app = app!();
+    let streams = TUBE_STREAMS.get().unwrap();
+    let id = Id::String("prefetched".to_string());
+    let post = |uri: &str| {
+        test::TestRequest::post()
+            .uri(uri)
+            .insert_header(("moosicbox-profile", PROFILE))
+            .to_request()
+    };
+
+    // Resolved ahead of being played (the player's next item)...
+    let response = test::call_service(
+        &app,
+        post("/files/media/prefetch?type=VIDEO&id=prefetched&source=FilesTube&quality=HIGHEST"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(streams.resolutions(&id), 1);
+
+    // ...so playing it at that quality resolves nothing more.
+    let played = get!(
+        app,
+        "/files/media?type=VIDEO&id=prefetched&source=FilesTube&quality=HIGHEST"
+    );
+    assert_eq!(played.status, StatusCode::OK);
+    assert!(played.body == std::fs::read(fixture("vp9_opus.webm")).unwrap());
+    assert_eq!(streams.resolutions(&id), 1);
+
+    // What isn't there is not found; what can't be asked is a bad request.
+    for (uri, status) in [
+        (
+            "/files/media/prefetch?type=VIDEO&id=missing&source=FilesTube",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/files/media/prefetch?type=VIDEO&id=prefetched&source=Nowhere",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/files/media/prefetch?type=TRACK&id=1&source=FilesTube",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let response = test::call_service(&app, post(uri)).await;
+        assert_eq!(response.status(), status, "{uri}");
+    }
 }
