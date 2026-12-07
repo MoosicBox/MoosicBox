@@ -958,3 +958,73 @@ async fn the_sync_endpoints_sync_the_profiles_account() {
     assert!(!provider.api.is_syncing_periodically());
     assert!(apis.get(&setup.profile).is_none());
 }
+
+#[actix_web::test]
+async fn a_profiles_extractor_follows_its_provisioning() {
+    use moosicbox_youtube::{
+        auth::{AuthOptions, YoutubeAuths, oauth::OAuthClient},
+        extract::ytdlp::ProfileYtDlpExtractor,
+    };
+
+    let setup = Setup::new("youtube-api-profile-extractor").await;
+    let first = write_script(setup.dir.path(), "first", &script("2026.01.01", "deno"));
+    let second = write_script(setup.dir.path(), "second", &script("2026.02.02", "deno"));
+    let auths = YoutubeAuths::new(AuthOptions::new(OAuthClient::http(
+        std::time::Duration::from_secs(1),
+    )));
+    let auth = auths.get(&setup.profile, &setup.db).await.unwrap();
+    let extractor = ProfileYtDlpExtractor::new(auth.clone(), setup.provisioner.clone());
+    assert_eq!(extractor.name(), "yt-dlp");
+
+    auth.save_settings(YoutubeConfigLayer {
+        ytdlp: Some(YtDlpProvisioning::Path { path: first }),
+        ..YoutubeConfigLayer::default()
+    })
+    .await
+    .unwrap();
+    let status = extractor.status().await;
+    assert!(status.available, "{status:?}");
+    assert_eq!(status.version.as_deref(), Some("2026.01.01"));
+
+    // Another binary in the settings is what later runs use.
+    auth.save_settings(YoutubeConfigLayer {
+        ytdlp: Some(YtDlpProvisioning::Path { path: second }),
+        ..YoutubeConfigLayer::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        extractor.status().await.version.as_deref(),
+        Some("2026.02.02")
+    );
+    // The stand-in fails extractions, as yt-dlp's own errors would.
+    assert!(matches!(
+        extractor
+            .extract("SkVqJ1SGeL0", &ExtractContext::default())
+            .await,
+        Err(ExtractError::Failed { .. })
+    ));
+    assert!(matches!(
+        extractor.extract("nope", &ExtractContext::default()).await,
+        Err(ExtractError::InvalidVideoId(_))
+    ));
+
+    // A binary that isn't there is reported, not a panic.
+    auth.save_settings(YoutubeConfigLayer {
+        ytdlp: Some(YtDlpProvisioning::Path {
+            path: setup.dir.path().join("missing"),
+        }),
+        ..YoutubeConfigLayer::default()
+    })
+    .await
+    .unwrap();
+    let status = extractor.status().await;
+    assert!(!status.available);
+    assert!(status.error.is_some());
+    assert!(matches!(
+        extractor
+            .extract("SkVqJ1SGeL0", &ExtractContext::default())
+            .await,
+        Err(ExtractError::NotInstalled { .. } | ExtractError::Spawn(_))
+    ));
+}

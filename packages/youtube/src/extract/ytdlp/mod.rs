@@ -19,7 +19,9 @@
 //! [`provision`] finds or installs the binary ([`provision::YtDlpProvisioner`]:
 //! the `PATH`, an explicit path, or a managed, checksum-verified, and
 //! auto-updated release download), and [`runtime`] asks it which
-//! JavaScript runtimes it can use.
+//! JavaScript runtimes it can use. With the `db` feature,
+//! [`ProfileYtDlpExtractor`] runs the yt-dlp a profile's settings name, kept
+//! in step with them.
 
 use std::{ffi::OsString, io::Write as _, path::Path, sync::Arc, time::Duration};
 
@@ -36,10 +38,14 @@ use super::{ExtractContext, ExtractError, StreamExtractor, is_video_id};
 
 pub mod classify;
 pub mod json;
+#[cfg(feature = "db")]
+pub mod profile;
 pub mod provision;
 pub mod runner;
 pub mod runtime;
 
+#[cfg(feature = "db")]
+pub use profile::ProfileYtDlpExtractor;
 pub use runner::{ProcessYtDlpRunner, RunError, YtDlpOutput, YtDlpRunner};
 
 /// The program name looked up on the `PATH`.
