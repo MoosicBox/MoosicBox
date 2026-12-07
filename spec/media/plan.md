@@ -310,7 +310,9 @@ Recorded in `architecture.md` ("Notes on the types"):
       `downloaded_track_path`, `tag_type_for_container`, `tag_track_file(..,
       container)`; `download_track_id` returns `DownloadedTrack { track, path }`
       and the queue records a renamed file in `download_tasks.file_path`
-      (`queue.rs`). Task paths start with the catalog format's extension.
+      (`queue.rs`) as soon as the download announces it
+      (`GenericProgressEvent::Path`). Task paths start with the catalog format's
+      extension.
 - [x] Tests: the mixed audio+video fixture plays and seeks. Downloader
       extension per container.
       `packages/audio_decoder/tests/video_containers.rs` (decoder level) and
@@ -320,7 +322,11 @@ Recorded in `architecture.md` ("Notes on the types"):
       `a_download_is_the_source_or_its_transcode`,
       `downloads_are_tagged_in_their_container_format`,
       `containers_without_tags_are_left_untouched`,
-      `a_track_saved_under_another_extension_updates_its_task_path`.
+      `a_download_is_saved_and_tagged_as_the_container_it_gets` and
+      `a_track_without_a_source_is_not_downloaded` (end to end through
+      `download_track_id`), `a_track_saved_under_another_extension_updates_its_task_path`,
+      `cancelling_a_renamed_download_removes_its_partial_file`,
+      `a_task_saved_under_another_path_finishes_with_its_duplicates`.
 
 ### Phase 2 deviations
 
@@ -340,9 +346,10 @@ Recorded in `architecture.md` ("Notes on the types"):
   (`aconverter`'s command-line file) uses `MediaRef::track(0, Local)`.
 - The `x-moosicbox-source-format` header is `StreamFormat::label()` (the
   `AudioFormat` name when there is one, else the codec, else `SOURCE`).
-- Cancelling a download whose file was renamed for its container removes only
-  the task's original path; the partial file under the container's extension
-  stays until the task is retried (it then resumes or overwrites it).
+- A download announces the path it saves to before writing
+  (`GenericProgressEvent::Path`); the queue records it on the running task and
+  in `download_tasks.file_path` right away, so progress reads and cancelling
+  (which removes the partial file) use the renamed file.
 
 #### Phase 2 Verification Checklist
 

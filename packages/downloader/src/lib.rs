@@ -1047,6 +1047,14 @@ async fn download_track_inner(
     // M4A file, a video source's audio a WebM file.
     let format = downloaded_format(&source);
     let track_path = downloaded_track_path(&PathBuf::from_str(path).unwrap(), &format);
+    if let Some(saved_path) = track_path.to_str()
+        && saved_path != path
+    {
+        (on_progress.lock().await)(GenericProgressEvent::Path {
+            path: saved_path.to_string(),
+        })
+        .await;
+    }
 
     let size = match &source {
         MediaStreamSource::LocalFilePath { path, .. } => {
@@ -1966,6 +1974,231 @@ mod test {
             tag_track_file(&path, &tagged_track(), ContainerFormat::Flac),
             Err(TagTrackFileError::Tag(_))
         ));
+    }
+
+    /// A source with one track, `1`, whose file is `test.mp3`; track `2` exists but has
+    /// no playable source.
+    struct Mp3MusicApi {
+        source: ApiSource,
+    }
+
+    #[async_trait::async_trait]
+    impl MusicApi for Mp3MusicApi {
+        fn source(&self) -> &ApiSource {
+            &self.source
+        }
+
+        async fn artists(
+            &self,
+            _offset: Option<u32>,
+            _limit: Option<u32>,
+            _order: Option<moosicbox_music_api::models::ArtistOrder>,
+            _order_direction: Option<moosicbox_music_api::models::ArtistOrderDirection>,
+        ) -> moosicbox_paging::PagingResult<Artist, moosicbox_music_api::Error> {
+            Ok(moosicbox_paging::PagingResponse::empty())
+        }
+
+        async fn artist(
+            &self,
+            _artist_id: &Id,
+        ) -> Result<Option<Artist>, moosicbox_music_api::Error> {
+            Ok(None)
+        }
+
+        async fn add_artist(&self, _artist_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+            Ok(())
+        }
+
+        async fn remove_artist(&self, _artist_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+            Ok(())
+        }
+
+        async fn albums(
+            &self,
+            _request: &moosicbox_music_api::models::AlbumsRequest,
+        ) -> moosicbox_paging::PagingResult<Album, moosicbox_music_api::Error> {
+            Ok(moosicbox_paging::PagingResponse::empty())
+        }
+
+        async fn album(&self, _album_id: &Id) -> Result<Option<Album>, moosicbox_music_api::Error> {
+            Ok(None)
+        }
+
+        async fn album_versions(
+            &self,
+            _album_id: &Id,
+            _offset: Option<u32>,
+            _limit: Option<u32>,
+        ) -> moosicbox_paging::PagingResult<
+            moosicbox_menu_models::AlbumVersion,
+            moosicbox_music_api::Error,
+        > {
+            Ok(moosicbox_paging::PagingResponse::empty())
+        }
+
+        async fn artist_albums(
+            &self,
+            _artist_id: &Id,
+            _album_type: Option<moosicbox_music_models::AlbumType>,
+            _offset: Option<u32>,
+            _limit: Option<u32>,
+            _order: Option<moosicbox_music_api::models::AlbumOrder>,
+            _order_direction: Option<moosicbox_music_api::models::AlbumOrderDirection>,
+        ) -> moosicbox_paging::PagingResult<Album, moosicbox_music_api::Error> {
+            Ok(moosicbox_paging::PagingResponse::empty())
+        }
+
+        async fn add_album(&self, _album_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+            Ok(())
+        }
+
+        async fn remove_album(&self, _album_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+            Ok(())
+        }
+
+        async fn tracks(
+            &self,
+            _track_ids: Option<&[Id]>,
+            _offset: Option<u32>,
+            _limit: Option<u32>,
+            _order: Option<moosicbox_music_api::models::TrackOrder>,
+            _order_direction: Option<moosicbox_music_api::models::TrackOrderDirection>,
+        ) -> moosicbox_paging::PagingResult<Track, moosicbox_music_api::Error> {
+            Ok(moosicbox_paging::PagingResponse::empty())
+        }
+
+        async fn track(&self, track_id: &Id) -> Result<Option<Track>, moosicbox_music_api::Error> {
+            Ok(Some(Track {
+                id: track_id.clone(),
+                ..tagged_track()
+            }))
+        }
+
+        async fn album_tracks(
+            &self,
+            _album_id: &Id,
+            _offset: Option<u32>,
+            _limit: Option<u32>,
+            _order: Option<moosicbox_music_api::models::TrackOrder>,
+            _order_direction: Option<moosicbox_music_api::models::TrackOrderDirection>,
+        ) -> moosicbox_paging::PagingResult<Track, moosicbox_music_api::Error> {
+            Ok(moosicbox_paging::PagingResponse::empty())
+        }
+
+        async fn add_track(&self, _track_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+            Ok(())
+        }
+
+        async fn remove_track(&self, _track_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+            Ok(())
+        }
+
+        async fn media_source(
+            &self,
+            track: moosicbox_music_api::TrackOrId,
+            _quality: MediaQualityRequest,
+        ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
+            Ok(
+                (track.id() == &Id::Number(1)).then(|| MediaStreamSource::LocalFilePath {
+                    path: resource("test.mp3").to_str().unwrap().to_string(),
+                    format: StreamFormat::audio(ContainerFormat::Mp3, AudioCodec::Mp3),
+                    media: moosicbox_music_api::models::MediaRef::track(1, TrackApiSource::Local),
+                }),
+            )
+        }
+
+        async fn media_size(
+            &self,
+            _track: moosicbox_music_api::TrackOrId,
+            _source: &MediaStreamSource,
+            _quality: moosicbox_music_models::PlaybackQuality,
+        ) -> Result<Option<u64>, moosicbox_music_api::Error> {
+            Ok(None)
+        }
+    }
+
+    /// Downloads `track_id` from [`Mp3MusicApi`] to `path`, with the paths its `Path`
+    /// events named.
+    async fn download_mp3_track(
+        track_id: u64,
+        path: &Path,
+    ) -> (Result<DownloadedTrack, DownloadTrackError>, Vec<String>) {
+        let source = ApiSource::register("DownloaderMp3Test", "Downloader Mp3 Test");
+        let api = Mp3MusicApi {
+            source: source.clone(),
+        };
+        let paths = Arc::new(std::sync::Mutex::new(vec![]));
+        let on_progress: ProgressListener = Box::new({
+            let paths = paths.clone();
+            move |event| {
+                if let GenericProgressEvent::Path { path } = event {
+                    paths.lock().unwrap().push(path);
+                }
+                Box::pin(async {})
+            }
+        });
+        let result = download_track_id(
+            &api,
+            path.to_str().unwrap(),
+            &Id::Number(track_id),
+            AudioQualityTier::Highest,
+            DownloadApiSource::Api(source),
+            Arc::new(switchy_async::sync::Mutex::new(on_progress)),
+            Arc::new(AtomicF64::new(0.0)),
+            None,
+        )
+        .await;
+        let paths = paths.lock().unwrap().clone();
+        (result, paths)
+    }
+
+    /// A track whose task guessed `.flac` but whose source is an MP3 file is saved,
+    /// announced, and tagged as an `.mp3`.
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn a_download_is_saved_and_tagged_as_the_container_it_gets() {
+        let dir = tempfile::tempdir().unwrap();
+        let task_path = dir
+            .path()
+            .join("Artist")
+            .join("Album")
+            .join("3_Tagged_Title.flac");
+        let saved_path = task_path.with_extension("mp3");
+
+        let (result, announced) = download_mp3_track(1, &task_path).await;
+        let saved = result.unwrap();
+
+        assert_eq!(PathBuf::from(&saved.path), saved_path);
+        assert_eq!(saved.track.id, Id::Number(1));
+        assert_eq!(announced, vec![saved.path.clone()]);
+        assert!(
+            !task_path.exists(),
+            "nothing is written under the guessed name"
+        );
+        let tag = Tag::new().read_from_path(&saved_path).unwrap();
+        assert_eq!(tag.title(), Some("Tagged Title"));
+        assert_eq!(tag.artist(), Some("Tagged Artist"));
+        assert_eq!(tag.track_number(), Some(3));
+
+        // Downloading again to the path it was saved at announces nothing new.
+        let (result, announced) = download_mp3_track(1, &saved_path).await;
+        assert_eq!(PathBuf::from(result.unwrap().path), saved_path);
+        assert!(announced.is_empty(), "{announced:?}");
+    }
+
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn a_track_without_a_source_is_not_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let task_path = dir.path().join("2_Tagged_Title.flac");
+
+        let (result, announced) = download_mp3_track(2, &task_path).await;
+
+        assert!(
+            matches!(result, Err(DownloadTrackError::InvalidSource)),
+            "{result:?}"
+        );
+        assert!(announced.is_empty(), "{announced:?}");
+        assert!(!task_path.exists());
+        assert!(!task_path.with_extension("mp3").exists());
     }
 
     #[test_log::test]

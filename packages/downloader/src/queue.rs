@@ -145,9 +145,27 @@ impl DownloadQueueState {
         self.tasks.extend(tasks);
     }
 
-    fn finish_task(&mut self, task: &DownloadTask) {
+    /// Removes `task` (queued at its `file_path`, and saved at `saved_path`) and any
+    /// duplicate of it from the queue.
+    fn finish_task(&mut self, task: &DownloadTask, saved_path: &str) {
+        self.tasks.retain(|x| {
+            !(task.item == x.item && (task.file_path == x.file_path || saved_path == x.file_path))
+        });
+    }
+
+    /// Records that the task with `task_id` is saved at `path`.
+    fn set_task_path(&mut self, task_id: u64, path: &str) {
+        for task in self.tasks.iter_mut().filter(|task| task.id == task_id) {
+            path.clone_into(&mut task.file_path);
+        }
+    }
+
+    /// Where the task with `task_id` is saved, if it is queued.
+    fn task_path(&self, task_id: u64) -> Option<&str> {
         self.tasks
-            .retain(|x| !(task.file_path == x.file_path && task.item == x.item));
+            .iter()
+            .find(|task| task.id == task_id)
+            .map(|task| task.file_path.as_str())
     }
 
     pub fn current_task(&self) -> Option<&DownloadTask> {
@@ -174,6 +192,12 @@ pub enum GenericProgressEvent {
         read: usize,
         /// Total bytes to read
         total: usize,
+    },
+    /// Where the download is saved, once known and before any of it is written. A track
+    /// is named for the container it is downloaded in, which its task's path only guessed.
+    Path {
+        /// The file the download is written to
+        path: String,
     },
 }
 
@@ -385,9 +409,20 @@ impl DownloadQueue {
                 tokio::select! {
                     result = self.process_task(&mut task) => result,
                     () = token.cancelled() => {
-                        // The download stopped partway, so its file is incomplete
-                        if let Err(e) = tokio::fs::remove_file(&task.file_path).await {
-                            log::debug!("No partial download to remove at {}: {e:?}", task.file_path);
+                        // The download stopped partway, so its file is incomplete. It's
+                        // where the download said it saves it, which may not be the
+                        // path the task was queued with.
+                        let saved_path = self
+                            .state
+                            .read()
+                            .await
+                            .task_path(task.id)
+                            .map(str::to_string)
+                            .filter(|path| *path != queued.file_path);
+                        for path in saved_path.iter().chain(std::iter::once(&queued.file_path)) {
+                            if let Err(e) = tokio::fs::remove_file(path).await {
+                                log::debug!("No partial download to remove at {path}: {e:?}");
+                            }
                         }
                         Err(ProcessDownloadQueueError::Cancelled)
                     }
@@ -412,7 +447,11 @@ impl DownloadQueue {
             }
 
             state.results.push(result);
-            state.finish_task(&queued);
+            let saved_path = state
+                .task_path(queued.id)
+                .unwrap_or(&task.file_path)
+                .to_string();
+            state.finish_task(&queued, &saved_path);
         }
 
         Ok(())
@@ -486,16 +525,34 @@ impl DownloadQueue {
 
         let task_id = task.id;
         let listeners = self.progress_listeners.clone();
-        let send_task = task.clone();
+        let mut send_task = task.clone();
 
         let on_progress = Box::new({
             let database = database.clone();
+            let state = self.state.clone();
             move |event: GenericProgressEvent| {
+                if let GenericProgressEvent::Path { path } = &event {
+                    path.clone_into(&mut send_task.file_path);
+                }
                 let database = database.clone();
+                let state = state.clone();
                 let send_task = send_task.clone();
                 let listeners = listeners.clone();
                 Box::pin(async move {
                     match event.clone() {
+                        GenericProgressEvent::Path { path } => {
+                            log::debug!("Task {task_id} is saved at {path}");
+                            state.write().await.set_task_path(task_id, &path);
+                            if let Err(err) = database
+                                .update("download_tasks")
+                                .where_eq("id", task_id)
+                                .value("file_path", path)
+                                .execute_first(&*database)
+                                .await
+                            {
+                                log::error!("Failed to set DownloadTask file_path: {err:?}");
+                            }
+                        }
                         GenericProgressEvent::Size { bytes, .. } => {
                             log::debug!("Got size of task: {bytes:?}");
                             if let Some(size) = bytes {
@@ -524,6 +581,9 @@ impl DownloadQueue {
                     }
 
                     let event = match event {
+                        // Not a progress event of its own: the task's path is updated
+                        // in the events that follow.
+                        GenericProgressEvent::Path { .. } => return,
                         GenericProgressEvent::Size { bytes } => ProgressEvent::Size {
                             task: send_task.clone(),
                             bytes,
@@ -589,16 +649,24 @@ impl DownloadQueue {
                     .await?;
 
                 // The file is named for the container it was downloaded in, which the
-                // task's path only guessed.
-                if saved.path != task.file_path {
+                // task's path only guessed. The download usually said so as it started
+                // (a `Path` event); otherwise the task's stored path is updated now.
+                let known_path = self
+                    .state
+                    .read()
+                    .await
+                    .task_path(task_id)
+                    .map_or_else(|| task.file_path.clone(), str::to_string);
+                if saved.path != known_path {
                     database
                         .update("download_tasks")
                         .where_eq("id", task_id)
                         .value("file_path", saved.path.clone())
                         .execute_first(&*database)
                         .await?;
-                    task.file_path.clone_from(&saved.path);
+                    self.state.write().await.set_task_path(task_id, &saved.path);
                 }
+                task.file_path.clone_from(&saved.path);
                 let path = PathBuf::from_str(&saved.path).unwrap();
 
                 if let Some(scanner) = scanner {
@@ -730,10 +798,13 @@ mod tests {
     use super::*;
 
     /// Downloads nothing; with `extension`, "saves" the file with that extension instead of
-    /// the task's, like a download whose container differs from the guess.
+    /// the task's, like a download whose container differs from the guess, and says so
+    /// with a [`GenericProgressEvent::Path`]. With `stall`, it writes part of the file and
+    /// never finishes, like a download in progress.
     #[derive(Default)]
     struct TestDownloader {
         extension: Option<&'static str>,
+        stall: bool,
     }
 
     static TIDAL_API_SOURCE: LazyLock<ApiSource> =
@@ -747,7 +818,7 @@ mod tests {
             track_id: &Id,
             _quality: AudioQualityTier,
             _source: DownloadApiSource,
-            _on_size: ProgressListener,
+            mut on_progress: ProgressListener,
             _timeout_duration: Option<Duration>,
         ) -> Result<crate::DownloadedTrack, DownloadTrackError> {
             let path = self.extension.map_or_else(
@@ -760,6 +831,13 @@ mod tests {
                         .to_string()
                 },
             );
+            if self.extension.is_some() {
+                on_progress(GenericProgressEvent::Path { path: path.clone() }).await;
+            }
+            if self.stall {
+                std::fs::write(&path, b"partial").unwrap();
+                std::future::pending::<()>().await;
+            }
             Ok(crate::DownloadedTrack {
                 track: Track {
                     id: track_id.to_owned(),
@@ -1004,7 +1082,10 @@ mod tests {
                 .with_database(LibraryDatabase {
                     database: Arc::new(Box::new(database)),
                 })
-                .with_downloader(Box::new(TestDownloader { extension }));
+                .with_downloader(Box::new(TestDownloader {
+                    extension,
+                    stall: false,
+                }));
             queue
                 .add_task_to_queue(track_task(7, "/music/artist/album/1_title.flac".into()))
                 .await;
@@ -1077,6 +1158,85 @@ mod tests {
         assert_eq!(
             responses,
             vec![Some(ProcessDownloadTaskResponse { task_id: 1 })]
+        );
+    }
+
+    /// While a download saved under another extension than its task guessed runs, the
+    /// queue knows the file by its new path: progress reads it, and cancelling removes it.
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn cancelling_a_renamed_download_removes_its_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let queued_path = dir.path().join("1_title.flac");
+        let saved_path = dir.path().join("1_title.mp3");
+        let database = TestDatabase::default();
+        let updates = database.updates.clone();
+        let mut queue = DownloadQueue::new()
+            .with_scan(false)
+            .with_database(LibraryDatabase {
+                database: Arc::new(Box::new(database)),
+            })
+            .with_downloader(Box::new(TestDownloader {
+                extension: Some("mp3"),
+                stall: true,
+            }));
+        queue
+            .add_task_to_queue(track_task(9101, queued_path.to_str().unwrap().to_string()))
+            .await;
+        let handle = queue.process();
+
+        let mut waited = Duration::ZERO;
+        while !saved_path.exists() {
+            assert!(
+                waited < Duration::from_secs(10),
+                "the download never started"
+            );
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
+            waited += Duration::from_millis(10);
+        }
+        assert_eq!(
+            queue.current_task().await.map(|task| task.file_path),
+            Some(saved_path.to_str().unwrap().to_string()),
+            "the running task is known by where it's saved"
+        );
+        assert!(
+            updates.lock().unwrap().iter().any(|(table, columns)| {
+                table == "download_tasks" && columns.iter().any(|c| c == "file_path")
+            }),
+            "the task's stored path is updated before the download finishes"
+        );
+
+        assert!(cancel_task(9101));
+        handle.await.unwrap().unwrap();
+        queue.shutdown().await.unwrap();
+
+        let state = queue.state.read().await;
+        assert!(matches!(
+            state.results.as_slice(),
+            [Err(ProcessDownloadQueueError::Cancelled)]
+        ));
+        assert!(state.tasks.is_empty(), "the cancelled task left the queue");
+        drop(state);
+        assert!(!saved_path.exists(), "the partial file is removed");
+        assert!(!queued_path.exists());
+    }
+
+    #[test_log::test]
+    fn a_task_saved_under_another_path_finishes_with_its_duplicates() {
+        let mut state = DownloadQueueState::new();
+        let task = track_task(1, "/music/1_title.flac".into());
+        let duplicate = track_task(2, "/music/1_title.flac".into());
+        let other = track_task(3, "/music/2_other.flac".into());
+        state.add_tasks_to_queue(vec![task.clone(), duplicate, other]);
+        assert_eq!(state.task_path(1), Some("/music/1_title.flac"));
+        state.set_task_path(1, "/music/1_title.mp3");
+        assert_eq!(state.task_path(1), Some("/music/1_title.mp3"));
+        assert_eq!(state.task_path(2), Some("/music/1_title.flac"));
+        assert_eq!(state.task_path(9), None);
+
+        state.finish_task(&task, "/music/1_title.mp3");
+        assert_eq!(
+            state.tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
+            vec![3]
         );
     }
 
@@ -1469,7 +1629,7 @@ mod tests {
         state.add_task_to_queue(task.clone());
         assert_eq!(state.tasks.len(), 1);
 
-        state.finish_task(&task);
+        state.finish_task(&task, &task.file_path);
         assert_eq!(state.tasks.len(), 0);
     }
 
@@ -1518,7 +1678,7 @@ mod tests {
         state.add_task_to_queue(task1.clone());
         state.add_task_to_queue(task2);
 
-        state.finish_task(&task1);
+        state.finish_task(&task1, &task1.file_path);
         assert_eq!(state.tasks.len(), 1);
         assert_eq!(state.tasks[0].file_path, "/test/path2");
     }
@@ -1566,7 +1726,7 @@ mod tests {
         state.add_task_to_queue(cover_task);
 
         // Finishing track_task should only remove the track, not the album cover
-        state.finish_task(&track_task);
+        state.finish_task(&track_task, &track_task.file_path);
         assert_eq!(state.tasks.len(), 1);
         assert!(matches!(
             state.tasks[0].item,

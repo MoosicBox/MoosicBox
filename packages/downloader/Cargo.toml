@@ -52,6 +52,7 @@ tokio               = { workspace = true }
 actix-web = { workspace = true }
 # Keep the mock's trait surface aligned when workspace tests unify raw SQL support.
 moosicbox_downloader      = { workspace = true, features = ["raw-sql"] }
+moosicbox_menu_models     = { workspace = true }
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }
 pretty_assertions         = { workspace = true }
 switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }

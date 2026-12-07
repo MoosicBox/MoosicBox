@@ -11395,6 +11395,7 @@ dependencies = [
  "moosicbox_downloader",
  "moosicbox_files",
  "moosicbox_json_utils",
+ "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_os_interop",
