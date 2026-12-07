@@ -599,7 +599,8 @@ impl ApiAuth {
     /// [`AuthState::AwaitingAuthorization`] while the login waits in the
     /// background for approval, then [`AuthState::Authenticated`], or back to
     /// [`AuthState::AuthenticationRequired`] if the user doesn't approve in
-    /// time.
+    /// time. Starting another login replaces this one: how a replaced login
+    /// ends changes nothing.
     ///
     /// # Errors
     ///
@@ -633,9 +634,12 @@ impl ApiAuth {
             let result = poll_auth.wait_for_authorization(&device_code).await;
             {
                 let mut pending = auth.pending_authorization.write().unwrap();
-                if pending.as_deref() == Some(device_code.as_str()) {
-                    pending.take();
+                if pending.as_deref() != Some(device_code.as_str()) {
+                    // A newer login replaced this one: it decides the state
+                    log::debug!("A poll login another one replaced ended");
+                    return;
                 }
+                pending.take();
             }
             match result {
                 Ok(logged_in) => auth.set_logged_in(logged_in),
@@ -1371,6 +1375,54 @@ mod test {
         );
         assert!(auth.is_logged_in().await.unwrap());
         assert_eq!(auth.state(), AuthState::Authenticated);
+    }
+
+    #[cfg(feature = "auth-poll")]
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn a_replaced_poll_login_ending_changes_nothing() {
+        let starts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let poll = super::poll::PollAuth::new()
+            .with_timeout(std::time::Duration::from_millis(50))
+            .with_interval(std::time::Duration::from_millis(10))
+            .with_start({
+                let starts = std::sync::Arc::clone(&starts);
+                move |_| {
+                    let attempt = starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        Ok(super::poll::DeviceAuthorization {
+                            url: format!("https://example.com/device?code={attempt}"),
+                            device_code: format!("attempt-{attempt}"),
+                            needs_pasted_url: false,
+                        })
+                    }
+                }
+            })
+            // Only the first attempt is still being checked once the
+            // second starts: it times out unapproved, the second never ends
+            .with_check(|device_code| async move {
+                if device_code == "attempt-1" {
+                    switchy_async::time::sleep(std::time::Duration::from_secs(60)).await;
+                }
+                Ok(false)
+            });
+        let auth = ApiAuth::builder().with_auth(poll).build();
+
+        auth.begin_poll_login(super::poll::AuthorizationRequest::default())
+            .await
+            .unwrap();
+        auth.begin_poll_login(super::poll::AuthorizationRequest::default())
+            .await
+            .unwrap();
+        // Well past the first attempt's timeout
+        switchy_async::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        assert_eq!(
+            auth.state(),
+            AuthState::AwaitingAuthorization {
+                url: "https://example.com/device?code=1".to_string(),
+                needs_pasted_url: false,
+            }
+        );
     }
 
     #[cfg(feature = "auth-poll")]
