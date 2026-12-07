@@ -254,15 +254,13 @@ class FakeYoutube(unittest.TestCase):
         self.assertEqual(route("search", {"query": "blender"}), "search_all")
         self.assertEqual(route("search", {"query": "Blender movies"}), "search_all")
         self.assertEqual(route("search", {"query": "Equator"}), "search_empty")
-        self.assertIn("twoColumnSearchResultsRenderer", fake_youtube.fixture_text("search_empty"))
-        channel = fake_youtube.CHANNEL
-        self.assertEqual(
-            route("browse", {"browseId": channel}), "browse_channel_home"
+        self.assertIn(
+            "twoColumnSearchResultsRenderer", fake_youtube.fixture_text("search_empty")
         )
+        channel = fake_youtube.CHANNEL
+        self.assertEqual(route("browse", {"browseId": channel}), "browse_channel_home")
         self.assertEqual(
-            route(
-                "browse", {"browseId": channel, "params": fake_youtube.VIDEOS_TAB}
-            ),
+            route("browse", {"browseId": channel, "params": fake_youtube.VIDEOS_TAB}),
             "browse_channel_videos",
         )
         self.assertEqual(
@@ -292,7 +290,9 @@ class FakeYoutube(unittest.TestCase):
             )
             self.assertTrue(tokens, first)
             self.assertEqual(
-                fake_youtube.route("browse", {"continuation": tokens[0]}, continuations),
+                fake_youtube.route(
+                    "browse", {"continuation": tokens[0]}, continuations
+                ),
                 following,
             )
         # A page past the captured ones is empty, which ends the list
@@ -319,7 +319,9 @@ class FakeYoutube(unittest.TestCase):
         first = fake_youtube.image_png("/img/i.ytimg.com/vi/a/hq.jpg")
         self.assertEqual(first[:8], b"\x89PNG\r\n\x1a\n")
         self.assertEqual(first, fake_youtube.image_png("/img/i.ytimg.com/vi/a/hq.jpg"))
-        self.assertNotEqual(first, fake_youtube.image_png("/img/i.ytimg.com/vi/b/hq.jpg"))
+        self.assertNotEqual(
+            first, fake_youtube.image_png("/img/i.ytimg.com/vi/b/hq.jpg")
+        )
 
     def test_the_fake_yt_dlp_reports_a_version_and_a_runtime(self):
         import subprocess
