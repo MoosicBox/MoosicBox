@@ -380,6 +380,64 @@ async fn streams_are_the_selected_format_as_a_remote_url_with_its_expiry() {
 }
 
 #[test_log::test(switchy_async::test)]
+async fn a_refused_stream_is_extracted_again_once_then_reported_outdated() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+    let quality = audio(AudioQualityTier::Highest);
+
+    // Served from the cache until googlevideo refuses it.
+    let first = api
+        .video_source(sid(VIDEO).into(), quality)
+        .await
+        .unwrap()
+        .unwrap();
+    api.video_source(sid(VIDEO).into(), quality).await.unwrap();
+    assert_eq!(setup.extractor.calls(), [VIDEO]);
+
+    // Refused: extracted again (the fake answers the same capture), the
+    // same format selected.
+    let renewed = api
+        .refresh_video_source(sid(VIDEO).into(), &first, quality)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(setup.extractor.calls(), [VIDEO, VIDEO]);
+    assert_eq!(renewed.format(), first.format());
+    assert_eq!(renewed.media(), first.media());
+    assert!(!api.streams().is_outdated());
+    // The retry is what the cache serves now.
+    api.video_source(sid(VIDEO).into(), quality).await.unwrap();
+    assert_eq!(setup.extractor.calls(), [VIDEO, VIDEO]);
+
+    // Refused again after that fresh extraction: possibly outdated, and
+    // not retried.
+    let error = api
+        .refresh_video_source(sid(VIDEO).into(), &renewed, quality)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("403"), "{error}");
+    assert_eq!(setup.extractor.calls(), [VIDEO, VIDEO]);
+    assert!(api.streams().is_outdated());
+
+    // Through the cached wrapper too, and without a YouTube id there is
+    // nothing to refresh.
+    let cached = api.clone().cached();
+    assert!(
+        cached
+            .refresh_video_source(Id::Number(4).into(), &first, quality)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let next = cached
+        .refresh_video_source(sid(VIDEO).into(), &first, quality)
+        .await
+        .unwrap();
+    assert!(next.is_some());
+    assert_eq!(setup.extractor.calls(), [VIDEO, VIDEO, VIDEO]);
+}
+
+#[test_log::test(switchy_async::test)]
 async fn videos_without_a_direct_stream_have_no_source_and_failures_are_errors() {
     let setup = Setup::new().await;
     let api = &setup.api;

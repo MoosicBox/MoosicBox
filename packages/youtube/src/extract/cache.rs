@@ -169,11 +169,47 @@ impl StreamCache {
         failed: &Arc<ExtractedVideo>,
         context: &ExtractContext,
     ) -> Result<Arc<ExtractedVideo>, ExtractError> {
+        self.forbidden(video_id, context, |video| Arc::ptr_eq(video, failed))
+            .await
+    }
+
+    /// Reports that googlevideo answered `403` for `url`, a format URL of
+    /// `video_id`'s extraction (file serving knows the URL, not the
+    /// extraction), and returns the formats to retry with: as
+    /// [`Self::report_forbidden`], with the cached extraction that has `url`
+    /// as the one that failed.
+    ///
+    /// When no cached extraction has `url` (it was replaced, or dropped
+    /// because it expired), a newer one still served is returned; otherwise
+    /// the video is extracted again, as a retry.
+    ///
+    /// # Errors
+    ///
+    /// * [`ExtractError::Outdated`] if `url` was already a retry's
+    /// * Whatever [`StreamExtractor::extract`] fails with
+    pub async fn report_forbidden_url(
+        &self,
+        video_id: &str,
+        url: &str,
+        context: &ExtractContext,
+    ) -> Result<Arc<ExtractedVideo>, ExtractError> {
+        self.forbidden(video_id, context, |video| {
+            video.formats.iter().any(|format| format.url == url)
+        })
+        .await
+    }
+
+    async fn forbidden(
+        &self,
+        video_id: &str,
+        context: &ExtractContext,
+        is_failed: impl Fn(&Arc<ExtractedVideo>) -> bool,
+    ) -> Result<Arc<ExtractedVideo>, ExtractError> {
         let slot = self.slot(video_id);
         let mut entry = slot.lock().await;
         let now = switchy_time::now();
         if let Some(cached) = entry.as_ref() {
-            if Arc::ptr_eq(&cached.video, failed) {
+            if is_failed(&cached.video) {
                 if cached.after_forbidden {
                     *entry = None;
                     self.outdated.store(true, Ordering::Relaxed);

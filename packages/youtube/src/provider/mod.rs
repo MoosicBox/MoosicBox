@@ -325,6 +325,32 @@ fn setting_error(message: String) -> Error {
     Error::Other(message.into())
 }
 
+/// The stream `extracted` (`video_id`'s extraction) plays at `quality`: its
+/// selected format ([`select_format`]) as a remote URL, or `None` when no
+/// format can be streamed directly (live streams and premieres).
+fn selected_source(
+    video_id: &str,
+    extracted: &moosicbox_youtube_models::extract::ExtractedVideo,
+    config: &YoutubeConfig,
+    quality: MediaQualityRequest,
+) -> Option<MediaStreamSource> {
+    let Some(format) = select_format(&extracted.formats, quality, config.preferred_audio_format)
+    else {
+        log::info!(
+            "video_source: YouTube video {video_id} has no format the server can stream \
+             directly ({}); live streams and premieres aren't supported",
+            stream::unplayable_reason(extracted)
+        );
+        return None;
+    };
+    log::debug!(
+        "video_source: YouTube video {video_id} plays format {} ({:?})",
+        format.format_id,
+        format.format
+    );
+    Some(stream::remote_url(video_id, extracted, format))
+}
+
 fn auth_error(error: YoutubeAuthError) -> Error {
     Error::Other(Box::new(error))
 }
@@ -694,22 +720,39 @@ impl VideoApi for YoutubeVideoApi {
             .resolve(&video_id, &context)
             .await
             .map_err(|e| Error::Other(Box::new(e)))?;
-        let Some(format) =
-            select_format(&extracted.formats, quality, config.preferred_audio_format)
-        else {
-            log::info!(
-                "video_source: YouTube video {video_id} has no format the server can stream \
-                 directly ({}); live streams and premieres aren't supported",
-                stream::unplayable_reason(&extracted)
+        Ok(selected_source(&video_id, &extracted, &config, quality))
+    }
+
+    /// googlevideo refused `refused`'s URL: the stream cache drops the
+    /// extraction it came from and extracts the video again, once
+    /// ([`StreamCache::report_forbidden_url`]). A URL refused again after
+    /// that is an error ([`crate::extract::ExtractError::Outdated`]: the
+    /// extractor is possibly outdated, which `/youtube/status` reports).
+    async fn refresh_video_source(
+        &self,
+        video: VideoOrId,
+        refused: &MediaStreamSource,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        let MediaStreamSource::RemoteUrl { url, .. } = refused else {
+            return self.video_source(video, quality).await;
+        };
+        let Some(video_id) = video_youtube_id(&video).filter(|id| is_video_id(id)) else {
+            log::debug!(
+                "refresh_video_source: {:?} has no YouTube video id",
+                video.id()
             );
             return Ok(None);
         };
-        log::debug!(
-            "video_source: YouTube video {video_id} plays format {} ({:?})",
-            format.format_id,
-            format.format
-        );
-        Ok(Some(stream::remote_url(&video_id, &extracted, format)))
+        log::debug!("refresh_video_source: googlevideo refused YouTube video {video_id}'s stream");
+        let (config, context) = self.extract_context().await?;
+        let extracted = self
+            .inner
+            .streams
+            .report_forbidden_url(&video_id, url, &context)
+            .await
+            .map_err(|e| Error::Other(Box::new(e)))?;
+        Ok(selected_source(&video_id, &extracted, &config, quality))
     }
 
     async fn video_size(

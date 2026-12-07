@@ -368,6 +368,87 @@ async fn a_403_re_extracts_once_then_reports_an_outdated_extractor() {
     assert!(!cache.status().await.outdated);
 }
 
+fn url_of(video: &ExtractedVideo) -> &str {
+    &video.formats[0].url
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_403_reported_by_url_re_extracts_once_then_reports_an_outdated_extractor() {
+    simulated_clock();
+    let extractor = FakeExtractor::new([]);
+    let cache = cache(&extractor);
+    let context = ExtractContext::default();
+
+    // File serving knows the refused URL, not the extraction.
+    let first = cache.resolve(VIDEO, &context).await.unwrap();
+    let retry = cache
+        .report_forbidden_url(VIDEO, url_of(&first), &context)
+        .await
+        .unwrap();
+    assert_eq!(title(&retry), "extraction 2");
+    assert_ne!(url_of(&retry), url_of(&first));
+    assert!(Arc::ptr_eq(
+        &retry,
+        &cache.resolve(VIDEO, &context).await.unwrap()
+    ));
+
+    // A stream still reading the first URL gets the retry without a new
+    // extraction.
+    let shared = cache
+        .report_forbidden_url(VIDEO, url_of(&first), &context)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&retry, &shared));
+    assert_eq!(extractor.calls().len(), 2);
+
+    // The retry's URL refused too: outdated.
+    let error = cache
+        .report_forbidden_url(VIDEO, url_of(&retry), &context)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ExtractError::Outdated { .. }));
+    assert!(cache.is_outdated());
+    assert_eq!(extractor.calls().len(), 2);
+
+    // A URL no extraction has (it was dropped) is a plain retry, which a
+    // refusal of its own then reports outdated.
+    let unknown = cache
+        .report_forbidden_url(OTHER, "https://googlevideo.example/gone", &context)
+        .await
+        .unwrap();
+    assert_eq!(title(&unknown), "extraction 3");
+    assert!(matches!(
+        cache
+            .report_forbidden_url(OTHER, url_of(&unknown), &context)
+            .await,
+        Err(ExtractError::Outdated { .. })
+    ));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_403_reported_by_url_fails_when_extracting_again_fails() {
+    simulated_clock();
+    let extractor = FakeExtractor::new([
+        Answer::Expiring(Some(URL_LIFETIME)),
+        Answer::Fail(ExtractError::BotCheck {
+            message: "Sign in to confirm you're not a bot".into(),
+        }),
+    ]);
+    let cache = cache(&extractor);
+    let context = ExtractContext::default();
+    let first = cache.resolve(VIDEO, &context).await.unwrap();
+
+    assert!(matches!(
+        cache
+            .report_forbidden_url(VIDEO, url_of(&first), &context)
+            .await,
+        Err(ExtractError::BotCheck { .. })
+    ));
+    // Failures aren't cached: the next resolve extracts again.
+    let next = cache.resolve(VIDEO, &context).await.unwrap();
+    assert_eq!(title(&next), "extraction 3");
+}
+
 #[test_log::test(switchy_async::test)]
 async fn a_403_on_an_expired_entry_re_extracts() {
     simulated_clock();
