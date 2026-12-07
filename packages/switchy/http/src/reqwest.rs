@@ -344,6 +344,71 @@ mod tests {
         assert!(error.is_timeout(), "{error:?}");
     }
 
+    /// Answers one request on a local port with `204`, and hands over the
+    /// request's head and body as it was received.
+    fn recording_server() -> (std::net::SocketAddr, std::thread::JoinHandle<String>) {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            // The head, then the body its content-length announces
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                if read == 0 {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n")
+                .unwrap();
+            String::from_utf8_lossy(&request).to_string()
+        });
+        (addr, handle)
+    }
+
+    #[cfg(feature = "json")]
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn test_json_body_is_sent_as_json() {
+        let (addr, server) = recording_server();
+        let response = crate::ReqwestClient::new()
+            .post(&format!("http://{addr}/items"))
+            .json(&serde_json::json!({"type": "VIDEO"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NoContent);
+
+        let request = server.join().unwrap().to_ascii_lowercase();
+        assert!(
+            request.contains("content-type: application/json\r\n"),
+            "{request}"
+        );
+        assert_eq!(request.matches("content-type").count(), 1, "{request}");
+        assert!(request.ends_with(r#"{"type":"video"}"#), "{request}");
+    }
+
     #[test_log::test]
     fn test_decode_error_is_not_timeout() {
         assert!(!Error::Decode.is_timeout());

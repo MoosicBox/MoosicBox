@@ -451,7 +451,7 @@ macro_rules! impl_http {
 
             #[cfg(feature = "json")]
             impl ModuleRequestBuilder {
-                /// Set the request body as JSON.
+                /// Set the request body as JSON, with its `content-type`.
                 ///
                 /// # Panics
                 ///
@@ -460,6 +460,11 @@ macro_rules! impl_http {
                 pub fn json<T: serde::Serialize + ?Sized>(mut self, body: &T) -> Self {
                     let mut bytes: Vec<u8> = Vec::new();
                     serde_json::to_writer(&mut bytes, body).unwrap();
+                    <Self as GenericRequestBuilder<ModuleResponse>>::header(
+                        &mut self,
+                        "content-type",
+                        "application/json",
+                    );
                     <Self as GenericRequestBuilder<ModuleResponse>>::body(&mut self, bytes.into());
                     self
                 }
