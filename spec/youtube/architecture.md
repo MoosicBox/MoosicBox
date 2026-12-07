@@ -63,11 +63,14 @@ packages/youtube/          moosicbox_youtube
   src/innertube/transport.rs  Transport trait (switchy_http impl; fixture-serving fake in tests)
   src/innertube/visitor.rs visitorData persistence (memory, youtube_config)
   src/innertube/convert.rs InnerTube models → moosicbox_video_models
-  src/extract/mod.rs       StreamExtractor trait, StreamFormatSelection
-  src/extract/ytdlp.rs     YtDlpExtractor (+ YtDlpRunner trait for process abstraction/fakes)
+  src/extract/mod.rs       StreamExtractor trait, ExtractContext, ExtractError
+  src/extract/select.rs    select_format: the pure format selection
+  src/extract/cache.rs     StreamCache: resolved-stream cache keyed by video id, honoring expiry, 403 re-resolve
+  src/extract/ytdlp/       (feature `ytdlp`) YtDlpExtractor and its args (mod.rs), YtDlpRunner trait +
+                           ProcessYtDlpRunner (runner.rs), `-J` JSON → ExtractedVideo (json.rs),
+                           stderr → ExtractError (classify.rs)
   src/extract/provision.rs YtDlpProvisioning: System | Path | Managed{channel, auto_update}
   src/auth.rs              Anonymous | Cookies | OAuth (PollAuth) | browser-cookies
-  src/cache.rs             resolved-stream cache keyed by (video_id, selection), honoring expiry
   src/db/                  youtube_config persistence
   src/api.rs               /youtube/* actix routes (status, provisioning, cookie upload, sync)
 ```
@@ -81,27 +84,61 @@ pub trait StreamExtractor: Send + Sync {
     async fn status(&self) -> ExtractorStatus;       // available, version, outdated?
     async fn extract(&self, video_id: &str, ctx: &ExtractContext) -> Result<ExtractedVideo, ExtractError>;
 }
-pub struct ExtractContext { pub cookies: Option<CookieSource>, pub po_token: Option<PoTokenConfig>, pub client_hints: Vec<String> }
-pub struct ExtractedVideo { pub formats: Vec<ExtractedFormat>, pub expires_at: Option<SystemTime>, pub metadata: VideoMetadata }
-pub struct ExtractedFormat { pub itag: u32, pub url: String, pub headers: BTreeMap<String,String>,
-                             pub format: StreamFormat, pub filesize: Option<u64>, pub segmented: Option<SegmentedStream> }
+pub struct ExtractContext { pub cookies: Option<CookieSource>, pub po_token: PoTokenConfig, pub player_clients: Vec<String> }
+// moosicbox_youtube_models::extract
+pub struct ExtractedVideo { pub metadata: VideoMetadata, pub formats: Vec<ExtractedFormat>, pub expires_at: Option<SystemTime> }
+pub struct ExtractedFormat { pub format_id: String, pub itag: u32, pub url: String, pub protocol: StreamProtocol,
+                             pub manifest_url: Option<String>, pub headers: BTreeMap<String,String>,
+                             pub format: StreamFormat, pub filesize: Option<u64>, pub http_chunk_size: Option<u64>,
+                             pub language: Option<String>, pub language_preference: Option<i32>,
+                             pub is_drc: bool, pub has_drm: bool, pub note: Option<String>, pub expires_at: Option<SystemTime> }
+pub enum StreamProtocol { Https, Hls, Dash, Other(String) }
 ```
 
+Segmented (HLS) formats are described by `protocol` and `manifest_url`
+rather than a resolved `SegmentedStream`: building the segment list means
+fetching the manifest, which belongs where the bytes are fetched (Phase 7's
+`MediaStreamSource::Segmented` mapping, Phase 9). The selection only picks
+direct HTTPS formats for now; live streams (HLS only) are out of scope.
+
 Format selection is a pure function:
-`select(formats, MediaQualityRequest) -> ExtractedFormat`.
+`select_format(formats, MediaQualityRequest, PreferredAudioFormat) -> Option<&ExtractedFormat>`.
+
+- Only direct formats count: HTTPS, not DRM protected, with a URL
 
 - With `VideoPreference::None`, it prefers audio-only formats: Opus/WebM
   (itag 251 and similar) or AAC/MP4 (itag 140), chosen by
-  `AudioQualityTier` and the configured preference
+  `AudioQualityTier` and the configured preference. The original audio
+  track wins over dubs, the preferred codec (`AUTO` = Opus) over the other,
+  and the plain variant over DRC; the tier picks the best bitrate at or
+  below its ceiling (`LOW` 160 kbps, `STANDARD` 320 kbps, lossless tiers
+  uncapped)
 - It falls back to the lowest muxed format, whose audio gets demuxed
-- Drm, premium, and SABR-only formats are skipped
+- With video wanted, the tallest muxed format the preference allows wins,
+  then the lowest muxed format, then the audio rules
+- DRM, SABR-only (no URL), HLS/DASH manifest formats, and storyboards are
+  skipped
 
 ### yt-dlp backend
 
-- Runs `yt-dlp -J --no-playlist --no-warnings [--cookies FILE | --cookies-from-browser B]
-  [--extractor-args "youtube:po_token=…;player_client=…"] -- <id>` through a
-  `YtDlpRunner` trait. The real impl uses an async process with a timeout and
-  bounded concurrency. Tests use a fake returning captured fixtures.
+- Runs `yt-dlp -J --no-playlist --no-warnings --ignore-config [--cookies FILE | --cookies-from-browser B]
+  [--extractor-args "youtube:player_client=…;po_token=…"]
+  [--extractor-args "youtubepot-bgutilhttp:base_url=…"] -- https://www.youtube.com/watch?v=<id>`
+  through a `YtDlpRunner` trait. The real impl (`ProcessYtDlpRunner`) runs
+  an async `switchy_async::process` and kills it at the timeout;
+  `YtDlpExtractor` bounds concurrent runs with a semaphore. Tests use a fake
+  returning captured fixtures, and a shell script standing in for yt-dlp.
+- Ids are validated (11 URL-safe characters) and passed as a watch URL
+  after `--`; player clients and static PO tokens that would break the
+  `--extractor-args` syntax are rejected
+- Cookies: a pasted jar or a cookie file is copied into a private (0600)
+  temporary file per run, removed when the run ends (yt-dlp rewrites its
+  `--cookies` file)
+- Failures are classified from yt-dlp's `ERROR: [youtube] <id>: <reason>`
+  output: `NotFound`, `BotCheck`, `AgeRestricted`, `Unavailable{MembersOnly |
+  RegionLocked | Private | Removed | Upcoming}`, `RateLimited`, `Outdated`
+  (signature/n challenge failures), and `Failed` for the rest; runner
+  failures are `NotInstalled`, `Spawn`, and `Timeout`
 - Provisioning (`YtDlpProvisioning`), every option configurable in
   config, env, and settings:
     - `System`: PATH lookup (default)
@@ -111,16 +148,23 @@ Format selection is a pure function:
       data dir, verifies the release `SHA2-256SUMS`, and atomically swaps it in
     - The Nix flake ships `yt-dlp` in the devShell, and the server package
       wraps it on PATH
-- `status()` surfaces missing or outdated binaries to the settings UI and the
-  `/youtube/status` endpoint
+- `status()` (`ExtractorStatus`: available, version, outdated, error) runs
+  `yt-dlp --version`; `StreamCache::status()` adds the outdated flag the
+  cache raised. It surfaces missing or outdated binaries to the settings UI
+  and the `/youtube/status` endpoint
 - yt-dlp needs a JavaScript runtime (Deno by default) for YouTube's signature
   and `n` challenges. `status()` reports a missing runtime, and `Managed`
   provisioning checks for one.
 - An outdated yt-dlp can still extract: in Phase 0, version 2026.06.09
   returned URLs that googlevideo cut off with `403` after about a minute of
   audio. A `403` that survives one re-resolve is reported as a possibly
-  outdated extractor rather than retried.
-- Latency mitigation: the extract cache lasts until `expires_at - margin`, and
+  outdated extractor rather than retried
+  (`StreamCache::report_forbidden(video_id, failed, ctx)` re-extracts once,
+  hands a newer extraction to streams that report late, and returns
+  `ExtractError::Outdated` for a refused retry).
+- Latency mitigation: the extract cache lasts until `expires_at - margin`
+  (30 min; 30 min lifetime for URLs without an expiry), concurrent resolves
+  of one video share one extraction, failures aren't cached, and
   the next queue item is prefetched-resolved (a resolve took 2.3–4 s in
   Phase 0; URLs live 6 h)
 - Media bytes are fetched in bounded ranges of at most 10 MiB. googlevideo

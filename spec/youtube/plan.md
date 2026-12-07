@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, and 3 complete; Phase 4
+**Current Status:** 🟡 **In Progress** - Phases 0 through 4 complete; Phase 5
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~25% complete
+**Completion Estimate:** ~33% complete
 
 ## Status Legend
 
@@ -532,27 +532,131 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       `moosicbox_youtube_models` 35. With `--no-default-features`, 48 unit
       tests plus the same integration tests.
 
-## Phase 4: StreamExtractor and yt-dlp Backend 🔴 **NOT STARTED**
+## Phase 4: StreamExtractor and yt-dlp Backend ✅ **COMPLETE**
 
-- [ ] `StreamExtractor` trait, `ExtractedVideo`/`ExtractedFormat` →
+- [x] `StreamExtractor` trait, `ExtractedVideo`/`ExtractedFormat` →
       `StreamFormat` mapping (container, audio, and video info)
-- [ ] `YtDlpRunner` trait plus the real process runner (timeout, bounded
+    - PROOF: `packages/youtube/src/extract/mod.rs` (`StreamExtractor` with
+      `name`/`status`/`extract`, `ExtractContext::from_config`, `ExtractError`
+      with `UnavailableReason` and `needs_auth()`, `is_video_id`);
+      `packages/youtube/models/src/extract.rs` (`ExtractedVideo`,
+      `ExtractedFormat` holding a `moosicbox_media_models::StreamFormat`,
+      `StreamProtocol`, `VideoMetadata`, `ExtractorStatus`; the models crate
+      now depends on `moosicbox_media_models`);
+      `packages/youtube/src/extract/ytdlp/json.rs` maps `-J` formats: the
+      container from `ext`, audio unless `acodec` is `none` (codec from the
+      RFC 6381 string; bitrate, sample rate, channels), video when `vcodec`
+      names one (codec, size, fps, bitrate); storyboards, URL-less (SABR) and
+      non-itag formats are dropped; `expire` (query or manifest path) gives
+      each format's and the video's expiry.
+    - PROOF: insta snapshots of every successful fixture's formats
+      (`packages/youtube/tests/snapshots/ytdlp_extractor__ytdlp_formats_*.snap`)
+      and `a_normal_video_keeps_its_metadata_and_expiry` in
+      `packages/youtube/tests/ytdlp_extractor.rs`.
+    - Deviation: `ExtractedFormat` has no `segmented: Option<SegmentedStream>`.
+      HLS formats carry `protocol: Hls` and their `manifest_url` instead:
+      a segment list needs the manifest fetched, which belongs where bytes
+      are fetched (Phase 7's `MediaStreamSource::Segmented`, Phase 9), and
+      the only HLS-only videos are live streams (out of scope). It also
+      keeps `format_id`, `http_chunk_size` (10 MiB, Phase 9's chunk),
+      language and its preference, DRC/DRM flags, the note, and a per-format
+      `expires_at`.
+    - Deviation: `ExtractContext` has `po_token: PoTokenConfig` (which has its
+      own `None`) and `player_clients` (the config's name) instead of
+      `Option<PoTokenConfig>` and `client_hints`.
+- [x] `YtDlpRunner` trait plus the real process runner (timeout, bounded
       concurrency, stderr classification into `ExtractError` variants:
       NotFound, BotCheck, AgeRestricted, Unavailable, Outdated, Timeout)
-- [ ] Cookies and PO-token plumbing into args. Cookie files are written to a
+    - PROOF: `packages/youtube/src/extract/ytdlp/runner.rs` (`YtDlpRunner`,
+      `ProcessYtDlpRunner` over `switchy_async::process`: piped output read
+      concurrently, killed at the timeout, a missing program is
+      `RunError::NotInstalled`); `packages/youtube/src/extract/ytdlp/mod.rs`
+      (`YtDlpExtractor` with a semaphore of `max_concurrent` permits, the
+      configured timeout, `status()` via `--version`, the id checked against
+      the returned JSON); `packages/youtube/src/extract/ytdlp/classify.rs`
+      (`ERROR: [youtube] <id>: <reason>` → `NotFound`, `BotCheck`,
+      `AgeRestricted`, `Unavailable{MembersOnly, RegionLocked, Private,
+      Removed, Upcoming}`, `RateLimited`, `Outdated` for signature/n
+      challenge failures, `Failed` otherwise). Behind the `ytdlp` feature
+      (now `dep:serde`, `dep:tempfile`, `switchy_async/io`,
+      `switchy_async/process`).
+    - PROOF: `failed_cases_are_classified` (every Phase 0 error fixture),
+      `runner_failures_and_bad_output_are_errors`,
+      `concurrent_extractions_are_bounded`,
+      `status_reports_the_version_or_why_it_cant_run`, and the `process`
+      module (a shell script standing in for yt-dlp: output and exit codes,
+      a timed-out run killed, a missing program) in
+      `packages/youtube/tests/ytdlp_extractor.rs`; `classify.rs` unit tests.
+    - PROOF: `packages/youtube/tests/ytdlp_live.rs` (`--ignored`) passes with
+      yt-dlp 2026.11.23 from
+      `github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#yt-dlp`:
+      it extracts the Phase 0 video, selects Opus and AAC, and googlevideo
+      serves a bounded range of each; a bad id is `NotFound`.
+    - Note: `ExtractError` also has `InvalidVideoId`, `NotInstalled`, `Spawn`,
+      `InvalidOutput`, `InvalidSetting`, `Cookies`, and `NoPlayableFormat`
+      (for Phase 7 when `select_format` finds nothing).
+- [x] Cookies and PO-token plumbing into args. Cookie files are written to a
       private temp file per invocation and removed afterwards.
-- [ ] Format selection (pure fn) per `MediaQualityRequest` and the
+    - PROOF: `extract_args` and `RunCookies` in
+      `packages/youtube/src/extract/ytdlp/mod.rs`: `-J --no-playlist
+      --no-warnings --ignore-config`, `--cookies <temp>` for a pasted jar
+      or a cookie file (copied, since yt-dlp rewrites its cookie file),
+      `--cookies-from-browser` for a browser profile,
+      `--extractor-args youtube:player_client=…;po_token=…` (a bare static
+      token is applied to `web.gvs`), and
+      `youtubepot-bgutilhttp:base_url=…` for a provider URL; the id goes as a
+      watch URL after `--`. The temp file is created 0600 by `tempfile` and
+      dropped right after the run, whatever its outcome.
+    - PROOF: unit tests in `ytdlp/mod.rs` (args, rejected ids/clients/tokens
+      without echoing the token, 0600 and removal) and
+      `cookie_files_exist_only_while_yt_dlp_runs` /
+      `runs_carry_the_context_and_the_timeout` /
+      `the_real_runner_captures_output_and_exit_codes` in
+      `tests/ytdlp_extractor.rs`.
+- [x] Format selection (pure fn) per `MediaQualityRequest` and the
       preferred-format setting
-- [ ] Resolved-stream cache honoring `expires_at`, and invalidation on 403
+    - PROOF: `select_format(formats, MediaQualityRequest,
+      PreferredAudioFormat)` and `tier_ceiling` in
+      `packages/youtube/src/extract/select.rs`: direct (HTTPS, DRM-free)
+      formats only; audio-only first, preferring the original language, the
+      preferred codec (`AUTO` = Opus), and non-DRC, then the best bitrate at
+      or below the tier's ceiling (`LOW` 160 kbps, `STANDARD` 320 kbps,
+      lossless tiers uncapped) or the lowest above it; the lowest muxed
+      format when there is no audio-only one; with video wanted, the
+      tallest allowed muxed format.
+- [x] Resolved-stream cache honoring `expires_at`, and invalidation on 403
       (a 403 that survives one re-resolve is `ExtractError::Outdated`, Phase 0)
-- [ ] Tests: fixture-driven selection table, error classification, cache
+    - PROOF: `packages/youtube/src/extract/cache.rs` (`StreamCache`:
+      `resolve`, `report_forbidden`, `invalidate`, `clear`, `status`,
+      `is_outdated`/`reset_outdated`; fresh until `expires_at` minus a 30
+      minute margin, or 30 minutes without an expiry, by `switchy_time`;
+      single-flight per video; failures not cached).
+    - Deviation: keyed by video id, not (video id, selection): selection is a
+      pure function of the cached formats, so every quality shares one
+      extraction. A cache serves one configuration; `clear()` it when the
+      cookies or PO token change.
+- [x] Tests: fixture-driven selection table, error classification, cache
       expiry under simulated time
+    - PROOF: `the_selection_table` (19 rows over the six `-J` fixtures) and
+      `failed_cases_are_classified` in `tests/ytdlp_extractor.rs`;
+      `packages/youtube/tests/stream_cache.rs` (9 tests under the simulated
+      clock: expiry and margin, default lifetime, URLs expiring within the
+      margin, single flight, failures, `403` → re-extract → `Outdated`, late
+      reporters, expired retries, `Outdated` extraction errors,
+      invalidate/clear); unit tests in `select.rs`, `json.rs`, `classify.rs`,
+      `extract/mod.rs`, and `models/src/extract.rs`.
 
 #### Phase 4 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
+      Clean, also with `--no-default-features`, `--no-default-features
+      --features ytdlp`, and for `moosicbox_youtube_models`.
+- [x] `cargo test -p moosicbox_youtube`
+      84 unit, 21 client, 15 parse, 9 cache, 13 extractor tests pass (6
+      live tests ignored); `moosicbox_youtube_models` 39. With
+      `--no-default-features`, 60 unit tests plus the InnerTube and cache
+      integration tests.
 
 ## Phase 5: yt-dlp Provisioning 🔴 **NOT STARTED**
 
