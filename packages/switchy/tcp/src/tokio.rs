@@ -52,6 +52,15 @@ impl TcpListener {
     pub async fn bind(addr: &str) -> Result<Self, crate::Error> {
         Ok(Self(tokio::net::TcpListener::bind(addr).await?))
     }
+
+    /// The address the listener is bound to (with the port chosen when port 0 was asked for).
+    ///
+    /// # Errors
+    ///
+    /// * If the operating system cannot report the socket's address
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
 }
 
 impl crate::TokioTcpListener {
@@ -109,6 +118,15 @@ impl GenericTcpStream<TcpStreamReadHalf, TcpStreamWriteHalf> for TcpStream {
 }
 
 impl TcpStream {
+    /// Sets `TCP_NODELAY`: send small writes at once instead of coalescing them.
+    ///
+    /// # Errors
+    ///
+    /// * If the operating system refuses the option
+    pub fn set_nodelay(&self, nodelay: bool) -> std::io::Result<()> {
+        self.0.set_nodelay(nodelay)
+    }
+
     /// Connects to a remote TCP server at the specified address.
     ///
     /// # Errors

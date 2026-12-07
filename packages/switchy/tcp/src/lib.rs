@@ -195,6 +195,20 @@ macro_rules! impl_http {
                 }
             }
 
+            impl ModuleTcpListener {
+                /// The address the listener is bound to (with the port chosen when port 0
+                /// was asked for).
+                ///
+                /// # Errors
+                ///
+                /// * If the operating system cannot report the socket's address
+                // Const only for the simulator's (this macro expands for each backend).
+                #[allow(clippy::missing_const_for_fn)]
+                pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+                    self.0.local_addr()
+                }
+            }
+
             impl ModuleTcpStream {
                 /// Connects to a remote TCP server at the specified address.
                 ///
@@ -212,6 +226,17 @@ macro_rules! impl_http {
                 /// * If the underlying `TcpStream` fails to get the `local_addr`
                 pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
                     self.0.local_addr()
+                }
+
+                /// Sets `TCP_NODELAY`: send small writes at once instead of coalescing them.
+                ///
+                /// # Errors
+                ///
+                /// * If the operating system refuses the option
+                // Const only for the simulator's (this macro expands for each backend).
+                #[allow(clippy::missing_const_for_fn)]
+                pub fn set_nodelay(&self, nodelay: bool) -> std::io::Result<()> {
+                    self.0.set_nodelay(nodelay)
                 }
 
                 /// Returns the remote peer socket address of this stream.

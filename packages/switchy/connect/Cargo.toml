@@ -16,11 +16,40 @@ examples = false
 [package.metadata.workspaces]
 group = "switchy"
 
+[package.metadata.cargo-machete]
+# `#[switchy_async::test(real_time)]` expands to `switchy_time` paths in the tests.
+ignored = ["switchy_time"]
+
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "sync", "time"] }
-switchy_p2p   = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "sync",
+    "time",
+    "util",
+] }
+switchy_p2p = { workspace = true }
+switchy_random = { workspace = true, features = ["rand"] }
+switchy_tcp = { workspace = true, optional = true }
 
 async-trait = { workspace = true }
+log = { workspace = true }
+snow = { workspace = true, features = [
+    "default-resolver",
+    "std",
+    "use-blake2",
+    "use-chacha20poly1305",
+    "use-curve25519",
+] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "tokio",
+] }
+switchy_time = { workspace = true }
 
 [features]
 default = []
@@ -28,4 +57,17 @@ default = []
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
     "switchy_p2p/fail-on-warnings",
+    "switchy_random/fail-on-warnings",
+    "switchy_tcp?/fail-on-warnings",
 ]
+
+# Deterministic tasks, timers, randomness and (with `tcp`) sockets, for the switchy simulator.
+simulator = [
+    "switchy_async/simulator",
+    "switchy_random/simulator",
+    "switchy_tcp?/simulator",
+]
+# A pipe backend over TCP.
+tcp = ["dep:switchy_tcp", "switchy_tcp/tokio"]
+# In-memory pipes for tests (`switchy_connect::testing`).
+test-utils = []

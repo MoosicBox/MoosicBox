@@ -20,8 +20,21 @@
 
 pub mod backend;
 pub mod link;
+mod mux;
 pub mod policy;
+mod record;
+#[cfg(feature = "tcp")]
+pub mod tcp;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod testing;
+pub mod upgrade;
+
+#[cfg(test)]
+mod tests;
 
 pub use backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Pipe, PipeSecurity, Session};
 pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
 pub use policy::{Candidate, Criterion, RoutePolicy};
+#[cfg(feature = "tcp")]
+pub use tcp::TcpBackend;
+pub use upgrade::UpgradeConfig;

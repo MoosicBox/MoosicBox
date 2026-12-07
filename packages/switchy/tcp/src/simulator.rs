@@ -372,7 +372,11 @@ impl TcpListener {
             let addr = addr.into();
             log::debug!("Binding TCP listener to addr={addr}");
 
-            let (addr, _host_name) = parse_addr(addr, true)?;
+            let (mut addr, _host_name) = parse_addr(addr, true)?;
+            // Port 0 asks for any free port, as with a real socket.
+            if addr.port() == 0 {
+                addr.set_port(next_port());
+            }
 
             let node = local_node();
             let incarnation = node.as_deref().map_or(0, switchy_network::incarnation);
@@ -414,6 +418,16 @@ impl TcpListener {
             Ok(listener)
         }
         .await
+    }
+
+    /// The address the listener is bound to (with the port chosen when port 0 was asked for).
+    ///
+    /// # Errors
+    ///
+    /// * Never: the simulator's listener knows its address (the `Result` matches the tokio
+    ///   listener's)
+    pub const fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        Ok(self.addr)
     }
 
     /// Shuts down the TCP listener and removes it from the simulator registry.
@@ -624,6 +638,16 @@ pub struct TcpStream {
 }
 
 impl TcpStream {
+    /// Sets `TCP_NODELAY` (a no-op in the simulator, which never delays writes).
+    ///
+    /// # Errors
+    ///
+    /// * Never (the `Result` matches the tokio stream's)
+    pub const fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        let _ = nodelay;
+        Ok(())
+    }
+
     /// Connects to a remote TCP server at the specified address in the simulator.
     ///
     /// # Errors
