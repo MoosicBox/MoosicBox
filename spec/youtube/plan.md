@@ -115,7 +115,8 @@ onward build on `spec/media/` Phases 1–6
 - [x] Verify Opus/WebM and AAC/MP4 (itag 251/140) decode and seek through the
       audio pipeline over `HttpRangeSource`. Reuses the `spec/media/` Phase 0
       spike.
-    - PROOF: `packages/audio_decoder/tests/youtube_formats.rs` (4 tests,
+    - PROOF: `packages/audio_decoder/tests/youtube_formats.rs` (4 tests at the
+      time; 5 after the flip below,
       `cargo test -p moosicbox_audio_decoder --features opus,aac --test
       youtube_formats`) over the real googlevideo bytes in
       `packages/youtube/tests/fixtures/media/`, served by a fetcher that
@@ -131,8 +132,13 @@ onward build on `spec/media/` Phases 1–6
       (150 s video: 7 205 760 frames; FFmpeg trims pre-skip and padding to
       7 204 502) and seeks with range requests found through the WebM Cues.
       Two findings for spec/media Phase 2 and Phase 9 below.
-    - spec/media Phase 2 flips `itag_251_is_rejected_by_the_opus_decoder` into
-      a decode and seek test, like `video_containers.rs`.
+    - Flipped after rebasing onto spec/media Phase 2 (which taught
+      `moosicbox_opus` `Channels::Discrete`): `itag_251_decodes_in_full_over_http`
+      (369 600 frames with pre-skip and padding kept; FFmpeg trims to 368 919,
+      one open-ended request) and `itag_251_seeks_to_the_cue_point_over_http`.
+      The seek reports landing at 4 s but this one-cluster file decodes from
+      the start (plus one pre-roll packet), so the Cue-accuracy finding below
+      still holds; Phase 9 owns making WebM seeks frame-accurate.
 
 ### Phase 0 measurements
 
@@ -876,6 +882,12 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       (UPnP always receives its requested format)
 - [ ] Re-resolve and resume at byte offset on 403 or expiry mid-stream
 - [ ] Next-item prefetch-resolve in the player and session
+- [ ] WebM seeks land on the exact frame: after a Cue seek, discard the
+      packets before the target (Phase 0 finding). Then flip
+      `packages/audio_decoder/tests/youtube_formats.rs`
+      `itag_251_seeks_to_the_cue_point_over_http` to expect
+      `ITAG_251_FRAMES - ITAG_251_SEEK_4S` decoded frames. Seeks past the end
+      are clamped to the known duration.
 - [ ] Tests: fake googlevideo server covering Range, a 403 mid-stream, and
       seeking. Passthrough vs transcode.
 

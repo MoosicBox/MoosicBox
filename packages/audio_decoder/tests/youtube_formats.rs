@@ -17,17 +17,17 @@
 //!   into an earlier fragment (YouTube cuts audio into ~10 s `moof`/`mdat` fragments,
 //!   indexed by a `sidx` box) issues a new range request that starts at the sample's
 //!   byte offset.
-//! * itag 251 probes and selects its track, then the Opus decoder rejects symphonia's
-//!   Matroska channel description (`Channels::Discrete`). spec/media Phase 2 fixes
-//!   `moosicbox_opus`; when it lands, `itag_251_is_rejected_by_the_opus_decoder` turns
-//!   into a decode and seek test like the itag 140 ones.
+//! * itag 251 decodes in full with one open-ended request (spec/media Phase 2 taught
+//!   `moosicbox_opus` symphonia's Matroska channel description, `Channels::Discrete`).
+//!   Its seeks are Cue-accurate, not frame-accurate: a seek reports the target but
+//!   decoding restarts at the Cue point before it (spec/youtube Phase 9).
 
 use std::{path::PathBuf, time::Duration};
 
 use bytes::Bytes;
 use moosicbox_audio_decoder::pipeline::{SymphoniaDecoder, SymphoniaDemuxer};
 use moosicbox_audio_pipeline::{
-    ErrorKind, PipelineBuilder, PipelineHandle, PipelineOptions,
+    PipelineBuilder, PipelineHandle, PipelineOptions,
     models::PortKind,
     nodes::{Hasher, NullSink, Totals},
 };
@@ -45,6 +45,17 @@ const ITAG_140_FRAMES: u64 = 340_992;
 const ITAG_140_SEEK_4S: u64 = 176_400;
 /// Frames decoded after that seek: everything from 4 s to the end.
 const ITAG_140_FRAMES_AFTER_4S: u64 = ITAG_140_FRAMES - ITAG_140_SEEK_4S;
+
+/// itag 251: 385 Opus packets of 960 samples at 48 kHz, pre-skip and end padding
+/// kept. FFmpeg trims those to 368 919 frames (1 475 676 bytes of stereo s16).
+const ITAG_251_FRAMES: u64 = 369_600;
+/// Where seeks to 7 s and 4 s land in itag 251 (48 kHz).
+const ITAG_251_SEEK_7S: u64 = 336_000;
+const ITAG_251_SEEK_4S: u64 = 192_000;
+/// Frames decoded after the 4 s seek today: the whole stream plus one pre-roll packet.
+const ITAG_251_FRAMES_AFTER_CUE_SEEK: u64 = ITAG_251_FRAMES + 960;
+/// The byte offset of itag 251's only cluster, where a seek restarts reading.
+const ITAG_251_FIRST_CLUSTER: u64 = 277;
 
 /// `smpte_bars_140.m4a`: 1 111 AAC frames at 44.1 kHz in three fragments, starting at
 /// bytes 791, 162 461, and 324 085. FFmpeg decodes the same count (4 550 656 bytes of
@@ -198,25 +209,49 @@ fn itag_140_seeks_to_the_exact_frame_over_http() {
 }
 
 #[test_log::test]
-fn itag_251_is_rejected_by_the_opus_decoder() {
+fn itag_251_decodes_in_full_over_http() {
     runtime().block_on(async {
         let remote = remote("sine_sweep_251.webm", PipelineOptions::default());
-        let outcome =
-            switchy_async::time::timeout(Duration::from_secs(10), remote.handle.finished())
-                .await
-                .expect("the pipeline hung on the rejected track");
-        let error = outcome.unwrap_err();
+        remote.handle.finished().await.unwrap();
         remote.handle.stop().await;
-        // The WebM probes and its Opus track is selected; the decoder turns down the
-        // `Channels::Discrete` layout symphonia's Matroska reader reports.
-        assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
-        assert!(
-            error
-                .to_string()
-                .contains("Opus channel positions do not match header"),
-            "{error}"
+        assert_eq!(remote.totals.frames(), ITAG_251_FRAMES);
+        // Matroska needs no rewind after the probe: one open-ended request.
+        let ranges = remote.ranges.lock().unwrap().clone();
+        assert_eq!(ranges, [(0, None)]);
+    });
+}
+
+#[test_log::test]
+fn itag_251_seeks_to_the_cue_point_over_http() {
+    runtime().block_on(async {
+        let remote = remote(
+            "sine_sweep_251.webm",
+            PipelineOptions {
+                start_paused: true,
+                ..PipelineOptions::default()
+            },
         );
-        assert_eq!(remote.totals.frames(), 0);
+        // Forward near the end, then back to 4 s.
+        let forward = remote
+            .handle
+            .seek(Duration::from_millis(7_000))
+            .await
+            .unwrap();
+        assert_eq!(forward.frames(), ITAG_251_SEEK_7S);
+        let landed = remote.handle.seek(Duration::from_secs(4)).await.unwrap();
+        assert_eq!(landed.frames(), ITAG_251_SEEK_4S);
+        remote.handle.resume();
+        remote.handle.finished().await.unwrap();
+        remote.handle.stop().await;
+
+        // The seek reports 4 s, but this short file is a single cluster, so the demuxer
+        // restarts at the cluster's Cue point and decodes from the start (plus one
+        // packet of pre-roll). spec/youtube Phase 9 makes WebM seeks frame-accurate; then this
+        // becomes `ITAG_251_FRAMES - ITAG_251_SEEK_4S`.
+        assert_eq!(remote.totals.frames(), ITAG_251_FRAMES_AFTER_CUE_SEEK);
+        // The seek goes back to the cluster with a new request past the header.
+        let ranges = remote.ranges.lock().unwrap().clone();
+        assert_eq!(ranges, [(0, None), (ITAG_251_FIRST_CLUSTER, None)]);
     });
 }
 
