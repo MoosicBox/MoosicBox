@@ -2461,29 +2461,176 @@ phases make signing in close to one click and keep the session alive.
       and approve the printed code; it prints the counts and the client
       that took the token.
 
-## Phase 15: Browser Login Detection 🔴 **NOT STARTED**
+## Phase 15: Browser Login Detection ✅ **COMPLETE**
 
-- [ ] Detection core in the `moosicbox_youtube` crate behind a `detect`
+- [x] Detection core in the `moosicbox_youtube` crate behind a `detect`
       feature: list installed browsers and profiles, export each one's
       youtube.com cookies (via yt-dlp, or a Rust reader where yt-dlp can't
       list profiles), and classify each as signed in (with the account name
       or handle when InnerTube can tell), signed out, or unreadable (with a
       reason, e.g. Chrome app-bound encryption).
-- [ ] Server: `GET /youtube/auth/detected-browsers` and
+    - PROOF (models): `models/src/detect.rs` (new): `DetectedBrowser`
+      (`browser` in yt-dlp's `BROWSER[:PROFILE]` form, `browserName`,
+      `profileName`, `login`, `label()` "Firefox (default)"),
+      `BrowserLogin` (`SIGNED_IN {account}` | `SIGNED_OUT {reason}` |
+      `UNREADABLE {reason, message}`), `SignedOutReason` (`NO_SESSION`,
+      `SESSION_EXPIRED`, `REJECTED`) and `UnreadableReason`
+      (`APP_BOUND_ENCRYPTION`, `NO_KEY`, `UNDECRYPTABLE`,
+      `DATABASE_LOCKED`, `EXTRACTOR_MISSING`, `TIMED_OUT`, `FAILED`), each
+      with `message()`; `models/src/innertube.rs` `YoutubeAccount` (`name`,
+      `handle`, `photoUrl`, `display_name()`).
+    - PROOF (profiles, a Rust reader since yt-dlp can't list them):
+      `src/detect/profiles.rs`: `BrowserDirs` (`from_env`: home,
+      `XDG_CONFIG_HOME`, `%APPDATA%`, `%LOCALAPPDATA%`; `Platform`), the
+      locations yt-dlp 2026.11.23 reads (`_firefox_browser_dirs`: XDG,
+      classic, Flatpak, Snap, macOS, Windows and its Store install;
+      `_get_chromium_based_browser_settings` for brave, chrome, chromium,
+      edge, opera, vivaldi, whale), `find_profiles`: Firefox from each
+      root's (or its parent's) `profiles.ini` plus stray `cookies.sqlite`
+      directories, by absolute path; Chromium from `Local State`
+      `profile.info_cache` (its display names) plus `Default`/`Profile N`
+      directories with `Cookies` or `Network/Cookies`; Opera without
+      profiles; Safari's `Cookies.binarycookies` on macOS; the Windows
+      app-bound key (`os_crypt.app_bound_encrypted_key`) flagged per
+      profile. Nothing opens a cookie database.
+    - PROOF (export): `src/extract/ytdlp/cookies.rs` (moved from
+      `auth/browser.rs`, which keeps `YtDlpCookieExporter` and re-exports):
+      `export_browser_cookies_report` (`--ignore-config --no-update
+      --cookies-from-browser B --cookies FILE`, a private temporary
+      directory) answers `BrowserExport { jar, undecryptable, warnings }`:
+      yt-dlp's "Extracted N cookies from B (M could not be decrypted)"
+      line (on standard output) and its `WARNING:`/`ERROR:` lines (standard
+      error, without the update and long-argument nags); `Debug` never
+      prints the jar.
+    - PROOF (classification): `src/detect/classify.rs`: only youtube.com
+      cookies are kept (`youtube_cookies`); signed in =
+      `has_signed_in_session` (an unexpired `SAPISID`-family cookie and
+      `__Secure-1PSID` or `__Secure-3PSID`); undecryptable cookies with no
+      session left → `APP_BOUND_ENCRYPTION` (the flag), `NO_KEY` (nothing
+      decrypted, or a keyring/`KWallet`/Keychain/`Local State` warning),
+      else `UNDECRYPTABLE`; export failures → `EXTRACTOR_MISSING`,
+      `TIMED_OUT`, `DATABASE_LOCKED` ("Could not copy Chrome cookie
+      database"), `NO_KEY`, `FAILED`; else signed out, `SESSION_EXPIRED`
+      when a session cookie expired, `NO_SESSION` otherwise.
+    - PROOF (account): `InnerTubeClient::account` (`account/account_menu`;
+      signed out → `None`), `parse::account` (`activeAccountHeaderRenderer`
+      `accountName`, `channelHandle`, the largest `accountPhoto`; a
+      signed-in answer without it is an unnamed account).
+      `src/detect/mod.rs`: `AccountLookup` / `InnerTubeAccountLookup`
+      (the jar's cookies and `SAPISIDHASH`, 15 s), `ProfileExporter` /
+      `YtDlpProfileExporter`, `BrowserDetector` (`detect`: every profile at
+      once, a signed-in one shown to the account menu: `REJECTED` when it
+      answers signed out, an unknown account when it can't be reached;
+      `youtube_cookies`: a signed-in profile's youtube.com cookies as a
+      `cookies.txt`, else `DetectError::SignedOut`/`Unreadable`),
+      `local_provisioning` (a yt-dlp that answers `--version`, else the
+      managed stable release, not auto-updated). Feature `detect =
+      ["dep:home", "ytdlp"]`; `api` enables it. Docs: crate `lib.rs`,
+      `README.md`, `architecture.md` "Browser login detection".
+    - PROOF (live, 2026-12-07, this machine, read only):
+      `tests/detect_live.rs` `live_detection_lists_this_machines_browsers`
+      (yt-dlp 2026.11.23 from the flake) found 5 profiles: Firefox
+      (default) signed out (its session expired), Chromium (Work) signed
+      out (no session), Chromium (Braden) signed out (expired), and Microsoft
+      Edge (Profile 1) and (Profile 2) unreadable, `NO_KEY` ("219"/"96 of
+      its cookies couldn't be decrypted; cannot decrypt v11 cookies: no key
+      found"). `live_detection_reads_throwaway_firefox_profiles`: the real
+      yt-dlp reading made-up Firefox profiles, and YouTube's account menu
+      answering a made-up session signed out (`REJECTED`).
+    - Deviation (fixed on the way): yt-dlp writes a Chromium cookie's
+      `expires_utc` as it is (microseconds since 1601), so every exported
+      Chromium cookie looked unexpired (also to the browser-cookies mode's
+      health checks); `CookieJar::parse` now converts expiries at or past
+      the 1601→1970 offset (`innertube/auth.rs` `unix_expiry`). And
+      yt-dlp's "could not be decrypted" count is on standard output, not
+      standard error (found live; the first live run missed Edge's).
+    - Deviation (signed-in shape): no browser here has a live session, so
+      `tests/fixtures/innertube/account_menu_signed_in.json` is made by hand
+      from the captured `account_menu_anonymous.json` (the fixtures README
+      says so and how to replace it). Windows app-bound encryption can't be
+      run here: it is tested with a fixture `Local State` and yt-dlp's
+      Windows output shape (no decryption, "(N could not be decrypted)").
+- [x] Server: `GET /youtube/auth/detected-browsers` and
       `POST /youtube/auth/use-browser` (local server only, as today)
-- [ ] Desktop clients (native app, Tauri): detect locally and upload the jar
+    - PROOF: `src/api.rs` `detected_browsers` (the profile's yt-dlp, the
+      state's `BrowserDetector`, `YoutubeApiState::with_browser_detector`)
+      and `detected_browsers_endpoint`; `use_browser_endpoint` signs in
+      through `set_browser_cookies` (the browser-cookies mode: yt-dlp reads
+      it each time, as `PUT /auth/browser-cookies` does; its body is the
+      same `SetBrowserCookiesRequest`). Both use `LocalRequest` and
+      `allow_remote_browser_cookies`; `NotLocal`'s message now covers
+      listing. OpenAPI paths and the detection schemas are documented.
+- [x] Desktop clients (native app, Tauri): detect locally and upload the jar
       to `POST /youtube/auth/cookies`. The app shows client-side results when
       the server is remote.
-- [ ] Tests: classification over fixture jars, endpoint behavior, local-only
+    - PROOF: `packages/app/native/src/youtube_browsers.rs` (new, feature
+      `youtube-detect`, on by default and in the Tauri app's `youtube`
+      feature): `LocalBrowsers` (yt-dlp on the `PATH`, else a managed one
+      under the app data directory's `youtube/`, chosen once),
+      `set_local_browsers`, `detect`, `youtube_cookies`; not on
+      Android/iOS (`available`). `src/youtube.rs` `detect_browsers_route`
+      (`/settings/youtube/detect-browsers`): the server's list, or, when
+      the server answers `403` (it is elsewhere) or `404` (an older
+      server), this computer's; `use_browser_route`
+      (`/settings/youtube/use-browser`, fields `browser` and `location`):
+      the server's via `POST /youtube/auth/use-browser`, this computer's
+      by uploading `youtube_cookies` (youtube.com cookies only) to
+      `POST /youtube/auth/cookies`. UI (`ui/src/youtube.rs`):
+      "Find signed-in browsers", then "Browsers on the server's computer" /
+      "Browsers on this computer", each profile's state (the account when
+      named), unreadable ones with why, and "Use this account" for the
+      signed-in ones (`BrowserLocation`, `DetectedBrowsers`,
+      `use_browser_from_form`). Tauri: `cargo check -p moosicbox_app` in
+      `nix develop .#tauri-hyperchad-vanilla-js` passes.
+    - Deviation: detection runs when asked (the button), not on every
+      section load: it starts yt-dlp per profile and may wake a keyring.
+      Phase 17 lays the results out as one-click buttons.
+- [x] Tests: classification over fixture jars, endpoint behavior, local-only
       guard, upload path
+    - PROOF: `src/detect/profiles.rs` (8: Firefox ini/stray/XDG/Flatpak,
+      absolute paths, Chromium `Local State`, Opera, Windows with the
+      app-bound flag, macOS with Safari, nothing installed),
+      `src/detect/classify.rs` (7: youtube.com-only jars, the PSID rule,
+      expired/Chromium-epoch/no session, app-bound/no-key/undecryptable,
+      export failures, an unparsable jar), `extract/ytdlp/cookies.rs` (4),
+      `innertube/auth.rs` (+1, Chromium expiries); `tests/detect.rs` (new,
+      8: every state over a made-up home, YouTube rejecting or unreachable,
+      no home, the upload jar, the account menu over the fixtures, and
+      `local_provisioning`'s PATH/managed/failed download);
+      `tests/innertube_parse.rs` (+1, the account menu fixtures);
+      `tests/youtube_api.rs`
+      `detected_browsers_are_listed_and_used_only_from_the_servers_machine`
+      (remote and tunnel refused, the list, a signed-out one refused, the
+      signed-in one saved, remote allowed); models `detect.rs` (3),
+      `innertube.rs` (+1); app UI (+2); `packages/app/native/tests/youtube_settings.rs`
+      (+3: the server's browsers listed and used, an invalid form refused,
+      a remote server signed in with this computer's browser: only its
+      youtube.com cookies uploaded, a signed-out one not).
 
 #### Phase 15 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube` and the app packages touched
-- [ ] Manual: with a signed-out Firefox profile present, detection lists it
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      The whole workspace, clean (inside the Nix shell); also
+      `moosicbox_youtube` with `--no-default-features` and each of `db`,
+      `ytdlp`, `db,ytdlp`, `detect`, `db,detect`, `api`, and
+      `--all-features`; `moosicbox_app_native` with and without
+      `youtube-detect`.
+- [x] `cargo test -p moosicbox_youtube` and the app packages touched
+      `moosicbox_youtube`: 172 unit, 8 detect, 16 parse, 15 API, and the
+      rest as in Phase 14, all pass; `detect_live` (2) and `auth_live`'s
+      `live_yt_dlp_exports_a_firefox_profile` pass live;
+      `moosicbox_youtube_models` 64; `moosicbox_app_native_ui`'s YouTube
+      tests (15); `moosicbox_app_native`'s `youtube_settings` (15); the
+      egui visual suite's `seeded-settings`, `settings-disconnected`, and
+      `seeded-youtube-settings` (re-blessed for the search button; the
+      blessed baselines then match on a rerun).
+- [x] Manual: with a signed-out Firefox profile present, detection lists it
       as signed out
+      This machine's Firefox profile (default) is signed out (its session
+      expired in January); `live_detection_lists_this_machines_browsers`
+      lists it as "signed out: Its YouTube sign-in expired" (above). Run:
+      `nix develop -c cargo test -p moosicbox_youtube --test detect_live -- --ignored --nocapture`.
 
 ## Phase 16: Embedded Sign-In Window Spike (Tauri) 🔴 **NOT STARTED**
 
