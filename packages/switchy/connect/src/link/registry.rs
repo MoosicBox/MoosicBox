@@ -26,7 +26,8 @@ pub struct Registry {
 
 impl Registry {
     /// An empty registry.
-    pub const fn new() -> Self {
+    // Not const: `Queue::new` is not, as `Notify::new` is const on the simulator only.
+    pub fn new() -> Self {
         Self {
             links: Mutex::new(BTreeMap::new()),
             incoming: Queue::new(None),

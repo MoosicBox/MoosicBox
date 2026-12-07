@@ -22,7 +22,9 @@ pub struct Queue<T> {
 
 impl<T> Queue<T> {
     /// An empty queue holding at most `capacity` items (unbounded for `None`).
-    pub const fn new(capacity: Option<usize>) -> Self {
+    // `Notify::new` is const on the simulator only, not on Tokio.
+    #[allow(clippy::missing_const_for_fn)]
+    pub fn new(capacity: Option<usize>) -> Self {
         Self {
             state: Mutex::new(State {
                 items: VecDeque::new(),

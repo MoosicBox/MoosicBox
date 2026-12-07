@@ -31,6 +31,8 @@ pub mod testing;
 pub mod upgrade;
 
 #[cfg(test)]
+mod cross_backend_tests;
+#[cfg(test)]
 mod link_tests;
 #[cfg(test)]
 mod test_backend;
