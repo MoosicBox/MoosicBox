@@ -296,6 +296,9 @@ oauth_refresh_token, oauth_token_type, oauth_expires_at, visitor_data, updated, 
 (Phase 7) sync_interval_secs and last_synced_at. `youtube_synced_items(kind,
 youtube_id)` holds what the last account sync brought into the library, by kind
 (`VIDEO`, `CHANNEL`, `VIDEO_PLAYLIST`). The `yt_config` table is dropped.
+Downloads (Phase 10, migration `2026-12-07-130000_add_video_downloads`) add
+`videos.file` (a downloaded video's audio) and `download_tasks.video_id`,
+`video`, `channel_id`, and `channel` (a video task's video and channel).
 
 ### Configuration layering
 
@@ -349,6 +352,52 @@ youtube_id)` holds what the last account sync brought into the library, by kind
 - Settings (`VideoApi::settings`): `preferredAudioFormat` and
   `syncIntervalSecs`, the profile's database layer.
 
+### Downloads (Phase 10)
+
+Downloads are audio only, in `moosicbox_downloader` (generic over any
+`VideoApi`, nothing YouTube-specific):
+
+```
+packages/downloader/src/video.rs        download_video_id, VideoAudioFile, video_download_path, VideoTags,
+                                        CoverArt, fetch_cover, get_create_download_tasks_for_video_ids
+packages/downloader/src/remux/mod.rs    webm_opus_to_ogg: WebM Opus → Ogg Opus, packet for packet
+packages/downloader/src/remux/webm.rs   WebmOpusReader: the audio track's OpusHead, frames (all lacings),
+                                        and each block's DiscardPadding
+```
+
+- A video task (`DownloadItem::Video { source, video_id, quality,
+  channel_id, channel, title, contains_cover }`) is queued by
+  `POST /downloader/download?videoId=…&videoIds=…&source=Youtube` (ids are
+  comma-separated, never ranges: a YouTube id may hold a `-`) and saved at
+  `<download dir>/<channel>/<title>_<id>.opus` (`sanitize_filename`d, like
+  tracks' paths; `Unknown_Channel` without a channel).
+- The stream is the provider's for `MediaQualityRequest::audio_only(quality)`
+  (resolved through `files::get_media_source`, fetched by
+  `files::passthrough_bytes` in bounded ranges, renewing refused URLs,
+  resumable from the partial file). Opus in `WebM`/Matroska is fetched to
+  `….webm` and remuxed to Ogg Opus (`.opus`): every Opus packet is copied as
+  it is into `moosicbox_ogg_opus`'s `OggOpusWriter` (the pipeline's Ogg
+  writer), the track's `OpusHead` (`CodecPrivate`, with the encoder delay as
+  pre-skip) becomes the identification header, and the last block's
+  `DiscardPadding` trims the end, so the file decodes to exactly the
+  `WebM`'s samples. AAC in MP4 is kept as `.m4a`. A stream with video, or
+  any other codec, is refused.
+- Tags: the title, the channel as the artist, the upload date
+  (`YYYY-MM-DD`), and the largest JPEG/PNG thumbnail as the cover (WebP
+  skipped; a cover that can't be fetched is logged, not fatal). Ogg Opus
+  gets them as Vorbis comments in its `OpusTags` header (`TITLE`, `ARTIST`,
+  `DATE`, `METADATA_BLOCK_PICTURE`), M4A as MP4 atoms
+  (`moosicbox_audiotags`).
+- The download announces where it saves (`GenericProgressEvent::Path`: the
+  `.webm` while it is fetched, then the `.opus`), so cancelling removes the
+  partial file and the task's `file_path` ends at the saved file.
+- The video is added to the library (`moosicbox_library::video::add_video`,
+  saved) and linked to its file (`db::video::set_video_file`): the
+  `videos` row's `file` is set and its `source` becomes `LOCAL`, so the
+  library video (`MediaRef { kind: VIDEO, id: <library id>, origin: LOCAL }`)
+  plays the file through `LibraryVideoApi::video_source`. Local scans leave
+  videos' files out (they're not music).
+
 ### Server and app wiring
 
 - Features: `youtube` (in `all-sources`) in server, moosicbox,
@@ -390,6 +439,12 @@ youtube_id)` holds what the last account sync brought into the library, by kind
   of itag 251/140 with client ranges, 10 MiB bounded upstream ranges, a
   `403` mid-stream (re-extract, resume at the byte offset), an outdated
   extractor, transcodes, and exact time seeks
+- Downloads: the remux over the captured itag 251 (packets byte-identical,
+  368 919 decoded frames, as FFmpeg) and synthetic `WebM`s (every lacing,
+  unknown sizes, padding, malformed input); tags read back from Ogg Opus and
+  M4A; `tests/download.rs` downloads itags 251 and 140 through the provider
+  from the fake googlevideo (thumbnail included), directly and through the
+  download queue, and checks the library video plays the file
 - `#[ignore]`d live smoke tests (search → play first 10s → seek) for manual
   and CI-nightly runs
 

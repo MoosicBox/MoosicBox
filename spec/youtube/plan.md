@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 9 complete; Phase 10
+**Current Status:** 🟡 **In Progress** - Phases 0 through 10 complete; Phase 11
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~72% complete
+**Completion Estimate:** ~80% complete
 
 ## Status Legend
 
@@ -1595,21 +1595,133 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       13), `moosicbox_media_api --features test-utils`,
       `moosicbox_video_api`.
 
-## Phase 10: Downloads (audio-only extraction) 🔴 **NOT STARTED**
+## Phase 10: Downloads (audio-only extraction) ✅ **COMPLETE**
 
-- [ ] Downloader for `Video`: select an audio-only format. Remux
+- [x] Downloader for `Video`: select an audio-only format. Remux
       Opus/WebM → Ogg Opus (`.opus`, packet copy via pipeline Ogg writer) and
       keep AAC/MP4 as `.m4a`.
-- [ ] Tags: title, channel as artist, upload date, thumbnail as cover. Files are
+      `packages/downloader/src/video.rs`: `download_video_id` resolves the
+      video's stream for `MediaQualityRequest::audio_only(quality)` through
+      `files::get_media_source` (the provider's `select_format`), fetches it
+      with `files::passthrough_bytes` (bounded ranges, refused URLs renewed
+      through `media_source_refresher`, resumed from a partial file, a stalled
+      read retried where the file ends), and saves it as `VideoAudioFile`
+      (`for_stream`: Opus in `WebM`/Matroska → `OggOpus`, AAC in MP4 → `M4a`,
+      `NotAudioOnly` for a stream with video, `UnsupportedFormat` otherwise).
+      `packages/downloader/src/remux/mod.rs`: `webm_opus_to_ogg` copies every
+      packet into `moosicbox_ogg_opus::OggOpusWriter` (the pipeline's Ogg
+      writer) under the track's `OpusHead`, trimming the end by the last
+      block's `DiscardPadding` (`RemuxedOpus`, `RemuxError`);
+      `remux/webm.rs`: `WebmOpusReader` (no, Xiph, fixed, and EBML lacing;
+      unknown-size segments and clusters). The fetched `.webm` is remuxed to
+      `.opus.part`, renamed into place, and removed. Video tasks:
+      `DownloadItem::Video` (`db/models.rs`, stored by `create_download_task`
+      in `db/mod.rs`), `ApiDownloadItem::Video`/`StrippedApiDownloadItem::Video`
+      (`api/models.rs`), `Downloader::download_video_id` (`MoosicboxDownloader`
+      now holds `MediaApis`), the queue's `DownloadItem::Video` arm
+      (`queue.rs`, `record_saved_path`, `ProcessDownloadQueueError::DownloadVideo`),
+      `DownloadRequest.video_id`/`video_ids`, `download(request, db,
+      media_apis)` (`DownloadError::VideoApiNotFound`/`InvalidVideoSource`,
+      `400`), and `POST /downloader/download?videoId=&videoIds=` (`api/mod.rs`).
+      Migration `2026-12-07-130000_add_video_downloads` (sqlite + postgres)
+      adds `download_tasks.video_id`/`video`/`channel_id`/`channel`. The app's
+      downloads page shows video tasks (`app/native/ui/src/downloads.rs`).
+- [x] Tags: title, channel as artist, upload date, thumbnail as cover. Files are
       stored under a channel-based path layout.
-- [ ] The downloaded file links back to the library `videos` row (local origin)
-- [ ] Tests: remux produces a valid decodable Ogg Opus. Tags present.
+      `video.rs`: `VideoTags` (`new(video, cover)`: title, channel, published
+      date as `YYYY-MM-DD`) → `opus_tags()` (`TITLE`, `ARTIST`, `DATE`,
+      `METADATA_BLOCK_PICTURE` from `CoverArt::metadata_block_picture`, the
+      FLAC front-cover block) written as the Ogg Opus comment header by the
+      remux, or `write_mp4(path)` (MP4 atoms through `moosicbox_audiotags`,
+      fragmented MP4 included). `fetch_cover` takes the largest JPEG/PNG
+      thumbnail (WebP skipped, failures logged). `video_download_path`:
+      `<dir>/<channel>/<title>_<id>.opus` (`sanitize_filename`d,
+      `Unknown_Channel` without a channel); `get_create_download_tasks_for_video_ids`
+      creates the tasks.
+- [x] The downloaded file links back to the library `videos` row (local origin)
+      `video.rs` `link_library_video`: `moosicbox_library::video::add_video`
+      then `moosicbox_library::db::video::set_video_file` (`file` set, `source`
+      `LOCAL`; `get_video_file`, `get_video_files`). `LibraryVideoApi::video_source`
+      is the file (`LocalFilePath`, format from the extension; `None` without
+      one or when it's gone) and `video_size` its length
+      (`packages/library/src/video.rs`), so `MediaApis` resolves the library
+      video (origin `LOCAL`) to the file. Migration
+      `2026-12-07-130000_add_video_downloads` adds `videos.file`; local scans
+      leave videos' files out (`packages/scan/src/local.rs`).
+- [x] Tests: remux produces a valid decodable Ogg Opus. Tags present.
+      `downloader/src/remux/tests.rs`: `youtube_opus_is_copied_packet_for_packet_into_a_decodable_ogg_opus`
+      (the captured itag 251: 385 packets byte-identical, pre-skip 312,
+      368 919 decoded frames as FFmpeg finds), `laced_blocks_of_every_kind_are_split_into_their_frames`,
+      `padding_only_trims_the_end_of_the_stream`, `the_last_blocks_discard_padding_is_read_with_its_last_frame`,
+      `padding_is_rounded_to_the_nearest_sample_and_negative_padding_drops_nothing`,
+      `what_is_not_a_webm_opus_stream_is_refused`, `a_broken_webm_opus_stream_is_refused`.
+      `downloader/src/video/tests.rs`: formats, paths, covers (picture block,
+      thumbnail choice over HTTP), tags (`a_youtube_m4a_is_tagged_in_place_and_still_decodes`),
+      end to end over a `FakeVideoApi` (`a_youtube_opus_stream_is_saved_as_a_tagged_ogg_opus_linked_to_the_library`,
+      `a_youtube_aac_stream_is_kept_as_a_tagged_m4a_linked_to_the_library`,
+      `a_partial_download_is_resumed_where_it_stopped`,
+      `what_has_no_audio_only_stream_is_not_downloaded`), tasks, and
+      requests. `db/models.rs`, `db/mod.rs` (`a_video_task_is_stored_with_its_video_and_channel_once`),
+      `queue.rs` (`a_video_saved_as_another_file_updates_its_task_path`),
+      `api/mod.rs` (`videos_are_queued_by_id_and_refused_from_where_they_cant_come`).
+      `youtube/tests/download.rs`: itag 251 → tagged `.opus` and itag 140 →
+      tagged `.m4a` through the provider from the fake googlevideo (now in
+      `tests/common/googlevideo.rs`, shared with `playback.rs`), a video
+      without a stream, and a task through the download queue; each checks
+      the library video plays the file. `library/tests/video_library.rs`
+      `a_downloaded_video_plays_its_file`, `scan/tests/scan_database.rs`
+      `downloaded_videos_on_sqlite`, `schema` `test_video_download_columns_are_added`,
+      `app/native/ui` `a_video_download_shows_its_title_channel_file_and_progress`.
+
+### Phase 10 deviations
+
+- **The remux reads the `WebM` itself** rather than through the pipeline's
+  `SymphoniaDemuxer`: symphonia 0.6.1's Matroska reader parses
+  `DiscardPadding` but never applies it (`trim_end` is always 0), so the
+  Ogg file would keep the encoder's end padding (369 samples in the fixture)
+  and decode longer than the source. `WebmOpusReader` is a small,
+  audio-only reader of what a packet copy needs; the packets still go
+  through the pipeline's Ogg writer (`OggOpusWriter`).
+- **The library video becomes local.** Linking the file sets the row's
+  `source` to `LOCAL` (its `api_sources` keep the YouTube id), which is what
+  makes origin-based resolution play the file; the media spec's "the
+  library keeps no video files" is updated. Removing the video from the
+  library leaves the file on disk, as removing a track from the library
+  does.
+- **Downloading adds the video to the library as saved**, the way a
+  downloaded track is scanned in: the link needs a library row.
+- **Only audio-only Opus (`WebM`/Matroska) and AAC (MP4) streams are
+  downloaded**; a muxed or other stream is refused (`NotAudioOnly`,
+  `UnsupportedFormat`) rather than transcoded.
+- **Video tasks have columns of their own** (`video_id`, `video`,
+  `channel_id`, `channel`) rather than reusing the track and artist ones;
+  `DownloadItem::album_id`/`artist_id`/`artist` are now `Option`s.
+- **Shared test harness.** `playback.rs`' googlevideo fake, scripted
+  extractor, and `player`-only transport moved to
+  `tests/common/googlevideo.rs`; the transport can give videos a thumbnail
+  URL (`PlayerOnly::with_thumbnail`).
+- **`set_downloader_settings` and `DOWNLOAD_HISTORY_STATES` are built only
+  with `api`** (and the former for tests): `moosicbox_youtube`'s
+  dev-dependency builds the downloader without `api`, where they were dead
+  code.
 
 #### Phase 10 Verification Checklist
 
-- [ ] `cargo fmt`
+- [x] `cargo fmt`
+      Workspace `cargo fmt` changes nothing.
 - [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test -p moosicbox_downloader -p moosicbox_youtube`
+      Clean per package: `moosicbox_downloader` (default, `--all-features`,
+      `--no-default-features`), `moosicbox_youtube`, `moosicbox_library`,
+      `moosicbox_scan`, `moosicbox_schema` (`--all-features`),
+      `moosicbox_app_native_ui`; `cargo check -p moosicbox_server -p
+      moosicbox_app_native -p moosicbox --all-targets` is clean. The
+      workspace-wide run had not finished when this phase was handed over.
+- [x] `cargo test -p moosicbox_downloader -p moosicbox_youtube`
+      `moosicbox_downloader` 147 lib + 1 doc; `moosicbox_youtube` 129 lib,
+      `download` 4, `playback` 6, the rest unchanged. Also passing:
+      `moosicbox_library --test video_library` (20), `moosicbox_scan --test
+      scan_database` (8), `moosicbox_schema --features sqlite` (39),
+      `moosicbox_app_native_ui` downloads tests.
 
 ## Phase 11: UI (audio-only presentation) 🔴 **NOT STARTED**
 

@@ -287,10 +287,13 @@ As built in Phase 4:
   channels are dropped. Removal asks the source to forget the item but logs
   rather than fails when it can't (as `remove_album` does).
 - `LibraryVideoApi` (source `Library`, `supports_library`) works by library
-  id; `add_*` by library id re-saves and unhides. It keeps no video files, so
-  `video_source`/`video_size` are `None`: a library video plays from the
-  source it was added from (its `sources`), which is Phase 6's
-  origin-based resolution. The server registers it uncached per profile.
+  id; `add_*` by library id re-saves and unhides. A library video plays from
+  the source it was added from (its `sources`), which is Phase 6's
+  origin-based resolution, so `video_source`/`video_size` are `None`, until
+  its audio is downloaded (spec/youtube Phase 10): the download sets the
+  row's `file` and makes its `source` `LOCAL`, and `video_source` is then the
+  file (`LocalFilePath`, the format its extension names). Local scans leave
+  videos' files out. The server registers it uncached per profile.
 - HTTP: `POST`/`DELETE /library/favorites/{videos,channels,video-playlists}`
   (`videoId`/`channelId`/`playlistId` + `apiSource`) run the flows with the
   source's `VideoApi` from `MediaApis`; browsing the library is
