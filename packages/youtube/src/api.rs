@@ -9,6 +9,18 @@
 //! * `DELETE /provisioning`: clears the profile's provisioning, so the
 //!   config file, the environment, or the default decides
 //! * `POST /provisioning/update`: checks a managed install's release now
+//! * `GET /auth`: how requests are authenticated ([`AuthStatus`])
+//! * `PUT /auth/mode`: sets (or clears) the profile's auth mode
+//! * `POST /auth/cookies`: signs in with an uploaded `cookies.txt` (the body)
+//! * `PUT /auth/browser-cookies`: reads cookies from a local browser profile
+//!   (only from a request on the server's own machine)
+//! * `PUT /auth/po-token`: sets (or clears) the PO-token setting
+//! * `DELETE /auth`: signs out (clears the auth mode, cookies, and OAuth
+//!   tokens)
+//!
+//! Signing in through the source's generic `ApiAuth` (`/media-api/auth`: the
+//! cookies form, or the OAuth device flow) goes through the same
+//! [`YoutubeAuths`] these endpoints use.
 //!
 //! The handlers read the profile's settings (`youtube_config`) through the
 //! `moosicbox-profile` request header and share a [`YoutubeApiState`], which
@@ -21,22 +33,30 @@
 use std::sync::Arc;
 
 use actix_web::{
-    HttpResponse, ResponseError, Result, Scope,
+    HttpRequest, HttpResponse, ResponseError, Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
     http::StatusCode,
     route,
     web::{self, Json},
 };
+use moosicbox_profiles::api::ProfileName;
 use moosicbox_youtube_models::{
     config::{YoutubeConfig, YoutubeConfigError, YoutubeConfigLayer},
     extract::ExtractorStatus,
-    status::{AuthStatus, ProvisioningStatus, YoutubeStatus},
+    status::{
+        AuthStatus, ProvisioningStatus, SetAuthModeRequest, SetBrowserCookiesRequest,
+        SetPoTokenRequest, YoutubeStatus,
+    },
     ytdlp::{UpdateOutcome, YtDlpProvisioning},
 };
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
 
 use crate::{
+    auth::{
+        AuthOptions, YoutubeAuth, YoutubeAuthError, YoutubeAuths, browser::YtDlpCookieExporter,
+        oauth::OAuthClient,
+    },
     config::{LoadYoutubeConfigError, env_layer, resolve_config},
     db::{
         GetYoutubeConfigError, SaveYoutubeConfigError, get_youtube_config, save_youtube_settings,
@@ -48,33 +68,85 @@ use crate::{
             provision::{ProvisionError, YtDlpProvisioner, install::unix_now},
         },
     },
+    innertube::transport::HttpTransport,
+    secrets::SecretKey,
 };
+
+/// The most an uploaded `cookies.txt` may be: actix's default payload limit
+/// (a browser's whole jar is far smaller).
+pub const MAX_COOKIES_SIZE: usize = 256 * 1024;
 
 /// What the `/youtube` handlers share.
 #[derive(Debug, Clone)]
 pub struct YoutubeApiState {
     provisioner: Arc<YtDlpProvisioner>,
-    file_layer: Option<YoutubeConfigLayer>,
+    auths: YoutubeAuths,
     stream_cache: Option<Arc<StreamCache>>,
+    allow_remote_browser_cookies: bool,
 }
 
 impl YoutubeApiState {
-    /// State using `provisioner` for yt-dlp, with no config-file settings.
+    /// State using `provisioner` for yt-dlp (and for reading browser
+    /// cookies), with no config-file settings, no secret key, and the TV
+    /// client for OAuth.
     #[must_use]
-    pub const fn new(provisioner: Arc<YtDlpProvisioner>) -> Self {
+    pub fn new(provisioner: Arc<YtDlpProvisioner>) -> Self {
+        let options = AuthOptions::new(OAuthClient::http(HttpTransport::DEFAULT_TIMEOUT))
+            .with_browser_exporter(Arc::new(YtDlpCookieExporter::new(provisioner.clone())));
         Self {
             provisioner,
-            file_layer: None,
+            auths: YoutubeAuths::new(options),
             stream_cache: None,
+            allow_remote_browser_cookies: false,
         }
     }
 
     /// This state with the config file's `services.youtube` settings, the
-    /// lowest settings layer.
+    /// lowest settings layer. Set it before serving: profiles' sign-ins made
+    /// earlier keep the old settings.
     #[must_use]
     pub fn with_file_layer(mut self, layer: Option<YoutubeConfigLayer>) -> Self {
-        self.file_layer = layer;
+        self.auths = YoutubeAuths::new(self.auths.options().clone().with_file_layer(layer));
         self
+    }
+
+    /// This state encrypting stored credentials with `key` (the server's
+    /// secret key, when it has one). Set it before serving.
+    #[must_use]
+    pub fn with_secret_key(mut self, key: Option<SecretKey>) -> Self {
+        self.auths = YoutubeAuths::new(self.auths.options().clone().with_secret_key(key));
+        self
+    }
+
+    /// This state signing profiles in through `auths` (shared with the
+    /// provider, so both see the same sign-in).
+    #[must_use]
+    pub fn with_auths(mut self, auths: YoutubeAuths) -> Self {
+        self.auths = auths;
+        self
+    }
+
+    /// Whether `PUT /auth/browser-cookies` is taken from other machines too.
+    /// Off by default: the browser is the server's, so only a request from
+    /// the server's own machine (a loopback address) may pick it.
+    #[must_use]
+    pub const fn allow_remote_browser_cookies(mut self, allow: bool) -> Self {
+        self.allow_remote_browser_cookies = allow;
+        self
+    }
+
+    /// The profiles' sign-ins.
+    #[must_use]
+    pub const fn auths(&self) -> &YoutubeAuths {
+        &self.auths
+    }
+
+    const fn secret_key(&self) -> Option<&SecretKey> {
+        self.auths.options().secret_key()
+    }
+
+    fn file_layer(&self) -> Option<YoutubeConfigLayer> {
+        self.auths.options().file_layer().cloned()
     }
 
     /// This state reporting `cache`'s outdated flag in the status.
@@ -109,6 +181,19 @@ pub enum YoutubeApiError {
     /// An update was asked of a provisioning that isn't managed
     #[error("yt-dlp isn't managed ({0}), so there is nothing to update")]
     NotManaged(&'static str),
+    /// Signing in or out, or an auth setting, failed
+    #[error(transparent)]
+    Auth(#[from] YoutubeAuthError),
+    /// Browser cookies were asked for from another machine than the
+    /// server's
+    #[error(
+        "Cookies from a browser can only be set from the server's own machine: \
+         the browser must be on the machine the server runs on"
+    )]
+    NotLocal,
+    /// The uploaded cookie file is too large or not text
+    #[error("The cookie file must be UTF-8 text of at most {MAX_COOKIES_SIZE} bytes")]
+    InvalidUpload,
 }
 
 impl From<LoadYoutubeConfigError> for YoutubeApiError {
@@ -125,10 +210,14 @@ impl ResponseError for YoutubeApiError {
         match self {
             Self::InvalidConfig(_)
             | Self::NotManaged(_)
+            | Self::InvalidUpload
             | Self::Provision(ProvisionError::UnsupportedPlatform { .. }) => {
                 StatusCode::BAD_REQUEST
             }
-            Self::Provision(
+            Self::NotLocal => StatusCode::FORBIDDEN,
+            Self::Auth(error) if error.is_invalid_request() => StatusCode::BAD_REQUEST,
+            Self::Auth(YoutubeAuthError::OAuth(_))
+            | Self::Provision(
                 ProvisionError::Fetch(_)
                 | ProvisionError::InvalidChecksums(_)
                 | ProvisionError::MissingChecksum { .. }
@@ -136,9 +225,10 @@ impl ResponseError for YoutubeApiError {
                 | ProvisionError::TooLarge { .. }
                 | ProvisionError::BrokenBinary { .. },
             ) => StatusCode::BAD_GATEWAY,
-            Self::Read(_) | Self::Save(_) | Self::Provision(ProvisionError::Io { .. }) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::Read(_)
+            | Self::Save(_)
+            | Self::Auth(_)
+            | Self::Provision(ProvisionError::Io { .. }) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -155,12 +245,10 @@ async fn profile_config(
     state: &YoutubeApiState,
     db: &LibraryDatabase,
 ) -> Result<(YoutubeConfig, crate::db::YoutubeConfigRow), YoutubeApiError> {
-    let row = get_youtube_config(db).await?.unwrap_or_default();
-    let config = resolve_config(
-        state.file_layer.clone(),
-        env_layer()?,
-        Some(row.settings.clone()),
-    )?;
+    let row = get_youtube_config(db, state.secret_key())
+        .await?
+        .unwrap_or_default();
+    let config = resolve_config(state.file_layer(), env_layer()?, Some(row.settings.clone()))?;
     Ok((config, row))
 }
 
@@ -210,7 +298,12 @@ pub async fn youtube_status(
 
     Ok(YoutubeStatus {
         extractor,
-        auth: AuthStatus::new(&config, row.oauth.as_ref(), unix_now()),
+        auth: AuthStatus::new(
+            &config,
+            row.oauth.as_ref(),
+            unix_now(),
+            state.secret_key().is_some(),
+        ),
         provisioning: provisioning_status(state, &config, row.settings.ytdlp),
     })
 }
@@ -246,19 +339,17 @@ pub async fn set_provisioning(
     db: &LibraryDatabase,
     provisioning: Option<YtDlpProvisioning>,
 ) -> Result<ProvisioningStatus, YoutubeApiError> {
-    let row = get_youtube_config(db).await?.unwrap_or_default();
+    let row = get_youtube_config(db, state.secret_key())
+        .await?
+        .unwrap_or_default();
     let settings = YoutubeConfigLayer {
         ytdlp: provisioning.clone(),
         ..row.settings
     };
-    let config = resolve_config(
-        state.file_layer.clone(),
-        env_layer()?,
-        Some(settings.clone()),
-    )?;
+    let config = resolve_config(state.file_layer(), env_layer()?, Some(settings.clone()))?;
 
     state.provisioner.apply(&config.ytdlp).await?;
-    save_youtube_settings(db, &settings).await?;
+    save_youtube_settings(db, state.secret_key(), &settings).await?;
     if let Some(cache) = &state.stream_cache {
         cache.reset_outdated();
     }
@@ -293,6 +384,146 @@ pub async fn update_provisioning(
     Ok(outcome)
 }
 
+/// The sign-in of `profile`.
+async fn profile_auth(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+) -> Result<YoutubeAuth, YoutubeApiError> {
+    Ok(state.auths.get(profile, db).await?)
+}
+
+/// How requests are authenticated for `profile`.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::Auth`] if the settings can't be read or are invalid
+pub async fn get_auth(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+) -> Result<AuthStatus, YoutubeApiError> {
+    let auth = profile_auth(state, profile, db).await?;
+    auth.refresh().await?;
+    Ok(auth.status().await?)
+}
+
+/// Sets (or, with `None`, clears) `profile`'s auth mode.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::Auth`] if the mode's cookies aren't configured, or
+///   the setting can't be read or saved
+pub async fn set_auth_mode(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+    mode: Option<moosicbox_youtube_models::auth::AuthMode>,
+) -> Result<AuthStatus, YoutubeApiError> {
+    Ok(profile_auth(state, profile, db)
+        .await?
+        .set_mode(mode)
+        .await?)
+}
+
+/// Signs `profile` in with an uploaded Netscape `cookies.txt`.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::InvalidUpload`] if the file is too large or not UTF-8
+/// * [`YoutubeApiError::Auth`] if it isn't a jar that signs in to `YouTube`,
+///   or can't be saved
+pub async fn upload_cookies(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+    file: &[u8],
+) -> Result<AuthStatus, YoutubeApiError> {
+    if file.len() > MAX_COOKIES_SIZE {
+        return Err(YoutubeApiError::InvalidUpload);
+    }
+    let contents = std::str::from_utf8(file).map_err(|_| YoutubeApiError::InvalidUpload)?;
+    Ok(profile_auth(state, profile, db)
+        .await?
+        .submit_cookies(contents)
+        .await?)
+}
+
+/// Signs `profile` in with the cookies of a browser on the server's
+/// machine. `local` says whether the request came from that machine.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::NotLocal`] if it didn't (and remote requests aren't
+///   allowed)
+/// * [`YoutubeApiError::Auth`] if yt-dlp doesn't support the browser, can't
+///   read it, or its cookies don't sign in
+pub async fn set_browser_cookies(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+    browser: moosicbox_youtube_models::auth::BrowserCookies,
+    local: bool,
+) -> Result<AuthStatus, YoutubeApiError> {
+    if !local && !state.allow_remote_browser_cookies {
+        return Err(YoutubeApiError::NotLocal);
+    }
+    Ok(profile_auth(state, profile, db)
+        .await?
+        .set_browser_cookies(browser)
+        .await?)
+}
+
+/// Sets (or, with `None`, clears) `profile`'s PO-token setting.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::Auth`] if yt-dlp can't take it, or it can't be saved
+pub async fn set_po_token(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+    po_token: Option<moosicbox_youtube_models::auth::PoTokenConfig>,
+) -> Result<AuthStatus, YoutubeApiError> {
+    Ok(profile_auth(state, profile, db)
+        .await?
+        .set_po_token(po_token)
+        .await?)
+}
+
+/// Signs `profile` out: clears its auth mode, cookies, and OAuth tokens.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::Auth`] if they can't be cleared
+pub async fn logout(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+) -> Result<AuthStatus, YoutubeApiError> {
+    Ok(profile_auth(state, profile, db).await?.logout().await?)
+}
+
+/// Whether a request came from the server's own machine.
+///
+/// It did when its peer is a loopback address. Behind a reverse proxy on the
+/// same machine every request looks local; such a server should not expose
+/// browser cookies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalRequest(pub bool);
+
+impl actix_web::FromRequest for LocalRequest {
+    type Error = actix_web::Error;
+    type Future = std::future::Ready<Result<Self, actix_web::Error>>;
+
+    fn from_request(req: &HttpRequest, _: &mut actix_web::dev::Payload) -> Self::Future {
+        std::future::ready(Ok(Self(
+            req.peer_addr()
+                .is_some_and(|address| address.ip().is_loopback()),
+        )))
+    }
+}
+
 /// Binds the `/youtube` endpoints to `scope`. The server registers a
 /// [`YoutubeApiState`] as `web::Data`.
 #[must_use]
@@ -307,6 +538,12 @@ pub fn bind_services<
         .service(set_provisioning_endpoint)
         .service(clear_provisioning_endpoint)
         .service(update_provisioning_endpoint)
+        .service(get_auth_endpoint)
+        .service(set_auth_mode_endpoint)
+        .service(upload_cookies_endpoint)
+        .service(set_browser_cookies_endpoint)
+        .service(set_po_token_endpoint)
+        .service(logout_endpoint)
 }
 
 /// `OpenAPI` documentation for the `/youtube` endpoints.
@@ -320,8 +557,18 @@ pub fn bind_services<
         set_provisioning_endpoint,
         clear_provisioning_endpoint,
         update_provisioning_endpoint,
+        get_auth_endpoint,
+        set_auth_mode_endpoint,
+        upload_cookies_endpoint,
+        set_browser_cookies_endpoint,
+        set_po_token_endpoint,
+        logout_endpoint,
     ),
     components(schemas(
+        SetAuthModeRequest,
+        SetBrowserCookiesRequest,
+        SetPoTokenRequest,
+        moosicbox_youtube_models::auth::SignInMethod,
         YoutubeStatus,
         ProvisioningStatus,
         AuthStatus,
@@ -480,6 +727,201 @@ pub async fn update_provisioning_endpoint(
     Ok(Json(update_provisioning(&state, &db).await?))
 }
 
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        get,
+        path = "/auth",
+        description = "How requests to YouTube are authenticated",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (status = 200, description = "The auth state", body = AuthStatus),
+        )
+    )
+)]
+#[route("/auth", method = "GET")]
+/// `GET /auth`: [`get_auth`].
+///
+/// # Errors
+///
+/// * Whatever [`get_auth`] fails with
+pub async fn get_auth_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(get_auth(&state, &profile.0, &db).await?))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        put,
+        path = "/auth/mode",
+        description = "Set (or clear, with null) the profile's auth mode: ANONYMOUS, COOKIES, BROWSER_COOKIES, or OAUTH (experimental)",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        request_body = SetAuthModeRequest,
+        responses(
+            (status = 200, description = "The auth state", body = AuthStatus),
+            (status = 400, description = "The mode's cookies aren't configured"),
+        )
+    )
+)]
+#[route("/auth/mode", method = "PUT")]
+/// `PUT /auth/mode`: [`set_auth_mode`] with the body.
+///
+/// # Errors
+///
+/// * Whatever [`set_auth_mode`] fails with
+pub async fn set_auth_mode_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+    request: Json<SetAuthModeRequest>,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(
+        set_auth_mode(&state, &profile.0, &db, request.mode).await?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        post,
+        path = "/auth/cookies",
+        description = "Sign in with an uploaded Netscape cookies.txt (the request body) of a signed-in youtube.com tab",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        request_body(content = String, content_type = "text/plain"),
+        responses(
+            (status = 200, description = "Signed in", body = AuthStatus),
+            (status = 400, description = "The file isn't a cookies.txt that signs in to YouTube"),
+        )
+    )
+)]
+#[route("/auth/cookies", method = "POST")]
+/// `POST /auth/cookies`: [`upload_cookies`] with the body.
+///
+/// # Errors
+///
+/// * Whatever [`upload_cookies`] fails with
+pub async fn upload_cookies_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+    body: web::Bytes,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(upload_cookies(&state, &profile.0, &db, &body).await?))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        put,
+        path = "/auth/browser-cookies",
+        description = "Sign in with the cookies yt-dlp reads from a browser profile on the server's machine (only from that machine)",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        request_body = SetBrowserCookiesRequest,
+        responses(
+            (status = 200, description = "Signed in", body = AuthStatus),
+            (status = 400, description = "yt-dlp doesn't support the browser, can't read it, or its cookies don't sign in"),
+            (status = 403, description = "The request isn't from the server's machine"),
+        )
+    )
+)]
+#[route("/auth/browser-cookies", method = "PUT")]
+/// `PUT /auth/browser-cookies`: [`set_browser_cookies`] with the body.
+///
+/// # Errors
+///
+/// * Whatever [`set_browser_cookies`] fails with
+pub async fn set_browser_cookies_endpoint(
+    local: LocalRequest,
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+    request: Json<SetBrowserCookiesRequest>,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(
+        set_browser_cookies(
+            &state,
+            &profile.0,
+            &db,
+            request.into_inner().browser,
+            local.0,
+        )
+        .await?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        put,
+        path = "/auth/po-token",
+        description = "Set (or clear, with null) the PO-token setting: NONE, STATIC:<token>, or PROVIDER_URL:<url>",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        request_body = SetPoTokenRequest,
+        responses(
+            (status = 200, description = "The auth state", body = AuthStatus),
+            (status = 400, description = "yt-dlp can't take the setting"),
+        )
+    )
+)]
+#[route("/auth/po-token", method = "PUT")]
+/// `PUT /auth/po-token`: [`set_po_token`] with the body.
+///
+/// # Errors
+///
+/// * Whatever [`set_po_token`] fails with
+pub async fn set_po_token_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+    request: Json<SetPoTokenRequest>,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(
+        set_po_token(&state, &profile.0, &db, request.into_inner().po_token).await?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        delete,
+        path = "/auth",
+        description = "Sign out: clear the profile's auth mode, cookies, and OAuth tokens",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (status = 200, description = "Signed out", body = AuthStatus),
+        )
+    )
+)]
+#[route("/auth", method = "DELETE")]
+/// `DELETE /auth`: [`logout`].
+///
+/// # Errors
+///
+/// * Whatever [`logout`] fails with
+pub async fn logout_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(logout(&state, &profile.0, &db).await?))
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -488,6 +930,7 @@ mod tests {
     use crate::extract::ytdlp::provision::{FetchError, checksum::ChecksumsError};
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn errors_map_to_statuses() {
         let cases: Vec<(YoutubeApiError, StatusCode)> = vec![
             (
@@ -565,6 +1008,32 @@ mod tests {
                 .into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
+            (YoutubeApiError::NotLocal, StatusCode::FORBIDDEN),
+            (YoutubeApiError::InvalidUpload, StatusCode::BAD_REQUEST),
+            (
+                YoutubeAuthError::NotSignedIn.into(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                YoutubeAuthError::BrowserCookies("unreadable".into()).into(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                YoutubeAuthError::OAuth(crate::auth::oauth::OAuthError::Status { status: 503 })
+                    .into(),
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                YoutubeAuthError::Gone.into(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                YoutubeAuthError::Read(GetYoutubeConfigError::Sealed(
+                    crate::secrets::SealError::KeyMissing { column: "cookies" },
+                ))
+                .into(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
         ];
         for (error, status) in cases {
             assert_eq!(error.status_code(), status, "{error}");
@@ -585,13 +1054,28 @@ mod tests {
             ("/provisioning", "put"),
             ("/provisioning", "delete"),
             ("/provisioning/update", "post"),
+            ("/auth", "get"),
+            ("/auth", "delete"),
+            ("/auth/mode", "put"),
+            ("/auth/cookies", "post"),
+            ("/auth/browser-cookies", "put"),
+            ("/auth/po-token", "put"),
         ] {
             assert!(
                 api["paths"][path].get(method).is_some(),
                 "{method} {path} missing"
             );
         }
-        for schema in ["YoutubeStatus", "ProvisioningStatus", "UpdateOutcome"] {
+        for schema in [
+            "YoutubeStatus",
+            "ProvisioningStatus",
+            "UpdateOutcome",
+            "AuthStatus",
+            "SetAuthModeRequest",
+            "SetBrowserCookiesRequest",
+            "SetPoTokenRequest",
+            "SignInMethod",
+        ] {
             assert!(
                 api["components"]["schemas"].get(schema).is_some(),
                 "{schema} missing"

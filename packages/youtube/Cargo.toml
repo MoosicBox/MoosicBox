@@ -14,30 +14,35 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
+moosicbox_api_auth       = { workspace = true, optional = true, features = ["auth-poll", "auth-secret"] }
 moosicbox_date_utils     = { workspace = true, features = ["chrono"] }
 moosicbox_json_utils     = { workspace = true, optional = true, features = ["database"] }
 moosicbox_media_models   = { workspace = true }
 moosicbox_music_models   = { workspace = true }
 moosicbox_paging         = { workspace = true }
+moosicbox_profiles       = { workspace = true, optional = true, features = ["api"] }
 moosicbox_video_models   = { workspace = true }
 moosicbox_youtube_models = { workspace = true }
 switchy_async            = { workspace = true, features = ["sync", "time", "tokio"] }
 switchy_database         = { workspace = true, optional = true }
 switchy_env              = { workspace = true, features = ["std"] }
 switchy_http             = { workspace = true, features = ["json", "reqwest"] }
+switchy_random           = { workspace = true, optional = true }
 switchy_time             = { workspace = true, features = ["std"] }
 
-actix-web   = { workspace = true, optional = true }
-async-trait = { workspace = true }
-hex         = { workspace = true }
-log         = { workspace = true }
-serde       = { workspace = true, optional = true, features = ["derive", "std"] }
-serde_json  = { workspace = true, features = ["std"] }
-sha1        = { workspace = true }
-sha2        = { workspace = true, optional = true }
-tempfile    = { workspace = true, optional = true }
-thiserror   = { workspace = true, features = ["std"] }
-utoipa      = { workspace = true, optional = true }
+actix-web        = { workspace = true, optional = true }
+async-trait      = { workspace = true }
+base64           = { workspace = true, optional = true }
+chacha20poly1305 = { workspace = true, optional = true, features = ["alloc"] }
+hex              = { workspace = true }
+log              = { workspace = true }
+serde            = { workspace = true, optional = true, features = ["derive", "std"] }
+serde_json       = { workspace = true, features = ["std"] }
+sha1             = { workspace = true }
+sha2             = { workspace = true, optional = true }
+tempfile         = { workspace = true, optional = true }
+thiserror        = { workspace = true, features = ["std"] }
+utoipa           = { workspace = true, optional = true }
 
 [dev-dependencies]
 actix-web                   = { workspace = true }
@@ -66,6 +71,14 @@ name              = "youtube_api"
 required-features = ["api"]
 
 [[test]]
+name              = "youtube_auth"
+required-features = ["db"]
+
+[[test]]
+name              = "auth_live"
+required-features = ["db", "ytdlp"]
+
+[[test]]
 name              = "ytdlp_live"
 required-features = ["ytdlp"]
 
@@ -73,24 +86,42 @@ required-features = ["ytdlp"]
 default = ["api", "db", "openapi", "ytdlp"]
 
 fail-on-warnings = [
+    "moosicbox_api_auth?/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_json_utils?/fail-on-warnings",
     "moosicbox_media_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
+    "moosicbox_profiles?/fail-on-warnings",
     "moosicbox_video_models/fail-on-warnings",
     "moosicbox_youtube_models/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database?/fail-on-warnings",
     "switchy_env/fail-on-warnings",
     "switchy_http/fail-on-warnings",
+    "switchy_random?/fail-on-warnings",
     "switchy_time/fail-on-warnings",
 ]
 
 # The `/youtube` HTTP endpoints
-api = ["db", "dep:actix-web", "switchy_database/api", "ytdlp"]
-# Settings and credentials in the profile database (`youtube_config`)
-db = ["dep:moosicbox_json_utils", "dep:serde", "dep:switchy_database"]
+api = [
+    "db",
+    "dep:actix-web",
+    "dep:moosicbox_profiles",
+    "switchy_database/api",
+    "ytdlp",
+]
+# Settings and credentials in the profile database (`youtube_config`),
+# encrypted at rest, and the sign-in modes (`moosicbox_api_auth`)
+db = [
+    "dep:base64",
+    "dep:chacha20poly1305",
+    "dep:moosicbox_api_auth",
+    "dep:moosicbox_json_utils",
+    "dep:serde",
+    "dep:switchy_database",
+    "dep:switchy_random",
+]
 # `utoipa` schemas
 openapi = ["dep:utoipa", "moosicbox_youtube_models/openapi"]
 # The yt-dlp stream extractor backend

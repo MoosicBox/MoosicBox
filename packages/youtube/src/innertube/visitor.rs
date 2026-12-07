@@ -91,9 +91,8 @@ impl LibraryVisitorDataStore {
 #[async_trait]
 impl VisitorDataStore for LibraryVisitorDataStore {
     async fn load(&self) -> Result<Option<String>, VisitorDataStoreError> {
-        crate::db::get_youtube_config(&self.db)
+        crate::db::get_youtube_visitor_data(&self.db)
             .await
-            .map(|row| row.and_then(|row| row.visitor_data))
             .map_err(|e| VisitorDataStoreError(e.to_string()))
     }
 
@@ -137,13 +136,31 @@ mod tests {
             Some("CgtGSVhUVVJFLVZJU0lUT1Io".into())
         );
         assert_eq!(
-            crate::db::get_youtube_config(&db)
+            crate::db::get_youtube_config(&db, None)
                 .await
                 .unwrap()
                 .unwrap()
                 .visitor_data
                 .as_deref(),
             Some("CgtGSVhUVVJFLVZJU0lUT1Io")
+        );
+
+        // Credentials that don't open (sealed with a key the store doesn't
+        // have) don't keep the visitor id from loading
+        crate::db::save_youtube_cookies(
+            &db,
+            Some(&crate::secrets::SecretKey::from_bytes([3; 32])),
+            None,
+            Some(&moosicbox_youtube_models::auth::CookieSource::Netscape {
+                contents: "jar".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(crate::db::get_youtube_config(&db, None).await.is_err());
+        assert_eq!(
+            store.load().await.unwrap(),
+            Some("CgtGSVhUVVJFLVZJU0lUT1Io".into())
         );
     }
 

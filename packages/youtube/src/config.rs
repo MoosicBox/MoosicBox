@@ -47,20 +47,21 @@ pub enum LoadYoutubeConfigError {
 
 /// Loads the profile's effective settings: `file` (the config file's
 /// `services.youtube` object, if any), then the environment, then the
-/// settings stored in `db`.
+/// settings stored in `db` (sealed credentials opened with `key`).
 ///
 /// # Errors
 ///
 /// * If a `YOUTUBE_*` variable is invalid
-/// * If the stored settings can't be read
+/// * If the stored settings can't be read, or a sealed credential opened
 /// * If the merged settings are invalid
 #[cfg(feature = "db")]
 pub async fn load_config(
     db: &switchy_database::profiles::LibraryDatabase,
+    key: Option<&crate::secrets::SecretKey>,
     file: Option<YoutubeConfigLayer>,
 ) -> Result<YoutubeConfig, LoadYoutubeConfigError> {
     let env = env_layer()?;
-    let stored = crate::db::get_youtube_settings(db).await?;
+    let stored = crate::db::get_youtube_settings(db, key).await?;
 
     Ok(resolve_config(file, env, Some(stored))?)
 }
@@ -216,7 +217,7 @@ mod tests {
             };
 
             // Nothing stored yet: the file and the environment
-            let config = load_config(&db, Some(file.clone())).await.unwrap();
+            let config = load_config(&db, None, Some(file.clone())).await.unwrap();
             assert_eq!(config.auth_mode, AuthMode::Cookies);
             assert_eq!(
                 config.active_cookies(),
@@ -235,6 +236,7 @@ mod tests {
             // The profile's own settings win
             crate::db::save_youtube_settings(
                 &db,
+                None,
                 &YoutubeConfigLayer {
                     auth_mode: Some(AuthMode::Anonymous),
                     max_retries: Some(0),
@@ -243,7 +245,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let config = load_config(&db, Some(file)).await.unwrap();
+            let config = load_config(&db, None, Some(file)).await.unwrap();
             assert_eq!(config.auth_mode, AuthMode::Anonymous);
             assert_eq!(config.active_cookies(), None);
             assert_eq!(config.pacing.max_retries, 0);
@@ -258,7 +260,7 @@ mod tests {
             {
                 let _env = EnvGuard::set(&[(env::YTDLP, "PATH")]);
                 assert!(matches!(
-                    load_config(&db, None).await,
+                    load_config(&db, None, None).await,
                     Err(LoadYoutubeConfigError::Config(
                         YoutubeConfigError::InvalidValue { .. }
                     ))
@@ -270,6 +272,7 @@ mod tests {
             // Invalid merged settings
             crate::db::save_youtube_settings(
                 &db,
+                None,
                 &YoutubeConfigLayer {
                     auth_mode: Some(AuthMode::BrowserCookies),
                     ..Default::default()
@@ -278,7 +281,7 @@ mod tests {
             .await
             .unwrap();
             assert!(matches!(
-                load_config(&db, None).await,
+                load_config(&db, None, None).await,
                 Err(LoadYoutubeConfigError::Config(
                     YoutubeConfigError::MissingCookies { .. }
                 ))
@@ -291,7 +294,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(matches!(
-                load_config(&db, None).await,
+                load_config(&db, None, None).await,
                 Err(LoadYoutubeConfigError::Database(_))
             ));
         }

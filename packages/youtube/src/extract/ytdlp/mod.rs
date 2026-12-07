@@ -123,18 +123,13 @@ pub fn extract_args(
         ));
     }
     let mut provider = None;
+    context
+        .po_token
+        .check()
+        .map_err(|error| ExtractError::InvalidSetting(error.0.to_string()))?;
     match &context.po_token {
         PoTokenConfig::None => {}
         PoTokenConfig::Static(token) => {
-            if token.is_empty()
-                || token
-                    .chars()
-                    .any(|c| c.is_whitespace() || matches!(c, ';' | ',' | ':'))
-            {
-                return Err(ExtractError::InvalidSetting(
-                    "the static PO token has characters yt-dlp can't take".into(),
-                ));
-            }
             if has_po_token_context(token) {
                 youtube.push(format!("po_token={token}"));
             } else {
@@ -142,12 +137,6 @@ pub fn extract_args(
             }
         }
         PoTokenConfig::ProviderUrl(url) => {
-            let url = url.as_str();
-            if url.contains(';') || url.contains(',') {
-                return Err(ExtractError::InvalidSetting(
-                    "the PO token provider URL can't contain ';' or ','".into(),
-                ));
-            }
             provider = Some(format!("youtubepot-bgutilhttp:base_url={url}"));
         }
     }

@@ -1,12 +1,14 @@
-//! What the `/youtube/status` and `/youtube/provisioning` endpoints report.
+//! What the `/youtube/status`, `/youtube/provisioning`, and `/youtube/auth`
+//! endpoints report, and the `/youtube/auth` request bodies.
 //!
 //! Whether the stream extractor can run, where its binary comes from, and
-//! how requests are authenticated. Nothing here carries a cookie or token.
+//! how requests are authenticated. Nothing reported carries a cookie or
+//! token.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    auth::{AuthMode, CookieSource, OAuthTokens, PoTokenConfig},
+    auth::{AuthMode, BrowserCookies, CookieSource, OAuthTokens, PoTokenConfig, SignInMethod},
     config::YoutubeConfig,
     extract::ExtractorStatus,
     ytdlp::{ManagedInstall, YtDlpProvisioning},
@@ -123,20 +125,79 @@ pub struct AuthStatus {
     pub oauth: Option<OAuthStatus>,
     /// The PO-token setting's kind
     pub po_token: PoTokenKind,
+    /// How the settings UI signs in for the mode
+    pub sign_in: SignInMethod,
+    /// Whether the mode is experimental (OAuth, which Google may block)
+    pub experimental: bool,
+    /// Whether stored cookies and tokens are encrypted at rest (the server
+    /// has a secret key)
+    pub credentials_encrypted: bool,
 }
 
 impl AuthStatus {
     /// The auth state of `config` with the stored OAuth `tokens`, at `now`
-    /// (seconds since the Unix epoch).
+    /// (seconds since the Unix epoch). `credentials_encrypted` says whether
+    /// stored credentials are encrypted at rest.
     #[must_use]
-    pub fn new(config: &YoutubeConfig, tokens: Option<&OAuthTokens>, now: u64) -> Self {
+    pub fn new(
+        config: &YoutubeConfig,
+        tokens: Option<&OAuthTokens>,
+        now: u64,
+        credentials_encrypted: bool,
+    ) -> Self {
         Self {
             mode: config.auth_mode,
             cookies: config.cookies.as_ref().map(CookieKind::from),
             cookies_active: config.active_cookies().is_some(),
             oauth: tokens.map(|tokens| OAuthStatus::new(tokens, now)),
             po_token: PoTokenKind::from(&config.po_token),
+            sign_in: config.auth_mode.sign_in_method(),
+            experimental: config.auth_mode.is_experimental(),
+            credentials_encrypted,
         }
+    }
+}
+
+/// The body of `PUT /youtube/auth/mode`: the profile's auth mode, or `null`
+/// to clear it (the config file, the environment, or the cookie source then
+/// decides).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SetAuthModeRequest {
+    /// The auth mode
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub mode: Option<AuthMode>,
+}
+
+/// The body of `PUT /youtube/auth/browser-cookies`: the browser profile yt-dlp
+/// reads cookies from, in its `BROWSER[+KEYRING][:PROFILE][::CONTAINER]` form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SetBrowserCookiesRequest {
+    /// The browser profile
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub browser: BrowserCookies,
+}
+
+/// The body of `PUT /youtube/auth/po-token`: `NONE`, `STATIC:<token>`,
+/// `PROVIDER_URL:<url>`, or `null` to clear the profile's setting.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SetPoTokenRequest {
+    /// The PO-token setting
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub po_token: Option<PoTokenConfig>,
+}
+
+impl std::fmt::Debug for SetPoTokenRequest {
+    /// Never prints a static token (see [`PoTokenConfig`]'s `Debug`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetPoTokenRequest")
+            .field("po_token", &self.po_token)
+            .finish()
     }
 }
 
@@ -183,7 +244,7 @@ mod tests {
             ..YoutubeConfigLayer::default()
         })
         .unwrap();
-        let status = AuthStatus::new(&config, Some(&tokens(Some(100), true)), 150);
+        let status = AuthStatus::new(&config, Some(&tokens(Some(100), true)), 150, true);
 
         assert_eq!(
             status,
@@ -197,6 +258,9 @@ mod tests {
                     refreshable: true,
                 }),
                 po_token: PoTokenKind::Static,
+                sign_in: SignInMethod::Secret,
+                experimental: false,
+                credentials_encrypted: true,
             }
         );
         let json = serde_json::to_string(&status).unwrap();
@@ -209,6 +273,9 @@ mod tests {
                 "cookiesActive": true,
                 "oauth": {"expiresAt": 100, "expired": true, "refreshable": true},
                 "poToken": "STATIC",
+                "signIn": "SECRET",
+                "experimental": false,
+                "credentialsEncrypted": true,
             })
         );
         assert_eq!(serde_json::from_str::<AuthStatus>(&json).unwrap(), status);
@@ -227,7 +294,7 @@ mod tests {
             ..YoutubeConfigLayer::default()
         })
         .unwrap();
-        let status = AuthStatus::new(&config, Some(&tokens(None, false)), 150);
+        let status = AuthStatus::new(&config, Some(&tokens(None, false)), 150, false);
         assert_eq!(status.mode, AuthMode::Anonymous);
         assert_eq!(status.cookies, Some(CookieKind::File));
         assert!(!status.cookies_active);
@@ -241,7 +308,11 @@ mod tests {
         );
         assert_eq!(status.po_token, PoTokenKind::ProviderUrl);
 
-        let anonymous = AuthStatus::new(&YoutubeConfig::default(), None, 0);
+        assert!(!status.credentials_encrypted);
+
+        let anonymous = AuthStatus::new(&YoutubeConfig::default(), None, 0, false);
+        assert_eq!(anonymous.sign_in, SignInMethod::Secret);
+        assert!(!anonymous.experimental);
         assert_eq!(anonymous.cookies, None);
         assert_eq!(anonymous.oauth, None);
         assert_eq!(anonymous.po_token, PoTokenKind::None);
@@ -251,6 +322,68 @@ mod tests {
             }),
             CookieKind::Browser
         );
+    }
+
+    #[test]
+    fn oauth_is_signed_in_by_poll_and_flagged_experimental() {
+        let config = YoutubeConfig::from_layer(crate::config::YoutubeConfigLayer {
+            auth_mode: Some(AuthMode::OAuth),
+            ..Default::default()
+        })
+        .unwrap();
+        let status = AuthStatus::new(&config, None, 0, true);
+        assert_eq!(status.sign_in, SignInMethod::Poll);
+        assert!(status.experimental);
+
+        let config = YoutubeConfig::from_layer(crate::config::YoutubeConfigLayer {
+            cookies: Some(CookieSource::Browser {
+                browser: BrowserCookies::new("firefox"),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        let status = AuthStatus::new(&config, None, 0, true);
+        assert_eq!(status.mode, AuthMode::BrowserCookies);
+        assert_eq!(status.sign_in, SignInMethod::None);
+        assert!(!status.experimental);
+    }
+
+    #[test]
+    fn auth_requests_parse() {
+        assert_eq!(
+            serde_json::from_str::<SetAuthModeRequest>(r#"{"mode":"OAUTH"}"#).unwrap(),
+            SetAuthModeRequest {
+                mode: Some(AuthMode::OAuth)
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<SetAuthModeRequest>(r#"{"mode":null}"#).unwrap(),
+            SetAuthModeRequest { mode: None }
+        );
+        assert!(serde_json::from_str::<SetAuthModeRequest>(r#"{"mode":"PASSWORD"}"#).is_err());
+
+        assert_eq!(
+            serde_json::from_str::<SetBrowserCookiesRequest>(r#"{"browser":"Firefox:default"}"#)
+                .unwrap()
+                .browser,
+            "firefox:default".parse::<BrowserCookies>().unwrap()
+        );
+        assert!(serde_json::from_str::<SetBrowserCookiesRequest>(r#"{"browser":""}"#).is_err());
+
+        let request: SetPoTokenRequest =
+            serde_json::from_str(r#"{"poToken":"STATIC:secret-token"}"#).unwrap();
+        assert_eq!(
+            request.po_token,
+            Some(PoTokenConfig::Static("secret-token".into()))
+        );
+        assert!(!format!("{request:?}").contains("secret-token"));
+        assert_eq!(
+            serde_json::from_str::<SetPoTokenRequest>(r#"{"poToken":null}"#)
+                .unwrap()
+                .po_token,
+            None
+        );
+        assert!(serde_json::from_str::<SetPoTokenRequest>(r#"{"poToken":"bad"}"#).is_err());
     }
 
     #[test]

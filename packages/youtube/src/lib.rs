@@ -26,6 +26,15 @@
 //! checksum-verified download that updates itself
 //! (`extract::ytdlp::provision`).
 //!
+//! # Auth
+//!
+//! [`auth::YoutubeAuth`] signs a profile in as its auth mode says: anonymous,
+//! a pasted or uploaded `cookies.txt` (the shared `Secret` form), cookies
+//! yt-dlp reads from a local browser, or the experimental OAuth device flow
+//! (`Poll`). It exposes the mode's `moosicbox_api_auth::ApiAuth`, gives
+//! `InnerTube` requests their credentials, and keeps cookies and tokens
+//! encrypted at rest with the server's secret key ([`secrets`]).
+//!
 //! # Configuration
 //!
 //! Settings ([`YoutubeConfig`]) layer the config file, the environment
@@ -36,8 +45,10 @@
 //! # Features
 //!
 //! * `api` - The `/youtube` HTTP endpoints (`api::bind_services`: extractor
-//!   status and yt-dlp provisioning); needs `db` and `ytdlp`
+//!   status, yt-dlp provisioning, and signing in and out); needs `db` and
+//!   `ytdlp`
 //! * `db` - Settings and credentials persisted in the profile database
+//!   (encrypted at rest), and the auth modes (`auth`)
 //! * `openapi` - `utoipa` schemas
 //! * `ytdlp` - The yt-dlp stream extractor backend
 
@@ -55,6 +66,9 @@ pub use moosicbox_youtube_models::config::{YoutubeConfig, YoutubeConfigLayer};
 #[cfg(feature = "api")]
 pub mod api;
 
+#[cfg(feature = "db")]
+pub mod auth;
+
 pub mod config;
 
 #[cfg(feature = "db")]
@@ -63,6 +77,9 @@ pub mod db;
 pub mod extract;
 
 pub mod innertube;
+
+#[cfg(feature = "db")]
+pub mod secrets;
 
 /// The API source of `YouTube` videos, channels, and playlists: id `Youtube`,
 /// shown as `YouTube`.

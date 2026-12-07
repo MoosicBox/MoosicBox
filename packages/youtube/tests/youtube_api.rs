@@ -1,7 +1,9 @@
 //! The `/youtube` endpoints over actix: the status (extractor, provisioning,
-//! auth, the stream cache's outdated flag) and getting, setting, clearing,
-//! and updating the yt-dlp provisioning against a fake release server, with
-//! the settings in a sqlite profile database. The "binaries" are shell
+//! auth, the stream cache's outdated flag), getting, setting, clearing, and
+//! updating the yt-dlp provisioning against a fake release server, and the
+//! auth endpoints (cookie upload, modes, browser cookies from the server's
+//! machine only, the PO token, sign-out), with the settings in a sqlite
+//! profile database. The "binaries" are shell
 //! scripts, so this is Unix only.
 
 #![cfg(unix)]
@@ -17,6 +19,7 @@ use std::{
 
 use actix_web::{App, http::StatusCode, test, web};
 use async_trait::async_trait;
+use moosicbox_api_auth::AuthState;
 use moosicbox_youtube::{
     api::{YoutubeApiState, bind_services},
     db::{get_youtube_settings, save_youtube_oauth_tokens, save_youtube_settings},
@@ -27,6 +30,8 @@ use moosicbox_youtube::{
             checksum::sha256,
         },
     },
+    innertube::auth::Credentials,
+    secrets::SecretKey,
 };
 use moosicbox_youtube_models::{
     auth::{CookieSource, OAuthTokens},
@@ -218,6 +223,7 @@ async fn the_status_reports_the_extractor_provisioning_and_auth() {
     let (file, path) = setup.file_layer("deno-2.9.8");
     save_youtube_settings(
         &setup.db,
+        None,
         &YoutubeConfigLayer {
             cookies: Some(CookieSource::Netscape {
                 contents: "# Netscape HTTP Cookie File\nsecret".into(),
@@ -229,6 +235,7 @@ async fn the_status_reports_the_extractor_provisioning_and_auth() {
     .unwrap();
     save_youtube_oauth_tokens(
         &setup.db,
+        None,
         Some(&OAuthTokens {
             access_token: "secret-access".into(),
             refresh_token: None,
@@ -269,6 +276,9 @@ async fn the_status_reports_the_extractor_provisioning_and_auth() {
                 "cookiesActive": true,
                 "oauth": {"expiresAt": 1_700_000_100, "expired": false, "refreshable": false},
                 "poToken": "NONE",
+                "signIn": "SECRET",
+                "experimental": false,
+                "credentialsEncrypted": false,
             },
         })
     );
@@ -359,6 +369,7 @@ async fn the_status_reports_what_is_missing_or_outdated() {
     // Invalid stored settings are a bad request.
     save_youtube_settings(
         &setup.db,
+        None,
         &YoutubeConfigLayer {
             extract_timeout_secs: Some(0),
             ..YoutubeConfigLayer::default()
@@ -417,7 +428,7 @@ async fn provisioning_is_set_updated_and_cleared() {
     assert_eq!(body["managed"]["asset"], "yt-dlp_linux");
     assert_eq!(body["autoUpdating"], true);
     assert_eq!(
-        get_youtube_settings(&setup.db).await.unwrap().ytdlp,
+        get_youtube_settings(&setup.db, None).await.unwrap().ytdlp,
         Some(YtDlpProvisioning::managed(ReleaseChannel::Stable))
     );
     assert!(binary.is_file());
@@ -463,7 +474,10 @@ async fn provisioning_is_set_updated_and_cleared() {
         json!({"type": "PATH", "path": path.display().to_string()})
     );
     assert_eq!(body["profileSetting"], Value::Null);
-    assert_eq!(get_youtube_settings(&setup.db).await.unwrap().ytdlp, None);
+    assert_eq!(
+        get_youtube_settings(&setup.db, None).await.unwrap().ytdlp,
+        None
+    );
 
     // Not managed: nothing to update.
     let (status, body) = setup
@@ -505,6 +519,7 @@ async fn rejected_provisioning_is_not_saved() {
     };
     save_youtube_settings(
         &setup.db,
+        None,
         &YoutubeConfigLayer {
             ytdlp: Some(explicit.clone()),
             ..YoutubeConfigLayer::default()
@@ -582,7 +597,7 @@ async fn rejected_provisioning_is_not_saved() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
     assert_eq!(
-        get_youtube_settings(&setup.db).await.unwrap().ytdlp,
+        get_youtube_settings(&setup.db, None).await.unwrap().ytdlp,
         Some(explicit)
     );
 }
@@ -607,4 +622,254 @@ async fn requests_need_a_known_profile() {
         let response = test::call_service(&app, request.to_request()).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
+}
+
+/// A jar signed in to YouTube.
+const SIGNED_IN_JAR: &str = "# Netscape HTTP Cookie File\n\
+     .youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tsecret-sapisid\n";
+
+/// A stand-in yt-dlp that exports a signed-in jar for `--cookies-from-browser
+/// firefox` (to its `--cookies` file) and fails for other browsers, as yt-dlp
+/// does without a URL.
+fn browser_script() -> Vec<u8> {
+    b"#!/bin/sh\n\
+      if [ \"$1\" = \"--version\" ]; then echo 2026.11.23; exit 0; fi\n\
+      out=''; browser=''; prev=''\n\
+      for arg in \"$@\"; do\n\
+        [ \"$prev\" = \"--cookies\" ] && out=\"$arg\"\n\
+        [ \"$prev\" = \"--cookies-from-browser\" ] && browser=\"$arg\"\n\
+        prev=\"$arg\"\n\
+      done\n\
+      if [ \"$browser\" != \"firefox\" ]; then\n\
+        echo \"ERROR: could not find $browser cookies database\" >&2; exit 1\n\
+      fi\n\
+      printf '# Netscape HTTP Cookie File\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t1900000000\\tSAPISID\\tsecret-browser\\n' > \"$out\"\n\
+      echo 'yt-dlp: error: You must provide at least one URL.' >&2\n\
+      exit 2\n"
+        .to_vec()
+}
+
+#[actix_web::test]
+async fn the_auth_endpoints_sign_in_and_out() {
+    let setup = Setup::new("youtube-api-auth").await;
+    let state = YoutubeApiState::new(setup.provisioner.clone())
+        .with_secret_key(Some(SecretKey::from_bytes([7; 32])));
+
+    let (status, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/auth"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "ANONYMOUS");
+    assert_eq!(body["signIn"], "SECRET");
+    assert_eq!(body["credentialsEncrypted"], true);
+
+    // Upload a cookies.txt
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::post()
+                .uri("/youtube/auth/cookies")
+                .insert_header(("Content-Type", "text/plain"))
+                .set_payload(SIGNED_IN_JAR),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "COOKIES");
+    assert_eq!(body["cookies"], "NETSCAPE");
+    assert_eq!(body["cookiesActive"], true);
+    assert!(!body.to_string().contains("secret"), "{body}");
+    // The provider's sign-in (shared through the state) sees it
+    let auth = state.auths().get(&setup.profile, &setup.db).await.unwrap();
+    assert_eq!(auth.api_auth().state(), AuthState::Authenticated);
+    // Stored encrypted
+    assert!(
+        get_youtube_settings(&setup.db, None)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("encrypted")
+    );
+
+    // The status reports it too
+    let (_, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/status"))
+        .await;
+    assert_eq!(body["auth"]["mode"], "COOKIES");
+    assert_eq!(body["auth"]["credentialsEncrypted"], true);
+
+    // Files that don't sign in, aren't jars, or aren't text
+    for payload in [
+        b".youtube.com\tTRUE\t/\tTRUE\t1900000000\tPREF\tx\n".to_vec(),
+        b"not a jar".to_vec(),
+        vec![0xff, 0xfe, 0x00],
+        vec![b'#'; 256 * 1024 + 1],
+    ] {
+        let (status, body) = setup
+            .call(
+                &state,
+                test::TestRequest::post()
+                    .uri("/youtube/auth/cookies")
+                    .set_payload(payload),
+            )
+            .await;
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::PAYLOAD_TOO_LARGE,
+            "{status} {body}"
+        );
+    }
+
+    // The PO token
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::put()
+                .uri("/youtube/auth/po-token")
+                .set_json(json!({"poToken": "STATIC:secret-token"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["poToken"], "STATIC");
+    assert!(!body.to_string().contains("secret-token"));
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::put()
+                .uri("/youtube/auth/po-token")
+                .set_json(json!({"poToken": "STATIC:a;b"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::put()
+                .uri("/youtube/auth/po-token")
+                .set_json(json!({"poToken": null})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["poToken"], "NONE");
+
+    // OAuth: the device flow, experimental
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::put()
+                .uri("/youtube/auth/mode")
+                .set_json(json!({"mode": "OAUTH"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["signIn"], "POLL");
+    assert_eq!(body["experimental"], true);
+    assert!(auth.api_auth().as_poll().is_some());
+
+    // Back to the jar, which was kept
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::put()
+                .uri("/youtube/auth/mode")
+                .set_json(json!({"mode": null})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "COOKIES");
+
+    // Browser cookies mode needs a browser
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::put()
+                .uri("/youtube/auth/mode")
+                .set_json(json!({"mode": "BROWSER_COOKIES"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("browser"),
+        "{body}"
+    );
+
+    // Sign out
+    let (status, body) = setup
+        .call(&state, test::TestRequest::delete().uri("/youtube/auth"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "ANONYMOUS");
+    assert_eq!(body["cookies"], Value::Null);
+    assert_eq!(auth.api_auth().state(), AuthState::NotConfigured);
+}
+
+#[actix_web::test]
+async fn browser_cookies_are_only_set_from_the_servers_machine() {
+    let setup = Setup::new("youtube-api-browser").await;
+    let path = write_script(setup.dir.path(), "browser-yt-dlp", &browser_script());
+    let state =
+        YoutubeApiState::new(setup.provisioner.clone()).with_file_layer(Some(YoutubeConfigLayer {
+            ytdlp: Some(YtDlpProvisioning::Path { path }),
+            ..YoutubeConfigLayer::default()
+        }));
+    let local: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let remote: std::net::SocketAddr = "192.168.1.20:50000".parse().unwrap();
+    let put = |browser: &str, peer: Option<std::net::SocketAddr>| {
+        let request = test::TestRequest::put()
+            .uri("/youtube/auth/browser-cookies")
+            .set_json(json!({"browser": browser}));
+        match peer {
+            Some(peer) => request.peer_addr(peer),
+            None => request,
+        }
+    };
+
+    // From another machine (or an unknown peer): refused
+    for peer in [Some(remote), None] {
+        let (status, body) = setup.call(&state, put("firefox", peer)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+
+    // Unsupported, or not readable
+    let (status, body) = setup.call(&state, put("netscape", Some(local))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("firefox"),
+        "{body}"
+    );
+    let (status, body) = setup.call(&state, put("chrome", Some(local))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not find chrome cookies database"),
+        "{body}"
+    );
+    assert_eq!(
+        get_youtube_settings(&setup.db, None).await.unwrap().cookies,
+        None
+    );
+
+    // From the server's machine: yt-dlp reads the browser
+    let (status, body) = setup.call(&state, put("firefox", Some(local))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "BROWSER_COOKIES");
+    assert_eq!(body["signIn"], "NONE");
+    assert_eq!(body["cookies"], "BROWSER");
+    assert_eq!(
+        get_youtube_settings(&setup.db, None).await.unwrap().cookies,
+        Some(CookieSource::Browser {
+            browser: "firefox".parse().unwrap(),
+        })
+    );
+    // InnerTube signs in with the exported jar
+    let auth = state.auths().get(&setup.profile, &setup.db).await.unwrap();
+    let Credentials::Cookies(jar) = auth.innertube_credentials().await.unwrap() else {
+        panic!("not cookies");
+    };
+    assert!(jar.is_signed_in(1_700_000_000));
+
+    // A server that allows it takes remote requests too
+    let open = state.clone().allow_remote_browser_cookies(true);
+    let (status, body) = setup.call(&open, put("firefox", Some(remote))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

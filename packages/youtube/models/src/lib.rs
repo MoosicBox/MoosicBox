@@ -20,6 +20,8 @@
 //!   the extractor's status
 //! * [`ytdlp::ManagedInstall`], [`ytdlp::UpdateOutcome`] - A managed yt-dlp
 //!   install and what an update check did
+//! * [`auth::SignInMethod`] - How the settings UI signs in for an auth mode
+//! * [`oauth`] - The OAuth device flow's wire format
 //! * [`status`] - What `/youtube/status` and `/youtube/provisioning` report
 //!
 //! # Features
@@ -34,6 +36,7 @@ pub mod auth;
 pub mod config;
 pub mod extract;
 pub mod innertube;
+pub mod oauth;
 pub mod status;
 pub mod ytdlp;
 

@@ -54,6 +54,44 @@ impl AuthMode {
     }
 }
 
+/// How the settings UI signs in for an [`AuthMode`]: the shared auth kind a
+/// source exposes (`moosicbox_api_auth`).
+///
+/// (De)serializes as `SECRET`, `POLL`, or `NONE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum SignInMethod {
+    /// A form: a pasted (or uploaded) `cookies.txt` jar
+    Secret,
+    /// A device authorization the user approves elsewhere (OAuth)
+    Poll,
+    /// Nothing to fill in: the credentials are a server setting
+    None,
+}
+
+impl AuthMode {
+    /// How a source in this mode signs in: [`SignInMethod::Secret`] (paste
+    /// cookies) while anonymous or in cookies mode, [`SignInMethod::Poll`]
+    /// for OAuth, and [`SignInMethod::None`] for browser cookies, which are
+    /// a setting of the server's machine.
+    #[must_use]
+    pub const fn sign_in_method(self) -> SignInMethod {
+        match self {
+            Self::Anonymous | Self::Cookies => SignInMethod::Secret,
+            Self::OAuth => SignInMethod::Poll,
+            Self::BrowserCookies => SignInMethod::None,
+        }
+    }
+
+    /// Whether the mode is experimental: the OAuth device flow, which Google
+    /// may block.
+    #[must_use]
+    pub const fn is_experimental(self) -> bool {
+        matches!(self, Self::OAuth)
+    }
+}
+
 impl fmt::Display for AuthMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -147,6 +185,56 @@ impl fmt::Display for BrowserCookies {
         }
         if let Some(container) = &self.container {
             write!(f, "::{container}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The browsers yt-dlp reads cookies from (`yt_dlp.cookies.SUPPORTED_BROWSERS`,
+/// yt-dlp 2026.11.23).
+pub const SUPPORTED_BROWSERS: [&str; 9] = [
+    "brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale",
+];
+
+/// The Linux keyrings yt-dlp reads a browser's cookie key from
+/// (`yt_dlp.cookies.SUPPORTED_KEYRINGS`, yt-dlp 2026.11.23).
+pub const SUPPORTED_KEYRINGS: [&str; 5] = [
+    "BASICTEXT",
+    "GNOMEKEYRING",
+    "KWALLET",
+    "KWALLET5",
+    "KWALLET6",
+];
+
+/// A browser or keyring yt-dlp can't read cookies from.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum UnsupportedBrowserError {
+    /// The browser isn't one of [`SUPPORTED_BROWSERS`]
+    #[error("yt-dlp can't read cookies from '{0}': supported browsers are {list}", list = SUPPORTED_BROWSERS.join(", "))]
+    Browser(String),
+    /// The keyring isn't one of [`SUPPORTED_KEYRINGS`]
+    #[error("yt-dlp can't read the '{0}' keyring: supported keyrings are {list}", list = SUPPORTED_KEYRINGS.join(", "))]
+    Keyring(String),
+}
+
+impl BrowserCookies {
+    /// Checks the browser and keyring against the ones yt-dlp supports
+    /// ([`SUPPORTED_BROWSERS`], [`SUPPORTED_KEYRINGS`]), as yt-dlp itself
+    /// does before reading anything.
+    ///
+    /// # Errors
+    ///
+    /// * [`UnsupportedBrowserError::Browser`] if yt-dlp doesn't support the
+    ///   browser
+    /// * [`UnsupportedBrowserError::Keyring`] if it doesn't support the keyring
+    pub fn check_supported(&self) -> Result<(), UnsupportedBrowserError> {
+        if !SUPPORTED_BROWSERS.contains(&self.browser.as_str()) {
+            return Err(UnsupportedBrowserError::Browser(self.browser.clone()));
+        }
+        if let Some(keyring) = &self.keyring
+            && !SUPPORTED_KEYRINGS.contains(&keyring.as_str())
+        {
+            return Err(UnsupportedBrowserError::Keyring(keyring.clone()));
         }
         Ok(())
     }
@@ -302,6 +390,50 @@ pub enum PoTokenConfig {
     Static(String),
     /// A bgutil-style HTTP token provider
     ProviderUrl(Url),
+}
+
+/// A PO-token setting yt-dlp can't take.
+///
+/// It says what is wrong without repeating the token.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("Invalid PO token setting: {0}")]
+pub struct InvalidPoTokenError(pub &'static str);
+
+impl PoTokenConfig {
+    /// Checks that yt-dlp's `--extractor-args` can carry the setting: a
+    /// static token without whitespace, `;`, `,`, or `:`, and a provider URL
+    /// without `;` or `,` (they separate extractor arguments).
+    ///
+    /// # Errors
+    ///
+    /// * If a static token is empty or has one of those characters
+    /// * If the provider URL has `;` or `,`
+    pub fn check(&self) -> Result<(), InvalidPoTokenError> {
+        match self {
+            Self::None => Ok(()),
+            Self::Static(token) => {
+                if token.is_empty()
+                    || token
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, ';' | ',' | ':'))
+                {
+                    return Err(InvalidPoTokenError(
+                        "the static PO token has characters yt-dlp can't take",
+                    ));
+                }
+                Ok(())
+            }
+            Self::ProviderUrl(url) => {
+                let url = url.as_str();
+                if url.contains(';') || url.contains(',') {
+                    return Err(InvalidPoTokenError(
+                        "the PO token provider URL can't contain ';' or ','",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 impl fmt::Debug for PoTokenConfig {
@@ -664,6 +796,101 @@ mod tests {
             assert!(!error.to_string().contains("secret-token"));
         }
         assert!(serde_json::from_str::<PoTokenConfig>("null").is_err());
+    }
+
+    #[test]
+    fn auth_modes_map_to_sign_in_methods() {
+        assert_eq!(AuthMode::Anonymous.sign_in_method(), SignInMethod::Secret);
+        assert_eq!(AuthMode::Cookies.sign_in_method(), SignInMethod::Secret);
+        assert_eq!(AuthMode::OAuth.sign_in_method(), SignInMethod::Poll);
+        assert_eq!(
+            AuthMode::BrowserCookies.sign_in_method(),
+            SignInMethod::None
+        );
+        for mode in AuthMode::ALL {
+            assert_eq!(mode.is_experimental(), mode == AuthMode::OAuth);
+        }
+        assert_eq!(
+            serde_json::to_string(&SignInMethod::Secret).unwrap(),
+            "\"SECRET\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SignInMethod>("\"POLL\"").unwrap(),
+            SignInMethod::Poll
+        );
+        assert_eq!(
+            serde_json::to_string(&SignInMethod::None).unwrap(),
+            "\"NONE\""
+        );
+    }
+
+    #[test]
+    fn supported_browsers_and_keyrings_pass() {
+        for browser in SUPPORTED_BROWSERS {
+            assert_eq!(BrowserCookies::new(browser).check_supported(), Ok(()));
+        }
+        for keyring in SUPPORTED_KEYRINGS {
+            let browser = format!("chrome+{keyring}:Profile 1")
+                .parse::<BrowserCookies>()
+                .unwrap();
+            assert_eq!(browser.check_supported(), Ok(()));
+        }
+        // Parsing lowercases the browser and uppercases the keyring, as yt-dlp does
+        assert_eq!(
+            "Firefox+gnomekeyring"
+                .parse::<BrowserCookies>()
+                .unwrap()
+                .check_supported(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn unsupported_browsers_and_keyrings_are_rejected() {
+        let error = BrowserCookies::new("netscape")
+            .check_supported()
+            .unwrap_err();
+        assert_eq!(
+            error,
+            UnsupportedBrowserError::Browser("netscape".to_string())
+        );
+        assert!(error.to_string().contains("firefox"), "{error}");
+
+        let error = "chrome+wallet"
+            .parse::<BrowserCookies>()
+            .unwrap()
+            .check_supported()
+            .unwrap_err();
+        assert_eq!(
+            error,
+            UnsupportedBrowserError::Keyring("WALLET".to_string())
+        );
+        assert!(error.to_string().contains("GNOMEKEYRING"), "{error}");
+    }
+
+    #[test]
+    fn po_token_settings_are_checked_for_yt_dlp() {
+        for valid in [
+            PoTokenConfig::None,
+            PoTokenConfig::Static("mweb.gvs+abc/+=".to_string()),
+            PoTokenConfig::ProviderUrl(Url::parse("http://127.0.0.1:4416").unwrap()),
+        ] {
+            assert_eq!(valid.check(), Ok(()), "{valid:?}");
+        }
+        for token in ["", "a b", "a;b", "a,b", "web:x", "tab\there"] {
+            let error = PoTokenConfig::Static(token.to_string())
+                .check()
+                .unwrap_err();
+            assert!(!error.to_string().contains(token) || token.is_empty());
+        }
+        for url in ["http://host/a;b", "http://host/?a=1,2"] {
+            assert!(
+                PoTokenConfig::ProviderUrl(Url::parse(url).unwrap())
+                    .check()
+                    .is_err(),
+                "{url}"
+            );
+        }
     }
 
     #[test]

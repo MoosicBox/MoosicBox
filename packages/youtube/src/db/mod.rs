@@ -5,18 +5,22 @@
 //! profile doesn't set that field, so lower layers (environment, config file,
 //! defaults) show through.
 //!
-//! Cookie jars are stored as written in this phase; spec/youtube Phase 6
-//! encrypts them at rest.
+//! Credentials (the `cookies` column and the OAuth access and refresh tokens)
+//! are encrypted at rest with the server's [`SecretKey`] when there is one
+//! (see [`crate::secrets`]); every function that reads or writes them takes
+//! the key. Without a key they are stored as written.
 
-use moosicbox_json_utils::ToValueType;
+use moosicbox_json_utils::database::ToValue as _;
 use moosicbox_youtube_models::{
-    auth::{AuthMode, OAuthTokens},
+    auth::{AuthMode, CookieSource, OAuthTokens, PoTokenConfig},
     config::{PreferredAudioFormat, YoutubeConfigLayer},
 };
 use switchy_database::{
     DatabaseError, DatabaseValue, profiles::LibraryDatabase, query::FilterableQuery as _,
 };
 use thiserror::Error;
+
+use crate::secrets::{SealError, SecretKey, is_sealed, seal};
 
 /// The `youtube_config` row model and its conversions.
 pub mod models;
@@ -29,6 +33,9 @@ pub const TABLE: &str = "youtube_config";
 /// The id of the table's only row.
 const ROW_ID: i64 = 1;
 
+/// The columns that hold credentials, sealed when there is a key.
+pub const CREDENTIAL_COLUMNS: [&str; 3] = ["cookies", "oauth_access_token", "oauth_refresh_token"];
+
 /// Why the stored `YouTube` config couldn't be read.
 #[derive(Debug, Error)]
 pub enum GetYoutubeConfigError {
@@ -38,6 +45,10 @@ pub enum GetYoutubeConfigError {
     /// A stored value doesn't parse
     #[error(transparent)]
     Parse(#[from] moosicbox_json_utils::ParseError),
+    /// A stored credential is encrypted and can't be opened (no key, or
+    /// another key)
+    #[error(transparent)]
+    Sealed(#[from] SealError),
 }
 
 /// Why the `YouTube` config couldn't be saved.
@@ -57,6 +68,12 @@ pub enum SaveYoutubeConfigError {
         /// The value
         value: u64,
     },
+    /// A credential couldn't be encrypted
+    #[error(transparent)]
+    Seal(#[from] SealError),
+    /// A stored value couldn't be read back
+    #[error(transparent)]
+    Parse(#[from] moosicbox_json_utils::ParseError),
 }
 
 /// Converts an optional unsigned setting for its signed `BIGINT` column.
@@ -68,15 +85,29 @@ fn bigint(column: &'static str, value: Option<u64>) -> Result<Option<i64>, SaveY
         .transpose()
 }
 
+/// The `cookies` column's value: the source as JSON, sealed with `key`.
+fn cookies_value(
+    key: Option<&SecretKey>,
+    cookies: Option<&CookieSource>,
+) -> Result<Option<String>, SaveYoutubeConfigError> {
+    Ok(cookies
+        .map(serde_json::to_string)
+        .transpose()?
+        .map(|json| seal(key, "cookies", &json))
+        .transpose()?)
+}
+
 /// Reads the profile's stored `YouTube` config, or `None` when nothing has been
-/// saved.
+/// saved. Sealed credentials are opened with `key`.
 ///
 /// # Errors
 ///
 /// * If the database query fails
 /// * If a stored value doesn't parse
+/// * If a stored credential is sealed and `key` doesn't open it
 pub async fn get_youtube_config(
     db: &LibraryDatabase,
+    key: Option<&SecretKey>,
 ) -> Result<Option<YoutubeConfigRow>, GetYoutubeConfigError> {
     let rows = db
         .select(TABLE)
@@ -84,7 +115,9 @@ pub async fn get_youtube_config(
         .execute(&**db)
         .await?;
 
-    Ok(rows.first().map(ToValueType::to_value_type).transpose()?)
+    rows.first()
+        .map(|row| YoutubeConfigRow::from_row(row, key))
+        .transpose()
 }
 
 /// Reads the profile's settings layer: empty when nothing has been saved.
@@ -93,18 +126,43 @@ pub async fn get_youtube_config(
 ///
 /// * If the database query fails
 /// * If a stored value doesn't parse
+/// * If a stored credential is sealed and `key` doesn't open it
 pub async fn get_youtube_settings(
     db: &LibraryDatabase,
+    key: Option<&SecretKey>,
 ) -> Result<YoutubeConfigLayer, GetYoutubeConfigError> {
-    Ok(get_youtube_config(db)
+    Ok(get_youtube_config(db, key)
         .await?
         .map(|row| row.settings)
         .unwrap_or_default())
 }
 
-/// Replaces the profile's settings with `settings`. Fields it leaves unset
-/// are cleared, so lower layers show through. OAuth tokens and `visitorData`
-/// are kept.
+/// Reads the stored `InnerTube` `visitorData`, without touching credentials
+/// (no key needed).
+///
+/// # Errors
+///
+/// * If the database query fails
+pub async fn get_youtube_visitor_data(
+    db: &LibraryDatabase,
+) -> Result<Option<String>, GetYoutubeConfigError> {
+    let rows = db
+        .select(TABLE)
+        .columns(&["visitor_data"])
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(rows
+        .first()
+        .map(|row| row.to_value::<Option<String>>("visitor_data"))
+        .transpose()?
+        .flatten())
+}
+
+/// Replaces the profile's settings with `settings`, sealing the cookies with
+/// `key`. Fields it leaves unset are cleared, so lower layers show through.
+/// OAuth tokens and `visitorData` are kept.
 ///
 /// # Errors
 ///
@@ -112,21 +170,16 @@ pub async fn get_youtube_settings(
 /// * If a setting can't be serialized for its JSON column
 /// * If `extract_timeout_secs` or `min_request_interval_ms` is above
 ///   `i64::MAX`, more than the column holds
+/// * If the cookies can't be sealed
 pub async fn save_youtube_settings(
     db: &LibraryDatabase,
+    key: Option<&SecretKey>,
     settings: &YoutubeConfigLayer,
 ) -> Result<(), SaveYoutubeConfigError> {
     db.upsert(TABLE)
         .value("id", ROW_ID)
         .value("auth_mode", settings.auth_mode.map(AuthMode::as_str))
-        .value(
-            "cookies",
-            settings
-                .cookies
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?,
-        )
+        .value("cookies", cookies_value(key, settings.cookies.as_ref())?)
         .value(
             "po_token",
             settings.po_token.as_ref().map(ToString::to_string),
@@ -174,6 +227,73 @@ pub async fn save_youtube_settings(
     Ok(())
 }
 
+/// Stores the profile's auth mode and cookie source (sealed with `key`),
+/// leaving every other setting as it is. `None` clears a field.
+///
+/// # Errors
+///
+/// * If the database query fails
+/// * If the cookies can't be serialized or sealed
+pub async fn save_youtube_cookies(
+    db: &LibraryDatabase,
+    key: Option<&SecretKey>,
+    auth_mode: Option<AuthMode>,
+    cookies: Option<&CookieSource>,
+) -> Result<(), SaveYoutubeConfigError> {
+    db.upsert(TABLE)
+        .value("id", ROW_ID)
+        .value("auth_mode", auth_mode.map(AuthMode::as_str))
+        .value("cookies", cookies_value(key, cookies)?)
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// Stores the profile's auth mode (or clears it with `None`), leaving every
+/// other setting as it is.
+///
+/// # Errors
+///
+/// * If the database query fails
+pub async fn save_youtube_auth_mode(
+    db: &LibraryDatabase,
+    auth_mode: Option<AuthMode>,
+) -> Result<(), DatabaseError> {
+    db.upsert(TABLE)
+        .value("id", ROW_ID)
+        .value("auth_mode", auth_mode.map(AuthMode::as_str))
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// Stores the profile's PO-token setting (or clears it with `None`), leaving
+/// every other setting as it is.
+///
+/// # Errors
+///
+/// * If the database query fails
+pub async fn save_youtube_po_token(
+    db: &LibraryDatabase,
+    po_token: Option<&PoTokenConfig>,
+) -> Result<(), DatabaseError> {
+    db.upsert(TABLE)
+        .value("id", ROW_ID)
+        .value("po_token", po_token.map(ToString::to_string))
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
 /// Stores the `InnerTube` `visitorData` id, or clears it with `None`.
 ///
 /// # Errors
@@ -194,25 +314,28 @@ pub async fn save_youtube_visitor_data(
     Ok(())
 }
 
-/// Stores OAuth tokens, or clears them with `None`.
+/// Stores OAuth tokens (sealed with `key`), or clears them with `None`.
 ///
 /// # Errors
 ///
 /// * If the database query fails
+/// * If a token can't be sealed
 pub async fn save_youtube_oauth_tokens(
     db: &LibraryDatabase,
+    key: Option<&SecretKey>,
     tokens: Option<&OAuthTokens>,
-) -> Result<(), DatabaseError> {
+) -> Result<(), SaveYoutubeConfigError> {
+    let access_token = tokens
+        .map(|tokens| seal(key, "oauth_access_token", &tokens.access_token))
+        .transpose()?;
+    let refresh_token = tokens
+        .and_then(|tokens| tokens.refresh_token.as_deref())
+        .map(|token| seal(key, "oauth_refresh_token", token))
+        .transpose()?;
     db.upsert(TABLE)
         .value("id", ROW_ID)
-        .value(
-            "oauth_access_token",
-            tokens.map(|tokens| tokens.access_token.as_str()),
-        )
-        .value(
-            "oauth_refresh_token",
-            tokens.and_then(|tokens| tokens.refresh_token.as_deref()),
-        )
+        .value("oauth_access_token", access_token)
+        .value("oauth_refresh_token", refresh_token)
         .value(
             "oauth_token_type",
             tokens.map(|tokens| tokens.token_type.as_str()),
@@ -231,8 +354,52 @@ pub async fn save_youtube_oauth_tokens(
     Ok(())
 }
 
+/// Seals the credentials stored before the server had `key`: each plain
+/// credential column is rewritten sealed. Answers how many were sealed.
+///
+/// # Errors
+///
+/// * If the database query fails
+/// * If a stored credential isn't text
+/// * If a credential can't be sealed
+pub async fn seal_youtube_credentials(
+    db: &LibraryDatabase,
+    key: &SecretKey,
+) -> Result<usize, SaveYoutubeConfigError> {
+    let rows = db
+        .select(TABLE)
+        .columns(&CREDENTIAL_COLUMNS)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+    let Some(row) = rows.first() else {
+        return Ok(0);
+    };
+
+    let mut sealed = 0;
+    for column in CREDENTIAL_COLUMNS {
+        let Some(stored) = row.to_value::<Option<String>>(column)? else {
+            continue;
+        };
+        if is_sealed(&stored) {
+            continue;
+        }
+        db.update(TABLE)
+            .value(column, seal(Some(key), column, &stored)?)
+            .where_eq("id", ROW_ID)
+            .execute(&**db)
+            .await?;
+        sealed += 1;
+    }
+    if sealed > 0 {
+        log::info!("Encrypted {sealed} stored YouTube credential(s) at rest");
+    }
+
+    Ok(sealed)
+}
+
 /// Signs out: clears the stored auth mode, cookies, and OAuth tokens. Other
-/// settings and `visitorData` are kept.
+/// settings and `visitorData` are kept. No key is needed: nothing is read.
 ///
 /// # Errors
 ///
@@ -258,7 +425,7 @@ mod tests {
     use std::{path::PathBuf, sync::Arc, time::Duration};
 
     use moosicbox_youtube_models::{
-        auth::{BrowserCookies, CookieSource, PoTokenConfig},
+        auth::BrowserCookies,
         ytdlp::{ReleaseChannel, YtDlpProvisioning},
     };
     use pretty_assertions::assert_eq;
@@ -309,21 +476,23 @@ mod tests {
     async fn nothing_is_stored_on_a_fresh_profile() {
         let db = library_db().await;
 
-        assert_eq!(get_youtube_config(&db).await.unwrap(), None);
-        assert!(get_youtube_settings(&db).await.unwrap().is_empty());
+        assert_eq!(get_youtube_config(&db, None).await.unwrap(), None);
+        assert!(get_youtube_settings(&db, None).await.unwrap().is_empty());
 
         // Signing out with nothing stored is fine and stores nothing
         clear_youtube_credentials(&db).await.unwrap();
-        assert_eq!(get_youtube_config(&db).await.unwrap(), None);
+        assert_eq!(get_youtube_config(&db, None).await.unwrap(), None);
     }
 
     #[test_log::test(switchy_async::test)]
     async fn settings_round_trip() {
         let db = library_db().await;
 
-        save_youtube_settings(&db, &full_settings()).await.unwrap();
+        save_youtube_settings(&db, None, &full_settings())
+            .await
+            .unwrap();
 
-        let row = get_youtube_config(&db).await.unwrap().unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
         assert_eq!(row.settings, full_settings());
         assert_eq!(row.oauth, None);
         assert_eq!(row.visitor_data, None);
@@ -353,16 +522,18 @@ mod tests {
                 po_token: Some(PoTokenConfig::Static("token".to_string())),
                 ..Default::default()
             };
-            save_youtube_settings(&db, &settings).await.unwrap();
-            assert_eq!(get_youtube_settings(&db).await.unwrap(), settings);
+            save_youtube_settings(&db, None, &settings).await.unwrap();
+            assert_eq!(get_youtube_settings(&db, None).await.unwrap(), settings);
         }
     }
 
     #[test_log::test(switchy_async::test)]
     async fn saving_settings_replaces_them_and_keeps_tokens_and_visitor_data() {
         let db = library_db().await;
-        save_youtube_settings(&db, &full_settings()).await.unwrap();
-        save_youtube_oauth_tokens(&db, Some(&tokens()))
+        save_youtube_settings(&db, None, &full_settings())
+            .await
+            .unwrap();
+        save_youtube_oauth_tokens(&db, None, Some(&tokens()))
             .await
             .unwrap();
         save_youtube_visitor_data(&db, Some("Cgt2aXNpdG9y"))
@@ -373,9 +544,9 @@ mod tests {
             max_retries: Some(1),
             ..Default::default()
         };
-        save_youtube_settings(&db, &fewer).await.unwrap();
+        save_youtube_settings(&db, None, &fewer).await.unwrap();
 
-        let row = get_youtube_config(&db).await.unwrap().unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
         assert_eq!(row.settings, fewer, "unset fields are cleared");
         assert_eq!(row.oauth, Some(tokens()));
         assert_eq!(row.visitor_data.as_deref(), Some("Cgt2aXNpdG9y"));
@@ -392,16 +563,16 @@ mod tests {
         save_youtube_visitor_data(&db, Some("visitor"))
             .await
             .unwrap();
-        let row = get_youtube_config(&db).await.unwrap().unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
         assert_eq!(row.visitor_data.as_deref(), Some("visitor"));
         assert!(row.settings.is_empty());
         assert_eq!(row.oauth, None);
 
-        save_youtube_oauth_tokens(&db, Some(&tokens()))
+        save_youtube_oauth_tokens(&db, None, Some(&tokens()))
             .await
             .unwrap();
         assert_eq!(
-            get_youtube_config(&db).await.unwrap().unwrap().oauth,
+            get_youtube_config(&db, None).await.unwrap().unwrap().oauth,
             Some(tokens())
         );
 
@@ -410,17 +581,17 @@ mod tests {
             expires_at: None,
             ..tokens()
         };
-        save_youtube_oauth_tokens(&db, Some(&without_refresh))
+        save_youtube_oauth_tokens(&db, None, Some(&without_refresh))
             .await
             .unwrap();
         assert_eq!(
-            get_youtube_config(&db).await.unwrap().unwrap().oauth,
+            get_youtube_config(&db, None).await.unwrap().unwrap().oauth,
             Some(without_refresh)
         );
 
-        save_youtube_oauth_tokens(&db, None).await.unwrap();
+        save_youtube_oauth_tokens(&db, None, None).await.unwrap();
         save_youtube_visitor_data(&db, None).await.unwrap();
-        let row = get_youtube_config(&db).await.unwrap().unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
         assert_eq!(row.oauth, None);
         assert_eq!(row.visitor_data, None);
     }
@@ -428,8 +599,10 @@ mod tests {
     #[test_log::test(switchy_async::test)]
     async fn signing_out_clears_credentials_only() {
         let db = library_db().await;
-        save_youtube_settings(&db, &full_settings()).await.unwrap();
-        save_youtube_oauth_tokens(&db, Some(&tokens()))
+        save_youtube_settings(&db, None, &full_settings())
+            .await
+            .unwrap();
+        save_youtube_oauth_tokens(&db, None, Some(&tokens()))
             .await
             .unwrap();
         save_youtube_visitor_data(&db, Some("visitor"))
@@ -438,7 +611,7 @@ mod tests {
 
         clear_youtube_credentials(&db).await.unwrap();
 
-        let row = get_youtube_config(&db).await.unwrap().unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
         assert_eq!(
             row.settings,
             YoutubeConfigLayer {
@@ -463,7 +636,7 @@ mod tests {
             ("player_clients", "\"tv\""),
         ] {
             let db = library_db().await;
-            save_youtube_settings(&db, &YoutubeConfigLayer::default())
+            save_youtube_settings(&db, None, &YoutubeConfigLayer::default())
                 .await
                 .unwrap();
             db.update(TABLE)
@@ -472,7 +645,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            let error = get_youtube_config(&db).await.unwrap_err();
+            let error = get_youtube_config(&db, None).await.unwrap_err();
             assert!(
                 matches!(error, GetYoutubeConfigError::Parse(_)),
                 "{column} = {value}: {error:?}"
@@ -484,7 +657,9 @@ mod tests {
     #[test_log::test(switchy_async::test)]
     async fn numbers_too_large_for_their_column_are_rejected_before_saving() {
         let db = library_db().await;
-        save_youtube_settings(&db, &full_settings()).await.unwrap();
+        save_youtube_settings(&db, None, &full_settings())
+            .await
+            .unwrap();
 
         for (settings, expected) in [
             (
@@ -503,11 +678,14 @@ mod tests {
             ),
         ] {
             assert!(matches!(
-                save_youtube_settings(&db, &settings).await,
+                save_youtube_settings(&db, None, &settings).await,
                 Err(SaveYoutubeConfigError::OutOfRange { column, .. }) if column == expected
             ));
             // Nothing was written
-            assert_eq!(get_youtube_settings(&db).await.unwrap(), full_settings());
+            assert_eq!(
+                get_youtube_settings(&db, None).await.unwrap(),
+                full_settings()
+            );
         }
 
         // The largest storable values round-trip
@@ -516,8 +694,194 @@ mod tests {
             min_request_interval_ms: Some(i64::MAX.unsigned_abs()),
             ..Default::default()
         };
-        save_youtube_settings(&db, &largest).await.unwrap();
-        assert_eq!(get_youtube_settings(&db).await.unwrap(), largest);
+        save_youtube_settings(&db, None, &largest).await.unwrap();
+        assert_eq!(get_youtube_settings(&db, None).await.unwrap(), largest);
+    }
+
+    fn key(byte: u8) -> SecretKey {
+        SecretKey::from_bytes([byte; 32])
+    }
+
+    async fn raw(db: &LibraryDatabase, column: &str) -> Option<String> {
+        db.select(TABLE)
+            .execute(&**db)
+            .await
+            .unwrap()
+            .first()
+            .unwrap()
+            .to_value(column)
+            .unwrap()
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn credentials_are_encrypted_at_rest_with_a_key() {
+        let db = library_db().await;
+        let key = key(9);
+
+        save_youtube_settings(&db, Some(&key), &full_settings())
+            .await
+            .unwrap();
+        save_youtube_oauth_tokens(&db, Some(&key), Some(&tokens()))
+            .await
+            .unwrap();
+
+        // Stored sealed: nothing of the jar or the tokens shows
+        for column in CREDENTIAL_COLUMNS {
+            let stored = raw(&db, column).await.unwrap();
+            assert!(is_sealed(&stored), "{column}: {stored}");
+            for secret in ["SAPISID", "access", "refresh"] {
+                assert!(!stored.contains(secret), "{column}: {stored}");
+            }
+        }
+        // Other settings stay readable
+        assert_eq!(raw(&db, "auth_mode").await.as_deref(), Some("COOKIES"));
+
+        // They open with the key
+        let row = get_youtube_config(&db, Some(&key)).await.unwrap().unwrap();
+        assert_eq!(row.settings, full_settings());
+        assert_eq!(row.oauth, Some(tokens()));
+
+        // Without it, or with another key, reading fails naming the column
+        for wrong in [None, Some(&self::key(8))] {
+            let error = get_youtube_config(&db, wrong).await.unwrap_err();
+            assert!(
+                matches!(error, GetYoutubeConfigError::Sealed(_)),
+                "{error:?}"
+            );
+            assert!(
+                error.to_string().contains("youtube_config.cookies"),
+                "{error}"
+            );
+        }
+
+        // Signing out needs no key and clears them
+        clear_youtube_credentials(&db).await.unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
+        assert_eq!(row.settings.cookies, None);
+        assert_eq!(row.oauth, None);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn plain_credentials_are_sealed_once_there_is_a_key() {
+        let db = library_db().await;
+        let key = key(4);
+        // Stored before the server had a key
+        save_youtube_settings(&db, None, &full_settings())
+            .await
+            .unwrap();
+        save_youtube_oauth_tokens(&db, None, Some(&tokens()))
+            .await
+            .unwrap();
+        assert!(!is_sealed(&raw(&db, "cookies").await.unwrap()));
+
+        // Plain values read with a key too
+        assert_eq!(
+            get_youtube_config(&db, Some(&key))
+                .await
+                .unwrap()
+                .unwrap()
+                .oauth,
+            Some(tokens())
+        );
+
+        assert_eq!(seal_youtube_credentials(&db, &key).await.unwrap(), 3);
+        for column in CREDENTIAL_COLUMNS {
+            assert!(is_sealed(&raw(&db, column).await.unwrap()), "{column}");
+        }
+        let row = get_youtube_config(&db, Some(&key)).await.unwrap().unwrap();
+        assert_eq!(row.settings, full_settings());
+        assert_eq!(row.oauth, Some(tokens()));
+
+        // Sealing again changes nothing; a token without a refresh token is
+        // one less column; an empty table is nothing to seal
+        assert_eq!(seal_youtube_credentials(&db, &key).await.unwrap(), 0);
+        let fresh = library_db().await;
+        assert_eq!(seal_youtube_credentials(&fresh, &key).await.unwrap(), 0);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn auth_settings_are_saved_one_by_one() {
+        let db = library_db().await;
+        let key = key(5);
+        save_youtube_settings(&db, Some(&key), &full_settings())
+            .await
+            .unwrap();
+
+        // Cookies and the mode together, sealed; everything else kept
+        let browser = CookieSource::Browser {
+            browser: "firefox".parse().unwrap(),
+        };
+        save_youtube_cookies(
+            &db,
+            Some(&key),
+            Some(AuthMode::BrowserCookies),
+            Some(&browser),
+        )
+        .await
+        .unwrap();
+        assert!(is_sealed(&raw(&db, "cookies").await.unwrap()));
+        assert_eq!(
+            get_youtube_settings(&db, Some(&key)).await.unwrap(),
+            YoutubeConfigLayer {
+                auth_mode: Some(AuthMode::BrowserCookies),
+                cookies: Some(browser),
+                ..full_settings()
+            }
+        );
+
+        // The mode alone
+        save_youtube_auth_mode(&db, Some(AuthMode::Anonymous))
+            .await
+            .unwrap();
+        let settings = get_youtube_settings(&db, Some(&key)).await.unwrap();
+        assert_eq!(settings.auth_mode, Some(AuthMode::Anonymous));
+        assert!(settings.cookies.is_some(), "the jar is kept");
+
+        // The PO token alone
+        let po_token = PoTokenConfig::Static("tok".to_string());
+        save_youtube_po_token(&db, Some(&po_token)).await.unwrap();
+        assert_eq!(
+            get_youtube_settings(&db, Some(&key))
+                .await
+                .unwrap()
+                .po_token,
+            Some(po_token)
+        );
+        save_youtube_po_token(&db, None).await.unwrap();
+        save_youtube_auth_mode(&db, None).await.unwrap();
+        save_youtube_cookies(&db, None, None, None).await.unwrap();
+        let settings = get_youtube_settings(&db, Some(&key)).await.unwrap();
+        assert_eq!(settings.po_token, None);
+        assert_eq!(settings.auth_mode, None);
+        assert_eq!(settings.cookies, None);
+        assert_eq!(settings.ytdlp, full_settings().ytdlp, "untouched");
+
+        // Each works on a fresh profile too
+        let fresh = library_db().await;
+        save_youtube_auth_mode(&fresh, Some(AuthMode::OAuth))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_youtube_settings(&fresh, None).await.unwrap().auth_mode,
+            Some(AuthMode::OAuth)
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn visitor_data_reads_without_the_key() {
+        let db = library_db().await;
+        assert_eq!(get_youtube_visitor_data(&db).await.unwrap(), None);
+        save_youtube_settings(&db, Some(&key(1)), &full_settings())
+            .await
+            .unwrap();
+        assert_eq!(get_youtube_visitor_data(&db).await.unwrap(), None);
+        save_youtube_visitor_data(&db, Some("visitor"))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_youtube_visitor_data(&db).await.unwrap().as_deref(),
+            Some("visitor")
+        );
     }
 
     #[test_log::test(switchy_async::test)]
@@ -526,15 +890,20 @@ mod tests {
         let db: LibraryDatabase = Arc::new(database).into();
 
         assert!(matches!(
-            get_youtube_config(&db).await,
+            get_youtube_config(&db, None).await,
             Err(GetYoutubeConfigError::Database(_))
         ));
         assert!(matches!(
-            save_youtube_settings(&db, &full_settings()).await,
+            save_youtube_settings(&db, None, &full_settings()).await,
             Err(SaveYoutubeConfigError::Database(_))
         ));
         assert!(save_youtube_visitor_data(&db, Some("v")).await.is_err());
-        assert!(save_youtube_oauth_tokens(&db, None).await.is_err());
+        assert!(get_youtube_visitor_data(&db).await.is_err());
+        assert!(save_youtube_auth_mode(&db, None).await.is_err());
+        assert!(save_youtube_po_token(&db, None).await.is_err());
+        assert!(save_youtube_cookies(&db, None, None, None).await.is_err());
+        assert!(seal_youtube_credentials(&db, &key(1)).await.is_err());
+        assert!(save_youtube_oauth_tokens(&db, None, None).await.is_err());
         assert!(clear_youtube_credentials(&db).await.is_err());
     }
 }

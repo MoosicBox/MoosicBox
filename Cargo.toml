@@ -707,6 +707,7 @@ bytes = "1.12.1"
 bytesize = "2.7.0"
 cargo-semver-checks = { version = "0.51.0", default-features = false }
 cargo_metadata = "0.23.1"
+chacha20poly1305 = { version = "0.11.0", default-features = false }
 chrono = { version = "0.4.45", default-features = false, features = [
     "clock",
     "serde",

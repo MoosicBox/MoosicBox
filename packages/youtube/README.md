@@ -12,7 +12,19 @@ YouTube, played as audio.
   `moosicbox_youtube_models::config::env`), and the profile database, later
   layers winning field by field (`config::load_config`).
 - **Persistence** (`db`): the `youtube_config` table holds a profile's
-  settings, OAuth tokens, and InnerTube `visitorData`
+  settings, OAuth tokens, and InnerTube `visitorData`. Cookies and OAuth
+  tokens are encrypted at rest (XChaCha20-Poly1305) with the server's secret
+  key when it has one (`secrets`: `YOUTUBE_SECRET_KEY`, or a key file made
+  on first use).
+- **Auth modes** (`auth`, feature `db`): `YoutubeAuth` exposes the auth
+  mode's shared `ApiAuth` (`moosicbox_api_auth`): a `Secret` form for a
+  pasted `cookies.txt` while anonymous or in cookies mode, the experimental
+  OAuth device flow (`Poll`, YouTube's TV sign-in, tokens refreshed as they
+  expire), and none for cookies yt-dlp reads from a local browser (checked
+  against yt-dlp's supported browsers and read once before it is saved).
+  Signing out clears the profile's auth mode, cookies, and tokens. It is
+  also the InnerTube client's `CredentialSource`: each request carries the
+  jar's `SAPISIDHASH` or the OAuth bearer token, as the mode says.
 - **InnerTube client** (`innertube::InnerTubeClient`): YouTube's own JSON API
   as the web client calls it. Search (all, videos, channels, playlists,
   live), channel tabs, playlists, watch pages, player metadata, and a
@@ -48,15 +60,19 @@ YouTube, played as audio.
   the flake's yt-dlp there.
 
 - **HTTP endpoints** (`api`, feature `api`): `GET /status` (extractor,
-  provisioning, and auth state), `GET`/`PUT`/`DELETE /provisioning`, and
-  `POST /provisioning/update`, over a `YoutubeApiState`.
+  provisioning, and auth state), `GET`/`PUT`/`DELETE /provisioning`,
+  `POST /provisioning/update`, `GET`/`DELETE /auth`, `PUT /auth/mode`,
+  `POST /auth/cookies` (upload a `cookies.txt`), `PUT /auth/browser-cookies`
+  (only from the server's own machine), and `PUT /auth/po-token`, over a
+  `YoutubeApiState`.
 
 The `VideoApi` implementation follows; see `spec/youtube/plan.md`.
 
 ## Features
 
 - `api`: the `/youtube` HTTP endpoints (enables `db` and `ytdlp`)
-- `db`: settings and credentials in the profile database
+- `db`: settings and credentials (encrypted at rest) in the profile
+  database, and the auth modes
 - `openapi`: `utoipa` schemas
 - `ytdlp`: the yt-dlp stream extractor backend
 
