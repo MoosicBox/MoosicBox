@@ -45,6 +45,12 @@ use crate::{
 /// directory (when `YOUTUBE_SECRET_KEY` doesn't give the key).
 pub const SECRET_KEY_FILE: &str = "youtube/secret.key";
 
+/// The environment variable naming another InnerTube endpoint for every
+/// profile's provider (`https://www.youtube.com/youtubei/v1` when it's
+/// unset): a proxy, or a stand-in serving recorded responses, like the
+/// screenshot tests' seeded server.
+pub const INNERTUBE_URL_ENV: &str = "YOUTUBE_INNERTUBE_URL";
+
 /// Why the server's `YouTube` setup couldn't be made.
 #[derive(Debug, Error)]
 pub enum YoutubeSetupError {
@@ -98,6 +104,7 @@ pub struct YoutubeProfiles {
     auths: YoutubeAuths,
     apis: YoutubeVideoApis,
     apply_lock: Arc<switchy_async::sync::Mutex<()>>,
+    innertube_url: Option<String>,
 }
 
 impl YoutubeProfiles {
@@ -175,7 +182,39 @@ impl YoutubeProfiles {
             auths: YoutubeAuths::new(options),
             apis,
             apply_lock: Arc::default(),
+            innertube_url: None,
         }
+    }
+
+    /// The same setup, with every profile's provider asking InnerTube at
+    /// `url` instead of `YouTube`'s own endpoint.
+    #[must_use]
+    pub fn with_innertube_url(mut self, url: impl Into<String>) -> Self {
+        self.innertube_url = Some(url.into());
+        self
+    }
+
+    /// The setup with the InnerTube endpoint [`INNERTUBE_URL_ENV`] names,
+    /// when it's set and not empty.
+    #[must_use]
+    pub fn with_innertube_url_from_env(self) -> Self {
+        match switchy_env::var(INNERTUBE_URL_ENV)
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+        {
+            Some(url) => {
+                log::info!("YouTube's InnerTube endpoint is {url} ({INNERTUBE_URL_ENV})");
+                self.with_innertube_url(url.trim())
+            }
+            None => self,
+        }
+    }
+
+    /// The InnerTube endpoint the providers ask, when it isn't `YouTube`'s
+    /// own.
+    #[must_use]
+    pub fn innertube_url(&self) -> Option<&str> {
+        self.innertube_url.as_deref()
     }
 
     /// The yt-dlp provisioner.
@@ -244,9 +283,11 @@ impl YoutubeProfiles {
             auth.clone(),
             self.provisioner.clone(),
         ))));
-        let api = configure(YoutubeVideoApi::builder(auth, cache))
-            .build()
-            .await?;
+        let mut builder = YoutubeVideoApi::builder(auth, cache);
+        if let Some(url) = &self.innertube_url {
+            builder = builder.base_url(url.clone());
+        }
+        let api = configure(builder).build().await?;
 
         self.apis.remove(profile);
         self.apis.insert(profile, api.clone());

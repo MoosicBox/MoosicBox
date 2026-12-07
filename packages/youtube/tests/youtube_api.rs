@@ -1369,3 +1369,95 @@ fn the_server_setup_finds_its_secret_key() {
     let plain = YoutubeProfiles::for_data_dir_with_key(dir.path(), None).unwrap();
     assert!(plain.auths().options().secret_key().is_none());
 }
+
+/// A stand-in InnerTube endpoint on a local port: every request is answered
+/// with the captured search response, and its request line recorded.
+fn local_innertube() -> (String, Arc<Mutex<Vec<String>>>) {
+    use std::io::{BufRead as _, BufReader, Read as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/youtubei/v1", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(vec![]));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        let body = common::innertube("search_all").to_string();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            seen.lock().unwrap().push(line.trim().to_string());
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut request_body = vec![0; length];
+            reader.read_exact(&mut request_body).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, requests)
+}
+
+#[actix_web::test]
+async fn profiles_ask_the_innertube_endpoint_they_are_given() {
+    use moosicbox_video_api::VideoApi as _;
+
+    let setup = Setup::new("youtube-api-innertube-url").await;
+    let (url, requests) = local_innertube();
+
+    let profiles = server_profiles(&setup.provisioner);
+    assert_eq!(profiles.innertube_url(), None, "YouTube's own by default");
+    let profiles = profiles.with_innertube_url(url.clone());
+    assert_eq!(profiles.innertube_url(), Some(url.as_str()));
+
+    let api = profiles.add(&setup.profile, &setup.db, None).await.unwrap();
+    let results = api
+        .search("blender open movie", Some(0), Some(5))
+        .await
+        .unwrap();
+
+    assert!(!results.results.is_empty(), "the captured results");
+    let requests = requests.lock().unwrap().clone();
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.starts_with("POST /youtubei/v1/search")),
+        "{requests:?}"
+    );
+    profiles.remove(&setup.profile).await;
+}
+
+#[::core::prelude::v1::test]
+fn the_innertube_endpoint_comes_from_the_environment() {
+    let provisioner = Arc::new(YtDlpProvisioner::new(PathBuf::from("/nonexistent")).unwrap());
+    let profiles = || server_profiles(&provisioner).with_innertube_url_from_env();
+    let env = moosicbox_youtube::profiles::INNERTUBE_URL_ENV;
+
+    switchy_env::simulator::remove_var(env);
+    assert_eq!(profiles().innertube_url(), None);
+
+    switchy_env::simulator::set_var(env, " ");
+    assert_eq!(profiles().innertube_url(), None, "a blank one is unset");
+
+    switchy_env::simulator::set_var(env, " http://127.0.0.1:9/youtubei/v1 ");
+    assert_eq!(
+        profiles().innertube_url(),
+        Some("http://127.0.0.1:9/youtubei/v1")
+    );
+    switchy_env::simulator::remove_var(env);
+}
