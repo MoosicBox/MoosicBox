@@ -49,9 +49,12 @@ utoipa           = { workspace = true, optional = true }
 
 [dev-dependencies]
 actix-web                   = { workspace = true }
+atomic_float                = { workspace = true }
 insta                       = { workspace = true, features = ["json"] }
 moosicbox_audio_decoder     = { workspace = true, features = ["aac", "flac", "opus"] }
 moosicbox_audio_pipeline    = { workspace = true }
+moosicbox_audiotags         = { workspace = true }
+moosicbox_downloader        = { workspace = true }
 moosicbox_files             = { workspace = true, features = [
     "api",
     "decoder-aac",
@@ -62,6 +65,7 @@ moosicbox_files             = { workspace = true, features = [
 ] }
 moosicbox_library           = { workspace = true }
 moosicbox_media_api         = { workspace = true, features = ["api"] }
+moosicbox_ogg_opus          = { workspace = true }
 moosicbox_profiles          = { workspace = true, features = ["api"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
 pretty_assertions           = { workspace = true }
@@ -100,6 +104,10 @@ required-features = ["video-api", "ytdlp"]
 
 [[test]]
 name              = "playback"
+required-features = ["video-api", "ytdlp"]
+
+[[test]]
+name              = "download"
 required-features = ["video-api", "ytdlp"]
 
 [[test]]

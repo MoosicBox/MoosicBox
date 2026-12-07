@@ -1,7 +1,8 @@
 //! What the provider tests share: a sqlite profile, a fake `InnerTube`
 //! answering with the captured fixtures (and signed-in account feeds made
 //! from them), a fake extractor answering with captured yt-dlp output, and
-//! a stream sizer that records what it sized.
+//! a stream sizer that records what it sized; and (in [`googlevideo`]) a
+//! googlevideo stand-in with a scripted extractor.
 
 #![allow(dead_code, clippy::missing_panics_doc)]
 
@@ -30,6 +31,8 @@ use moosicbox_youtube_models::{
 };
 use serde_json::{Value, json};
 use switchy_database::profiles::LibraryDatabase;
+
+pub mod googlevideo;
 
 /// The Phase 0 capture time (ms since the Unix epoch): the captured
 /// googlevideo URLs are fresh then.
