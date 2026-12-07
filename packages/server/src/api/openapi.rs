@@ -102,6 +102,8 @@ pub fn init() -> OpenApi {
     let api = nest_api(api, "/tidal", moosicbox_tidal::api::Api::openapi());
     #[cfg(feature = "upnp-api")]
     let api = nest_api(api, "/upnp", switchy_upnp::api::Api::openapi());
+    #[cfg(all(feature = "youtube", feature = "youtube-api"))]
+    let api = nest_api(api, "/youtube", moosicbox_youtube::api::Api::openapi());
 
     api
 }

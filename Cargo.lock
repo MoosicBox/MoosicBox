@@ -10841,6 +10841,7 @@ dependencies = [
  "moosicbox_tunnel_sender",
  "moosicbox_video_api",
  "moosicbox_ws",
+ "moosicbox_youtube",
 ]
 
 [[package]]
@@ -12399,8 +12400,10 @@ dependencies = [
  "moosicbox_tunnel",
  "moosicbox_tunnel_sender",
  "moosicbox_upnp",
+ "moosicbox_video_api",
  "moosicbox_video_api_api",
  "moosicbox_ws",
+ "moosicbox_youtube",
  "openssl",
  "profiling",
  "puffin",
@@ -12422,6 +12425,7 @@ dependencies = [
  "switchy_telemetry",
  "switchy_time",
  "switchy_upnp",
+ "tempfile",
  "thiserror 2.0.21",
  "throttle",
  "tokio",

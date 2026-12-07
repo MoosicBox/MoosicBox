@@ -8,7 +8,7 @@ The MoosicBox Server is the core component that provides:
 
 - **Music Library Management**: Index and serve your local music collection
 - **Multi-Format Audio Support**: AAC, FLAC, MP3, Opus encoding on-the-fly
-- **Streaming Sources Integration**: Tidal and Qobuz support
+- **Streaming Sources Integration**: Tidal and Qobuz support, and YouTube videos played as audio
 - **Multi-Zone Audio**: Control playback across multiple devices and zones
 - **Web API**: RESTful API with OpenAPI documentation
 - **WebSocket Support**: Real-time communication for clients
@@ -63,7 +63,7 @@ cargo install --path packages/server --no-default-features --features slim
 - SQLite (`sqlite-sqlx`)
 
 It leaves out everything that reaches other services or is only for development:
-Tidal and Qobuz, the tunnel (so there is no remote access),
+Tidal, Qobuz, and YouTube, the tunnel (so there is no remote access),
 UPnP, the downloader, the audio pipeline API, the OpenAPI docs, telemetry, and
 profiling.
 
@@ -379,6 +379,12 @@ The server supports various feature flags for customization:
 
 - `qobuz` - Qobuz streaming integration
 - `tidal` - Tidal streaming integration
+- `youtube` - YouTube videos, channels, and playlists (played as audio). yt-dlp comes
+  from the `PATH`, an explicit path, or a managed download under
+  `~/.local/moosicbox/server/youtube/yt-dlp`; stored cookies and tokens are encrypted
+  with `YOUTUBE_SECRET_KEY` (64 hex digits or base64 of 32 bytes), else a key the server
+  makes in `~/.local/moosicbox/server/youtube/secret.key`. A profile's config file can
+  set its YouTube settings under `services.youtube`.
 - `all-sources` - Enable all sources
 
 ### Audio Outputs
@@ -413,6 +419,8 @@ The server supports various feature flags for customization:
 - `search-api` - Global search API
 - `session-api` - Session management API
 - `tidal-api` - Tidal-specific API endpoints
+- `youtube-api` - YouTube endpoints (`/youtube`: extractor status, yt-dlp provisioning,
+  sign-in modes, account sync)
 - `upnp-api` - UPnP/DLNA API
 - `all-apis` - Enable all APIs (includes `app-apis`, `player-api`, `upnp-api`)
 

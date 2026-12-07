@@ -2,7 +2,8 @@
 //!
 //! This module handles profile lifecycle events including creating and removing profiles,
 //! initializing profile-specific databases, and registering each profile's media APIs
-//! (Library music and video, Tidal, Qobuz) in `moosicbox_media_api::profiles::PROFILES`.
+//! (Library music and video, Tidal, Qobuz, `YouTube`) in
+//! `moosicbox_media_api::profiles::PROFILES`.
 
 use std::sync::Arc;
 
@@ -14,6 +15,8 @@ use moosicbox_music_api::MusicApi as _;
 use moosicbox_profiles::events::{
     BoxErrorSend, on_profiles_updated_event, trigger_profiles_updated_event,
 };
+#[cfg(feature = "youtube")]
+use moosicbox_youtube::profiles::YoutubeProfiles;
 use switchy_database::{Database, config::ConfigDatabase};
 
 /// Errors that can occur when adding a new profile.
@@ -30,18 +33,30 @@ pub enum AddProfileError {
     #[cfg(feature = "qobuz")]
     #[error(transparent)]
     QobuzConfig(#[from] moosicbox_qobuz::QobuzConfigError),
+    /// The profile's config file couldn't be read
+    #[cfg(feature = "youtube")]
+    #[error(transparent)]
+    ConfigFile(#[from] moosicbox_config::file::ConfigError),
+    /// `YouTube` couldn't be set up for the profile
+    #[cfg(feature = "youtube")]
+    #[error(transparent)]
+    Youtube(#[from] moosicbox_youtube::profiles::YoutubeProfileError),
 }
 
 /// Adds a new profile with its database connection and music API instances.
 ///
-/// This function creates a profile-specific database, runs migrations, and initializes music
-/// APIs for all enabled services (Library, Tidal, Qobuz).
+/// This function creates a profile-specific database, runs migrations, and initializes media
+/// APIs for all enabled services (Library, Tidal, Qobuz, `YouTube`).
 ///
 /// # Errors
 ///
 /// * [`AddProfileError::DatabaseFetch`] - If database operations fail
 /// * [`AddProfileError::TidalConfig`] - If Tidal API initialization fails (with `tidal` feature)
 /// * [`AddProfileError::QobuzConfig`] - If Qobuz API initialization fails (with `qobuz` feature)
+/// * [`AddProfileError::ConfigFile`] - If the profile's config file can't be read (with
+///   `youtube` feature)
+/// * [`AddProfileError::Youtube`] - If the `YouTube` provider can't be set up (with `youtube`
+///   feature)
 ///
 /// # Panics
 ///
@@ -51,6 +66,7 @@ pub enum AddProfileError {
 async fn add_profile(
     #[allow(unused)] app_type: AppType,
     profile: &str,
+    #[cfg(feature = "youtube")] youtube: &YoutubeProfiles,
 ) -> Result<(), AddProfileError> {
     log::debug!("add_profile: app_type={app_type} profile={profile}");
 
@@ -124,6 +140,16 @@ async fn add_profile(
             .await?
             .cached(),
     )));
+    // The profile's provider, registered with the `/youtube` routes too; its
+    // config file's `services.youtube` is its lowest settings layer
+    #[cfg(feature = "youtube")]
+    {
+        use moosicbox_video_api::VideoApi as _;
+
+        let file_layer = crate::youtube::profile_file_layer(app_type, profile)?;
+        let api = youtube.add(profile, &library_database, file_layer).await?;
+        media_apis.add_video(Arc::new(Box::new(api.cached())));
+    }
     moosicbox_media_api::profiles::PROFILES.add(profile.to_string(), media_apis);
 
     #[cfg(feature = "library")]
@@ -145,11 +171,15 @@ async fn add_profile(
 async fn remove_profile(
     #[allow(unused)] app_type: AppType,
     profile: &str,
+    #[cfg(feature = "youtube")] youtube: &YoutubeProfiles,
 ) -> Result<(), std::io::Error> {
     log::debug!("remove_profile: app_type={app_type} profile={profile}");
 
     #[cfg(feature = "scan")]
     moosicbox_scan::watch::stop(profile);
+    // Stops its periodic account sync and forgets its sign-in
+    #[cfg(feature = "youtube")]
+    youtube.remove(profile).await;
     switchy_database::profiles::PROFILES.remove(profile);
     moosicbox_media_api::profiles::PROFILES.remove(profile);
     #[cfg(feature = "library")]
@@ -177,7 +207,8 @@ async fn remove_profile(
 ///
 /// This function sets up event handlers for profile additions and removals, then loads all
 /// existing profiles from the database. Each profile gets its own database connection and
-/// music API instances for enabled services (Tidal, Qobuz, etc.).
+/// media API instances for enabled services (Tidal, Qobuz, `YouTube`, etc.). With `youtube`,
+/// each change puts the profiles' yt-dlp provisioning in place in the background.
 ///
 /// # Errors
 ///
@@ -187,23 +218,39 @@ async fn remove_profile(
 pub async fn init(
     #[allow(unused)] app_type: AppType,
     config_db: ConfigDatabase,
+    #[cfg(feature = "youtube")] youtube: YoutubeProfiles,
 ) -> Result<(), Vec<Box<dyn std::error::Error + Send>>> {
     on_profiles_updated_event(move |added, removed| {
         let added = added.to_vec();
         let removed = removed.to_vec();
+        #[cfg(feature = "youtube")]
+        let youtube = youtube.clone();
 
         Box::pin(async move {
             for profile in &removed {
-                remove_profile(app_type, profile)
-                    .await
-                    .map_err(|e| Box::new(e) as BoxErrorSend)?;
+                remove_profile(
+                    app_type,
+                    profile,
+                    #[cfg(feature = "youtube")]
+                    &youtube,
+                )
+                .await
+                .map_err(|e| Box::new(e) as BoxErrorSend)?;
             }
 
             for profile in &added {
-                add_profile(app_type, profile)
-                    .await
-                    .map_err(|e| Box::new(e) as BoxErrorSend)?;
+                add_profile(
+                    app_type,
+                    profile,
+                    #[cfg(feature = "youtube")]
+                    &youtube,
+                )
+                .await
+                .map_err(|e| Box::new(e) as BoxErrorSend)?;
             }
+
+            #[cfg(feature = "youtube")]
+            crate::youtube::apply_provisioning(&youtube);
 
             Ok(())
         })

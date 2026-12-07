@@ -92,6 +92,11 @@ moosicbox_upnp = { workspace = true, optional = true, features = [
     "player",
 ] }
 switchy_upnp = { workspace = true, optional = true, features = ["api"] }
+moosicbox_video_api = { workspace = true, optional = true }
+moosicbox_youtube = { workspace = true, optional = true, features = [
+    "video-api",
+    "ytdlp",
+] }
 
 # Tunnel dependencies
 moosicbox_tunnel        = { workspace = true, optional = true }
@@ -138,6 +143,9 @@ tracy-client = { workspace = true, default-features = false, optional = true, fe
     "enable",
 ] }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [features]
 default = [
     "all-apis",
@@ -153,7 +161,7 @@ default = [
 ]
 
 # A small local server: your library, its files, and local playback, with
-# nothing that talks to outside services. Leaves out Tidal, Qobuz, the
+# nothing that talks to outside services. Leaves out Tidal, Qobuz, YouTube, the
 # tunnel, UPnP, the downloader, the audio pipeline API, OpenAPI
 # docs, telemetry, and profiling. Build it with
 # `--no-default-features --features slim`.
@@ -215,7 +223,9 @@ fail-on-warnings = [
     "moosicbox_tunnel?/fail-on-warnings",
     "moosicbox_tunnel_sender?/fail-on-warnings",
     "moosicbox_upnp?/fail-on-warnings",
+    "moosicbox_video_api?/fail-on-warnings",
     "moosicbox_ws/fail-on-warnings",
+    "moosicbox_youtube?/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_database_connection/fail-on-warnings",
@@ -499,7 +509,7 @@ scan = [
 search = ["moosicbox_search/api"]
 upnp = ["dep:moosicbox_upnp", "dep:switchy_upnp", "player"]
 
-all-sources = ["qobuz", "tidal"]
+all-sources = ["qobuz", "tidal", "youtube"]
 
 qobuz = [
     "dep:moosicbox_qobuz",
@@ -512,6 +522,16 @@ tidal = [
     "dep:moosicbox_tidal",
     "moosicbox_media_api_api?/auth-poll",
     "moosicbox_tidal?/embedded-client",
+]
+# YouTube videos (played as audio): yt-dlp from the PATH, an explicit path,
+# or a managed download under the data directory, and credentials encrypted
+# with YOUTUBE_SECRET_KEY or the data directory's youtube/secret.key
+youtube = [
+    "dep:moosicbox_video_api",
+    "dep:moosicbox_youtube",
+    "moosicbox_config/youtube",
+    "moosicbox_media_api_api?/auth-poll",
+    "moosicbox_media_api_api?/auth-secret",
 ]
 
 # APIs
@@ -536,6 +556,7 @@ app-apis = [
     "video-api-api",
     "session-api",
     "tidal-api",
+    "youtube-api",
 ]
 
 audio-output-api = ["moosicbox_audio_output/api"]
@@ -561,6 +582,7 @@ search-api = ["dep:moosicbox_search", "search"]
 session-api = ["moosicbox_session/api"]
 video-api-api = ["dep:moosicbox_video_api_api"]
 tidal-api = ["moosicbox_tidal?/api"]
+youtube-api = ["moosicbox_youtube?/api"]
 upnp-api = ["dep:moosicbox_upnp", "dep:switchy_upnp", "upnp"]
 
 openapi = [
@@ -592,6 +614,7 @@ openapi = [
     "moosicbox_session/openapi",
     "moosicbox_tidal?/openapi",
     "moosicbox_upnp?/openapi",
+    "moosicbox_youtube?/openapi",
     "switchy_upnp?/openapi",
 ]
 

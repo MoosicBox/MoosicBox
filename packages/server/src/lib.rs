@@ -5,6 +5,7 @@
 //!
 //! * Audio playback and streaming
 //! * Music library management with support for multiple sources (local, Tidal, Qobuz)
+//!   and videos from `YouTube`
 //! * WebSocket communication for real-time updates
 //! * Audio zone management for multi-room audio
 //! * Player management (local and UPnP/DLNA devices)
@@ -46,7 +47,7 @@
 //! * `tunnel` - Remote access tunneling
 //! * `telemetry` - Metrics and observability
 //! * `sqlite` / `postgres` - Database backend options
-//! * Music source integrations: `tidal`, `qobuz`
+//! * Media source integrations: `tidal`, `qobuz`, `youtube` (and their `*-api` routes)
 //! * Audio format support: `format-flac`, `format-mp3`, `format-aac`, `format-opus`
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
@@ -66,6 +67,8 @@ mod schedules;
 #[cfg(feature = "tunnel")]
 mod tunnel;
 mod ws;
+#[cfg(feature = "youtube")]
+mod youtube;
 
 use actix_cors::Cors;
 use actix_web::{App, dev::ServerHandle, http, middleware};
@@ -502,6 +505,10 @@ pub async fn run<T>(
     #[cfg(feature = "qobuz")]
     ApiSource::register("Qobuz", "Qobuz");
 
+    // Registers its source, finds its secret key, and roots managed yt-dlp
+    #[cfg(feature = "youtube")]
+    let youtube = youtube::init(app_type).expect("Failed to set YouTube up");
+
     #[cfg(feature = "sqlite")]
     let config_db_path = {
         if cfg!(feature = "simulator") {
@@ -555,9 +562,17 @@ pub async fn run<T>(
         .await
         .expect("Failed to ensure bundled app profile");
 
-    events::profiles_event::init(app_type, config_database.clone())
-        .await
-        .expect("Failed to initialize profiles");
+    #[cfg(all(feature = "youtube", feature = "youtube-api"))]
+    let youtube_api = actix_web::web::Data::new(youtube.api_state());
+
+    events::profiles_event::init(
+        app_type,
+        config_database.clone(),
+        #[cfg(feature = "youtube")]
+        youtube,
+    )
+    .await
+    .expect("Failed to initialize profiles");
 
     let backups = Arc::new(backup::init(app_type));
     switchy_async::runtime::Handle::current().spawn_with_name("server: scheduled backups", {
@@ -683,203 +698,209 @@ pub async fn run<T>(
     #[cfg(feature = "tunnel")]
     let tunnel_control = actix_web::web::Data::new(tunnel_control);
 
-    let app = {
-        move || {
-            let cors = Cors::default()
-                .allow_any_origin()
-                .allowed_methods(vec!["GET", "POST", "OPTIONS", "DELETE", "PUT", "PATCH"])
-                .allowed_headers(vec![
-                    http::header::AUTHORIZATION,
-                    http::header::ACCEPT,
-                    http::header::CONTENT_TYPE,
-                    http::header::HeaderName::from_static("moosicbox-profile"),
-                    http::header::HeaderName::from_static("hx-boosted"),
-                    http::header::HeaderName::from_static("hx-current-url"),
-                    http::header::HeaderName::from_static("hx-history-restore-request"),
-                    http::header::HeaderName::from_static("hx-prompt"),
-                    http::header::HeaderName::from_static("hx-request"),
-                    http::header::HeaderName::from_static("hx-target"),
-                    http::header::HeaderName::from_static("hx-trigger-name"),
-                    http::header::HeaderName::from_static("hx-trigger"),
-                ])
-                .expose_headers(vec![
-                    http::header::HeaderName::from_static("hx-location"),
-                    http::header::HeaderName::from_static("hx-push-url"),
-                    http::header::HeaderName::from_static("hx-redirect"),
-                    http::header::HeaderName::from_static("hx-refresh"),
-                    http::header::HeaderName::from_static("hx-replace-url"),
-                    http::header::HeaderName::from_static("hx-reswap"),
-                    http::header::HeaderName::from_static("hx-retarget"),
-                    http::header::HeaderName::from_static("hx-reselect"),
-                    http::header::HeaderName::from_static("hx-trigger"),
-                    http::header::HeaderName::from_static("hx-trigger-after-settle"),
-                    http::header::HeaderName::from_static("hx-trigger-after-swap"),
-                ])
-                .supports_credentials()
-                .max_age(3600);
+    let app =
+        {
+            move || {
+                let cors = Cors::default()
+                    .allow_any_origin()
+                    .allowed_methods(vec!["GET", "POST", "OPTIONS", "DELETE", "PUT", "PATCH"])
+                    .allowed_headers(vec![
+                        http::header::AUTHORIZATION,
+                        http::header::ACCEPT,
+                        http::header::CONTENT_TYPE,
+                        http::header::HeaderName::from_static("moosicbox-profile"),
+                        http::header::HeaderName::from_static("hx-boosted"),
+                        http::header::HeaderName::from_static("hx-current-url"),
+                        http::header::HeaderName::from_static("hx-history-restore-request"),
+                        http::header::HeaderName::from_static("hx-prompt"),
+                        http::header::HeaderName::from_static("hx-request"),
+                        http::header::HeaderName::from_static("hx-target"),
+                        http::header::HeaderName::from_static("hx-trigger-name"),
+                        http::header::HeaderName::from_static("hx-trigger"),
+                    ])
+                    .expose_headers(vec![
+                        http::header::HeaderName::from_static("hx-location"),
+                        http::header::HeaderName::from_static("hx-push-url"),
+                        http::header::HeaderName::from_static("hx-redirect"),
+                        http::header::HeaderName::from_static("hx-refresh"),
+                        http::header::HeaderName::from_static("hx-replace-url"),
+                        http::header::HeaderName::from_static("hx-reswap"),
+                        http::header::HeaderName::from_static("hx-retarget"),
+                        http::header::HeaderName::from_static("hx-reselect"),
+                        http::header::HeaderName::from_static("hx-trigger"),
+                        http::header::HeaderName::from_static("hx-trigger-after-settle"),
+                        http::header::HeaderName::from_static("hx-trigger-after-swap"),
+                    ])
+                    .supports_credentials()
+                    .max_age(3600);
 
-            let app = App::new().wrap(cors);
+                let app = App::new().wrap(cors);
 
-            #[cfg(feature = "telemetry")]
-            let app = app
-                .app_data(actix_web::web::Data::new(metrics_handler.clone()))
-                .service(switchy_telemetry::metrics)
-                .wrap(metrics_handler.request_middleware())
-                .wrap(switchy_telemetry::RequestTracing::new());
+                #[cfg(feature = "telemetry")]
+                let app = app
+                    .app_data(actix_web::web::Data::new(metrics_handler.clone()))
+                    .service(switchy_telemetry::metrics)
+                    .wrap(metrics_handler.request_middleware())
+                    .wrap(switchy_telemetry::RequestTracing::new());
 
-            // Device sign-in also takes the static token, when there is one
-            #[cfg(feature = "auth-api")]
-            let app = app.app_data(device_auth.clone()).wrap({
-                let middleware =
-                    moosicbox_auth::DeviceAuthMiddleware::new(device_auth.get_ref().clone());
-                // A browser coming back from Qobuz's sign-in page has no
-                // token. It can only finish a sign-in an authorized request
-                // started, which its unguessable `state` identifies
-                #[cfg(feature = "qobuz")]
-                let middleware =
-                    middleware.with_public_path(None, moosicbox_qobuz::sign_in::CALLBACK_PATH);
-                middleware
-            });
+                // Device sign-in also takes the static token, when there is one
+                #[cfg(feature = "auth-api")]
+                let app = app.app_data(device_auth.clone()).wrap({
+                    let middleware =
+                        moosicbox_auth::DeviceAuthMiddleware::new(device_auth.get_ref().clone());
+                    // A browser coming back from Qobuz's sign-in page has no
+                    // token. It can only finish a sign-in an authorized request
+                    // started, which its unguessable `state` identifies
+                    #[cfg(feature = "qobuz")]
+                    let middleware =
+                        middleware.with_public_path(None, moosicbox_qobuz::sign_in::CALLBACK_PATH);
+                    middleware
+                });
 
-            #[cfg(all(feature = "static-token-auth", not(feature = "auth-api")))]
-            let app = app.wrap(crate::auth::StaticTokenAuth::new(
-                std::env!("STATIC_TOKEN").into(),
-            ));
+                #[cfg(all(feature = "static-token-auth", not(feature = "auth-api")))]
+                let app = app.wrap(crate::auth::StaticTokenAuth::new(
+                    std::env!("STATIC_TOKEN").into(),
+                ));
 
-            #[cfg(feature = "tunnel")]
-            let app = app
-                .app_data(tunnel_control.clone())
-                .service(crate::tunnel::bind_services(actix_web::web::scope(
-                    "/tunnel",
+                #[cfg(feature = "tunnel")]
+                let app =
+                    app.app_data(tunnel_control.clone())
+                        .service(crate::tunnel::bind_services(actix_web::web::scope(
+                            "/tunnel",
+                        )));
+
+                let app = app.app_data(moosicbox_middleware::service_info::init(
+                    moosicbox_middleware::service_info::ServiceInfo { port: service_port },
+                ));
+
+                let app = app
+                    .wrap(middleware::Compress::default())
+                    .wrap(moosicbox_middleware::api_logger::ApiLogger::default())
+                    .service(api::health_endpoint)
+                    .service(api::favicon_endpoint)
+                    .service(api::websocket);
+
+                #[cfg(feature = "openapi")]
+                let app = app.service(api::openapi::bind_services(
+                    actix_web::web::scope("/openapi"),
+                    &openapi,
+                ));
+
+                #[cfg(feature = "audio-output-api")]
+                let app = app.service(moosicbox_audio_output::api::bind_services(
+                    actix_web::web::scope("/audio-output"),
+                ));
+
+                #[cfg(feature = "audio-pipeline-api")]
+                let app = app.service(moosicbox_audio_pipeline::api::bind_services(
+                    actix_web::web::scope("/audio-pipeline"),
+                ));
+
+                #[cfg(feature = "audio-zone-api")]
+                let app = app.service(moosicbox_audio_zone::api::bind_services(
+                    actix_web::web::scope("/audio-zone"),
+                ));
+
+                #[cfg(feature = "auth-api")]
+                let app = app.service(moosicbox_auth::api::bind_services(actix_web::web::scope(
+                    "/auth",
                 )));
 
-            let app = app.app_data(moosicbox_middleware::service_info::init(
-                moosicbox_middleware::service_info::ServiceInfo { port: service_port },
-            ));
+                #[cfg(feature = "backup-api")]
+                let app = app
+                    .app_data(actix_web::web::Data::from(backups.clone()))
+                    .service(moosicbox_backup::api::bind_services(actix_web::web::scope(
+                        "/backup",
+                    )));
 
-            let app = app
-                .wrap(middleware::Compress::default())
-                .wrap(moosicbox_middleware::api_logger::ApiLogger::default())
-                .service(api::health_endpoint)
-                .service(api::favicon_endpoint)
-                .service(api::websocket);
-
-            #[cfg(feature = "openapi")]
-            let app = app.service(api::openapi::bind_services(
-                actix_web::web::scope("/openapi"),
-                &openapi,
-            ));
-
-            #[cfg(feature = "audio-output-api")]
-            let app = app.service(moosicbox_audio_output::api::bind_services(
-                actix_web::web::scope("/audio-output"),
-            ));
-
-            #[cfg(feature = "audio-pipeline-api")]
-            let app = app.service(moosicbox_audio_pipeline::api::bind_services(
-                actix_web::web::scope("/audio-pipeline"),
-            ));
-
-            #[cfg(feature = "audio-zone-api")]
-            let app = app.service(moosicbox_audio_zone::api::bind_services(
-                actix_web::web::scope("/audio-zone"),
-            ));
-
-            #[cfg(feature = "auth-api")]
-            let app = app.service(moosicbox_auth::api::bind_services(actix_web::web::scope(
-                "/auth",
-            )));
-
-            #[cfg(feature = "backup-api")]
-            let app = app
-                .app_data(actix_web::web::Data::from(backups.clone()))
-                .service(moosicbox_backup::api::bind_services(actix_web::web::scope(
-                    "/backup",
+                #[cfg(feature = "config-api")]
+                let app = app.service(moosicbox_config::api::bind_services(actix_web::web::scope(
+                    "/config",
                 )));
 
-            #[cfg(feature = "config-api")]
-            let app = app.service(moosicbox_config::api::bind_services(actix_web::web::scope(
-                "/config",
-            )));
+                #[cfg(feature = "downloader-api")]
+                let app = app.service(moosicbox_downloader::api::bind_services(
+                    actix_web::web::scope("/downloader"),
+                ));
 
-            #[cfg(feature = "downloader-api")]
-            let app = app.service(moosicbox_downloader::api::bind_services(
-                actix_web::web::scope("/downloader"),
-            ));
+                #[cfg(feature = "files-api")]
+                let app = app.service(moosicbox_files::api::bind_services(actix_web::web::scope(
+                    "/files",
+                )));
 
-            #[cfg(feature = "files-api")]
-            let app = app.service(moosicbox_files::api::bind_services(actix_web::web::scope(
-                "/files",
-            )));
+                #[cfg(feature = "media-api-api")]
+                let app = app.service(moosicbox_media_api_api::api::bind_services(
+                    actix_web::web::scope("/media-api"),
+                ));
 
-            #[cfg(feature = "media-api-api")]
-            let app = app.service(moosicbox_media_api_api::api::bind_services(
-                actix_web::web::scope("/media-api"),
-            ));
+                #[cfg(feature = "menu-api")]
+                let app = app.service(moosicbox_menu::api::bind_services(actix_web::web::scope(
+                    "/menu",
+                )));
 
-            #[cfg(feature = "menu-api")]
-            let app = app.service(moosicbox_menu::api::bind_services(actix_web::web::scope(
-                "/menu",
-            )));
+                #[cfg(feature = "video-api-api")]
+                let app = app.service(moosicbox_video_api_api::bind_services(
+                    actix_web::web::scope("/video-api"),
+                ));
 
-            #[cfg(feature = "video-api-api")]
-            let app = app.service(moosicbox_video_api_api::bind_services(
-                actix_web::web::scope("/video-api"),
-            ));
+                #[cfg(feature = "music-api-api")]
+                let app = app.service(moosicbox_music_api_api::api::bind_services(
+                    actix_web::web::scope("/music-api"),
+                ));
 
-            #[cfg(feature = "music-api-api")]
-            let app = app.service(moosicbox_music_api_api::api::bind_services(
-                actix_web::web::scope("/music-api"),
-            ));
+                #[cfg(feature = "player-api")]
+                let app = app.service(moosicbox_player::api::bind_services(actix_web::web::scope(
+                    "/player",
+                )));
 
-            #[cfg(feature = "player-api")]
-            let app = app.service(moosicbox_player::api::bind_services(actix_web::web::scope(
-                "/player",
-            )));
+                #[cfg(feature = "search-api")]
+                let app = app.service(moosicbox_search::api::bind_services(actix_web::web::scope(
+                    "/search",
+                )));
 
-            #[cfg(feature = "search-api")]
-            let app = app.service(moosicbox_search::api::bind_services(actix_web::web::scope(
-                "/search",
-            )));
+                #[cfg(feature = "library-api")]
+                let app = app.service(moosicbox_library::api::bind_services(
+                    actix_web::web::scope("/library"),
+                ));
 
-            #[cfg(feature = "library-api")]
-            let app = app.service(moosicbox_library::api::bind_services(
-                actix_web::web::scope("/library"),
-            ));
+                #[cfg(all(feature = "tidal", feature = "tidal-api"))]
+                let app = app.service(moosicbox_tidal::api::bind_services(actix_web::web::scope(
+                    "/tidal",
+                )));
 
-            #[cfg(all(feature = "tidal", feature = "tidal-api"))]
-            let app = app.service(moosicbox_tidal::api::bind_services(actix_web::web::scope(
-                "/tidal",
-            )));
+                #[cfg(all(feature = "qobuz", feature = "qobuz-api"))]
+                let app = app.service(moosicbox_qobuz::api::bind_services(actix_web::web::scope(
+                    "/qobuz",
+                )));
 
-            #[cfg(all(feature = "qobuz", feature = "qobuz-api"))]
-            let app = app.service(moosicbox_qobuz::api::bind_services(actix_web::web::scope(
-                "/qobuz",
-            )));
+                #[cfg(all(feature = "youtube", feature = "youtube-api"))]
+                let app = app.app_data(youtube_api.clone()).service(
+                    moosicbox_youtube::api::bind_services(actix_web::web::scope("/youtube")),
+                );
 
-            #[cfg(feature = "playlist-api")]
-            let app = app.service(moosicbox_playlist::api::bind_services(
-                actix_web::web::scope("/playlist"),
-            ));
+                #[cfg(feature = "playlist-api")]
+                let app = app.service(moosicbox_playlist::api::bind_services(
+                    actix_web::web::scope("/playlist"),
+                ));
 
-            #[cfg(feature = "session-api")]
-            let app = app.service(moosicbox_session::api::bind_services(
-                actix_web::web::scope("/session"),
-            ));
+                #[cfg(feature = "session-api")]
+                let app = app.service(moosicbox_session::api::bind_services(
+                    actix_web::web::scope("/session"),
+                ));
 
-            #[cfg(feature = "scan-api")]
-            let app = app.service(moosicbox_scan::api::bind_services(actix_web::web::scope(
-                "/scan",
-            )));
+                #[cfg(feature = "scan-api")]
+                let app = app.service(moosicbox_scan::api::bind_services(actix_web::web::scope(
+                    "/scan",
+                )));
 
-            #[cfg(feature = "upnp-api")]
-            let app = app.service(switchy_upnp::api::bind_services(actix_web::web::scope(
-                "/upnp",
-            )));
+                #[cfg(feature = "upnp-api")]
+                let app = app.service(switchy_upnp::api::bind_services(actix_web::web::scope(
+                    "/upnp",
+                )));
 
-            app
-        }
-    };
+                app
+            }
+        };
 
     let http_server = {
         let mut http_server = actix_web::HttpServer::new(app);
