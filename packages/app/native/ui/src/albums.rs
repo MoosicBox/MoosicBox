@@ -30,7 +30,7 @@ use crate::{
     },
     hidden::{self, HiddenItems, UnhideFrom},
     menus, page,
-    playlists::{LikedTracks, like_button},
+    playlists::{LikedItems, like_button},
     public_img,
     state::State,
 };
@@ -177,7 +177,7 @@ pub fn album_page_content(
     album: &ApiAlbum,
     versions: &[ApiAlbumVersion],
     selected_version: Option<&ApiAlbumVersion>,
-    liked: &LikedTracks,
+    liked: &LikedItems,
 ) -> Containers {
     fn same_version(a: &AlbumVersionQuality, b: &AlbumVersionQuality) -> bool {
         a.source == b.source && a.sample_rate == b.sample_rate && a.bit_depth == b.bit_depth
@@ -193,145 +193,190 @@ pub fn album_page_content(
         .find(|x| selected_version.is_some_and(|v| same_version(&(*x).into(), &v.into())))
         .or_else(|| versions.first());
 
-    container! {
-        (artwork_preview(host, album))
-        div padding-x=calc(min(60, 5%)) padding-y=20 gap=10 {
-            (crate::back_link("/albums", "Albums"))
-            div direction=row gap=15 {
-                @let size = crate::ALBUM_ART_SIZE;
-                button width=(size) fx-click=fx { element_by_id(ARTWORK_PREVIEW_ID).show() } {
-                    (album_cover_img_from_album(host, &album, size))
+    let size = crate::ALBUM_ART_SIZE;
+    let cover = container! {
+        button width=(size) fx-click=fx { element_by_id(ARTWORK_PREVIEW_ID).show() } {
+            (album_cover_img_from_album(host, &album, size))
+        }
+    };
+    let details = container! {
+        h1 direction=row gap=8 align-items=center {
+            (album.title)
+            (explicit_badge(album.explicit, 20))
+        }
+        anchor href={"/artists?artistId="(album.artist_id)"&source="(album.api_source)} {
+            h2 { (album.artist) }
+        }
+        @if let Some(date_released) = &album.date_released{
+            h2 { (format_date_string(date_released, "%B %d, %Y")) }
+        }
+        @if let Some(version) = selected_version {
+            div color=#aaa { (tracks_summary(
+                version.tracks.len(),
+                version.tracks.iter().map(|track| track.duration).sum(),
+            )) }
+        }
+        div direction=row gap=5 padding-top=5 {
+            @for version in versions.iter().map(AlbumVersionQuality::from) {
+                @let selected = selected_version.is_some_and(|x| same_version(&version, &x.into()));
+                anchor
+                    href=(
+                        album_page_url(
+                            &album.album_id.to_string(),
+                            false,
+                            Some(&album.api_source),
+                            Some(&version.source),
+                            version.sample_rate,
+                            version.bit_depth,
+                        )
+                    )
+                    padding-x=8
+                    padding-y=4
+                    border-radius=5
+                    background=[selected.then_some("#333")]
+                {
+                    (version.into_formatted())
                 }
-                div flex=1 {
-                    h1 direction=row gap=8 align-items=center {
-                        (album.title)
-                        (explicit_badge(album.explicit, 20))
-                    }
-                    anchor href={"/artists?artistId="(album.artist_id)"&source="(album.api_source)} {
-                        h2 { (album.artist) }
-                    }
-                    @if let Some(date_released) = &album.date_released{
-                        h2 { (format_date_string(date_released, "%B %d, %Y")) }
-                    }
-                    @if let Some(version) = selected_version {
-                        div color=#aaa { (tracks_summary(
-                            version.tracks.len(),
-                            version.tracks.iter().map(|track| track.duration).sum(),
-                        )) }
-                    }
-                    div direction=row gap=5 padding-top=5 {
-                        @for version in versions.iter().map(AlbumVersionQuality::from) {
-                            @let selected = selected_version.is_some_and(|x| same_version(&version, &x.into()));
-                            anchor
-                                href=(
-                                    album_page_url(
-                                        &album.album_id.to_string(),
-                                        false,
-                                        Some(&album.api_source),
-                                        Some(&version.source),
-                                        version.sample_rate,
-                                        version.bit_depth,
-                                    )
-                                )
-                                padding-x=8
-                                padding-y=4
-                                border-radius=5
-                                background=[selected.then_some("#333")]
-                            {
-                                (version.into_formatted())
-                            }
+            }
+        }
+    };
+    let actions = container! {
+        @let album_id = &album.album_id;
+        @let api_source = &album.api_source;
+        @let version_source = selected_version.map(|x| x.source.clone());
+        @let sample_rate = selected_version.and_then(|x| x.sample_rate);
+        @let bit_depth = selected_version.and_then(|x| x.bit_depth);
+        (action_button("Play", public_img!("play-button.svg"), Action::PlayAlbum {
+            album_id: album_id.clone(),
+            api_source: api_source.clone(),
+            version_source: version_source.clone(),
+            sample_rate,
+            bit_depth,
+        }))
+        (action_button("Play next", public_img!("next-button.svg"), Action::PlayAlbumNext {
+            album_id: album_id.clone(),
+            api_source: api_source.clone(),
+            version_source: version_source.clone(),
+            sample_rate,
+            bit_depth,
+        }))
+        (action_button("Add to queue", public_img!("playlist.svg"), Action::AddAlbumToQueue {
+            album_id: album_id.clone(),
+            api_source: api_source.clone(),
+            version_source,
+            sample_rate,
+            bit_depth,
+        }))
+        (action_button("Add to playlist", public_img!("plus.svg"), OnClick::Get(format!(
+            "/playlists/add?source={api_source}&albumId={}",
+            encode_query_value(&album_id.to_string()),
+        ))))
+        @if api_source.is_library() {
+            (action_button("Send to…", public_img!("download.svg"), OnClick::Get(format!(
+                "/albums/transfer?albumId={}",
+                encode_query_value(&album_id.to_string()),
+            ))))
+        }
+        @if let Some(selected) = selected_version {
+            @let source = &selected.source;
+
+            @if let TrackApiSource::Api(api_source) = source {
+                @let album_id = album.album_sources
+                    .iter()
+                    .find(|x| &x.source == api_source)
+                    .map(|x| x.id.clone());
+
+                @if let Some(album_id) = album_id {
+                    button
+                        direction=row
+                        width=130
+                        height=40
+                        background=#fff
+                        color=#000
+                        border-radius=5
+                        justify-content=center
+                        align-items=center
+                        gap=8
+                        hx-post={
+                            "/download"
+                                "?source="(api_source)
+                                "&albumId="(album_id)
                         }
+                    {
+                        "Download"
                     }
+
+                    @let in_library = album.album_sources.iter().any(|x| x.source.is_library());
+                    (library_button(api_source, &album_id.to_string(), in_library))
+                }
+            }
+        }
+    };
+    let list = selected_version.map_or_else(Vec::new, |version| {
+        media_table(
+            "Artist",
+            &album_page_tracks_table_body_from_state(state, version, liked),
+        )
+    });
+
+    let mut markup = artwork_preview(host, album);
+    markup.extend(album_layout(
+        &crate::back_link("/albums", "Albums"),
+        &cover,
+        &details,
+        &actions,
+        &list,
+    ));
+    markup
+}
+
+/// Lays out a page about a list of things that play, like an album or a
+/// video playlist: the `back` link, the `cover` beside the `details`, a row
+/// of `actions`, then the `list` (see [`media_table`]).
+#[must_use]
+pub fn album_layout(
+    back: &Containers,
+    cover: &Containers,
+    details: &Containers,
+    actions: &Containers,
+    list: &Containers,
+) -> Containers {
+    container! {
+        div padding-x=calc(min(60, 5%)) padding-y=20 gap=10 {
+            (back)
+            div direction=row gap=15 {
+                (cover)
+                div flex=1 {
+                    (details)
                 }
             }
             div direction=row padding-y=20 gap=8 overflow-x=(LayoutOverflow::default()) {
-                @let album_id = &album.album_id;
-                @let api_source = &album.api_source;
-                @let version_source = selected_version.map(|x| x.source.clone());
-                @let sample_rate = selected_version.and_then(|x| x.sample_rate);
-                @let bit_depth = selected_version.and_then(|x| x.bit_depth);
-                (action_button("Play", public_img!("play-button.svg"), Action::PlayAlbum {
-                    album_id: album_id.clone(),
-                    api_source: api_source.clone(),
-                    version_source: version_source.clone(),
-                    sample_rate,
-                    bit_depth,
-                }))
-                (action_button("Play next", public_img!("next-button.svg"), Action::PlayAlbumNext {
-                    album_id: album_id.clone(),
-                    api_source: api_source.clone(),
-                    version_source: version_source.clone(),
-                    sample_rate,
-                    bit_depth,
-                }))
-                (action_button("Add to queue", public_img!("playlist.svg"), Action::AddAlbumToQueue {
-                    album_id: album_id.clone(),
-                    api_source: api_source.clone(),
-                    version_source,
-                    sample_rate,
-                    bit_depth,
-                }))
-                (action_button("Add to playlist", public_img!("plus.svg"), OnClick::Get(format!(
-                    "/playlists/add?source={api_source}&albumId={}",
-                    encode_query_value(&album_id.to_string()),
-                ))))
-                @if api_source.is_library() {
-                    (action_button("Send to…", public_img!("download.svg"), OnClick::Get(format!(
-                        "/albums/transfer?albumId={}",
-                        encode_query_value(&album_id.to_string()),
-                    ))))
-                }
-                @if let Some(selected) = selected_version {
-                    @let source = &selected.source;
-
-                    @if let TrackApiSource::Api(api_source) = source {
-                        @let album_id = album.album_sources
-                            .iter()
-                            .find(|x| &x.source == api_source)
-                            .map(|x| x.id.clone());
-
-                        @if let Some(album_id) = album_id {
-                            button
-                                direction=row
-                                width=130
-                                height=40
-                                background=#fff
-                                color=#000
-                                border-radius=5
-                                justify-content=center
-                                align-items=center
-                                gap=8
-                                hx-post={
-                                    "/download"
-                                        "?source="(api_source)
-                                        "&albumId="(album_id)
-                                }
-                            {
-                                "Download"
-                            }
-
-                            @let in_library = album.album_sources.iter().any(|x| x.source.is_library());
-                            (library_button(api_source, &album_id.to_string(), in_library))
-                        }
-                    }
-                }
+                (actions)
             }
-            @if let Some(version) = selected_version {
-                div overflow-x=auto {
-                    table width=100% {
-                        thead {
-                            tr {
-                                th padding-x=10 height=50 text-align=start { "#" }
-                                th padding-x=10 height=50 text-align=start { "Title" }
-                                th padding-x=10 height=50 text-align=start { "Artist" }
-                                th padding-x=10 height=50 text-align=start { "Time" }
-                                th padding-x=10 height=50 {}
-                            }
-                        }
-                        tbody {
-                            (album_page_tracks_table_body_from_state(state, &version, liked))
-                        }
+            (list)
+        }
+    }
+}
+
+/// Renders the table of an album's tracks or a playlist's videos: the
+/// number, the title, the `creator` (the artist, the channel), the time and
+/// the actions, over the rows of `body`.
+#[must_use]
+pub fn media_table(creator: &str, body: &Containers) -> Containers {
+    container! {
+        div overflow-x=auto {
+            table width=100% {
+                thead {
+                    tr {
+                        th padding-x=10 height=50 text-align=start { "#" }
+                        th padding-x=10 height=50 text-align=start { "Title" }
+                        th padding-x=10 height=50 text-align=start { (creator) }
+                        th padding-x=10 height=50 text-align=start { "Time" }
+                        th padding-x=10 height=50 {}
                     }
+                }
+                tbody {
+                    (body)
                 }
             }
         }
@@ -423,7 +468,7 @@ fn artwork_preview(host: &str, album: &ApiAlbum) -> Containers {
 pub fn album_page_tracks_table_body(
     version: &ApiAlbumVersion,
     track_id: Option<&Id>,
-    liked: &LikedTracks,
+    liked: &LikedItems,
 ) -> Containers {
     container! {
         @for track in &version.tracks {
@@ -562,7 +607,7 @@ fn track_actions(track: &ApiTrack, liked: bool) -> Containers {
 pub fn album_page_tracks_table_body_from_state(
     state: &State,
     version: &ApiAlbumVersion,
-    liked: &LikedTracks,
+    liked: &LikedItems,
 ) -> Containers {
     if let Some(playback) = &state.player.playback {
         let track: Option<&ApiTrack> = playback.current_track();
@@ -1349,7 +1394,7 @@ mod tests {
             &album,
             &versions,
             Some(&versions[0]),
-            &LikedTracks::default(),
+            &LikedItems::default(),
         )
         .iter()
         .map(ToString::to_string)
@@ -1395,7 +1440,7 @@ mod tests {
             &album,
             std::slice::from_ref(&version),
             None,
-            &LikedTracks::default(),
+            &LikedItems::default(),
         )
         .iter()
         .map(ToString::to_string)

@@ -4,14 +4,16 @@
 //! playlists pages and change playlists for them, answering with the parts of
 //! the page that changed.
 //!
-//! Routes that add tracks name them with query parameters: `queue=true` for
-//! the current play queue, or a `source` with an `albumId` or a `trackId`.
+//! Routes that add items name them with query parameters: `queue=true` for
+//! the current play queue, or a `source` with an `albumId`, a `trackId` or a
+//! `videoId`.
 
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_native_ui::{TrackList, dialog_slot, playlists as ui, toast};
 use moosicbox_media_models::{ApiMediaItem, MediaKind};
-use moosicbox_music_models::{ApiSource, api::ApiTrack};
+use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
 use moosicbox_playlist_models::{AddPlaylistItems, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
+use moosicbox_video_models::api::ApiVideo;
 use serde::Deserialize;
 use switchy::http::models::Method;
 
@@ -208,7 +210,7 @@ pub async fn add_to_playlist_route(req: RouteRequest) -> Result<Content, RouteEr
     }
     let host = server_host().await?;
 
-    let selection = ["queue", "source", "albumId", "trackId"]
+    let selection = ["queue", "source", "albumId", "trackId", "videoId"]
         .into_iter()
         .filter_map(|name| {
             req.query.get(name).map(|value| {
@@ -227,95 +229,127 @@ pub async fn add_to_playlist_route(req: RouteRequest) -> Result<Content, RouteEr
     )))
 }
 
-/// Handles the liked tracks.
+/// Handles the liked items (tracks and videos).
 ///
-/// * `GET` shows the liked tracks page.
-/// * `POST` likes the track named by `source` and `trackId`.
+/// * `GET` shows the liked items page.
+/// * `POST` likes the item named by `type` (`TRACK` or `VIDEO`), `source`
+///   and `id`.
 /// * `DELETE` unlikes it.
 ///
-/// Liking and unliking answer with the track's heart in its new state, or
-/// with the liked tracks when `from=liked`.
+/// Liking and unliking answer with the item's heart in its new state, or
+/// with the liked items when `from=liked`.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] for any other method
-/// * [`RouteError::MissingQueryParam`] if `source` or `trackId` is missing
+/// * [`RouteError::MissingQueryParam`] if `type`, `source` or `id` is missing
+/// * [`RouteError::StrumParse`] if `type` isn't a kind of item
+/// * [`RouteError::ParseInt`] if `id` isn't a library id
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::MusicApi`] if the track can't be looked up
 /// * [`RouteError::Reqwest`] if a request to the server fails
-/// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError> {
+/// * [`RouteError::RouteFailed`] if the server returns an error response, or
+///   there's no such item
+pub async fn liked_items_route(req: RouteRequest) -> Result<Content, RouteError> {
     let host = server_host().await?;
 
-    let track = match req.method {
-        Method::Get => {
-            let state = convert_state(&STATE).await;
-            let items = fetch_liked(&host).await?;
-            return Ok(titled(ui::liked_tracks_page(&state, &host, &items), "Liked Tracks").into());
-        }
+    if matches!(req.method, Method::Get) {
+        let state = convert_state(&STATE).await;
+        let items = fetch_liked(&host).await?;
+        return Ok(titled(ui::liked_items_page(&state, &host, &items), "Liked Tracks").into());
+    }
+
+    let query = |name| {
+        req.query
+            .get(name)
+            .ok_or(RouteError::MissingQueryParam(name))
+    };
+    let kind = query("type")?.parse::<MediaKind>()?;
+    let source = ApiSource::try_from(query("source")?.as_str())?;
+    let id = Id::try_from_str(query("id")?, &source)?;
+
+    let item = match req.method {
         Method::Post => {
-            let track = selected_items(&req)
-                .await?
-                .into_iter()
-                .find_map(|item| match item {
-                    ApiMediaItem::Track(track) => Some(track),
-                    ApiMediaItem::Video(_) => None,
-                })
-                .ok_or_else(|| RouteError::RouteFailed("No such track".into()))?;
+            let item = fetch_item(kind, &source, &id).await?;
             server_ok(
                 CLIENT
                     .post(&format!("{host}/playlist/liked-items"))
-                    .json(&ApiMediaItem::Track(track.clone())),
+                    .json(&item),
             )
             .await?;
-            track
+            item
         }
         Method::Delete => {
-            let query = |name| {
-                req.query
-                    .get(name)
-                    .ok_or(RouteError::MissingQueryParam(name))
-            };
-            let source = ApiSource::try_from(query("source")?.as_str())?;
-            let track_id = query("trackId")?;
             server_ok(
                 CLIENT
                     .delete(&format!("{host}/playlist/liked-items"))
-                    .query_param("type", MediaKind::Track.as_ref())
-                    .query_param("id", track_id)
+                    .query_param("type", kind.as_ref())
+                    .query_param("id", &id.to_string())
                     .query_param("source", source.as_ref()),
             )
             .await?;
-            ApiTrack {
-                track_id: track_id.into(),
-                api_source: source,
-                ..ApiTrack::default()
-            }
+            named_item(kind, id, source)
         }
         _ => return Err(RouteError::UnsupportedMethod),
     };
 
     if req.query.get("from").is_some_and(|from| from == "liked") {
         let items = fetch_liked(&host).await?;
-        return Ok(fragments(ui::liked_tracks_content(&host, &items)));
+        return Ok(fragments(ui::liked_items_content(&host, &items)));
     }
 
     Ok(fragments(ui::like_button(
-        &track,
+        &item,
         matches!(req.method, Method::Post),
     )))
 }
 
-/// Fetches the liked tracks, for marking them.
+/// Fetches the `kind` item with `id` from `source`.
+async fn fetch_item(
+    kind: MediaKind,
+    source: &ApiSource,
+    id: &Id,
+) -> Result<ApiMediaItem, RouteError> {
+    Ok(match kind {
+        MediaKind::Track => {
+            let api = album_music_api(source).await?;
+            let track = api.track(id).await?;
+            track
+                .map(|track| ApiMediaItem::Track(track.into()))
+                .ok_or_else(|| RouteError::RouteFailed("No such track".into()))?
+        }
+        MediaKind::Video => crate::videos::fetch_video(source, id).await?.into(),
+    })
+}
+
+/// An item that is only its name: its kind, id and source.
+fn named_item(kind: MediaKind, id: Id, api_source: ApiSource) -> ApiMediaItem {
+    match kind {
+        MediaKind::Track => ApiTrack {
+            track_id: id,
+            api_source,
+            ..ApiTrack::default()
+        }
+        .into(),
+        MediaKind::Video => ApiVideo {
+            video_id: id,
+            api_source,
+            ..ApiVideo::default()
+        }
+        .into(),
+    }
+}
+
+/// Fetches the liked items, for marking them.
 ///
 /// # Errors
 ///
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn fetch_liked_items() -> Result<ui::LikedTracks, RouteError> {
+pub async fn fetch_liked_items() -> Result<ui::LikedItems, RouteError> {
     let host = server_host().await?;
-    Ok(ui::LikedTracks::new(&fetch_liked(&host).await?))
+    Ok(ui::LikedItems::new(&fetch_liked(&host).await?))
 }
 
 /// Fetches the items of `list`.
@@ -369,6 +403,12 @@ async fn selected_items(req: &RouteRequest) -> Result<Vec<ApiMediaItem>, RouteEr
         return Ok(vec![]);
     };
     let source = ApiSource::try_from(source.as_str())?;
+
+    if let Some(video_id) = req.query.get("videoId") {
+        let id = Id::try_from_str(video_id, &source)?;
+        return Ok(vec![crate::videos::fetch_video(&source, &id).await?.into()]);
+    }
+
     let api = album_music_api(&source).await?;
 
     if let Some(album_id) = req.query.get("albumId") {

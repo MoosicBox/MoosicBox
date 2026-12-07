@@ -1,5 +1,5 @@
-//! Menus for a track, an album or an artist: what can be done with it, in
-//! one place.
+//! Menus for a track, a video, an album or an artist: what can be done with
+//! it, in one place.
 //!
 //! A right-click opens them where the renderer supports it, and a "more"
 //! button opens them everywhere. They show in the page's dialog slot, and
@@ -12,15 +12,17 @@ use hyperchad::{
     template::{Containers, IntoActionEffect, container},
 };
 use moosicbox_library_models::{HiddenKind, LibraryItemKind};
+use moosicbox_media_models::ApiMediaItem;
 use moosicbox_music_models::{
     ApiSource, TrackApiSource,
     api::{ApiAlbum, ApiArtist, ApiTrack},
     id::Id,
 };
+use moosicbox_video_models::api::ApiVideo;
 
 use crate::{
     Action, DIALOG_ID, DialogChoice, albums, artists::artist_page_url, dialog, dialog_button,
-    hidden, playlists, public_img, removal::RemovedItem,
+    hidden, media, playlists, public_img, removal::RemovedItem,
 };
 
 const ICON_SIZE: u16 = 16;
@@ -31,6 +33,15 @@ pub fn show_track_menu(track: &ApiTrack) -> Action {
     Action::ShowTrackMenu {
         track_id: track.track_id.clone(),
         api_source: track.api_source.clone(),
+    }
+}
+
+/// The action that opens `video`'s menu.
+#[must_use]
+pub fn show_video_menu(video: &ApiVideo) -> Action {
+    Action::ShowVideoMenu {
+        video_id: video.video_id.clone(),
+        api_source: video.api_source.clone(),
     }
 }
 
@@ -89,11 +100,7 @@ pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
             (action_item("Play next", public_img!("next-button-white.svg"), queue(true)))
             (action_item("Add to queue", public_img!("plus-white.svg"), queue(false)))
             (get_item("Add to playlist", public_img!("playlist-white.svg"), &format!("/playlists/add?{track_query}")))
-            @if liked {
-                (delete_item("Unlike", public_img!("heart-filled-white.svg"), &playlists::liked_track_url(track)))
-            } @else {
-                (post_item("Like", public_img!("heart-white.svg"), &playlists::liked_track_url(track)))
-            }
+            (like_item(track, liked))
             @if let TrackApiSource::Api(source) = &track.track_source {
                 (post_item("Download", public_img!("download-white.svg"), &format!(
                     "/download?source={source}&trackId={}",
@@ -106,6 +113,44 @@ pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
             (link_item("Go to artist", public_img!("speaker-white.svg"), &artist_url))
         },
     )
+}
+
+/// Renders a video's menu: play or queue it, add it to a playlist, like
+/// it, or go to its channel. `liked` is whether it's liked.
+#[must_use]
+pub fn video_menu(video: &ApiVideo, liked: bool) -> Containers {
+    let item = ApiMediaItem::Video(video.clone());
+
+    menu(
+        &video.title,
+        video.channel_name().unwrap_or("Video"),
+        &container! {
+            (action_item("Play", public_img!("play-button-white.svg"), Action::PlayVideos {
+                video_ids: vec![video.video_id.clone()],
+                api_source: video.api_source.clone(),
+            }))
+            (action_item("Play next", public_img!("next-button-white.svg"), media::queue_item(&item, true)))
+            (action_item("Add to queue", public_img!("plus-white.svg"), media::queue_item(&item, false)))
+            (get_item("Add to playlist", public_img!("playlist-white.svg"), &format!("/playlists/add?{}", media::item_query(video))))
+            (like_item(video, liked))
+            @if let Some(url) = media::subtitle_page_url(&item) {
+                (link_item("Go to channel", public_img!("speaker-white.svg"), &url))
+            }
+        },
+    )
+}
+
+/// Renders the item that likes `item`, or unlikes it when `liked`.
+fn like_item(item: &impl moosicbox_media_models::Playable, liked: bool) -> Containers {
+    let url = playlists::liked_item_url(item);
+
+    container! {
+        @if liked {
+            (delete_item("Unlike", public_img!("heart-filled-white.svg"), &url))
+        } @else {
+            (post_item("Like", public_img!("heart-white.svg"), &url))
+        }
+    }
 }
 
 /// Renders an album's menu: play or queue it, add it to a playlist,
@@ -326,6 +371,46 @@ mod tests {
         assert!(unliked.contains("Song") && unliked.contains("Like"));
         assert!(unliked.contains("/playlists/add?source=Library&amp;trackId=5"));
         assert!(render(&track_menu(&track, true, false)).contains("Unlike"));
+    }
+
+    #[test_log::test]
+    fn test_video_menu_plays_queues_likes_and_links_to_the_channel() {
+        let video = ApiVideo {
+            video_id: Id::String("abc".into()),
+            title: "Clip".into(),
+            channel: Some(moosicbox_video_models::ChannelRef {
+                id: Id::String("chan".into()),
+                name: "A Channel".into(),
+            }),
+            api_source: ApiSource::library(),
+            ..ApiVideo::default()
+        };
+
+        let html = render(&video_menu(&video, false));
+        assert!(
+            html.contains("Clip") && html.contains("A Channel"),
+            "{html}"
+        );
+        for label in ["Play", "Play next", "Add to queue", "Add to playlist"] {
+            assert!(html.contains(label), "missing {label}");
+        }
+        assert!(html.contains("PlayVideos") && html.contains("QueueVideos"));
+        assert!(html.contains("/playlists/add?source=Library&amp;videoId=abc"));
+        assert!(html.contains("hx-post=\"/liked-items?type=VIDEO&amp;source=Library&amp;id=abc\""));
+        assert!(html.contains("/channels?channelId=chan&amp;source=Library"));
+        assert!(!html.contains("/hidden"), "videos aren't hidden");
+
+        let liked = render(&video_menu(&video, true));
+        assert!(liked.contains("Unlike"), "{liked}");
+
+        let no_channel = render(&video_menu(
+            &ApiVideo {
+                channel: None,
+                ..video
+            },
+            false,
+        ));
+        assert!(!no_channel.contains("Go to channel"), "{no_channel}");
     }
 
     #[test_log::test]

@@ -1886,7 +1886,7 @@ pub async fn albums_route(req: RouteRequest) -> Result<View, RouteError> {
                 .await
                 .unwrap_or_else(|e| {
                     log::warn!("Couldn't load the liked tracks: {e:?}");
-                    moosicbox_app_native_ui::playlists::LikedTracks::default()
+                    moosicbox_app_native_ui::playlists::LikedItems::default()
                 });
 
             let content = moosicbox_app_native_ui::albums::album_page_content(

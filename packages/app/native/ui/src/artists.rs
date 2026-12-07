@@ -149,30 +149,69 @@ pub fn artist_page_content(state: &State, artist: &ApiArtist) -> Containers {
             .into_iter()
             .map(move |album_type| source_html(artist_id, source, album_type, size))
         })
-        .collect::<Vec<_>>();
+        .flatten()
+        .collect::<Containers>();
+
+    artist_layout(
+        &crate::back_link("/artists", "Artists"),
+        &artist_cover_img(&connection.api_url, artist, size),
+        &artist.title,
+        None,
+        &container! {
+            (action_button("Play", public_img!("play-button.svg"), play(false)))
+            (action_button("Shuffle", public_img!("playlist.svg"), play(true)))
+            (action_button("Play next", public_img!("next-button.svg"), queue(true)))
+            (action_button("Add to queue", public_img!("plus.svg"), queue(false)))
+        },
+        Some(menus::show_artist_menu(
+            &artist.artist_id,
+            &artist.api_source,
+        )),
+        &sources,
+    )
+}
+
+/// Lays out a page about whoever makes things, like an artist or a channel.
+///
+/// The `back` link, the `cover` beside the `title`, the `details` under it
+/// (if any) and the `actions`, then the page's `sections`. A right-click on
+/// the header opens the `menu`, when there is one.
+#[must_use]
+pub fn artist_layout(
+    back: &Containers,
+    cover: &Containers,
+    title: &str,
+    details: Option<&Containers>,
+    actions: &Containers,
+    menu: Option<Action>,
+    sections: &Containers,
+) -> Containers {
+    let header = container! {
+        div {
+            (cover)
+        }
+        div gap=15 {
+            h1 { (title) }
+            @if let Some(details) = details {
+                (details)
+            }
+            div direction=row overflow-x=(LayoutOverflow::Wrap { grid: false }) gap=8 {
+                (actions)
+            }
+        }
+    };
 
     container! {
         div padding-x=60 padding-y=20 {
             div padding-y=20 {
-                (crate::back_link("/artists", "Artists"))
+                (back)
             }
-            div direction=row gap=15 fx-context-menu=(menus::show_artist_menu(&artist.artist_id, &artist.api_source)) {
-                div {
-                    (artist_cover_img(&connection.api_url, &artist, size))
-                }
-                div gap=15 {
-                    h1 { (artist.title) }
-                    div direction=row overflow-x=(LayoutOverflow::Wrap { grid: false }) gap=8 {
-                        (action_button("Play", public_img!("play-button.svg"), play(false)))
-                        (action_button("Shuffle", public_img!("playlist.svg"), play(true)))
-                        (action_button("Play next", public_img!("next-button.svg"), queue(true)))
-                        (action_button("Add to queue", public_img!("plus.svg"), queue(false)))
-                    }
-                }
+            @if let Some(menu) = menu {
+                div direction=row gap=15 fx-context-menu=(menu) { (header) }
+            } @else {
+                div direction=row gap=15 { (header) }
             }
-            @for source in sources {
-                (source)
-            }
+            (sections)
         }
     }
 }

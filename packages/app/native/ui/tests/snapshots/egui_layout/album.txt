@@ -37,7 +37,7 @@ div [0 0 1000x600]
               anchor href=/playlists [60 258 50x16]
                 text [60 258 50x16] "Playlists"
             listitem [60 274 160x16]
-              anchor href=/liked-tracks [60 274 75x16]
+              anchor href=/liked-items [60 274 75x16]
                 text [60 274 75x16] "Liked Tracks"
           div#connection-indicator [20 314 200x16]
             div [20 318 8x8]
@@ -110,7 +110,7 @@ div [0 0 1000x600]
                     text [695 428 27x16] "0:03"
                   td [776 428 180x24]
                     div [786 428 160x16]
-                      button#like-Library-1 [826 428 16x16]
+                      button#like-track-library-1 [826 428 16x16]
                         image [826 428 16x16]
                       button [852 428 16x16]
                         image [852 428 16x16]

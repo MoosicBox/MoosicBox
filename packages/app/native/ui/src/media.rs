@@ -1,0 +1,352 @@
+//! Media items, tracks and videos alike, presented as audio.
+//!
+//! Every list row, the player bar, the now playing page and the play queue
+//! show an item through [`Playable`]: its title, then its subtitle (a track's
+//! artist, a video's channel), then its artwork (an album cover, a
+//! thumbnail). What an item links to depends on its kind: a track goes to
+//! its album and artist, a video to its channel.
+
+#![allow(clippy::module_name_repetitions)]
+
+use hyperchad::template::{Containers, container};
+use moosicbox_media_models::{ApiMediaItem, ArtworkRef, MediaKind, MediaRef, Playable};
+use moosicbox_music_models::{ApiSource, id::Id};
+use moosicbox_video_models::{Thumbnail, api::ApiVideo};
+
+use crate::{Action, albums, artists, menus};
+
+/// The URL of the page of the channel with `channel_id` from `source`.
+#[must_use]
+pub fn channel_page_url(channel_id: &Id, source: &ApiSource) -> String {
+    format!(
+        "/channels?channelId={}&source={source}",
+        albums::encode_query_value(&channel_id.to_string()),
+    )
+}
+
+/// The URL of the page of the video playlist with `playlist_id` from
+/// `source`.
+#[must_use]
+pub fn video_playlist_page_url(playlist_id: &Id, source: &ApiSource) -> String {
+    format!(
+        "/video-playlists?playlistId={}&source={source}",
+        albums::encode_query_value(&playlist_id.to_string()),
+    )
+}
+
+/// The URL of `artwork` at `pixels` square: an album cover from the server,
+/// or a thumbnail where its source keeps it.
+#[must_use]
+pub fn artwork_url(host: &str, artwork: &ArtworkRef, pixels: u16) -> String {
+    match artwork {
+        ArtworkRef::AlbumCover {
+            album_id,
+            api_source,
+        } => albums::album_cover_url(host, album_id, api_source, true, pixels, pixels),
+        ArtworkRef::Image(thumbnail) => thumbnail.url.clone(),
+    }
+}
+
+/// Renders `item`'s artwork `size` pixels wide, or the placeholder when it
+/// has none. See [`crate::cover_img`].
+#[must_use]
+pub fn artwork_img(host: &str, item: &impl Playable, size: u16) -> Containers {
+    let artwork = item.artwork();
+    crate::cover_img(
+        size,
+        artwork
+            .as_ref()
+            .map(|artwork| move |pixels| artwork_url(host, artwork, pixels)),
+    )
+}
+
+/// Renders `thumbnail` `size` pixels wide, or the placeholder without one.
+#[must_use]
+pub fn thumbnail_img(thumbnail: Option<&Thumbnail>, size: u16) -> Containers {
+    crate::cover_img(
+        size,
+        thumbnail.map(|thumbnail| move |_pixels| thumbnail.url.clone()),
+    )
+}
+
+/// The page `item` belongs to: a track's album (in the track's version), or
+/// a video's channel. A video without a channel has none.
+#[must_use]
+pub fn item_page_url(item: &ApiMediaItem) -> Option<String> {
+    match item {
+        ApiMediaItem::Track(track) => Some(albums::album_page_url(
+            &track.album_id.to_string(),
+            false,
+            Some(&track.api_source),
+            Some(&track.track_source),
+            track.sample_rate,
+            track.bit_depth,
+        )),
+        ApiMediaItem::Video(video) => video_channel_url(video),
+    }
+}
+
+/// The page of whoever made `item`: a track's artist, or a video's channel.
+#[must_use]
+pub fn subtitle_page_url(item: &ApiMediaItem) -> Option<String> {
+    match item {
+        ApiMediaItem::Track(track) => Some(artists::artist_source_page_url(
+            &track.artist_id.to_string(),
+            &track.api_source,
+        )),
+        ApiMediaItem::Video(video) => video_channel_url(video),
+    }
+}
+
+/// What `item` plays from, named and linked: a track's album, or a video's
+/// channel.
+#[must_use]
+pub fn playing_from(item: &ApiMediaItem) -> Option<(&str, String)> {
+    match item {
+        ApiMediaItem::Track(track) => Some((track.album.as_str(), item_page_url(item)?)),
+        ApiMediaItem::Video(video) => Some((video.channel_name()?, video_channel_url(video)?)),
+    }
+}
+
+/// The line under an item's title in a list: a track's artist and album, or
+/// a video's channel.
+#[must_use]
+pub fn details_line(item: &ApiMediaItem) -> String {
+    match item {
+        ApiMediaItem::Track(track) => format!("{} - {}", track.artist, track.album),
+        ApiMediaItem::Video(video) => video.channel_name().unwrap_or_default().to_string(),
+    }
+}
+
+/// The page of `video`'s channel, if it has one.
+fn video_channel_url(video: &ApiVideo) -> Option<String> {
+    video
+        .channel
+        .as_ref()
+        .map(|channel| channel_page_url(&channel.id, &video.api_source))
+}
+
+/// The action that opens `item`'s menu.
+#[must_use]
+pub fn show_item_menu(item: &ApiMediaItem) -> Action {
+    match item {
+        ApiMediaItem::Track(track) => menus::show_track_menu(track),
+        ApiMediaItem::Video(video) => menus::show_video_menu(video),
+    }
+}
+
+/// The action that adds `item` to the queue, right after the current item
+/// when `next`.
+#[must_use]
+pub fn queue_item(item: &ApiMediaItem, next: bool) -> Action {
+    match item {
+        ApiMediaItem::Track(track) => Action::QueueTracks {
+            track_ids: vec![track.track_id.clone()],
+            api_source: track.api_source.clone(),
+            next,
+        },
+        ApiMediaItem::Video(video) => Action::QueueVideos {
+            video_ids: vec![video.video_id.clone()],
+            api_source: video.api_source.clone(),
+            next,
+        },
+    }
+}
+
+/// The query naming `item` for the routes that take one (adding it to a
+/// playlist, liking it): its `source` and its `trackId` or `videoId`.
+#[must_use]
+pub fn item_query(item: &impl Playable) -> String {
+    let media = item.media_ref();
+    let name = match media.kind {
+        MediaKind::Track => "trackId",
+        MediaKind::Video => "videoId",
+    };
+    format!(
+        "source={}&{name}={}",
+        media.api_source(),
+        albums::encode_query_value(&media.id.to_string()),
+    )
+}
+
+/// A DOM element ID for `media` with `prefix`, made of letters, digits and
+/// dashes.
+#[must_use]
+pub fn media_element_id(prefix: &str, media: &MediaRef) -> String {
+    format!(
+        "{prefix}-{}",
+        format!("{}-{}-{}", media.kind, media.api_source(), media.id)
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+    )
+}
+
+/// Renders `item`'s artwork `size` pixels wide, linking to its page when it
+/// has one.
+#[must_use]
+pub fn artwork_link(host: &str, item: &ApiMediaItem, size: u16) -> Containers {
+    let artwork = artwork_img(host, item, size);
+    item_page_url(item).map_or_else(
+        || {
+            container! {
+                div width=(size) height=(size) { (artwork) }
+            }
+        },
+        |url| {
+            container! {
+                anchor href=(url) width=(size) height=(size) { (artwork) }
+            }
+        },
+    )
+}
+
+/// Renders `text`, linking to `url` when there is one.
+#[must_use]
+pub fn optional_link(text: &str, url: Option<&str>) -> Containers {
+    optional_link_to(&container! { (text) }, url)
+}
+
+/// Renders `content`, linking to `url` when there is one.
+#[must_use]
+pub fn optional_link_to(content: &Containers, url: Option<&str>) -> Containers {
+    url.map_or_else(
+        || container! { div { (content) } },
+        |url| container! { anchor href=(url) { (content) } },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_music_models::{TrackApiSource, api::ApiTrack};
+    use moosicbox_video_models::ChannelRef;
+
+    use super::*;
+
+    fn track() -> ApiTrack {
+        ApiTrack {
+            track_id: Id::Number(7),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            artist_id: Id::Number(3),
+            album: "Album".into(),
+            album_id: Id::Number(2),
+            contains_cover: true,
+            api_source: ApiSource::library(),
+            track_source: TrackApiSource::Local,
+            ..ApiTrack::default()
+        }
+    }
+
+    fn video(channel: bool) -> ApiVideo {
+        ApiVideo {
+            video_id: Id::String("v 1".into()),
+            title: "Clip".into(),
+            channel: channel.then(|| ChannelRef {
+                id: Id::String("c1".into()),
+                name: "Channel".into(),
+            }),
+            thumbnails: vec![Thumbnail::new("https://i.example/v1.jpg")],
+            api_source: ApiSource::library(),
+            ..ApiVideo::default()
+        }
+    }
+
+    fn html(markup: &Containers) -> String {
+        markup.iter().map(ToString::to_string).collect()
+    }
+
+    #[test_log::test]
+    fn a_track_links_to_its_album_and_artist() {
+        let item = ApiMediaItem::from(track());
+
+        assert_eq!(
+            item_page_url(&item).as_deref(),
+            Some("/albums?albumId=2&source=Library&versionSource=LOCAL")
+        );
+        assert_eq!(
+            subtitle_page_url(&item).as_deref(),
+            Some("/artists?artistId=3&source=Library")
+        );
+        assert_eq!(
+            playing_from(&item),
+            Some(("Album", item_page_url(&item).unwrap()))
+        );
+        assert_eq!(details_line(&item), "Artist - Album");
+    }
+
+    #[test_log::test]
+    fn a_video_links_to_its_channel() {
+        let item = ApiMediaItem::from(video(true));
+        let channel = "/channels?channelId=c1&source=Library";
+
+        assert_eq!(item_page_url(&item).as_deref(), Some(channel));
+        assert_eq!(subtitle_page_url(&item).as_deref(), Some(channel));
+        assert_eq!(playing_from(&item), Some(("Channel", channel.to_string())));
+        assert_eq!(details_line(&item), "Channel");
+    }
+
+    #[test_log::test]
+    fn a_video_without_a_channel_links_nowhere() {
+        let item = ApiMediaItem::from(video(false));
+
+        assert_eq!(item_page_url(&item), None);
+        assert_eq!(subtitle_page_url(&item), None);
+        assert_eq!(playing_from(&item), None);
+        assert_eq!(details_line(&item), "");
+        let markup = html(&artwork_link("http://host", &item, 40));
+        assert!(!markup.contains("href"), "{markup}");
+        assert!(markup.contains("https://i.example/v1.jpg"), "{markup}");
+    }
+
+    #[test_log::test]
+    fn artwork_is_the_album_cover_or_the_thumbnail() {
+        let track = html(&artwork_img("http://host", &track(), 50));
+        assert!(
+            track.contains("http://host/files/albums/2/"),
+            "the album cover from the server: {track}"
+        );
+
+        let video = html(&artwork_img("http://host", &video(true), 50));
+        assert!(video.contains("https://i.example/v1.jpg"), "{video}");
+
+        let none = html(&artwork_img("http://host", &ApiVideo::default(), 50));
+        assert!(none.contains("album.svg"), "the placeholder: {none}");
+    }
+
+    #[test_log::test]
+    fn items_are_named_by_their_kind_in_queries_and_ids() {
+        assert_eq!(item_query(&track()), "source=Library&trackId=7");
+        assert_eq!(item_query(&video(true)), "source=Library&videoId=v%201");
+        assert_eq!(
+            media_element_id("like", &video(true).media_ref()),
+            "like-video-library-v-1"
+        );
+        assert_ne!(
+            media_element_id("like", &track().media_ref()),
+            media_element_id("like", &MediaRef::video(7, ApiSource::library())),
+            "a video and a track with its id are different elements"
+        );
+    }
+
+    #[test_log::test]
+    fn items_queue_and_open_menus_by_their_kind() {
+        assert!(matches!(
+            queue_item(&track().into(), true),
+            Action::QueueTracks { next: true, .. }
+        ));
+        assert!(matches!(
+            queue_item(&video(true).into(), false),
+            Action::QueueVideos { next: false, .. }
+        ));
+        assert!(matches!(
+            show_item_menu(&track().into()),
+            Action::ShowTrackMenu { .. }
+        ));
+        assert!(matches!(
+            show_item_menu(&video(true).into()),
+            Action::ShowVideoMenu { .. }
+        ));
+    }
+}

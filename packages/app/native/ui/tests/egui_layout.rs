@@ -29,7 +29,7 @@ use moosicbox_app_models::{Connection, ConnectionStatus};
 use moosicbox_app_native_ui::{
     albums, artists, downloads,
     downloads::DownloadTab,
-    playlists::LikedTracks,
+    playlists::LikedItems,
     settings,
     state::{PlaybackState, PlayerState, State},
 };
@@ -226,7 +226,7 @@ fn views() -> Vec<(&'static str, Container)> {
             &library.album,
             &library.versions,
             library.versions.first(),
-            &LikedTracks::new(&[library.versions[0].tracks[0].clone().into()]),
+            &LikedItems::new(&[library.versions[0].tracks[0].clone().into()]),
         ),
     ));
 

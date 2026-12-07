@@ -1,7 +1,9 @@
 //! Global search UI components.
 //!
-//! This module provides UI templates for searching across artists, albums, and tracks
-//! from multiple music API sources.
+//! This module provides UI templates for searching across artists, albums,
+//! tracks, videos, channels, and video playlists from every source. Music
+//! results come first, in the order the source ranks them, then a section
+//! each for videos, channels, and video playlists.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -10,15 +12,17 @@ use hyperchad::{
     template::{Containers, container},
     transformer::models::Visibility,
 };
+use moosicbox_media_models::ApiMediaItem;
 use moosicbox_music_api_models::search::api::{
     ApiGlobalAlbumSearchResult, ApiGlobalArtistSearchResult, ApiGlobalSearchResult,
     ApiGlobalTrackSearchResult,
 };
 use moosicbox_music_models::ApiSource;
+use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
 
 use crate::{
     Action, BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
-    formatting::classify_name, menus, public_img, state::State,
+    formatting::classify_name, media, menus, public_img, state::State,
 };
 
 /// Renders the global search interface.
@@ -216,13 +220,37 @@ pub fn results_content_id(api_source: &ApiSource) -> String {
 
 /// Renders search results for a specific API source.
 ///
-/// Displays artists, albums, and tracks matching the search query with clickable links.
+/// Displays the artists, albums, and tracks matching the search query, then
+/// a section each for the videos, channels, and video playlists, with
+/// clickable links.
 #[must_use]
 pub fn results_content(
     host: &str,
     api_source: &ApiSource,
     results: &[ApiGlobalSearchResult],
 ) -> Containers {
+    let videos = results
+        .iter()
+        .filter_map(|result| match result {
+            ApiGlobalSearchResult::Video(video) => Some(video),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let channels = results
+        .iter()
+        .filter_map(|result| match result {
+            ApiGlobalSearchResult::Channel(channel) => Some(channel),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let playlists = results
+        .iter()
+        .filter_map(|result| match result {
+            ApiGlobalSearchResult::VideoPlaylist(playlist) => Some(playlist),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
     container! {
         @let id = results_content_id(api_source);
 
@@ -246,36 +274,37 @@ pub fn results_content(
                     ApiGlobalSearchResult::Track(track) => {
                         (track_result(host, track))
                     }
-                    ApiGlobalSearchResult::Video(video) => {
-                        (video_kind_result(
-                            video.thumbnail().map(|x| x.url.as_str()),
-                            &video.title,
-                            &video.channel_name().map_or_else(
-                                || "Video".to_string(),
-                                |channel| format!("Video by {channel}"),
-                            ),
-                        ))
-                    }
-                    ApiGlobalSearchResult::Channel(channel) => {
-                        (video_kind_result(
-                            channel.thumbnail().map(|x| x.url.as_str()),
-                            &channel.title,
-                            "Channel",
-                        ))
-                    }
-                    ApiGlobalSearchResult::VideoPlaylist(playlist) => {
-                        (video_kind_result(
-                            playlist.thumbnail().map(|x| x.url.as_str()),
-                            &playlist.title,
-                            &playlist.owner.as_ref().map_or_else(
-                                || "Playlist".to_string(),
-                                |owner| format!("Playlist by {}", owner.name),
-                            ),
-                        ))
-                    }
+                    ApiGlobalSearchResult::Video(_)
+                    | ApiGlobalSearchResult::Channel(_)
+                    | ApiGlobalSearchResult::VideoPlaylist(_) => {}
+                }
+            }
+            @if !videos.is_empty() {
+                (section_heading("Videos"))
+                @for video in videos {
+                    (video_result(video))
+                }
+            }
+            @if !channels.is_empty() {
+                (section_heading("Channels"))
+                @for channel in channels {
+                    (channel_result(channel))
+                }
+            }
+            @if !playlists.is_empty() {
+                (section_heading("Playlists"))
+                @for playlist in playlists {
+                    (video_playlist_result(playlist))
                 }
             }
         }
+    }
+}
+
+/// Renders the heading of a section of results.
+fn section_heading(title: &str) -> Containers {
+    container! {
+        h2 padding-top=10 { (title) }
     }
 }
 
@@ -300,7 +329,7 @@ fn artist_result(host: &str, artist: &ApiGlobalArtistSearchResult) -> Containers
 
     result_row(
         &cover,
-        &href,
+        Some(&href),
         &artist.title,
         "Artist",
         &container! {
@@ -339,7 +368,7 @@ fn album_result(host: &str, album: &ApiGlobalAlbumSearchResult) -> Containers {
 
     result_row(
         &cover,
-        &href,
+        Some(&href),
         &album.title,
         &format!("Album by {}", album.artist),
         &container! {
@@ -373,7 +402,7 @@ fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
 
     result_row(
         &cover,
-        &href,
+        Some(&href),
         &track.title,
         &format!("Track on {} by {}", track.album, track.artist),
         &container! {
@@ -384,45 +413,133 @@ fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
     )
 }
 
-/// Renders a video, channel, or video playlist search result: its thumbnail,
-/// title, and what kind of result it is. Video pages and their actions come
-/// with the video presentation (spec/media Phase 7).
-fn video_kind_result(thumbnail: Option<&str>, title: &str, kind: &str) -> Containers {
-    let cover = crate::cover_img(
-        RESULT_COVER_SIZE,
-        thumbnail.map(|url| move |_pixels| url.to_string()),
+/// Renders a search result for a video, linking to its channel, with
+/// buttons to play it, play it next, add it to the queue, or open its menu.
+fn video_result(video: &ApiVideo) -> Containers {
+    let item = ApiMediaItem::Video(video.clone());
+    let cover = media::thumbnail_img(video.thumbnail(), RESULT_COVER_SIZE);
+    let href = media::item_page_url(&item);
+    let play = Action::PlayVideos {
+        video_ids: vec![video.video_id.clone()],
+        api_source: video.api_source.clone(),
+    };
+    let kind = video.channel_name().map_or_else(
+        || "Video".to_string(),
+        |channel| format!("Video by {channel}"),
     );
 
-    container! {
-        div direction=row gap=10 align-items=center {
-            div width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE) { (cover) }
-            div flex=1 gap=3 {
-                div { (title) }
-                div color=#888 { (kind) }
-            }
-        }
-    }
+    result_row(
+        &cover,
+        href.as_deref(),
+        &video.title,
+        &kind,
+        &container! {
+            (result_action(public_img!("play-button-white.svg"), play))
+            (result_action(public_img!("next-button-white.svg"), media::queue_item(&item, true)))
+            (result_action(public_img!("plus-white.svg"), media::queue_item(&item, false)))
+            (result_action(public_img!("more-options-white.svg"), menus::show_video_menu(video)))
+        },
+    )
+}
+
+/// Renders a search result for a channel, linking to its page, with buttons
+/// to play its latest videos or add them to the queue.
+fn channel_result(channel: &ApiChannel) -> Containers {
+    let cover = media::thumbnail_img(channel.thumbnail(), RESULT_COVER_SIZE);
+    let href = media::channel_page_url(&channel.channel_id, &channel.api_source);
+    let play = Action::PlayChannel {
+        channel_id: channel.channel_id.clone(),
+        api_source: channel.api_source.clone(),
+        shuffle: false,
+    };
+    let queue = Action::QueueChannel {
+        channel_id: channel.channel_id.clone(),
+        api_source: channel.api_source.clone(),
+        next: false,
+    };
+
+    result_row(
+        &cover,
+        Some(&href),
+        &channel.title,
+        "Channel",
+        &container! {
+            (result_action(public_img!("play-button-white.svg"), play))
+            (result_action(public_img!("plus-white.svg"), queue))
+        },
+    )
+}
+
+/// Renders a search result for a video playlist, linking to its page, with
+/// buttons to play it or add it to the queue.
+fn video_playlist_result(playlist: &ApiVideoPlaylist) -> Containers {
+    let cover = media::thumbnail_img(playlist.thumbnail(), RESULT_COVER_SIZE);
+    let href = media::video_playlist_page_url(&playlist.playlist_id, &playlist.api_source);
+    let play = Action::PlayVideoPlaylist {
+        playlist_id: playlist.playlist_id.clone(),
+        api_source: playlist.api_source.clone(),
+        position: 0,
+    };
+    let queue = Action::QueueVideoPlaylist {
+        playlist_id: playlist.playlist_id.clone(),
+        api_source: playlist.api_source.clone(),
+        next: false,
+    };
+    let kind = playlist.owner.as_ref().map_or_else(
+        || "Playlist".to_string(),
+        |owner| format!("Playlist by {}", owner.name),
+    );
+
+    result_row(
+        &cover,
+        Some(&href),
+        &playlist.title,
+        &kind,
+        &container! {
+            (result_action(public_img!("play-button-white.svg"), play))
+            (result_action(public_img!("plus-white.svg"), queue))
+        },
+    )
 }
 
 /// Edge length of a search result's cover.
 const RESULT_COVER_SIZE: u16 = 70;
 
-/// Renders a search result: its cover and title linking to `href`, what
-/// kind of result it is, and its actions.
+/// Renders a search result: its cover and title linking to `href` (when
+/// it has a page), what kind of result it is, and its actions.
 fn result_row(
     cover: &Containers,
-    href: &str,
+    href: Option<&str>,
     title: &str,
     kind: &str,
     actions: &Containers,
 ) -> Containers {
+    let (cover, title) = href.map_or_else(
+        || {
+            (
+                container! {
+                    div width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE) { (cover) }
+                },
+                container! { div { (title) } },
+            )
+        },
+        |href| {
+            (
+                container! {
+                    anchor href=(href) width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE) {
+                        (cover)
+                    }
+                },
+                container! { anchor href=(href) { (title) } },
+            )
+        },
+    );
+
     container! {
         div direction=row gap=10 align-items=center {
-            anchor href=(href) width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE) {
-                (cover)
-            }
+            (cover)
             div flex=1 gap=3 {
-                anchor href=(href) { (title) }
+                (title)
                 div color=#888 { (kind) }
             }
             div direction=row gap=10 padding-right=10 { (actions) }
@@ -445,8 +562,11 @@ fn result_action(icon: &str, action: Action) -> Containers {
 mod tests {
     use super::*;
 
-    mod video_kind_result_tests {
+    mod video_results_tests {
         use hyperchad::transformer::Container;
+        use moosicbox_music_api_models::search::api::ApiGlobalTrackSearchResult;
+        use moosicbox_music_models::id::Id;
+        use moosicbox_video_models::{ChannelRef, Thumbnail};
 
         use super::*;
 
@@ -460,25 +580,144 @@ mod tests {
             )
         }
 
+        fn track(title: &str) -> ApiGlobalTrackSearchResult {
+            ApiGlobalTrackSearchResult {
+                artist_id: Id::Number(1),
+                artist: "An Artist".into(),
+                album_id: Id::Number(2),
+                album: "An Album".into(),
+                track_id: Id::Number(3),
+                title: title.into(),
+                contains_cover: false,
+                blur: false,
+                date_released: None,
+                date_added: None,
+                format: None,
+                bit_depth: None,
+                sample_rate: None,
+                channels: None,
+                source: moosicbox_music_models::TrackApiSource::Local,
+                api_source: ApiSource::library(),
+            }
+        }
+
+        fn video(channel: bool) -> ApiVideo {
+            ApiVideo {
+                video_id: Id::String("v1".into()),
+                title: "A Video".into(),
+                channel: channel.then(|| ChannelRef {
+                    id: Id::String("c1".into()),
+                    name: "A Channel".into(),
+                }),
+                thumbnails: vec![Thumbnail::new("https://i.example/v1.jpg")],
+                api_source: ApiSource::library(),
+                ..ApiVideo::default()
+            }
+        }
+
         #[test_log::test]
-        fn a_video_result_shows_its_thumbnail_title_and_kind() {
-            let markup = markup(video_kind_result(
-                Some("https://i.example/v1.jpg"),
-                "A Video",
-                "Video by A Channel",
-            ));
+        fn a_video_result_shows_its_thumbnail_title_and_kind_and_plays() {
+            let markup = markup(video_result(&video(true)));
 
             assert!(markup.contains("https://i.example/v1.jpg"), "{markup}");
             assert!(markup.contains("A Video"), "{markup}");
             assert!(markup.contains("Video by A Channel"), "{markup}");
+            assert!(
+                markup.contains("/channels?channelId=c1&source=Library"),
+                "{markup}"
+            );
+            assert!(markup.contains("PlayVideos"), "{markup}");
+            assert!(markup.contains("QueueVideos"), "{markup}");
+            assert!(markup.contains("ShowVideoMenu"), "{markup}");
         }
 
         #[test_log::test]
-        fn a_result_without_a_thumbnail_shows_the_placeholder() {
-            let markup = markup(video_kind_result(None, "A Channel", "Channel"));
+        fn a_video_without_a_channel_links_nowhere() {
+            let markup = markup(video_result(&video(false)));
 
-            assert!(markup.contains("album.svg"), "{markup}");
+            assert!(markup.contains("A Video"), "{markup}");
+            assert!(!markup.contains("/channels"), "{markup}");
+        }
+
+        #[test_log::test]
+        fn a_channel_result_links_to_its_page_and_plays() {
+            let channel = ApiChannel {
+                channel_id: Id::String("c1".into()),
+                title: "A Channel".into(),
+                api_source: ApiSource::library(),
+                ..ApiChannel::default()
+            };
+            let markup = markup(channel_result(&channel));
+
             assert!(markup.contains("A Channel"), "{markup}");
+            assert!(
+                markup.contains("/channels?channelId=c1&source=Library"),
+                "{markup}"
+            );
+            assert!(markup.contains("PlayChannel") && markup.contains("QueueChannel"));
+            assert!(markup.contains("album.svg"), "the placeholder: {markup}");
+        }
+
+        #[test_log::test]
+        fn a_playlist_result_links_to_its_page_and_plays() {
+            let playlist = ApiVideoPlaylist {
+                playlist_id: Id::String("p1".into()),
+                title: "A Playlist".into(),
+                owner: Some(ChannelRef {
+                    id: Id::String("c1".into()),
+                    name: "A Channel".into(),
+                }),
+                api_source: ApiSource::library(),
+                ..ApiVideoPlaylist::default()
+            };
+            let markup = markup(video_playlist_result(&playlist));
+
+            assert!(markup.contains("Playlist by A Channel"), "{markup}");
+            assert!(
+                markup.contains("/video-playlists?playlistId=p1&source=Library"),
+                "{markup}"
+            );
+            assert!(markup.contains("PlayVideoPlaylist") && markup.contains("QueueVideoPlaylist"));
+        }
+
+        #[test_log::test]
+        fn video_kinds_get_sections_after_the_music() {
+            let results = [
+                ApiGlobalSearchResult::Video(video(true)),
+                ApiGlobalSearchResult::Track(track("A Song")),
+                ApiGlobalSearchResult::Channel(ApiChannel {
+                    title: "A Channel Result".into(),
+                    api_source: ApiSource::library(),
+                    ..ApiChannel::default()
+                }),
+            ];
+            let markup = markup(results_content(
+                "http://host",
+                &ApiSource::library(),
+                &results,
+            ));
+
+            let song = markup.find("A Song").unwrap();
+            let videos = markup.find("Videos").unwrap();
+            let video = markup.find("A Video").unwrap();
+            let channels = markup.find("Channels").unwrap();
+            let channel = markup.find("A Channel Result").unwrap();
+            assert!(song < videos && videos < video, "{markup}");
+            assert!(video < channels && channels < channel, "{markup}");
+            assert!(!markup.contains("Playlists"), "no empty section: {markup}");
+        }
+
+        #[test_log::test]
+        fn music_results_have_no_video_sections() {
+            let markup = markup(results_content(
+                "http://host",
+                &ApiSource::library(),
+                &[ApiGlobalSearchResult::Track(track("A Song"))],
+            ));
+
+            for section in ["Videos", "Channels", "Playlists"] {
+                assert!(!markup.contains(section), "{markup}");
+            }
         }
     }
 

@@ -1,16 +1,19 @@
 //! The now playing page.
 //!
-//! Shows the current track's artwork and details large, a live spectrum of
-//! what's playing filling the room left, the player's controls, the track's
-//! lyrics when it has any, and the upcoming tracks. The page takes the player
+//! Shows the current item's artwork and details large (a track's album
+//! cover, artist and album; a video's thumbnail and channel), a live spectrum
+//! of what's playing filling the room left, the player's controls, a track's
+//! lyrics when it has any, and the upcoming items. The page takes the player
 //! bar's place, so it's built from the player bar's own pieces: the session
 //! updates that keep the player bar current keep this page current too.
 
 #![allow(clippy::module_name_repetitions)]
 
 use hyperchad::template::{Containers, container};
+use moosicbox_media_models::ApiMediaItem;
 use moosicbox_music_models::{AlbumVersionQuality, api::ApiTrack};
 use moosicbox_session_models::ApiUpdateSession;
+use moosicbox_video_models::api::ApiVideo;
 
 use crate::{
     FOOTER_ICON_SIZE,
@@ -19,6 +22,7 @@ use crate::{
     formatting::AlbumVersionQualityFormat as _,
     is_playing,
     lyrics::lyrics_slot,
+    media,
     play_queue::play_queue_content,
     playback_quality_button, player_current_progress_from_state, player_page,
     schedules::sleep_timer_button,
@@ -31,7 +35,7 @@ use crate::{
 
 /// URL of the now playing page.
 pub const NOW_PLAYING_URL: &str = "/now-playing";
-/// DOM element ID for the now playing page's track artwork and details.
+/// DOM element ID for the now playing page's artwork and details.
 pub const NOW_PLAYING_TRACK_ID: &str = "now-playing-track";
 /// Size of the now playing page's artwork in pixels.
 pub const NOW_PLAYING_ART_SIZE: u16 = 256;
@@ -69,19 +73,22 @@ pub fn now_playing(state: &State) -> Containers {
     )
 }
 
-/// Renders the current track's artwork and details: its title, and links to
-/// its artist and album.
+/// Renders the current item's artwork and details: its title, and links to
+/// a track's artist and album, or to a video's channel.
 #[must_use]
 pub fn now_playing_track(state: &State) -> Containers {
-    let track = state
+    let item = state
         .player
         .playback
         .as_ref()
-        .and_then(crate::state::PlaybackState::current_track);
+        .and_then(crate::state::PlaybackState::current_item);
     let host = state.connection.as_ref().map(|x| x.api_url.as_str());
 
-    if let (Some(host), Some(track)) = (host, track) {
-        track_details(host, track)
+    if let (Some(host), Some(item)) = (host, item) {
+        match item {
+            ApiMediaItem::Track(track) => track_details(host, track),
+            ApiMediaItem::Video(video) => video_details(host, video),
+        }
     } else {
         container! {
             div id=(NOW_PLAYING_TRACK_ID) color=#aaa { "Nothing is playing" }
@@ -90,7 +97,7 @@ pub fn now_playing_track(state: &State) -> Containers {
 }
 
 /// Renders the now playing page's parts that a session update changes, for
-/// when the page is shown: a new track brings its details, and loads its
+/// when the page is shown: a new item brings its details, and loads its
 /// lyrics.
 #[must_use]
 pub fn now_playing_updated(state: &State, update: &ApiUpdateSession) -> Containers {
@@ -128,6 +135,27 @@ fn track_details(host: &str, track: &ApiTrack) -> Containers {
             @if !quality.is_empty() {
                 div color=#888 font-size=12 { (quality) }
             }
+        }
+    }
+}
+
+/// Renders `video`'s thumbnail and details: its title and its channel. It
+/// plays as audio (spec/media M5), so it shows like a track.
+fn video_details(host: &str, video: &ApiVideo) -> Containers {
+    let item = ApiMediaItem::Video(video.clone());
+    let channel_url = media::subtitle_page_url(&item);
+    let size = NOW_PLAYING_ART_SIZE;
+
+    container! {
+        div id=(NOW_PLAYING_TRACK_ID) align-items=center gap=8 text-align=center {
+            div width=(size) height=(size) margin-bottom=10 {
+                (media::artwork_link(host, &item, size))
+            }
+            div font-size=24 { (video.title) }
+            @if let Some(channel) = video.channel_name() {
+                (media::optional_link(channel, channel_url.as_deref()))
+            }
+            div color=#888 font-size=12 { "Video" }
         }
     }
 }
@@ -266,6 +294,37 @@ mod tests {
             html.contains(&url) || html.contains(&url.replace('&', "&amp;")),
             "{url} in {html}"
         );
+    }
+
+    #[test_log::test]
+    fn shows_a_playing_video_with_its_thumbnail_and_channel() {
+        let mut state = state(0, false);
+        let video = ApiVideo {
+            video_id: moosicbox_music_models::id::Id::String("v".into()),
+            title: "A Video".into(),
+            channel: Some(moosicbox_video_models::ChannelRef {
+                id: moosicbox_music_models::id::Id::String("c".into()),
+                name: "A Channel".into(),
+            }),
+            thumbnails: vec![moosicbox_video_models::Thumbnail::new(
+                "https://i.example/v.jpg",
+            )],
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..ApiVideo::default()
+        };
+        state.player.playback.as_mut().unwrap().items[0] = video.into();
+
+        let html = html(&now_playing_track(&state));
+        assert!(
+            html.contains("A Video") && html.contains("A Channel"),
+            "{html}"
+        );
+        assert!(html.contains("https://i.example/v.jpg"), "{html}");
+        assert!(
+            html.contains("/channels?channelId=c&amp;source=Library"),
+            "{html}"
+        );
+        assert!(!html.contains("Nothing is playing"));
     }
 
     #[test_log::test]

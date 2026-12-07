@@ -37,7 +37,7 @@ div [0 0 1000x600]
               anchor href=/playlists [60 258 50x16]
                 text [60 258 50x16] "Playlists"
             listitem [60 274 160x16]
-              anchor href=/liked-tracks [60 274 75x16]
+              anchor href=/liked-items [60 274 75x16]
                 text [60 274 75x16] "Liked Tracks"
           div#connection-indicator [20 314 200x16]
             div [20 318 8x8]
@@ -113,7 +113,7 @@ div [0 0 1000x600]
                       text [814 176 88x16] "Opening Tone"
                       text [902 176 10x16] "-"
                       text [814 192 107x16] "Sine Waves Vol. 1"
-                    anchor href=/artists?artistId=1 [814 208 90x16]
+                    anchor href=/artists?artistId=1&source=Library [814 208 90x16]
                       text [814 208 90x16] "Aurora Fixture"
                   button [960 190 20x20]
                     image [960 190 20x20]
@@ -129,7 +129,7 @@ div [0 0 1000x600]
                       text [814 262 109x16] "Second Harmonic"
                       text [923 262 10x16] "-"
                       text [814 278 107x16] "Sine Waves Vol. 1"
-                    anchor href=/artists?artistId=1 [814 294 90x16]
+                    anchor href=/artists?artistId=1&source=Library [814 294 90x16]
                       text [814 294 90x16] "Aurora Fixture"
                 div [754 321 226x16]
                   text [754 321 53x16] "Next up:"
@@ -142,7 +142,7 @@ div [0 0 1000x600]
                         text [814 348 59x16] "Low Hum"
                         text [873 348 10x16] "-"
                         text [814 364 107x16] "Sine Waves Vol. 1"
-                      anchor href=/artists?artistId=1 [814 380 90x16]
+                      anchor href=/artists?artistId=1&source=Library [814 380 90x16]
                         text [814 380 90x16] "Aurora Fixture"
                     button [960 362 20x20]
                       image [960 362 20x20]

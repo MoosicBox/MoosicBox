@@ -53,6 +53,7 @@ mod scans;
 mod schedules;
 #[cfg(feature = "_canvas")]
 pub mod spectrum;
+pub mod videos;
 #[cfg(feature = "_canvas")]
 pub mod visualization;
 
@@ -265,8 +266,20 @@ impl AppRoutes for Router {
         .with_route_result("/playlists/tracks", |req| async move {
             routes::answer(req, playlists::playlist_tracks_route).await
         })
-        .with_route_result("/liked-tracks", |req| async move {
-            routes::answer(req, playlists::liked_tracks_route).await
+        .with_route_result("/liked-items", |req| async move {
+            routes::answer(req, playlists::liked_items_route).await
+        })
+        .with_route_result("/channels", |req| async move {
+            routes::answer(req, videos::channel_route).await
+        })
+        .with_route_result("/channels/videos", |req| async move {
+            routes::answer(req, videos::channel_videos_route).await
+        })
+        .with_route_result("/channels/playlists", |req| async move {
+            routes::answer(req, videos::channel_playlists_route).await
+        })
+        .with_route_result("/video-playlists", |req| async move {
+            routes::answer(req, videos::video_playlist_route).await
         })
         .with_route_result("/hidden", |req| async move {
             routes::answer(req, hidden::hidden_route).await

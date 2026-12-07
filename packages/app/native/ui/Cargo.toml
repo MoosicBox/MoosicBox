@@ -40,6 +40,7 @@ moosicbox_paging = { workspace = true }
 moosicbox_playlist_models = { workspace = true }
 moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
+moosicbox_video_models = { workspace = true }
 
 bytesize            = { workspace = true }
 iana-time-zone      = { workspace = true }
@@ -71,6 +72,7 @@ fail-on-warnings = [
     "moosicbox_playlist_models/fail-on-warnings",
     "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
+    "moosicbox_video_models/fail-on-warnings",
 ]
 
 all-formats = [
@@ -126,5 +128,4 @@ opus = [
 [dev-dependencies]
 # Headless egui layout snapshots of the real views (tests/egui_layout.rs).
 hyperchad_renderer_egui = { workspace = true, features = ["feedback", "x11"] }
-moosicbox_video_models  = { workspace = true }
 test-log                = { workspace = true }

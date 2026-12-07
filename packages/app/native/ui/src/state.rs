@@ -20,9 +20,9 @@ pub struct PlaybackState {
     pub session_id: u64,
     /// Whether the session is currently playing.
     pub playing: bool,
-    /// The current track position in the playlist.
+    /// The current item's position in the queue.
     pub position: u16,
-    /// The current seek position within the track in seconds.
+    /// The current seek position within the item in seconds.
     pub seek: f64,
     /// The current volume level (0.0 to 1.0).
     pub volume: f64,
@@ -46,8 +46,8 @@ impl PlaybackState {
         self.items.get(usize::from(self.position))
     }
 
-    /// The current item if it is a track. Until the UI renders items through
-    /// `Playable` (spec/media Phase 7), a playing video shows as nothing playing.
+    /// The current item if it is a track, for what only tracks have: an
+    /// album's track list marks it, and its lyrics show.
     #[must_use]
     pub fn current_track(&self) -> Option<&ApiTrack> {
         self.current_item().and_then(ApiMediaItem::as_track)

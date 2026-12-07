@@ -6,10 +6,12 @@
 #![allow(clippy::module_name_repetitions)]
 
 use hyperchad::template::{Containers, container};
+use moosicbox_media_models::Playable as _;
 use moosicbox_session_models::ApiSession;
 
 use crate::{
-    PLAYBACK_SESSIONS_CONTENT_ID, confirm_delete_url, public_img, schedules::session_schedules,
+    PLAYBACK_SESSIONS_CONTENT_ID, confirm_delete_url, media, public_img,
+    schedules::session_schedules,
 };
 
 const ICON_SIZE: u16 = 20;
@@ -39,7 +41,7 @@ pub fn playback_sessions(
 }
 
 /// Renders a session: a button that selects it, its rename field, its delete
-/// button, and a preview of its upcoming tracks.
+/// button, and a preview of its upcoming items (tracks and videos alike).
 fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
     let session_url = format!("/playback-sessions?id={}", session.session_id);
     let confirm_delete = confirm_delete_url(
@@ -52,12 +54,7 @@ fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
         .iter()
         .skip(usize::from(session.position.unwrap_or(0)))
         .collect::<Vec<_>>();
-    // Videos render once the UI shows items through `Playable` (spec/media Phase 7)
-    let preview = upcoming
-        .iter()
-        .filter_map(|item| item.as_track())
-        .take(PREVIEW_TRACKS)
-        .collect::<Vec<_>>();
+    let preview = &upcoming[..upcoming.len().min(PREVIEW_TRACKS)];
 
     container! {
         div
@@ -108,20 +105,10 @@ fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
             }
             (session_schedules(session))
             div { (queued_tracks_label(upcoming.len())) }
-            @for track in &preview {
+            @for item in preview {
                 div direction=row gap=10 align-items=center {
-                    @let album_page_url = crate::albums::album_page_url(
-                        &track.album_id.to_string(),
-                        false,
-                        Some(&track.api_source),
-                        Some(&track.track_source),
-                        track.sample_rate,
-                        track.bit_depth,
-                    );
-                    anchor href=(album_page_url) width=(PREVIEW_COVER_SIZE) height=(PREVIEW_COVER_SIZE) {
-                        (crate::albums::album_cover_img_from_track(host, track, PREVIEW_COVER_SIZE))
-                    }
-                    (track.title)
+                    (media::artwork_link(host, item, PREVIEW_COVER_SIZE))
+                    (item.title())
                 }
             }
         }
@@ -145,5 +132,46 @@ mod tests {
         assert_eq!(queued_tracks_label(0), "0 tracks queued");
         assert_eq!(queued_tracks_label(1), "1 track queued");
         assert_eq!(queued_tracks_label(12), "12 tracks queued");
+    }
+
+    #[test]
+    fn the_preview_shows_upcoming_tracks_and_videos() {
+        let video = moosicbox_video_models::api::ApiVideo {
+            title: "A Video".into(),
+            thumbnails: vec![moosicbox_video_models::Thumbnail::new(
+                "https://i.example/v.jpg",
+            )],
+            ..Default::default()
+        };
+        let track = moosicbox_music_models::api::ApiTrack {
+            title: "A Song".into(),
+            ..Default::default()
+        };
+        let session = ApiSession {
+            session_id: 1,
+            name: "Session".into(),
+            position: Some(1),
+            playlist: moosicbox_session_models::ApiSessionPlaylist {
+                session_playlist_id: 1,
+                items: vec![
+                    track.clone().into(),
+                    video.into(),
+                    track.clone().into(),
+                    track.clone().into(),
+                    track.clone().into(),
+                    track.into(),
+                ],
+            },
+            ..Default::default()
+        };
+
+        let html: String = playback_sessions("http://host", &[session], Some(1))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(html.contains("5 tracks queued"), "{html}");
+        assert!(html.contains("A Video"), "{html}");
+        assert!(html.contains("https://i.example/v.jpg"), "{html}");
+        assert_eq!(html.matches("A Song").count(), 3, "four upcoming: {html}");
     }
 }

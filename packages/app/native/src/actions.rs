@@ -240,6 +240,19 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             show(menus::track_menu(&track, liked, hidden)).await;
             Ok(())
         }
+        Action::ShowVideoMenu {
+            video_id,
+            api_source,
+        } => {
+            let video = crate::videos::fetch_video(api_source, video_id)
+                .await
+                .map_err(route_error)?;
+            let liked = crate::playlists::fetch_liked_items()
+                .await
+                .is_ok_and(|liked| liked.contains(&video));
+            show(menus::video_menu(&video, liked)).await;
+            Ok(())
+        }
         Action::ShowAlbumMenu {
             album_id,
             api_source,
@@ -289,6 +302,12 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::AddAlbumToQueue { .. }
         | Action::PlayAlbumStartingAtTrackId { .. }
         | Action::PlayTracks { .. }
+        | Action::PlayVideos { .. }
+        | Action::QueueVideos { .. }
+        | Action::PlayChannel { .. }
+        | Action::QueueChannel { .. }
+        | Action::PlayVideoPlaylist { .. }
+        | Action::QueueVideoPlaylist { .. }
         | Action::PlayArtist { .. }
         | Action::QueueArtist { .. }
         | Action::PlayQueuePosition { .. }
@@ -340,6 +359,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 Action::RefreshVisualization
                 | Action::ShowSpectrum { .. }
                 | Action::ShowTrackMenu { .. }
+                | Action::ShowVideoMenu { .. }
                 | Action::ShowAlbumMenu { .. }
                 | Action::ShowArtistMenu { .. }
                 | Action::MoveInPlaylist { .. }
@@ -795,6 +815,76 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
                     send(with_queue(base, session.playlist.session_playlist_id, edit)).await
                 }
+                Action::PlayVideos {
+                    video_ids,
+                    api_source,
+                } => {
+                    let videos = crate::videos::fetch_videos(api_source, video_ids)
+                        .await
+                        .map_err(route_error)?;
+                    play_items(base, session, crate::videos::items(videos), 0).await
+                }
+                Action::QueueVideos {
+                    video_ids,
+                    api_source,
+                    next,
+                } => {
+                    let videos = crate::videos::fetch_videos(api_source, video_ids)
+                        .await
+                        .map_err(route_error)?;
+                    queue_items(base, session, crate::videos::items(videos), *next).await
+                }
+                Action::PlayChannel {
+                    channel_id,
+                    api_source,
+                    shuffle,
+                } => {
+                    let mut items = crate::videos::items(
+                        crate::videos::fetch_channel_videos(api_source, channel_id)
+                            .await
+                            .map_err(route_error)?,
+                    );
+                    if *shuffle {
+                        items.shuffle(&mut switchy::random::rng());
+                    }
+                    play_items(base, session, items, 0).await
+                }
+                Action::QueueChannel {
+                    channel_id,
+                    api_source,
+                    next,
+                } => {
+                    let items = crate::videos::items(
+                        crate::videos::fetch_channel_videos(api_source, channel_id)
+                            .await
+                            .map_err(route_error)?,
+                    );
+                    queue_items(base, session, items, *next).await
+                }
+                Action::PlayVideoPlaylist {
+                    playlist_id,
+                    api_source,
+                    position,
+                } => {
+                    let items = crate::videos::items(
+                        crate::videos::fetch_video_playlist_videos(api_source, playlist_id)
+                            .await
+                            .map_err(route_error)?,
+                    );
+                    play_items(base, session, items, *position).await
+                }
+                Action::QueueVideoPlaylist {
+                    playlist_id,
+                    api_source,
+                    next,
+                } => {
+                    let items = crate::videos::items(
+                        crate::videos::fetch_video_playlist_videos(api_source, playlist_id)
+                            .await
+                            .map_err(route_error)?,
+                    );
+                    queue_items(base, session, items, *next).await
+                }
                 Action::PlayTracks {
                     track_ids,
                     api_source,
@@ -826,6 +916,61 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
             }
         }
     }
+}
+
+/// A failed route's error, as an action's (for `map_err`, which hands it
+/// over).
+#[allow(clippy::needless_pass_by_value)]
+fn route_error(error: crate::routes::RouteError) -> AppStateError {
+    AppStateError::unknown(error.to_string())
+}
+
+/// Replaces the session's queue with `items` and plays them from the item at
+/// `position`. Nothing to play leaves the queue as it is.
+async fn play_items(
+    base: UpdateSession,
+    session: moosicbox_session_models::ApiSession,
+    items: Vec<ApiMediaItem>,
+    position: u16,
+) -> Result<(), AppStateError> {
+    if items.is_empty() {
+        return Err(AppStateError::unknown("there's nothing to play"));
+    }
+    let position = position.min(u16::try_from(items.len() - 1).unwrap_or(u16::MAX));
+    let edit = queue::replace(
+        &session.shuffle,
+        items,
+        position,
+        &mut switchy::random::rng(),
+    );
+
+    send(UpdateSession {
+        play: Some(true),
+        position: Some(position),
+        seek: Some(0.0),
+        ..with_queue(base, session.playlist.session_playlist_id, edit)
+    })
+    .await
+}
+
+/// Adds `items` to the session's queue, right after the current item when
+/// `next`.
+async fn queue_items(
+    base: UpdateSession,
+    session: moosicbox_session_models::ApiSession,
+    items: Vec<ApiMediaItem>,
+    next: bool,
+) -> Result<(), AppStateError> {
+    let edit = queue::add(
+        &session.shuffle,
+        session.playlist.items,
+        session.position.unwrap_or(0),
+        items,
+        next,
+        &mut switchy::random::rng(),
+    );
+
+    send(with_queue(base, session.playlist.session_playlist_id, edit)).await
 }
 
 /// Whether the item of `kind` with `id` from `source` is hidden. Items that

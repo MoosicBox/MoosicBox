@@ -89,6 +89,7 @@ moosicbox_player = { workspace = true }
 moosicbox_playlist_models = { workspace = true }
 moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
+moosicbox_video_models = { workspace = true }
 
 moosicbox_ws = { workspace = true }
 switchy = { workspace = true, features = [
@@ -124,11 +125,13 @@ thiserror         = { workspace = true, features = ["std"] }
 tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
+actix-web                = { workspace = true }
 bmux_tui                 = { workspace = true }
 bmux_tui_runtime         = { workspace = true }
-moosicbox_media_api      = { workspace = true }
+moosicbox_media_api      = { workspace = true, features = ["api", "test-utils"] }
+moosicbox_profiles       = { workspace = true, features = ["api"] }
 moosicbox_remote_library = { workspace = true }
-moosicbox_video_models   = { workspace = true }
+moosicbox_video_api_api  = { workspace = true }
 
 [features]
 default = [
@@ -170,6 +173,7 @@ fail-on-warnings = [
     "moosicbox_playlist_models/fail-on-warnings",
     "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
+    "moosicbox_video_models/fail-on-warnings",
     "moosicbox_ws/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_async/fail-on-warnings",

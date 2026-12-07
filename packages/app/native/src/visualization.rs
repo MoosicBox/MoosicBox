@@ -20,7 +20,7 @@ use hyperchad::renderer::{
     Color,
     canvas::{self, CanvasAction, Pos},
 };
-use moosicbox_music_models::{ApiSource, id::Id};
+use moosicbox_media_models::{MediaRef, Playable as _};
 use serde::Deserialize;
 use switchy::unsync::{
     futures::FutureExt, sync::RwLock as AsyncRwLock, task::JoinHandle, util::CancellationToken,
@@ -118,19 +118,17 @@ pub fn disable_interval() {
     *INTERVAL_PERIOD.write().unwrap() = None;
 }
 
-/// Represents the currently playing track for visualization purposes.
+/// Represents the currently playing item (a track or a video's audio) for
+/// visualization purposes.
 ///
 /// This struct holds the information needed to render and update the audio waveform
-/// visualization, including the track's identifier, playback position, and timing
+/// visualization, including the item's reference, playback position, and timing
 /// information for calculating the cursor position.
 #[derive(Debug, Clone)]
 pub struct CurrentTrack {
-    /// Unique identifier for the track.
+    /// Which item is playing: its kind, id and origin.
     #[allow(unused)]
-    id: Id,
-    /// The API source the track belongs to (e.g., Library, Tidal, Qobuz).
-    #[allow(unused)]
-    api_source: ApiSource,
+    media: MediaRef,
     /// Effective playback position in seconds at `time`.
     #[allow(unused)]
     seek: f64,
@@ -362,7 +360,7 @@ enum LoadError {
 
 /// The key of `track`'s visualization on a canvas of this size.
 fn visualization_key(track: &CurrentTrack, width: f32, height: f32) -> String {
-    format!("{}|{}|{width}|{height}", track.api_source, track.id)
+    format!("{}|{width}|{height}", track.media)
 }
 
 /// Removes and returns the first whole line of `buf` (with its newline), if it holds one.
@@ -538,9 +536,8 @@ async fn update_visualization(
     }
 
     log::trace!(
-        "update_visualization: track_id={} api_source={} seek={} visualization_width={visualization_width} visualization_height={visualization_height}",
-        track.id,
-        track.api_source,
+        "update_visualization: media={} seek={} visualization_width={visualization_width} visualization_height={visualization_height}",
+        track.media,
         track.seek,
     );
 
@@ -563,14 +560,22 @@ async fn update_visualization(
     if request {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let max = (visualization_width / (BAR_WIDTH + GAP)).round() as usize;
-        let query = format!(
-            "type=TRACK&id={}&source={}&max={max}",
-            track.id, track.api_source
-        );
+        let query = visualization_query(&track.media, max);
         switchy::unsync::task::spawn(load_visualization(key, query, track.duration));
     }
 
     draw(visualization_width, visualization_height, &track, &points).await;
+}
+
+/// The query that asks the server for `media`'s visualization, at most `max`
+/// points.
+fn visualization_query(media: &MediaRef, max: usize) -> String {
+    format!(
+        "type={}&id={}&source={}&max={max}",
+        media.kind,
+        moosicbox_app_native_ui::albums::encode_query_value(&media.id.to_string()),
+        media.api_source(),
+    )
 }
 
 async fn tick_visualization() {
@@ -591,12 +596,10 @@ pub async fn check_visualization_update() {
     let session = STATE.get_current_session_ref().await;
     if let Some(session) = session {
         if let Some(position) = session.position
-            && let Some(track) = session.playlist.items.get(position as usize)
-            && let Some(track) = track.as_track()
+            && let Some(item) = session.playlist.items.get(usize::from(position))
         {
-            let track_id = track.track_id.clone();
-            let duration = track.duration;
-            let api_source = track.api_source.clone();
+            let media = item.media_ref();
+            let duration = item.duration();
             let session_seek = session.seek.unwrap_or_default();
             let playing = session.playing;
             drop(session);
@@ -606,12 +609,11 @@ pub async fn check_visualization_update() {
             {
                 let mut current = CURRENT_TRACK.write().unwrap();
                 let next = match current.as_ref() {
-                    Some(prev) if prev.id == track_id && prev.api_source == api_source => {
+                    Some(prev) if prev.media == media => {
                         if (prev.session_seek - session_seek).abs() >= 1e-3 {
                             // Explicit seek update from the session.
                             CurrentTrack {
-                                id: track_id,
-                                api_source,
+                                media,
                                 seek: session_seek,
                                 session_seek,
                                 duration,
@@ -621,8 +623,7 @@ pub async fn check_visualization_update() {
                         } else if prev.playing != playing {
                             // Play/pause transition: freeze or resume from the current position.
                             CurrentTrack {
-                                id: track_id,
-                                api_source,
+                                media,
                                 seek: prev.current_seek(now),
                                 session_seek,
                                 duration,
@@ -641,8 +642,7 @@ pub async fn check_visualization_update() {
                     _ => {
                         track_changed = true;
                         CurrentTrack {
-                            id: track_id,
-                            api_source,
+                            media,
                             seek: session_seek,
                             session_seek,
                             duration,
@@ -762,5 +762,25 @@ mod tests {
 
         visualization.complete = true;
         assert!(!visualization.wants_request(), "every point is in");
+    }
+
+    #[test]
+    fn the_visualization_is_asked_for_by_the_items_kind() {
+        let source = moosicbox_music_models::ApiSource::library();
+
+        assert_eq!(
+            visualization_query(&MediaRef::track(17, &source), 300),
+            "type=TRACK&id=17&source=Library&max=300"
+        );
+        assert_eq!(
+            visualization_query(
+                &MediaRef::video(
+                    moosicbox_music_models::id::Id::String("a b".into()),
+                    &source
+                ),
+                12
+            ),
+            "type=VIDEO&id=a%20b&source=Library&max=12"
+        );
     }
 }

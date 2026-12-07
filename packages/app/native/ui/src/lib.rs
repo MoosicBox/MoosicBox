@@ -12,11 +12,13 @@ pub mod albums;
 pub mod artists;
 pub mod audio_zones;
 pub mod backups;
+pub mod channels;
 pub mod devices;
 pub mod downloads;
 pub mod formatting;
 pub mod hidden;
 pub mod lyrics;
+pub mod media;
 pub mod menus;
 pub mod new_releases;
 pub mod now_playing;
@@ -34,15 +36,16 @@ pub mod setup;
 pub mod signal_path;
 pub mod spectrum;
 pub mod state;
+pub mod video_playlists;
 
-use albums::album_cover_img_from_album;
 use formatting::TimeFormat;
 use hyperchad::{
     actions::{ActionType, Key},
     template::{Containers, IntoActionEffect, container},
     transformer::models::{ImageLoading, LayoutOverflow, SourceSet},
 };
-use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, api::ApiTrack, id::Id};
+use moosicbox_media_models::{ApiMediaItem, Playable as _};
+use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession, RepeatMode};
 use play_queue::play_queue;
 use playback_quality::PLAYBACK_QUALITY_ID;
@@ -87,7 +90,7 @@ macro_rules! public_img {
     };
 }
 
-/// A list of tracks the server keeps.
+/// A list of items (tracks and videos) the server keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum TrackList {
@@ -96,7 +99,7 @@ pub enum TrackList {
         /// The playlist's ID.
         id: u64,
     },
-    /// The liked tracks.
+    /// The liked items.
     Liked,
 }
 
@@ -236,6 +239,69 @@ pub enum Action {
         list: TrackList,
         /// Whether to queue them right after the current track.
         next: bool,
+    },
+    /// Plays a list of videos.
+    PlayVideos {
+        /// The videos' identifiers.
+        video_ids: Vec<Id>,
+        /// The source of the videos.
+        api_source: ApiSource,
+    },
+    /// Adds videos to the queue, right after the current item when `next`.
+    QueueVideos {
+        /// The videos' identifiers.
+        video_ids: Vec<Id>,
+        /// The source of the videos.
+        api_source: ApiSource,
+        /// Whether to queue them right after the current item.
+        next: bool,
+    },
+    /// Replaces the queue with a channel's latest videos, shuffled when
+    /// `shuffle`, and plays them.
+    PlayChannel {
+        /// The channel's ID.
+        channel_id: Id,
+        /// The source of the channel.
+        api_source: ApiSource,
+        /// Whether to shuffle the videos.
+        shuffle: bool,
+    },
+    /// Adds a channel's latest videos to the queue, right after the current
+    /// item when `next`.
+    QueueChannel {
+        /// The channel's ID.
+        channel_id: Id,
+        /// The source of the channel.
+        api_source: ApiSource,
+        /// Whether to queue them right after the current item.
+        next: bool,
+    },
+    /// Replaces the queue with a video playlist, playing from the video at
+    /// `position`.
+    PlayVideoPlaylist {
+        /// The playlist's ID.
+        playlist_id: Id,
+        /// The source of the playlist.
+        api_source: ApiSource,
+        /// The video to start from, counting from zero.
+        position: u16,
+    },
+    /// Adds a video playlist's videos to the queue, right after the current
+    /// item when `next`.
+    QueueVideoPlaylist {
+        /// The playlist's ID.
+        playlist_id: Id,
+        /// The source of the playlist.
+        api_source: ApiSource,
+        /// Whether to queue them right after the current item.
+        next: bool,
+    },
+    /// Opens a video's menu.
+    ShowVideoMenu {
+        /// The video's ID.
+        video_id: Id,
+        /// The video's source.
+        api_source: ApiSource,
     },
     /// Opens a track's menu.
     ShowTrackMenu {
@@ -451,7 +517,7 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                         }
                     }
                     li {
-                        anchor href="/liked-tracks" {
+                        anchor href="/liked-items" {
                             "Liked Tracks"
                         }
                     }
@@ -507,7 +573,7 @@ pub fn player(state: &State) -> Containers {
             (seek_bar())
             div height=100 direction=row {
                 div flex=1 direction=row align-items=center {
-                    (player_current_album_from_state(state, CURRENT_ALBUM_SIZE))
+                    (player_current_item_from_state(state, CURRENT_ALBUM_SIZE))
                     (signal_path::signal_path_dot_slot(is_playing(state)))
                 }
                 div flex=2 align-items=center justify-content=center {
@@ -896,44 +962,43 @@ fn player_play_button_from_state(state: &State) -> Containers {
     )
 }
 
-/// Renders the currently playing album information.
-///
-/// Displays album cover, track title, artist name, and album name with clickable links.
-fn player_current_album(host: &str, track: &ApiTrack, size: u16) -> Containers {
+/// Renders what's playing: its artwork (opening the now playing page), its
+/// title, its subtitle (a track's artist, a video's channel), and what it
+/// plays from (a track's album, a video's channel), each linking to its page.
+fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers {
+    let title_url = media::item_page_url(item);
+    let subtitle_url = media::subtitle_page_url(item);
+
     container! {
         div #player-current-playing flex=1 direction=row align-items=center overflow-x=hidden overflow-y=hidden {
             div width=(size) padding-x=20 align-items=center justify-content=center {
                 anchor href=(now_playing::NOW_PLAYING_URL) width=(size) height=(size) {
-                    (album_cover_img_from_album(host, &track.into(), size))
+                    (media::artwork_img(host, item, size))
                 }
             }
             div flex=1 justify-content=center gap=3 white-space=preserve text-overflow=ellipsis {
-                div {
-                    anchor href=(format!("/albums?albumId={}&source={}", track.album_id, track.api_source)) { (track.title) }
-                }
-                div {
-                    anchor href=(format!("/artists?artistId={}&source={}", track.artist_id, track.api_source)) { (track.artist) }
-                }
-                div direction=row {
-                    "Playing from: " anchor href=(format!("/albums?albumId={}&source={}", track.album_id, track.api_source)) { (track.album) }
+                div { (media::optional_link(item.title(), title_url.as_deref())) }
+                div { (media::optional_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref())) }
+                @if let Some((name, url)) = media::playing_from(item) {
+                    div direction=row {
+                        "Playing from: " anchor href=(url) { (name) }
+                    }
                 }
             }
         }
     }
 }
 
-/// Renders the currently playing album information from application state.
-///
-/// Extracts the current track from the playback state and renders its album information.
-fn player_current_album_from_state(state: &State, size: u16) -> Containers {
+/// Renders what's playing from application state.
+fn player_current_item_from_state(state: &State, size: u16) -> Containers {
     if let Some(connection) = &state.connection
-        && let Some(playback) = &state.player.playback
+        && let Some(item) = state
+            .player
+            .playback
+            .as_ref()
+            .and_then(state::PlaybackState::current_item)
     {
-        let track: Option<&ApiTrack> = playback.current_track();
-
-        if let Some(track) = track {
-            return player_current_album(&connection.api_url, track, size);
-        }
+        return player_current_item(&connection.api_url, item, size);
     }
 
     container! {
@@ -958,15 +1023,14 @@ fn player_current_progress(progress: f64, duration: f64, loading: bool) -> Conta
 
 /// Renders the current playback progress from application state.
 ///
-/// Extracts the current seek position and track duration from state and displays them.
+/// Extracts the current seek position and the current item's duration from
+/// state and displays them.
 #[must_use]
 pub fn player_current_progress_from_state(state: &State) -> Containers {
-    if let Some(playback) = &state.player.playback {
-        let track: Option<&ApiTrack> = playback.current_track();
-
-        if let Some(track) = track {
-            return player_current_progress(playback.seek, track.duration, is_loading(state));
-        }
+    if let Some(playback) = &state.player.playback
+        && let Some(item) = playback.current_item()
+    {
+        return player_current_progress(playback.seek, item.duration(), is_loading(state));
     }
 
     container! {
@@ -976,7 +1040,7 @@ pub fn player_current_progress_from_state(state: &State) -> Containers {
 
 /// Renders UI updates when a playback session changes.
 ///
-/// Returns partial DOM updates for the current playing track, play/pause button,
+/// Returns partial DOM updates for the current item, play/pause button,
 /// progress indicator, and volume slider based on what changed in the session.
 #[must_use]
 pub fn session_updated(
@@ -988,20 +1052,16 @@ pub fn session_updated(
 
     if update.position.is_some() || update.playlist.is_some() {
         log::debug!("session_updated: position or playlist updated");
-        let track: Option<&ApiTrack> = session
+        let item = session
             .playlist
             .items
-            .get(session.position.unwrap_or(0) as usize)
-            .and_then(|item| item.as_track());
+            .get(usize::from(session.position.unwrap_or(0)));
 
-        if let Some(connection) = &state.connection
-            && let Some(track) = track
-        {
+        if let Some(connection) = &state.connection {
             log::debug!("session_updated: rendering current playing");
-            partials.extend(player_current_album(
-                &connection.api_url,
-                track,
-                CURRENT_ALBUM_SIZE,
+            partials.extend(item.map_or_else(
+                || container! { div #player-current-playing flex=1 direction=row {} },
+                |item| player_current_item(&connection.api_url, item, CURRENT_ALBUM_SIZE),
             ));
         }
 
@@ -1012,18 +1072,17 @@ pub fn session_updated(
         partials.extend(player_play_button(playing));
     }
     if update.seek.is_some() || update.playing.is_some() || update.buffering.is_some() {
-        let track: Option<&ApiTrack> = session
+        let item = session
             .playlist
             .items
-            .get(session.position.unwrap_or(0) as usize)
-            .and_then(|item| item.as_track());
+            .get(usize::from(session.position.unwrap_or(0)));
 
-        if let Some(track) = track {
+        if let Some(item) = item {
             log::debug!("session_updated: rendering current progress");
             let seek = update.seek.or(session.seek).unwrap_or_default();
             partials.extend(player_current_progress(
                 seek,
-                track.duration,
+                item.duration(),
                 is_loading(state),
             ));
         }

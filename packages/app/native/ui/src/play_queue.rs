@@ -1,7 +1,9 @@
 //! Play queue UI components.
 //!
 //! This module provides UI templates for displaying the current play queue,
-//! including playback history, current track, and upcoming tracks.
+//! including playback history, the current item, and the upcoming ones.
+//! Tracks and videos show alike through `Playable`: a video's channel takes
+//! the artist's place and its thumbnail the cover's.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -10,19 +12,20 @@ use hyperchad::{
     template::{Containers, container},
     transformer::models::LayoutOverflow,
 };
-use moosicbox_music_models::api::ApiTrack;
+use moosicbox_media_models::{ApiMediaItem, Playable as _};
 
-use crate::{Action, OnClick, public_img, state::State};
+use crate::{Action, OnClick, media, public_img, state::State};
 
-/// Renders a single track in the play queue.
+/// Renders a single item in the play queue: its artwork, its title (with a
+/// track's album) and its subtitle (a track's artist, a video's channel).
 ///
-/// Clicking the cover plays the queue from this track, and the cross removes
-/// it. Upcoming tracks move up and down among themselves. The current track
-/// can't be removed, and played tracks are dimmed. `last` is the queue's last
+/// Clicking the cover plays the queue from this item, and the cross removes
+/// it. Upcoming items move up and down among themselves. The current item
+/// can't be removed, and played items are dimmed. `last` is the queue's last
 /// position.
 fn render_play_queue_item(
     state: &State,
-    track: &ApiTrack,
+    item: &ApiMediaItem,
     position: u16,
     current: u16,
     last: u16,
@@ -31,15 +34,12 @@ fn render_play_queue_item(
         return container! {};
     };
 
-    let album_page_url = crate::albums::album_page_url(
-        &track.album_id.to_string(),
-        false,
-        Some(&track.api_source),
-        Some(&track.track_source),
-        track.sample_rate,
-        track.bit_depth,
-    );
-    let artist_page_url = crate::artists::artist_page_url(&track.artist_id.to_string());
+    let title = match item {
+        ApiMediaItem::Track(track) => container! { (track.title) " - " (track.album) },
+        ApiMediaItem::Video(video) => container! { (video.title) },
+    };
+    let title_url = media::item_page_url(item);
+    let subtitle_url = media::subtitle_page_url(item);
     let cover_size = 50;
     let icon_size = 20;
 
@@ -55,11 +55,11 @@ fn render_play_queue_item(
                 height=(cover_size)
                 fx-click=(Action::PlayQueuePosition { position })
             {
-                (crate::albums::album_cover_img_from_track(&connection.api_url, track, cover_size))
+                (media::artwork_img(&connection.api_url, item, cover_size))
             }
             div flex=1 {
-                anchor href=(album_page_url) { (track.title) " - " (track.album) }
-                anchor href=(artist_page_url) { (track.artist) }
+                (media::optional_link_to(&title, title_url.as_deref()))
+                (media::optional_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref()))
             }
             @if position > current + 1 {
                 (move_button(public_img!("chevron-up-white.svg"), position, position - 1))
@@ -83,7 +83,7 @@ fn render_play_queue_item(
     }
 }
 
-/// DOM element ID of the upcoming queue track at `position`, which it can be
+/// DOM element ID of the upcoming queue item at `position`, which it can be
 /// dragged by.
 #[must_use]
 pub fn queue_item_id(position: u16) -> String {
@@ -96,8 +96,8 @@ pub fn queue_item_position(id: &str) -> Option<u16> {
     id.strip_prefix("queue-item-")?.parse().ok()
 }
 
-/// Wraps an upcoming queue track so it can be dragged onto another upcoming
-/// track, which moves it there.
+/// Wraps an upcoming queue item so it can be dragged onto another upcoming
+/// item, which moves it there.
 fn draggable_queue_item(position: u16, item: &Containers) -> Containers {
     crate::draggable(
         &queue_item_id(position),
@@ -106,7 +106,7 @@ fn draggable_queue_item(position: u16, item: &Containers) -> Containers {
     )
 }
 
-/// Renders a button that moves the track at `from` in the queue to `to`.
+/// Renders a button that moves the item at `from` in the queue to `to`.
 fn move_button(icon: &str, from: u16, to: u16) -> Containers {
     let icon_size = 20;
 
@@ -117,16 +117,16 @@ fn move_button(icon: &str, from: u16, to: u16) -> Containers {
     }
 }
 
-/// DOM element ID for where the play queue's current track starts.
+/// DOM element ID for where the play queue's current item starts.
 pub const PLAY_QUEUE_CURRENT_ID: &str = "play-queue-current";
-/// DOM element ID for the play queue panel's tracks, which a change to the
+/// DOM element ID for the play queue panel's items, which a change to the
 /// queue replaces while the panel stays open.
 pub const PLAY_QUEUE_CONTENT_ID: &str = "play-queue-content";
 
 /// Renders the play queue panel, hidden until it's opened.
 ///
-/// Displays the current playback queue including played history, current track,
-/// and upcoming tracks with interactive controls.
+/// Displays the current playback queue including played history, the current
+/// item, and upcoming items with interactive controls.
 #[must_use]
 pub fn play_queue(state: &State) -> Containers {
     container! {
@@ -148,11 +148,8 @@ pub fn play_queue(state: &State) -> Containers {
     }
 }
 
-/// Renders the play queue panel's tracks: played history, the current
-/// track and the upcoming ones.
-///
-/// Only tracks have rows until the queue renders items through `Playable`
-/// (spec/media Phase 7); every item keeps its position.
+/// Renders the play queue panel's items: played history, the current
+/// item and the upcoming ones.
 #[must_use]
 pub fn play_queue_content(state: &State) -> Containers {
     let (queue, current) = state
@@ -161,18 +158,12 @@ pub fn play_queue_content(state: &State) -> Containers {
         .as_ref()
         .map_or((&[][..], 0), |x| (x.items.as_slice(), x.position));
 
-    let positioned = || {
-        (0..)
-            .zip(queue)
-            .filter_map(|(position, item)| Some((position, item.as_track()?)))
-    };
+    let positioned = || (0..).zip(queue);
     let history = positioned().take_while(|(position, _)| *position < current);
     let mut upcoming = positioned()
         .skip_while(|(position, _)| *position <= current)
         .peekable();
-    let current_track = queue
-        .get(usize::from(current))
-        .and_then(|item| item.as_track());
+    let current_item = queue.get(usize::from(current));
     let last = u16::try_from(queue.len().saturating_sub(1)).unwrap_or(u16::MAX);
 
     container! {
@@ -182,7 +173,7 @@ pub fn play_queue_content(state: &State) -> Containers {
                 div gap=10 {
                     h1 { "Play queue" }
                     div direction=row overflow-x=(LayoutOverflow::Wrap { grid: false }) gap=5 {
-                        @if current_track.is_some() {
+                        @if current_item.is_some() {
                             (queue_button("Now playing", ActionType::scroll_into_view_by_id(Target::literal(PLAY_QUEUE_CURRENT_ID))))
                         }
                         @if !queue.is_empty() {
@@ -194,32 +185,23 @@ pub fn play_queue_content(state: &State) -> Containers {
                         }
                     }
                 }
-                @for (position, track) in history {
-                    (render_play_queue_item(state, track, position, current, last))
+                @for (position, item) in history {
+                    (render_play_queue_item(state, item, position, current, last))
                 }
-                @if let Some(track) = current_track {
+                @if let Some(item) = current_item {
                     div id=(PLAY_QUEUE_CURRENT_ID) direction=row {
-                        "Playing from: "
-                        anchor href=(
-                            crate::albums::album_page_url(
-                                &track.album_id.to_string(),
-                                false,
-                                Some(&track.api_source),
-                                Some(&track.track_source),
-                                track.sample_rate,
-                                track.bit_depth
-                            )
-                        ) {
-                            (track.album)
+                        @if let Some((name, url)) = media::playing_from(item) {
+                            "Playing from: "
+                            anchor href=(url) { (name) }
                         }
                     }
-                    (render_play_queue_item(state, track, current, current, last))
+                    (render_play_queue_item(state, item, current, current, last))
                 }
                 @if upcoming.peek().is_some() {
                     div { "Next up:" }
                 }
-                @for (position, track) in upcoming {
-                    (draggable_queue_item(position, &render_play_queue_item(state, track, position, current, last)))
+                @for (position, item) in upcoming {
+                    (draggable_queue_item(position, &render_play_queue_item(state, item, position, current, last)))
                 }
             }
         }
@@ -301,5 +283,74 @@ mod tests {
             "the current track stays put"
         );
         assert!(html.contains(&queue_item_id(2)) && html.contains(&queue_item_id(3)));
+    }
+
+    #[test_log::test]
+    fn test_a_queued_video_shows_like_a_track() {
+        let video = moosicbox_video_models::api::ApiVideo {
+            video_id: moosicbox_music_models::id::Id::String("v".into()),
+            title: "A Video".into(),
+            channel: Some(moosicbox_video_models::ChannelRef {
+                id: moosicbox_music_models::id::Id::String("c".into()),
+                name: "A Channel".into(),
+            }),
+            thumbnails: vec![moosicbox_video_models::Thumbnail::new(
+                "https://i.example/v.jpg",
+            )],
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..Default::default()
+        };
+        let track = ApiTrack {
+            title: "A Song".into(),
+            album: "An Album".into(),
+            artist: "An Artist".into(),
+            ..ApiTrack::default()
+        };
+        let state = |position| State {
+            connection: Some(moosicbox_app_models::Connection {
+                name: "Test".into(),
+                api_url: "http://host".into(),
+                profile: None,
+                token: None,
+            }),
+            player: PlayerState {
+                playback: Some(PlaybackState {
+                    session_id: 1,
+                    playing: true,
+                    position,
+                    seek: 0.0,
+                    volume: 1.0,
+                    items: vec![track.clone().into(), video.clone().into()],
+                    repeat: moosicbox_session_models::RepeatMode::default(),
+                    shuffle: false,
+                    buffering: false,
+                }),
+            },
+            ..State::default()
+        };
+
+        let html: String = play_queue_content(&state(0))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(html.contains("A Song") && html.contains("An Album") && html.contains("An Artist"));
+        assert!(
+            html.contains("A Video") && html.contains("A Channel"),
+            "{html}"
+        );
+        assert!(html.contains("https://i.example/v.jpg"), "{html}");
+        assert!(html.contains(&queue_item_id(1)), "the video can be dragged");
+
+        // Playing the video, it plays from its channel
+        let html: String = play_queue_content(&state(1))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(html.contains("Playing from: "), "{html}");
+        assert!(
+            html.contains("/channels?channelId=c&amp;source=Library"),
+            "{html}"
+        );
+        assert!(html.contains("Now playing"), "{html}");
     }
 }

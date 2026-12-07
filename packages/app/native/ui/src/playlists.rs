@@ -13,20 +13,19 @@
 use std::collections::BTreeSet;
 
 use hyperchad::template::{Containers, container};
-use moosicbox_media_models::{ApiMediaItem, Playable};
-use moosicbox_music_models::api::ApiTrack;
+use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable};
 use moosicbox_playlist_models::ApiPlaylist;
 
 use crate::{
     Action, DialogChoice, OnClick, TrackList, action_button, albums, back_link, confirm_delete_url,
     dialog, dialog_button, draggable,
     formatting::{TimeFormat as _, tracks_summary},
-    menus, page, public_img,
+    media, page, public_img,
     state::State,
 };
 
 /// DOM element ID for the playlists page content: the list of playlists, one
-/// playlist, or the liked tracks.
+/// playlist, or the liked items.
 pub const PLAYLISTS_ID: &str = "playlists";
 
 const ICON_SIZE: u16 = 16;
@@ -38,7 +37,7 @@ pub fn playlist_url(id: u64) -> String {
     format!("/playlists?playlistId={id}")
 }
 
-/// The URL of the route for the track at `position` in the playlist with `id`.
+/// The URL of the route for the item at `position` in the playlist with `id`.
 #[must_use]
 pub fn playlist_track_url(id: u64, position: usize) -> String {
     format!("/playlists/tracks?playlistId={id}&position={position}")
@@ -106,14 +105,14 @@ pub fn playlist_page(
 }
 
 /// Renders a playlist: its name, which edits in place, its actions, and its
-/// tracks.
+/// items.
 #[must_use]
 pub fn playlist_content(host: &str, playlist: &ApiPlaylist, items: &[ApiMediaItem]) -> Containers {
     let url = playlist_url(playlist.id);
     let confirm_delete =
         confirm_delete_url(&format!("Delete the playlist \"{}\"?", playlist.name), &url);
 
-    track_list(
+    item_list(
         host,
         TrackList::Playlist { id: playlist.id },
         items,
@@ -138,47 +137,42 @@ pub fn playlist_content(host: &str, playlist: &ApiPlaylist, items: &[ApiMediaIte
     )
 }
 
-/// Renders the liked tracks page.
+/// Renders the liked items page.
+///
+/// Like the rest of the app, it calls everything that plays a track: videos
+/// are presented as audio (spec/media M5).
 #[must_use]
-pub fn liked_tracks_page(state: &State, host: &str, items: &[ApiMediaItem]) -> Containers {
-    page(state, &liked_tracks_content(host, items))
+pub fn liked_items_page(state: &State, host: &str, items: &[ApiMediaItem]) -> Containers {
+    page(state, &liked_items_content(host, items))
 }
 
-/// Renders the liked tracks, most recently liked first.
+/// Renders the liked items, most recently liked first.
 #[must_use]
-pub fn liked_tracks_content(host: &str, items: &[ApiMediaItem]) -> Containers {
-    track_list(
+pub fn liked_items_content(host: &str, items: &[ApiMediaItem]) -> Containers {
+    item_list(
         host,
         TrackList::Liked,
         items,
         &container! { h1 { "Liked Tracks" } },
         &container! {},
         "Tracks you like show up here. Like one with its heart on an album's page.",
-        |_, track| format!("{}&from=liked", liked_track_url(track)),
+        |_, item| format!("{}&from=liked", liked_item_url(item)),
     )
 }
 
 /// Renders a page of items from `list`: the `header`, a summary, buttons to
-/// play and queue them followed by `button`, and the tracks, each removed
-/// by a `DELETE` to its `remove_url` (by its position among all the items).
-///
-/// Only tracks have rows until the list renders items through `Playable`
-/// (spec/media Phase 7); videos count in the summary and keep their positions.
-fn track_list(
+/// play and queue them followed by `button`, and the items, each removed by
+/// a `DELETE` to its `remove_url` (by its position among all the items).
+fn item_list(
     host: &str,
     list: TrackList,
     items: &[ApiMediaItem],
     header: &Containers,
     button: &Containers,
     empty: &str,
-    remove_url: impl Fn(usize, &ApiTrack) -> String,
+    remove_url: impl Fn(usize, &ApiMediaItem) -> String,
 ) -> Containers {
     let duration = items.iter().map(Playable::duration).sum();
-    let tracks = items
-        .iter()
-        .enumerate()
-        .filter_map(|(position, item)| Some((position, item.as_track()?)))
-        .collect::<Vec<_>>();
 
     container! {
         div id=(PLAYLISTS_ID) padding-x=30 padding-y=15 gap=15 {
@@ -206,8 +200,8 @@ fn track_list(
                 div color=#888 { (empty) }
             }
             div gap=5 {
-                @for (position, track) in tracks {
-                    @let row = track_row(host, list, position, items.len(), track, &remove_url(position, track));
+                @for (position, item) in items.iter().enumerate() {
+                    @let row = item_row(host, list, position, items.len(), item, &remove_url(position, item));
                     @if let TrackList::Playlist { id } = list {
                         (draggable(
                             &playlist_track_id(position),
@@ -223,7 +217,7 @@ fn track_list(
     }
 }
 
-/// DOM element ID of the track at `position` in a playlist's page, which it
+/// DOM element ID of the item at `position` in a playlist's page, which it
 /// can be dragged by.
 #[must_use]
 pub fn playlist_track_id(position: usize) -> String {
@@ -241,14 +235,14 @@ fn action_position(position: usize) -> u16 {
     u16::try_from(position).unwrap_or(u16::MAX)
 }
 
-/// Renders a track in a list of `count` tracks, with buttons to play the
-/// list from it and to remove it. A playlist's tracks also move up and down.
-fn track_row(
+/// Renders an item in a list of `count` items, with buttons to play the
+/// list from it and to remove it. A playlist's items also move up and down.
+fn item_row(
     host: &str,
     list: TrackList,
     position: usize,
     count: usize,
-    track: &ApiTrack,
+    item: &ApiMediaItem,
     remove_url: &str,
 ) -> Containers {
     let move_to = |playlist_id, to| Action::MoveInPlaylist {
@@ -256,33 +250,23 @@ fn track_row(
         from: action_position(position),
         to: action_position(to),
     };
-
-    let album_page_url = albums::album_page_url(
-        &track.album_id.to_string(),
-        false,
-        Some(&track.api_source),
-        Some(&track.track_source),
-        track.sample_rate,
-        track.bit_depth,
-    );
+    let explicit = item.as_track().is_some_and(|track| track.explicit);
 
     container! {
-        div direction=row gap=10 align-items=center fx-context-menu=(menus::show_track_menu(track)) {
+        div direction=row gap=10 align-items=center fx-context-menu=(media::show_item_menu(item)) {
             (icon_button(
                 public_img!("play-button-white.svg"),
                 Action::PlayTrackList { list, position: action_position(position) },
             ))
-            anchor href=(album_page_url) width=(COVER_SIZE) height=(COVER_SIZE) {
-                (albums::album_cover_img_from_track(host, track, COVER_SIZE))
-            }
+            (media::artwork_link(host, item, COVER_SIZE))
             div flex=1 gap=3 {
                 div direction=row gap=5 align-items=center {
-                    (track.title)
-                    (albums::explicit_badge(track.explicit, 14))
+                    (item.title())
+                    (albums::explicit_badge(explicit, 14))
                 }
-                div color=#888 { (track.artist) " - " (track.album) }
+                div color=#888 { (media::details_line(item)) }
             }
-            div color=#888 { (track.duration.into_formatted()) }
+            div color=#888 { (item.duration().into_formatted()) }
             @if let TrackList::Playlist { id } = list {
                 @if position > 0 {
                     (icon_button(public_img!("chevron-up-white.svg"), move_to(id, position - 1)))
@@ -291,7 +275,7 @@ fn track_row(
                     (icon_button(public_img!("chevron-down-white.svg"), move_to(id, position + 1)))
                 }
             }
-            (icon_button(public_img!("more-options-white.svg"), menus::show_track_menu(track)))
+            (icon_button(public_img!("more-options-white.svg"), media::show_item_menu(item)))
             button width=(ICON_SIZE) height=(ICON_SIZE) hx-delete=(remove_url) {
                 image width=(ICON_SIZE) height=(ICON_SIZE) src=(public_img!("cross-white.svg"));
             }
@@ -299,56 +283,42 @@ fn track_row(
     }
 }
 
-/// Which tracks are liked.
+/// Which items (tracks and videos) are liked.
 #[derive(Debug, Clone, Default)]
-pub struct LikedTracks(BTreeSet<(String, String)>);
+pub struct LikedItems(BTreeSet<MediaRef>);
 
-impl LikedTracks {
-    /// The set of the liked tracks among the liked `items`.
+impl LikedItems {
+    /// The set of the liked `items`.
     #[must_use]
     pub fn new(items: &[ApiMediaItem]) -> Self {
-        Self(
-            items
-                .iter()
-                .filter_map(ApiMediaItem::as_track)
-                .map(Self::key)
-                .collect(),
-        )
+        Self(items.iter().map(Playable::media_ref).collect())
     }
 
-    /// Whether `track` is liked.
+    /// Whether `item` is liked.
     #[must_use]
-    pub fn contains(&self, track: &ApiTrack) -> bool {
-        self.0.contains(&Self::key(track))
-    }
-
-    fn key(track: &ApiTrack) -> (String, String) {
-        (track.api_source.to_string(), track.track_id.to_string())
+    pub fn contains(&self, item: &impl Playable) -> bool {
+        self.0.contains(&item.media_ref())
     }
 }
 
-/// The URL of the route that likes or unlikes `track`.
+/// The URL of the route that likes or unlikes `item`.
 #[must_use]
-pub fn liked_track_url(track: &ApiTrack) -> String {
+pub fn liked_item_url(item: &impl Playable) -> String {
+    let media = item.media_ref();
     format!(
-        "/liked-tracks?source={}&trackId={}",
-        track.api_source,
-        albums::encode_query_value(&track.track_id.to_string()),
+        "/liked-items?type={}&source={}&id={}",
+        media.kind,
+        media.api_source(),
+        albums::encode_query_value(&media.id.to_string()),
     )
 }
 
-/// Renders the heart that likes `track`, or unlikes it when `liked`. The
+/// Renders the heart that likes `item`, or unlikes it when `liked`. The
 /// route answers with the heart in its new state, so it toggles in place.
 #[must_use]
-pub fn like_button(track: &ApiTrack, liked: bool) -> Containers {
-    let id = format!(
-        "like-{}",
-        format!("{}-{}", track.api_source, track.track_id)
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
-    );
-    let url = liked_track_url(track);
+pub fn like_button(item: &impl Playable, liked: bool) -> Containers {
+    let id = media::media_element_id("like", &item.media_ref());
+    let url = liked_item_url(item);
 
     if liked {
         container! {
@@ -365,9 +335,11 @@ pub fn like_button(track: &ApiTrack, liked: bool) -> Containers {
     }
 }
 
-/// Renders the dialog that adds tracks to a playlist. `tracks` is the query
-/// naming them, like `source=LIBRARY&albumId=3`: each playlist adds them to
-/// itself, and the form creates a playlist with them.
+/// Renders the dialog that adds items to a playlist.
+///
+/// `tracks` is the query naming them, like `source=LIBRARY&albumId=3` or
+/// `source=YouTube&videoId=a`: each playlist adds them to itself, and the
+/// form creates a playlist with them.
 #[must_use]
 pub fn add_to_playlist_dialog(playlists: &[ApiPlaylist], tracks: &str) -> Containers {
     dialog(&container! {
@@ -427,7 +399,7 @@ fn icon_button(icon: &str, action: Action) -> Containers {
 
 #[cfg(test)]
 mod tests {
-    use moosicbox_music_models::id::Id;
+    use moosicbox_music_models::{api::ApiTrack, id::Id};
 
     use super::*;
 
@@ -462,11 +434,19 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_a_video_keeps_its_position_without_a_row() {
+    fn test_a_video_has_a_row_like_a_track() {
         let video = moosicbox_video_models::api::ApiVideo {
             video_id: Id::String("v".into()),
             title: "A video".into(),
             duration: 50.0,
+            channel: Some(moosicbox_video_models::ChannelRef {
+                id: Id::String("c".into()),
+                name: "A Channel".into(),
+            }),
+            thumbnails: vec![moosicbox_video_models::Thumbnail::new(
+                "https://i.example/v.jpg",
+            )],
+            api_source: moosicbox_music_models::ApiSource::library(),
             ..Default::default()
         };
         let track = ApiTrack {
@@ -481,12 +461,23 @@ mod tests {
             &[video.into(), track.into()],
         ));
 
-        // The track is the second item, and both count
         assert!(html.contains("Track 1"));
-        assert!(!html.contains("A video"));
+        assert!(
+            html.contains("A video") && html.contains("A Channel"),
+            "{html}"
+        );
+        assert!(
+            html.contains("https://i.example/v.jpg"),
+            "its thumbnail: {html}"
+        );
+        assert!(
+            html.contains("/channels?channelId=c&amp;source=Library"),
+            "{html}"
+        );
+        assert!(html.contains("ShowVideoMenu"), "{html}");
+        assert!(html.contains("/playlists/tracks?playlistId=7&amp;position=0"));
         assert!(html.contains("/playlists/tracks?playlistId=7&amp;position=1"));
-        assert!(!html.contains("/playlists/tracks?playlistId=7&amp;position=0"));
-        assert!(html.contains("2 tracks"));
+        assert!(html.contains("2 tracks (2:30)"), "{html}");
     }
 
     #[test_log::test]
@@ -515,7 +506,7 @@ mod tests {
             track_id: Id::Number(5),
             ..ApiTrack::default()
         };
-        let html = render(&liked_tracks_content(
+        let html = render(&liked_items_content(
             "http://host",
             &[track.clone().into(), track.into()],
         ));
@@ -534,32 +525,56 @@ mod tests {
         let liked = render(&like_button(&track, true));
         let unliked = render(&like_button(&track, false));
 
-        assert!(liked.contains("hx-delete=\"/liked-tracks?source=Library&amp;trackId=5\""));
+        assert!(
+            liked.contains("hx-delete=\"/liked-items?type=TRACK&amp;source=Library&amp;id=5\""),
+            "{liked}"
+        );
         assert!(liked.contains("heart-filled-white.svg"));
-        assert!(unliked.contains("hx-post=\"/liked-tracks?source=Library&amp;trackId=5\""));
-        assert!(LikedTracks::new(&[track.clone().into()]).contains(&track));
-        // A liked video isn't a liked track
+        assert!(
+            unliked.contains("hx-post=\"/liked-items?type=TRACK&amp;source=Library&amp;id=5\"")
+        );
+        assert!(LikedItems::new(&[track.clone().into()]).contains(&track));
+        assert!(!LikedItems::default().contains(&track));
+    }
+
+    #[test_log::test]
+    fn test_videos_are_liked_apart_from_tracks_with_their_id() {
         let video = moosicbox_video_models::api::ApiVideo {
             video_id: Id::Number(5),
             api_source: moosicbox_music_models::ApiSource::library(),
             ..Default::default()
         };
-        assert!(!LikedTracks::new(&[video.into()]).contains(&track));
-        assert!(!LikedTracks::default().contains(&track));
+        let track = ApiTrack {
+            track_id: Id::Number(5),
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..ApiTrack::default()
+        };
+        let liked = LikedItems::new(&[video.clone().into()]);
+
+        assert!(liked.contains(&video));
+        assert!(!liked.contains(&track));
+        let html = render(&like_button(&video, false));
+        assert!(
+            html.contains("hx-post=\"/liked-items?type=VIDEO&amp;source=Library&amp;id=5\""),
+            "{html}"
+        );
+        assert!(html.contains("like-video-library-5"), "{html}");
     }
 
     #[test_log::test]
-    fn test_liked_tracks_unlike_and_rerender_the_list() {
+    fn test_liked_items_unlike_and_rerender_the_list() {
         let track = ApiTrack {
             track_id: Id::Number(5),
             title: "Liked".into(),
             api_source: moosicbox_music_models::ApiSource::library(),
             ..ApiTrack::default()
         };
-        let html = render(&liked_tracks_content("http://host", &[track.into()]));
+        let html = render(&liked_items_content("http://host", &[track.into()]));
 
         assert!(html.contains("Liked Tracks") && html.contains("Liked"));
-        assert!(html.contains("/liked-tracks?source=Library&amp;trackId=5&amp;from=liked"));
+        assert!(
+            html.contains("/liked-items?type=TRACK&amp;source=Library&amp;id=5&amp;from=liked")
+        );
     }
 
     #[test_log::test]
