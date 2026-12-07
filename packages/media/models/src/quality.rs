@@ -6,6 +6,7 @@
 
 use std::str::FromStr;
 
+use moosicbox_json_utils::{ParseError, ToValueType};
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 
@@ -63,6 +64,23 @@ impl AudioQualityTier {
     #[must_use]
     pub const fn is_lossless(self) -> bool {
         matches!(self, Self::Lossless | Self::HiRes | Self::Highest)
+    }
+}
+
+impl ToValueType<AudioQualityTier> for &serde_json::Value {
+    /// Reads a tier name from a JSON string.
+    ///
+    /// # Errors
+    ///
+    /// * If the value is not a string
+    /// * If the string is not a tier's name
+    fn to_value_type(self) -> Result<AudioQualityTier, ParseError> {
+        let value = self
+            .as_str()
+            .ok_or_else(|| ParseError::ConvertType("AudioQualityTier".into()))?;
+        value
+            .parse()
+            .map_err(|_| ParseError::ConvertType(format!("AudioQualityTier: {value}")))
     }
 }
 
@@ -233,6 +251,22 @@ mod tests {
         // The old names are not tiers.
         assert!("FLAC_HIGHEST_RES".parse::<AudioQualityTier>().is_err());
         assert!(serde_json::from_str::<AudioQualityTier>("\"FLAC_LOSSLESS\"").is_err());
+    }
+
+    #[test_log::test]
+    fn tiers_read_from_json_strings() {
+        let tier: AudioQualityTier = (&serde_json::json!("HI_RES")).to_value_type().unwrap();
+        assert_eq!(tier, AudioQualityTier::HiRes);
+        for invalid in [
+            serde_json::json!("FLAC_HIGHEST_RES"),
+            serde_json::json!(3),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                ToValueType::<AudioQualityTier>::to_value_type(&invalid).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test_log::test]

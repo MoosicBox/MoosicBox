@@ -6,7 +6,7 @@
 //! serving can pick a content type, the demuxer a probe hint, and the downloader a file
 //! extension. `AudioFormat` stays what the player asks the server to *produce*.
 
-use moosicbox_music_models::AudioFormat;
+use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 
@@ -155,6 +155,28 @@ impl ContainerFormat {
     #[must_use]
     pub const fn can_hold_video(self) -> bool {
         self.video_mime().is_some()
+    }
+
+    /// The container `MoosicBox`'s encoders write `format` in: ADTS for AAC (a transcode is a
+    /// stream, with no MP4 index to write up front), Ogg for Opus, and the format's own
+    /// container for FLAC and MP3. `None` for `AudioFormat::Source` and formats this build
+    /// doesn't have.
+    #[must_use]
+    pub fn of_encoded(format: AudioFormat) -> Option<Self> {
+        Some(match format.as_ref() {
+            "AAC" => Self::Adts,
+            "FLAC" => Self::Flac,
+            "MP3" => Self::Mp3,
+            "OPUS" => Self::Ogg,
+            _ => return None,
+        })
+    }
+
+    /// The file extension that names this container, for a demuxer's probe hint: `flac`,
+    /// `mp3`, `ogg`, `m4a`, `webm`, `mka`, `ts`, `aac`, or `wav`. `None` when unknown.
+    #[must_use]
+    pub fn extension(self) -> Option<&'static str> {
+        StreamFormat::audio(self, AudioCodec::Unknown).extension()
     }
 
     /// The audio codec a container of this kind always holds, if there is only one.
@@ -412,6 +434,13 @@ impl StreamFormat {
         }
     }
 
+    /// Audio in an unknown codec and container, for the decoder to probe: what a source
+    /// is when nothing says what it holds.
+    #[must_use]
+    pub const fn unknown_audio() -> Self {
+        Self::audio(ContainerFormat::Unknown, AudioCodec::Unknown)
+    }
+
     /// This format with a video stream.
     #[must_use]
     pub const fn with_video(mut self, video: VideoStreamInfo) -> Self {
@@ -534,44 +563,80 @@ impl StreamFormat {
 
     /// The `AudioFormat` a source in this format already is, so a request for that output
     /// can be served without transcoding: FLAC in FLAC, MP3, Opus in Ogg, AAC in MP4.
-    /// `None` for anything else (Opus in `WebM` is not an `AudioFormat::Opus` file) and for
-    /// any source with video.
+    /// `None` for anything else (Opus in `WebM` is not an `AudioFormat::Opus` file), for
+    /// any source with video, and for formats this build's `AudioFormat` doesn't have.
+    ///
+    /// The mapping goes through `AudioFormat`'s names, so it holds whichever format
+    /// features the music models were built with, whatever this crate's features are.
     #[must_use]
     pub fn as_audio_format(&self) -> Option<AudioFormat> {
         if self.has_video() {
             return None;
         }
-        #[allow(clippy::match_same_arms, unreachable_patterns)]
-        match (self.container, self.audio_codec()?) {
-            #[cfg(feature = "flac")]
-            (ContainerFormat::Flac, AudioCodec::Flac) => Some(AudioFormat::Flac),
-            #[cfg(feature = "mp3")]
-            (ContainerFormat::Mp3, AudioCodec::Mp3) => Some(AudioFormat::Mp3),
-            #[cfg(feature = "opus")]
-            (ContainerFormat::Ogg, AudioCodec::Opus) => Some(AudioFormat::Opus),
-            #[cfg(feature = "aac")]
-            (ContainerFormat::Mp4, AudioCodec::Aac) => Some(AudioFormat::Aac),
-            _ => None,
-        }
+        let name = match (self.container, self.audio_codec()?) {
+            (ContainerFormat::Flac, AudioCodec::Flac) => "FLAC",
+            (ContainerFormat::Mp3, AudioCodec::Mp3) => "MP3",
+            (ContainerFormat::Ogg, AudioCodec::Opus) => "OPUS",
+            (ContainerFormat::Mp4, AudioCodec::Aac) => "AAC",
+            _ => return None,
+        };
+        name.parse().ok()
+    }
+
+    /// The `AudioFormat` with this source's audio codec, whatever its container: what
+    /// serving the source "in its own format" through a transcode produces (Opus in
+    /// `WebM` becomes an Ogg Opus file). `None` when the codec has no `AudioFormat` in this
+    /// build, or the source has no audio.
+    #[must_use]
+    pub fn nearest_audio_format(&self) -> Option<AudioFormat> {
+        let name = match self.audio_codec()? {
+            AudioCodec::Flac => "FLAC",
+            AudioCodec::Mp3 => "MP3",
+            AudioCodec::Opus => "OPUS",
+            AudioCodec::Aac => "AAC",
+            AudioCodec::Vorbis | AudioCodec::Alac | AudioCodec::Pcm | AudioCodec::Unknown => {
+                return None;
+            }
+        };
+        name.parse().ok()
+    }
+
+    /// A short label of what the source is, for display and provenance headers: its
+    /// `AudioFormat` name when it has one (`FLAC`), else its audio codec (`OPUS`, `VORBIS`),
+    /// else `SOURCE`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.as_audio_format()
+            .or_else(|| self.nearest_audio_format())
+            .map(|format| format.to_string())
+            .or_else(|| {
+                self.audio_codec()
+                    .filter(|codec| *codec != AudioCodec::Unknown)
+                    .map(|codec| codec.to_string())
+            })
+            .unwrap_or_else(|| "SOURCE".to_string())
+    }
+
+    /// Whether a source in this format is served as it is at `quality`: the source format
+    /// was asked for, or the `AudioFormat` this source already is, with no bitrate to
+    /// encode at (see `PlaybackQuality::passes_through`).
+    #[must_use]
+    pub fn passes_through(&self, quality: &PlaybackQuality) -> bool {
+        quality.passes_through(self.as_audio_format().unwrap_or(AudioFormat::Source))
     }
 
     /// The source format a file in `format` has: the inverse of
     /// [`StreamFormat::as_audio_format`]. `None` for `AudioFormat::Source`, which names no
     /// format.
     #[must_use]
-    pub const fn from_audio_format(format: AudioFormat) -> Option<Self> {
-        #[allow(clippy::match_wildcard_for_single_variants)]
-        match format {
-            #[cfg(feature = "flac")]
-            AudioFormat::Flac => Some(Self::audio(ContainerFormat::Flac, AudioCodec::Flac)),
-            #[cfg(feature = "mp3")]
-            AudioFormat::Mp3 => Some(Self::audio(ContainerFormat::Mp3, AudioCodec::Mp3)),
-            #[cfg(feature = "opus")]
-            AudioFormat::Opus => Some(Self::audio(ContainerFormat::Ogg, AudioCodec::Opus)),
-            #[cfg(feature = "aac")]
-            AudioFormat::Aac => Some(Self::audio(ContainerFormat::Mp4, AudioCodec::Aac)),
-            _ => None,
-        }
+    pub fn from_audio_format(format: AudioFormat) -> Option<Self> {
+        Some(match format.as_ref() {
+            "FLAC" => Self::audio(ContainerFormat::Flac, AudioCodec::Flac),
+            "MP3" => Self::audio(ContainerFormat::Mp3, AudioCodec::Mp3),
+            "OPUS" => Self::audio(ContainerFormat::Ogg, AudioCodec::Opus),
+            "AAC" => Self::audio(ContainerFormat::Mp4, AudioCodec::Aac),
+            _ => return None,
+        })
     }
 }
 
@@ -1001,6 +1066,113 @@ mod tests {
             },
         ] {
             assert_eq!(stream.as_audio_format(), None, "{stream:?}");
+        }
+    }
+
+    #[cfg(all(feature = "flac", feature = "opus"))]
+    #[test_log::test]
+    fn sources_pass_through_only_as_the_format_they_are() {
+        let flac = StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac);
+        let webm = StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus);
+        let source = PlaybackQuality::new(AudioFormat::Source);
+        // The source format passes anything through, video included.
+        for format in [
+            flac,
+            webm,
+            StreamFormat::default(),
+            webm.with_video(VideoStreamInfo::new(VideoCodec::Vp9)),
+        ] {
+            assert!(format.passes_through(&source), "{format:?}");
+        }
+        assert!(flac.passes_through(&PlaybackQuality::new(AudioFormat::Flac)));
+        assert!(!flac.passes_through(&PlaybackQuality::new(AudioFormat::Opus)));
+        // Opus in WebM isn't an Ogg Opus file: it's transcoded to one.
+        assert!(!webm.passes_through(&PlaybackQuality::new(AudioFormat::Opus)));
+        // A bitrate means encoding.
+        let opus = PlaybackQuality::new(AudioFormat::Opus).with_bitrate(Some(96));
+        assert!(!StreamFormat::audio(ContainerFormat::Ogg, AudioCodec::Opus).passes_through(&opus));
+        assert!(
+            StreamFormat::audio(ContainerFormat::Ogg, AudioCodec::Opus)
+                .passes_through(&PlaybackQuality::new(AudioFormat::Opus))
+        );
+    }
+
+    #[cfg(all(feature = "aac", feature = "flac", feature = "mp3", feature = "opus"))]
+    #[test_log::test]
+    fn sources_name_their_nearest_audio_format_and_label() {
+        for (format, nearest, label) in [
+            (
+                StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac),
+                Some(AudioFormat::Flac),
+                "FLAC",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus),
+                Some(AudioFormat::Opus),
+                "OPUS",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Adts, AudioCodec::Aac),
+                Some(AudioFormat::Aac),
+                "AAC",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac)
+                    .with_video(VideoStreamInfo::new(VideoCodec::H264)),
+                Some(AudioFormat::Aac),
+                "AAC",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Matroska, AudioCodec::Mp3),
+                Some(AudioFormat::Mp3),
+                "MP3",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Ogg, AudioCodec::Vorbis),
+                None,
+                "VORBIS",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Unknown, AudioCodec::Unknown),
+                None,
+                "SOURCE",
+            ),
+            (StreamFormat::default(), None, "SOURCE"),
+        ] {
+            assert_eq!(format.nearest_audio_format(), nearest, "{format:?}");
+            assert_eq!(format.label(), label, "{format:?}");
+        }
+    }
+
+    #[cfg(all(feature = "aac", feature = "flac", feature = "mp3", feature = "opus"))]
+    #[test_log::test]
+    fn encoders_write_formats_in_their_containers() {
+        for (format, container, extension) in [
+            (AudioFormat::Aac, ContainerFormat::Adts, "aac"),
+            (AudioFormat::Flac, ContainerFormat::Flac, "flac"),
+            (AudioFormat::Mp3, ContainerFormat::Mp3, "mp3"),
+            (AudioFormat::Opus, ContainerFormat::Ogg, "ogg"),
+        ] {
+            assert_eq!(ContainerFormat::of_encoded(format), Some(container));
+            assert_eq!(container.extension(), Some(extension));
+        }
+        assert_eq!(ContainerFormat::of_encoded(AudioFormat::Source), None);
+    }
+
+    #[test_log::test]
+    fn containers_name_their_probe_extension() {
+        for (container, extension) in [
+            (ContainerFormat::Mp4, Some("m4a")),
+            (ContainerFormat::WebM, Some("webm")),
+            (ContainerFormat::Matroska, Some("mka")),
+            (ContainerFormat::MpegTs, Some("ts")),
+            (ContainerFormat::Wav, Some("wav")),
+            (ContainerFormat::Unknown, None),
+        ] {
+            assert_eq!(container.extension(), extension, "{container}");
+            if let Some(extension) = extension {
+                assert_eq!(ContainerFormat::from_extension(extension), Some(container));
+            }
         }
     }
 
