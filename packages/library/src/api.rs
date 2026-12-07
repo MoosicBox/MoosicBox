@@ -1351,7 +1351,7 @@ pub struct ClearLibraryQuery {
         tags = ["Library"],
         delete,
         path = "/contents",
-        description = "Delete everything in the library: the artists, albums and tracks that were scanned or added from a music service. Scan paths, playlists, liked tracks, play history, downloads and music service sign-ins stay.",
+        description = "Delete everything in the library: the artists, albums and tracks that were scanned or added from a music service. Scan paths, playlists, liked items, play history, downloads and music service sign-ins stay.",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("confirm" = bool, Query, description = "Must be true"),
@@ -2150,7 +2150,7 @@ mod tests {
     }
 
     /// A library with an artist, an album of two tracks, and what's kept
-    /// apart from it: where it's scanned from and a liked track.
+    /// apart from it: where it's scanned from and a liked item.
     async fn fill(db: &LibraryDatabase) {
         db.insert("artists")
             .value("id", 1)
@@ -2198,9 +2198,10 @@ mod tests {
             .execute(&**db)
             .await
             .unwrap();
-        db.insert("liked_tracks")
-            .value("track_id", "1")
-            .value("type", "LIBRARY")
+        db.insert("liked_items")
+            .value("media_type", "TRACK")
+            .value("media_id", "1")
+            .value("api_source", "Library")
             .value("data", "{}")
             .execute(&**db)
             .await
@@ -2270,7 +2271,7 @@ mod tests {
             assert_eq!(count(&db, table).await, 0, "{table}");
         }
         assert_eq!(count(&db, "scan_locations").await, 1);
-        assert_eq!(count(&db, "liked_tracks").await, 1);
+        assert_eq!(count(&db, "liked_items").await, 1);
 
         PROFILES.remove(PROFILE);
         moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
@@ -2375,7 +2376,7 @@ mod tests {
         for table in ["artists", "albums", "tracks", "track_sizes", "api_sources"] {
             assert_eq!(count(&db, table).await, 0, "{table}");
         }
-        assert_eq!(count(&db, "liked_tracks").await, 1);
+        assert_eq!(count(&db, "liked_items").await, 1);
 
         // Their files stay out of scans until they're let back in
         let response =

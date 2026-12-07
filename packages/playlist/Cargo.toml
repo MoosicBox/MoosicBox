@@ -15,7 +15,7 @@ examples = false
 
 [dependencies]
 moosicbox_json_utils      = { workspace = true, features = ["database"] }
-moosicbox_music_models    = { workspace = true, features = ["api"] }
+moosicbox_media_models    = { workspace = true }
 moosicbox_playlist_models = { workspace = true }
 switchy_database          = { workspace = true }
 
@@ -27,7 +27,11 @@ serde      = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+actix-web = { workspace = true, features = ["macros"] }
+moosicbox_music_models = { workspace = true, features = ["api"] }
 moosicbox_schema = { workspace = true, features = ["sqlite"] }
+moosicbox_video_models = { workspace = true }
+pretty_assertions = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_database_connection = { workspace = true, features = [
     "sqlite-rusqlite",
@@ -39,31 +43,27 @@ default = ["all-formats", "api", "openapi"]
 
 fail-on-warnings = [
     "moosicbox_json_utils/fail-on-warnings",
-    "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_playlist_models/fail-on-warnings",
     "switchy_database/fail-on-warnings",
 ]
 
-api = ["dep:actix-web", "moosicbox_music_models/api", "switchy_database/api"]
+api = ["dep:actix-web", "switchy_database/api"]
 openapi = [
     "dep:utoipa",
-    "moosicbox_music_models/openapi",
+    "moosicbox_media_models/openapi",
     "moosicbox_playlist_models/openapi",
 ]
 
-all-formats = [
-    "all-os-formats",
-    "moosicbox_music_models/all-formats",
-    "mp3",
-]
+all-formats = ["all-os-formats", "moosicbox_media_models/all-formats", "mp3"]
 all-os-formats = [
     "aac",
     "flac",
-    "moosicbox_music_models/all-os-formats",
+    "moosicbox_media_models/all-os-formats",
     "opus",
 ]
 
-aac  = ["moosicbox_music_models/aac", "moosicbox_playlist_models/aac"]
-flac = ["moosicbox_music_models/flac", "moosicbox_playlist_models/flac"]
-mp3  = ["moosicbox_music_models/mp3", "moosicbox_playlist_models/mp3"]
-opus = ["moosicbox_music_models/opus", "moosicbox_playlist_models/opus"]
+aac  = ["moosicbox_media_models/aac", "moosicbox_playlist_models/aac"]
+flac = ["moosicbox_media_models/flac", "moosicbox_playlist_models/flac"]
+mp3  = ["moosicbox_media_models/mp3", "moosicbox_playlist_models/mp3"]
+opus = ["moosicbox_media_models/opus", "moosicbox_playlist_models/opus"]

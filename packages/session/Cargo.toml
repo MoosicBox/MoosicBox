@@ -17,7 +17,7 @@ examples = false
 moosicbox_assert         = { workspace = true }
 moosicbox_audio_zone     = { workspace = true }
 moosicbox_json_utils     = { workspace = true }
-moosicbox_library        = { workspace = true }
+moosicbox_media_models   = { workspace = true, features = ["db"] }
 moosicbox_music_models   = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 switchy_async            = { workspace = true, features = ["sync", "tokio"] }
@@ -37,7 +37,9 @@ serde_json = { workspace = true, features = ["std"] }
 thiserror  = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+actix-web                   = { workspace = true, features = ["macros"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
+moosicbox_video_models      = { workspace = true }
 pretty_assertions           = { workspace = true }
 serial_test                 = { workspace = true }
 switchy_async               = { workspace = true, features = ["macros", "tokio"] }
@@ -52,7 +54,7 @@ fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_audio_zone/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
-    "moosicbox_library/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging?/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
@@ -65,7 +67,6 @@ api = [
     "dep:actix-web",
     "dep:moosicbox_paging",
     "moosicbox_audio_zone/api",
-    "moosicbox_library/api",
     "moosicbox_music_models/api",
     "moosicbox_session_models/api",
     "switchy_database/api",
@@ -73,7 +74,7 @@ api = [
 openapi = [
     "dep:utoipa",
     "moosicbox_audio_zone/openapi",
-    "moosicbox_library/openapi",
+    "moosicbox_media_models/openapi",
     "moosicbox_music_models/openapi",
     "moosicbox_paging?/openapi",
     "moosicbox_session_models/openapi",
@@ -83,35 +84,35 @@ events = ["moosicbox_audio_zone/events"]
 
 all-formats = [
     "all-os-formats",
-    "moosicbox_library/all-formats",
+    "moosicbox_media_models/all-formats",
     "moosicbox_music_models/all-formats",
     "mp3",
 ]
 all-os-formats = [
     "aac",
     "flac",
-    "moosicbox_library/all-os-formats",
+    "moosicbox_media_models/all-os-formats",
     "moosicbox_music_models/all-os-formats",
     "opus",
 ]
 
 aac = [
-    "moosicbox_library/format-aac",
+    "moosicbox_media_models/aac",
     "moosicbox_music_models/aac",
     "moosicbox_session_models/aac",
 ]
 flac = [
-    "moosicbox_library/format-flac",
+    "moosicbox_media_models/flac",
     "moosicbox_music_models/flac",
     "moosicbox_session_models/flac",
 ]
 mp3 = [
-    "moosicbox_library/format-mp3",
+    "moosicbox_media_models/mp3",
     "moosicbox_music_models/mp3",
     "moosicbox_session_models/mp3",
 ]
 opus = [
-    "moosicbox_library/format-opus",
+    "moosicbox_media_models/opus",
     "moosicbox_music_models/opus",
     "moosicbox_session_models/opus",
 ]

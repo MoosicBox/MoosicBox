@@ -45,7 +45,7 @@ use moosicbox_audio_zone::{
     models::{AudioZone, Player},
 };
 use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_music_models::api::ApiTrack;
+use moosicbox_media_models::ApiMediaItem;
 use moosicbox_session_models::{
     CreateSession, PlaybackTarget, Session, SessionPlaylist, SetSessionAudioZone, UpdateSession,
 };
@@ -81,16 +81,17 @@ pub mod api;
 #[cfg(feature = "events")]
 pub mod events;
 
-/// Retrieves all tracks in a session playlist.
+/// Retrieves all items in a session playlist, in order.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-pub async fn get_session_playlist_tracks(
+/// * If a stored item can't be parsed
+pub async fn get_session_playlist_items(
     db: &LibraryDatabase,
     session_playlist_id: u64,
-) -> Result<Vec<ApiTrack>, DatabaseFetchError> {
-    crate::db::get_session_playlist_tracks(db, session_playlist_id).await
+) -> Result<Vec<ApiMediaItem>, DatabaseFetchError> {
+    crate::db::get_session_playlist_items(db, session_playlist_id).await
 }
 
 /// Retrieves the playlist associated with a session.
@@ -192,7 +193,7 @@ pub async fn update_session(
     crate::db::update_session(db, session).await?;
 
     if session.playing.is_some() || session.position.is_some() || session.playlist.is_some() {
-        record_current_track(db, session.session_id).await?;
+        record_current_item(db, session.session_id).await?;
     }
 
     if schedule::on_session_updated(db, session).await? {
@@ -253,9 +254,9 @@ pub async fn delete_session_schedule(
     Ok(())
 }
 
-/// Adds the session's current track to the play history if the session is
+/// Adds the session's current item to the play history if the session is
 /// playing it and it isn't already the session's latest play.
-async fn record_current_track(
+async fn record_current_item(
     db: &LibraryDatabase,
     session_id: u64,
 ) -> Result<(), DatabaseFetchError> {
@@ -265,26 +266,26 @@ async fn record_current_track(
     if !session.playing {
         return Ok(());
     }
-    let Some(track) = session
+    let Some(item) = session
         .position
-        .and_then(|position| session.playlist.tracks.get(usize::from(position)))
+        .and_then(|position| session.playlist.items.get(usize::from(position)))
     else {
         return Ok(());
     };
 
-    crate::db::record_play(db, session_id, track).await
+    crate::db::record_play(db, session_id, item).await
 }
 
-/// Returns the most recently played tracks across all sessions, newest first.
+/// Returns the most recently played items across all sessions, newest first.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-/// * If a stored track can't be parsed
+/// * If a stored item can't be parsed
 pub async fn get_play_history(
     db: &LibraryDatabase,
     limit: usize,
-) -> Result<Vec<models::ApiPlayedTrack>, DatabaseFetchError> {
+) -> Result<Vec<models::ApiPlayedItem>, DatabaseFetchError> {
     crate::db::get_play_history(db, limit).await
 }
 
@@ -487,28 +488,33 @@ pub async fn delete_player(db: &ConfigDatabase, player_id: u64) -> Result<(), Da
     Ok(())
 }
 
-/// Deletes a track from a session playlist by track ID.
+/// Removes the library track `id` from every session playlist, returning the
+/// removed item, if any.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-pub async fn delete_session_playlist_track_by_track_id(
+/// * If a removed item can't be parsed
+pub async fn delete_library_track_from_session_playlists(
     db: &LibraryDatabase,
     id: u64,
-) -> Result<Option<ApiTrack>, DatabaseFetchError> {
-    crate::db::delete_session_playlist_track_by_track_id(db, id).await
+) -> Result<Option<ApiMediaItem>, DatabaseFetchError> {
+    crate::db::delete_library_track_from_session_playlists(db, id).await
 }
 
-/// Deletes multiple tracks from session playlists by track IDs.
+/// Removes the library tracks `ids` (every library track with `None`) from every
+/// session playlist, returning the removed items. Other sources' tracks and videos
+/// stay.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-pub async fn delete_session_playlist_tracks_by_track_id(
+/// * If a removed item can't be parsed
+pub async fn delete_library_tracks_from_session_playlists(
     db: &LibraryDatabase,
-    ids: Option<&Vec<u64>>,
-) -> Result<Vec<ApiTrack>, DatabaseFetchError> {
-    crate::db::delete_session_playlist_tracks_by_track_id(db, ids).await
+    ids: Option<&[u64]>,
+) -> Result<Vec<ApiMediaItem>, DatabaseFetchError> {
+    crate::db::delete_library_tracks_from_session_playlists(db, ids).await
 }
 
 /// Updates the audio output IDs for a session based on its playback target.

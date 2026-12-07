@@ -10,10 +10,10 @@
 //! * GET `/session` - Retrieve a specific session
 //! * GET `/sessions` - List all sessions with pagination
 //! * GET `/session-playlist` - Get a session's playlist
-//! * GET `/session-playlist-tracks` - Get tracks in a session playlist
+//! * GET `/session-playlist-items` - Get the items (tracks and videos) in a session playlist
 //! * GET `/session-audio-zone` - Get a session's audio zone
 //! * GET `/session-playing` - Check if a session is currently playing
-//! * GET `/play-history` - The most recently played tracks
+//! * GET `/play-history` - The most recently played items
 //! * GET `/schedules` - A session's sleep timer and scheduled start
 //! * POST `/schedules` - Set a session's sleep timer or scheduled start
 //! * DELETE `/schedules` - Cancel a session's sleep timer or scheduled start
@@ -43,7 +43,7 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_audio_zone::models::{ApiAudioZone, ApiPlayer};
-use moosicbox_music_models::api::ApiTrack;
+use moosicbox_media_models::ApiMediaItem;
 use moosicbox_paging::Page;
 use moosicbox_session_models::{
     ApiConnection, CreateSessionSchedule, RegisterConnection, ScheduleAction, SessionSchedule,
@@ -57,7 +57,7 @@ use switchy_database::{config::ConfigDatabase, profiles::LibraryDatabase};
 
 use crate::{
     CreatePlayersError,
-    models::{ApiPlayedTrack, ApiSession, ApiSessionPlaylist, RegisterPlayer},
+    models::{ApiPlayedItem, ApiSession, ApiSessionPlaylist, RegisterPlayer},
     schedule::ScheduleError,
 };
 
@@ -73,7 +73,7 @@ pub fn bind_services<
 ) -> Scope<T> {
     scope
         .service(session_playlist_endpoint)
-        .service(session_playlist_tracks_endpoint)
+        .service(session_playlist_items_endpoint)
         .service(session_audio_zone_endpoint)
         .service(session_playing_endpoint)
         .service(play_history_endpoint)
@@ -94,7 +94,7 @@ pub fn bind_services<
     tags((name = "Session")),
     paths(
         session_playlist_endpoint,
-        session_playlist_tracks_endpoint,
+        session_playlist_items_endpoint,
         session_audio_zone_endpoint,
         session_playing_endpoint,
         play_history_endpoint,
@@ -116,7 +116,8 @@ pub fn bind_services<
         ScheduleTrigger,
         ScheduleWhen,
         SessionSchedule,
-        ApiPlayedTrack,
+        ApiPlayedItem,
+        ApiMediaItem,
         ApiSessionPlaylist,
         ApiPlayer,
         ApiSession,
@@ -125,11 +126,11 @@ pub fn bind_services<
 )]
 pub struct Api;
 
-/// Query parameters for fetching session playlist tracks.
+/// Query parameters for fetching session playlist items.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GetSessionPlaylistTracks {
-    /// The ID of the session playlist to fetch tracks for.
+pub struct GetSessionPlaylistItems {
+    /// The ID of the session playlist to fetch items for.
     session_playlist_id: u64,
     /// Optional pagination offset.
     offset: Option<u32>,
@@ -137,44 +138,44 @@ pub struct GetSessionPlaylistTracks {
     limit: Option<u32>,
 }
 
-/// Retrieves paginated tracks from a session playlist.
+/// Retrieves paginated items from a session playlist.
 ///
 /// # Errors
 ///
-/// * If reading session playlist tracks from the database fails
+/// * If reading session playlist items from the database fails
 ///
 /// # Panics
 ///
-/// * If the number of tracks exceeds `u32::MAX`
+/// * If the number of items exceeds `u32::MAX`
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Session"],
         get,
-        path = "/session-playlist-tracks",
-        description = "Get a list of tracks associated with a session playlist",
+        path = "/session-playlist-items",
+        description = "Get the items (tracks and videos) in a session playlist, in order",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("sessionPlaylistId" = u64, Query, description = "Session playlist ID to fetch tracks for"),
+            ("sessionPlaylistId" = u64, Query, description = "Session playlist ID to fetch items for"),
             ("offset" = Option<u32>, Query, description = "Page offset"),
             ("limit" = Option<u32>, Query, description = "Page limit"),
         ),
         responses(
             (
                 status = 200,
-                description = "A paginated response of tracks for the session playlist",
+                description = "A paginated response of items for the session playlist",
                 body = Value,
             )
         )
     )
 )]
-#[route("/session-playlist-tracks", method = "GET")]
-pub async fn session_playlist_tracks_endpoint(
-    query: web::Query<GetSessionPlaylistTracks>,
+#[route("/session-playlist-items", method = "GET")]
+pub async fn session_playlist_items_endpoint(
+    query: web::Query<GetSessionPlaylistItems>,
     db: LibraryDatabase,
-) -> Result<Json<Page<ApiTrack>>> {
+) -> Result<Json<Page<ApiMediaItem>>> {
     let offset = query.offset.unwrap_or(0);
     let limit = query.limit.unwrap_or(30);
-    let outputs = crate::get_session_playlist_tracks(&db, query.session_playlist_id)
+    let outputs = crate::get_session_playlist_items(&db, query.session_playlist_id)
         .await
         .map_err(ErrorInternalServerError)?;
     let total = u32::try_from(outputs.len()).unwrap();
@@ -200,7 +201,7 @@ pub struct GetPlayHistory {
     limit: Option<usize>,
 }
 
-/// Retrieves the most recently played tracks across all sessions.
+/// Retrieves the most recently played items across all sessions.
 ///
 /// # Errors
 ///
@@ -210,7 +211,7 @@ pub struct GetPlayHistory {
         tags = ["Session"],
         get,
         path = "/play-history",
-        description = "Get the most recently played tracks, newest first",
+        description = "Get the most recently played items (tracks and videos), newest first",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("limit" = Option<usize>, Query, description = "How many plays to return (default 50, max 500)"),
@@ -218,8 +219,8 @@ pub struct GetPlayHistory {
         responses(
             (
                 status = 200,
-                description = "The most recently played tracks",
-                body = Vec<ApiPlayedTrack>,
+                description = "The most recently played items",
+                body = Vec<ApiPlayedItem>,
             )
         )
     )
@@ -228,7 +229,7 @@ pub struct GetPlayHistory {
 pub async fn play_history_endpoint(
     query: web::Query<GetPlayHistory>,
     db: LibraryDatabase,
-) -> Result<Json<Vec<ApiPlayedTrack>>> {
+) -> Result<Json<Vec<ApiPlayedItem>>> {
     let limit = query.limit.unwrap_or(50).min(500);
     let history = crate::get_play_history(&db, limit)
         .await
@@ -609,6 +610,117 @@ mod tests {
             StatusCode::NOT_FOUND,
             "InvalidConnection should map to 404 Not Found"
         );
+    }
+
+    #[actix_web::test]
+    async fn the_queue_and_history_are_tagged_items() {
+        use std::sync::Arc;
+
+        use actix_web::{App, test};
+        use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
+        use moosicbox_video_models::api::ApiVideo;
+        use pretty_assertions::assert_eq;
+        use serde_json::Value;
+        use switchy_database::{Database, profiles::PROFILES};
+
+        use crate::models::{CreateSession, CreateSessionPlaylist, PlaybackTarget, UpdateSession};
+
+        const PROFILE: &str = "session_items_api";
+        let db: Arc<Box<dyn Database>> =
+            Arc::new(switchy_database_connection::init_sqlite_rusqlite(None).unwrap());
+        moosicbox_schema::migrate_library_sqlite(&**db)
+            .await
+            .unwrap();
+        PROFILES.add(PROFILE.to_string(), db.clone());
+        let db = LibraryDatabase::from(db);
+
+        let items: Vec<ApiMediaItem> = vec![
+            ApiTrack {
+                track_id: Id::Number(1),
+                title: "Track".into(),
+                api_source: ApiSource::library(),
+                ..ApiTrack::default()
+            }
+            .into(),
+            ApiVideo {
+                video_id: Id::String("a".into()),
+                title: "Video".into(),
+                api_source: ApiSource::register("YouTube", "YouTube"),
+                ..ApiVideo::default()
+            }
+            .into(),
+        ];
+        let session = crate::create_session(
+            &db,
+            &CreateSession {
+                name: "Mixed".into(),
+                audio_zone_id: None,
+                playlist: CreateSessionPlaylist {
+                    items: items.clone(),
+                },
+                media_quality: moosicbox_media_models::MediaQualityRequest::default(),
+            },
+        )
+        .await
+        .unwrap();
+        crate::update_session(
+            &db,
+            &UpdateSession {
+                session_id: session.id,
+                profile: PROFILE.into(),
+                playback_target: PlaybackTarget::default(),
+                playing: Some(true),
+                position: Some(1),
+                ..UpdateSession::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/session")))).await;
+        let get = |uri: &str| {
+            test::TestRequest::get()
+                .uri(&format!("/session{uri}"))
+                .insert_header(("moosicbox-profile", PROFILE))
+                .to_request()
+        };
+
+        let page: Value = test::call_and_read_body_json(
+            &app,
+            get(&format!(
+                "/session-playlist-items?sessionPlaylistId={}&offset=1&limit=5",
+                session.playlist.id
+            )),
+        )
+        .await;
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"][0]["type"], "VIDEO");
+        assert_eq!(
+            serde_json::from_value::<Vec<ApiMediaItem>>(page["items"].clone()).unwrap(),
+            items[1..].to_vec()
+        );
+
+        let history: Value = test::call_and_read_body_json(&app, get("/play-history")).await;
+        assert_eq!(history[0]["item"]["type"], "VIDEO");
+        assert_eq!(history[0]["item"]["videoId"], "a");
+        let history: Vec<ApiPlayedItem> = serde_json::from_value(history).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].item, items[1]);
+
+        let session: Value =
+            test::call_and_read_body_json(&app, get(&format!("/session?sessionId={}", session.id)))
+                .await;
+        assert_eq!(session["playlist"]["items"][0]["type"], "TRACK");
+        assert_eq!(
+            session["mediaQuality"],
+            serde_json::json!({"audio": "HIGHEST", "video": "NONE"})
+        );
+
+        // The old route is gone
+        let response =
+            test::call_service(&app, get("/session-playlist-tracks?sessionPlaylistId=1")).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }
 

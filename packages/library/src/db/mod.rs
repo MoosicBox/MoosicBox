@@ -1425,7 +1425,7 @@ pub struct ClearedLibrary {
 /// music service, and the videos, channels and video playlists added from a
 /// video service, with what's known about them.
 ///
-/// Where the library is scanned from stays, as do playlists, liked tracks,
+/// Where the library is scanned from stays, as do playlists, liked items,
 /// play history, downloads and music service sign-ins.
 ///
 /// # Errors

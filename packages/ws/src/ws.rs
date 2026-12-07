@@ -792,7 +792,7 @@ pub async fn update_session_with_actions(
             .map(Into::into)
             .map(|playlist: ApiSessionPlaylist| ApiUpdateSessionPlaylist {
                 session_playlist_id: playlist.session_playlist_id,
-                tracks: playlist.tracks,
+                items: playlist.items,
             })
     } else {
         None
@@ -812,6 +812,7 @@ pub async fn update_session_with_actions(
         playback_target: payload.playback_target.clone().into(),
         playlist,
         quality: payload.quality,
+        media_quality: payload.media_quality,
         repeat: payload.repeat,
         shuffle: payload.shuffle.clone(),
         buffering: payload.buffering,

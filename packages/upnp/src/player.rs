@@ -655,6 +655,7 @@ impl UpnpPlayer {
                                             volume: None,
                                             playlist: None,
                                             quality: None,
+                                            media_quality: None,
                                             repeat: None,
                                             shuffle: None,
                                             buffering: None,

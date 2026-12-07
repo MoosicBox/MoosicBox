@@ -12,11 +12,12 @@ version     = "0.5.0"
 
 [package.metadata]
 examples = false
-tests    = false
+tests    = true
 
 [dependencies]
 moosicbox_audio_zone_models = { workspace = true }
 moosicbox_json_utils        = { workspace = true }
+moosicbox_media_models      = { workspace = true }
 moosicbox_music_models      = { workspace = true, features = ["api"] }
 switchy_database            = { workspace = true }
 
@@ -28,12 +29,17 @@ serde_json   = { workspace = true, features = ["std"] }
 strum        = { workspace = true, features = ["std"] }
 strum_macros = { workspace = true }
 
+[dev-dependencies]
+moosicbox_video_models = { workspace = true }
+pretty_assertions      = { workspace = true }
+
 [features]
 default = ["api", "openapi"]
 
 fail-on-warnings = [
     "moosicbox_audio_zone_models/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "switchy_database/fail-on-warnings",
 ]
@@ -46,10 +52,11 @@ api = [
 openapi = [
     "dep:utoipa",
     "moosicbox_audio_zone_models/openapi",
+    "moosicbox_media_models/openapi",
     "moosicbox_music_models/openapi",
 ]
 
-aac  = ["moosicbox_music_models/aac"]
-flac = ["moosicbox_music_models/flac"]
-mp3  = ["moosicbox_music_models/mp3"]
-opus = ["moosicbox_music_models/opus"]
+aac  = ["moosicbox_media_models/aac", "moosicbox_music_models/aac"]
+flac = ["moosicbox_media_models/flac", "moosicbox_music_models/flac"]
+mp3  = ["moosicbox_media_models/mp3", "moosicbox_music_models/mp3"]
+opus = ["moosicbox_media_models/opus", "moosicbox_music_models/opus"]

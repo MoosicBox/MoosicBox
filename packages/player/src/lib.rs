@@ -84,6 +84,7 @@ use futures::Future;
 use local_ip_address::local_ip;
 use moosicbox_audio_output::AudioOutputInfo;
 use moosicbox_json_utils::{ParseError, database::DatabaseFetchError};
+use moosicbox_media_models::ApiMediaItem;
 use moosicbox_music_api::{MusicApi, models::MediaQualityRequest};
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, id::Id};
 use moosicbox_session::{
@@ -192,6 +193,40 @@ pub enum PlayerError {
     MissingSessionId,
     #[error("Missing profile")]
     MissingProfile,
+}
+
+/// The tracks of `session_id`'s queue, for the player to play.
+///
+/// The player plays tracks; a queue with a video in it is refused until it plays media
+/// items (spec/media Phase 6).
+///
+/// # Errors
+///
+/// * [`PlayerError::InvalidSession`] if the queue has an item that isn't a track
+pub fn queue_tracks(session_id: u64, items: Vec<ApiMediaItem>) -> Result<Vec<Track>, PlayerError> {
+    items
+        .into_iter()
+        .map(|item| match item {
+            ApiMediaItem::Track(track) => Ok(track.into()),
+            ApiMediaItem::Video(video) => Err(PlayerError::InvalidSession {
+                session_id,
+                message: format!(
+                    "Video {} ({}) can't be played: the player only plays tracks",
+                    video.video_id, video.api_source
+                ),
+            }),
+        })
+        .collect()
+}
+
+/// The player's tracks as a session queue's items.
+#[must_use]
+pub fn queue_items(tracks: &[Track]) -> Vec<ApiMediaItem> {
+    tracks
+        .iter()
+        .cloned()
+        .map(|track| ApiMediaItem::Track(track.into()))
+        .collect()
 }
 
 /// Represents an active playback session.
@@ -584,14 +619,7 @@ impl PlaybackHandler {
                 session.position,
                 session.seek,
                 session.volume,
-                Some(
-                    session
-                        .playlist
-                        .tracks
-                        .into_iter()
-                        .map(Into::into)
-                        .collect::<Vec<_>>(),
-                ),
+                Some(queue_tracks(session_id, session.playlist.items)?),
                 None,
                 Some(session.session_id),
                 Some(profile),
@@ -645,14 +673,7 @@ impl PlaybackHandler {
                 init.position.or(session.position),
                 init.seek,
                 init.volume.or(session.volume),
-                Some(
-                    session
-                        .playlist
-                        .tracks
-                        .into_iter()
-                        .map(Into::into)
-                        .collect::<Vec<_>>(),
-                ),
+                Some(queue_tracks(session_id, session.playlist.items)?),
                 None,
                 Some(session.id),
                 Some(profile),
@@ -1672,25 +1693,15 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
         has_change = true;
         Some(current.quality)
     };
-    let tracks = current
-        .tracks
-        .iter()
-        .cloned()
-        .map(Into::into)
-        .collect::<Vec<_>>();
-    let prev_tracks = previous
-        .tracks
-        .iter()
-        .cloned()
-        .map(Into::into)
-        .collect::<Vec<_>>();
-    let playlist = if tracks == prev_tracks {
+    let items = queue_items(&current.tracks);
+    let prev_items = queue_items(&previous.tracks);
+    let playlist = if items == prev_items {
         None
     } else {
         has_change = true;
         Some(UpdateSessionPlaylist {
             session_playlist_id: 0,
-            tracks,
+            items,
         })
     };
 
@@ -1725,6 +1736,7 @@ pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
         volume,
         playlist,
         quality,
+        media_quality: None,
         repeat: None,
         shuffle: None,
         buffering: None,
@@ -1801,6 +1813,53 @@ pub fn send_playback_event(update: &UpdateSession, playback: &Playback) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn a_queue_of_tracks_plays_and_round_trips() {
+        let tracks = vec![create_test_track(1), create_test_track(2)];
+        let items = queue_items(&tracks);
+        assert!(items.iter().all(|item| item.as_track().is_some()));
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.id().clone())
+                .collect::<Vec<_>>(),
+            vec![Id::Number(1), Id::Number(2)]
+        );
+
+        let played = queue_tracks(7, items.clone()).unwrap();
+        assert_eq!(
+            played
+                .iter()
+                .map(|track| track.id.clone())
+                .collect::<Vec<_>>(),
+            vec![Id::Number(1), Id::Number(2)]
+        );
+        assert_eq!(queue_items(&played), items);
+        assert_eq!(queue_tracks(7, vec![]).unwrap(), vec![]);
+    }
+
+    #[test_log::test]
+    fn a_queue_with_a_video_is_refused() {
+        let mut items = queue_items(&[create_test_track(1)]);
+        items.push(
+            moosicbox_video_models::api::ApiVideo {
+                video_id: Id::String("abc".into()),
+                api_source: ApiSource::library(),
+                ..Default::default()
+            }
+            .into(),
+        );
+
+        let error = queue_tracks(7, items).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                PlayerError::InvalidSession { session_id: 7, message } if message.contains("abc")
+            ),
+            "{error:?}"
+        );
+    }
 
     fn create_test_track(id: u64) -> Track {
         Track {

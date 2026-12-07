@@ -26,7 +26,7 @@ use moosicbox_search::{
     DeleteFromIndexError, PopulateIndexError,
     data::{AsDataValues, AsDeleteTerm},
 };
-use moosicbox_session::delete_session_playlist_tracks_by_track_id;
+use moosicbox_session::delete_library_tracks_from_session_playlists;
 use switchy_async::sync::RwLock;
 use switchy_database::{DatabaseError, profiles::LibraryDatabase, query::FilterableQuery};
 use thiserror::Error;
@@ -514,7 +514,7 @@ pub async fn remove_album(
         .collect::<Vec<_>>();
 
     log::debug!("Deleting track db items: {track_ids:?}");
-    delete_session_playlist_tracks_by_track_id(
+    delete_library_tracks_from_session_playlists(
         db,
         Some(
             &track_ids

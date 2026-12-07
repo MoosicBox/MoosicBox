@@ -31,10 +31,13 @@ strum        = { workspace = true, features = ["std"] }
 strum_macros = { workspace = true }
 
 [dev-dependencies]
-pretty_assertions = { workspace = true }
-switchy_async     = { workspace = true, features = ["macros", "tokio"] }
-test-log          = { workspace = true }
-tokio             = { workspace = true }
+moosicbox_media_models = { workspace = true }
+moosicbox_music_models = { workspace = true, features = ["api"] }
+moosicbox_video_models = { workspace = true }
+pretty_assertions      = { workspace = true }
+switchy_async          = { workspace = true, features = ["macros", "tokio"] }
+test-log               = { workspace = true }
+tokio                  = { workspace = true }
 
 [features]
 default = ["aac", "flac", "mp3", "opus", "ws"]

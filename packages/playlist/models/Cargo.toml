@@ -15,7 +15,7 @@ examples = false
 tests    = false
 
 [dependencies]
-moosicbox_music_models = { workspace = true, features = ["api"] }
+moosicbox_media_models = { workspace = true }
 
 # API Dependencies
 utoipa = { workspace = true, optional = true }
@@ -25,11 +25,11 @@ serde = { workspace = true, features = ["derive", "std"] }
 [features]
 default = ["openapi"]
 
-fail-on-warnings = ["moosicbox_music_models/fail-on-warnings"]
+fail-on-warnings = ["moosicbox_media_models/fail-on-warnings"]
 
-openapi = ["dep:utoipa", "moosicbox_music_models/openapi"]
+openapi = ["dep:utoipa", "moosicbox_media_models/openapi"]
 
-aac  = ["moosicbox_music_models/aac"]
-flac = ["moosicbox_music_models/flac"]
-mp3  = ["moosicbox_music_models/mp3"]
-opus = ["moosicbox_music_models/opus"]
+aac  = ["moosicbox_media_models/aac"]
+flac = ["moosicbox_media_models/flac"]
+mp3  = ["moosicbox_media_models/mp3"]
+opus = ["moosicbox_media_models/opus"]

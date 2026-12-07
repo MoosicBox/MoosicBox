@@ -25,7 +25,8 @@ moosicbox_session_models = { path = "../session/models" }
 
 - **serde**: Serialization and deserialization
 - **`moosicbox_audio_zone_models`**: Audio zone models
-- **`moosicbox_music_models`**: Music and track models
+- **`moosicbox_media_models`**: Queued items (`ApiMediaItem`), `MediaRef`, and `MediaQualityRequest`
+- **`moosicbox_music_models`**: Source ids and `PlaybackQuality`
 - **`moosicbox_json_utils`**: JSON parsing utilities
 - **`switchy_database`**: Database value types and traits
 - **`strum/strum_macros`**: Enum string conversions
@@ -37,27 +38,42 @@ moosicbox_session_models = { path = "../session/models" }
 - `api` (default): Enables API-facing models used across session endpoints.
 - `openapi` (default): Enables `utoipa::ToSchema` derives for `OpenAPI` schema generation.
 - `fail-on-warnings`: Treats warnings as errors for this crate and related model crates.
-- `aac`, `flac`, `mp3`, `opus`: Propagates codec model support to `moosicbox_music_models`.
+- `aac`, `flac`, `mp3`, `opus`: Propagates codec model support to `moosicbox_music_models` and `moosicbox_media_models`.
 
 ## Usage
 
 This crate is primarily type-driven. The main entry points are public request/response models and conversion types used by session APIs.
 
 - **Session lifecycle**: `CreateSession`, `UpdateSession`, `DeleteSession`, `Session`, `ApiSession`
-- **Playlist updates**: `CreateSessionPlaylist`, `UpdateSessionPlaylist`, `ApiUpdateSessionPlaylist`, `SessionPlaylist`, `ApiSessionPlaylist`
+- **Queue**: `CreateSessionPlaylist`, `UpdateSessionPlaylist`, `ApiUpdateSessionPlaylist`, `SessionPlaylist`, `ApiSessionPlaylist`. A queue is `items: Vec<ApiMediaItem>`: tracks and videos, tagged `{"type": "TRACK" | "VIDEO", ...}`.
+- **Shuffle**: `Shuffle` remembers the unshuffled order by `MediaRef`.
+- **Quality**: a session fetches its items at its `media_quality` (`MediaQualityRequest`); `UpdateSession.quality` is the `PlaybackQuality` players transcode to.
+- **History**: `ApiPlayedItem { played_at, item }`
 - **Playback routing**: `PlaybackTarget`, `ApiPlaybackTarget`, `SetSessionAudioZone`
 - **Connection registration**: `RegisterConnection`, `Connection`, `ApiConnection`, `RegisterPlayer`
 
 ```rust
+use moosicbox_media_models::MediaQualityRequest;
+use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
 use moosicbox_session_models::{
     ApiPlaybackTarget, ApiUpdateSession, CreateSession, CreateSessionPlaylist, PlaybackTarget,
     RegisterConnection, RegisterPlayer, UpdateSession,
 };
 
+let track = |id: u64| {
+    ApiTrack {
+        track_id: Id::Number(id),
+        api_source: ApiSource::library(),
+        ..ApiTrack::default()
+    }
+    .into()
+};
+
 let create = CreateSession {
     name: "Living Room".to_string(),
     audio_zone_id: Some(7),
-    playlist: CreateSessionPlaylist { tracks: vec![101, 202] },
+    playlist: CreateSessionPlaylist { items: vec![track(101), track(202)] },
+    media_quality: MediaQualityRequest::default(),
 };
 
 let update = UpdateSession {
@@ -83,7 +99,7 @@ let _registration = RegisterConnection {
     }],
 };
 
-let _has_playback_changes = create.playlist.tracks.len() > 1 && api_update.play.is_some();
+let _has_playback_changes = create.playlist.items.len() > 1 && api_update.play.is_some();
 ```
 
 ## License

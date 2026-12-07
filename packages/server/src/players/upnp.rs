@@ -181,6 +181,18 @@ fn handle_upnp_playback_update(
 
     Box::pin(async move {
         log::debug!("Handling UPnP playback update={update:?}");
+        let tracks = match update
+            .playlist
+            .clone()
+            .map(|playlist| moosicbox_player::queue_tracks(update.session_id, playlist.items))
+            .transpose()
+        {
+            Ok(tracks) => tracks,
+            Err(e) => {
+                log::error!("Failed to update UPnP player playback: {e:?}");
+                return;
+            }
+        };
         let updated = {
             {
                 let existing = {
@@ -261,13 +273,7 @@ fn handle_upnp_playback_update(
                 update.position,
                 update.seek,
                 update.volume,
-                update.playlist.as_ref().map(|x| {
-                    x.tracks
-                        .iter()
-                        .map(ToOwned::to_owned)
-                        .map(Into::into)
-                        .collect::<Vec<_>>()
-                }),
+                tracks,
                 None,
                 Some(update.session_id),
                 Some(update.profile),

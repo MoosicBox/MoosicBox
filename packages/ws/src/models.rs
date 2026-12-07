@@ -226,11 +226,82 @@ pub struct SetSeek {
 mod tests {
     use super::*;
     use moosicbox_audio_zone::models::CreateAudioZone;
+    use moosicbox_media_models::{ApiMediaItem, MediaQualityRequest};
+    use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
     use moosicbox_session::models::{
-        ApiPlaybackTarget, DeleteSession, RegisterConnection, RegisterPlayer,
+        ApiPlaybackTarget, ApiUpdateSessionPlaylist, DeleteSession, RegisterConnection,
+        RegisterPlayer, UpdateSessionPlaylist,
     };
+    use moosicbox_video_models::api::ApiVideo;
     use pretty_assertions::assert_eq;
     use serde_json::json;
+
+    #[test_log::test]
+    fn session_updates_carry_tagged_items() {
+        let items: Vec<ApiMediaItem> = vec![
+            ApiTrack {
+                track_id: Id::Number(1),
+                api_source: ApiSource::library(),
+                ..ApiTrack::default()
+            }
+            .into(),
+            ApiVideo {
+                video_id: Id::String("v".into()),
+                api_source: ApiSource::register("YouTube", "YouTube"),
+                ..ApiVideo::default()
+            }
+            .into(),
+        ];
+
+        let inbound = InboundPayload::UpdateSession(UpdateSessionPayload {
+            payload: UpdateSession {
+                session_id: 1,
+                profile: "master".into(),
+                playlist: Some(UpdateSessionPlaylist {
+                    session_playlist_id: 2,
+                    items: items.clone(),
+                }),
+                media_quality: Some(MediaQualityRequest::default()),
+                ..UpdateSession::default()
+            },
+        });
+        let json = serde_json::to_value(&inbound).unwrap();
+        assert_eq!(json["type"], "UPDATE_SESSION");
+        assert_eq!(json["payload"]["playlist"]["items"][0]["type"], "TRACK");
+        assert_eq!(json["payload"]["playlist"]["items"][1]["type"], "VIDEO");
+        assert_eq!(
+            json["payload"]["mediaQuality"],
+            json!({"audio": "HIGHEST", "video": "NONE"})
+        );
+        let InboundPayload::UpdateSession(back) = serde_json::from_value(json.clone()).unwrap()
+        else {
+            panic!("an update");
+        };
+        assert_eq!(back.payload.playlist.unwrap().items, items);
+
+        // The untagged track list is gone
+        let mut legacy = json;
+        legacy["payload"]["playlist"] = json!({"sessionPlaylistId": 2, "tracks": []});
+        assert!(serde_json::from_value::<InboundPayload>(legacy).is_err());
+
+        let outbound = OutboundPayload::SessionUpdated(SessionUpdatedPayload {
+            payload: ApiUpdateSession {
+                session_id: 1,
+                playlist: Some(ApiUpdateSessionPlaylist {
+                    session_playlist_id: 2,
+                    items: items.clone(),
+                }),
+                ..ApiUpdateSession::default()
+            },
+        });
+        let json = serde_json::to_value(&outbound).unwrap();
+        assert_eq!(json["type"], "SESSION_UPDATED");
+        assert_eq!(json["payload"]["playlist"]["items"][1]["videoId"], "v");
+        let OutboundPayload::SessionUpdated(back) = serde_json::from_value(json).unwrap() else {
+            panic!("an update");
+        };
+        assert_eq!(back.payload.playlist.unwrap().items, items);
+    }
 
     #[test_log::test]
     fn test_inbound_payload_ping_serialization() {

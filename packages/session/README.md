@@ -45,6 +45,7 @@ moosicbox_session = { version = "0.1.4", features = ["api", "openapi"] }
 
 ```rust
 use moosicbox_session::{create_session, get_session, update_session, delete_session};
+use moosicbox_media_models::{AudioQualityTier, MediaQualityRequest};
 use moosicbox_session::models::{CreateSession, CreateSessionPlaylist, UpdateSession, PlaybackTarget};
 use switchy_database::profiles::LibraryDatabase;
 
@@ -57,8 +58,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: "My Music Session".to_string(),
         audio_zone_id: Some(1),
         playlist: CreateSessionPlaylist {
-            tracks: vec![101, 102, 103],  // Track IDs
+            // The queue: `ApiMediaItem`s (tracks and videos), stored as tagged JSON
+            items: vec![],
         },
+        // What its items are fetched at: the best audio, no video
+        media_quality: MediaQualityRequest::default(),
     };
 
     let session = create_session(&db, &new_session).await?;
@@ -79,6 +83,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         volume: Some(0.8),     // 80% volume
         playlist: None,
         quality: None,
+        media_quality: Some(MediaQualityRequest::audio_only(AudioQualityTier::Lossless)),
+        ..Default::default()
     };
 
     update_session(&db, &session_update).await?;
@@ -158,22 +164,23 @@ async fn setup_connections(db: &ConfigDatabase) -> Result<(), Box<dyn std::error
 ### Session Playlist Management
 
 ```rust
-use moosicbox_session::{get_session_playlist, get_session_playlist_tracks};
+use moosicbox_media_models::Playable as _;
+use moosicbox_session::{get_session_playlist, get_session_playlist_items};
 
 async fn manage_playlist(db: &LibraryDatabase, session_id: u64) -> Result<(), Box<dyn std::error::Error>> {
     // Get session playlist
     if let Some(playlist) = get_session_playlist(db, session_id).await? {
         println!("Session playlist: {}", playlist.id);
-        println!("Playlist has {} tracks", playlist.tracks.len());
+        println!("Playlist has {} items", playlist.items.len());
 
-        // Display tracks from the playlist
-        for track in &playlist.tracks {
-            println!("Track: {}", track.title);
+        // Display the items (tracks and videos) in the playlist
+        for item in &playlist.items {
+            println!("{}: {}", item.kind(), item.title());
         }
 
-        // Or get tracks separately by playlist ID
-        let tracks = get_session_playlist_tracks(db, playlist.id).await?;
-        println!("Retrieved {} tracks", tracks.len());
+        // Or get the items separately by playlist ID
+        let items = get_session_playlist_items(db, playlist.id).await?;
+        println!("Retrieved {} items", items.len());
     }
 
     Ok(())
@@ -311,7 +318,7 @@ use moosicbox_session::api::bind_services;
 let app = App::new().service(bind_services(web::scope("/session")));
 ```
 
-This binds session routes including `/session`, `/sessions`, `/session-playlist`, `/session-playlist-tracks`, `/session-audio-zone`, `/session-playing`, `/register-players`, `/register-connection`, and `/schedules` (GET, POST and DELETE a session's sleep timer and scheduled start).
+This binds session routes including `/session`, `/sessions`, `/session-playlist`, `/session-playlist-items`, `/play-history`, `/session-audio-zone`, `/session-playing`, `/register-players`, `/register-connection`, and `/schedules` (GET, POST and DELETE a session's sleep timer and scheduled start).
 
 ### OpenAPI Documentation (`api` + `openapi` features)
 
@@ -364,8 +371,8 @@ Core dependencies:
 
 - `moosicbox_session_models`: Session data models and types
 - `moosicbox_audio_zone`: Audio zone integration
-- `moosicbox_music_models`: Music API track models
-- `moosicbox_library`: Library integration for track retrieval
+- `moosicbox_media_models`: Queued and played items (`ApiMediaItem`, tracks and videos) and `MediaQualityRequest`
+- `moosicbox_music_models`: Source ids and `PlaybackQuality`
 - `moosicbox_json_utils`: JSON parsing and database utilities
 - `switchy_database`: Database abstraction layer
 - `switchy_async`: Async runtime utilities

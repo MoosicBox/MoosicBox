@@ -24,7 +24,7 @@ use moosicbox_json_utils::{
     ToValueType,
     database::{DatabaseFetchError, ToValue as _},
 };
-use moosicbox_music_models::api::ApiTrack;
+use moosicbox_media_models::{ApiMediaItem, Playable as _};
 use moosicbox_session_models::schedule::{days_to_string, sorted_days};
 use switchy_database::{profiles::LibraryDatabase, query::FilterableQuery as _};
 use thiserror::Error;
@@ -149,17 +149,18 @@ fn next_repeat(schedule: &SessionSchedule, now: u64) -> Option<u64> {
     next_time_of_day(time, &repeat.days, zone, now)
 }
 
-/// Identifies a track in a session's queue across queue edits.
-fn track_key(track: &ApiTrack) -> String {
-    format!("{}:{}", track.api_source, track.track_id)
+/// Identifies an item in a session's queue across queue edits: its
+/// [`moosicbox_media_models::MediaRef`], such as `TRACK:LOCAL:17`.
+fn item_key(item: &ApiMediaItem) -> String {
+    item.media_ref().to_string()
 }
 
-/// The key of the session's current track, if it has one.
-fn current_track_key(session: &Session) -> Option<String> {
+/// The key of the session's current item, if it has one.
+fn current_item_key(session: &Session) -> Option<String> {
     session
         .position
-        .and_then(|position| session.playlist.tracks.get(usize::from(position)))
-        .map(track_key)
+        .and_then(|position| session.playlist.items.get(usize::from(position)))
+        .map(item_key)
 }
 
 /// Returns a session's schedules, the earliest first.
@@ -247,7 +248,7 @@ pub async fn set_schedule(
         .await?
         .ok_or(ScheduleError::NoSession(request.session_id))?;
 
-    let (run_at, track, repeat) = match &request.when {
+    let (run_at, media, repeat) = match &request.when {
         ScheduleWhen::At { at } => (Some(*at), None, None),
         ScheduleWhen::InMinutes { minutes } => (
             Some(now_millis().saturating_add(u64::from(*minutes) * MINUTE_MILLIS)),
@@ -258,9 +259,9 @@ pub async fn set_schedule(
             if request.action != ScheduleAction::Stop {
                 return Err(ScheduleError::EndOfTrackStart);
             }
-            let track = current_track_key(&session)
+            let media = current_item_key(&session)
                 .ok_or(ScheduleError::NoCurrentTrack(request.session_id))?;
-            (None, Some(track), None)
+            (None, Some(media), None)
         }
         ScheduleWhen::TimeOfDay { hour, minute, days } => {
             let (hour, minute) = (*hour, *minute);
@@ -282,7 +283,7 @@ pub async fn set_schedule(
             session_id: request.session_id,
             action: request.action,
             run_at,
-            track,
+            media,
             repeat: repeat.as_ref(),
             time_zone: zone.as_ref().map(|x| x.name()),
             fade_in_seconds,
@@ -297,7 +298,8 @@ struct NewSchedule<'a> {
     session_id: u64,
     action: ScheduleAction,
     run_at: Option<u64>,
-    track: Option<String>,
+    /// The key of the item an end-of-track timer waits for (see [`item_key`]).
+    media: Option<String>,
     repeat: Option<&'a ScheduleRepeat>,
     time_zone: Option<&'a str>,
     fade_in_seconds: Option<u32>,
@@ -316,7 +318,7 @@ async fn replace_schedule(
         .value("session_id", schedule.session_id)
         .value("action", schedule.action.as_ref())
         .value("run_at", schedule.run_at)
-        .value("track", schedule.track.clone())
+        .value("media", schedule.media.clone())
         .value("time_zone", schedule.time_zone)
         .value(
             "repeat_days",
@@ -539,7 +541,7 @@ async fn set_stop_after(
             session_id: start.session_id,
             action: ScheduleAction::Stop,
             run_at: Some(now.saturating_add(u64::from(minutes) * MINUTE_MILLIS)),
-            track: None,
+            media: None,
             repeat: None,
             time_zone: start.time_zone.as_deref(),
             fade_in_seconds: None,
@@ -683,6 +685,7 @@ fn empty_update(session: &Session, profile: &str) -> UpdateSession {
         volume: None,
         playlist: None,
         quality: None,
+        media_quality: None,
         repeat: None,
         shuffle: None,
         buffering: None,
@@ -721,7 +724,7 @@ pub(crate) async fn on_session_updated(
         return Ok(false);
     };
     let id: u64 = waiting.to_value("id")?;
-    let waited_for: Option<String> = waiting.to_value("track")?;
+    let waited_for: Option<String> = waiting.to_value("media")?;
     if waiting.to_value::<Option<u64>>("run_at")?.is_some() {
         // A timed sleep timer, or one already due
         return Ok(false);
@@ -740,13 +743,13 @@ pub(crate) async fn on_session_updated(
     let Some(session) = crate::db::get_session(db, update.session_id).await? else {
         return Ok(false);
     };
-    let current = current_track_key(&session);
+    let current = current_item_key(&session);
 
     if update.play == Some(true) {
         if let Some(current) = current {
             db.update("session_schedules")
                 .where_eq("id", id)
-                .value("track", current)
+                .value("media", current)
                 .execute(&**db)
                 .await?;
         }
@@ -774,7 +777,9 @@ pub(crate) async fn on_session_updated(
 mod tests {
     use std::sync::Arc;
 
-    use moosicbox_music_models::{ApiSource, api::ApiTrack};
+    use moosicbox_media_models::MediaQualityRequest;
+    use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
+    use moosicbox_video_models::api::ApiVideo;
     use pretty_assertions::assert_eq;
     use switchy_database::Database;
 
@@ -810,22 +815,38 @@ mod tests {
         LibraryDatabase::from(db)
     }
 
-    fn track(id: u64) -> ApiTrack {
+    fn track(id: u64) -> ApiMediaItem {
         ApiTrack {
             track_id: id.into(),
             api_source: ApiSource::library(),
             ..Default::default()
         }
+        .into()
+    }
+
+    fn video(id: &str) -> ApiMediaItem {
+        ApiVideo {
+            video_id: Id::String(id.into()),
+            api_source: ApiSource::register("YouTube", "YouTube"),
+            ..Default::default()
+        }
+        .into()
     }
 
     /// A session playing the first of `count` tracks.
     async fn session(db: &LibraryDatabase, count: u64) -> u64 {
+        session_of(db, (1..=count).map(track).collect()).await
+    }
+
+    /// A session playing the first of `items`.
+    async fn session_of(db: &LibraryDatabase, items: Vec<ApiMediaItem>) -> u64 {
         let session = crate::create_session(
             db,
             &CreateSession {
                 name: "Test".into(),
                 audio_zone_id: None,
                 playlist: CreateSessionPlaylist::default(),
+                media_quality: MediaQualityRequest::default(),
             },
         )
         .await
@@ -835,7 +856,7 @@ mod tests {
             &UpdateSession {
                 playlist: Some(UpdateSessionPlaylist {
                     session_playlist_id: session.playlist.id,
-                    tracks: (1..=count).map(track).collect(),
+                    items,
                 }),
                 position: Some(0),
                 playing: Some(true),
@@ -862,6 +883,7 @@ mod tests {
             volume: None,
             playlist: None,
             quality: None,
+            media_quality: None,
             repeat: None,
             shuffle: None,
             buffering: None,
@@ -1039,8 +1061,8 @@ mod tests {
 
         // Seeking, resuming and editing the queue around the track don't end it
         let session = crate::get_session(&db, session_id).await.unwrap().unwrap();
-        let mut tracks = session.playlist.tracks.clone();
-        tracks.swap(1, 2);
+        let mut items = session.playlist.items.clone();
+        items.swap(1, 2);
         for edit in [
             UpdateSession {
                 seek: Some(30.0),
@@ -1053,7 +1075,7 @@ mod tests {
             UpdateSession {
                 playlist: Some(UpdateSessionPlaylist {
                     session_playlist_id: session.playlist.id,
-                    tracks,
+                    items,
                 }),
                 position: Some(0),
                 ..update(session_id)
@@ -1168,6 +1190,63 @@ mod tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn an_end_of_track_sleep_timer_waits_for_a_video_by_its_ref() {
+        set_now(START);
+        let db = library().await;
+        // A track and a video with the same id are different items
+        let session_id = session_of(&db, vec![video("7"), track(7), video("8")]).await;
+
+        set_schedule(
+            &db,
+            &request(session_id, ScheduleAction::Stop, ScheduleWhen::EndOfTrack),
+        )
+        .await
+        .unwrap();
+        let waiting: Option<String> = db
+            .select("session_schedules")
+            .where_eq("session_id", session_id)
+            .execute_first(&*db)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_value("media")
+            .unwrap();
+        assert_eq!(waiting.as_deref(), Some("VIDEO:API:YouTube:7"));
+
+        // Moving the video in the queue doesn't end it
+        let session = crate::get_session(&db, session_id).await.unwrap().unwrap();
+        let mut items = session.playlist.items.clone();
+        items.swap(0, 2);
+        crate::update_session(
+            &db,
+            &UpdateSession {
+                playlist: Some(UpdateSessionPlaylist {
+                    session_playlist_id: session.playlist.id,
+                    items,
+                }),
+                position: Some(2),
+                ..update(session_id)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(next_run_at(&db).await.unwrap(), None);
+
+        // The track with the video's id starting does
+        crate::update_session(
+            &db,
+            &UpdateSession {
+                position: Some(1),
+                ..update(session_id)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(next_run_at(&db).await.unwrap(), Some(START));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn only_a_playing_sleep_timer_can_wait_for_a_track() {
         set_now(START);
         let db = library().await;
@@ -1196,6 +1275,7 @@ mod tests {
                 name: "Empty".into(),
                 audio_zone_id: None,
                 playlist: CreateSessionPlaylist::default(),
+                media_quality: MediaQualityRequest::default(),
             },
         )
         .await

@@ -9,7 +9,8 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use moosicbox_audio_zone_models::{ApiPlayer, Player};
 use moosicbox_json_utils::{ParseError, ToValueType, database::ToValue as _};
-use moosicbox_music_models::{ApiSource, PlaybackQuality, api::ApiTrack, id::Id};
+use moosicbox_media_models::{ApiMediaItem, MediaQualityRequest, MediaRef, Playable};
+use moosicbox_music_models::PlaybackQuality;
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 use switchy_database::{AsId, DatabaseValue};
@@ -32,7 +33,7 @@ pub struct SetSessionAudioZone {
 }
 
 /// Request to create a new playback session.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSession {
     /// The name of the session.
@@ -41,14 +42,18 @@ pub struct CreateSession {
     pub audio_zone_id: Option<u64>,
     /// The playlist configuration.
     pub playlist: CreateSessionPlaylist,
+    /// The quality the session's items are fetched at. Defaults to the best audio and no
+    /// video.
+    #[serde(default)]
+    pub media_quality: MediaQualityRequest,
 }
 
 /// Playlist configuration for creating a session.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionPlaylist {
-    /// Track IDs to include in the playlist.
-    pub tracks: Vec<u64>,
+    /// The items the session's queue starts with, in order.
+    pub items: Vec<ApiMediaItem>,
 }
 
 /// How a session repeats once a track, or its whole queue, finishes.
@@ -80,40 +85,20 @@ impl RepeatMode {
     }
 }
 
-/// A track in a session's queue: the source it plays from and its id there.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct QueuedTrackId {
-    /// The track's id in its source.
-    pub track_id: Id,
-    /// The source the track plays from.
-    pub api_source: ApiSource,
-}
-
-impl From<&ApiTrack> for QueuedTrackId {
-    fn from(track: &ApiTrack) -> Self {
-        Self {
-            track_id: track.track_id.clone(),
-            api_source: track.api_source.clone(),
-        }
-    }
-}
-
-/// Whether a session plays its upcoming tracks in random order.
+/// Whether a session plays its upcoming items in random order.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Shuffle {
-    /// Upcoming tracks play in queue order.
+    /// Upcoming items play in queue order.
     #[default]
     Off,
-    /// Upcoming tracks are shuffled.
+    /// Upcoming items are shuffled.
     #[serde(rename_all = "camelCase")]
     On {
-        /// The order the upcoming tracks had before they were shuffled (with
-        /// tracks added since at the end), which turning shuffle off restores.
-        unshuffled: Vec<QueuedTrackId>,
+        /// The order the upcoming items had before they were shuffled (with
+        /// items added since at the end), which turning shuffle off restores.
+        unshuffled: Vec<MediaRef>,
     },
 }
 
@@ -124,23 +109,32 @@ impl Shuffle {
         matches!(self, Self::On { .. })
     }
 
-    /// Puts `upcoming` back in the order the tracks had before they were
-    /// shuffled. Tracks that order doesn't know keep their current order, after
+    /// The order to restore when shuffle is turned off: each of `items` by its
+    /// [`MediaRef`].
+    #[must_use]
+    pub fn on<'a>(items: impl IntoIterator<Item = &'a ApiMediaItem>) -> Self {
+        Self::On {
+            unshuffled: items.into_iter().map(Playable::media_ref).collect(),
+        }
+    }
+
+    /// Puts `upcoming` back in the order the items had before they were
+    /// shuffled. Items that order doesn't know keep their current order, after
     /// the rest. With shuffle off, `upcoming` stays as it is.
     #[must_use]
-    pub fn unshuffle(&self, upcoming: Vec<ApiTrack>) -> Vec<ApiTrack> {
+    pub fn unshuffle(&self, upcoming: Vec<ApiMediaItem>) -> Vec<ApiMediaItem> {
         let Self::On { unshuffled } = self else {
             return upcoming;
         };
 
-        // Each id's queued copies, so duplicates are put back one each
-        let mut copies: BTreeMap<QueuedTrackId, Vec<usize>> = BTreeMap::new();
-        for (index, track) in upcoming.iter().enumerate().rev() {
-            copies.entry(track.into()).or_default().push(index);
+        // Each item's queued copies, so duplicates are put back one each
+        let mut copies: BTreeMap<MediaRef, Vec<usize>> = BTreeMap::new();
+        for (index, item) in upcoming.iter().enumerate().rev() {
+            copies.entry(item.media_ref()).or_default().push(index);
         }
 
-        let mut slots: Vec<Option<ApiTrack>> = upcoming.into_iter().map(Some).collect();
-        let mut restored: Vec<ApiTrack> = unshuffled
+        let mut slots: Vec<Option<ApiMediaItem>> = upcoming.into_iter().map(Some).collect();
+        let mut restored: Vec<ApiMediaItem> = unshuffled
             .iter()
             .filter_map(|id| copies.get_mut(id)?.pop())
             .filter_map(|index| slots[index].take())
@@ -286,13 +280,16 @@ pub struct UpdateSession {
     /// Updated playlist data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playlist: Option<UpdateSessionPlaylist>,
-    /// Playback quality setting.
+    /// The format players produce: what the session's audio is transcoded to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<PlaybackQuality>,
+    /// The quality the session's items are fetched at from their sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_quality: Option<MediaQualityRequest>,
     /// How the session repeats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<RepeatMode>,
-    /// Whether the session shuffles its upcoming tracks.
+    /// Whether the session shuffles its upcoming items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shuffle: Option<Shuffle>,
     /// Whether the player is waiting for audio: the current track is loading,
@@ -338,6 +335,7 @@ impl From<ApiUpdateSession> for UpdateSession {
             volume: value.volume,
             playlist: value.playlist.map(Into::into),
             quality: value.quality,
+            media_quality: value.media_quality,
             repeat: value.repeat,
             shuffle: value.shuffle,
             buffering: value.buffering,
@@ -363,6 +361,7 @@ impl From<UpdateSession> for ApiUpdateSession {
             volume: value.volume,
             playlist: value.playlist.map(Into::into),
             quality: value.quality,
+            media_quality: value.media_quality,
             repeat: value.repeat,
             shuffle: value.shuffle,
             buffering: value.buffering,
@@ -376,8 +375,8 @@ impl From<UpdateSession> for ApiUpdateSession {
 pub struct UpdateSessionPlaylist {
     /// The session playlist ID.
     pub session_playlist_id: u64,
-    /// The updated track list.
-    pub tracks: Vec<ApiTrack>,
+    /// The session's whole queue, in order.
+    pub items: Vec<ApiMediaItem>,
 }
 
 /// Converts an `UpdateSessionPlaylist` to an `ApiUpdateSessionPlaylist`.
@@ -386,7 +385,7 @@ impl From<UpdateSessionPlaylist> for ApiUpdateSessionPlaylist {
     fn from(value: UpdateSessionPlaylist) -> Self {
         Self {
             session_playlist_id: value.session_playlist_id,
-            tracks: value.tracks,
+            items: value.items,
         }
     }
 }
@@ -397,7 +396,7 @@ impl From<ApiUpdateSessionPlaylist> for UpdateSessionPlaylist {
     fn from(value: ApiUpdateSessionPlaylist) -> Self {
         Self {
             session_playlist_id: value.session_playlist_id,
-            tracks: value.tracks,
+            items: value.items,
         }
     }
 }
@@ -486,13 +485,16 @@ pub struct ApiUpdateSession {
     /// Updated playlist data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playlist: Option<ApiUpdateSessionPlaylist>,
-    /// Playback quality setting.
+    /// The format players produce: what the session's audio is transcoded to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<PlaybackQuality>,
+    /// The quality the session's items are fetched at from their sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_quality: Option<MediaQualityRequest>,
     /// How the session repeats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<RepeatMode>,
-    /// Whether the session shuffles its upcoming tracks.
+    /// Whether the session shuffles its upcoming items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shuffle: Option<Shuffle>,
     /// Whether the player is waiting for audio: the current track is loading,
@@ -508,8 +510,8 @@ pub struct ApiUpdateSession {
 pub struct ApiUpdateSessionPlaylist {
     /// The session playlist ID.
     pub session_playlist_id: u64,
-    /// The updated track list.
-    pub tracks: Vec<ApiTrack>,
+    /// The session's whole queue, in order.
+    pub items: Vec<ApiMediaItem>,
 }
 
 /// Request to delete a playback session.
@@ -543,9 +545,12 @@ pub struct Session {
     /// How the session repeats.
     #[serde(default)]
     pub repeat: RepeatMode,
-    /// Whether the session shuffles its upcoming tracks.
+    /// Whether the session shuffles its upcoming items.
     #[serde(default)]
     pub shuffle: Shuffle,
+    /// The quality the session's items are fetched at from their sources.
+    #[serde(default)]
+    pub media_quality: MediaQualityRequest,
     /// The session's playlist.
     pub playlist: SessionPlaylist,
     /// The session's sleep timer and scheduled start, if it has them.
@@ -554,6 +559,46 @@ pub struct Session {
     /// The latest runs of the session's schedules, the latest first.
     #[serde(default)]
     pub schedule_runs: Vec<ScheduleRun>,
+}
+
+/// Reads a session's [`MediaQualityRequest`] from its `audio_quality` and `video_quality`
+/// columns. A missing, `NULL`, or unknown value is the default (the best audio, no video).
+///
+/// # Errors
+///
+/// * If either column holds something other than text
+pub fn media_quality_from_row(
+    row: &switchy_database::Row,
+) -> Result<MediaQualityRequest, ParseError> {
+    let default = MediaQualityRequest::default();
+    Ok(MediaQualityRequest {
+        audio: row
+            .to_value::<Option<String>>("audio_quality")?
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(default.audio),
+        video: row
+            .to_value::<Option<String>>("video_quality")?
+            .and_then(|x| x.parse().ok())
+            .unwrap_or(default.video),
+    })
+}
+
+/// The stored form of a session's [`MediaQualityRequest`]: its `audio_quality` and
+/// `video_quality` column values.
+#[must_use]
+pub fn media_quality_to_database_values(
+    quality: MediaQualityRequest,
+) -> [(&'static str, DatabaseValue); 2] {
+    [
+        (
+            "audio_quality",
+            DatabaseValue::String(quality.audio.to_string()),
+        ),
+        (
+            "video_quality",
+            DatabaseValue::String(quality.video.to_string()),
+        ),
+    ]
 }
 
 /// Converts a database row into a `Session`.
@@ -584,6 +629,7 @@ impl ToValueType<Session> for &switchy_database::Row {
                 .and_then(|x| x.parse().ok())
                 .unwrap_or_default(),
             shuffle: Shuffle::from_stored(self.to_value::<Option<String>>("shuffle")?.as_deref()),
+            media_quality: media_quality_from_row(self)?,
             playback_target: match playback_target_type {
                 Some(PlaybackTarget::AudioZone { .. }) => Some(PlaybackTarget::AudioZone {
                     audio_zone_id: self.to_value("audio_zone_id")?,
@@ -634,9 +680,12 @@ pub struct ApiSession {
     /// How the session repeats.
     #[serde(default)]
     pub repeat: RepeatMode,
-    /// Whether the session shuffles its upcoming tracks.
+    /// Whether the session shuffles its upcoming items.
     #[serde(default)]
     pub shuffle: Shuffle,
+    /// The quality the session's items are fetched at from their sources.
+    #[serde(default)]
+    pub media_quality: MediaQualityRequest,
     /// The session's playlist.
     pub playlist: ApiSessionPlaylist,
     /// The session's sleep timer and scheduled start, if it has them.
@@ -672,6 +721,7 @@ impl From<Session> for ApiSession {
             playback_target: value.playback_target,
             repeat: value.repeat,
             shuffle: value.shuffle,
+            media_quality: value.media_quality,
             playlist: value.playlist.into(),
             schedules: value.schedules,
             schedule_runs: value.schedule_runs,
@@ -685,8 +735,8 @@ impl From<Session> for ApiSession {
 pub struct SessionPlaylist {
     /// The playlist ID.
     pub id: u64,
-    /// The tracks in the playlist.
-    pub tracks: Vec<ApiTrack>,
+    /// The items in the playlist, in order.
+    pub items: Vec<ApiMediaItem>,
 }
 
 /// Converts a database row into a `SessionPlaylist`.
@@ -706,11 +756,11 @@ impl ToValueType<SessionPlaylist> for &switchy_database::Row {
     }
 }
 
-/// Wrapper for session playlist tracks.
+/// Wrapper for session playlist items.
 #[derive(Debug)]
-pub struct SessionPlaylistTracks(
-    /// The list of tracks in the session playlist.
-    pub Vec<ApiTrack>,
+pub struct SessionPlaylistItems(
+    /// The items in the session playlist, in order.
+    pub Vec<ApiMediaItem>,
 );
 
 /// Converts a `SessionPlaylist` ID to a database value.
@@ -722,15 +772,15 @@ impl AsId for SessionPlaylist {
     }
 }
 
-/// A track a session played, and when it started.
+/// An item a session played, and when it started.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct ApiPlayedTrack {
-    /// When the track started playing, as an RFC 3339 timestamp.
+pub struct ApiPlayedItem {
+    /// When the item started playing, as an RFC 3339 timestamp.
     pub played_at: String,
-    /// The track that played.
-    pub track: ApiTrack,
+    /// The item that played.
+    pub item: ApiMediaItem,
 }
 
 /// API representation of a session's playlist.
@@ -740,8 +790,8 @@ pub struct ApiPlayedTrack {
 pub struct ApiSessionPlaylist {
     /// The session playlist ID.
     pub session_playlist_id: u64,
-    /// The tracks in the playlist.
-    pub tracks: Vec<ApiTrack>,
+    /// The items in the playlist, in order.
+    pub items: Vec<ApiMediaItem>,
 }
 
 /// Converts a `SessionPlaylist` to an `ApiSessionPlaylist`.
@@ -750,7 +800,7 @@ impl From<SessionPlaylist> for ApiSessionPlaylist {
     fn from(value: SessionPlaylist) -> Self {
         Self {
             session_playlist_id: value.id,
-            tracks: value.tracks,
+            items: value.items,
         }
     }
 }
@@ -852,27 +902,42 @@ pub struct RegisterPlayer {
 
 #[cfg(test)]
 mod tests {
+    use moosicbox_media_models::{MediaKind, MediaOrigin};
+    use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
+    use moosicbox_video_models::api::ApiVideo;
+    use pretty_assertions::assert_eq;
+
     use super::*;
 
-    fn track(id: u64) -> ApiTrack {
-        ApiTrack {
-            track_id: Id::Number(id),
-            ..ApiTrack::default()
-        }
+    fn youtube() -> ApiSource {
+        ApiSource::register("YouTube", "YouTube")
     }
 
-    fn track_ids(tracks: &[ApiTrack]) -> Vec<Id> {
-        tracks.iter().map(|track| track.track_id.clone()).collect()
+    fn track(id: u64) -> ApiMediaItem {
+        ApiTrack {
+            track_id: Id::Number(id),
+            api_source: ApiSource::library(),
+            ..ApiTrack::default()
+        }
+        .into()
+    }
+
+    fn video(id: &str) -> ApiMediaItem {
+        ApiVideo {
+            video_id: Id::String(id.to_string()),
+            api_source: youtube(),
+            ..ApiVideo::default()
+        }
+        .into()
+    }
+
+    fn refs(items: &[ApiMediaItem]) -> Vec<MediaRef> {
+        items.iter().map(Playable::media_ref).collect()
     }
 
     #[test]
     fn shuffle_survives_being_stored() {
-        let on = Shuffle::On {
-            unshuffled: [track(3), track(1), track(3)]
-                .iter()
-                .map(Into::into)
-                .collect(),
-        };
+        let on = Shuffle::on(&[track(3), video("a"), track(1), track(3)]);
 
         let stored = on.to_database_value();
         assert_eq!(Shuffle::from_stored(stored.as_str()), on);
@@ -883,23 +948,193 @@ mod tests {
     }
 
     #[test]
-    fn unshuffle_restores_the_order_and_keeps_unknown_tracks_last() {
-        let on = Shuffle::On {
-            unshuffled: [track(1), track(2), track(1), track(3)]
-                .iter()
-                .map(Into::into)
-                .collect(),
-        };
+    fn shuffle_is_stored_by_media_ref() {
+        let on = Shuffle::on(&[track(3), video("a")]);
+        assert_eq!(
+            on.to_database_value().as_str(),
+            Some(
+                r#"{"type":"ON","unshuffled":[{"kind":"TRACK","id":3,"origin":"LOCAL"},{"kind":"VIDEO","id":"a","origin":"API:YouTube"}]}"#
+            )
+        );
 
-        // Track 2 was removed, track 9 was never shuffled
-        let upcoming = vec![track(9), track(1), track(3), track(1)];
+        // A source that isn't registered can't be read back: shuffle is off
         assert_eq!(
-            track_ids(&on.unshuffle(upcoming.clone())),
-            track_ids(&[track(1), track(1), track(3), track(9)]),
+            Shuffle::from_stored(Some(
+                r#"{"type":"ON","unshuffled":[{"kind":"TRACK","id":3,"origin":"API:NotASource"}]}"#
+            )),
+            Shuffle::Off
+        );
+        // Neither can the old track-keyed form
+        assert_eq!(
+            Shuffle::from_stored(Some(
+                r#"{"type":"ON","unshuffled":[{"trackId":3,"apiSource":"Library"}]}"#
+            )),
+            Shuffle::Off
+        );
+    }
+
+    #[test]
+    fn unshuffle_restores_the_order_and_keeps_unknown_items_last() {
+        let on = Shuffle::on(&[track(1), video("b"), track(2), track(1), video("c")]);
+
+        // Track 2 was removed; track 9 and video "z" were never shuffled. A video
+        // and a track with the same id are different items.
+        let upcoming = vec![
+            track(9),
+            video("c"),
+            track(1),
+            video("z"),
+            video("b"),
+            track(1),
+        ];
+        assert_eq!(
+            refs(&on.unshuffle(upcoming.clone())),
+            refs(&[
+                track(1),
+                video("b"),
+                track(1),
+                video("c"),
+                track(9),
+                video("z"),
+            ]),
         );
         assert_eq!(
-            track_ids(&Shuffle::Off.unshuffle(upcoming.clone())),
-            track_ids(&upcoming)
+            refs(&Shuffle::Off.unshuffle(upcoming.clone())),
+            refs(&upcoming)
         );
+    }
+
+    #[test]
+    fn a_session_playlist_carries_tracks_and_videos_tagged() {
+        let playlist = ApiUpdateSessionPlaylist {
+            session_playlist_id: 4,
+            items: vec![track(1), video("a")],
+        };
+        let json = serde_json::to_value(&playlist).unwrap();
+        assert_eq!(json["sessionPlaylistId"], 4);
+        assert_eq!(json["items"][0]["type"], "TRACK");
+        assert_eq!(json["items"][0]["trackId"], 1);
+        assert_eq!(json["items"][1]["type"], "VIDEO");
+        assert_eq!(json["items"][1]["videoId"], "a");
+        assert_eq!(json.get("tracks"), None);
+
+        let back: ApiUpdateSessionPlaylist = serde_json::from_value(json).unwrap();
+        assert_eq!(back, playlist);
+        assert_eq!(UpdateSessionPlaylist::from(back).items, playlist.items);
+
+        // The old untagged track list isn't accepted
+        assert!(
+            serde_json::from_str::<ApiUpdateSessionPlaylist>(
+                r#"{"sessionPlaylistId":4,"tracks":[]}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_update_carries_the_media_quality() {
+        use moosicbox_media_models::{AudioQualityTier, VideoPreference};
+
+        let quality = MediaQualityRequest::audio_only(AudioQualityTier::Lossless)
+            .with_video(VideoPreference::MaxHeight(720));
+        let update = ApiUpdateSession {
+            session_id: 1,
+            profile: "master".into(),
+            media_quality: Some(quality),
+            ..ApiUpdateSession::default()
+        };
+        let json = serde_json::to_value(&update).unwrap();
+        assert_eq!(
+            json["mediaQuality"],
+            serde_json::json!({"audio": "LOSSLESS", "video": "MAX_HEIGHT:720"})
+        );
+        let back: ApiUpdateSession = serde_json::from_value(json).unwrap();
+        assert_eq!(UpdateSession::from(back).media_quality, Some(quality));
+
+        // Leaving it out leaves it alone
+        let json = serde_json::to_value(ApiUpdateSession::default()).unwrap();
+        assert_eq!(json.get("mediaQuality"), None);
+        let back: ApiUpdateSession = serde_json::from_value(json).unwrap();
+        assert_eq!(back.media_quality, None);
+    }
+
+    #[test]
+    fn a_session_defaults_to_the_best_audio_without_video() {
+        let session: ApiSession = serde_json::from_value(serde_json::json!({
+            "sessionId": 1,
+            "name": "s",
+            "active": false,
+            "playing": false,
+            "position": null,
+            "seek": null,
+            "volume": null,
+            "playbackTarget": null,
+            "playlist": {"sessionPlaylistId": 1, "items": []},
+        }))
+        .unwrap();
+        assert_eq!(session.media_quality, MediaQualityRequest::default());
+    }
+
+    #[test]
+    fn media_quality_is_stored_by_name() {
+        use moosicbox_media_models::{AudioQualityTier, VideoPreference};
+
+        let quality = MediaQualityRequest::audio_only(AudioQualityTier::HiRes)
+            .with_video(VideoPreference::Best);
+        assert_eq!(
+            media_quality_to_database_values(quality),
+            [
+                ("audio_quality", DatabaseValue::String("HI_RES".into())),
+                ("video_quality", DatabaseValue::String("BEST".into())),
+            ]
+        );
+
+        let row = |audio: DatabaseValue, video: DatabaseValue| switchy_database::Row {
+            columns: vec![
+                ("audio_quality".into(), audio),
+                ("video_quality".into(), video),
+            ],
+        };
+        assert_eq!(
+            media_quality_from_row(&row(
+                DatabaseValue::String("HI_RES".into()),
+                DatabaseValue::String("BEST".into())
+            ))
+            .unwrap(),
+            quality
+        );
+        // Unknown or missing values are the default
+        assert_eq!(
+            media_quality_from_row(&row(
+                DatabaseValue::String("FLAC_HI_RES".into()),
+                DatabaseValue::Null
+            ))
+            .unwrap(),
+            MediaQualityRequest::default()
+        );
+        assert_eq!(
+            media_quality_from_row(&switchy_database::Row { columns: vec![] }).unwrap(),
+            MediaQualityRequest::default()
+        );
+        assert!(
+            media_quality_from_row(&row(DatabaseValue::Int64(1), DatabaseValue::Null)).is_err()
+        );
+    }
+
+    #[test]
+    fn played_items_name_the_item() {
+        let played = ApiPlayedItem {
+            played_at: "2026-12-06T00:00:00".into(),
+            item: video("a"),
+        };
+        let json = serde_json::to_value(&played).unwrap();
+        assert_eq!(json["item"]["type"], "VIDEO");
+        assert_eq!(json.get("track"), None);
+        assert_eq!(
+            serde_json::from_value::<ApiPlayedItem>(json).unwrap(),
+            played
+        );
+        assert_eq!(played.item.kind(), MediaKind::Video);
+        assert_eq!(played.item.media_ref().origin, MediaOrigin::Api(youtube()));
     }
 }

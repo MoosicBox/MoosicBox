@@ -1,15 +1,16 @@
 //! Saved playlists.
 //!
-//! A saved playlist is a named, ordered list of tracks from any music source.
-//! Tracks are stored with their full API representation, like a session's
-//! queue, so a playlist can mix library and streaming tracks and still play
-//! when a streaming service is unavailable to look them up.
+//! A saved playlist is a named, ordered list of media items (tracks and videos)
+//! from any source. Items are stored with their full API representation
+//! (tagged [`ApiMediaItem`] JSON), like a session's queue, so a playlist can mix
+//! library tracks, streaming tracks, and videos and still play when a source is
+//! unavailable to look them up.
 //!
-//! Liked tracks are kept the same way, as one list ordered by when each
-//! track was liked.
+//! Liked items are kept the same way, as one list ordered by when each item was
+//! liked.
 //!
 //! With the `api` feature, [`api::bind_services`] serves the playlists and
-//! liked tracks over HTTP.
+//! liked items over HTTP.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -21,7 +22,7 @@ use moosicbox_json_utils::{
     ParseError,
     database::{DatabaseFetchError, ToValue as _},
 };
-use moosicbox_music_models::api::ApiTrack;
+use moosicbox_media_models::{ApiMediaItem, MediaKind, Playable};
 use switchy_database::{
     DatabaseValue,
     profiles::LibraryDatabase,
@@ -50,7 +51,7 @@ pub async fn get_playlists(db: &LibraryDatabase) -> Result<Vec<ApiPlaylist>, Dat
 
     let mut totals = BTreeMap::<u64, (u32, f64)>::new();
     for row in &db
-        .select("playlist_tracks")
+        .select("playlist_items")
         .columns(&["playlist_id", "duration"])
         .execute(&**db)
         .await?
@@ -63,11 +64,11 @@ pub async fn get_playlists(db: &LibraryDatabase) -> Result<Vec<ApiPlaylist>, Dat
     rows.iter()
         .map(|row| {
             let id = row.to_value("id")?;
-            let (track_count, duration) = totals.get(&id).copied().unwrap_or_default();
+            let (item_count, duration) = totals.get(&id).copied().unwrap_or_default();
             Ok(ApiPlaylist {
                 id,
                 name: row.to_value("name")?,
-                track_count,
+                item_count,
                 duration,
             })
         })
@@ -93,7 +94,7 @@ pub async fn get_playlist(
     };
 
     let durations = db
-        .select("playlist_tracks")
+        .select("playlist_items")
         .columns(&["duration"])
         .where_eq("playlist_id", id)
         .execute(&**db)
@@ -105,17 +106,17 @@ pub async fn get_playlist(
     Ok(Some(ApiPlaylist {
         id,
         name: row.to_value("name")?,
-        track_count: u32::try_from(durations.len()).unwrap_or(u32::MAX),
+        item_count: u32::try_from(durations.len()).unwrap_or(u32::MAX),
         duration: durations.iter().sum(),
     }))
 }
 
-/// Creates a playlist with its starting tracks.
+/// Creates a playlist with its starting items.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-/// * If a track can't be serialized
+/// * If an item can't be serialized
 pub async fn create_playlist(
     db: &LibraryDatabase,
     playlist: &CreatePlaylist,
@@ -127,13 +128,13 @@ pub async fn create_playlist(
         .await?
         .to_value("id")?;
 
-    insert_tracks(db, id, &playlist.tracks).await?;
+    insert_items(db, id, &playlist.items).await?;
 
     Ok(ApiPlaylist {
         id,
         name: playlist.name.clone(),
-        track_count: u32::try_from(playlist.tracks.len()).unwrap_or(u32::MAX),
-        duration: playlist.tracks.iter().map(|track| track.duration).sum(),
+        item_count: u32::try_from(playlist.items.len()).unwrap_or(u32::MAX),
+        duration: playlist.items.iter().map(Playable::duration).sum(),
     })
 }
 
@@ -157,13 +158,13 @@ pub async fn rename_playlist(
     get_playlist(db, id).await
 }
 
-/// Deletes the playlist with `id` and its tracks.
+/// Deletes the playlist with `id` and its items.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
 pub async fn delete_playlist(db: &LibraryDatabase, id: u64) -> Result<(), DatabaseFetchError> {
-    db.delete("playlist_tracks")
+    db.delete("playlist_items")
         .where_eq("playlist_id", id)
         .execute(&**db)
         .await?;
@@ -175,58 +176,55 @@ pub async fn delete_playlist(db: &LibraryDatabase, id: u64) -> Result<(), Databa
     Ok(())
 }
 
-/// Returns the tracks of the playlist with `id`, in order.
+/// Returns the items of the playlist with `id`, in order.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-/// * If a stored track can't be parsed
-pub async fn get_playlist_tracks(
+/// * If a stored item can't be parsed
+pub async fn get_playlist_items(
     db: &LibraryDatabase,
     id: u64,
-) -> Result<Vec<ApiTrack>, DatabaseFetchError> {
-    db.select("playlist_tracks")
+) -> Result<Vec<ApiMediaItem>, DatabaseFetchError> {
+    db.select("playlist_items")
         .columns(&["data"])
         .where_eq("playlist_id", id)
         .sort("id", SortDirection::Asc)
         .execute(&**db)
         .await?
         .iter()
-        .map(|row| {
-            let data: String = row.to_value("data")?;
-            serde_json::from_str(&data).map_err(|e| parse_error(&e))
-        })
+        .map(item_from_row)
         .collect()
 }
 
-/// Adds `tracks` to the end of the playlist with `id`.
+/// Adds `items` to the end of the playlist with `id`.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-/// * If a track can't be serialized
-pub async fn add_playlist_tracks(
+/// * If an item can't be serialized
+pub async fn add_playlist_items(
     db: &LibraryDatabase,
     id: u64,
-    tracks: &[ApiTrack],
+    items: &[ApiMediaItem],
 ) -> Result<(), DatabaseFetchError> {
-    insert_tracks(db, id, tracks).await?;
+    insert_items(db, id, items).await?;
     touch(db, id).await
 }
 
-/// Removes the track at `position` (counting from zero) from the playlist
-/// with `id`. Returns whether there was a track there.
+/// Removes the item at `position` (counting from zero) from the playlist
+/// with `id`. Returns whether there was an item there.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-pub async fn remove_playlist_track(
+pub async fn remove_playlist_item(
     db: &LibraryDatabase,
     id: u64,
     position: usize,
 ) -> Result<bool, DatabaseFetchError> {
     let entries = db
-        .select("playlist_tracks")
+        .select("playlist_items")
         .columns(&["id"])
         .where_eq("playlist_id", id)
         .sort("id", SortDirection::Asc)
@@ -236,7 +234,7 @@ pub async fn remove_playlist_track(
         return Ok(false);
     };
 
-    db.delete("playlist_tracks")
+    db.delete("playlist_items")
         .where_eq("id", entry.to_value::<u64>("id")?)
         .execute(&**db)
         .await?;
@@ -245,25 +243,25 @@ pub async fn remove_playlist_track(
     Ok(true)
 }
 
-/// Moves the track at position `from` (counting from zero) in the playlist
-/// with `id` to position `to`, shifting the tracks between them by one.
+/// Moves the item at position `from` (counting from zero) in the playlist
+/// with `id` to position `to`, shifting the items between them by one.
 /// Returns whether both positions are in the playlist.
 ///
 /// A playlist's order is the order of its entries' IDs, so the move keeps
-/// the IDs where they are and shifts the tracks across them, all in one
+/// the IDs where they are and shifts the items across them, all in one
 /// transaction.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-pub async fn move_playlist_track(
+pub async fn move_playlist_item(
     db: &LibraryDatabase,
     id: u64,
     from: usize,
     to: usize,
 ) -> Result<bool, DatabaseFetchError> {
     let entries = db
-        .select("playlist_tracks")
+        .select("playlist_items")
         .where_eq("playlist_id", id)
         .sort("id", SortDirection::Asc)
         .execute(&**db)
@@ -285,8 +283,9 @@ pub async fn move_playlist_track(
         .iter()
         .map(|entry| {
             Ok::<_, DatabaseFetchError>((
-                entry.to_value::<String>("track_id")?,
-                entry.to_value::<String>("type")?,
+                entry.to_value::<String>("media_type")?,
+                entry.to_value::<String>("media_id")?,
+                entry.to_value::<String>("api_source")?,
                 entry.to_value::<f64>("duration")?,
                 entry.to_value::<String>("data")?,
             ))
@@ -297,12 +296,13 @@ pub async fn move_playlist_track(
 
     let tx = db.begin_transaction().await?;
     for index in from.min(to)..=from.max(to) {
-        let (track_id, track_type, duration, data) = &moved[index];
+        let (media_type, media_id, api_source, duration, data) = &moved[index];
         let result = tx
-            .update("playlist_tracks")
+            .update("playlist_items")
             .where_eq("id", ids[index])
-            .value("track_id", track_id.as_str())
-            .value("type", track_type.as_str())
+            .value("media_type", media_type.as_str())
+            .value("media_id", media_id.as_str())
+            .value("api_source", api_source.as_str())
             .value("duration", *duration)
             .value("data", data.as_str())
             .execute(&*tx)
@@ -318,41 +318,44 @@ pub async fn move_playlist_track(
     Ok(true)
 }
 
-/// Returns the liked tracks, most recently liked first.
+/// Returns the liked items, most recently liked first.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-/// * If a stored track can't be parsed
-pub async fn get_liked_tracks(db: &LibraryDatabase) -> Result<Vec<ApiTrack>, DatabaseFetchError> {
-    db.select("liked_tracks")
+/// * If a stored item can't be parsed
+pub async fn get_liked_items(
+    db: &LibraryDatabase,
+) -> Result<Vec<ApiMediaItem>, DatabaseFetchError> {
+    db.select("liked_items")
         .columns(&["data"])
         .sort("id", SortDirection::Desc)
         .execute(&**db)
         .await?
         .iter()
-        .map(|row| {
-            let data: String = row.to_value("data")?;
-            serde_json::from_str(&data).map_err(|e| parse_error(&e))
-        })
+        .map(item_from_row)
         .collect()
 }
 
-/// Likes `track`. Liking a liked track does nothing.
+/// Likes `item`. Liking a liked item does nothing.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-/// * If the track can't be serialized
-pub async fn like_track(db: &LibraryDatabase, track: &ApiTrack) -> Result<(), DatabaseFetchError> {
-    let track_id = track.track_id.to_string();
-    let source = track.api_source.to_string();
+/// * If the item can't be serialized
+pub async fn like_item(
+    db: &LibraryDatabase,
+    item: &ApiMediaItem,
+) -> Result<(), DatabaseFetchError> {
+    let media_id = item.id().to_string();
+    let source = item.api_source().to_string();
 
     if db
-        .select("liked_tracks")
+        .select("liked_items")
         .columns(&["id"])
-        .where_eq("track_id", track_id.as_str())
-        .where_eq("type", source.as_str())
+        .where_eq("media_type", item.kind().as_ref())
+        .where_eq("media_id", media_id.as_str())
+        .where_eq("api_source", source.as_str())
         .execute_first(&**db)
         .await?
         .is_some()
@@ -360,54 +363,52 @@ pub async fn like_track(db: &LibraryDatabase, track: &ApiTrack) -> Result<(), Da
         return Ok(());
     }
 
-    db.insert("liked_tracks")
-        .value("track_id", track_id)
-        .value("type", source)
-        .value(
-            "data",
-            serde_json::to_string(track).map_err(|e| parse_error(&e))?,
-        )
+    db.insert("liked_items")
+        .value("media_type", item.kind().as_ref())
+        .value("media_id", media_id)
+        .value("api_source", source)
+        .value("data", item_data(item)?)
         .execute(&**db)
         .await?;
 
     Ok(())
 }
 
-/// Unlikes the track with `track_id` from `source`.
+/// Unlikes the `kind` item with `media_id` from `source`.
 ///
 /// # Errors
 ///
 /// * If a database error occurs
-pub async fn unlike_track(
+pub async fn unlike_item(
     db: &LibraryDatabase,
-    track_id: &str,
+    kind: MediaKind,
+    media_id: &str,
     source: &str,
 ) -> Result<(), DatabaseFetchError> {
-    db.delete("liked_tracks")
-        .where_eq("track_id", track_id)
-        .where_eq("type", source)
+    db.delete("liked_items")
+        .where_eq("media_type", kind.as_ref())
+        .where_eq("media_id", media_id)
+        .where_eq("api_source", source)
         .execute(&**db)
         .await?;
 
     Ok(())
 }
 
-/// Stores `tracks` at the end of the playlist with `id`.
-async fn insert_tracks(
+/// Stores `items` at the end of the playlist with `id`.
+async fn insert_items(
     db: &LibraryDatabase,
     id: u64,
-    tracks: &[ApiTrack],
+    items: &[ApiMediaItem],
 ) -> Result<(), DatabaseFetchError> {
-    for track in tracks {
-        db.insert("playlist_tracks")
+    for item in items {
+        db.insert("playlist_items")
             .value("playlist_id", id)
-            .value("track_id", track.track_id.to_string())
-            .value("type", track.api_source.to_string())
-            .value("duration", track.duration)
-            .value(
-                "data",
-                serde_json::to_string(track).map_err(|e| parse_error(&e))?,
-            )
+            .value("media_type", item.kind().as_ref())
+            .value("media_id", item.id().to_string())
+            .value("api_source", item.api_source().to_string())
+            .value("duration", item.duration())
+            .value("data", item_data(item)?)
             .execute(&**db)
             .await?;
     }
@@ -426,6 +427,17 @@ async fn touch(db: &LibraryDatabase, id: u64) -> Result<(), DatabaseFetchError> 
     Ok(())
 }
 
+/// Reads a row's stored item, its `data` column.
+fn item_from_row(row: &switchy_database::Row) -> Result<ApiMediaItem, DatabaseFetchError> {
+    let data: String = row.to_value("data")?;
+    serde_json::from_str(&data).map_err(|e| parse_error(&e))
+}
+
+/// An item's stored form, for its `data` column.
+fn item_data(item: &ApiMediaItem) -> Result<String, DatabaseFetchError> {
+    serde_json::to_string(item).map_err(|e| parse_error(&e))
+}
+
 fn parse_error(error: &serde_json::Error) -> DatabaseFetchError {
     DatabaseFetchError::Parse(ParseError::Parse(format!("data: {error:?}")))
 }
@@ -434,7 +446,9 @@ fn parse_error(error: &serde_json::Error) -> DatabaseFetchError {
 mod tests {
     use std::sync::Arc;
 
-    use moosicbox_music_models::{ApiSource, id::Id};
+    use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
+    use moosicbox_video_models::api::ApiVideo;
+    use pretty_assertions::assert_eq;
 
     use super::*;
 
@@ -446,7 +460,11 @@ mod tests {
         LibraryDatabase::from(Arc::new(db))
     }
 
-    fn track(id: u64, duration: f64) -> ApiTrack {
+    fn youtube() -> ApiSource {
+        ApiSource::register("YouTube", "YouTube")
+    }
+
+    fn track(id: u64, duration: f64) -> ApiMediaItem {
         ApiTrack {
             track_id: Id::Number(id),
             title: format!("Track {id}"),
@@ -454,18 +472,30 @@ mod tests {
             api_source: ApiSource::library(),
             ..ApiTrack::default()
         }
+        .into()
     }
 
-    fn titles(tracks: &[ApiTrack]) -> Vec<&str> {
-        tracks.iter().map(|track| track.title.as_str()).collect()
+    fn video(id: &str, duration: f64) -> ApiMediaItem {
+        ApiVideo {
+            video_id: Id::String(id.into()),
+            title: format!("Video {id}"),
+            duration,
+            api_source: youtube(),
+            ..ApiVideo::default()
+        }
+        .into()
+    }
+
+    fn titles(items: &[ApiMediaItem]) -> Vec<&str> {
+        items.iter().map(Playable::title).collect()
     }
 
     async fn playlist_titles(db: &LibraryDatabase, id: u64) -> Vec<String> {
-        get_playlist_tracks(db, id)
+        get_playlist_items(db, id)
             .await
             .unwrap()
-            .into_iter()
-            .map(|track| track.title)
+            .iter()
+            .map(|item| item.title().to_string())
             .collect()
     }
 
@@ -477,102 +507,204 @@ mod tests {
             &db,
             &CreatePlaylist {
                 name: "Road trip".into(),
-                tracks: vec![track(1, 60.0), track(2, 90.0)],
+                items: vec![track(1, 60.0), video("a", 90.0)],
             },
         )
         .await
         .unwrap();
-        assert_eq!(created.track_count, 2);
+        assert_eq!(created.item_count, 2);
         assert!((created.duration - 150.0).abs() < f64::EPSILON);
         assert_eq!(
             get_playlist(&db, created.id).await.unwrap(),
             Some(created.clone())
         );
 
-        add_playlist_tracks(&db, created.id, &[track(3, 30.0)])
+        add_playlist_items(&db, created.id, &[track(3, 30.0)])
             .await
             .unwrap();
-        let tracks = get_playlist_tracks(&db, created.id).await.unwrap();
-        assert_eq!(titles(&tracks), ["Track 1", "Track 2", "Track 3"]);
+        let items = get_playlist_items(&db, created.id).await.unwrap();
+        assert_eq!(titles(&items), ["Track 1", "Video a", "Track 3"]);
+        assert_eq!(
+            items,
+            vec![track(1, 60.0), video("a", 90.0), track(3, 30.0)]
+        );
 
-        assert!(remove_playlist_track(&db, created.id, 1).await.unwrap());
-        assert!(!remove_playlist_track(&db, created.id, 5).await.unwrap());
-        let tracks = get_playlist_tracks(&db, created.id).await.unwrap();
-        assert_eq!(titles(&tracks), ["Track 1", "Track 3"]);
+        assert!(remove_playlist_item(&db, created.id, 0).await.unwrap());
+        assert!(!remove_playlist_item(&db, created.id, 5).await.unwrap());
+        let items = get_playlist_items(&db, created.id).await.unwrap();
+        assert_eq!(titles(&items), ["Video a", "Track 3"]);
 
         let renamed = rename_playlist(&db, created.id, "Commute")
             .await
             .unwrap()
             .unwrap();
         assert_eq!(renamed.name, "Commute");
-        assert_eq!(renamed.track_count, 2);
-        assert!((renamed.duration - 90.0).abs() < f64::EPSILON);
+        assert_eq!(renamed.item_count, 2);
+        assert!((renamed.duration - 120.0).abs() < f64::EPSILON);
         assert_eq!(get_playlists(&db).await.unwrap(), [renamed]);
 
         delete_playlist(&db, created.id).await.unwrap();
         assert_eq!(get_playlist(&db, created.id).await.unwrap(), None);
         assert_eq!(get_playlists(&db).await.unwrap(), []);
-        assert_eq!(get_playlist_tracks(&db, created.id).await.unwrap(), []);
+        assert_eq!(get_playlist_items(&db, created.id).await.unwrap(), []);
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_moving_a_playlist_track_shifts_the_ones_between() {
+    async fn test_items_are_stored_tagged_with_their_kind_id_and_source() {
         let db = library().await;
-        let tracks = [10.0, 20.0, 30.0, 40.0, 50.0]
-            .into_iter()
-            .zip(1..)
-            .map(|(duration, id)| track(id, duration))
-            .collect();
         let playlist = create_playlist(
             &db,
             &CreatePlaylist {
-                name: "Mix".into(),
-                tracks,
+                name: "Mixed".into(),
+                items: vec![video("a", 1.0), track(1, 2.0)],
             },
         )
         .await
         .unwrap();
 
-        assert!(move_playlist_track(&db, playlist.id, 0, 3).await.unwrap());
+        let rows = db
+            .select("playlist_items")
+            .where_eq("playlist_id", playlist.id)
+            .sort("id", SortDirection::Asc)
+            .execute(&*db)
+            .await
+            .unwrap();
+        let stored = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.to_value::<String>("media_type").unwrap(),
+                    row.to_value::<String>("media_id").unwrap(),
+                    row.to_value::<String>("api_source").unwrap(),
+                    row.to_value::<String>("data").unwrap()[..16].to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stored,
+            vec![
+                (
+                    "VIDEO".to_string(),
+                    "a".to_string(),
+                    "YouTube".to_string(),
+                    r#"{"type":"VIDEO","#.to_string()
+                ),
+                (
+                    "TRACK".to_string(),
+                    "1".to_string(),
+                    "Library".to_string(),
+                    r#"{"type":"TRACK","#.to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_an_unreadable_stored_item_is_an_error() {
+        let db = library().await;
+        let playlist = create_playlist(
+            &db,
+            &CreatePlaylist {
+                name: "Broken".into(),
+                items: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        // An untagged track, as rows were before the media items migration
+        db.insert("playlist_items")
+            .value("playlist_id", playlist.id)
+            .value("media_type", "TRACK")
+            .value("media_id", "1")
+            .value("api_source", "Library")
+            .value("data", r#"{"trackId":1}"#)
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert!(get_playlist_items(&db, playlist.id).await.is_err());
+
+        db.insert("liked_items")
+            .value("media_type", "VIDEO")
+            .value("media_id", "a")
+            .value("api_source", "YouTube")
+            .value("data", "not json")
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert!(get_liked_items(&db).await.is_err());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_moving_a_playlist_item_shifts_the_ones_between() {
+        let db = library().await;
+        let items = vec![
+            track(1, 10.0),
+            video("2", 20.0),
+            track(3, 30.0),
+            track(4, 40.0),
+            video("5", 50.0),
+        ];
+        let playlist = create_playlist(
+            &db,
+            &CreatePlaylist {
+                name: "Mix".into(),
+                items,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(move_playlist_item(&db, playlist.id, 0, 3).await.unwrap());
         assert_eq!(
             playlist_titles(&db, playlist.id).await,
-            ["Track 2", "Track 3", "Track 4", "Track 1", "Track 5"]
+            ["Video 2", "Track 3", "Track 4", "Track 1", "Video 5"]
         );
 
-        assert!(move_playlist_track(&db, playlist.id, 4, 1).await.unwrap());
+        assert!(move_playlist_item(&db, playlist.id, 4, 1).await.unwrap());
         assert_eq!(
             playlist_titles(&db, playlist.id).await,
-            ["Track 2", "Track 5", "Track 3", "Track 4", "Track 1"]
+            ["Video 2", "Video 5", "Track 3", "Track 4", "Track 1"]
         );
 
-        assert!(move_playlist_track(&db, playlist.id, 2, 2).await.unwrap());
-        assert!(!move_playlist_track(&db, playlist.id, 0, 5).await.unwrap());
-        assert!(!move_playlist_track(&db, playlist.id, 5, 0).await.unwrap());
+        assert!(move_playlist_item(&db, playlist.id, 2, 2).await.unwrap());
+        assert!(!move_playlist_item(&db, playlist.id, 0, 5).await.unwrap());
+        assert!(!move_playlist_item(&db, playlist.id, 5, 0).await.unwrap());
         assert!(
-            !move_playlist_track(&db, playlist.id + 1, 0, 1)
+            !move_playlist_item(&db, playlist.id + 1, 0, 1)
                 .await
                 .unwrap()
         );
         assert_eq!(
             playlist_titles(&db, playlist.id).await,
-            ["Track 2", "Track 5", "Track 3", "Track 4", "Track 1"]
+            ["Video 2", "Video 5", "Track 3", "Track 4", "Track 1"]
         );
 
-        // Each track keeps its own details, and the playlist its totals
-        let moved = get_playlist_tracks(&db, playlist.id).await.unwrap();
-        assert!((moved[1].duration - 50.0).abs() < f64::EPSILON);
-        assert_eq!(moved[1].track_id, Id::Number(5));
+        // Each item keeps its own details, kind, and columns, and the playlist its totals
+        let moved = get_playlist_items(&db, playlist.id).await.unwrap();
+        assert_eq!(moved[1], video("5", 50.0));
+        assert_eq!(moved[4], track(1, 10.0));
+        let row = db
+            .select("playlist_items")
+            .where_eq("playlist_id", playlist.id)
+            .sort("id", SortDirection::Asc)
+            .execute(&*db)
+            .await
+            .unwrap()
+            .remove(1);
+        assert_eq!((&row).to_value::<String>("media_type").unwrap(), "VIDEO");
+        assert_eq!((&row).to_value::<String>("media_id").unwrap(), "5");
+        assert_eq!((&row).to_value::<String>("api_source").unwrap(), "YouTube");
         let summary = get_playlist(&db, playlist.id).await.unwrap().unwrap();
-        assert_eq!(summary.track_count, 5);
+        assert_eq!(summary.item_count, 5);
         assert!((summary.duration - 150.0).abs() < f64::EPSILON);
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_moving_tracks_leaves_other_playlists_alone() {
+    async fn test_moving_items_leaves_other_playlists_alone() {
         let db = library().await;
         let create = |name: &str, ids: [u64; 2]| CreatePlaylist {
             name: name.into(),
-            tracks: ids.map(|id| track(id, 1.0)).to_vec(),
+            items: ids.map(|id| track(id, 1.0)).to_vec(),
         };
         let first = create_playlist(&db, &create("First", [1, 2]))
             .await
@@ -581,7 +713,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(move_playlist_track(&db, first.id, 1, 0).await.unwrap());
+        assert!(move_playlist_item(&db, first.id, 1, 0).await.unwrap());
         assert_eq!(playlist_titles(&db, first.id).await, ["Track 2", "Track 1"]);
         assert_eq!(
             playlist_titles(&db, second.id).await,
@@ -590,31 +722,46 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_liked_tracks() {
+    async fn test_liked_items() {
         let db = library().await;
 
-        like_track(&db, &track(1, 60.0)).await.unwrap();
-        like_track(&db, &track(2, 60.0)).await.unwrap();
-        like_track(&db, &track(1, 60.0)).await.unwrap();
-        let liked = get_liked_tracks(&db).await.unwrap();
-        assert_eq!(titles(&liked), ["Track 2", "Track 1"]);
+        like_item(&db, &track(1, 60.0)).await.unwrap();
+        like_item(&db, &video("1", 60.0)).await.unwrap();
+        like_item(&db, &track(2, 60.0)).await.unwrap();
+        like_item(&db, &track(1, 60.0)).await.unwrap();
+        like_item(&db, &video("1", 60.0)).await.unwrap();
+        let liked = get_liked_items(&db).await.unwrap();
+        assert_eq!(titles(&liked), ["Track 2", "Video 1", "Track 1"]);
 
-        let source = ApiSource::library().to_string();
-        unlike_track(&db, "1", &source).await.unwrap();
-        unlike_track(&db, "1", "Tidal").await.unwrap();
-        let liked = get_liked_tracks(&db).await.unwrap();
-        assert_eq!(titles(&liked), ["Track 2"]);
+        let library = ApiSource::library().to_string();
+        // The video with the track's id stays liked
+        unlike_item(&db, MediaKind::Track, "1", &library)
+            .await
+            .unwrap();
+        unlike_item(&db, MediaKind::Track, "1", "Tidal")
+            .await
+            .unwrap();
+        unlike_item(&db, MediaKind::Video, "2", "YouTube")
+            .await
+            .unwrap();
+        let liked = get_liked_items(&db).await.unwrap();
+        assert_eq!(titles(&liked), ["Track 2", "Video 1"]);
+
+        unlike_item(&db, MediaKind::Video, "1", "YouTube")
+            .await
+            .unwrap();
+        assert_eq!(get_liked_items(&db).await.unwrap(), vec![track(2, 60.0)]);
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_playlists_summarize_their_own_tracks() {
+    async fn test_playlists_summarize_their_own_items() {
         let db = library().await;
 
         let empty = create_playlist(
             &db,
             &CreatePlaylist {
                 name: "Empty".into(),
-                tracks: vec![],
+                items: vec![],
             },
         )
         .await
@@ -623,7 +770,7 @@ mod tests {
             &db,
             &CreatePlaylist {
                 name: "Full".into(),
-                tracks: vec![track(1, 10.0), track(1, 10.0)],
+                items: vec![track(1, 10.0), video("1", 10.0)],
             },
         )
         .await
@@ -631,8 +778,8 @@ mod tests {
 
         let playlists = get_playlists(&db).await.unwrap();
         let summary = |id| playlists.iter().find(|p| p.id == id).unwrap();
-        assert_eq!(summary(empty.id).track_count, 0);
-        assert_eq!(summary(full.id).track_count, 2);
+        assert_eq!(summary(empty.id).item_count, 0);
+        assert_eq!(summary(full.id).item_count, 2);
         assert!((summary(full.id).duration - 20.0).abs() < f64::EPSILON);
     }
 }

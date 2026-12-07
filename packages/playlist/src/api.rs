@@ -5,13 +5,13 @@
 //! * GET `/playlist` - One playlist
 //! * PATCH `/playlist` - Rename a playlist
 //! * DELETE `/playlist` - Delete a playlist
-//! * GET `/playlist-tracks` - A playlist's tracks
-//! * POST `/playlist-tracks` - Add tracks to the end of a playlist
-//! * DELETE `/playlist-tracks` - Remove a track from a playlist
-//! * POST `/playlist-tracks/move` - Move a track to another position
-//! * GET `/liked-tracks` - The liked tracks, most recently liked first
-//! * POST `/liked-tracks` - Like a track
-//! * DELETE `/liked-tracks` - Unlike a track
+//! * GET `/playlist-items` - A playlist's items (tracks and videos)
+//! * POST `/playlist-items` - Add items to the end of a playlist
+//! * DELETE `/playlist-items` - Remove an item from a playlist
+//! * POST `/playlist-items/move` - Move an item to another position
+//! * GET `/liked-items` - The liked items, most recently liked first
+//! * POST `/liked-items` - Like an item
+//! * DELETE `/liked-items` - Unlike an item
 //!
 //! ```rust,no_run
 //! # use actix_web::App;
@@ -28,11 +28,11 @@ use actix_web::{
     route,
     web::{self, Json},
 };
-use moosicbox_music_models::api::ApiTrack;
+use moosicbox_media_models::{ApiMediaItem, MediaKind};
 use serde::Deserialize;
 use switchy_database::profiles::LibraryDatabase;
 
-use crate::models::{AddPlaylistTracks, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
+use crate::models::{AddPlaylistItems, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
 
 /// Binds the playlist endpoints to `scope`.
 #[must_use]
@@ -47,13 +47,13 @@ pub fn bind_services<
         .service(playlist_endpoint)
         .service(rename_playlist_endpoint)
         .service(delete_playlist_endpoint)
-        .service(playlist_tracks_endpoint)
-        .service(add_playlist_tracks_endpoint)
-        .service(remove_playlist_track_endpoint)
-        .service(move_playlist_track_endpoint)
-        .service(liked_tracks_endpoint)
-        .service(like_track_endpoint)
-        .service(unlike_track_endpoint)
+        .service(playlist_items_endpoint)
+        .service(add_playlist_items_endpoint)
+        .service(remove_playlist_item_endpoint)
+        .service(move_playlist_item_endpoint)
+        .service(liked_items_endpoint)
+        .service(like_item_endpoint)
+        .service(unlike_item_endpoint)
 }
 
 /// `OpenAPI` documentation for the playlist endpoints.
@@ -67,15 +67,22 @@ pub fn bind_services<
         playlist_endpoint,
         rename_playlist_endpoint,
         delete_playlist_endpoint,
-        playlist_tracks_endpoint,
-        add_playlist_tracks_endpoint,
-        remove_playlist_track_endpoint,
-        move_playlist_track_endpoint,
-        liked_tracks_endpoint,
-        like_track_endpoint,
-        unlike_track_endpoint,
+        playlist_items_endpoint,
+        add_playlist_items_endpoint,
+        remove_playlist_item_endpoint,
+        move_playlist_item_endpoint,
+        liked_items_endpoint,
+        like_item_endpoint,
+        unlike_item_endpoint,
     ),
-    components(schemas(ApiPlaylist, CreatePlaylist, UpdatePlaylist, AddPlaylistTracks))
+    components(schemas(
+        ApiPlaylist,
+        CreatePlaylist,
+        UpdatePlaylist,
+        AddPlaylistItems,
+        ApiMediaItem,
+        MediaKind,
+    ))
 )]
 pub struct Api;
 
@@ -87,23 +94,23 @@ pub struct PlaylistQuery {
     playlist_id: u64,
 }
 
-/// Query parameters naming a track in a playlist.
+/// Query parameters naming an item in a playlist.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PlaylistTrackQuery {
+pub struct PlaylistItemQuery {
     /// The playlist's ID.
     playlist_id: u64,
-    /// The track's position in the playlist, counting from zero.
+    /// The item's position in the playlist, counting from zero.
     position: usize,
 }
 
-/// Query parameters moving a track within a playlist.
+/// Query parameters moving an item within a playlist.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MovePlaylistTrackQuery {
+pub struct MovePlaylistItemQuery {
     /// The playlist's ID.
     playlist_id: u64,
-    /// The track's position, counting from zero.
+    /// The item's position, counting from zero.
     from: usize,
     /// The position it moves to.
     to: usize,
@@ -235,7 +242,7 @@ pub async fn rename_playlist_endpoint(
         .ok_or_else(|| ErrorNotFound("Playlist not found"))
 }
 
-/// Deletes a playlist and its tracks.
+/// Deletes a playlist and its items.
 ///
 /// # Errors
 ///
@@ -265,63 +272,63 @@ pub async fn delete_playlist_endpoint(
     Ok(HttpResponse::NoContent().finish())
 }
 
-/// Gets a playlist's tracks, in order.
+/// Gets a playlist's items, in order.
 ///
 /// # Errors
 ///
-/// * If reading the tracks from the database fails
+/// * If reading the items from the database fails
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Playlist"],
         get,
-        path = "/playlist-tracks",
-        description = "Get a playlist's tracks, in order",
+        path = "/playlist-items",
+        description = "Get a playlist's items (tracks and videos), in order",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("playlistId" = u64, Query, description = "The playlist's ID"),
         ),
-        responses((status = 200, description = "The playlist's tracks", body = Vec<ApiTrack>))
+        responses((status = 200, description = "The playlist's items", body = Vec<ApiMediaItem>))
     )
 )]
-#[route("/playlist-tracks", method = "GET")]
-pub async fn playlist_tracks_endpoint(
+#[route("/playlist-items", method = "GET")]
+pub async fn playlist_items_endpoint(
     query: web::Query<PlaylistQuery>,
     db: LibraryDatabase,
-) -> Result<Json<Vec<ApiTrack>>> {
+) -> Result<Json<Vec<ApiMediaItem>>> {
     Ok(Json(
-        crate::get_playlist_tracks(&db, query.playlist_id)
+        crate::get_playlist_items(&db, query.playlist_id)
             .await
             .map_err(ErrorInternalServerError)?,
     ))
 }
 
-/// Adds tracks to the end of a playlist.
+/// Adds items to the end of a playlist.
 ///
 /// # Errors
 ///
 /// * If there's no playlist with that ID
-/// * If writing the tracks to the database fails
+/// * If writing the items to the database fails
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Playlist"],
         post,
-        path = "/playlist-tracks",
-        description = "Add tracks to the end of a playlist",
-        request_body = AddPlaylistTracks,
+        path = "/playlist-items",
+        description = "Add items (tracks and videos) to the end of a playlist",
+        request_body = AddPlaylistItems,
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("playlistId" = u64, Query, description = "The playlist's ID"),
         ),
         responses(
-            (status = 200, description = "The playlist with its new tracks", body = ApiPlaylist),
+            (status = 200, description = "The playlist with its new items", body = ApiPlaylist),
             (status = 404, description = "There's no playlist with that ID"),
         )
     )
 )]
-#[route("/playlist-tracks", method = "POST")]
-pub async fn add_playlist_tracks_endpoint(
+#[route("/playlist-items", method = "POST")]
+pub async fn add_playlist_items_endpoint(
     query: web::Query<PlaylistQuery>,
-    body: Json<AddPlaylistTracks>,
+    body: Json<AddPlaylistItems>,
     db: LibraryDatabase,
 ) -> Result<Json<ApiPlaylist>> {
     if crate::get_playlist(&db, query.playlist_id)
@@ -331,7 +338,7 @@ pub async fn add_playlist_tracks_endpoint(
     {
         return Err(ErrorNotFound("Playlist not found"));
     }
-    crate::add_playlist_tracks(&db, query.playlist_id, &body.tracks)
+    crate::add_playlist_items(&db, query.playlist_id, &body.items)
         .await
         .map_err(ErrorInternalServerError)?;
 
@@ -342,177 +349,401 @@ pub async fn add_playlist_tracks_endpoint(
         .ok_or_else(|| ErrorNotFound("Playlist not found"))
 }
 
-/// Removes a track from a playlist.
+/// Removes an item from a playlist.
 ///
 /// # Errors
 ///
-/// * If the playlist has no track at that position
-/// * If deleting the track from the database fails
+/// * If the playlist has no item at that position
+/// * If deleting the item from the database fails
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Playlist"],
         delete,
-        path = "/playlist-tracks",
-        description = "Remove a track from a playlist",
+        path = "/playlist-items",
+        description = "Remove an item from a playlist",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("playlistId" = u64, Query, description = "The playlist's ID"),
-            ("position" = usize, Query, description = "The track's position, counting from zero"),
+            ("position" = usize, Query, description = "The item's position, counting from zero"),
         ),
         responses(
-            (status = 204, description = "The track is gone"),
-            (status = 404, description = "The playlist has no track at that position"),
+            (status = 204, description = "The item is gone"),
+            (status = 404, description = "The playlist has no item at that position"),
         )
     )
 )]
-#[route("/playlist-tracks", method = "DELETE")]
-pub async fn remove_playlist_track_endpoint(
-    query: web::Query<PlaylistTrackQuery>,
+#[route("/playlist-items", method = "DELETE")]
+pub async fn remove_playlist_item_endpoint(
+    query: web::Query<PlaylistItemQuery>,
     db: LibraryDatabase,
 ) -> Result<HttpResponse> {
-    if crate::remove_playlist_track(&db, query.playlist_id, query.position)
+    if crate::remove_playlist_item(&db, query.playlist_id, query.position)
         .await
         .map_err(ErrorInternalServerError)?
     {
         Ok(HttpResponse::NoContent().finish())
     } else {
-        Err(ErrorNotFound("Track not found"))
+        Err(ErrorNotFound("Item not found"))
     }
 }
 
-/// Moves a track to another position in its playlist, shifting the tracks
+/// Moves an item to another position in its playlist, shifting the items
 /// between by one.
 ///
 /// # Errors
 ///
-/// * If the playlist has no track at either position
+/// * If the playlist has no item at either position
 /// * If writing the new order to the database fails
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Playlist"],
         post,
-        path = "/playlist-tracks/move",
-        description = "Move a track to another position in its playlist",
+        path = "/playlist-items/move",
+        description = "Move an item to another position in its playlist",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("playlistId" = u64, Query, description = "The playlist's ID"),
-            ("from" = usize, Query, description = "The track's position, counting from zero"),
+            ("from" = usize, Query, description = "The item's position, counting from zero"),
             ("to" = usize, Query, description = "The position it moves to"),
         ),
         responses(
-            (status = 204, description = "The track moved"),
-            (status = 404, description = "The playlist has no track at one of the positions"),
+            (status = 204, description = "The item moved"),
+            (status = 404, description = "The playlist has no item at one of the positions"),
         )
     )
 )]
-#[route("/playlist-tracks/move", method = "POST")]
-pub async fn move_playlist_track_endpoint(
-    query: web::Query<MovePlaylistTrackQuery>,
+#[route("/playlist-items/move", method = "POST")]
+pub async fn move_playlist_item_endpoint(
+    query: web::Query<MovePlaylistItemQuery>,
     db: LibraryDatabase,
 ) -> Result<HttpResponse> {
-    if crate::move_playlist_track(&db, query.playlist_id, query.from, query.to)
+    if crate::move_playlist_item(&db, query.playlist_id, query.from, query.to)
         .await
         .map_err(ErrorInternalServerError)?
     {
         Ok(HttpResponse::NoContent().finish())
     } else {
-        Err(ErrorNotFound("Track not found"))
+        Err(ErrorNotFound("Item not found"))
     }
 }
 
-/// Query parameters naming a liked track.
+/// Query parameters naming a liked item.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LikedTrackQuery {
-    /// The track's ID.
-    track_id: String,
-    /// The track's source.
+pub struct LikedItemQuery {
+    /// The item's kind.
+    #[serde(rename = "type")]
+    kind: MediaKind,
+    /// The item's ID in its source.
+    id: String,
+    /// The item's source.
     source: String,
 }
 
-/// Lists the liked tracks, most recently liked first.
+/// Lists the liked items, most recently liked first.
 ///
 /// # Errors
 ///
-/// * If reading the liked tracks from the database fails
+/// * If reading the liked items from the database fails
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Playlist"],
         get,
-        path = "/liked-tracks",
-        description = "Get the liked tracks, most recently liked first",
+        path = "/liked-items",
+        description = "Get the liked items (tracks and videos), most recently liked first",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
         ),
-        responses((status = 200, description = "The liked tracks", body = Vec<ApiTrack>))
+        responses((status = 200, description = "The liked items", body = Vec<ApiMediaItem>))
     )
 )]
-#[route("/liked-tracks", method = "GET")]
-pub async fn liked_tracks_endpoint(db: LibraryDatabase) -> Result<Json<Vec<ApiTrack>>> {
+#[route("/liked-items", method = "GET")]
+pub async fn liked_items_endpoint(db: LibraryDatabase) -> Result<Json<Vec<ApiMediaItem>>> {
     Ok(Json(
-        crate::get_liked_tracks(&db)
+        crate::get_liked_items(&db)
             .await
             .map_err(ErrorInternalServerError)?,
     ))
 }
 
-/// Likes a track.
+/// Likes an item.
 ///
 /// # Errors
 ///
-/// * If writing the track to the database fails
+/// * If writing the item to the database fails
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Playlist"],
         post,
-        path = "/liked-tracks",
-        description = "Like a track",
-        request_body = ApiTrack,
+        path = "/liked-items",
+        description = "Like an item (a track or a video)",
+        request_body = ApiMediaItem,
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
         ),
-        responses((status = 204, description = "The track is liked"))
+        responses((status = 204, description = "The item is liked"))
     )
 )]
-#[route("/liked-tracks", method = "POST")]
-pub async fn like_track_endpoint(
-    body: Json<ApiTrack>,
+#[route("/liked-items", method = "POST")]
+pub async fn like_item_endpoint(
+    body: Json<ApiMediaItem>,
     db: LibraryDatabase,
 ) -> Result<HttpResponse> {
-    crate::like_track(&db, &body)
+    crate::like_item(&db, &body)
         .await
         .map_err(ErrorInternalServerError)?;
 
     Ok(HttpResponse::NoContent().finish())
 }
 
-/// Unlikes a track.
+/// Unlikes an item.
 ///
 /// # Errors
 ///
-/// * If deleting the track from the database fails
+/// * If the query doesn't name an item kind, id, and source
+/// * If deleting the item from the database fails
 #[cfg_attr(
     feature = "openapi", utoipa::path(
         tags = ["Playlist"],
         delete,
-        path = "/liked-tracks",
-        description = "Unlike a track",
+        path = "/liked-items",
+        description = "Unlike an item",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
-            ("trackId" = String, Query, description = "The track's ID"),
-            ("source" = String, Query, description = "The track's source"),
+            ("type" = MediaKind, Query, description = "The item's kind: TRACK or VIDEO"),
+            ("id" = String, Query, description = "The item's ID in its source"),
+            ("source" = String, Query, description = "The item's source"),
         ),
-        responses((status = 204, description = "The track isn't liked"))
+        responses((status = 204, description = "The item isn't liked"))
     )
 )]
-#[route("/liked-tracks", method = "DELETE")]
-pub async fn unlike_track_endpoint(
-    query: web::Query<LikedTrackQuery>,
+#[route("/liked-items", method = "DELETE")]
+pub async fn unlike_item_endpoint(
+    query: web::Query<LikedItemQuery>,
     db: LibraryDatabase,
 ) -> Result<HttpResponse> {
-    crate::unlike_track(&db, &query.track_id, &query.source)
+    crate::unlike_item(&db, query.kind, &query.id, &query.source)
         .await
         .map_err(ErrorInternalServerError)?;
 
     Ok(HttpResponse::NoContent().finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use actix_web::{App, http::StatusCode, test};
+    use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
+    use moosicbox_video_models::api::ApiVideo;
+    use pretty_assertions::assert_eq;
+    use serde_json::{Value, json};
+    use switchy_database::{Database, profiles::PROFILES};
+
+    use super::*;
+
+    async fn profile(name: &str) {
+        let db: Arc<Box<dyn Database>> =
+            Arc::new(switchy_database_connection::init_sqlite_rusqlite(None).unwrap());
+        moosicbox_schema::migrate_library_sqlite(&**db)
+            .await
+            .unwrap();
+        PROFILES.add(name.to_string(), db);
+    }
+
+    fn track(id: u64) -> ApiMediaItem {
+        ApiTrack {
+            track_id: Id::Number(id),
+            title: format!("Track {id}"),
+            duration: 10.0,
+            api_source: ApiSource::library(),
+            ..ApiTrack::default()
+        }
+        .into()
+    }
+
+    fn video(id: &str) -> ApiMediaItem {
+        ApiVideo {
+            video_id: Id::String(id.into()),
+            title: format!("Video {id}"),
+            duration: 20.0,
+            api_source: ApiSource::register("YouTube", "YouTube"),
+            ..ApiVideo::default()
+        }
+        .into()
+    }
+
+    #[actix_web::test]
+    async fn playlists_and_likes_take_and_give_tagged_items() {
+        const PROFILE: &str = "playlist_items_api";
+        profile(PROFILE).await;
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/playlist")))).await;
+        let request = |method: test::TestRequest, uri: &str| {
+            method
+                .uri(&format!("/playlist{uri}"))
+                .insert_header(("moosicbox-profile", PROFILE))
+        };
+
+        // Create a playlist with a track and a video, then add another video
+        let created: ApiPlaylist = test::call_and_read_body_json(
+            &app,
+            request(test::TestRequest::post(), "/playlists")
+                .set_json(json!({"name": "Mixed", "items": [track(1), video("a")]}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(created.item_count, 2);
+        let added: ApiPlaylist = test::call_and_read_body_json(
+            &app,
+            request(
+                test::TestRequest::post(),
+                &format!("/playlist-items?playlistId={}", created.id),
+            )
+            .set_json(AddPlaylistItems {
+                items: vec![video("b")],
+            })
+            .to_request(),
+        )
+        .await;
+        assert_eq!(added.item_count, 3);
+        assert!((added.duration - 50.0).abs() < f64::EPSILON);
+
+        let items: Value = test::call_and_read_body_json(
+            &app,
+            request(
+                test::TestRequest::get(),
+                &format!("/playlist-items?playlistId={}", created.id),
+            )
+            .to_request(),
+        )
+        .await;
+        assert_eq!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| (item["type"].clone(), item["title"].clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (json!("TRACK"), json!("Track 1")),
+                (json!("VIDEO"), json!("Video a")),
+                (json!("VIDEO"), json!("Video b")),
+            ]
+        );
+        let items: Vec<ApiMediaItem> = serde_json::from_value(items).unwrap();
+        assert_eq!(items, vec![track(1), video("a"), video("b")]);
+
+        // Move and remove by position
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::post(),
+                &format!("/playlist-items/move?playlistId={}&from=2&to=0", created.id),
+            )
+            .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::delete(),
+                &format!("/playlist-items?playlistId={}&position=1", created.id),
+            )
+            .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let items: Vec<ApiMediaItem> = test::call_and_read_body_json(
+            &app,
+            request(
+                test::TestRequest::get(),
+                &format!("/playlist-items?playlistId={}", created.id),
+            )
+            .to_request(),
+        )
+        .await;
+        assert_eq!(items, vec![video("b"), video("a")]);
+
+        // An untagged track is no item
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::post(),
+                &format!("/playlist-items?playlistId={}", created.id),
+            )
+            .set_json(json!({"items": [{"trackId": 1}]}))
+            .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = test::call_service(
+            &app,
+            request(test::TestRequest::post(), "/playlist-items?playlistId=404")
+                .set_json(AddPlaylistItems { items: vec![] })
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::delete(),
+                &format!("/playlist-items?playlistId={}&position=9", created.id),
+            )
+            .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // Like a video and a track with the same id, then unlike the video
+        for item in [video("1"), track(1)] {
+            let response = test::call_service(
+                &app,
+                request(test::TestRequest::post(), "/liked-items")
+                    .set_json(&item)
+                    .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+        let liked: Vec<ApiMediaItem> = test::call_and_read_body_json(
+            &app,
+            request(test::TestRequest::get(), "/liked-items").to_request(),
+        )
+        .await;
+        assert_eq!(liked, vec![track(1), video("1")]);
+
+        let response = test::call_service(
+            &app,
+            request(
+                test::TestRequest::delete(),
+                "/liked-items?type=VIDEO&id=1&source=YouTube",
+            )
+            .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let liked: Vec<ApiMediaItem> = test::call_and_read_body_json(
+            &app,
+            request(test::TestRequest::get(), "/liked-items").to_request(),
+        )
+        .await;
+        assert_eq!(liked, vec![track(1)]);
+
+        // Unliking needs a kind
+        for query in ["id=1&source=Library", "type=SONG&id=1&source=Library"] {
+            let response = test::call_service(
+                &app,
+                request(
+                    test::TestRequest::delete(),
+                    &format!("/liked-items?{query}"),
+                )
+                .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        }
+    }
 }

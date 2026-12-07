@@ -17,9 +17,11 @@ use moosicbox_json_utils::{
     ParseError, ToValueType,
     database::{DatabaseFetchError, ToValue as _},
 };
-use moosicbox_library::db::get_tracks;
-use moosicbox_music_models::{api::ApiTrack, id::Id};
-use moosicbox_session_models::Connection;
+use moosicbox_media_models::{ApiMediaItem, MediaKind};
+use moosicbox_music_models::ApiSource;
+use moosicbox_session_models::{
+    Connection, media_quality_from_row, media_quality_to_database_values,
+};
 use switchy_database::{
     Database, DatabaseValue,
     config::ConfigDatabase,
@@ -32,23 +34,50 @@ use crate::models::{
     UpdateSession,
 };
 
-pub async fn get_session_playlist_tracks(
+/// Reads a row's stored item, its `data` column.
+fn item_from_row(row: &switchy_database::Row) -> Result<ApiMediaItem, DatabaseFetchError> {
+    Ok(row.to_value("data")?)
+}
+
+/// An item's stored form, for its `data` column.
+fn item_data(item: &ApiMediaItem) -> Result<DatabaseValue, DatabaseFetchError> {
+    DatabaseValue::try_from(item)
+        .map_err(|e| DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}"))))
+}
+
+pub async fn get_session_playlist_items(
     db: &LibraryDatabase,
     session_playlist_id: u64,
-) -> Result<Vec<ApiTrack>, DatabaseFetchError> {
-    db.select("session_playlist_tracks")
+) -> Result<Vec<ApiMediaItem>, DatabaseFetchError> {
+    db.select("session_playlist_items")
         .where_eq("session_playlist_id", session_playlist_id)
         .sort("id", SortDirection::Asc)
         .execute(&**db)
         .await?
-        .into_iter()
-        .filter_map(|x| x.get("data"))
-        .filter_map(|x| {
-            x.as_str().map(serde_json::from_str).map(|x| {
-                x.map_err(|e| DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}"))))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
+        .iter()
+        .map(item_from_row)
+        .collect()
+}
+
+/// Appends `items` to the session playlist `session_playlist_id`, in order.
+async fn insert_session_playlist_items(
+    db: &LibraryDatabase,
+    session_playlist_id: u64,
+    items: &[ApiMediaItem],
+) -> Result<(), DatabaseFetchError> {
+    for item in items {
+        log::trace!("insert_session_playlist_items: Inserting item {item:?}");
+        db.insert("session_playlist_items")
+            .value("session_playlist_id", session_playlist_id)
+            .value("media_type", item.kind())
+            .value("media_id", item.id().to_string())
+            .value("api_source", item.api_source().to_string())
+            .value("data", item_data(item)?)
+            .execute(&**db)
+            .await?;
+    }
+
+    Ok(())
 }
 
 pub async fn get_session_playlist(
@@ -138,37 +167,21 @@ pub async fn create_session(
     db: &LibraryDatabase,
     session: &CreateSession,
 ) -> Result<Session, DatabaseFetchError> {
-    let tracks = get_tracks(
-        db,
-        Some(
-            &session
-                .playlist
-                .tracks
-                .iter()
-                .map(Into::into)
-                .collect::<Vec<Id>>(),
-        ),
-    )
-    .await?;
-    let playlist: SessionPlaylist = db
+    let mut playlist: SessionPlaylist = db
         .insert("session_playlists")
         .execute(&**db)
         .await?
         .to_value_type()?;
 
-    for track in tracks {
-        db.insert("session_playlist_tracks")
-            .value("session_playlist_id", playlist.id)
-            .value("track_id", track.id)
-            .execute(&**db)
-            .await?;
-    }
+    insert_session_playlist_items(db, playlist.id, &session.playlist.items).await?;
+    playlist.items.clone_from(&session.playlist.items);
 
     let new_session: Session = db
         .insert("sessions")
         .value("session_playlist_id", playlist.id)
         .value("name", session.name.clone())
         .value("audio_zone_id", session.audio_zone_id)
+        .values(media_quality_to_database_values(session.media_quality).to_vec())
         .execute(&**db)
         .await?
         .to_value_type()?;
@@ -190,6 +203,7 @@ pub async fn create_session(
         volume: new_session.volume,
         repeat: new_session.repeat,
         shuffle: new_session.shuffle,
+        media_quality: new_session.media_quality,
         name: new_session.name,
         playback_target: session
             .audio_zone_id
@@ -207,16 +221,16 @@ pub async fn update_session(
     session: &UpdateSession,
 ) -> Result<(), DatabaseFetchError> {
     if session.playlist.is_some() {
-        log::trace!("update_session: Deleting existing session_playlist_tracks");
-        db.delete("session_playlist_tracks")
+        log::trace!("update_session: Deleting existing session_playlist_items");
+        db.delete("session_playlist_items")
             .where_in(
-                "session_playlist_tracks.id",
-                select("session_playlist_tracks")
-                    .columns(&["session_playlist_tracks.id"])
+                "session_playlist_items.id",
+                select("session_playlist_items")
+                    .columns(&["session_playlist_items.id"])
                     .join(
                         "session_playlists",
                         (
-                            qualified_column("session_playlist_tracks", "session_playlist_id"),
+                            qualified_column("session_playlist_items", "session_playlist_id"),
                             qualified_column("session_playlists", "id"),
                         ),
                     )
@@ -235,30 +249,11 @@ pub async fn update_session(
         log::trace!("update_session: No playlist");
     }
 
-    let playlist_id = session
-        .playlist
-        .as_ref()
-        .map(|p| i64::try_from(p.session_playlist_id).unwrap());
-
-    if let Some(tracks) = session.playlist.as_ref().map(|p| &p.tracks) {
-        log::trace!("update_session: Inserting new tracks");
-        for track in tracks {
-            log::trace!("update_session: Inserting track {track:?}");
-            db.insert("session_playlist_tracks")
-                .value("session_playlist_id", playlist_id)
-                .value("track_id", &track.track_id)
-                .value("type", track.api_source.to_string())
-                .value(
-                    "data",
-                    serde_json::to_string(track).map_err(|e| {
-                        DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}")))
-                    })?,
-                )
-                .execute(&**db)
-                .await?;
-        }
+    if let Some(playlist) = &session.playlist {
+        log::trace!("update_session: Inserting new items");
+        insert_session_playlist_items(db, playlist.session_playlist_id, &playlist.items).await?;
     } else {
-        log::trace!("update_session: No tracks to insert");
+        log::trace!("update_session: No items to insert");
     }
 
     let mut values = vec![(
@@ -310,6 +305,9 @@ pub async fn update_session(
     if let Some(shuffle) = &session.shuffle {
         values.push(("shuffle", shuffle.to_database_value()));
     }
+    if let Some(quality) = session.media_quality {
+        values.extend(media_quality_to_database_values(quality));
+    }
 
     if values.is_empty() {
         log::trace!("update_session: No values to update on the session");
@@ -330,16 +328,16 @@ pub async fn delete_session(
     db: &LibraryDatabase,
     session_id: u64,
 ) -> Result<(), DatabaseFetchError> {
-    log::debug!("Deleting session_playlist_tracks for session_id={session_id}");
-    db.delete("session_playlist_tracks")
+    log::debug!("Deleting session_playlist_items for session_id={session_id}");
+    db.delete("session_playlist_items")
         .where_in(
-            "session_playlist_tracks.id",
-            select("session_playlist_tracks")
-                .columns(&["session_playlist_tracks.id"])
+            "session_playlist_items.id",
+            select("session_playlist_items")
+                .columns(&["session_playlist_items.id"])
                 .join(
                     "session_playlists",
                     (
-                        qualified_column("session_playlist_tracks", "session_playlist_id"),
+                        qualified_column("session_playlist_items", "session_playlist_id"),
                         qualified_column("session_playlists", "id"),
                     ),
                 )
@@ -547,39 +545,40 @@ pub async fn delete_player(db: &ConfigDatabase, player_id: u64) -> Result<(), Da
     Ok(())
 }
 
-pub async fn delete_session_playlist_track_by_track_id(
+pub async fn delete_library_track_from_session_playlists(
     db: &LibraryDatabase,
     id: u64,
-) -> Result<Option<ApiTrack>, DatabaseFetchError> {
+) -> Result<Option<ApiMediaItem>, DatabaseFetchError> {
     Ok(
-        delete_session_playlist_tracks_by_track_id(db, Some(&vec![id]))
+        delete_library_tracks_from_session_playlists(db, Some(&[id]))
             .await?
             .into_iter()
             .next(),
     )
 }
 
-pub async fn delete_session_playlist_tracks_by_track_id(
+pub async fn delete_library_tracks_from_session_playlists(
     db: &LibraryDatabase,
-    ids: Option<&Vec<u64>>,
-) -> Result<Vec<ApiTrack>, DatabaseFetchError> {
-    if ids.is_some_and(Vec::is_empty) {
+    ids: Option<&[u64]>,
+) -> Result<Vec<ApiMediaItem>, DatabaseFetchError> {
+    if ids.is_some_and(<[u64]>::is_empty) {
         return Ok(vec![]);
     }
 
-    db.delete("session_playlist_tracks")
-        .where_eq("type", "'Library'")
-        .filter_if_some(ids.map(|ids| where_in("track_id", ids.clone())))
+    db.delete("session_playlist_items")
+        .where_eq("media_type", MediaKind::Track)
+        .where_eq("api_source", ApiSource::library().to_string())
+        .filter_if_some(ids.map(|ids| {
+            where_in(
+                "media_id",
+                ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            )
+        }))
         .execute(&**db)
         .await?
-        .into_iter()
-        .filter_map(|x| x.get("data"))
-        .filter_map(|x| {
-            x.as_str().map(serde_json::from_str).map(|x| {
-                x.map_err(|e| DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}"))))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
+        .iter()
+        .map(item_from_row)
+        .collect()
 }
 
 async fn connection_as_model_query(
@@ -623,6 +622,7 @@ async fn session_as_model_query(
             shuffle: models::Shuffle::from_stored(
                 row.to_value::<Option<String>>("shuffle")?.as_deref(),
             ),
+            media_quality: media_quality_from_row(row)?,
             playback_target: match playback_target_type {
                 Some(PlaybackTarget::AudioZone { .. }) => Some(PlaybackTarget::AudioZone {
                     audio_zone_id: row.to_value("audio_zone_id")?,
@@ -648,21 +648,21 @@ async fn session_playlist_as_model_query(
     db: Arc<Box<dyn Database>>,
 ) -> Result<SessionPlaylist, DatabaseFetchError> {
     let id = row.to_value("id")?;
-    let tracks = get_session_playlist_tracks(&db.clone().into(), id).await?;
-    log::trace!("Got SessionPlaylistTracks for session_playlist {id}: {tracks:?}");
+    let items = get_session_playlist_items(&db.clone().into(), id).await?;
+    log::trace!("Got SessionPlaylistItems for session_playlist {id}: {items:?}");
 
-    Ok(SessionPlaylist { id, tracks })
+    Ok(SessionPlaylist { id, items })
 }
 
-/// Records that `session_id` started playing `track`, unless it is already the
+/// Records that `session_id` started playing `item`, unless it is already the
 /// session's most recent play.
 pub async fn record_play(
     db: &LibraryDatabase,
     session_id: u64,
-    track: &ApiTrack,
+    item: &ApiMediaItem,
 ) -> Result<(), DatabaseFetchError> {
-    let track_id = track.track_id.to_string();
-    let source = track.api_source.to_string();
+    let media_id = item.id().to_string();
+    let source = item.api_source().to_string();
 
     let last = db
         .select("play_history")
@@ -673,22 +673,19 @@ pub async fn record_play(
         .await?;
 
     if let Some(last) = &last
-        && last.to_value::<String>("track_id")? == track_id
-        && last.to_value::<String>("type")? == source
+        && last.to_value::<MediaKind>("media_type")? == item.kind()
+        && last.to_value::<String>("media_id")? == media_id
+        && last.to_value::<String>("api_source")? == source
     {
         return Ok(());
     }
 
     db.insert("play_history")
         .value("session_id", session_id)
-        .value("track_id", track_id)
-        .value("type", source)
-        .value(
-            "data",
-            serde_json::to_string(track).map_err(|e| {
-                DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}")))
-            })?,
-        )
+        .value("media_type", item.kind())
+        .value("media_id", media_id)
+        .value("api_source", source)
+        .value("data", item_data(item)?)
         .execute(&**db)
         .await?;
 
@@ -699,7 +696,7 @@ pub async fn record_play(
 pub async fn get_play_history(
     db: &LibraryDatabase,
     limit: usize,
-) -> Result<Vec<models::ApiPlayedTrack>, DatabaseFetchError> {
+) -> Result<Vec<models::ApiPlayedItem>, DatabaseFetchError> {
     db.select("play_history")
         .sort("id", SortDirection::Desc)
         .limit(limit)
@@ -707,12 +704,9 @@ pub async fn get_play_history(
         .await?
         .iter()
         .map(|row| {
-            let data: String = row.to_value("data")?;
-            Ok(models::ApiPlayedTrack {
+            Ok(models::ApiPlayedItem {
                 played_at: row.to_value("played_at")?,
-                track: serde_json::from_str(&data).map_err(|e| {
-                    DatabaseFetchError::Parse(ParseError::Parse(format!("data: {e:?}")))
-                })?,
+                item: item_from_row(row)?,
             })
         })
         .collect()
