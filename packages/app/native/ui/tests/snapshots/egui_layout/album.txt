@@ -42,6 +42,7 @@ div [0 0 1000x600]
           div#connection-indicator [20 314 200x16]
             div [20 318 8x8]
             text [36 314 68x16] "Connected"
+          div#youtube-reconnect-banner hidden
       main [240 0 760x452]
         div#album-artwork-preview hidden
         div [240 0 750x452]
@@ -169,7 +170,6 @@ div [0 0 1000x600]
     div#signal-path-modal hidden
     div#dialog hidden
     div#scan-status hidden
-    div#youtube-reconnect-banner hidden
     div#toast hidden
     div#search hidden
     button#search-button [936 10 44x44]

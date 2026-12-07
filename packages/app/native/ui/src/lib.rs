@@ -526,6 +526,7 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                     }
                 }
                 (connection_indicator(&state.connection_status))
+                (youtube_reconnect_banner(state))
             }
         }
     }
@@ -1359,7 +1360,6 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             (signal_path::signal_path_modal())
             (dialog_slot())
             (scan_status(None))
-            (youtube_reconnect_banner(state))
             (toast_slot())
             (search(state, &api_sources, false, false))
         }

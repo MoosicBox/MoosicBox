@@ -40,7 +40,7 @@ use moosicbox_youtube_models::{
 };
 use qrcode::{EcLevel, QrCode, render::svg};
 
-use crate::{FOOTER_HEIGHT, albums::encode_query_value, settings::settings_button};
+use crate::{albums::encode_query_value, settings::settings_button};
 
 /// The id `YouTube`'s source has on the server.
 pub const YOUTUBE_SOURCE_ID: &str = "Youtube";
@@ -98,29 +98,18 @@ pub const YOUTUBE_RECONNECT_BANNER_ID: &str = "youtube-reconnect-banner";
 /// sign-in, when `reason` says the sign-in stopped working; an empty slot
 /// for it otherwise.
 ///
-/// It floats in the corner above the player bar, clear of page titles and
-/// the scan notice.
+/// It sits in the sidebar under the connection's status, where every page
+/// shows it without covering the page.
 #[must_use]
 pub fn youtube_reconnect_banner(reason: Option<ReconnectReason>) -> Containers {
     let Some(reason) = reason else {
-        return container! { div id=(YOUTUBE_RECONNECT_BANNER_ID) {} };
+        // Hidden, it takes no room in the sidebar
+        return container! { div id=(YOUTUBE_RECONNECT_BANNER_ID) hidden=(true) {} };
     };
 
     container! {
         div id=(YOUTUBE_RECONNECT_BANNER_ID) {
-            div
-                position=fixed
-                bottom=(FOOTER_HEIGHT + 15)
-                right=20
-                width=360
-                padding=10
-                gap=4
-                border-radius=10
-                background=#2a2010
-                border="2, #c84"
-                text-align=center
-                align-items=center
-            {
+            div gap=4 padding=10 border-radius=8 background=#2a2010 border="1, #c84" {
                 div color=#fc6 font-weight=bold { "YouTube needs you to sign in again" }
                 div color=#ddd { (reason.message()) }
                 anchor href=(YOUTUBE_SIGN_IN_PAGE_URL) color=#8af { "Sign in to YouTube" }
@@ -576,7 +565,7 @@ fn detected_browser(browser: &DetectedBrowser) -> Containers {
 fn advanced(status: &YoutubeStatus, can_upload_cookies: bool) -> Containers {
     container! {
         details id=(YOUTUBE_ADVANCED_ID) {
-            summary { "Advanced" }
+            summary color=#fff { "Advanced" }
             div gap=15 padding-top=10 {
                 (auth_mode_section(&status.auth))
                 (cookies_form(can_upload_cookies))
