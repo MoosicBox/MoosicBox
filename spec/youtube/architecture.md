@@ -54,7 +54,8 @@ packages/youtube/          moosicbox_youtube
   src/lib.rs               YoutubeVideoApi + builder, API_SOURCE registration ("Youtube", "YouTube")
   src/innertube/           client contexts, request signing (visitorData, SAPISIDHASH when cookied),
                            endpoints: search, browse, next, player(metadata), guide/library
-  src/innertube/parse.rs   renderer → model mapping (videoRenderer, lockupViewModel, channel tabs, ...)
+  src/innertube/parse.rs   renderer → model mapping (videoRenderer, channelRenderer, lockupViewModel for
+                           playlists/channel videos/related, rich and grid items, continuation items)
   src/extract/mod.rs       StreamExtractor trait, StreamFormatSelection
   src/extract/ytdlp.rs     YtDlpExtractor (+ YtDlpRunner trait for process abstraction/fakes)
   src/extract/provision.rs YtDlpProvisioning: System | Path | Managed{channel, auto_update}
@@ -105,8 +106,18 @@ Format selection is a pure function:
       wraps it on PATH
 - `status()` surfaces missing or outdated binaries to the settings UI and the
   `/youtube/status` endpoint
+- yt-dlp needs a JavaScript runtime (Deno by default) for YouTube's signature
+  and `n` challenges. `status()` reports a missing runtime, and `Managed`
+  provisioning checks for one.
+- An outdated yt-dlp can still extract: in Phase 0, version 2026.06.09
+  returned URLs that googlevideo cut off with `403` after about a minute of
+  audio. A `403` that survives one re-resolve is reported as a possibly
+  outdated extractor rather than retried.
 - Latency mitigation: the extract cache lasts until `expires_at - margin`, and
-  the next queue item is prefetched-resolved
+  the next queue item is prefetched-resolved (a resolve took 2.3–4 s in
+  Phase 0; URLs live 6 h)
+- Media bytes are fetched in bounded ranges of at most 10 MiB. googlevideo
+  paces any larger or open-ended request at ~2× the format's bitrate.
 
 ### Auth modes (all configurable)
 
@@ -151,7 +162,8 @@ provisioning settings, visitor_data, updated. The `yt_config` table is dropped.
 ## Testing Strategy
 
 - InnerTube parsers: golden JSON fixtures per endpoint and renderer variant
-  (captured in Phase 0, refreshed by an `#[ignore]`d live-capture test)
+  (captured in Phase 0 into `packages/youtube/tests/fixtures/`, refreshed by
+  its `capture.sh` and an `#[ignore]`d live-capture test)
 - Format selection: table tests over captured yt-dlp `-J` fixtures
 - Extractor: fake `YtDlpRunner` covering success, a missing binary, a timeout,
   "Sign in to confirm you're not a bot", age gating, and malformed JSON

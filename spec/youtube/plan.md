@@ -8,9 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🔴 **Not Started** - Specification phase (blocked on `spec/media/` Phases 1–6)
+**Current Status:** 🟡 **In Progress** - Phases 0 and 1 complete; Phase 2 onward
+build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~0% complete
+**Completion Estimate:** ~10% complete
 
 ## Status Legend
 
@@ -58,20 +59,155 @@ play, library and favorites, and download, all with audio-only presentation.
   favorites (with account sync when signed in), and download (audio-only
   extraction). Presentation is audio-only.
 
-## Phase 0: Spikes and Fixtures 🔴 **NOT STARTED**
+## Phase 0: Spikes and Fixtures ✅ **COMPLETE**
 
-- [ ] Capture InnerTube fixtures (WEB client): search (all/video/channel/playlist
+- [x] Capture InnerTube fixtures (WEB client): search (all/video/channel/playlist
       filters plus continuation), browse channel (home, videos, playlists tabs
       plus continuation), browse playlist (plus continuation), next, player
       (metadata), and authenticated library/guide. Store under
       `packages/youtube/tests/fixtures/innertube/`.
-- [ ] Capture `yt-dlp -J` fixtures: normal, age-restricted, live, premiere,
+    - PROOF: 30 files in `packages/youtube/tests/fixtures/innertube/`:
+      `search_{all,videos,channels,playlists}.json` and their
+      `_continuation.json`, `search_live.json`,
+      `browse_channel_{home,videos,playlists}.json`,
+      `browse_channel_{videos,playlists}_continuation.json` (the playlists one
+      is a last page, no token), `browse_playlist.json` (+ `_continuation`),
+      `next.json`, `next_playlist.json`, `player.json` (OK) plus
+      `player_{reload_required,age_restricted,members_only,region_locked,live,upcoming}.json`,
+      `guide_anonymous.json`, and the anonymous account feeds
+      `browse_{library,subscriptions,liked,playlist_aggregation}_anonymous.json`.
+    - PROOF: `packages/youtube/tests/fixtures/capture.sh` reproduces them
+      (`scrub.py` scrubs visitorData and the public IP, empties ad payloads,
+      and cuts long item lists, keeping every renderer kind and the
+      continuation item); `README.md` lists every file, its request, and what
+      it shows.
+    - Deviation: the **authenticated** library and guide fixtures are not
+      captured. No account cookies were available for this phase. README
+      "Authenticated fixtures (to be captured)" lists the six files, their
+      requests, and the shapes Phase 3 parses them as (derived from the public
+      shapes they share: `VLLL`/`VLWL` are playlist browses, `FEchannels` is a
+      `channelRenderer` shelf, `FEplaylist_aggregation` is a rich grid of
+      playlist `lockupViewModel`s, the signed-in guide adds
+      `guideSubscriptionsSectionRenderer`). The anonymous responses to the same
+      requests are captured, so "not signed in" handling is fixture-tested.
+- [x] Capture `yt-dlp -J` fixtures: normal, age-restricted, live, premiere,
       members-only, bot-check error, and region-locked
-- [ ] Measure: URL lifetime, IP binding, Range behavior, throttling (chunk size
+    - PROOF: `packages/youtube/tests/fixtures/ytdlp/` with `cases.json`
+      (video id, exit code, stdout or stderr file per case): `normal`,
+      `short`, `age_restricted_embeddable`, `audio_only_hls`, `smpte_bars`,
+      `live` (exit 0, JSON) and `age_restricted`, `upcoming`, `members_only`,
+      `region_locked`, `removed`, `not_found`, `bot_check` (exit 1, stderr).
+      Captured with yt-dlp 2026.11.23 (`ytdlp_fixtures.py` scrubs the IP and
+      empties `automatic_captions`).
+    - Deviation: `bot_check.stderr` is **synthesized**: YouTube never
+      bot-checked the capturing IP. It is the captured `age_restricted.stderr`
+      with YouTube's "Sign in to confirm you’re not a bot." reason, which
+      yt-dlp formats the same way (`cases.json` marks it `"captured": false`).
+    - Note: `upcoming` is a scheduled live stream; a premiere fails with the
+      same "This live event will begin in …" error.
+    - Note: age-restricted videos split in two. Embeddable ones
+      (`HtVdAasjOgU`) extract anonymously with `age_limit: 18` and
+      `availability: needs_auth`; others (`Tq92D6wQ1mg`) fail with "Sign in to
+      confirm your age". The provider has to handle both.
+- [x] Measure: URL lifetime, IP binding, Range behavior, throttling (chunk size
       that avoids it), and yt-dlp resolve latency. Record the numbers here.
-- [ ] Verify Opus/WebM and AAC/MP4 (itag 251/140) decode and seek through the
+    - PROOF: "Phase 0 measurements" below.
+- [x] Verify Opus/WebM and AAC/MP4 (itag 251/140) decode and seek through the
       audio pipeline over `HttpRangeSource`. Reuses the `spec/media/` Phase 0
       spike.
+    - PROOF: `packages/audio_decoder/tests/youtube_formats.rs` (4 tests,
+      `cargo test -p moosicbox_audio_decoder --features opus,aac --test
+      youtube_formats`) over the real googlevideo bytes in
+      `packages/youtube/tests/fixtures/media/`, served by a fetcher that
+      answers ranges like googlevideo: itag 140 decodes in full (340 992
+      frames, FFmpeg's count), seeks to the exact frame, and seeks back across
+      fragments with a new range request at the sample's byte offset
+      (1 137 664 frames, landing at 220 500 for 5 s); itag 251 is still
+      rejected by `moosicbox_opus` ("Opus channel positions do not match
+      header", the spec/media Phase 0 finding).
+    - Experiment (not committed; spec/media Phase 2 owns the fix): with
+      `opus_channel_order` accepting `Channels::Discrete(n)` when `n` is the
+      head's channel count, real itag 251 decodes over `HttpRangeSource`
+      (150 s video: 7 205 760 frames; FFmpeg trims pre-skip and padding to
+      7 204 502) and seeks with range requests found through the WebM Cues.
+      Two findings for spec/media Phase 2 and Phase 9 below.
+    - spec/media Phase 2 flips `itag_251_is_rejected_by_the_opus_decoder` into
+      a decode and seek test, like `video_containers.rs`.
+
+### Phase 0 measurements
+
+Captured 2026-12-06 from one US residential IPv4 address (no IPv6), WEB
+client `2.20261203.03.00`.
+
+**yt-dlp version matters.** nixpkgs' registry pin, yt-dlp **2026.06.09**,
+still extracts (`-J` exits 0 with plausible formats, `c=ANDROID_VR` URLs), but
+googlevideo then serves only about the first minute: itag 251 bytes up to
+~1.09 MB (~66 s of audio) and itag 137 up to ~14 MiB (~58 s); every range
+beyond that, and yt-dlp's own download, gets `403`. **2026.11.23** (nixos
+unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
+
+- `-J` succeeding doesn't prove the extractor is current. Phase 4/9: a `403`
+  that survives one re-resolve is reported as "extractor possibly outdated"
+  (`ExtractError::Outdated` surfaced in `/youtube/status`), not retried
+  forever.
+- Phase 5: the flake must not take yt-dlp from an old nixpkgs pin, and
+  `Managed` with auto-update is the robust choice.
+- yt-dlp needs a JavaScript runtime for YouTube's signature and `n`
+  challenges (nixpkgs wraps it with Deno and `yt-dlp-ejs`). Phase 5's managed
+  download must check for (or provide) one, and `status()` reports it missing.
+
+| What | Measured |
+| --- | --- |
+| URL lifetime | `expire` = issue time + 21 600 s (6 h) on every format; `streamingData.expiresInSeconds` is 21 540. A URL still served full ranges 29 min after issue. Changing `expire` by 1 → `403`. |
+| IP binding | Every URL carries `ip=<resolver's IPv4>` and lists it in `sparams`; changing it → `403`. A second egress IP wasn't available, so cross-IP use wasn't tried directly; the signature covers it, and Y5 (server proxies) stands. Removing `n` → `403`. |
+| Range | `Range: bytes=a-b` → `206` with `Content-Range: bytes a-b/len`; open-ended `bytes=a-` → `206`; past the end → `416` with `Content-Range: bytes */len`; no `Range` → `200`. The `&range=a-b` query parameter → `200` with just those bytes. `HEAD` → `200` with `Content-Length` (it was `403` for the outdated version's URLs). A blank `User-Agent` works; yt-dlp's `http_headers` aren't required. |
+| Throttling | A request for at most ~11 MiB arrives at full speed (11 MiB: 0.28 s, ~40 MB/s; 1 MiB: 0.15 s). Anything larger (12 MiB, 16, 20, 30, open-ended, or no `Range`) is paced at ~2× the format's bitrate: ~500 KB/s for itag 137 (250 KB/s), ~33 KB/s for the whole 2.4 MB itag 251 without `Range` (75 s). Ranged requests of ≤ 10 MiB are never throttled; yt-dlp reports `downloader_options.http_chunk_size` = 10 485 760. **Phase 9 chunk size: 10 MiB bounded ranges.** |
+| yt-dlp resolve latency | 2026.11.23, `-J`: 3.65–3.95 s for a VOD (3 runs, includes the JS challenge), 3.4 s for a 19 s video, 2.7 s live, 2.3–3.2 s for error cases. 2026.06.09: 2.5–2.7 s (no JS challenge). |
+| InnerTube latency | 0.06–0.9 s per call (search 0.6–0.9 s, browse 0.2–0.7 s, player 0.1–0.3 s). No `429` in ~80 anonymous calls over ~40 minutes. |
+
+**Findings for later phases:**
+
+- **WEB `player` is metadata-only.** With a `signatureTimestamp` it returns
+  `OK` with `streamingData`, but no format has a `url` or `signatureCipher`,
+  only `serverAbrStreamingUrl` (SABR). Without one it is `UNPLAYABLE` "The
+  page needs to be reloaded." with full `videoDetails`. Phase 3's `player`
+  call is for metadata either way; streams come from the extractor (Y1).
+- **Renderers moved to view models** (Phase 3): playlist items (browse and
+  search), channel videos (`richItemRenderer` → `lockupViewModel`), channel
+  playlists, and related videos are all `lockupViewModel`. There are no
+  `playlistRenderer` or `playlistVideoRenderer` items in any capture.
+  Playlist continuations are `continuationItemViewModel` with the token at
+  `continuationCommand.innertubeCommand.continuationCommand.token`; search
+  and channel tabs still use `continuationItemRenderer`. Search continuations
+  arrive in `onResponseReceivedCommands`, browse continuations in
+  `onResponseReceivedActions`. Region locks show as "Video unavailable" with
+  `availableCountries` lacking the client's country.
+- **`HttpRangeSource` only makes open-ended requests** (`bytes=N-`). Against
+  googlevideo that is throttled to ~2× real time for any format over
+  ~11 MiB (a long video's audio, any video format). Phase 9 needs a fetcher
+  that requests bounded ≤ 10 MiB ranges back to back.
+- **WebM seeks are Cue-accurate, not frame-accurate** (spec/media Phase 2,
+  Phase 9): with the Opus experiment above, a seek to 30 s in itag 251
+  reported landing at 30 s but decoded from ~20 s (the Cue point before it),
+  and a seek to 2 s in the short fixture decoded from the start. The demuxer
+  or decoder has to discard packets before the target. MP4 seeks were exact.
+- **A seek past the end fails the pipeline** ("requested seek timestamp is
+  out-of-range for stream", both formats), and a further seek on the failed
+  pipeline never resolves. Phase 9 clamps seeks to the known duration; the
+  hang belongs to the pipeline's seek handling.
+- yt-dlp's default `FixupM4a` remuxes DASH `.m4a`; the fixtures and the
+  server's passthrough use the raw bytes (`--fixup never`).
+
+#### Phase 0 Verification Checklist
+
+- [x] Fixtures committed under `packages/youtube/tests/fixtures/`
+      (`innertube/`, `ytdlp/`, `media/`, `README.md`, `capture.sh`)
+- [x] Measurements recorded above
+- [x] `cargo fmt`
+- [x] `cargo clippy -p moosicbox_audio_decoder --all-targets --features opus,aac,fail-on-warnings -- -D warnings`
+      Clean.
+- [x] `cargo test -p moosicbox_audio_decoder --features opus,aac --test youtube_formats --test video_containers --test remote_decode`
+      4 + 5 + 3 tests pass.
 
 ## Phase 1: Remove `packages/yt` ✅ **COMPLETE**
 
@@ -214,6 +350,7 @@ play, library and favorites, and download, all with audio-only presentation.
 - [ ] Format selection (pure fn) per `MediaQualityRequest` and the
       preferred-format setting
 - [ ] Resolved-stream cache honoring `expires_at`, and invalidation on 403
+      (a 403 that survives one re-resolve is `ExtractError::Outdated`, Phase 0)
 - [ ] Tests: fixture-driven selection table, error classification, cache
       expiry under simulated time
 
@@ -229,6 +366,9 @@ play, library and favorites, and download, all with audio-only presentation.
 - [ ] Managed: platform asset selection, download via `switchy_http`,
       `SHA2-256SUMS` verification, atomic swap, version probe
       (`--version`), and a background update task
+      (Phase 0: also check for a JavaScript runtime yt-dlp can use, and keep
+      the flake's yt-dlp current; an old one extracts URLs that `403` after
+      about a minute)
 - [ ] Nix: add `yt-dlp` to the flake devShell and wrap the server package's PATH
 - [ ] `/youtube/status` (extractor availability, version, auth state) and
       `/youtube/provisioning` (get and set)
