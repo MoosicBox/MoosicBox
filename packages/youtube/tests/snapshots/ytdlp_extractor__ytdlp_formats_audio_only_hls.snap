@@ -1,0 +1,16 @@
+---
+source: packages/youtube/tests/ytdlp_extractor.rs
+expression: format_rows(& video)
+---
+[
+  "233 itag=233 Hls MP4 | audio: UNKNOWN 0Hz 0ch 0bps | video: - | size=None chunk=None lang=None/None",
+  "234 itag=234 Hls MP4 | audio: UNKNOWN 0Hz 0ch 0bps | video: - | size=None chunk=None lang=None/None",
+  "139 itag=139 Https MP4 | audio: AAC 22050Hz 2ch 49590bps | video: - | size=Some(48363) chunk=Some(10485760) lang=None/Some(-1)",
+  "140 itag=140 Https MP4 | audio: AAC 44100Hz 2ch 130282bps | video: - | size=Some(125918) chunk=Some(10485760) lang=None/Some(-1)",
+  "251 itag=251 Https WEBM | audio: OPUS 48000Hz 2ch 126136bps | video: - | size=Some(121422) chunk=Some(10485760) lang=None/Some(-1)",
+  "269 itag=269 Hls MP4 | audio: - | video: H264 218x144@25 178717bps | size=None chunk=None lang=None/None",
+  "160 itag=160 Https MP4 | audio: - | video: H264 218x144@25 93831bps | size=Some(90078) chunk=Some(10485760) lang=None/Some(-1)",
+  "229 itag=229 Hls MP4 | audio: - | video: H264 360x238@25 486230bps | size=None chunk=None lang=None/None",
+  "133 itag=133 Https MP4 | audio: - | video: H264 360x238@25 266492bps | size=Some(255833) chunk=Some(10485760) lang=None/Some(-1)",
+  "18 itag=18 Https MP4 | audio: AAC 44100Hz 1ch 0bps | video: H264 360x238@25 0bps | size=Some(324549) chunk=Some(10485760) lang=None/Some(-1)"
+]

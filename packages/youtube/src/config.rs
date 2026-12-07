@@ -5,7 +5,7 @@
 //!
 //! 1. the config file's `services.youtube` object, passed in by the caller
 //! 2. the environment, `YOUTUBE_*` variables ([`env_layer`])
-//! 3. the profile database ([`crate::db::get_youtube_settings`])
+//! 3. the profile database (`crate::db::get_youtube_settings`)
 
 use moosicbox_youtube_models::config::{YoutubeConfig, YoutubeConfigError, YoutubeConfigLayer};
 

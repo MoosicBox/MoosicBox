@@ -1,0 +1,31 @@
+---
+source: packages/youtube/tests/ytdlp_extractor.rs
+expression: format_rows(& video)
+---
+[
+  "233 itag=233 Hls MP4 | audio: UNKNOWN 0Hz 0ch 0bps | video: - | size=None chunk=None lang=None/None",
+  "234 itag=234 Hls MP4 | audio: UNKNOWN 0Hz 0ch 0bps | video: - | size=None chunk=None lang=None/None",
+  "139-drc itag=139 Https MP4 | audio: AAC 22050Hz 2ch 49127bps | video: - | size=Some(117495) chunk=Some(10485760) lang=None/Some(-1) DRC",
+  "249-drc itag=249 Https WEBM | audio: OPUS 48000Hz 2ch 50012bps | video: - | size=Some(118912) chunk=Some(10485760) lang=None/Some(-1) DRC",
+  "250-drc itag=250 Https WEBM | audio: OPUS 48000Hz 2ch 63755bps | video: - | size=Some(151586) chunk=Some(10485760) lang=None/Some(-1) DRC",
+  "139 itag=139 Https MP4 | audio: AAC 22050Hz 2ch 49140bps | video: - | size=Some(117526) chunk=Some(10485760) lang=None/Some(-1)",
+  "249 itag=249 Https WEBM | audio: OPUS 48000Hz 2ch 47356bps | video: - | size=Some(112596) chunk=Some(10485760) lang=None/Some(-1)",
+  "250 itag=250 Https WEBM | audio: OPUS 48000Hz 2ch 60478bps | video: - | size=Some(143795) chunk=Some(10485760) lang=None/Some(-1)",
+  "140-drc itag=140 Https MP4 | audio: AAC 44100Hz 2ch 129757bps | video: - | size=Some(309197) chunk=Some(10485760) lang=None/Some(-1) DRC",
+  "251-drc itag=251 Https WEBM | audio: OPUS 48000Hz 2ch 107429bps | video: - | size=Some(255427) chunk=Some(10485760) lang=None/Some(-1) DRC",
+  "140 itag=140 Https MP4 | audio: AAC 44100Hz 2ch 129796bps | video: - | size=Some(309288) chunk=Some(10485760) lang=None/Some(-1)",
+  "251 itag=251 Https WEBM | audio: OPUS 48000Hz 2ch 106064bps | video: - | size=Some(252182) chunk=Some(10485760) lang=None/Some(-1)",
+  "269 itag=269 Hls MP4 | audio: - | video: H264 192x144@15 139566bps | size=None chunk=None lang=None/None",
+  "160 itag=160 Https MP4 | audio: - | video: H264 192x144@15 82513bps | size=Some(195278) chunk=Some(10485760) lang=None/Some(-1)",
+  "602 itag=602 Hls MP4 | audio: - | video: VP9 192x144@15 75112bps | size=None chunk=None lang=None/None",
+  "603 itag=603 Hls MP4 | audio: - | video: VP9 192x144@15 137995bps | size=None chunk=None lang=None/None",
+  "278 itag=278 Https WEBM | audio: - | video: VP9 192x144@15 78293bps | size=Some(185292) chunk=Some(10485760) lang=None/Some(-1)",
+  "229 itag=229 Hls MP4 | audio: - | video: H264 320x240@15 245113bps | size=None chunk=None lang=None/None",
+  "230 itag=230 Hls MP4 | audio: - | video: H264 320x240@15 294965bps | size=None chunk=None lang=None/None",
+  "134 itag=134 Https MP4 | audio: - | video: H264 320x240@15 136218bps | size=Some(322379) chunk=Some(10485760) lang=None/Some(-1)",
+  "133 itag=133 Https MP4 | audio: - | video: H264 320x240@15 182995bps | size=Some(433081) chunk=Some(10485760) lang=None/Some(-1)",
+  "18 itag=18 Https MP4 | audio: AAC 44100Hz 2ch 0bps | video: H264 320x240@15 0bps | size=None chunk=Some(10485760) lang=None/Some(-1)",
+  "604 itag=604 Hls MP4 | audio: - | video: VP9 320x240@15 198586bps | size=None chunk=None lang=None/None",
+  "242 itag=242 Https WEBM | audio: - | video: VP9 320x240@15 123838bps | size=Some(293080) chunk=Some(10485760) lang=None/Some(-1)",
+  "395 itag=395 Https MP4 | audio: - | video: AV1 320x240@15 94556bps | size=Some(223779) chunk=Some(10485760) lang=None/Some(-1)"
+]

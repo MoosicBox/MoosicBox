@@ -13,12 +13,21 @@
 //! and a signed-in account's feeds, with continuation paging mapped onto
 //! `moosicbox_paging` and configurable request pacing.
 //!
+//! # Streams
+//!
+//! [`extract::StreamExtractor`] resolves a video into its formats (yt-dlp
+//! first: `extract::ytdlp`, behind the `ytdlp` feature),
+//! [`extract::select_format`] picks the one to play for a
+//! `MediaQualityRequest`, and [`extract::StreamCache`] keeps extractions
+//! until their URLs expire and re-extracts once when googlevideo answers
+//! `403`.
+//!
 //! # Configuration
 //!
 //! Settings ([`YoutubeConfig`]) layer the config file, the environment
 //! ([`config::env_layer`], `YOUTUBE_*` variables), and the profile database
-//! ([`db`], the `youtube_config` table), later layers winning field by field.
-//! [`config::load_config`] reads and merges all three.
+//! (`db`, the `youtube_config` table), later layers winning field by field.
+//! `config::load_config` reads and merges all three.
 //!
 //! # Features
 //!
@@ -38,15 +47,13 @@ use moosicbox_music_models::ApiSource;
 pub use moosicbox_youtube_models as models;
 pub use moosicbox_youtube_models::config::{YoutubeConfig, YoutubeConfigLayer};
 
-/// Loading the provider's settings from the config file, the environment, and
-/// the database.
 pub mod config;
 
-/// Persistence of settings and credentials in the profile database.
 #[cfg(feature = "db")]
 pub mod db;
 
-/// The native `InnerTube` client.
+pub mod extract;
+
 pub mod innertube;
 
 /// The API source of `YouTube` videos, channels, and playlists: id `Youtube`,

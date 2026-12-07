@@ -12799,6 +12799,7 @@ dependencies = [
  "log 0.4.34",
  "moosicbox_date_utils",
  "moosicbox_json_utils",
+ "moosicbox_media_models",
  "moosicbox_music_models",
  "moosicbox_paging",
  "moosicbox_schema",
@@ -12815,6 +12816,7 @@ dependencies = [
  "switchy_env",
  "switchy_http",
  "switchy_time",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
 ]

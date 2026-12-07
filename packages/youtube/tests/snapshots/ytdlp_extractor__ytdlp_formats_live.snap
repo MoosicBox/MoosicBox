@@ -1,0 +1,14 @@
+---
+source: packages/youtube/tests/ytdlp_extractor.rs
+expression: format_rows(& video)
+---
+[
+  "233 itag=233 Hls MP4 | audio: UNKNOWN 0Hz 0ch 0bps | video: - | size=None chunk=None lang=None/None",
+  "234 itag=234 Hls MP4 | audio: UNKNOWN 0Hz 0ch 0bps | video: - | size=None chunk=None lang=None/None",
+  "269 itag=269 Hls MP4 | audio: - | video: H264 256x144@15 290288bps | size=None chunk=None lang=None/None",
+  "229 itag=229 Hls MP4 | audio: - | video: H264 426x240@30 546239bps | size=None chunk=None lang=None/None",
+  "230 itag=230 Hls MP4 | audio: - | video: H264 640x360@30 1209862bps | size=None chunk=None lang=None/None",
+  "231 itag=231 Hls MP4 | audio: - | video: H264 854x480@30 1568726bps | size=None chunk=None lang=None/None",
+  "232 itag=232 Hls MP4 | audio: - | video: H264 1280x720@30 2969452bps | size=None chunk=None lang=None/None",
+  "270 itag=270 Hls MP4 | audio: - | video: H264 1920x1080@30 5420722bps | size=None chunk=None lang=None/None"
+]

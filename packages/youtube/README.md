@@ -23,8 +23,20 @@ YouTube, played as audio.
   persisted (`innertube::visitor`). `innertube::convert` maps the results
   onto `moosicbox_video_models`.
 
-The yt-dlp stream extractor and the `VideoApi` implementation follow; see
-`spec/youtube/plan.md`.
+- **Streams** (`extract`): the `StreamExtractor` trait resolves a video id
+  into its formats (`ExtractedVideo`, each format a
+  `moosicbox_media_models::StreamFormat` with its URL, headers, size, and
+  expiry). `extract::ytdlp::YtDlpExtractor` runs `yt-dlp -J` with a timeout
+  and a bound on concurrent runs, passes cookies (a private temporary copy
+  per run, or `--cookies-from-browser`), the PO token, and player clients,
+  and classifies failures (`ExtractError`: not found, bot check, age
+  restricted, unavailable, outdated, timeout, …). `extract::select_format`
+  picks the format to play for a `MediaQualityRequest` and the preferred
+  audio format, and `extract::StreamCache` keeps extractions until shortly
+  before their URLs expire, re-extracting once on a googlevideo `403` before
+  reporting the extractor outdated.
+
+The `VideoApi` implementation follows; see `spec/youtube/plan.md`.
 
 ## Features
 
@@ -69,5 +81,31 @@ for item in page.items() {
 }
 ```
 
-The live tests (`tests/innertube_live.rs`) run against YouTube:
-`cargo test -p moosicbox_youtube --test innertube_live -- --ignored`.
+```rust,ignore
+use std::sync::Arc;
+
+use moosicbox_media_models::{AudioQualityTier, MediaQualityRequest};
+use moosicbox_youtube::extract::{
+    ExtractContext, StreamCache, select_format,
+    ytdlp::{ProcessYtDlpRunner, YtDlpExtractor},
+};
+
+let extractor = YtDlpExtractor::with_config(
+    Arc::new(ProcessYtDlpRunner::system()),
+    &config.extraction,
+);
+let cache = StreamCache::new(Arc::new(extractor));
+
+let video = cache
+    .resolve("SkVqJ1SGeL0", &ExtractContext::from_config(&config))
+    .await?;
+let format = select_format(
+    &video.formats,
+    MediaQualityRequest::audio_only(AudioQualityTier::Highest),
+    config.preferred_audio_format,
+);
+```
+
+The live tests run against YouTube (the yt-dlp ones need a current yt-dlp
+with a JavaScript runtime on the `PATH`):
+`cargo test -p moosicbox_youtube --test innertube_live --test ytdlp_live -- --ignored`.

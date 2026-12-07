@@ -3,7 +3,7 @@
 //! `YouTube` renders every list as a tree of "renderers" (`videoRenderer`,
 //! `channelRenderer`, …) and, increasingly, "view models"
 //! (`lockupViewModel`), nested in containers (`sectionListRenderer`,
-//! `richGridRenderer`, shelves). [`collect_items`] walks the containers it
+//! `richGridRenderer`, shelves). `collect_items` walks the containers it
 //! knows and maps the item kinds it knows. Anything else (ads, Shorts
 //! shelves, posts, renderers `YouTube` adds later) is skipped with a debug
 //! log: an unknown renderer costs an item, never the page.
