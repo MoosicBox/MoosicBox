@@ -63,10 +63,10 @@ async fn section(outcome: Outcome) -> Result<Content, RouteError> {
         }
     };
     // A profile without a provider has no sync
-    let sync = match send(CLIENT.get(&format!("{host}/youtube/sync"))).await? {
-        Ok(body) => serde_json::from_str::<SyncStatus>(&body).ok(),
-        Err(_) => None,
-    };
+    let sync = send(CLIENT.get(&format!("{host}/youtube/sync")))
+        .await?
+        .ok()
+        .and_then(|body| serde_json::from_str::<SyncStatus>(&body).ok());
     let (message, error) = match &outcome {
         Outcome::Quiet => (None, None),
         Outcome::Done(message) => (Some(message.as_str()), None),
@@ -294,10 +294,10 @@ pub async fn update_route(req: RouteRequest) -> Result<Content, RouteError> {
     let host = server_host().await?;
     let result = send(CLIENT.post(&format!("{host}/youtube/provisioning/update"))).await?;
     section(match result {
-        Ok(body) => match serde_json::from_str::<UpdateOutcome>(&body) {
-            Ok(outcome) => Outcome::Done(update_outcome_message(&outcome)),
-            Err(_) => Outcome::Done("Checked for a new yt-dlp".to_string()),
-        },
+        Ok(body) => Outcome::Done(serde_json::from_str::<UpdateOutcome>(&body).map_or_else(
+            |_| "Checked for a new yt-dlp".to_string(),
+            |outcome| update_outcome_message(&outcome),
+        )),
         Err(error) => Outcome::Failed(error),
     })
     .await
@@ -316,10 +316,10 @@ pub async fn sync_route(req: RouteRequest) -> Result<Content, RouteError> {
     let host = server_host().await?;
     let result = send(CLIENT.post(&format!("{host}/youtube/sync"))).await?;
     section(match result {
-        Ok(body) => match serde_json::from_str::<SyncReport>(&body) {
-            Ok(report) => Outcome::Done(sync_report_message(&report)),
-            Err(_) => Outcome::Done("Synced".to_string()),
-        },
+        Ok(body) => Outcome::Done(serde_json::from_str::<SyncReport>(&body).map_or_else(
+            |_| "Synced".to_string(),
+            |report| sync_report_message(&report),
+        )),
         Err(error) => Outcome::Failed(error),
     })
     .await

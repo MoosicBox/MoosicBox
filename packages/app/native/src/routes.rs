@@ -2787,7 +2787,7 @@ pub async fn settings_music_api_settings_route(req: RouteRequest) -> Result<Cont
 /// # Errors
 ///
 /// * [`RouteError::Reqwest`] if the request to the server fails
-pub(crate) async fn music_api_settings_content() -> Result<Content, RouteError> {
+pub async fn music_api_settings_content() -> Result<Content, RouteError> {
     let state = convert_state(&STATE).await;
     Ok(music_api_settings_response(
         settings_music_api_settings_markup(&state).await?,
@@ -3547,7 +3547,12 @@ async fn search_api_source(
         .map_err(SearchError::Render)
 }
 
-/// Handles downloading an album (`albumId`) or a track (`trackId`).
+/// How many videos one download request queues, so a long playlist's ids
+/// don't make one overlong URL.
+const VIDEO_DOWNLOAD_BATCH: usize = 50;
+
+/// Handles downloading an album (`albumId`), a track (`trackId`), a video
+/// (`videoId`), or every video of a video playlist (`videoPlaylistId`).
 ///
 /// # Errors
 ///
@@ -3572,7 +3577,10 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
 
     let album_id = req.query.get("albumId").map(String::as_str);
     let track_id = req.query.get("trackId").map(String::as_str);
-    if album_id.is_none() && track_id.is_none() {
+    let video_id = req.query.get("videoId").map(String::as_str);
+    let video_playlist_id = req.query.get("videoPlaylistId");
+    if album_id.is_none() && track_id.is_none() && video_id.is_none() && video_playlist_id.is_none()
+    {
         return Err(RouteError::MissingQueryParam("albumId"));
     }
 
@@ -3590,20 +3598,35 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
         None => None,
     };
 
-    let response = CLIENT
-        .post(&format!("{host}/downloader/download"))
-        .query_param_opt("albumId", album_id)
-        .query_param_opt("trackId", track_id)
-        .query_param_opt("locationId", location_id.as_deref())
-        .query_param("source", source.as_ref())
-        .for_server()
-        .send()
-        .await?;
+    let request = || {
+        CLIENT
+            .post(&format!("{host}/downloader/download"))
+            .query_param_opt("locationId", location_id.as_deref())
+            .query_param("source", source.as_ref())
+    };
 
-    if !response.status().is_success() {
-        let message = format!("Error: {} {}", response.status(), response.text().await?);
-        log::error!("{message}");
-        return Err(RouteError::RouteFailed(message.into()));
+    if let Some(playlist_id) = video_playlist_id {
+        let playlist_id = moosicbox_music_models::id::Id::try_from_str(playlist_id, &source)?;
+        let videos = crate::videos::fetch_video_playlist_videos(&source, &playlist_id).await?;
+        // Comma-separated, never ranges: a video id may hold a `-`
+        for batch in videos.chunks(VIDEO_DOWNLOAD_BATCH) {
+            let ids = batch
+                .iter()
+                .map(|video| video.video_id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            server_ok(request().query_param("videoIds", &ids)).await?;
+        }
+    }
+
+    if album_id.is_some() || track_id.is_some() || video_id.is_some() {
+        server_ok(
+            request()
+                .query_param_opt("albumId", album_id)
+                .query_param_opt("trackId", track_id)
+                .query_param_opt("videoId", video_id),
+        )
+        .await?;
     }
 
     Ok(())

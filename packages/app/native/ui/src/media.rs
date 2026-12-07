@@ -35,13 +35,14 @@ pub fn video_playlist_page_url(playlist_id: &Id, source: &ApiSource) -> String {
 }
 
 /// The URL of the route that describes the quality of the stream a video
-/// plays from, like "YouTube Opus 160k".
+/// plays from, like "`YouTube` Opus 160k".
 pub const VIDEO_QUALITY_URL: &str = "/video-quality";
 
 /// The URL of the route that describes the quality of the stream `video`
-/// plays from ([`VIDEO_QUALITY_URL`]): the video by its `videoId` and the
-/// `source` it plays from, with the `origin` source its stream comes from
-/// unless it's a local file.
+/// plays from ([`VIDEO_QUALITY_URL`]).
+///
+/// It names the video by its `videoId` and the `source` it plays from, with
+/// the `origin` source its stream comes from unless it's a local file.
 #[must_use]
 pub fn video_quality_url(video: &ApiVideo) -> String {
     let origin = match &video.source {
@@ -55,7 +56,7 @@ pub fn video_quality_url(video: &ApiVideo) -> String {
     )
 }
 
-/// Renders what a video plays as, `quality` (like "YouTube Opus 160k"), or
+/// Renders what a video plays as, `quality` (like "`YouTube` Opus 160k"), or
 /// just that it's a video when that isn't known.
 #[must_use]
 pub fn video_quality(quality: Option<&str>) -> Containers {
@@ -65,10 +66,12 @@ pub fn video_quality(quality: Option<&str>) -> Containers {
     }
 }
 
-/// The source `video` comes from and its id there: its own for a video from
-/// a source, the one it was added from for a library video, and none for a
-/// video that is a local file (a downloaded one). That's where it's
-/// downloaded from.
+/// The source `video` comes from and its id there, where it's downloaded
+/// from.
+///
+/// It's its own for a video from a source, the one it was added from for a
+/// library video, and none for a video that is a local file (a downloaded
+/// one).
 #[must_use]
 pub fn video_origin(video: &ApiVideo) -> Option<(ApiSource, Id)> {
     if !video.api_source.is_library() {

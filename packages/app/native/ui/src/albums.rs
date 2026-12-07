@@ -358,21 +358,31 @@ pub fn album_layout(
     }
 }
 
-/// Renders the table of an album's tracks or a playlist's videos: the
-/// number, the title, the `creator` (the artist, the channel), the time and
-/// the actions, over the rows of `body`.
+/// Renders the table of an album's tracks: the number, the title, the
+/// `creator` (the artist), the time and the actions, over the rows of
+/// `body`.
 #[must_use]
 pub fn media_table(creator: &str, body: &Containers) -> Containers {
+    media_table_with_columns(&["#", "Title", creator, "Time", ""], body)
+}
+
+/// Renders a table of tracks or videos headed by `columns` (an empty one,
+/// like the actions', has no heading), over the rows of `body`: like an
+/// album's, with whatever columns the items have.
+#[must_use]
+pub fn media_table_with_columns(columns: &[&str], body: &Containers) -> Containers {
     container! {
         div overflow-x=auto {
             table width=100% {
                 thead {
                     tr {
-                        th padding-x=10 height=50 text-align=start { "#" }
-                        th padding-x=10 height=50 text-align=start { "Title" }
-                        th padding-x=10 height=50 text-align=start { (creator) }
-                        th padding-x=10 height=50 text-align=start { "Time" }
-                        th padding-x=10 height=50 {}
+                        @for column in columns {
+                            @if column.is_empty() {
+                                th padding-x=10 height=50 {}
+                            } @else {
+                                th padding-x=10 height=50 text-align=start { (*column) }
+                            }
+                        }
                     }
                 }
                 tbody {

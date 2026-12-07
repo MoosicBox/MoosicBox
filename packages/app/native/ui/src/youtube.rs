@@ -17,7 +17,7 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
 
 use hyperchad::template::{Containers, container};
 use moosicbox_date_utils::chrono::DateTime;
@@ -349,10 +349,10 @@ pub fn sync_report_message(report: &SyncReport) -> String {
         count(report.playlists.added, "playlist", "playlists"),
     );
     if removed > 0 {
-        message.push_str(&format!("; removed {removed} the account dropped"));
+        let _ = write!(message, "; removed {removed} the account dropped");
     }
     if failed > 0 {
-        message.push_str(&format!("; {failed} couldn't be added"));
+        let _ = write!(message, "; {failed} couldn't be added");
     }
     message
 }

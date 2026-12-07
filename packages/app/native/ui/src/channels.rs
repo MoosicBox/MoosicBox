@@ -2,8 +2,10 @@
 //!
 //! A channel is a video source's "artist": its page is laid out like an
 //! artist's ([`crate::artists::artist_layout`]), with its avatar as the cover,
-//! buttons to play, shuffle or queue its latest videos, and sections for its
-//! videos and its playlists, each loaded from the server once the page shows.
+//! buttons to play, shuffle or queue its latest videos (and to add a
+//! source's channel to the library), and sections for its videos and its
+//! playlists, each loaded from the server once the page shows, a page at a
+//! time as they scroll into view.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -12,6 +14,7 @@ use hyperchad::{
     transformer::models::LayoutOverflow,
 };
 use moosicbox_music_models::{ApiSource, id::Id};
+use moosicbox_paging::Page;
 use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
 
 use crate::{
@@ -20,27 +23,56 @@ use crate::{
     formatting::{TimeFormat as _, format_date},
     media, menus, page, public_img,
     state::State,
+    video_library::{VideoLibraryKind, video_library_button},
 };
 
 /// Edge length of a channel's videos' and playlists' cards.
 pub const CARD_SIZE: u16 = 200;
 
+/// How many videos or playlists each page of a channel's sections loads.
+pub const CHANNEL_PAGE_SIZE: u32 = 30;
+
 /// The URL of the route that renders the videos section of the channel with
-/// `channel_id` from `source`.
+/// `channel_id` from `source`: its first page.
 #[must_use]
 pub fn channel_videos_url(channel_id: &Id, source: &ApiSource) -> String {
+    channel_videos_page_url(channel_id, source, 0, CHANNEL_PAGE_SIZE)
+}
+
+/// The URL of the route that renders the page of the videos of the channel
+/// with `channel_id` from `source` at `offset`, of at most `limit` videos.
+#[must_use]
+pub fn channel_videos_page_url(
+    channel_id: &Id,
+    source: &ApiSource,
+    offset: u32,
+    limit: u32,
+) -> String {
     format!(
-        "/channels/videos?channelId={}&source={source}",
+        "/channels/videos?channelId={}&source={source}&offset={offset}&limit={limit}",
         crate::albums::encode_query_value(&channel_id.to_string()),
     )
 }
 
 /// The URL of the route that renders the playlists section of the channel
-/// with `channel_id` from `source`.
+/// with `channel_id` from `source`: its first page.
 #[must_use]
 pub fn channel_playlists_url(channel_id: &Id, source: &ApiSource) -> String {
+    channel_playlists_page_url(channel_id, source, 0, CHANNEL_PAGE_SIZE)
+}
+
+/// The URL of the route that renders the page of the playlists of the
+/// channel with `channel_id` from `source` at `offset`, of at most `limit`
+/// playlists.
+#[must_use]
+pub fn channel_playlists_page_url(
+    channel_id: &Id,
+    source: &ApiSource,
+    offset: u32,
+    limit: u32,
+) -> String {
     format!(
-        "/channels/playlists?channelId={}&source={source}",
+        "/channels/playlists?channelId={}&source={source}&offset={offset}&limit={limit}",
         crate::albums::encode_query_value(&channel_id.to_string()),
     )
 }
@@ -104,6 +136,14 @@ pub fn channel_page_content(channel: &ApiChannel) -> Containers {
             (action_button("Shuffle", public_img!("playlist.svg"), play(true)))
             (action_button("Play next", public_img!("next-button.svg"), queue(true)))
             (action_button("Add to queue", public_img!("plus.svg"), queue(false)))
+            @if !channel.api_source.is_library() {
+                (video_library_button(
+                    VideoLibraryKind::Channel,
+                    &channel.api_source,
+                    &channel.channel_id,
+                    false,
+                ))
+            }
         },
         None,
         &container! {
@@ -119,10 +159,42 @@ pub fn channel(state: &State, channel: &ApiChannel) -> Containers {
     page(state, &channel_page_content(channel))
 }
 
-/// Renders a section of cards titled `title`, in a grid like an artist's
-/// albums, or nothing when there are no cards.
-fn cards_section(title: &str, empty: bool, cards: &Containers) -> Containers {
-    if empty {
+/// Renders a page of `items`' cards, followed by a button that loads the
+/// page after it (from `next(offset, limit)`) once revealed, while there are
+/// more. The first page brings the section, titled `title`, that later
+/// pages join; a first page with nothing on it renders nothing.
+fn cards_page<T>(
+    title: &str,
+    items: &Page<T>,
+    card: impl Fn(&T) -> Containers,
+    next: impl FnOnce(u32, u32) -> String,
+) -> Containers {
+    let limit = items.limit().clamp(1, 100);
+    let offset = items
+        .offset()
+        .saturating_add(u32::try_from(items.len()).unwrap_or(u32::MAX));
+    let more = items.has_more() && !items.is_empty() && offset > items.offset();
+    let cards = container! {
+        @for item in items.iter() {
+            (card(item))
+        }
+        @if more {
+            button
+                width=(CARD_SIZE)
+                height=30
+                hx-get=(next(offset, limit))
+                hx-trigger="revealed"
+                hx-swap="this"
+            {
+                "Auto-load more / retry"
+            }
+        }
+    };
+
+    if items.offset() > 0 {
+        return cards;
+    }
+    if items.is_empty() {
         return container! {};
     }
 
@@ -143,23 +215,30 @@ fn cards_section(title: &str, empty: bool, cards: &Containers) -> Containers {
     }
 }
 
-/// Renders a channel's videos section: a card for each video, newest first.
+/// Renders a page of the videos of the channel with `channel_id` from
+/// `source`: a card for each video, newest first. The first page brings the
+/// "Videos" section; the next loads once revealed.
 #[must_use]
-pub fn channel_videos(videos: &[ApiVideo]) -> Containers {
-    cards_section(
-        "Videos",
-        videos.is_empty(),
-        &videos.iter().flat_map(video_card).collect(),
-    )
+pub fn channel_videos(channel_id: &Id, source: &ApiSource, videos: &Page<ApiVideo>) -> Containers {
+    cards_page("Videos", videos, video_card, |offset, limit| {
+        channel_videos_page_url(channel_id, source, offset, limit)
+    })
 }
 
-/// Renders a channel's playlists section: a card for each playlist.
+/// Renders a page of the playlists of the channel with `channel_id` from
+/// `source`: a card for each playlist. The first page brings the
+/// "Playlists" section; the next loads once revealed.
 #[must_use]
-pub fn channel_playlists(playlists: &[ApiVideoPlaylist]) -> Containers {
-    cards_section(
+pub fn channel_playlists(
+    channel_id: &Id,
+    source: &ApiSource,
+    playlists: &Page<ApiVideoPlaylist>,
+) -> Containers {
+    cards_page(
         "Playlists",
-        playlists.is_empty(),
-        &playlists.iter().flat_map(video_playlist_card).collect(),
+        playlists,
+        video_playlist_card,
+        |offset, limit| channel_playlists_page_url(channel_id, source, offset, limit),
     )
 }
 
@@ -254,11 +333,11 @@ mod tests {
         }
         assert!(html.contains("PlayChannel") && html.contains("QueueChannel"));
         assert!(
-            html.contains("/channels/videos?channelId=UC%201&amp;source=Library"),
+            html.contains("/channels/videos?channelId=UC%201&amp;source=Library&amp;offset=0"),
             "{html}"
         );
         assert!(
-            html.contains("/channels/playlists?channelId=UC%201&amp;source=Library"),
+            html.contains("/channels/playlists?channelId=UC%201&amp;source=Library&amp;offset=0"),
             "{html}"
         );
     }
@@ -284,29 +363,99 @@ mod tests {
         assert_eq!(subscribers(12_345_678), "12,345,678 subscribers");
     }
 
-    #[test_log::test]
-    fn videos_are_cards_that_play_them() {
-        let video = ApiVideo {
-            video_id: Id::String("v1".into()),
-            title: "A Video".into(),
+    fn page<T>(items: Vec<T>, offset: u32, has_more: bool) -> Page<T> {
+        Page::WithHasMore {
+            items,
+            offset,
+            limit: CHANNEL_PAGE_SIZE,
+            has_more,
+        }
+    }
+
+    fn chan() -> Id {
+        Id::String("UC 1".into())
+    }
+
+    fn video(id: &str) -> ApiVideo {
+        ApiVideo {
+            video_id: Id::String(id.into()),
+            title: format!("Video {id}"),
             duration: 125.0,
             channel: Some(ChannelRef {
-                id: Id::String("UC 1".into()),
+                id: chan(),
                 name: "A Channel".into(),
             }),
-            thumbnails: vec![Thumbnail::new("https://i.example/v1.jpg")],
+            published_at: moosicbox_date_utils::chrono::parse_date_time("2024-03-09").ok(),
+            thumbnails: vec![Thumbnail::new(format!("https://i.example/{id}.jpg"))],
             api_source: ApiSource::library(),
             ..ApiVideo::default()
-        };
-        let html = html(&channel_videos(&[video]));
+        }
+    }
+
+    #[test_log::test]
+    fn videos_are_cards_that_play_them() {
+        let html = html(&channel_videos(
+            &chan(),
+            &ApiSource::library(),
+            &page(vec![video("v1")], 0, false),
+        ));
 
         assert!(
-            html.contains("Videos") && html.contains("A Video"),
+            html.contains("Videos") && html.contains("Video v1"),
             "{html}"
         );
-        assert!(html.contains("2:05"), "{html}");
+        assert!(html.contains("March 09, 2024 · 2:05"), "{html}");
         assert!(html.contains("https://i.example/v1.jpg"), "{html}");
         assert!(html.contains("PlayVideos") && html.contains("ShowVideoMenu"));
+        assert!(!html.contains("revealed"), "the last page: {html}");
+    }
+
+    #[test_log::test]
+    fn a_page_with_more_loads_the_next_once_revealed() {
+        let first = html(&channel_videos(
+            &chan(),
+            &ApiSource::library(),
+            &page(vec![video("v1"), video("v2")], 0, true),
+        ));
+        assert!(first.contains("<h2>Videos</h2>"), "{first}");
+        assert!(
+            first.contains(
+                "/channels/videos?channelId=UC%201&amp;source=Library&amp;offset=2&amp;limit=30"
+            ),
+            "{first}"
+        );
+        assert!(first.contains("hx-trigger=\"revealed\""), "{first}");
+
+        // Later pages join the section: no heading of their own
+        let later = html(&channel_videos(
+            &chan(),
+            &ApiSource::library(),
+            &page(vec![video("v3")], 2, false),
+        ));
+        assert!(later.contains("Video v3"), "{later}");
+        assert!(!later.contains("<h2>"), "{later}");
+        assert!(!later.contains("revealed"), "{later}");
+
+        let playlists = html(&channel_playlists(
+            &chan(),
+            &ApiSource::library(),
+            &page(
+                vec![ApiVideoPlaylist {
+                    playlist_id: Id::String("PL1".into()),
+                    title: "A Playlist".into(),
+                    api_source: ApiSource::library(),
+                    ..ApiVideoPlaylist::default()
+                }],
+                30,
+                true,
+            ),
+        ));
+        assert!(
+            playlists.contains(
+                "/channels/playlists?channelId=UC%201&amp;source=Library&amp;offset=31&amp;limit=30"
+            ),
+            "{playlists}"
+        );
     }
 
     #[test_log::test]
@@ -318,7 +467,11 @@ mod tests {
             api_source: ApiSource::library(),
             ..ApiVideoPlaylist::default()
         };
-        let html = html(&channel_playlists(&[playlist]));
+        let html = html(&channel_playlists(
+            &chan(),
+            &ApiSource::library(),
+            &page(vec![playlist], 0, false),
+        ));
 
         assert!(html.contains("Playlists") && html.contains("A Playlist"));
         assert!(html.contains("12 videos"), "{html}");
@@ -330,7 +483,31 @@ mod tests {
 
     #[test_log::test]
     fn empty_sections_render_nothing() {
-        assert_eq!(channel_videos(&[]), vec![]);
-        assert_eq!(channel_playlists(&[]), vec![]);
+        let library = ApiSource::library();
+        assert_eq!(
+            channel_videos(&chan(), &library, &page(vec![], 0, false)),
+            vec![]
+        );
+        assert_eq!(
+            channel_playlists(&chan(), &library, &page(vec![], 0, false)),
+            vec![]
+        );
+    }
+
+    #[test_log::test]
+    fn a_source_channel_can_be_added_to_the_library() {
+        let youtube = ApiSource::register("Youtube", "YouTube");
+        let from_youtube = html(&channel_page_content(&ApiChannel {
+            api_source: youtube,
+            ..channel()
+        }));
+        assert!(
+            from_youtube.contains("/video-library?kind=CHANNEL&amp;source=Youtube&amp;id=UC%201"),
+            "{from_youtube}"
+        );
+
+        // A library channel is in it already
+        let library = html(&channel_page_content(&channel()));
+        assert!(!library.contains("/video-library"), "{library}");
     }
 }

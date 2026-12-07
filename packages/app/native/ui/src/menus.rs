@@ -22,7 +22,7 @@ use moosicbox_video_models::api::ApiVideo;
 
 use crate::{
     Action, DIALOG_ID, DialogChoice, albums, artists::artist_page_url, dialog, dialog_button,
-    hidden, media, playlists, public_img, removal::RemovedItem,
+    hidden, media, playlists, public_img, removal::RemovedItem, video_library,
 };
 
 const ICON_SIZE: u16 = 16;
@@ -116,10 +116,17 @@ pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
 }
 
 /// Renders a video's menu: play or queue it, add it to a playlist, like
-/// it, or go to its channel. `liked` is whether it's liked.
+/// it, add a source's video to the library, download it from where it comes
+/// from, or go to its channel. `liked` is whether it's liked.
 #[must_use]
 pub fn video_menu(video: &ApiVideo, liked: bool) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
+    let download = media::video_origin(video).map(|(source, id)| {
+        format!(
+            "/download?source={source}&videoId={}",
+            albums::encode_query_value(&id.to_string()),
+        )
+    });
 
     menu(
         &video.title,
@@ -133,6 +140,16 @@ pub fn video_menu(video: &ApiVideo, liked: bool) -> Containers {
             (action_item("Add to queue", public_img!("plus-white.svg"), media::queue_item(&item, false)))
             (get_item("Add to playlist", public_img!("playlist-white.svg"), &format!("/playlists/add?{}", media::item_query(video))))
             (like_item(video, liked))
+            @if !video.api_source.is_library() {
+                (post_item("Add to library", public_img!("album.svg"), &video_library::video_library_url(
+                    video_library::VideoLibraryKind::Video,
+                    &video.api_source,
+                    &video.video_id,
+                )))
+            }
+            @if let Some(download) = &download {
+                (post_item("Download", public_img!("download-white.svg"), download))
+            }
             @if let Some(url) = media::subtitle_page_url(&item) {
                 (link_item("Go to channel", public_img!("speaker-white.svg"), &url))
             }
@@ -411,6 +428,46 @@ mod tests {
             false,
         ));
         assert!(!no_channel.contains("Go to channel"), "{no_channel}");
+        // A downloaded library video is in the library, from nowhere
+        assert!(!html.contains("Add to library"), "{html}");
+        assert!(!html.contains("Download"), "{html}");
+    }
+
+    #[test_log::test]
+    fn test_a_source_video_is_added_to_the_library_and_downloaded() {
+        let youtube = ApiSource::register("Youtube", "YouTube");
+        let video = ApiVideo {
+            video_id: Id::String("a-b_c".into()),
+            title: "Clip".into(),
+            source: moosicbox_video_models::VideoSource::Api(youtube.clone()),
+            api_source: youtube.clone(),
+            ..ApiVideo::default()
+        };
+
+        let html = render(&video_menu(&video, false));
+        assert!(
+            html.contains("hx-post=\"/video-library?kind=VIDEO&amp;source=Youtube&amp;id=a-b_c\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("hx-post=\"/download?source=Youtube&amp;videoId=a-b_c\""),
+            "{html}"
+        );
+
+        // A library video added from YouTube downloads from there
+        let added = ApiVideo {
+            video_id: Id::Number(9),
+            api_source: ApiSource::library(),
+            sources: moosicbox_music_models::ApiSources::default()
+                .with_source(youtube, Id::String("a-b_c".into())),
+            ..video
+        };
+        let html = render(&video_menu(&added, false));
+        assert!(!html.contains("Add to library"), "{html}");
+        assert!(
+            html.contains("hx-post=\"/download?source=Youtube&amp;videoId=a-b_c\""),
+            "{html}"
+        );
     }
 
     #[test_log::test]

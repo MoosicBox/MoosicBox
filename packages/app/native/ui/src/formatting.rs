@@ -122,10 +122,12 @@ pub const fn audio_codec_name(codec: AudioCodec) -> Option<&'static str> {
 }
 
 /// Describes the quality of a stream `source` serves in `format`, like
-/// "YouTube Opus 160k": the source (none for a local file, like a
-/// downloaded video), then the audio codec, then a lossy stream's bitrate in
-/// kilobits per second, or a lossless one's sample rate and bit depth. What
-/// isn't known is left out.
+/// "`YouTube` Opus 160k".
+///
+/// It's the source (none for a local file, like a downloaded video), then
+/// the audio codec, then a lossy stream's bitrate in kilobits per second, or
+/// a lossless one's sample rate and bit depth. What isn't known is left
+/// out.
 #[must_use]
 pub fn format_stream_quality(source: Option<&ApiSource>, format: &StreamFormat) -> String {
     let audio = format.audio.as_ref();

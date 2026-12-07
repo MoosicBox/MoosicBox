@@ -36,6 +36,7 @@ pub mod setup;
 pub mod signal_path;
 pub mod spectrum;
 pub mod state;
+pub mod video_library;
 pub mod video_playlists;
 #[cfg(feature = "youtube")]
 pub mod youtube;
@@ -1441,6 +1442,8 @@ pub enum OnClick {
     Action(hyperchad::actions::ActionEffect),
     /// Loads a route, which answers with fragments to swap in.
     Get(String),
+    /// Posts to a route, which answers with fragments to swap in, if any.
+    Post(String),
 }
 
 impl From<Action> for OnClick {
@@ -1494,6 +1497,22 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
                 align-items=center
                 gap=8
                 hx-get=(route)
+            {
+                (content)
+            }
+        },
+        OnClick::Post(route) => container! {
+            button
+                direction=row
+                width=130
+                height=40
+                background=#fff
+                color=#000
+                border-radius=5
+                justify-content=center
+                align-items=center
+                gap=8
+                hx-post=(route)
             {
                 (content)
             }

@@ -1,14 +1,18 @@
 //! The app's video pages and video likes, against a server whose profile has
 //! a fake video source: the channel page (laid out like an artist's) and its
-//! sections, the video playlist page (laid out like an album's), the fetches
-//! the play and queue actions use, and liking and unliking a video.
-
+//! sections, page by page, the video playlist page (laid out like an
+//! album's) and its later pages, the fetches the play and queue actions use,
+//! liking and unliking a video, adding a source's items to the library,
+//! downloading videos and whole playlists, and what a video plays as.
 use std::sync::{LazyLock, Mutex};
 
 use actix_web::{HttpResponse, web};
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_models::Connection;
-use moosicbox_media_api::{MediaApis, test_utils::FakeVideoApi};
+use moosicbox_media_api::{
+    MediaApis,
+    test_utils::{FakeVideoApi, LibraryChanges},
+};
 use moosicbox_media_models::{
     ApiMediaItem, AudioCodec, AudioStreamInfo, ContainerFormat, MediaKind, MediaRef, StreamFormat,
 };
@@ -53,6 +57,13 @@ const VIDEOS: usize = 130;
 
 /// The items the fake server's liked list holds.
 static LIKED: LazyLock<Mutex<Vec<ApiMediaItem>>> = LazyLock::new(Mutex::default);
+
+/// What the fake source was asked to add to or remove from its library.
+static CHANGES: std::sync::OnceLock<std::sync::Arc<Mutex<LibraryChanges>>> =
+    std::sync::OnceLock::new();
+
+/// The query strings of the downloads the server was asked for, in order.
+static DOWNLOADS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 
 #[derive(Deserialize)]
 struct UnlikeQuery {
@@ -138,6 +149,8 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
                 expires_at: None,
             }],
         );
+    let api = api.with_library();
+    CHANGES.set(api.changes.clone()).unwrap();
     moosicbox_profiles::PROFILES.add(PROFILE.to_string());
     moosicbox_media_api::profiles::PROFILES
         .upsert(PROFILE.to_string(), MediaApis::from_apis([], [api.boxed()]));
@@ -154,6 +167,16 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
                     .service(moosicbox_video_api_api::bind_services(web::scope(
                         "/video-api",
                     )))
+                    .route(
+                        "/downloader/download",
+                        web::post().to(|req: actix_web::HttpRequest| async move {
+                            DOWNLOADS
+                                .lock()
+                                .unwrap()
+                                .push(req.query_string().to_string());
+                            HttpResponse::Ok().json(serde_json::json!([]))
+                        }),
+                    )
                     .route(
                         "/playlist/liked-items",
                         web::get().to(|| async {
@@ -266,7 +289,12 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
         assert!(page.contains("The Channel"), "{page}");
         assert!(page.contains("@thechannel · 2,500 subscribers"), "{page}");
         assert!(page.contains("PlayChannel") && page.contains("QueueChannel"));
-        assert!(page.contains("/channels/videos?channelId=chan"), "{page}");
+        assert!(
+            page.contains(
+                "/channels/videos?channelId=chan&source=VideoPagesTube&offset=0&limit=30"
+            ),
+            "{page}"
+        );
         assert!(
             page.contains("/channels/playlists?channelId=chan"),
             "{page}"
@@ -274,13 +302,43 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
 
         let videos = get(
             router,
-            &format!("/channels/videos?channelId=chan&{}", source_query()),
+            &format!(
+                "/channels/videos?channelId=chan&{}&offset=0&limit=30",
+                source_query()
+            ),
         )
         .await;
         assert!(videos.contains("Videos"), "{videos}");
         assert!(videos.contains("Video number 0"), "{videos}");
+        assert!(
+            !videos.contains("Video number 30"),
+            "a page at a time: {videos}"
+        );
         assert!(videos.contains("https://i.example/v0.jpg"), "{videos}");
         assert!(videos.contains("PlayVideos"), "{videos}");
+        assert!(
+            videos.contains(
+                "/channels/videos?channelId=chan&source=VideoPagesTube&offset=30&limit=30"
+            ),
+            "the next page loads once revealed: {videos}"
+        );
+
+        // The last page
+        let last = get(
+            router,
+            &format!(
+                "/channels/videos?channelId=chan&{}&offset=120&limit=30",
+                source_query()
+            ),
+        )
+        .await;
+        assert!(last.contains("Video number 129"), "{last}");
+        assert!(!last.contains("Video number 119"), "{last}");
+        assert!(!last.contains("offset=150"), "no more after it: {last}");
+        assert!(
+            !last.contains("\"Videos\""),
+            "later pages join the section: {last}"
+        );
 
         let playlists = get(
             router,
@@ -309,7 +367,7 @@ fn a_channel_without_playlists_shows_no_playlists_section() {
 }
 
 #[test]
-fn a_video_playlist_page_is_laid_out_like_an_albums_with_every_video() {
+fn a_video_playlist_page_is_laid_out_like_an_albums_a_page_at_a_time() {
     run(|router| async move {
         let page = get(
             router,
@@ -322,11 +380,106 @@ fn a_video_playlist_page_is_laid_out_like_an_albums_with_every_video() {
             page.contains("/channels?channelId=chan"),
             "the owner: {page}"
         );
-        assert!(page.contains("130 tracks"), "every page of videos: {page}");
-        let last = page.find(&format!("Video number {}", VIDEOS - 1)).unwrap();
-        let first = page.find("Video number 0").unwrap();
-        assert!(last < first, "in the playlist's order");
+        assert!(page.contains("130 videos"), "{page}");
+        // The first page of videos, in the playlist's order (last first)
+        assert!(
+            page.contains(&format!("Video number {}", VIDEOS - 1)),
+            "{page}"
+        );
+        assert!(page.contains("Video number 30"), "{page}");
+        assert!(!page.contains("Video number 29\""), "{page}");
         assert!(page.contains("PlayVideoPlaylist"), "{page}");
+        assert!(
+            page.contains(
+                "/video-playlists/videos?playlistId=pl&source=VideoPagesTube&offset=100&limit=100"
+            ),
+            "the next page loads once revealed: {page}"
+        );
+
+        let rest = get(
+            router,
+            &format!(
+                "/video-playlists/videos?playlistId=pl&{}&offset=100&limit=100",
+                source_query()
+            ),
+        )
+        .await;
+        assert!(rest.contains("Video number 29\""), "{rest}");
+        assert!(rest.contains("Video number 0\""), "{rest}");
+        assert!(!rest.contains("Video number 30\""), "{rest}");
+        assert!(!rest.contains("offset=130"), "the last page: {rest}");
+        // Its rows play the playlist from where they are in it
+        assert!(rest.contains("\\\"position\\\":129"), "{rest}");
+    });
+}
+
+#[test]
+fn source_items_are_added_to_and_removed_from_the_library() {
+    run(|router| async move {
+        for (kind, id) in [
+            ("VIDEO", "v3"),
+            ("CHANNEL", "chan"),
+            ("VIDEO_PLAYLIST", "pl"),
+        ] {
+            let url = format!("/video-library?kind={kind}&{}&id={id}", source_query());
+            let added = navigate(router, switchy::http::models::Method::Post, &url).await;
+            assert!(added.contains("Remove from Library"), "{added}");
+            let removed = navigate(router, switchy::http::models::Method::Delete, &url).await;
+            assert!(removed.contains("Add to Library"), "{removed}");
+        }
+
+        let changes = CHANGES.get().unwrap().lock().unwrap().clone();
+        assert_eq!(changes.videos, ["add:v3", "remove:v3"]);
+        assert_eq!(changes.channels, ["add:chan", "remove:chan"]);
+        assert_eq!(changes.playlists, ["add:pl", "remove:pl"]);
+
+        let mut request = RouteRequest::from_path(
+            &format!("/video-library?kind=SONG&{}&id=v3", source_query()),
+            Default::default(),
+        );
+        request.method = switchy::http::models::Method::Post;
+        assert!(router.navigate(request).await.is_err(), "an unknown kind");
+    });
+}
+
+#[test]
+fn videos_and_whole_video_playlists_are_downloaded() {
+    run(|router| async move {
+        DOWNLOADS.lock().unwrap().clear();
+        let mut request = RouteRequest::from_path(
+            &format!("/download?{}&videoId=v-1_x", source_query()),
+            Default::default(),
+        );
+        request.method = switchy::http::models::Method::Post;
+        router.navigate(request).await.unwrap();
+
+        let mut request = RouteRequest::from_path(
+            &format!("/download?{}&videoPlaylistId=pl", source_query()),
+            Default::default(),
+        );
+        request.method = switchy::http::models::Method::Post;
+        router.navigate(request).await.unwrap();
+
+        let downloads = DOWNLOADS.lock().unwrap().clone();
+        assert_eq!(downloads[0], "source=VideoPagesTube&videoId=v-1_x");
+        // The playlist's 130 videos, in its order, in batches of 50
+        let batches = downloads[1..]
+            .iter()
+            .map(|query| {
+                let ids = query
+                    .strip_prefix("source=VideoPagesTube&videoIds=")
+                    .unwrap_or_else(|| panic!("{query}"));
+                ids.split("%2C")
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            [50, 50, 30]
+        );
+        assert_eq!(batches[0][0], format!("v{}", VIDEOS - 1));
+        assert_eq!(batches[2][29], "v0");
     });
 }
 

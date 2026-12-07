@@ -235,6 +235,18 @@ fn queue_button(label: &str, on_click: impl Into<OnClick>) -> Containers {
                 (label)
             }
         },
+        OnClick::Post(route) => container! {
+            button
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=10
+                padding-y=5
+                hx-post=(route)
+            {
+                (label)
+            }
+        },
     }
 }
 

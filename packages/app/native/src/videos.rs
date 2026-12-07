@@ -4,9 +4,16 @@
 //! the pages and actions that need them, and these routes render the channel
 //! and video playlist pages, which are laid out like artist and album pages.
 
-use hyperchad::{renderer::View, router::RouteRequest};
+use hyperchad::{
+    renderer::{Content, View},
+    router::RouteRequest,
+};
 use moosicbox_app_native_ui::{
-    channels, formatting::format_stream_quality, media, video_playlists,
+    channels,
+    formatting::format_stream_quality,
+    media,
+    video_library::{VideoLibraryKind, video_library_button},
+    video_playlists,
 };
 use moosicbox_media_models::{ApiMediaItem, StreamFormat};
 use moosicbox_music_models::{ApiSource, id::Id};
@@ -16,7 +23,7 @@ use switchy::http::models::Method;
 
 use crate::{
     STATE, convert_state,
-    routes::{CLIENT, ForServer as _, RouteError, server_host, server_json, titled},
+    routes::{CLIENT, ForServer as _, RouteError, server_host, server_json, server_ok, titled},
 };
 
 /// How many items to ask the server for at once.
@@ -131,15 +138,7 @@ pub async fn fetch_video_playlist_videos(
 
     loop {
         let offset = u32::try_from(videos.len()).unwrap_or(u32::MAX);
-        let page: Page<ApiVideo> = server_json(
-            CLIENT
-                .get(&format!("{host}/video-api/playlist/videos"))
-                .query_param("playlistId", &id.to_string())
-                .query_param("apiSource", source.as_ref())
-                .query_param("offset", &offset.to_string())
-                .query_param("limit", &PAGE_LIMIT.to_string()),
-        )
-        .await?;
+        let page = fetch_video_playlist_page(&host, source, id, offset, PAGE_LIMIT).await?;
         let more = page.has_more();
         let items = page.into_items();
         let empty = items.is_empty();
@@ -176,6 +175,71 @@ fn param<'a>(req: &'a RouteRequest, name: &'static str) -> Result<&'a str, Route
         .ok_or(RouteError::MissingQueryParam(name))
 }
 
+/// The page a request asks for: its `offset` (0 when not given) and
+/// `limit` (`default` when not given), at most [`PAGE_LIMIT`].
+fn page_params(req: &RouteRequest, default: u32) -> Result<(u32, u32), RouteError> {
+    let number = |name| req.query.get(name).map(|x| x.parse::<u32>()).transpose();
+    Ok((
+        number("offset")?.unwrap_or(0),
+        number("limit")?.unwrap_or(default).clamp(1, PAGE_LIMIT),
+    ))
+}
+
+/// Fetches the page of `kind` (`videos` or `playlists`) of the channel with
+/// `id` from `source` at `offset`, of at most `limit` items. A source that
+/// doesn't list channels' playlists has none.
+async fn fetch_channel_page<T: serde::de::DeserializeOwned>(
+    source: &ApiSource,
+    id: &str,
+    kind: &str,
+    offset: u32,
+    limit: u32,
+) -> Result<Page<T>, RouteError> {
+    let host = server_host().await?;
+    let response = CLIENT
+        .get(&format!("{host}/video-api/channel/{kind}"))
+        .query_param("channelId", id)
+        .query_param("apiSource", source.as_ref())
+        .query_param("offset", &offset.to_string())
+        .query_param("limit", &limit.to_string())
+        .for_server()
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        log::debug!(
+            "fetch_channel_page: no {kind} from {source}: {}",
+            response.status()
+        );
+        return Ok(Page::WithHasMore {
+            items: vec![],
+            offset,
+            limit,
+            has_more: false,
+        });
+    }
+    Ok(response.json().await?)
+}
+
+/// Fetches the page of the videos of the video playlist with `id` from
+/// `source` at `offset`, of at most `limit` videos.
+async fn fetch_video_playlist_page(
+    host: &str,
+    source: &ApiSource,
+    id: &Id,
+    offset: u32,
+    limit: u32,
+) -> Result<Page<ApiVideo>, RouteError> {
+    server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/playlist/videos"))
+            .query_param("playlistId", &id.to_string())
+            .query_param("apiSource", source.as_ref())
+            .query_param("offset", &offset.to_string())
+            .query_param("limit", &limit.to_string()),
+    )
+    .await
+}
+
 /// Handles a channel's page: the channel `channelId` from `source`.
 ///
 /// # Errors
@@ -201,73 +265,68 @@ pub async fn channel_route(req: RouteRequest) -> Result<View, RouteError> {
     ))
 }
 
-/// Handles a channel page's videos section, for the channel `channelId`
-/// from `source`.
+/// Handles a page of a channel page's videos section, for the channel
+/// `channelId` from `source`, at `offset`, of at most `limit` videos.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not GET
 /// * [`RouteError::MissingQueryParam`] if `channelId` or `source` is missing
 /// * [`RouteError::FromStringApiSource`] if `source` is not a known source
-/// * [`RouteError::ParseInt`] if `channelId` isn't a library id
+/// * [`RouteError::ParseInt`] if `channelId` isn't a library id, or a page
+///   number is invalid
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
-/// * [`RouteError::RouteFailed`] if the server returns an error response
 pub async fn channel_videos_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
     let source = source_param(&req)?;
     let id = Id::try_from_str(param(&req, "channelId")?, &source)?;
-    let videos = fetch_channel_videos(&source, &id).await?;
+    let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
+    let videos =
+        fetch_channel_page::<ApiVideo>(&source, &id.to_string(), "videos", offset, limit).await?;
 
-    Ok(channels::channel_videos(&videos).into())
+    Ok(channels::channel_videos(&id, &source, &videos).into())
 }
 
-/// Handles a channel page's playlists section, for the channel `channelId`
-/// from `source`. A source that doesn't list channels' playlists has none to
-/// show.
+/// Handles a page of a channel page's playlists section, for the channel
+/// `channelId` from `source`, at `offset`, of at most `limit` playlists. A
+/// source that doesn't list channels' playlists has none to show.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not GET
 /// * [`RouteError::MissingQueryParam`] if `channelId` or `source` is missing
 /// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::ParseInt`] if `channelId` isn't a library id, or a page
+///   number is invalid
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
 pub async fn channel_playlists_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
-    let host = server_host().await?;
     let source = source_param(&req)?;
-    let id = param(&req, "channelId")?;
-    let response = CLIENT
-        .get(&format!("{host}/video-api/channel/playlists"))
-        .query_param("channelId", id)
-        .query_param("apiSource", source.as_ref())
-        .query_param("limit", &PAGE_LIMIT.to_string())
-        .for_server()
-        .send()
-        .await?;
-    let playlists: Vec<ApiVideoPlaylist> = if response.status().is_success() {
-        let page: Page<ApiVideoPlaylist> = response.json().await?;
-        page.into_items()
-    } else {
-        log::debug!(
-            "channel_playlists_route: no playlists from {source}: {}",
-            response.status()
-        );
-        vec![]
-    };
+    let id = Id::try_from_str(param(&req, "channelId")?, &source)?;
+    let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
+    let playlists = fetch_channel_page::<ApiVideoPlaylist>(
+        &source,
+        &id.to_string(),
+        "playlists",
+        offset,
+        limit,
+    )
+    .await?;
 
-    Ok(channels::channel_playlists(&playlists).into())
+    Ok(channels::channel_playlists(&id, &source, &playlists).into())
 }
 
-/// Handles what a video plays as, like "YouTube Opus 160k": the format of
-/// the stream the video `videoId` from `source` plays from, named after the
-/// `origin` source its stream comes from (none for a local file). A video
-/// whose stream can't be told is just a video.
+/// Handles what a video plays as, like "`YouTube` Opus 160k".
+///
+/// That's the format of the stream the video `videoId` from `source` plays
+/// from, named after the `origin` source its stream comes from (none for a
+/// local file). A video whose stream can't be told is just a video.
 ///
 /// # Errors
 ///
@@ -307,7 +366,19 @@ pub async fn video_quality_route(req: RouteRequest) -> Result<View, RouteError> 
     Ok(media::video_quality(quality.as_deref()).into())
 }
 
-/// Handles a video playlist's page: the playlist `playlistId` from `source`.
+/// The liked items, or none when they can't be loaded (`context` says what
+/// for, in the log).
+async fn liked_items(context: &str) -> moosicbox_app_native_ui::playlists::LikedItems {
+    crate::playlists::fetch_liked_items()
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("{context}: couldn't load the liked items: {e:?}");
+            moosicbox_app_native_ui::playlists::LikedItems::default()
+        })
+}
+
+/// Handles a video playlist's page: the playlist `playlistId` from `source`,
+/// with the first page of its videos.
 ///
 /// # Errors
 ///
@@ -325,16 +396,89 @@ pub async fn video_playlist_route(req: RouteRequest) -> Result<View, RouteError>
     let source = source_param(&req)?;
     let id = param(&req, "playlistId")?;
     let playlist = fetch_video_playlist(&host, &source, id).await?;
-    let videos = fetch_video_playlist_videos(&source, &playlist.playlist_id).await?;
-    let liked = crate::playlists::fetch_liked_items()
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!("video_playlist_route: couldn't load the liked items: {e:?}");
-            moosicbox_app_native_ui::playlists::LikedItems::default()
-        });
+    let videos = fetch_video_playlist_page(
+        &host,
+        &source,
+        &playlist.playlist_id,
+        0,
+        video_playlists::VIDEO_PLAYLIST_PAGE_SIZE,
+    )
+    .await?;
+    let liked = liked_items("video_playlist_route").await;
 
     Ok(titled(
         video_playlists::video_playlist(&convert_state(&STATE).await, &playlist, &videos, &liked),
         &playlist.title,
     ))
+}
+
+/// Handles a page of a video playlist's rows: the videos of the playlist
+/// `playlistId` from `source` at `offset`, of at most `limit` videos.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `playlistId` or `source` is missing
+/// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::ParseInt`] if `playlistId` isn't a library id, or a page
+///   number is invalid
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn video_playlist_videos_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let host = server_host().await?;
+    let source = source_param(&req)?;
+    let id = Id::try_from_str(param(&req, "playlistId")?, &source)?;
+    let (offset, limit) = page_params(&req, video_playlists::VIDEO_PLAYLIST_PAGE_SIZE)?;
+    let videos = fetch_video_playlist_page(&host, &source, &id, offset, limit).await?;
+    let liked = liked_items("video_playlist_videos_route").await;
+    // The rows are in the playlist's page; only its id and source matter
+    let playlist = ApiVideoPlaylist {
+        playlist_id: id,
+        api_source: source,
+        ..ApiVideoPlaylist::default()
+    };
+
+    Ok(video_playlists::video_playlist_rows(&playlist, &videos, &liked).into())
+}
+
+/// Handles adding (`POST`) the `kind` item `id` from `source` to the
+/// library, or removing it (`DELETE`), answering with the button that does
+/// the other, in place of any on the page.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST or
+///   DELETE
+/// * [`RouteError::MissingQueryParam`] if `kind`, `source` or `id` is missing
+/// * [`RouteError::StrumParse`] if `kind` isn't a video library kind
+/// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn video_library_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Post | Method::Delete) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let in_library = matches!(req.method, Method::Post);
+    let kind = param(&req, "kind")?.parse::<VideoLibraryKind>()?;
+    let source = source_param(&req)?;
+    let id = param(&req, "id")?;
+    let host = server_host().await?;
+
+    server_ok(
+        CLIENT
+            .request(req.method, &format!("{host}/video-api/{}", kind.endpoint()))
+            .query_param(kind.id_param(), id)
+            .query_param("apiSource", source.as_ref()),
+    )
+    .await?;
+
+    let id = Id::try_from_str(id, &source)?;
+    Ok(Content::builder()
+        .with_fragments(video_library_button(kind, &source, &id, in_library))
+        .build())
 }
