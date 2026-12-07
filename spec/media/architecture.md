@@ -214,6 +214,38 @@ Search: `ApiGlobalSearchResult` gains `Video`, `Channel`, and `VideoPlaylist`.
 The `/music-api/search` endpoint becomes `/media-api/search` and fans out to
 music and video APIs.
 
+As built in Phase 3:
+
+```
+packages/api_auth/         moosicbox_api_auth       ApiAuth, AuthState, Auth { Poll | UsernamePassword | Secret }
+packages/video_api/        moosicbox_video_api      VideoApi, CachedVideoApi, Error
+packages/video_api/api/    moosicbox_video_api_api  /video-api/* browse + library endpoints
+packages/media_api/        moosicbox_media_api      MediaApis, MediaSource, profiles::PROFILES (+ test_utils fakes)
+packages/media_api/api/    moosicbox_media_api_api  /media-api (listing), /auth, /settings, /search; ApiMediaApi
+packages/music_api/api/    moosicbox_music_api_api  /music-api/{scan, scan-origins, new-releases, lyrics} only
+```
+
+- `SecretAuth` is an ordered list of `SecretField { name, label, description,
+  placeholder, multiline, secret, required }` plus instructions and a handler
+  that takes the values by field name. Over HTTP it is `AuthMethod::Secret {
+  instructions, fields }`, and a client signs in by posting
+  `type=secret&<field>=<value>...` (`AuthValues::Secret`). Secret values are
+  never sent back. Uploading a file (YouTube's cookies.txt) is the provider's
+  own route; the form takes pasted text.
+- `VideoApi`'s required methods are the catalog every source has (a video,
+  channel, or playlist by id, a channel's and a playlist's videos, and
+  `video_source`/`video_size`); the user's library, a channel's playlists,
+  and search default to `UnsupportedAction`, with `supports_library` and
+  `supports_search` flags.
+- `MediaApis` replaces `music_api::profiles` as what a profile's sources are
+  stored as, and is the actix extractor handlers take (`music_apis()` gives
+  the `MusicApis`). A source offering both kinds is one `MediaSource`: it
+  signs in once (the music API's auth, else the video API's) and merges
+  settings.
+- The source listing (`ApiMediaApi`, with the `kinds` each source offers)
+  moved to `GET /media-api` too: a video-only source must be listed to be
+  signed in to.
+
 ### Library storage
 
 New library tables, sqlite + postgres:

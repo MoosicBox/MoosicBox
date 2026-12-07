@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phases 0, 1, and 2 complete
+**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, and 3 complete
 
-**Completion Estimate:** ~25% complete
+**Completion Estimate:** ~40% complete
 
 ## Status Legend
 
@@ -385,27 +385,165 @@ Recorded in `architecture.md` ("Notes on the types"):
       (`moosicbox_music_api_models`' `serde_json` and `switchy_database`) are
       removed; the remaining reports are the ones on the base commit.
 
-## Phase 3: `VideoApi`, `MediaApis`, Shared Auth 🔴 **NOT STARTED**
+## Phase 3: `VideoApi`, `MediaApis`, Shared Auth ✅ **COMPLETE**
 
-- [ ] Extract `ApiAuth` into `moosicbox_api_auth`. Add a
+- [x] Extract `ApiAuth` into `moosicbox_api_auth`. Add a
       `Secret`/form auth kind (labelled fields, multiline allowed) next to Poll
       and UsernamePassword.
-- [ ] Define the `VideoApi` trait and `CachedVideoApi`
-- [ ] `MediaApis` registry and per-profile storage. `resolve_source` dispatch.
+      `packages/api_auth/` (`moosicbox_api_auth`, features `auth-poll`,
+      `auth-username-password`, `auth-secret`, `all-auth`): `ApiAuth`,
+      `AuthState`, `Account`, `Auth`, `poll`, `username_password` moved from
+      `packages/music_api/src/auth/` (git history kept), with its own `Error`
+      (`MissingHandler`, `InvalidConfiguration`, `Unauthorized`, `Other`;
+      `moosicbox_music_api::Error::Auth` wraps it). `src/secret.rs`:
+      `SecretAuth` (builder with instructions, ordered `SecretField`s, and a
+      submit handler; build refuses no fields, blank, duplicate, or `type`
+      names), `SecretField` (`name`, `label`, `description`, `placeholder`,
+      `multiline`, `secret`, `required`), `SecretAuth::{validate, submit}`
+      (`SecretFormError::{MissingField, UnknownField}`; blank optional values
+      dropped, multiline values kept as sent). `ApiAuth::submit_secret` runs
+      the Validating → Authenticated / AuthenticationRequired / Failed
+      transitions and refuses invalid values without touching the state.
+      Tidal and Qobuz import from `moosicbox_api_auth`. Tests: 13 in
+      `secret.rs`, 7 secret and 1 username/password builder test added to
+      `lib.rs` (72 in the crate, every feature alone and together clippy-clean).
+- [x] Define the `VideoApi` trait and `CachedVideoApi`
+      `packages/video_api/` (`moosicbox_video_api`): `VideoApi` with required
+      `source`, `video`, `channel`, `channel_videos`, `video_playlist`,
+      `video_playlist_items`, `video_source(VideoOrId, MediaQualityRequest)`,
+      `video_size`; optional (default `Error::UnsupportedAction`) `videos`,
+      `channels`, `video_playlists`, `channel_playlists`, `add_*`/`remove_*`
+      for each kind, `search`, `set_settings`; `auth`, `settings`,
+      `supports_library`, `supports_search`, `clear_cache`, `cached`.
+      `CachedVideoApi` remembers videos, channels, and playlists by id
+      (including misses) from lookups and from every listed page (pages
+      fetched later too), forgets an item removed from the library, and never
+      caches streams. Tests: `src/tests.rs` (11).
+- [x] `MediaApis` registry and per-profile storage. `resolve_source` dispatch.
       Update `server/src/events/profiles_event.rs`.
-- [ ] Generic HTTP: `/media-api/search` (cross-kind), `/media-api/auth`,
+      `packages/media_api/` (`moosicbox_media_api`): `MediaApis` (music APIs
+      as `MusicApis` plus video APIs, by source; `from_apis`, `add_music`,
+      `add_video`, `music`, `video`, `music_apis`, `sources`, `source`,
+      `media_sources`), `MediaSource` (one source's APIs: `kinds`, `auth`,
+      `settings`, `set_settings`, `search`), `resolve_source` and
+      `media_size` (a track `MediaRef` → `MusicApi::media_source(TrackOrId::Id)`,
+      a video → `VideoApi::video_source(VideoOrId::Id)`;
+      `Error::ApiNotFound { kind, api_source }` without an API for the kind),
+      `search` fan-out. `src/profiles.rs`: `PROFILES: MediaApisProfiles`
+      replaces `moosicbox_music_api::profiles` (deleted), with the actix
+      `FromRequest` for `MediaApis`. Handlers in files, menu, player, scan,
+      library, downloader, and music_api_api extract `MediaApis` and use
+      `music_apis()`; menu, tunnel_sender, upnp, music_api_helpers, and
+      library tests read `moosicbox_media_api::profiles::PROFILES`.
+      `packages/server/src/events/profiles_event.rs` builds a `MediaApis`
+      (library, Tidal, Qobuz via `add_music`). The app's
+      `REMOTE_MUSIC_APIS` is `REMOTE_MEDIA_APIS: MediaApisProfiles`
+      (`packages/app/state/src/lib.rs`, native `actions.rs`/`routes.rs`).
+      Fakes for tests: `test_utils::{FakeMusicApi, FakeVideoApi}` (feature
+      `test-utils`). Tests: `src/tests.rs` (19).
+- [x] Generic HTTP: `/media-api/search` (cross-kind), `/media-api/auth`,
       `/media-api/settings`. `/video-api/*` generic browse endpoints mirroring
       `/music-api/*`.
-- [ ] `ApiGlobalSearchResult` gains Video, Channel, and VideoPlaylist
-- [ ] Tests with a fake `VideoApi`: registry dispatch, search fan-out, auth
+      `packages/media_api/api/` (`moosicbox_media_api_api`): `GET /media-api`
+      (the source listing, moved from `GET /music-api`), `POST`/`DELETE
+      /media-api/auth` (username/password, poll, pasted URL, and `secret`:
+      values by field name, invalid ones a 400), `POST /media-api/settings`,
+      `GET /media-api/search`. Models (moved from `moosicbox_music_api_api`):
+      `ApiMediaApi` (was `ApiMusicApi`; adds `kinds`, `supportsSearch`,
+      `supportsVideoLibrary`), `AuthMethod::Secret { instructions, fields:
+      Vec<ApiSecretField> }`, `AuthValues::Secret { values }` (flattened, so
+      a form posts `type=secret&cookies=...`), `convert_to_api_media_api`.
+      `packages/music_api/api/` keeps `/music-api/{scan, scan-origins,
+      new-releases, lyrics}`; scan endpoints answer an `ApiMediaApi`.
+      `packages/video_api/api/` (`moosicbox_video_api_api`): `GET /video`,
+      `GET /videos` (library, or `videoIds`), `POST`/`DELETE /video`, the
+      same for `/channel(s)` and `/playlist(s)`, `GET /channel/videos`,
+      `GET /channel/playlists`, `GET /playlist/videos`. Server features
+      `media-api-api` and `video-api-api` (in `slim` and `app-apis`), routes
+      in `packages/server/src/lib.rs`, OpenAPI nests in `api/openapi.rs`.
+      Clients: `app/models` (`media-api-api` feature, `ApiSecretField`
+      re-export), native `routes.rs`/`new_releases.rs` call `/media-api`, the
+      settings UI renders a secret form (`secret_auth_fields`: instructions,
+      a text area for multiline fields, a password input for secret ones),
+      and the bmux acceptance mocks serve `/media-api`.
+- [x] `ApiGlobalSearchResult` gains Video, Channel, and VideoPlaylist
+      `packages/music_api/models/src/search/api.rs`: `VIDEO(ApiVideo)`,
+      `CHANNEL(ApiChannel)`, `VIDEO_PLAYLIST(ApiVideoPlaylist)` and their
+      `to_key`; `ApiChannel::thumbnail` and `ApiVideoPlaylist::thumbnail` in
+      `packages/video/models/src/api.rs`. The native search lists them with
+      thumbnail, title, and kind (`video_kind_result` in
+      `packages/app/native/ui/src/search.rs`); their pages and actions are
+      Phase 7. Tests: 3 in `search/api.rs`, 1 in the video models, 2 UI.
+- [x] Tests with a fake `VideoApi`: registry dispatch, search fan-out, auth
       kinds
+      Registry dispatch and fan-out: `packages/media_api/src/tests.rs`
+      (tracks and local tracks to music, videos to video, missing APIs per
+      kind, sizes, merged auth and settings, search merge/filter/failure,
+      profiles, the extractor). HTTP: `packages/media_api/api/tests/api.rs`
+      (17: listing, secret sign-in accepted/rejected/failing/invalid,
+      wrong method, username/password, unknown and unregistered sources,
+      sign-out, settings, search fan-out/filter/invalid/failing) and
+      `packages/video_api/api/tests/api.rs` (11) plus the error mapping
+      test. Auth kinds: `packages/api_auth/src/{lib,secret}.rs`, and the
+      `AuthMethod`/`AuthValues` wire and form tests in
+      `packages/media_api/api/src/models.rs`.
+
+### Phase 3 deviations
+
+- **Crates**: `moosicbox_api_auth` (`packages/api_auth`), `moosicbox_video_api`
+  (`packages/video_api`) and its HTTP crate `moosicbox_video_api_api`
+  (`packages/video_api/api`), `moosicbox_media_api` (`packages/media_api`)
+  and its HTTP crate `moosicbox_media_api_api` (`packages/media_api/api`),
+  mirroring `music_api`/`music_api/api`. `MediaApis` needs both traits, so
+  it can't live in either trait's crate.
+- **The source listing moved too**: `GET /music-api` is `GET /media-api`
+  (a video-only source must be listed to sign in to it), and
+  `ApiMusicApi` is `ApiMediaApi`. `/music-api` keeps only what is
+  music-only. The app-side settings type stays `MusicApiSettings` until the
+  Phase 7 presentation work.
+- **Handlers extract `MediaApis`**, not `MusicApis`: the orphan rule keeps
+  `moosicbox_media_api` from implementing `FromRequest` for `MusicApis`.
+- **One sign-in per source**: a source offering both kinds signs in through
+  its music API's `ApiAuth`, else its video API's; its settings are the
+  music API's plus the video API's other ones, and saving routes each value
+  to the API that offers it.
+- **Secret form upload**: the form carries pasted values (a multiline field
+  for a cookies file). Uploading a cookies file is the YouTube provider's own
+  route (`spec/youtube` architecture, `/youtube` cookie upload), so the auth
+  kind has no file field.
+- **Unregistered sources are a 400**: the new query types (and the remaining
+  `/music-api` ones) read `apiSource` as text and parse it with
+  `ApiSource::try_from`; deserializing an `ApiSource` panics on an
+  unregistered id (Phase 0 finding).
+- `ApiGlobalSearchResult`'s video variants carry the video wire types
+  (`ApiVideo`, ...) rather than new `ApiGlobal*SearchResult` structs: they
+  already hold everything a result row needs.
 
 #### Phase 3 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test`
-- [ ] `cargo machete`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean workspace-wide (exit 0). The new crates are also clean with
+      `--no-default-features` and with each `auth-*` feature alone
+      (`moosicbox_api_auth`, `moosicbox_media_api_api`), and
+      `moosicbox_media_api` with `test-utils`.
+- [x] `cargo test`
+      Per package, every crate this phase touches: api_auth 72, video_api 11,
+      video_api_api 12, media_api 19, media_api_api 32, music_api 65,
+      music_api_api 5, music_api_models 8, video_models 14,
+      music_api_helpers 1, menu 43, scan 108, library 98, downloader 123,
+      tunnel_sender 57, tidal 135, qobuz 124, app_state 66, app_native_ui 214,
+      app_native 59, upnp 13, server 28, files 126, player 118 (with the
+      shell's `LD_LIBRARY_PATH` unset, as in Phase 2). No failures. The
+      workspace-wide run's pre-existing hangs and feature-unification
+      failures (Phase 2 notes) are unchanged.
+- [x] `cargo machete`
+      `cargo-machete` isn't installed; `clippier machete check --static-only`
+      finds no unused dependencies, only the 4 pre-existing unverified
+      entries (`moosicbox_audio_zone`/log, `hyperchad_color`/log,
+      `moosicbox_player`/bytes, `moosicbox_qobuz`/md5). `moosicbox_music_api`
+      dropped `actix-web`, `futures`, `log`, and `moosicbox_profiles`, which
+      only its removed auth and profiles modules used.
 
 ## Phase 4: Library Video Storage 🔴 **NOT STARTED**
 

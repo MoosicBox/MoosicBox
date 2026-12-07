@@ -3269,7 +3269,7 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
 /// Why a sign-in with `auth_values` failed, when the source answered without
 /// signing in: credentials the user typed or pasted were rejected. Starting
 /// or finishing a device approval signs in later, so it isn't a rejection.
-fn sign_in_rejection(auth_values: &AuthValues, logged_in: bool) -> Option<&'static str> {
+const fn sign_in_rejection(auth_values: &AuthValues, logged_in: bool) -> Option<&'static str> {
     if logged_in {
         return None;
     }
