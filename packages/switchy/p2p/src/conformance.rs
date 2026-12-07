@@ -542,6 +542,10 @@ pub async fn datagrams<H: Harness>(harness: &H) {
         .expect("datagram task")
         .expect("read a datagram");
     assert_eq!(received, payload);
+    // The limit may have grown meanwhile (path MTU discovery): use today's.
+    let limit = dialed
+        .max_datagram_size()
+        .expect("datagrams are still supported");
     assert!(
         matches!(
             dialed.send_datagram(vec![0; limit + 1]),

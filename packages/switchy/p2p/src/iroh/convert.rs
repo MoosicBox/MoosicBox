@@ -3,13 +3,14 @@
 use std::io;
 
 use ::iroh::endpoint::{
-    ConnectingError, ConnectionError, QuicTransportConfig, SendDatagramError, StoppedError, VarInt,
+    ClosedStream, ConnectingError, ConnectionError, QuicTransportConfig, ReadError,
+    SendDatagramError, StoppedError, VarInt, WriteError,
 };
 use ::iroh::{EndpointAddr, RelayUrl, TransportAddr};
 
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::TransportLimits;
-use crate::error::{CloseReason, ConnectError, DatagramError};
+use crate::error::{CloseReason, ConnectError, DatagramError, StreamError};
 use crate::identity::{PeerId, SecretKey};
 use crate::route::{RouteInfo, RouteKind, RouteStats};
 
@@ -135,6 +136,45 @@ pub fn connecting_error(error: &ConnectingError) -> ConnectError {
         _ => None,
     };
     ConnectError::handshake(format_args!("{error:#}"), closed)
+}
+
+/// A stream I/O error with a [`StreamError`] inside, when iroh's error
+/// (a `ReadError` or `WriteError` in the `io::Error`) maps to one; others
+/// pass through unchanged.
+pub fn stream_io_error(error: io::Error) -> io::Error {
+    let mapped = error.get_ref().and_then(|inner| {
+        if let Some(read) = inner.downcast_ref::<ReadError>() {
+            Some(match read {
+                ReadError::Reset(code) => StreamError::Reset {
+                    code: code.into_inner(),
+                },
+                ReadError::ConnectionLost(error) => {
+                    StreamError::ConnectionLost(close_reason(error))
+                }
+                ReadError::ClosedStream => StreamError::ClosedStream,
+                ReadError::ZeroRttRejected => return None,
+            })
+        } else if let Some(write) = inner.downcast_ref::<WriteError>() {
+            Some(match write {
+                WriteError::Stopped(code) => StreamError::Stopped {
+                    code: code.into_inner(),
+                },
+                WriteError::ConnectionLost(error) => {
+                    StreamError::ConnectionLost(close_reason(error))
+                }
+                WriteError::ClosedStream => StreamError::ClosedStream,
+                WriteError::ZeroRttRejected => return None,
+            })
+        } else {
+            None
+        }
+    });
+    mapped.map_or(error, io::Error::from)
+}
+
+/// A finish, reset or stop on a stream this side already closed.
+pub fn closed_stream(_: ClosedStream) -> io::Error {
+    StreamError::ClosedStream.into()
 }
 
 /// A send stream's `stopped` outcome.

@@ -16,6 +16,8 @@
 //! Iroh runs on Tokio: bind and drive endpoints inside a Tokio runtime. It
 //! never runs in a simulation.
 
+#[cfg(all(test, feature = "test-utils", not(feature = "simulator")))]
+mod conformance_tests;
 mod convert;
 mod fallback;
 #[cfg(any(test, feature = "test-utils"))]
@@ -639,10 +641,6 @@ impl Connection for IrohConnection {
     }
 }
 
-fn stream_error(error: impl fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::NotConnected, error.to_string())
-}
-
 /// The sending half of an iroh stream. Shutting down writing finishes it.
 #[derive(Debug)]
 pub struct IrohSendStream {
@@ -656,27 +654,29 @@ impl AsyncWrite for IrohSendStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         TokioAsyncWrite::poll_write(Pin::new(&mut self.inner), cx, buf)
+            .map_err(convert::stream_io_error)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        TokioAsyncWrite::poll_flush(Pin::new(&mut self.inner), cx)
+        TokioAsyncWrite::poll_flush(Pin::new(&mut self.inner), cx).map_err(convert::stream_io_error)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         TokioAsyncWrite::poll_shutdown(Pin::new(&mut self.inner), cx)
+            .map_err(convert::stream_io_error)
     }
 }
 
 #[async_trait]
 impl SendStream for IrohSendStream {
     fn finish(&mut self) -> io::Result<()> {
-        self.inner.finish().map_err(stream_error)
+        self.inner.finish().map_err(convert::closed_stream)
     }
 
     fn reset(&mut self, code: u64) -> io::Result<()> {
         self.inner
             .reset(convert::varint(code))
-            .map_err(stream_error)
+            .map_err(convert::closed_stream)
     }
 
     async fn stopped(&mut self) -> Result<Option<u64>, CloseReason> {
@@ -704,7 +704,8 @@ impl AsyncRead for IrohRecvStream {
                 Pin::new(&mut self.inner),
                 cx,
                 &mut tokio_buf
-            ))?;
+            ))
+            .map_err(convert::stream_io_error)?;
             tokio_buf.filled().len()
         };
         buf.advance(read);
@@ -714,7 +715,9 @@ impl AsyncRead for IrohRecvStream {
 
 impl RecvStream for IrohRecvStream {
     fn stop(&mut self, code: u64) -> io::Result<()> {
-        self.inner.stop(convert::varint(code)).map_err(stream_error)
+        self.inner
+            .stop(convert::varint(code))
+            .map_err(convert::closed_stream)
     }
 }
 
