@@ -10,10 +10,13 @@
 //! (see [`crate::secrets`]); every function that reads or writes them takes
 //! the key. Without a key they are stored as written.
 
+use std::collections::BTreeSet;
+
 use moosicbox_json_utils::database::ToValue as _;
 use moosicbox_youtube_models::{
     auth::{AuthMode, CookieSource, OAuthTokens, PoTokenConfig},
     config::{PreferredAudioFormat, YoutubeConfigLayer},
+    sync::SyncKind,
 };
 use switchy_database::{
     DatabaseError, DatabaseValue, profiles::LibraryDatabase, query::FilterableQuery as _,
@@ -168,8 +171,8 @@ pub async fn get_youtube_visitor_data(
 ///
 /// * If the database query fails
 /// * If a setting can't be serialized for its JSON column
-/// * If `extract_timeout_secs` or `min_request_interval_ms` is above
-///   `i64::MAX`, more than the column holds
+/// * If `extract_timeout_secs`, `min_request_interval_ms`, or
+///   `sync_interval_secs` is above `i64::MAX`, more than the column holds
 /// * If the cookies can't be sealed
 pub async fn save_youtube_settings(
     db: &LibraryDatabase,
@@ -219,6 +222,10 @@ pub async fn save_youtube_settings(
             bigint("min_request_interval_ms", settings.min_request_interval_ms)?,
         )
         .value("max_retries", settings.max_retries)
+        .value(
+            "sync_interval_secs",
+            bigint("sync_interval_secs", settings.sync_interval_secs)?,
+        )
         .value("updated", DatabaseValue::Now)
         .where_eq("id", ROW_ID)
         .execute(&**db)
@@ -398,6 +405,102 @@ pub async fn seal_youtube_credentials(
     Ok(sealed)
 }
 
+/// The table of what the last account sync brought into the library.
+pub const SYNCED_ITEMS_TABLE: &str = "youtube_synced_items";
+
+/// Records when the account's library was last synced (seconds since the
+/// Unix epoch).
+///
+/// # Errors
+///
+/// * If the database query fails
+pub async fn save_youtube_last_synced(
+    db: &LibraryDatabase,
+    synced_at: u64,
+) -> Result<(), DatabaseError> {
+    db.upsert(TABLE)
+        .value("id", ROW_ID)
+        .value(
+            "last_synced_at",
+            i64::try_from(synced_at).unwrap_or(i64::MAX),
+        )
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// The `YouTube` ids of the `kind` items the last account sync saw.
+///
+/// # Errors
+///
+/// * If the database query fails
+pub async fn get_youtube_synced_ids(
+    db: &LibraryDatabase,
+    kind: SyncKind,
+) -> Result<BTreeSet<String>, GetYoutubeConfigError> {
+    let rows = db
+        .select(SYNCED_ITEMS_TABLE)
+        .columns(&["youtube_id"])
+        .where_eq("kind", kind.as_str())
+        .execute(&**db)
+        .await?;
+
+    Ok(rows
+        .iter()
+        .map(|row| row.to_value::<String>("youtube_id"))
+        .collect::<Result<_, _>>()?)
+}
+
+/// Replaces the `YouTube` ids of the `kind` items an account sync saw with
+/// `ids`, all at once.
+///
+/// # Errors
+///
+/// * If the database query fails, in which case the stored ids are kept
+pub async fn set_youtube_synced_ids(
+    db: &LibraryDatabase,
+    kind: SyncKind,
+    ids: &BTreeSet<String>,
+) -> Result<(), DatabaseError> {
+    let tx = db.begin_transaction().await?;
+    let result = async {
+        tx.delete(SYNCED_ITEMS_TABLE)
+            .where_eq("kind", kind.as_str())
+            .execute(&*tx)
+            .await?;
+        for id in ids {
+            tx.insert(SYNCED_ITEMS_TABLE)
+                .value("kind", kind.as_str())
+                .value("youtube_id", id.as_str())
+                .execute(&*tx)
+                .await?;
+        }
+        Ok::<_, DatabaseError>(())
+    }
+    .await;
+    match result {
+        Ok(()) => tx.commit().await,
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e)
+        }
+    }
+}
+
+/// Forgets what every account sync saw (signing out: another account's
+/// sync starts over).
+///
+/// # Errors
+///
+/// * If the database query fails
+pub async fn clear_youtube_synced_ids(db: &LibraryDatabase) -> Result<(), DatabaseError> {
+    db.delete(SYNCED_ITEMS_TABLE).execute(&**db).await?;
+    Ok(())
+}
+
 /// Signs out: clears the stored auth mode, cookies, and OAuth tokens. Other
 /// settings and `visitorData` are kept. No key is needed: nothing is read.
 ///
@@ -460,6 +563,7 @@ mod tests {
             player_clients: Some(vec!["tv".to_string(), "web_safari".to_string()]),
             min_request_interval_ms: Some(250),
             max_retries: Some(4),
+            sync_interval_secs: Some(3600),
         }
     }
 
@@ -524,6 +628,65 @@ mod tests {
             };
             save_youtube_settings(&db, None, &settings).await.unwrap();
             assert_eq!(get_youtube_settings(&db, None).await.unwrap(), settings);
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_last_sync_and_what_it_saw_are_stored_per_kind() {
+        let db = library_db().await;
+        for kind in SyncKind::ALL {
+            assert!(get_youtube_synced_ids(&db, kind).await.unwrap().is_empty());
+        }
+
+        save_youtube_last_synced(&db, 1_700_000_000).await.unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
+        assert_eq!(row.last_synced_at, Some(1_700_000_000));
+        assert!(row.settings.is_empty(), "only the sync time is stored");
+
+        let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<BTreeSet<_>>();
+        set_youtube_synced_ids(&db, SyncKind::Video, &ids(&["a", "b"]))
+            .await
+            .unwrap();
+        set_youtube_synced_ids(&db, SyncKind::Channel, &ids(&["a"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_youtube_synced_ids(&db, SyncKind::Video).await.unwrap(),
+            ids(&["a", "b"])
+        );
+
+        // Setting a kind replaces only that kind's ids
+        set_youtube_synced_ids(&db, SyncKind::Video, &ids(&["c"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            get_youtube_synced_ids(&db, SyncKind::Video).await.unwrap(),
+            ids(&["c"])
+        );
+        assert_eq!(
+            get_youtube_synced_ids(&db, SyncKind::Channel)
+                .await
+                .unwrap(),
+            ids(&["a"])
+        );
+        assert!(
+            get_youtube_synced_ids(&db, SyncKind::VideoPlaylist)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Saving settings keeps the sync time
+        save_youtube_settings(&db, None, &full_settings())
+            .await
+            .unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
+        assert_eq!(row.last_synced_at, Some(1_700_000_000));
+        assert_eq!(row.settings.sync_interval_secs, Some(3600));
+
+        clear_youtube_synced_ids(&db).await.unwrap();
+        for kind in SyncKind::ALL {
+            assert!(get_youtube_synced_ids(&db, kind).await.unwrap().is_empty());
         }
     }
 
@@ -675,6 +838,13 @@ mod tests {
                     ..Default::default()
                 },
                 "min_request_interval_ms",
+            ),
+            (
+                YoutubeConfigLayer {
+                    sync_interval_secs: Some(u64::MAX),
+                    ..Default::default()
+                },
+                "sync_interval_secs",
             ),
         ] {
             assert!(matches!(
@@ -905,5 +1075,13 @@ mod tests {
         assert!(seal_youtube_credentials(&db, &key(1)).await.is_err());
         assert!(save_youtube_oauth_tokens(&db, None, None).await.is_err());
         assert!(clear_youtube_credentials(&db).await.is_err());
+        assert!(save_youtube_last_synced(&db, 1).await.is_err());
+        assert!(get_youtube_synced_ids(&db, SyncKind::Video).await.is_err());
+        assert!(
+            set_youtube_synced_ids(&db, SyncKind::Video, &BTreeSet::from(["a".to_string()]))
+                .await
+                .is_err()
+        );
+        assert!(clear_youtube_synced_ids(&db).await.is_err());
     }
 }

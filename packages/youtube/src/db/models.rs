@@ -19,6 +19,9 @@ pub struct YoutubeConfigRow {
     pub oauth: Option<OAuthTokens>,
     /// The `InnerTube` `visitorData` id anonymous requests carry
     pub visitor_data: Option<String>,
+    /// When the account's library was last synced, in seconds since the
+    /// Unix epoch
+    pub last_synced_at: Option<u64>,
 }
 
 /// Parses an optional text column with `FromStr`. The error names the column,
@@ -80,6 +83,7 @@ impl YoutubeConfigRow {
             player_clients: json(row, "player_clients")?,
             min_request_interval_ms: row.to_value("min_request_interval_ms")?,
             max_retries: row.to_value("max_retries")?,
+            sync_interval_secs: row.to_value("sync_interval_secs")?,
         };
 
         let oauth = credential(row, "oauth_access_token", key)?
@@ -99,6 +103,7 @@ impl YoutubeConfigRow {
             settings,
             oauth,
             visitor_data: row.to_value("visitor_data")?,
+            last_synced_at: row.to_value("last_synced_at")?,
         })
     }
 }

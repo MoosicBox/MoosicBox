@@ -18,7 +18,8 @@
 //!   tried before it is saved).
 //!
 //! Signing out (any `ApiAuth`'s logout, or [`YoutubeAuth::logout`]) clears the
-//! profile's auth mode, cookies, and OAuth tokens. Cookies and tokens are
+//! profile's auth mode, cookies, and OAuth tokens, and forgets what account
+//! syncs brought into the library (which stays there). Cookies and tokens are
 //! encrypted at rest with the server's [`SecretKey`] when it has one
 //! ([`crate::secrets`]). The PO-token setting ([`YoutubeAuth::set_po_token`])
 //! is checked against what yt-dlp's `--extractor-args` can carry.
@@ -57,8 +58,9 @@ use crate::{
     config::{env_layer, resolve_config},
     db::{
         GetYoutubeConfigError, SaveYoutubeConfigError, YoutubeConfigRow, clear_youtube_credentials,
-        get_youtube_config, save_youtube_auth_mode, save_youtube_cookies,
-        save_youtube_oauth_tokens, save_youtube_po_token, seal_youtube_credentials,
+        clear_youtube_synced_ids, get_youtube_config, save_youtube_auth_mode, save_youtube_cookies,
+        save_youtube_oauth_tokens, save_youtube_po_token, save_youtube_settings,
+        seal_youtube_credentials,
     },
     innertube::auth::{CookieJar, CookieJarError, CredentialSource, Credentials, CredentialsError},
     secrets::SecretKey,
@@ -287,6 +289,7 @@ struct Inner {
     poll: ApiAuth,
     none: ApiAuth,
     refresh_lock: switchy_async::sync::Mutex<()>,
+    sync_lock: switchy_async::sync::Mutex<()>,
     browser_jar: Mutex<Option<ExportedJar>>,
 }
 
@@ -465,6 +468,7 @@ impl YoutubeAuth {
             poll: poll_api_auth(&cell),
             none: none_api_auth(&cell),
             refresh_lock: switchy_async::sync::Mutex::new(()),
+            sync_lock: switchy_async::sync::Mutex::new(()),
             browser_jar: Mutex::new(None),
         });
         let _ = cell.set(Arc::downgrade(&inner));
@@ -484,6 +488,55 @@ impl YoutubeAuth {
 
     fn key(&self) -> Option<&SecretKey> {
         self.inner.options.key.as_ref()
+    }
+
+    /// The profile's database.
+    #[must_use]
+    pub fn db(&self) -> &LibraryDatabase {
+        &self.inner.db
+    }
+
+    /// The shared options.
+    #[must_use]
+    pub fn options(&self) -> &AuthOptions {
+        &self.inner.options
+    }
+
+    /// Held while the profile's account library syncs, so the routes' and
+    /// the provider's syncs run one at a time.
+    #[must_use]
+    pub fn sync_lock(&self) -> &switchy_async::sync::Mutex<()> {
+        &self.inner.sync_lock
+    }
+
+    /// The profile's stored settings, OAuth tokens, `visitorData`, and last
+    /// sync time (empty when nothing is stored).
+    ///
+    /// # Errors
+    ///
+    /// * If the stored settings can't be read (or a sealed credential
+    ///   opened)
+    pub async fn stored(&self) -> Result<YoutubeConfigRow, YoutubeAuthError> {
+        self.row().await
+    }
+
+    /// Replaces the profile's stored settings with `settings` once the
+    /// merged settings are valid, keeping the sign-in (the cookies are
+    /// sealed with the key). Answers the effective settings.
+    ///
+    /// # Errors
+    ///
+    /// * [`YoutubeAuthError::InvalidConfig`] if the merged settings would be
+    ///   invalid, in which case nothing is saved
+    /// * If the settings can't be saved
+    pub async fn save_settings(
+        &self,
+        settings: YoutubeConfigLayer,
+    ) -> Result<YoutubeConfig, YoutubeAuthError> {
+        self.resolve(settings.clone())?;
+        save_youtube_settings(&self.inner.db, self.key(), &settings).await?;
+        self.refresh().await?;
+        self.config().await
     }
 
     /// The auth mode in effect.
@@ -778,6 +831,9 @@ impl YoutubeAuth {
     /// the settings (what every sign-in method's logout does).
     async fn forget(&self) -> Result<(), YoutubeAuthError> {
         clear_youtube_credentials(&self.inner.db).await?;
+        // What the account synced stays in the library; another account's
+        // sync must not take it out.
+        clear_youtube_synced_ids(&self.inner.db).await?;
         self.forget_browser_jar();
         log::info!("Signed out of YouTube");
         self.refresh().await?;
@@ -785,8 +841,9 @@ impl YoutubeAuth {
     }
 
     /// Signs out: clears the profile's auth mode, cookies, and OAuth tokens
-    /// (other settings stay). Cookies the config file or the environment set
-    /// still apply.
+    /// (other settings stay), and forgets what account syncs brought into
+    /// the library, which stays there. Cookies the config file or the
+    /// environment set still apply.
     ///
     /// # Errors
     ///

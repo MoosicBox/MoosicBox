@@ -41,6 +41,11 @@ pub const DEFAULT_MAX_RETRIES: u32 = 3;
 /// The shortest update interval a managed yt-dlp accepts.
 pub const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(60);
 
+/// The shortest interval between two periodic account syncs: a sync walks
+/// every liked video, subscription, and playlist, so syncing more often would
+/// only add requests that count against the account.
+pub const MIN_SYNC_INTERVAL: Duration = Duration::from_mins(5);
+
 /// Which audio-only format to prefer when a video offers both.
 ///
 /// (De)serializes as `AUTO`, `OPUS`, or `AAC`.
@@ -183,9 +188,12 @@ pub mod env {
     pub const MIN_REQUEST_INTERVAL_MS: &str = "YOUTUBE_MIN_REQUEST_INTERVAL_MS";
     /// How many times a rate-limited `InnerTube` request is retried
     pub const MAX_RETRIES: &str = "YOUTUBE_MAX_RETRIES";
+    /// Seconds between two periodic syncs of a signed-in account's library
+    /// (unset: no periodic sync)
+    pub const SYNC_INTERVAL_SECS: &str = "YOUTUBE_SYNC_INTERVAL_SECS";
 
     /// Every variable, for listing them in docs and errors.
-    pub const ALL: [&str; 16] = [
+    pub const ALL: [&str; 17] = [
         AUTH_MODE,
         COOKIES,
         COOKIES_FILE,
@@ -202,6 +210,7 @@ pub mod env {
         PLAYER_CLIENTS,
         MIN_REQUEST_INTERVAL_MS,
         MAX_RETRIES,
+        SYNC_INTERVAL_SECS,
     ];
 }
 
@@ -247,6 +256,11 @@ pub struct YoutubeConfigLayer {
     /// How many times a rate-limited `InnerTube` request is retried
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<u32>,
+    /// Seconds between two periodic syncs of a signed-in account's liked
+    /// videos, subscriptions, and playlists into the library (unset: no
+    /// periodic sync)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_interval_secs: Option<u64>,
 }
 
 impl YoutubeConfigLayer {
@@ -269,6 +283,7 @@ impl YoutubeConfigLayer {
                 .min_request_interval_ms
                 .or(self.min_request_interval_ms),
             max_retries: over.max_retries.or(self.max_retries),
+            sync_interval_secs: over.sync_interval_secs.or(self.sync_interval_secs),
         }
     }
 
@@ -313,6 +328,7 @@ impl YoutubeConfigLayer {
             }),
             min_request_interval_ms: parse_opt(get(env::MIN_REQUEST_INTERVAL_MS))?,
             max_retries: parse_opt(get(env::MAX_RETRIES))?,
+            sync_interval_secs: parse_opt(get(env::SYNC_INTERVAL_SECS))?,
         })
     }
 }
@@ -452,6 +468,24 @@ fn ytdlp_from_vars(
     }
 }
 
+/// The account sync interval `secs` sets, at least [`MIN_SYNC_INTERVAL`].
+fn sync_interval(secs: Option<u64>) -> Result<Option<Duration>, YoutubeConfigError> {
+    let interval = secs.map(Duration::from_secs);
+    if let Some(interval) = interval
+        && interval < MIN_SYNC_INTERVAL
+    {
+        return Err(YoutubeConfigError::invalid(
+            "syncIntervalSecs",
+            format!(
+                "{} s is shorter than the minimum, {} s",
+                interval.as_secs(),
+                MIN_SYNC_INTERVAL.as_secs()
+            ),
+        ));
+    }
+    Ok(interval)
+}
+
 /// How yt-dlp extractions run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractionConfig {
@@ -491,6 +525,9 @@ pub struct YoutubeConfig {
     pub extraction: ExtractionConfig,
     /// How `InnerTube` requests are paced
     pub pacing: PacingConfig,
+    /// How often a signed-in account's library is synced in the background
+    /// (`None`: only when asked)
+    pub sync_interval: Option<Duration>,
 }
 
 impl Default for YoutubeConfig {
@@ -512,6 +549,7 @@ impl Default for YoutubeConfig {
                 min_request_interval: DEFAULT_MIN_REQUEST_INTERVAL,
                 max_retries: DEFAULT_MAX_RETRIES,
             },
+            sync_interval: None,
         }
     }
 }
@@ -546,6 +584,7 @@ impl YoutubeConfig {
     ///   letters, digits, `_`, and `-`
     /// * If the yt-dlp path is empty, or a managed yt-dlp auto-updates more
     ///   often than [`MIN_UPDATE_INTERVAL`]
+    /// * If the account syncs more often than [`MIN_SYNC_INTERVAL`]
     pub fn from_layer(layer: YoutubeConfigLayer) -> Result<Self, YoutubeConfigError> {
         let defaults = Self::default();
         let auth_mode = layer.auth_mode.unwrap_or_else(|| {
@@ -627,6 +666,8 @@ impl YoutubeConfig {
             ));
         }
 
+        let sync_interval = sync_interval(layer.sync_interval_secs)?;
+
         Ok(Self {
             auth_mode,
             cookies: layer.cookies,
@@ -646,6 +687,7 @@ impl YoutubeConfig {
                     .map_or(defaults.pacing.min_request_interval, Duration::from_millis),
                 max_retries: layer.max_retries.unwrap_or(defaults.pacing.max_retries),
             },
+            sync_interval,
         })
     }
 
@@ -897,6 +939,13 @@ mod tests {
                 },
                 "ytdlp.updateIntervalSecs",
             ),
+            (
+                YoutubeConfigLayer {
+                    sync_interval_secs: Some(299),
+                    ..Default::default()
+                },
+                "syncIntervalSecs",
+            ),
         ];
 
         for (layer, field) in cases {
@@ -917,10 +966,12 @@ mod tests {
             min_request_interval_ms: Some(0),
             max_retries: Some(0),
             player_clients: Some(vec!["tv_simply".to_string(), "web-safari".to_string()]),
+            sync_interval_secs: Some(300),
             ..Default::default()
         })
         .unwrap();
         assert_eq!(config.pacing.min_request_interval, Duration::ZERO);
+        assert_eq!(config.sync_interval, Some(MIN_SYNC_INTERVAL));
         assert_eq!(
             config.extraction.player_clients,
             ["tv_simply", "web-safari"]
@@ -941,6 +992,7 @@ mod tests {
                 "playerClients": ["tv", "web"],
                 "minRequestIntervalMs": 500,
                 "maxRetries": 1,
+                "syncIntervalSecs": 3600,
                 "someFutureSetting": true
             }"#,
         )
@@ -959,6 +1011,7 @@ mod tests {
                 player_clients: Some(vec!["tv".to_string(), "web".to_string()]),
                 min_request_interval_ms: Some(500),
                 max_retries: Some(1),
+                sync_interval_secs: Some(3600),
             }
         );
 
@@ -993,6 +1046,7 @@ mod tests {
             (env::PLAYER_CLIENTS, "tv, web_safari,,"),
             (env::MIN_REQUEST_INTERVAL_MS, "50"),
             (env::MAX_RETRIES, "2"),
+            (env::SYNC_INTERVAL_SECS, "86400"),
         ]))
         .unwrap();
 
@@ -1015,6 +1069,7 @@ mod tests {
                 player_clients: Some(vec!["tv".to_string(), "web_safari".to_string()]),
                 min_request_interval_ms: Some(50),
                 max_retries: Some(2),
+                sync_interval_secs: Some(86_400),
             }
         );
     }
@@ -1177,6 +1232,7 @@ mod tests {
             (env::MAX_CONCURRENT_EXTRACTIONS, "-1"),
             (env::MIN_REQUEST_INTERVAL_MS, "1.5"),
             (env::MAX_RETRIES, "lots"),
+            (env::SYNC_INTERVAL_SECS, "daily"),
         ] {
             let error = YoutubeConfigLayer::from_vars(vars(&[(name, value)])).unwrap_err();
             assert!(

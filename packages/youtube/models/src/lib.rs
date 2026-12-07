@@ -23,6 +23,7 @@
 //! * [`auth::SignInMethod`] - How the settings UI signs in for an auth mode
 //! * [`oauth`] - The OAuth device flow's wire format
 //! * [`status`] - What `/youtube/status` and `/youtube/provisioning` report
+//! * [`sync`] - What a sync of a signed-in account's library did
 //!
 //! # Features
 //!
@@ -38,6 +39,7 @@ pub mod extract;
 pub mod innertube;
 pub mod oauth;
 pub mod status;
+pub mod sync;
 pub mod ytdlp;
 
 /// Implements `utoipa`'s schema traits for a type that (de)serializes as a
@@ -94,6 +96,7 @@ mod openapi_tests {
             "playerClients",
             "minRequestIntervalMs",
             "maxRetries",
+            "syncIntervalSecs",
         ] {
             assert!(
                 layer["properties"].get(field).is_some(),
