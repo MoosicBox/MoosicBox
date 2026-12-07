@@ -7,7 +7,7 @@
 use std::str::FromStr;
 
 use moosicbox_json_utils::{ParseError, ToValueType, serde_json::ToValue};
-use moosicbox_music_api::models::TrackAudioQuality;
+use moosicbox_music_api::models::AudioQualityTier;
 use moosicbox_music_models::{ApiSource, id::Id};
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
@@ -267,7 +267,7 @@ pub enum StrippedApiDownloadItem {
         /// Download source
         source: DownloadApiSource,
         /// Audio quality
-        quality: TrackAudioQuality,
+        quality: AudioQualityTier,
     },
     /// Album cover download
     #[serde(rename_all = "camelCase")]
@@ -298,7 +298,7 @@ pub enum ApiDownloadItem {
         /// Track identifier
         track_id: Id,
         /// Audio quality
-        quality: TrackAudioQuality,
+        quality: AudioQualityTier,
         /// Artist identifier
         artist_id: Id,
         /// Artist name
@@ -594,7 +594,7 @@ mod tests {
     use crate::db::models::{DownloadItem, DownloadLocation, DownloadTaskState};
     use crate::queue::ProgressEvent;
     use crate::{DownloadApiSource, db::models::DownloadTask};
-    use moosicbox_music_api::models::TrackAudioQuality;
+    use moosicbox_music_api::models::AudioQualityTier;
     use moosicbox_music_models::ApiSource;
     use pretty_assertions::assert_eq;
     use std::sync::LazyLock;
@@ -710,7 +710,7 @@ mod tests {
         let item = DownloadItem::Track {
             source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
             track_id: 123.into(),
-            quality: TrackAudioQuality::FlacHighestRes,
+            quality: AudioQualityTier::Highest,
             artist_id: 456.into(),
             artist: "Test Artist".to_string(),
             album_id: 789.into(),
@@ -729,7 +729,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(track_id, 123.into());
-                assert_eq!(quality, TrackAudioQuality::FlacHighestRes);
+                assert_eq!(quality, AudioQualityTier::Highest);
                 assert_eq!(title, "Test Track");
             }
             _ => panic!("Expected Track variant"),
@@ -741,7 +741,7 @@ mod tests {
         let item = DownloadItem::Track {
             source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
             track_id: 123.into(),
-            quality: TrackAudioQuality::FlacHighestRes,
+            quality: AudioQualityTier::Highest,
             artist_id: 456.into(),
             artist: "Test Artist".to_string(),
             album_id: 789.into(),
@@ -759,7 +759,7 @@ mod tests {
                 source,
             } => {
                 assert_eq!(track_id, 123.into());
-                assert_eq!(quality, TrackAudioQuality::FlacHighestRes);
+                assert_eq!(quality, AudioQualityTier::Highest);
                 assert_eq!(source, DownloadApiSource::Api(TEST_API_SOURCE.clone()));
             }
             _ => panic!("Expected Track variant"),
@@ -795,7 +795,7 @@ mod tests {
             item: DownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -832,7 +832,7 @@ mod tests {
             item: DownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -872,7 +872,7 @@ mod tests {
             item: DownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -905,7 +905,7 @@ mod tests {
             item: DownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -935,7 +935,7 @@ mod tests {
             item: DownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -978,7 +978,7 @@ mod tests {
             item: DownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -1015,7 +1015,7 @@ mod tests {
             item: DownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -1056,7 +1056,7 @@ mod tests {
             item: ApiDownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -1085,7 +1085,7 @@ mod tests {
             item: ApiDownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),
@@ -1230,7 +1230,7 @@ mod tests {
             "type": "INVALID_TYPE",
             "track_id": 123,
             "source": {"source": "API", "url": "test"},
-            "quality": "FLAC_HIGHEST_RES"
+            "quality": "HIGHEST"
         });
 
         let result: Result<StrippedApiDownloadItem, ParseError> = (&json).to_value_type();
@@ -1251,7 +1251,7 @@ mod tests {
             "type": "UNKNOWN_TYPE",
             "source": {"source": "API", "url": "test"},
             "track_id": 1,
-            "quality": "FLAC_HIGHEST_RES",
+            "quality": "HIGHEST",
             "artist_id": 2,
             "artist": "Artist",
             "album_id": 3,
@@ -1341,7 +1341,7 @@ mod tests {
             item: ApiDownloadItem::Track {
                 source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
                 track_id: 1.into(),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 2.into(),
                 artist: "Artist".to_string(),
                 album_id: 3.into(),

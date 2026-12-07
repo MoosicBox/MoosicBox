@@ -26,7 +26,9 @@ use moosicbox_audio_pipeline::{
     models::{ChannelLayout, OutputFormat, SampleFormat, StreamSpec},
     nodes::{SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener},
 };
-use moosicbox_music_api::models::TrackAudioQuality;
+use moosicbox_music_api::models::{
+    AudioQualityTier, ContainerFormat, MediaQualityRequest, StreamFormat,
+};
 use moosicbox_music_models::{AudioFormat, PlaybackQuality, Track};
 use symphonia::core::formats::probe::Hint;
 
@@ -379,19 +381,29 @@ fn codec_format(format: AudioFormat) -> Option<OutputFormat> {
     }
 }
 
-/// The extension a demuxer should expect for `format`.
-const fn extension(format: AudioFormat) -> Option<&'static str> {
-    #[allow(unreachable_patterns)]
-    match format {
-        #[cfg(feature = "format-aac")]
-        AudioFormat::Aac => Some("aac"),
-        #[cfg(feature = "format-flac")]
-        AudioFormat::Flac => Some("flac"),
-        #[cfg(feature = "format-mp3")]
-        AudioFormat::Mp3 => Some("mp3"),
-        #[cfg(feature = "format-opus")]
-        AudioFormat::Opus => Some("ogg"),
-        _ => None,
+/// The probe hint for what the in-process encoder writes `format` in: its container's
+/// extension (ADTS for AAC, Ogg for Opus).
+fn encoded_extension(format: AudioFormat) -> Option<&'static str> {
+    ContainerFormat::of_encoded(format).and_then(ContainerFormat::extension)
+}
+
+/// The probe hint for what the server serves: the source file's container when it's
+/// passed through, else the container the server's encoder writes (a time seek asked
+/// for as the source format is a transcode to that format).
+fn served_extension(
+    source_format: Option<AudioFormat>,
+    format: AudioFormat,
+    start: Duration,
+) -> Option<&'static str> {
+    if format != AudioFormat::Source {
+        return encoded_extension(format);
+    }
+    let source_format = source_format?;
+    if start.is_zero() {
+        StreamFormat::from_audio_format(source_format)
+            .and_then(|format| format.container.extension())
+    } else {
+        encoded_extension(source_format)
     }
 }
 
@@ -458,7 +470,7 @@ pub fn open_track_with_telemetry(
                     )
                 })?;
                 builder.push_boxed(moosicbox_audio_encoder::pipeline::encoder(&output)?);
-                let hint = hint_for(extension(quality.format));
+                let hint = hint_for(encoded_extension(quality.format));
                 builder.reader(256 * 1024, move |reader| {
                     SymphoniaDemuxer::from_reader(reader, hint)
                 });
@@ -491,12 +503,7 @@ pub fn open_track_with_telemetry(
                 source = source.with_telemetry(telemetry);
             }
             let mut builder = PipelineBuilder::new_async(source);
-            let format = if quality.format == AudioFormat::Source {
-                source_format
-            } else {
-                Some(quality.format)
-            };
-            let hint = hint_for(format.and_then(extension));
+            let hint = hint_for(served_extension(source_format, quality.format, start));
             builder.reader(256 * 1024, move |reader| {
                 SymphoniaDemuxer::from_reader(reader, hint)
             });
@@ -566,7 +573,7 @@ pub fn track_opener(track: Track, context: TrackContext) -> TrackOpener {
                     &track.api_source,
                     &context.player_source,
                     context.quality,
-                    TrackAudioQuality::FlacHighestRes,
+                    MediaQualityRequest::audio_only(AudioQualityTier::Highest),
                     false,
                 ))
                 .map_err(|error| PipelineError::new(ErrorKind::Io, error.to_string()))?;
@@ -592,6 +599,37 @@ mod tests {
     use moosicbox_audio_pipeline::models::{Codec, RateControl};
 
     use super::*;
+
+    #[test]
+    fn in_process_transcodes_are_probed_as_their_container() {
+        assert_eq!(encoded_extension(AudioFormat::Flac), Some("flac"));
+        assert_eq!(encoded_extension(AudioFormat::Mp3), Some("mp3"));
+        assert_eq!(encoded_extension(AudioFormat::Source), None);
+    }
+
+    #[test]
+    fn streams_are_probed_as_what_the_server_serves() {
+        let zero = Duration::ZERO;
+        let later = Duration::from_secs(5);
+        // A transcode: the encoder's container.
+        assert_eq!(
+            served_extension(Some(AudioFormat::Flac), AudioFormat::Mp3, zero),
+            Some("mp3")
+        );
+        // Passed through: the source's own container.
+        assert_eq!(
+            served_extension(Some(AudioFormat::Flac), AudioFormat::Source, zero),
+            Some("flac")
+        );
+        // A time seek on the source format is a transcode to it.
+        assert_eq!(
+            served_extension(Some(AudioFormat::Mp3), AudioFormat::Source, later),
+            Some("mp3")
+        );
+        // Nothing known: no hint, the probe sniffs the stream.
+        assert_eq!(served_extension(None, AudioFormat::Source, zero), None);
+        assert_eq!(served_extension(None, AudioFormat::Source, later), None);
+    }
 
     #[test]
     fn the_quality_settings_reach_the_encoder() {

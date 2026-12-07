@@ -15,7 +15,7 @@ use futures_core::Stream;
 use moosicbox_audio_decoder::DecodeError;
 use moosicbox_music_api::{
     MusicApi, MusicApis, SourceToMusicApi as _,
-    models::{TrackAudioQuality, TrackSource},
+    models::{MediaQualityRequest, MediaStreamSource, StreamFormat},
 };
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, Track, id::Id};
 use moosicbox_stream_utils::{new_byte_writer_id, stalled_monitor::StalledReadMonitor};
@@ -30,37 +30,23 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::files::filename_from_path_str;
 
-/// Converts a track source to its HTTP content-type header value.
-///
-/// Returns the appropriate MIME type based on the track's audio format.
+/// Converts a source to its HTTP content-type header value (see
+/// [`stream_format_to_content_type`]).
 #[must_use]
-pub fn track_source_to_content_type(source: &TrackSource) -> Option<String> {
-    audio_format_to_content_type(&source.format())
+pub fn media_source_to_content_type(source: &MediaStreamSource) -> Option<String> {
+    stream_format_to_content_type(&source.format())
 }
 
-/// Converts a source file's audio format to its HTTP content-type header value.
+/// Converts a source's stream format to its HTTP content-type header value.
 ///
-/// Returns the registered MIME type of a file in the given format (an MP4/M4A file for
-/// AAC, an Ogg file for Opus). Returns `None` for `AudioFormat::Source` as the format is
-/// determined by the source file. A transcode's type comes from its output format, which
+/// Returns the registered MIME type of its container: the audio type (`audio/flac`,
+/// `audio/mp4`, `audio/webm`, `audio/ogg`, ...) when it holds only audio, and the video
+/// type (`video/mp4`, `video/webm`, ...) when it holds video. Returns `None` for an
+/// unknown container. A transcode's type comes from its output format instead, which
 /// can differ (AAC transcodes are ADTS).
 #[must_use]
-#[allow(clippy::missing_const_for_fn)]
-pub fn audio_format_to_content_type(format: &AudioFormat) -> Option<String> {
-    // Formats this build doesn't handle (another crate can enable them in the models)
-    #[allow(unreachable_patterns)]
-    match format {
-        #[cfg(feature = "format-aac")]
-        AudioFormat::Aac => Some("audio/mp4".into()),
-        #[cfg(feature = "format-flac")]
-        AudioFormat::Flac => Some("audio/flac".into()),
-        #[cfg(feature = "format-mp3")]
-        AudioFormat::Mp3 => Some("audio/mpeg".into()),
-        #[cfg(feature = "format-opus")]
-        AudioFormat::Opus => Some("audio/ogg".into()),
-        AudioFormat::Source => None,
-        _ => None,
-    }
+pub fn stream_format_to_content_type(format: &StreamFormat) -> Option<String> {
+    format.content_type().map(str::to_string)
 }
 
 /// Errors that can occur when retrieving track source information.
@@ -88,7 +74,7 @@ struct TrackSourceCacheKey {
 }
 
 struct CachedTrackSource {
-    source: TrackSource,
+    source: MediaStreamSource,
     expires_at: std::time::Instant,
 }
 
@@ -96,25 +82,36 @@ static TRACK_SOURCE_CACHE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeMap<TrackSourceCacheKey, CachedTrackSource>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
 
+/// How long before a source's own expiry it stops being reused, so a URL handed out from
+/// the cache still has time to be fetched.
+const TRACK_SOURCE_EXPIRY_MARGIN: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn track_source_cache_key(
     source: &ApiSource,
     track_id: &Id,
-    quality: Option<TrackAudioQuality>,
+    quality: Option<MediaQualityRequest>,
 ) -> TrackSourceCacheKey {
     TrackSourceCacheKey {
         source: source.to_string(),
         track_id: track_id.to_string(),
-        quality: quality.map(|q| format!("{q:?}")),
+        quality: quality.map(|q| format!("{}:{}", q.audio, q.video)),
     }
 }
 
-fn cached_track_source(key: &TrackSourceCacheKey) -> Option<TrackSource> {
-    let now = std::time::Instant::now();
+fn cached_track_source(key: &TrackSourceCacheKey) -> Option<MediaStreamSource> {
+    cached_track_source_at(key, std::time::Instant::now(), std::time::SystemTime::now())
+}
+
+fn cached_track_source_at(
+    key: &TrackSourceCacheKey,
+    now: std::time::Instant,
+    wall_now: std::time::SystemTime,
+) -> Option<MediaStreamSource> {
     let mut cache = TRACK_SOURCE_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(entry) = cache.get(key) {
-        if entry.expires_at > now {
+        if entry.expires_at > now && !entry.source.is_expired_at(wall_now) {
             return Some(entry.source.clone());
         }
         cache.remove(key);
@@ -122,18 +119,49 @@ fn cached_track_source(key: &TrackSourceCacheKey) -> Option<TrackSource> {
     None
 }
 
-fn store_cached_track_source(key: TrackSourceCacheKey, source: &TrackSource) {
-    if !matches!(
-        source,
-        TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. }
-    ) {
-        return;
+/// How long `source` may be reused from `wall_now`: the cache's TTL, cut short by the
+/// source's own expiry (less [`TRACK_SOURCE_EXPIRY_MARGIN`]). `None` when it must not be
+/// cached at all: it's local, or it expires within the margin.
+fn track_source_cache_lifetime(
+    source: &MediaStreamSource,
+    wall_now: std::time::SystemTime,
+) -> Option<std::time::Duration> {
+    if matches!(source, MediaStreamSource::LocalFilePath { .. }) {
+        return None;
     }
-    let now = std::time::Instant::now();
+    let Some(expires_at) = source.expires_at() else {
+        return Some(TRACK_SOURCE_CACHE_TTL);
+    };
+    let remaining = expires_at
+        .duration_since(wall_now)
+        .ok()?
+        .checked_sub(TRACK_SOURCE_EXPIRY_MARGIN)
+        .filter(|remaining| !remaining.is_zero())?;
+    Some(remaining.min(TRACK_SOURCE_CACHE_TTL))
+}
+
+fn store_cached_track_source(key: TrackSourceCacheKey, source: &MediaStreamSource) {
+    store_cached_track_source_at(
+        key,
+        source,
+        std::time::Instant::now(),
+        std::time::SystemTime::now(),
+    );
+}
+
+fn store_cached_track_source_at(
+    key: TrackSourceCacheKey,
+    source: &MediaStreamSource,
+    now: std::time::Instant,
+    wall_now: std::time::SystemTime,
+) {
+    let Some(lifetime) = track_source_cache_lifetime(source, wall_now) else {
+        return;
+    };
     let mut cache = TRACK_SOURCE_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.retain(|_, entry| entry.expires_at > now);
+    cache.retain(|_, entry| entry.expires_at > now && !entry.source.is_expired_at(wall_now));
     if cache.len() >= TRACK_SOURCE_CACHE_MAX_ENTRIES
         && let Some(oldest_key) = cache
             .iter()
@@ -146,7 +174,7 @@ fn store_cached_track_source(key: TrackSourceCacheKey, source: &TrackSource) {
         key,
         CachedTrackSource {
             source: source.clone(),
-            expires_at: now + TRACK_SOURCE_CACHE_TTL,
+            expires_at: now + lifetime,
         },
     );
 }
@@ -165,8 +193,8 @@ pub async fn get_track_id_source(
     apis: MusicApis,
     track_id: &Id,
     source: ApiSource,
-    quality: Option<TrackAudioQuality>,
-) -> Result<TrackSource, TrackSourceError> {
+    quality: Option<MediaQualityRequest>,
+) -> Result<MediaStreamSource, TrackSourceError> {
     let cache_key = track_source_cache_key(&source, track_id, quality);
     if let Some(cached) = cached_track_source(&cache_key) {
         log::debug!(
@@ -231,8 +259,8 @@ pub async fn get_track_id_source(
 pub async fn get_track_source(
     api: &dyn MusicApi,
     track: &Track,
-    quality: Option<TrackAudioQuality>,
-) -> Result<TrackSource, TrackSourceError> {
+    quality: Option<MediaQualityRequest>,
+) -> Result<MediaStreamSource, TrackSourceError> {
     log::debug!(
         "get_track_source: track_id={:?} quality={quality:?} source={:?}",
         track.id,
@@ -241,12 +269,9 @@ pub async fn get_track_source(
 
     log::debug!("Got track {track:?}. Getting source={:?}", api.source());
 
-    api.track_source(
-        track.into(),
-        quality.unwrap_or(TrackAudioQuality::FlacHighestRes),
-    )
-    .await?
-    .ok_or_else(|| TrackSourceError::NotFound(track.id.clone()))
+    api.media_source(track.into(), quality.unwrap_or_default())
+        .await?
+        .ok_or_else(|| TrackSourceError::NotFound(track.id.clone()))
 }
 
 /// Errors that can occur when retrieving track audio bytes.
@@ -349,7 +374,7 @@ impl std::fmt::Debug for TrackBytes {
 pub async fn get_track_bytes(
     api: &dyn MusicApi,
     track_id: &Id,
-    source: TrackSource,
+    source: MediaStreamSource,
     format: AudioFormat,
     try_to_get_size: bool,
     start: Option<u64>,
@@ -361,16 +386,20 @@ pub async fn get_track_bytes(
 
     // A segmented source's bytes are several resources, never passed on as they are:
     // asked for as it is, it's produced in its own format
-    let segmented = matches!(source, TrackSource::Segmented { .. });
+    let segmented = matches!(source, MediaStreamSource::Segmented { .. });
     let format = if segmented && format == AudioFormat::Source {
-        source.format()
+        source
+            .format()
+            .nearest_audio_format()
+            .unwrap_or(AudioFormat::Source)
     } else {
         format
     };
 
     // A transcode's size is not known up front (sizing it used to mean running the whole
     // transcode first, K4); only passthrough has one.
-    let passthrough = !segmented && (format == AudioFormat::Source || source.format() == format);
+    let passthrough =
+        !segmented && (format == AudioFormat::Source || source.audio_format() == Some(format));
     let size = if try_to_get_size && passthrough {
         match get_or_init_track_size(api, track_id, &source, PlaybackQuality::new(format)).await {
             Ok(size) => Some(size),
@@ -440,21 +469,21 @@ pub async fn get_track_bytes(
 /// * If the file cannot be opened or read, or the remote request fails
 /// * If the range is outside the source
 pub async fn passthrough_bytes(
-    source: TrackSource,
+    source: MediaStreamSource,
     format: AudioFormat,
     size: Option<u64>,
     start: Option<u64>,
     end: Option<u64>,
 ) -> Result<TrackBytes, GetTrackBytesError> {
     match source {
-        TrackSource::LocalFilePath { path, .. } => {
+        MediaStreamSource::LocalFilePath { path, .. } => {
             Ok(request_audio_bytes_from_file(path, format, size, start, end).await?)
         }
-        TrackSource::RemoteUrl { url, headers, .. } => {
+        MediaStreamSource::RemoteUrl { url, headers, .. } => {
             request_track_bytes_from_url(&url, headers.as_deref(), start, end, format, size).await
         }
         // Its bytes are several resources: it's served through the pipeline
-        TrackSource::Segmented { .. } => Err(GetTrackBytesError::UnsupportedFormat),
+        MediaStreamSource::Segmented { .. } => Err(GetTrackBytesError::UnsupportedFormat),
     }
 }
 
@@ -855,7 +884,7 @@ pub enum TrackInfoError {
     UnsupportedFormat(AudioFormat),
     /// Track source type is not supported for this operation
     #[error("Source not supported: {0:?}")]
-    UnsupportedSource(Box<TrackSource>),
+    UnsupportedSource(Box<MediaStreamSource>),
     /// Track not found with the specified ID
     #[error("Track not found: {0}")]
     NotFound(Id),
@@ -1029,12 +1058,12 @@ fn average_level(sum: u32, channels: usize) -> u8 {
 ///
 /// * If the `RwLock` is poisoned
 pub async fn get_or_init_track_visualization(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     max: u16,
 ) -> Result<Vec<u8>, TrackInfoError> {
     log::debug!(
-        "Getting track visualization track_id={:?} max={max}",
-        source.track_id()
+        "Getting track visualization media={} max={max}",
+        source.media()
     );
     let levels = super::track_stream::frame_levels(source)
         .await
@@ -1074,7 +1103,7 @@ pub struct VisualizationUpdate {
 /// * `TrackInfoError::Pipeline` - If the track cannot be opened, or (as the stream's
 ///   last item) if decoding fails partway
 pub fn stream_track_visualization(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     max: u16,
     duration: Option<std::time::Duration>,
 ) -> Result<
@@ -1082,8 +1111,8 @@ pub fn stream_track_visualization(
     TrackInfoError,
 > {
     log::debug!(
-        "Streaming track visualization track_id={:?} max={max}",
-        source.track_id()
+        "Streaming track visualization media={} max={max}",
+        source.media()
     );
     let recording = super::track_stream::record_frame_levels(source)
         .map_err(|error| TrackInfoError::Pipeline(Box::new(error)))?;
@@ -1309,12 +1338,12 @@ fn stretch_and_smooth(mut ret_viz: Vec<u8>) -> Vec<u8> {
 pub async fn get_or_init_track_size(
     api: &dyn MusicApi,
     track_id: &Id,
-    source: &TrackSource,
+    source: &MediaStreamSource,
     quality: PlaybackQuality,
 ) -> Result<u64, TrackInfoError> {
     log::debug!("Getting track size track_id={track_id}");
 
-    api.track_size(track_id.into(), source, quality)
+    api.media_size(track_id.into(), source, quality)
         .await?
         .ok_or_else(|| TrackInfoError::NotFound(track_id.to_owned()))
 }
@@ -1655,12 +1684,13 @@ mod tests {
     #[switchy_async::test]
     async fn explicit_opus_modes_transcode_an_opus_source() {
         use moosicbox_audio_encoder::{opus_stream::OpusEncodeMode, pipeline::opus::OpusSettings};
+        use moosicbox_music_api::models::MediaRef;
         use moosicbox_music_models::{ApiSource, TrackApiSource};
-        let source = TrackSource::LocalFilePath {
-            format: AudioFormat::Opus,
+        let source = MediaStreamSource::LocalFilePath {
+            format: StreamFormat::from_audio_format(AudioFormat::Opus)
+                .unwrap_or_else(StreamFormat::unknown_audio),
             path: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/silk.ogg").to_owned(),
-            track_id: None,
-            source: TrackApiSource::Api(ApiSource::library()),
+            media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
         };
         for (mode, bitrate) in [
             (OpusEncodeMode::Celt, 96_000),
@@ -1698,48 +1728,190 @@ mod tests {
         }
     }
 
+    use std::time::{Duration, Instant, SystemTime};
+
+    use moosicbox_music_api::models::{
+        AudioCodec, AudioQualityTier, ContainerFormat, VideoCodec, VideoPreference, VideoStreamInfo,
+    };
+
     use super::*;
     use crate::files::track_stream::Levels;
 
-    #[cfg(feature = "format-aac")]
     #[test_log::test]
-    fn test_audio_format_to_content_type_aac() {
+    fn stream_formats_are_served_as_their_container() {
+        for (format, content_type) in [
+            (
+                StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac),
+                Some("audio/flac"),
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Mp3, AudioCodec::Mp3),
+                Some("audio/mpeg"),
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Ogg, AudioCodec::Opus),
+                Some("audio/ogg"),
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac),
+                Some("audio/mp4"),
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus),
+                Some("audio/webm"),
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Adts, AudioCodec::Aac),
+                Some("audio/aac"),
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac)
+                    .with_video(VideoStreamInfo::new(VideoCodec::H264)),
+                Some("video/mp4"),
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus)
+                    .with_video(VideoStreamInfo::new(VideoCodec::Vp9)),
+                Some("video/webm"),
+            ),
+            (StreamFormat::unknown_audio(), None),
+        ] {
+            assert_eq!(
+                stream_format_to_content_type(&format).as_deref(),
+                content_type,
+                "{format:?}"
+            );
+        }
+    }
+
+    fn remote(url: &str, expires_at: Option<std::time::SystemTime>) -> MediaStreamSource {
+        MediaStreamSource::RemoteUrl {
+            url: url.to_string(),
+            format: StreamFormat::unknown_audio(),
+            media: moosicbox_music_api::models::MediaRef::track(1, ApiSource::library()),
+            headers: None,
+            expires_at,
+        }
+    }
+
+    fn cache_key(track_id: u64) -> TrackSourceCacheKey {
+        track_source_cache_key(
+            &ApiSource::library(),
+            &Id::Number(track_id),
+            Some(MediaQualityRequest::default()),
+        )
+    }
+
+    fn cached_url(key: &TrackSourceCacheKey, wall_now: std::time::SystemTime) -> Option<String> {
+        match cached_track_source_at(key, std::time::Instant::now(), wall_now)? {
+            MediaStreamSource::RemoteUrl { url, .. } => Some(url),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test_log::test]
+    fn the_source_cache_lifetime_honors_expiry() {
+        let now = SystemTime::now();
+        let local = MediaStreamSource::LocalFilePath {
+            path: "/music/track.flac".to_string(),
+            format: StreamFormat::unknown_audio(),
+            media: moosicbox_music_api::models::MediaRef::track(1, ApiSource::library()),
+        };
+        assert_eq!(track_source_cache_lifetime(&local, now), None);
         assert_eq!(
-            audio_format_to_content_type(&AudioFormat::Aac),
-            Some("audio/mp4".to_string())
+            track_source_cache_lifetime(&remote("a", None), now),
+            Some(TRACK_SOURCE_CACHE_TTL)
+        );
+        // Expiring after the TTL: the TTL.
+        let later = now + TRACK_SOURCE_CACHE_TTL + TRACK_SOURCE_EXPIRY_MARGIN * 2;
+        assert_eq!(
+            track_source_cache_lifetime(&remote("a", Some(later)), now),
+            Some(TRACK_SOURCE_CACHE_TTL)
+        );
+        // Expiring sooner: until the margin before it.
+        let soon = now + Duration::from_secs(100);
+        assert_eq!(
+            track_source_cache_lifetime(&remote("a", Some(soon)), now),
+            Duration::from_secs(100).checked_sub(TRACK_SOURCE_EXPIRY_MARGIN)
+        );
+        // Within the margin, or already expired: not cached.
+        for expires_at in [
+            now + TRACK_SOURCE_EXPIRY_MARGIN,
+            now + Duration::from_secs(1),
+            now,
+            now - Duration::from_secs(60),
+        ] {
+            assert_eq!(
+                track_source_cache_lifetime(&remote("a", Some(expires_at)), now),
+                None,
+                "{expires_at:?}"
+            );
+        }
+    }
+
+    #[test_log::test]
+    fn an_expired_source_is_not_served_from_the_cache() {
+        let now = SystemTime::now();
+        let key = cache_key(9_000_001);
+        store_cached_track_source_at(
+            key.clone(),
+            &remote("https://signed/1", Some(now + Duration::from_secs(3_600))),
+            Instant::now(),
+            now,
+        );
+        assert_eq!(cached_url(&key, now).as_deref(), Some("https://signed/1"));
+        // Once the URL has expired (here, the clock moved past it) it's dropped, even if
+        // the entry's own lifetime hasn't run out.
+        assert_eq!(cached_url(&key, now + Duration::from_secs(3_601)), None);
+        assert_eq!(cached_url(&key, now), None, "the expired entry was removed");
+
+        // A source that is about to expire is never stored.
+        let key = cache_key(9_000_002);
+        store_cached_track_source_at(
+            key.clone(),
+            &remote("https://signed/2", Some(now + Duration::from_secs(5))),
+            Instant::now(),
+            now,
+        );
+        assert_eq!(cached_url(&key, now), None);
+
+        // A source without an expiry is served for the cache's TTL.
+        let key = cache_key(9_000_003);
+        store_cached_track_source_at(
+            key.clone(),
+            &remote("https://plain", None),
+            Instant::now(),
+            now,
+        );
+        assert_eq!(cached_url(&key, now).as_deref(), Some("https://plain"));
+        assert_eq!(
+            cached_track_source_at(
+                &key,
+                Instant::now() + TRACK_SOURCE_CACHE_TTL + Duration::from_secs(1),
+                now
+            )
+            .map(|_| ()),
+            None
         );
     }
 
-    #[cfg(feature = "format-flac")]
     #[test_log::test]
-    fn test_audio_format_to_content_type_flac() {
+    fn the_cache_key_names_the_quality_request() {
+        let key = |quality| track_source_cache_key(&ApiSource::library(), &Id::Number(1), quality);
+        assert_eq!(key(None).quality, None);
         assert_eq!(
-            audio_format_to_content_type(&AudioFormat::Flac),
-            Some("audio/flac".to_string())
+            key(Some(MediaQualityRequest::default())).quality.as_deref(),
+            Some("HIGHEST:NONE")
         );
-    }
-
-    #[cfg(feature = "format-mp3")]
-    #[test_log::test]
-    fn test_audio_format_to_content_type_mp3() {
         assert_eq!(
-            audio_format_to_content_type(&AudioFormat::Mp3),
-            Some("audio/mpeg".to_string())
+            key(Some(
+                MediaQualityRequest::audio_only(AudioQualityTier::Low)
+                    .with_video(VideoPreference::MaxHeight(720))
+            ))
+            .quality
+            .as_deref(),
+            Some("LOW:MAX_HEIGHT:720")
         );
-    }
-
-    #[cfg(feature = "format-opus")]
-    #[test_log::test]
-    fn test_audio_format_to_content_type_opus() {
-        assert_eq!(
-            audio_format_to_content_type(&AudioFormat::Opus),
-            Some("audio/ogg".to_string())
-        );
-    }
-
-    #[test_log::test]
-    fn test_audio_format_to_content_type_source() {
-        assert_eq!(audio_format_to_content_type(&AudioFormat::Source), None);
     }
 
     #[test_log::test]

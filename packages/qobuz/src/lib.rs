@@ -60,8 +60,9 @@ use moosicbox_music_api::{
     auth::{Account, ApiAuth},
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-        ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder, TrackOrderDirection,
-        TrackSource, search::api::ApiSearchResultsResponse,
+        AudioCodec, AudioQualityTier, ContainerFormat, ImageCoverSize, ImageCoverSource,
+        MediaQualityRequest, MediaStreamSource, Playable as _, StreamFormat, TrackOrder,
+        TrackOrderDirection, search::api::ApiSearchResultsResponse,
     },
 };
 use moosicbox_music_models::{
@@ -2151,15 +2152,28 @@ impl QobuzAudioQuality {
             Self::FlacHighestRes => 27,
         }
     }
+
+    /// What a file at this quality is: MP3 for `Low`, FLAC otherwise.
+    #[must_use]
+    pub const fn stream_format(self) -> StreamFormat {
+        match self {
+            Self::Low => StreamFormat::audio(ContainerFormat::Mp3, AudioCodec::Mp3),
+            Self::FlacLossless | Self::FlacHiRes | Self::FlacHighestRes => {
+                StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac)
+            }
+        }
+    }
 }
 
-impl From<TrackAudioQuality> for QobuzAudioQuality {
-    fn from(value: TrackAudioQuality) -> Self {
+impl From<AudioQualityTier> for QobuzAudioQuality {
+    /// The best Qobuz quality at or below the tier. Qobuz's only lossy quality is MP3 at
+    /// 320 kbps, so both lossy tiers get it.
+    fn from(value: AudioQualityTier) -> Self {
         match value {
-            TrackAudioQuality::Low => Self::Low,
-            TrackAudioQuality::FlacLossless => Self::FlacLossless,
-            TrackAudioQuality::FlacHiRes => Self::FlacHiRes,
-            TrackAudioQuality::FlacHighestRes => Self::FlacHighestRes,
+            AudioQualityTier::Low | AudioQualityTier::Standard => Self::Low,
+            AudioQualityTier::Lossless => Self::FlacLossless,
+            AudioQualityTier::HiRes => Self::FlacHiRes,
+            AudioQualityTier::Highest => Self::FlacHighestRes,
         }
     }
 }
@@ -3056,16 +3070,17 @@ impl MusicApi for QobuzMusicApi {
         .await?)
     }
 
-    async fn track_source(
+    async fn media_source(
         &self,
         track: TrackOrId,
-        quality: TrackAudioQuality,
-    ) -> Result<Option<TrackSource>, moosicbox_music_api::Error> {
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
+        let quality = QobuzAudioQuality::from(quality.audio);
         let url = track_file_url(
             #[cfg(feature = "db")]
             &self.db,
             track.id(),
-            quality.into(),
+            quality,
             None,
             None,
             None,
@@ -3075,22 +3090,22 @@ impl MusicApi for QobuzMusicApi {
         Ok(track
             .track(self)
             .await?
-            .map(|track| TrackSource::RemoteUrl {
+            .map(|track| MediaStreamSource::RemoteUrl {
                 url,
-                format: track.format.unwrap_or(AudioFormat::Source),
-                track_id: Some(track.id.clone()),
-                source: track.track_source,
+                format: quality.stream_format(),
+                media: track.media_ref(),
                 headers: None,
+                expires_at: None,
             }))
     }
 
-    async fn track_size(
+    async fn media_size(
         &self,
         _track: TrackOrId,
-        source: &TrackSource,
+        source: &MediaStreamSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_music_api::Error> {
-        let TrackSource::RemoteUrl { url, .. } = source else {
+        let MediaStreamSource::RemoteUrl { url, .. } = source else {
             return Ok(None);
         };
 
@@ -3172,7 +3187,7 @@ impl MusicApi for QobuzMusicApi {
 mod tests {
     use std::collections::BTreeMap;
 
-    use moosicbox_music_api::{auth::AuthState, models::TrackAudioQuality};
+    use moosicbox_music_api::auth::AuthState;
     use moosicbox_music_models::AlbumType;
 
     use crate::*;
@@ -3539,23 +3554,35 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_qobuz_audio_quality_from_track_audio_quality() {
+    fn test_qobuz_audio_quality_from_audio_quality_tier() {
+        for (tier, expected) in [
+            (AudioQualityTier::Low, QobuzAudioQuality::Low),
+            (AudioQualityTier::Standard, QobuzAudioQuality::Low),
+            (AudioQualityTier::Lossless, QobuzAudioQuality::FlacLossless),
+            (AudioQualityTier::HiRes, QobuzAudioQuality::FlacHiRes),
+            (AudioQualityTier::Highest, QobuzAudioQuality::FlacHighestRes),
+        ] {
+            assert_eq!(QobuzAudioQuality::from(tier), expected, "{tier}");
+        }
+    }
+
+    #[test_log::test]
+    fn test_qobuz_audio_quality_stream_format() {
         assert_eq!(
-            QobuzAudioQuality::from(TrackAudioQuality::Low),
-            QobuzAudioQuality::Low
+            QobuzAudioQuality::Low.stream_format(),
+            StreamFormat::audio(ContainerFormat::Mp3, AudioCodec::Mp3)
         );
-        assert_eq!(
-            QobuzAudioQuality::from(TrackAudioQuality::FlacLossless),
-            QobuzAudioQuality::FlacLossless
-        );
-        assert_eq!(
-            QobuzAudioQuality::from(TrackAudioQuality::FlacHiRes),
-            QobuzAudioQuality::FlacHiRes
-        );
-        assert_eq!(
-            QobuzAudioQuality::from(TrackAudioQuality::FlacHighestRes),
-            QobuzAudioQuality::FlacHighestRes
-        );
+        for quality in [
+            QobuzAudioQuality::FlacLossless,
+            QobuzAudioQuality::FlacHiRes,
+            QobuzAudioQuality::FlacHighestRes,
+        ] {
+            assert_eq!(
+                quality.stream_format(),
+                StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac),
+                "{quality:?}"
+            );
+        }
     }
 
     #[test_log::test]

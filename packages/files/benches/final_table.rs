@@ -29,7 +29,7 @@ use moosicbox_files::files::{
     track::TrackBytes,
     track_stream::{TranscodeOptions, transcode},
 };
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 
 struct Tracking;
@@ -99,12 +99,12 @@ fn long_flac() -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn source(path: &str) -> TrackSource {
-    TrackSource::LocalFilePath {
+fn source(path: &str) -> MediaStreamSource {
+    MediaStreamSource::LocalFilePath {
         path: path.to_string(),
-        format: AudioFormat::Flac,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::from_audio_format(AudioFormat::Flac)
+            .unwrap_or_else(StreamFormat::unknown_audio),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     }
 }
 

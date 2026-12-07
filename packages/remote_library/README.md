@@ -203,7 +203,7 @@ The library implements the standard `MusicApi` trait, providing:
 - Pagination support
 - Album version management
 - Cover art source handling
-- Remote playback URLs through `track_source(...)`
+- Remote playback URLs through `media_source(...)`
 - `add_*`, `remove_*`, `track_size`, and `tracks(None, ...)` return `UnsupportedAction`
 
 ## Dependencies

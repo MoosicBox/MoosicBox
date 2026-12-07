@@ -19,7 +19,7 @@ use bytes::{Bytes, BytesMut};
 use futures::{StreamExt, TryStreamExt as _};
 use moosicbox_music_api::{
     MusicApis, SourceToMusicApi as _,
-    models::{ImageCoverSize, TrackAudioQuality, TrackSource},
+    models::{AudioQualityTier, ImageCoverSize, MediaStreamSource},
 };
 use moosicbox_music_models::{
     ApiSource, AudioFormat,
@@ -195,7 +195,7 @@ pub async fn track_visualization_endpoint(
         music_apis,
         &query.track_id.into(),
         query.source.clone().unwrap_or_else(ApiSource::library),
-        Some(TrackAudioQuality::Low),
+        Some(AudioQualityTier::Low.into()),
     )
     .await?;
 
@@ -269,7 +269,7 @@ pub async fn track_visualization_stream_endpoint(
         music_apis,
         &query.track_id.into(),
         query.source.clone().unwrap_or_else(ApiSource::library),
-        Some(TrackAudioQuality::Low),
+        Some(AudioQualityTier::Low.into()),
     )
     .await?;
 
@@ -413,7 +413,7 @@ pub struct GetTrackQuery {
     /// The compression level to encode `format` at (FLAC, 0 to 8)
     pub compression_level: Option<u8>,
     /// Audio quality level
-    pub quality: Option<TrackAudioQuality>,
+    pub quality: Option<AudioQualityTier>,
     /// API source for the track
     pub source: Option<ApiSource>,
     /// Start this many seconds into the track (a transcode that starts there)
@@ -432,7 +432,7 @@ pub struct GetTrackQuery {
             ("format" = Option<AudioFormat>, Query, description = "The track format to return"),
             ("bitrate" = Option<u32>, Query, description = "The bitrate in kbps to encode the format at (MP3, AAC, and Opus)"),
             ("compressionLevel" = Option<u8>, Query, description = "The compression level to encode the format at (FLAC, 0 to 8)"),
-            ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to return"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to return"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
             ("seek" = Option<f64>, Query, description = "Start this many seconds into the track"),
         ),
@@ -478,7 +478,7 @@ pub async fn track_endpoint(
     let request = crate::track_http::TrackRequest {
         track_id: query.track_id,
         source: query.source.clone().unwrap_or_else(ApiSource::library),
-        quality: query.quality,
+        quality: query.quality.map(Into::into),
         format: query.format,
         bitrate: query.bitrate,
         compression_level: query.compression_level,
@@ -501,7 +501,7 @@ pub async fn track_endpoint(
 ///
 /// * If the source cannot be read or transcoded, or `seek` is past its end
 pub async fn track_response(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: impl Into<moosicbox_music_models::PlaybackQuality>,
     seek: Option<Duration>,
     range: Option<crate::range::ByteRange>,
@@ -661,7 +661,7 @@ pub struct GetTrackUrlQuery {
     /// API source for the tracks
     pub source: Option<ApiSource>,
     /// Audio quality level for the URL
-    pub quality: TrackAudioQuality,
+    pub quality: AudioQualityTier,
 }
 
 #[cfg_attr(
@@ -675,7 +675,7 @@ pub struct GetTrackUrlQuery {
             ("trackId" = Option<String>, Query, description = "Track ID"),
             ("trackIds" = Option<String>, Query, description = "Comma-separated list of track IDs"),
             ("source" = Option<ApiSource>, Query, description = "Track' API source"),
-            ("quality" = TrackAudioQuality, Query, description = "Audio quality to get the URL for"),
+            ("quality" = AudioQualityTier, Query, description = "Audio quality to get the URL for"),
         ),
         responses(
             (
@@ -728,15 +728,17 @@ pub async fn track_urls_endpoint(
 
     for id in ids {
         let source = api
-            .track_source(id.clone().into(), query.quality)
+            .media_source(id.clone().into(), query.quality.into())
             .await
             .map_err(ErrorInternalServerError)?
             .ok_or_else(|| ErrorNotFound(format!("Track not found: {id}")))?;
 
         match source {
-            TrackSource::LocalFilePath { .. } => return Err(ErrorBadRequest("Invalid API source")),
-            TrackSource::RemoteUrl { url, .. } => urls.push(url),
-            TrackSource::Segmented { .. } => {
+            MediaStreamSource::LocalFilePath { .. } => {
+                return Err(ErrorBadRequest("Invalid API source"));
+            }
+            MediaStreamSource::RemoteUrl { url, .. } => urls.push(url),
+            MediaStreamSource::Segmented { .. } => {
                 return Err(ErrorBadRequest(format!(
                     "Track {id} is a segmented stream, without a single URL"
                 )));

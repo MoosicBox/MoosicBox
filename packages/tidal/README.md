@@ -255,7 +255,7 @@ let tidal = TidalMusicApi::builder()
     .await?;
 
 // Use with any system that accepts MusicApi
-let track_source = tidal.track_source(track, quality).await?;
+let source = tidal.media_source(track, quality).await?;
 ```
 
 ## Data Models

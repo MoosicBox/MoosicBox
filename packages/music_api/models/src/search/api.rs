@@ -241,7 +241,7 @@ impl ToValueType<ApiGlobalAlbumSearchResult> for &NamedFieldDocument {
                         sample_rate: *sample_rate,
                         channels: *channels,
                         source: TrackApiSource::from_str(source)
-                            .map_err(|_| ParseError::ConvertType("TrackSource".into()))?,
+                            .map_err(|_| ParseError::ConvertType("MediaStreamSource".into()))?,
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?,
@@ -284,7 +284,7 @@ impl ToValueType<ApiGlobalTrackSearchResult> for &NamedFieldDocument {
             sample_rate: self.to_value("version_sample_rates")?,
             channels: self.to_value("version_channels")?,
             source: TrackApiSource::from_str(self.to_value("version_sources")?)
-                .map_err(|_| ParseError::ConvertType("TrackSource".into()))?,
+                .map_err(|_| ParseError::ConvertType("MediaStreamSource".into()))?,
             api_source: ApiSource::library(),
         })
     }

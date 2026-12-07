@@ -20,7 +20,10 @@ use async_trait::async_trait;
 use flume::{Receiver, Sender, unbounded};
 use moosicbox_async_service::CancellationToken;
 use moosicbox_audio_output::{AudioOutputInfo, ChannelLayout, SampleFormat, StreamSpec};
-use moosicbox_music_api::{SourceToMusicApi, models::TrackAudioQuality};
+use moosicbox_music_api::{
+    SourceToMusicApi,
+    models::{AudioQualityTier, MediaQualityRequest},
+};
 use moosicbox_session::models::UpdateSession;
 use rupnp::{Device, Service};
 use switchy_async::sync::RwLock as AsyncRwLock;
@@ -455,7 +458,7 @@ impl UpnpPlayer {
             &track.api_source,
             &self.source,
             playback.quality,
-            TrackAudioQuality::FlacHighestRes,
+            MediaQualityRequest::audio_only(AudioQualityTier::Highest),
             true,
         )
         .await?;
@@ -474,7 +477,7 @@ impl UpnpPlayer {
             &track.api_source,
             &self.source,
             playback.quality,
-            TrackAudioQuality::FlacHighestRes,
+            MediaQualityRequest::audio_only(AudioQualityTier::Highest),
             false,
         )
         .await?;

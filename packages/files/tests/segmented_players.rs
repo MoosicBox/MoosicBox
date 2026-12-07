@@ -29,8 +29,8 @@ use std::{
 
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
 use moosicbox_files::api::segmented::{Resource, SegmentedTrackQuery, serve};
-use moosicbox_music_api::models::TrackSource;
-use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
+use moosicbox_music_models::{ApiSource, TrackApiSource};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -48,7 +48,7 @@ const SEEK_TO: u32 = 240;
 const START_WITHIN: Duration = Duration::from_secs(3);
 
 struct Harness {
-    source: TrackSource,
+    source: MediaStreamSource,
     results: mpsc::UnboundedSender<Value>,
 }
 
@@ -131,11 +131,10 @@ async fn hls_js_dash_js_and_native_hls_play_seek_and_reach_the_end() {
     std::fs::create_dir_all(&dir).unwrap();
     let track = dir.join("track.wav");
     common::write_sweep_wav(&track, TRACK_SECONDS);
-    let source = TrackSource::LocalFilePath {
+    let source = MediaStreamSource::LocalFilePath {
         path: track.to_string_lossy().to_string(),
-        format: AudioFormat::Source,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::unknown_audio(),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     };
 
     let (sender, mut received) = mpsc::unbounded_channel();

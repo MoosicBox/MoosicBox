@@ -38,7 +38,7 @@ use moosicbox_downloader::{
     api::models::{ApiDownloadItem, ApiDownloadTask, ApiDownloadTaskState},
 };
 use moosicbox_menu_models::api::ApiAlbumVersion;
-use moosicbox_music_api_models::TrackAudioQuality;
+use moosicbox_music_api_models::AudioQualityTier;
 use moosicbox_music_models::{
     AlbumSort, ApiSource,
     api::{ApiAlbum, ApiArtist},
@@ -266,7 +266,7 @@ fn views() -> Vec<(&'static str, Container)> {
         item: ApiDownloadItem::Track {
             source: DownloadApiSource::Api(ApiSource::library()),
             track_id: Id::Number(1),
-            quality: TrackAudioQuality::FlacLossless,
+            quality: AudioQualityTier::Lossless,
             artist_id: Id::Number(1),
             artist: track.artist.clone(),
             album_id: Id::Number(1),

@@ -56,7 +56,7 @@ use moosicbox_library_models::LibraryAlbumType;
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_api_models::{
     AlbumFilters, AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder,
-    ArtistOrderDirection, TrackOrder, TrackOrderDirection, TrackSource,
+    ArtistOrderDirection, MediaStreamSource, TrackOrder, TrackOrderDirection,
     search::api::ApiSearchResultsResponse,
 };
 use moosicbox_music_models::{
@@ -1409,7 +1409,7 @@ pub enum TrackSizeError {
     UnsupportedFormat(AudioFormat),
     /// The track source is not supported.
     #[error("Unsupported track source: {0:?}")]
-    UnsupportedSource(TrackSource),
+    UnsupportedSource(Box<MediaStreamSource>),
 }
 
 /// Errors that can occur when reindexing the search database.

@@ -1,6 +1,6 @@
 #![cfg(all(feature = "api", feature = "track-range", feature = "encoder-flac"))]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-//! A track split across several HTTP resources (`TrackSource::Segmented`, as DASH and HLS
+//! A track split across several HTTP resources (`MediaStreamSource::Segmented`, as DASH and HLS
 //! deliver audio) is served through the pipeline: asked for as it is, it comes back in its
 //! own format, from the start or from a seek, never passed through as if it were one file.
 
@@ -20,7 +20,7 @@ use moosicbox_audio_pipeline::{
     nodes::CaptureSink,
 };
 use moosicbox_files::api::track_response;
-use moosicbox_music_api::models::{SegmentedStream, TrackSource};
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, SegmentedStream, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 use moosicbox_stream_utils_models::{Container, Segment};
 use symphonia::core::formats::probe::Hint;
@@ -95,7 +95,7 @@ fn serve(resources: BTreeMap<String, Vec<u8>>) -> String {
 }
 
 /// The fixture split into segments of about `size` bytes, served over HTTP.
-fn segmented(size: usize) -> TrackSource {
+fn segmented(size: usize) -> MediaStreamSource {
     let data = fixture();
     let mut resources = BTreeMap::new();
     let mut paths = vec![];
@@ -111,15 +111,15 @@ fn segmented(size: usize) -> TrackSource {
         .collect();
     let init = segments.remove(0);
 
-    TrackSource::Segmented {
+    MediaStreamSource::Segmented {
         stream: SegmentedStream {
             container: Container::Mp4,
             init: Some(init),
             segments,
         },
-        format: AudioFormat::Flac,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::from_audio_format(AudioFormat::Flac)
+            .unwrap_or_else(StreamFormat::unknown_audio),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
         headers: None,
     }
 }
@@ -137,7 +137,7 @@ impl Response {
     }
 }
 
-async fn get(source: &TrackSource, format: AudioFormat, seek: Option<Duration>) -> Response {
+async fn get(source: &MediaStreamSource, format: AudioFormat, seek: Option<Duration>) -> Response {
     let response = track_response(source, format, seek, None, None)
         .await
         .unwrap();

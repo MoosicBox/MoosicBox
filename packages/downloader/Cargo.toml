@@ -57,6 +57,7 @@ pretty_assertions         = { workspace = true }
 switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
 switchy_database          = { workspace = true, features = ["schema"] }
 switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
+tempfile                  = { workspace = true }
 test-log                  = { workspace = true }
 tokio                     = { workspace = true, features = ["macros", "rt", "tracing"] }
 

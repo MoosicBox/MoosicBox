@@ -27,7 +27,7 @@ use std::{
 
 use bytes::Bytes;
 use futures::StreamExt as _;
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaStreamSource, StreamFormat};
 use moosicbox_music_models::PlaybackQuality;
 use switchy_async::sync::watch;
 
@@ -214,7 +214,7 @@ impl SharedRuns {
     #[must_use]
     pub fn complete_len(
         &self,
-        source: &TrackSource,
+        source: &MediaStreamSource,
         format: impl Into<PlaybackQuality>,
     ) -> Option<u64> {
         let key = track_key(source, format.into());
@@ -230,7 +230,7 @@ impl SharedRuns {
     #[must_use]
     pub fn get_or_start(
         self: &Arc<Self>,
-        source: &TrackSource,
+        source: &MediaStreamSource,
         format: impl Into<PlaybackQuality>,
     ) -> Arc<SharedRun> {
         let format = format.into();
@@ -258,7 +258,7 @@ impl SharedRuns {
     fn produce(
         self: &Arc<Self>,
         key: String,
-        source: TrackSource,
+        source: MediaStreamSource,
         format: PlaybackQuality,
         run: Arc<SharedRun>,
     ) {
@@ -357,73 +357,66 @@ fn output_key(quality: PlaybackQuality) -> String {
     key
 }
 
-/// The cache key of a run: the source (by track id, else path or URL, with any request
-/// headers) and the output format.
-pub(crate) fn track_key(source: &TrackSource, quality: PlaybackQuality) -> String {
+/// How a source's format reads in a run key: its container and its audio and video
+/// codecs.
+fn format_key(format: &StreamFormat) -> String {
+    let codec = |codec: Option<String>| codec.unwrap_or_else(|| "NONE".to_string());
+    format!(
+        "{}/{}/{}",
+        format.container,
+        codec(format.audio.map(|audio| audio.codec.to_string())),
+        codec(format.video.map(|video| video.codec.to_string())),
+    )
+}
+
+/// How a source's request headers read in a run key.
+fn headers_key(headers: Option<&[(String, String)]>) -> String {
+    headers
+        .map(|headers| {
+            headers
+                .iter()
+                .map(|(k, v)| format!("{k}:{v}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default()
+}
+
+/// The cache key of a run: the source (the item it plays, plus the path of a local file,
+/// with any request headers) and the output format.
+///
+/// A remote source is keyed by its item, not its URL: short-lived URLs change each time
+/// the item is resolved, and they are all the same audio.
+pub(crate) fn track_key(source: &MediaStreamSource, quality: PlaybackQuality) -> String {
     let output_format = output_key(quality);
     match source {
-        TrackSource::LocalFilePath {
+        MediaStreamSource::LocalFilePath {
             format,
             path,
-            track_id,
-            source,
-        } => {
-            format!(
-                "local:{source}:{format}:{id}:{output_format}",
-                id = track_id
-                    .as_ref()
-                    .map(|x| format!("id:{x}"))
-                    .as_deref()
-                    .unwrap_or(path)
-            )
-        }
-        TrackSource::RemoteUrl {
-            format,
-            url,
-            track_id,
-            source,
-            headers,
+            media,
         } => format!(
-            "remote:{source}:{format}:{id}:{output_format}:{headers}",
-            id = track_id
-                .as_ref()
-                .map(|x| format!("id:{x}"))
-                .as_deref()
-                .unwrap_or(url),
-            headers = headers
-                .as_ref()
-                .map(|x| x
-                    .iter()
-                    .map(|(k, v)| format!("{k}:{v}"))
-                    .collect::<Vec<_>>()
-                    .join(","))
-                .as_deref()
-                .unwrap_or("")
+            "local:{media}:{format}:{path}:{output_format}",
+            format = format_key(format)
         ),
-        TrackSource::Segmented {
-            stream,
+        MediaStreamSource::RemoteUrl {
             format,
-            track_id,
-            source,
+            media,
             headers,
+            ..
         } => format!(
-            "segmented:{source}:{format}:{id}:{output_format}:{headers}",
-            id = track_id.as_ref().map_or_else(
-                || stream
-                    .segments
-                    .first()
-                    .map_or_else(String::new, |x| x.url.clone()),
-                |x| format!("id:{x}")
-            ),
-            headers = headers
-                .as_ref()
-                .map(|x| x
-                    .iter()
-                    .map(|(k, v)| format!("{k}:{v}"))
-                    .collect::<Vec<_>>()
-                    .join(","))
-                .as_deref()
-                .unwrap_or("")
+            "remote:{media}:{format}:{output_format}:{headers}",
+            format = format_key(format),
+            headers = headers_key(headers.as_deref()),
+        ),
+        MediaStreamSource::Segmented {
+            format,
+            media,
+            headers,
+            ..
+        } => format!(
+            "segmented:{media}:{format}:{output_format}:{headers}",
+            format = format_key(format),
+            headers = headers_key(headers.as_deref()),
         ),
     }
 }
@@ -548,12 +541,14 @@ mod tests {
     #[test_log::test(switchy_async::test(real_fs, real_time))]
     async fn a_failed_run_is_forgotten_and_its_readers_see_the_error() {
         let runs = Arc::new(SharedRuns::new(DEFAULT_BUDGET));
-        let source = TrackSource::LocalFilePath {
+        let source = MediaStreamSource::LocalFilePath {
             path: "/definitely/not/a/track.flac".to_string(),
-            format: moosicbox_music_models::AudioFormat::Source,
-            track_id: None,
-            source: moosicbox_music_models::TrackApiSource::Api(
-                moosicbox_music_models::ApiSource::library(),
+            format: StreamFormat::default(),
+            media: moosicbox_music_api::models::MediaRef::track(
+                0,
+                moosicbox_music_models::TrackApiSource::Api(
+                    moosicbox_music_models::ApiSource::library(),
+                ),
             ),
         };
         let format = moosicbox_music_models::AudioFormat::Mp3;

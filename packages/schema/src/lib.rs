@@ -932,6 +932,73 @@ mod tests {
     }
 }
 
+/// Download task rows for the download task quality migration's tests, on sqlite and
+/// `PostgreSQL` alike.
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod download_task_fixtures {
+    use switchy_database::Database;
+
+    /// The `(quality, file_path)` of every download task, sorted.
+    pub async fn download_task_qualities(db: &dyn Database) -> Vec<(String, String)> {
+        let mut rows = db
+            .select("download_tasks")
+            .columns(&["quality", "file_path"])
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row.get("quality").unwrap().as_str().unwrap().to_string(),
+                    row.get("file_path").unwrap().as_str().unwrap().to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.sort();
+        rows
+    }
+
+    pub const LEGACY_DOWNLOAD_TASKS: &str = "
+        INSERT INTO download_tasks (state, type, track_id, source, quality, file_path) VALUES
+            ('FINISHED', 'TRACK', '1', 'Tidal', 'FLAC_HIGHEST_RES', '/m/1.flac'),
+            ('FINISHED', 'TRACK', '2', 'Tidal', 'FLAC_HI_RES', '/m/2.flac'),
+            ('PENDING', 'TRACK', '3', 'Qobuz', 'FLAC_LOSSLESS', '/m/3.flac'),
+            ('PENDING', 'TRACK', '4', 'Qobuz', 'LOW', '/m/4.mp3');
+    ";
+
+    pub fn migrated_download_tasks() -> Vec<(String, String)> {
+        [
+            ("HIGHEST", "/m/1.flac"),
+            ("HI_RES", "/m/2.flac"),
+            ("LOSSLESS", "/m/3.flac"),
+            ("LOW", "/m/4.mp3"),
+        ]
+        .into_iter()
+        .map(|(quality, path)| (quality.to_string(), path.to_string()))
+        .collect()
+    }
+
+    pub fn legacy_download_tasks() -> Vec<(String, String)> {
+        [
+            ("FLAC_HIGHEST_RES", "/m/1.flac"),
+            ("FLAC_HI_RES", "/m/2.flac"),
+            ("FLAC_LOSSLESS", "/m/3.flac"),
+            ("LOW", "/m/4.mp3"),
+        ]
+        .into_iter()
+        .map(|(quality, path)| (quality.to_string(), path.to_string()))
+        .collect()
+    }
+
+    /// Tasks a rollback has to rename: a `STANDARD` task becomes `LOW`, unless that would
+    /// duplicate a `LOW` task for the same download, which it then is.
+    pub const STANDARD_DOWNLOAD_TASKS: &str = "
+        INSERT INTO download_tasks (state, type, track_id, source, quality, file_path) VALUES
+            ('PENDING', 'TRACK', '4', 'Qobuz', 'STANDARD', '/m/4.mp3'),
+            ('PENDING', 'TRACK', '5', 'Qobuz', 'STANDARD', '/m/5.mp3');
+    ";
+}
+
 #[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod sqlite_tests {
@@ -1313,6 +1380,56 @@ mod sqlite_tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn test_download_task_qualities_are_renamed_to_tiers() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some("2026-12-06-120000_drop_yt_config_table"))
+            .await
+            .unwrap();
+        db.exec_raw(crate::download_task_fixtures::LEGACY_DOWNLOAD_TASKS)
+            .await
+            .unwrap();
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        assert_eq!(
+            crate::download_task_fixtures::download_task_qualities(&*db).await,
+            crate::download_task_fixtures::migrated_download_tasks()
+        );
+        // Re-running changes nothing.
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        assert_eq!(
+            crate::download_task_fixtures::download_task_qualities(&*db).await,
+            crate::download_task_fixtures::migrated_download_tasks()
+        );
+
+        db.exec_raw(crate::download_task_fixtures::STANDARD_DOWNLOAD_TASKS)
+            .await
+            .unwrap();
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-06-130000_rename_download_task_qualities")
+            .expect("download task quality migration is registered");
+        migration.down(&*db).await.unwrap();
+        let mut legacy = crate::download_task_fixtures::legacy_download_tasks();
+        legacy.push(("LOW".to_string(), "/m/5.mp3".to_string()));
+        legacy.sort();
+        assert_eq!(
+            crate::download_task_fixtures::download_task_qualities(&*db).await,
+            legacy
+        );
+
+        migration.up(&*db).await.unwrap();
+        let mut migrated = crate::download_task_fixtures::migrated_download_tasks();
+        migrated.push(("LOW".to_string(), "/m/5.mp3".to_string()));
+        migrated.sort();
+        assert_eq!(
+            crate::download_task_fixtures::download_task_qualities(&*db).await,
+            migrated
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_api_sources_column_migration() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
@@ -1668,6 +1785,44 @@ mod postgres_tests {
         assert!(db.table_exists("yt_config").await.unwrap());
         migration.up(&*db).await.unwrap();
         assert!(!db.table_exists("yt_config").await.unwrap());
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn download_task_qualities_are_renamed_to_tiers() {
+        let Some(db) = fresh_database("moosicbox_schema_download_task_qualities").await else {
+            return;
+        };
+
+        migrate_library_postgres_until(&*db, Some("2026-12-06-120000_drop_yt_config_table"))
+            .await
+            .unwrap();
+        db.exec_raw(crate::download_task_fixtures::LEGACY_DOWNLOAD_TASKS)
+            .await
+            .unwrap();
+
+        migrate_library_postgres(&*db).await.unwrap();
+        assert_eq!(
+            crate::download_task_fixtures::download_task_qualities(&*db).await,
+            crate::download_task_fixtures::migrated_download_tasks()
+        );
+
+        db.exec_raw(crate::download_task_fixtures::STANDARD_DOWNLOAD_TASKS)
+            .await
+            .unwrap();
+        let migrations = get_postgres_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-06-130000_rename_download_task_qualities")
+            .expect("download task quality migration is registered");
+        migration.down(&*db).await.unwrap();
+        let mut legacy = crate::download_task_fixtures::legacy_download_tasks();
+        legacy.push(("LOW".to_string(), "/m/5.mp3".to_string()));
+        legacy.sort();
+        assert_eq!(
+            crate::download_task_fixtures::download_task_qualities(&*db).await,
+            legacy
+        );
     }
 
     #[test_log::test(tokio::test)]

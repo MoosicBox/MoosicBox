@@ -10,7 +10,7 @@ use moosicbox_files::{
     range::parse_range_header,
     track_http::{TrackHttp, serve_track},
 };
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 
 fn fixture(name: &str) -> String {
@@ -20,12 +20,11 @@ fn fixture(name: &str) -> String {
     )
 }
 
-fn local(path: String, format: AudioFormat) -> TrackSource {
-    TrackSource::LocalFilePath {
+fn local(path: String, format: AudioFormat) -> MediaStreamSource {
+    MediaStreamSource::LocalFilePath {
         path,
-        format,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::from_audio_format(format).unwrap_or_else(StreamFormat::unknown_audio),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     }
 }
 

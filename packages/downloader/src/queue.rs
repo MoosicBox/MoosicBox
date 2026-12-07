@@ -375,6 +375,9 @@ impl DownloadQueue {
             let state = self.state.as_ref().read().await;
             state.tasks.first().cloned()
         } {
+            // Processing can rename the task's file (to its container's extension): the
+            // queue still knows it by what it was queued as.
+            let queued = task.clone();
             let token = cancellation(task.id);
             let result = if token.is_cancelled() {
                 Err(ProcessDownloadQueueError::Cancelled)
@@ -409,7 +412,7 @@ impl DownloadQueue {
             }
 
             state.results.push(result);
-            state.finish_task(&task);
+            state.finish_task(&queued);
         }
 
         Ok(())
@@ -574,7 +577,7 @@ impl DownloadQueue {
                 source,
                 ..
             } => {
-                let track = downloader
+                let saved = downloader
                     .download_track_id(
                         &task.file_path,
                         track_id,
@@ -585,6 +588,19 @@ impl DownloadQueue {
                     )
                     .await?;
 
+                // The file is named for the container it was downloaded in, which the
+                // task's path only guessed.
+                if saved.path != task.file_path {
+                    database
+                        .update("download_tasks")
+                        .where_eq("id", task_id)
+                        .value("file_path", saved.path.clone())
+                        .execute_first(&*database)
+                        .await?;
+                    task.file_path.clone_from(&saved.path);
+                }
+                let path = PathBuf::from_str(&saved.path).unwrap();
+
                 if let Some(scanner) = scanner {
                     let metadata = tokio::fs::File::open(&path).await?.metadata().await?;
 
@@ -592,7 +608,7 @@ impl DownloadQueue {
                         vec![ScanItem::Track {
                             path,
                             metadata,
-                            track: Some(track),
+                            track: Some(saved.track),
                         }],
                         &database,
                         CancellationToken::new(),
@@ -694,7 +710,7 @@ impl Drop for DownloadQueue {
 #[cfg(test)]
 mod tests {
     use async_trait::async_trait;
-    use moosicbox_music_api::models::TrackAudioQuality;
+    use moosicbox_music_api::models::AudioQualityTier;
     use moosicbox_music_models::{Album, ApiSource, Artist, Track, id::Id};
     use pretty_assertions::assert_eq;
     use switchy_database::{
@@ -713,7 +729,12 @@ mod tests {
 
     use super::*;
 
-    struct TestDownloader {}
+    /// Downloads nothing; with `extension`, "saves" the file with that extension instead of
+    /// the task's, like a download whose container differs from the guess.
+    #[derive(Default)]
+    struct TestDownloader {
+        extension: Option<&'static str>,
+    }
 
     static TIDAL_API_SOURCE: LazyLock<ApiSource> =
         LazyLock::new(|| ApiSource::register("Tidal", "Tidal"));
@@ -722,16 +743,29 @@ mod tests {
     impl Downloader for TestDownloader {
         async fn download_track_id(
             &self,
-            _path: &str,
+            path: &str,
             track_id: &Id,
-            _quality: TrackAudioQuality,
+            _quality: AudioQualityTier,
             _source: DownloadApiSource,
             _on_size: ProgressListener,
             _timeout_duration: Option<Duration>,
-        ) -> Result<Track, DownloadTrackError> {
-            Ok(Track {
-                id: track_id.to_owned(),
-                ..Default::default()
+        ) -> Result<crate::DownloadedTrack, DownloadTrackError> {
+            let path = self.extension.map_or_else(
+                || path.to_string(),
+                |extension| {
+                    PathBuf::from(path)
+                        .with_extension(extension)
+                        .to_str()
+                        .unwrap()
+                        .to_string()
+                },
+            );
+            Ok(crate::DownloadedTrack {
+                track: Track {
+                    id: track_id.to_owned(),
+                    ..Default::default()
+                },
+                path,
             })
         }
 
@@ -759,8 +793,14 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-    struct TestDatabase {}
+    /// The table and columns of each update a [`TestDatabase`] ran.
+    type Updates = Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>;
+
+    /// Answers every query with nothing, and records the columns each update sets.
+    #[derive(Debug, Default)]
+    struct TestDatabase {
+        updates: Updates,
+    }
 
     #[async_trait]
     impl Database for TestDatabase {
@@ -805,8 +845,16 @@ mod tests {
 
         async fn exec_update_first(
             &self,
-            _statement: &UpdateStatement<'_>,
+            statement: &UpdateStatement<'_>,
         ) -> Result<Option<Row>, DatabaseError> {
+            self.updates.lock().unwrap().push((
+                statement.table_name.to_string(),
+                statement
+                    .values
+                    .iter()
+                    .map(|(column, _)| (*column).to_string())
+                    .collect(),
+            ));
             Ok(Some(Row { columns: vec![] }))
         }
 
@@ -917,9 +965,68 @@ mod tests {
         DownloadQueue::new()
             .with_scan(false)
             .with_database(LibraryDatabase {
-                database: Arc::new(Box::new(TestDatabase {})),
+                database: Arc::new(Box::new(TestDatabase::default())),
             })
-            .with_downloader(Box::new(TestDownloader {}))
+            .with_downloader(Box::new(TestDownloader::default()))
+    }
+
+    fn track_task(id: u64, file_path: String) -> DownloadTask {
+        DownloadTask {
+            id,
+            state: DownloadTaskState::Pending,
+            item: DownloadItem::Track {
+                track_id: 1.into(),
+                source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
+                quality: AudioQualityTier::Highest,
+                artist_id: 1.into(),
+                artist: "artist".into(),
+                album_id: 1.into(),
+                album: "album".into(),
+                title: "title".into(),
+                contains_cover: false,
+            },
+            file_path,
+            created: String::new(),
+            updated: String::new(),
+            total_bytes: None,
+        }
+    }
+
+    /// A track saved under another extension than its task guessed has its task's
+    /// `file_path` updated; one saved where the task said is left alone.
+    #[test_log::test(switchy_async::test)]
+    async fn a_track_saved_under_another_extension_updates_its_task_path() {
+        for (extension, path_updated) in [(Some("mp3"), true), (None, false)] {
+            let database = TestDatabase::default();
+            let updates = database.updates.clone();
+            let mut queue = DownloadQueue::new()
+                .with_scan(false)
+                .with_database(LibraryDatabase {
+                    database: Arc::new(Box::new(database)),
+                })
+                .with_downloader(Box::new(TestDownloader { extension }));
+            queue
+                .add_task_to_queue(track_task(7, "/music/artist/album/1_title.flac".into()))
+                .await;
+            queue.process().await.unwrap().unwrap();
+            queue.shutdown().await.unwrap();
+
+            let results = queue.state.read().await.results.len();
+            assert_eq!(results, 1, "{extension:?}");
+            let file_path_updates = updates
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(table, columns)| {
+                    table == "download_tasks" && columns.iter().any(|c| c == "file_path")
+                })
+                .count();
+            assert_eq!(
+                file_path_updates,
+                usize::from(path_updated),
+                "{extension:?}"
+            );
+        }
     }
 
     #[test_log::test(switchy_async::test)]
@@ -940,7 +1047,7 @@ mod tests {
                 item: DownloadItem::Track {
                     track_id: 1.into(),
                     source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                    quality: TrackAudioQuality::FlacHighestRes,
+                    quality: AudioQualityTier::Highest,
                     artist_id: 1.into(),
                     artist: "artist".into(),
                     album_id: 1.into(),
@@ -989,7 +1096,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: id.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),
@@ -1045,7 +1152,7 @@ mod tests {
                     item: DownloadItem::Track {
                         track_id: 1.into(),
                         source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                        quality: TrackAudioQuality::FlacHighestRes,
+                        quality: AudioQualityTier::Highest,
                         artist_id: 1.into(),
                         artist: "artist".into(),
                         album_id: 1.into(),
@@ -1064,7 +1171,7 @@ mod tests {
                     item: DownloadItem::Track {
                         track_id: 2.into(),
                         source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                        quality: TrackAudioQuality::FlacHighestRes,
+                        quality: AudioQualityTier::Highest,
                         artist_id: 1.into(),
                         artist: "artist".into(),
                         album_id: 1.into(),
@@ -1120,7 +1227,7 @@ mod tests {
                     item: DownloadItem::Track {
                         track_id: 1.into(),
                         source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                        quality: TrackAudioQuality::FlacHighestRes,
+                        quality: AudioQualityTier::Highest,
                         artist_id: 1.into(),
                         artist: "artist".into(),
                         album_id: 1.into(),
@@ -1139,7 +1246,7 @@ mod tests {
                     item: DownloadItem::Track {
                         track_id: 1.into(),
                         source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                        quality: TrackAudioQuality::FlacHighestRes,
+                        quality: AudioQualityTier::Highest,
                         artist_id: 1.into(),
                         artist: "artist".into(),
                         album_id: 1.into(),
@@ -1191,7 +1298,7 @@ mod tests {
                 item: DownloadItem::Track {
                     track_id: 1.into(),
                     source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                    quality: TrackAudioQuality::FlacHighestRes,
+                    quality: AudioQualityTier::Highest,
                     artist_id: 1.into(),
                     artist: "artist".into(),
                     album_id: 1.into(),
@@ -1215,7 +1322,7 @@ mod tests {
                 item: DownloadItem::Track {
                     track_id: 2.into(),
                     source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                    quality: TrackAudioQuality::FlacHighestRes,
+                    quality: AudioQualityTier::Highest,
                     artist_id: 1.into(),
                     artist: "artist".into(),
                     album_id: 1.into(),
@@ -1270,7 +1377,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: 1.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),
@@ -1300,7 +1407,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: 1.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),
@@ -1345,7 +1452,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: 1.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),
@@ -1375,7 +1482,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: 1.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),
@@ -1394,7 +1501,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: 1.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),
@@ -1425,7 +1532,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: 1.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),
@@ -1476,7 +1583,7 @@ mod tests {
     #[test_log::test(switchy_async::test)]
     async fn test_download_queue_has_database_true_after_with_database() {
         let queue = DownloadQueue::new().with_database(LibraryDatabase {
-            database: Arc::new(Box::new(TestDatabase {})),
+            database: Arc::new(Box::new(TestDatabase::default())),
         });
         assert!(queue.has_database());
     }
@@ -1489,7 +1596,7 @@ mod tests {
 
     #[test_log::test(switchy_async::test)]
     async fn test_download_queue_has_downloader_true_after_with_downloader() {
-        let queue = DownloadQueue::new().with_downloader(Box::new(TestDownloader {}));
+        let queue = DownloadQueue::new().with_downloader(Box::new(TestDownloader::default()));
         assert!(queue.has_downloader());
     }
 
@@ -1514,7 +1621,7 @@ mod tests {
             item: DownloadItem::Track {
                 track_id: 1.into(),
                 source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
-                quality: TrackAudioQuality::FlacHighestRes,
+                quality: AudioQualityTier::Highest,
                 artist_id: 1.into(),
                 artist: "artist".into(),
                 album_id: 1.into(),

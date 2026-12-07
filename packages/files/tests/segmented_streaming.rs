@@ -28,14 +28,14 @@ use moosicbox_files::{
     files::track_stream::{TranscodeOptions, transcode},
     segmented::{self, Rendition, SegmentedError},
 };
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, TrackApiSource};
 use pretty_assertions::assert_eq;
 use symphonia::core::formats::probe::Hint;
 
 const SERVER: &str = "http://localhost:8001/files/track";
 
-fn source() -> TrackSource {
+fn source() -> MediaStreamSource {
     file_source(
         format!(
             "{}/../audio_pipeline/test_fixtures/sine_s16_44100_stereo.flac",
@@ -45,12 +45,11 @@ fn source() -> TrackSource {
     )
 }
 
-fn file_source(path: String, format: AudioFormat) -> TrackSource {
-    TrackSource::LocalFilePath {
+fn file_source(path: String, format: AudioFormat) -> MediaStreamSource {
+    MediaStreamSource::LocalFilePath {
         path,
-        format,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::from_audio_format(format).unwrap_or_else(StreamFormat::unknown_audio),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     }
 }
 
@@ -63,7 +62,7 @@ fn fixture(name: &str) -> String {
 
 /// A WAV file of `seconds` of a stereo sweep at 44.1 kHz, written once per
 /// test (so each test has its own encodings).
-fn long_track(name: &str, seconds: u32) -> TrackSource {
+fn long_track(name: &str, seconds: u32) -> MediaStreamSource {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("segmented-{name}.wav"));
     common::write_sweep_wav(&path, seconds);
     file_source(path.to_string_lossy().to_string(), AudioFormat::Source)
@@ -85,7 +84,7 @@ async fn reference(bitrate: u32) -> Vec<f32> {
     reference_of(&source(), bitrate).await
 }
 
-async fn reference_of(source: &TrackSource, bitrate: u32) -> Vec<f32> {
+async fn reference_of(source: &MediaStreamSource, bitrate: u32) -> Vec<f32> {
     let quality = PlaybackQuality::new(AudioFormat::Aac).with_bitrate(Some(bitrate));
     let bytes = transcode(source, quality, &TranscodeOptions::default())
         .await
@@ -104,7 +103,7 @@ async fn fetch(url: &str) -> Result<Vec<u8>, SegmentedError> {
 }
 
 /// What a request for `url` of `source` gets, routed as the server routes it.
-async fn fetch_from(source: &TrackSource, url: &str) -> Result<Vec<u8>, SegmentedError> {
+async fn fetch_from(source: &MediaStreamSource, url: &str) -> Result<Vec<u8>, SegmentedError> {
     let path_and_query = url
         .strip_prefix(SERVER)
         .unwrap_or_else(|| panic!("{url} is not on the server"));
@@ -396,7 +395,7 @@ fn edit_list(init: &[u8]) -> (u64, u64) {
 }
 
 /// The init segment and every segment of a media playlist, fetched.
-async fn whole_stream(source: &TrackSource, media_url: &str) -> (Vec<u8>, Vec<u8>) {
+async fn whole_stream(source: &MediaStreamSource, media_url: &str) -> (Vec<u8>, Vec<u8>) {
     let media = String::from_utf8(fetch_from(source, media_url).await.unwrap()).unwrap();
     let (init, segments) = read_media_playlist(&media);
     let init = fetch_from(source, &resolve(media_url, &init))

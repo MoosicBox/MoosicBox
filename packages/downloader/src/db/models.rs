@@ -9,7 +9,7 @@ use std::str::FromStr;
 use moosicbox_json_utils::{
     MissingValue, ParseError, ToValueType, database::ToValue as _, serde_json::ToValue,
 };
-use moosicbox_music_api::models::TrackAudioQuality;
+use moosicbox_music_api::models::AudioQualityTier;
 use moosicbox_music_models::id::Id;
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
@@ -162,7 +162,7 @@ pub enum DownloadItem {
         /// Unique track identifier
         track_id: Id,
         /// Audio quality to download
-        quality: TrackAudioQuality,
+        quality: AudioQualityTier,
         /// Artist identifier
         artist_id: Id,
         /// Artist name
@@ -222,7 +222,7 @@ impl DownloadItem {
     ///
     /// Returns `None` for album and artist cover downloads.
     #[must_use]
-    pub const fn quality(&self) -> Option<&TrackAudioQuality> {
+    pub const fn quality(&self) -> Option<&AudioQualityTier> {
         match self {
             Self::Track { quality, .. } => Some(quality),
             Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
@@ -458,7 +458,7 @@ impl AsId for DownloadTask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moosicbox_music_api::models::TrackAudioQuality;
+    use moosicbox_music_api::models::AudioQualityTier;
     use moosicbox_music_models::ApiSource;
     use pretty_assertions::assert_eq;
     use std::sync::LazyLock;
@@ -470,7 +470,7 @@ mod tests {
         DownloadItem::Track {
             source: crate::DownloadApiSource::Api(TEST_API_SOURCE.clone()),
             track_id: 123.into(),
-            quality: TrackAudioQuality::FlacHighestRes,
+            quality: AudioQualityTier::Highest,
             artist_id: 456.into(),
             artist: "Test Artist".to_string(),
             album_id: 789.into(),
@@ -539,7 +539,7 @@ mod tests {
         let item = create_test_track_item();
         let quality = item.quality();
 
-        assert_eq!(quality, Some(&TrackAudioQuality::FlacHighestRes));
+        assert_eq!(quality, Some(&AudioQualityTier::Highest));
     }
 
     #[test_log::test]
@@ -739,7 +739,7 @@ mod tests {
                 "type": "INVALID_DOWNLOAD_TYPE",
                 "source": {"source": "API", "url": "test"},
                 "trackId": 1,
-                "quality": "FLAC_HIGHEST_RES",
+                "quality": "HIGHEST",
                 "artistId": 2,
                 "artist": "Artist",
                 "albumId": 3,
@@ -1028,7 +1028,7 @@ mod tests {
                     ("track_id".to_string(), DatabaseValue::UInt64(123)),
                     (
                         "quality".to_string(),
-                        DatabaseValue::String("FLAC_HIGHEST_RES".to_string()),
+                        DatabaseValue::String("HIGHEST".to_string()),
                     ),
                     ("artist_id".to_string(), DatabaseValue::UInt64(456)),
                     (
@@ -1062,7 +1062,7 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(track_id, 123.into());
-                    assert_eq!(quality, TrackAudioQuality::FlacHighestRes);
+                    assert_eq!(quality, AudioQualityTier::Highest);
                     assert_eq!(artist, "Test Artist");
                     assert_eq!(album, "Test Album");
                     assert_eq!(title, "Test Track");
@@ -1218,7 +1218,7 @@ mod tests {
                     ("track_id".to_string(), DatabaseValue::UInt64(123)),
                     (
                         "quality".to_string(),
-                        DatabaseValue::String("FLAC_HIGHEST_RES".to_string()),
+                        DatabaseValue::String("HIGHEST".to_string()),
                     ),
                     ("artist_id".to_string(), DatabaseValue::UInt64(456)),
                     (

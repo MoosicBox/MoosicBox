@@ -26,7 +26,7 @@ use moosicbox_files::files::{
     track::TrackBytes,
     track_stream::{self, TranscodeOptions},
 };
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 use symphonia::core::formats::probe::Hint;
 
@@ -36,16 +36,15 @@ const SURROUND: &str = concat!(
     "/../audio_pipeline/test_fixtures/sine_s16_48000_5_1.wav"
 );
 
-fn local(path: &str, format: AudioFormat) -> TrackSource {
-    TrackSource::LocalFilePath {
-        format,
+fn local(path: &str, format: AudioFormat) -> MediaStreamSource {
+    MediaStreamSource::LocalFilePath {
+        format: StreamFormat::from_audio_format(format).unwrap_or_else(StreamFormat::unknown_audio),
         path: path.to_owned(),
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     }
 }
 
-fn source() -> TrackSource {
+fn source() -> MediaStreamSource {
     local(SILK, AudioFormat::Opus)
 }
 
@@ -59,7 +58,7 @@ fn settings(mode: OpusEncodeMode, bitrate: Option<u32>) -> OpusSettings {
 }
 
 /// The served transcode of `source` with `settings`.
-async fn served(source: &TrackSource, settings: &OpusSettings) -> TrackBytes {
+async fn served(source: &MediaStreamSource, settings: &OpusSettings) -> TrackBytes {
     track_stream::transcode_to(
         source,
         &settings.output_format(),

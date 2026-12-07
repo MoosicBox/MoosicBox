@@ -48,8 +48,8 @@ use moosicbox_files::{
     },
     save_bytes_stream_to_file,
 };
-use moosicbox_music_api::models::TrackSource;
-use moosicbox_music_models::{AudioFormat, TrackApiSource, from_extension_to_audio_format};
+use moosicbox_music_api::models::{MediaOrigin, MediaRef, MediaStreamSource, StreamFormat};
+use moosicbox_music_models::{AudioFormat, from_extension_to_audio_format};
 use thiserror::Error;
 
 /// Command-line arguments for the audio converter.
@@ -123,7 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = PathBuf::from_str(&args.output)?;
 
     let source_extension = source.extension().unwrap().to_str().unwrap();
-    let source_encoding = from_extension_to_audio_format(source_extension)
+    let source_format = StreamFormat::from_extension(source_extension)
         .ok_or_else(|| format!("Invalid source extension '{source_extension}'"))?;
 
     let output_encoding = args.encoding.map_or_else(
@@ -145,15 +145,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         output.display()
     );
 
-    let source_track = TrackSource::LocalFilePath {
+    let source_track = MediaStreamSource::LocalFilePath {
         path: source.to_str().unwrap().to_string(),
-        format: source_encoding,
-        track_id: None,
-        source: TrackApiSource::Local,
+        format: source_format,
+        // A file given on the command line, not a library track.
+        media: MediaRef::track(0, MediaOrigin::Local),
     };
     // The same format is a copy of the source's bytes; anything else is a transcode on the
     // audio pipeline (the path the server streams tracks through).
-    let bytes = if output_encoding == AudioFormat::Source || output_encoding == source_encoding {
+    let bytes = if output_encoding == AudioFormat::Source
+        || source_format.as_audio_format() == Some(output_encoding)
+    {
         passthrough_bytes(source_track, output_encoding, None, None, None).await?
     } else {
         transcode(&source_track, output_encoding, &TranscodeOptions::default()).await?

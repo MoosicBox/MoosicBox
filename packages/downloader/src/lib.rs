@@ -27,7 +27,7 @@ use db::{
 };
 use futures::StreamExt;
 use id3::Timestamp;
-use moosicbox_audiotags::Tag;
+use moosicbox_audiotags::{Tag, TagType};
 use moosicbox_config::get_config_dir_path;
 use moosicbox_files::{
     GetContentLengthError, SaveBytesStreamToFileError,
@@ -41,7 +41,10 @@ use moosicbox_files::{
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_music_api::{
     MusicApi, MusicApis, SourceToMusicApi as _,
-    models::{ImageCoverSize, TrackSource},
+    models::{
+        ContainerFormat, ImageCoverSize, MediaQualityRequest, MediaStreamSource, Playable as _,
+        StreamFormat,
+    },
 };
 use moosicbox_music_models::{
     Album, ApiSource, Artist, AudioFormat, Track, TrackApiSource,
@@ -61,7 +64,7 @@ pub use db::{
     create_download_location, delete_download_location, get_download_location,
     get_download_locations,
 };
-pub use moosicbox_music_api::models::TrackAudioQuality;
+pub use moosicbox_music_api::models::AudioQualityTier;
 
 #[cfg(feature = "api")]
 pub mod api;
@@ -182,7 +185,7 @@ pub struct DownloadRequest {
     /// [`DownloaderSettings`] say
     pub download_artist_cover: Option<bool>,
     /// Audio quality for downloaded tracks
-    pub quality: Option<TrackAudioQuality>,
+    pub quality: Option<AudioQualityTier>,
     /// API source to download from
     pub source: DownloadApiSource,
 }
@@ -403,7 +406,7 @@ pub async fn get_create_download_tasks(
     album_ids: Option<Vec<Id>>,
     download_album_cover: bool,
     download_artist_cover: bool,
-    quality: Option<TrackAudioQuality>,
+    quality: Option<AudioQualityTier>,
     source: Option<DownloadApiSource>,
 ) -> Result<Vec<CreateDownloadTask>, GetCreateDownloadTasksError> {
     let mut tasks = vec![];
@@ -475,7 +478,7 @@ pub async fn get_create_download_tasks_for_track_ids(
     track_ids: &[Id],
     download_path: &Path,
     source: Option<DownloadApiSource>,
-    quality: Option<TrackAudioQuality>,
+    quality: Option<AudioQualityTier>,
 ) -> Result<Vec<CreateDownloadTask>, GetCreateDownloadTasksError> {
     let tracks = api.tracks(Some(track_ids), None, None, None, None).await?;
     log::debug!(
@@ -501,7 +504,7 @@ pub async fn get_create_download_tasks_for_tracks(
     tracks: &[Track],
     download_path: &Path,
     source: Option<DownloadApiSource>,
-    quality: Option<TrackAudioQuality>,
+    quality: Option<AudioQualityTier>,
 ) -> Result<Vec<CreateDownloadTask>, GetCreateDownloadTasksError> {
     let mut tasks = vec![];
 
@@ -510,14 +513,17 @@ pub async fn get_create_download_tasks_for_tracks(
             .clone()
             .unwrap_or_else(|| track.track_source.clone().try_into().unwrap());
 
-        let quality = quality.unwrap_or(TrackAudioQuality::FlacHighestRes);
+        let quality = quality.unwrap_or(AudioQualityTier::Highest);
 
         let album = api.album(&track.album_id).await?;
 
         let path = download_path
             .join(sanitize_filename(&track.artist))
             .join(sanitize_filename(&track.album))
-            .join(get_filename_for_track(track));
+            .join(get_filename_for_track(
+                track,
+                track.stream_format().and_then(|format| format.extension()),
+            ));
         let path = to_native_path(path.to_str().unwrap());
 
         tasks.push(CreateDownloadTask {
@@ -555,7 +561,7 @@ pub async fn get_create_download_tasks_for_album_ids(
     album_ids: &[Id],
     download_path: &Path,
     source: Option<DownloadApiSource>,
-    quality: Option<TrackAudioQuality>,
+    quality: Option<AudioQualityTier>,
     download_album_cover: bool,
     download_artist_cover: bool,
 ) -> Result<Vec<CreateDownloadTask>, GetCreateDownloadTasksError> {
@@ -680,15 +686,80 @@ pub async fn create_download_tasks(
 
 /// Generates a filename for a track based on its number and title.
 ///
-/// Returns a sanitized filename in the format `{track_number}_{track_title}.flac`.
-fn get_filename_for_track(track: &Track) -> String {
-    let extension = "flac";
+/// Returns a sanitized filename in the format `{track_number}_{track_title}.{extension}`,
+/// or without an extension when none is given. A download task's file name takes the
+/// extension of the track's catalog format; the download itself names the file after the
+/// container it actually gets (see [`downloaded_track_path`]).
+fn get_filename_for_track(track: &Track, extension: Option<&str>) -> String {
+    let stem = format!("{}_{}", track.number, sanitize_filename(&track.title));
+    match extension {
+        Some(extension) => format!("{stem}.{extension}"),
+        None => stem,
+    }
+}
 
-    format!(
-        "{}_{}.{extension}",
-        track.number,
-        sanitize_filename(&track.title)
+/// What a download of `source` writes to disk.
+///
+/// The source's own bytes, or for a segmented source (several resources, never passed on
+/// as they are) its audio transcoded to the nearest `AudioFormat`, in the container that
+/// encoder writes (ADTS for AAC).
+#[must_use]
+pub fn downloaded_format(source: &MediaStreamSource) -> StreamFormat {
+    let format = source.format();
+    if !matches!(source, MediaStreamSource::Segmented { .. }) {
+        return format;
+    }
+    format
+        .nearest_audio_format()
+        .and_then(|output| {
+            Some(StreamFormat::audio(
+                ContainerFormat::of_encoded(output)?,
+                format.audio_codec()?,
+            ))
+        })
+        .unwrap_or(format)
+}
+
+/// Where a download in `format` is saved.
+///
+/// `path` with the extension of `format`'s container (`.flac`, `.mp3`, `.m4a`, `.webm`,
+/// ...), so the file is named for what it holds whatever extension its task was created
+/// with. A format without a known container keeps `path` as it is.
+#[must_use]
+pub fn downloaded_track_path(path: &Path, format: &StreamFormat) -> PathBuf {
+    format.extension().map_or_else(
+        || path.to_path_buf(),
+        |extension| path.with_extension(extension),
     )
+}
+
+/// The tag format to write to a file in `container`.
+///
+/// Vorbis comments for FLAC, `ID3v2` for MP3, and MP4 atoms for MP4. `None` for
+/// containers that can't be tagged (Ogg, `WebM`, Matroska, ADTS, WAV, MPEG-TS, unknown).
+#[must_use]
+pub const fn tag_type_for_container(container: ContainerFormat) -> Option<TagType> {
+    match container {
+        ContainerFormat::Flac => Some(TagType::Flac),
+        ContainerFormat::Mp3 => Some(TagType::Id3v2),
+        ContainerFormat::Mp4 => Some(TagType::Mp4),
+        ContainerFormat::Ogg
+        | ContainerFormat::WebM
+        | ContainerFormat::Matroska
+        | ContainerFormat::MpegTs
+        | ContainerFormat::Adts
+        | ContainerFormat::Wav
+        | ContainerFormat::Unknown => None,
+    }
+}
+
+/// A downloaded track and where it was saved.
+#[derive(Debug, Clone)]
+pub struct DownloadedTrack {
+    /// The track.
+    pub track: Track,
+    /// The file it was saved to, named for its container (see [`downloaded_track_path`]).
+    pub path: String,
 }
 
 /// Error downloading a track.
@@ -737,17 +808,20 @@ pub enum DownloadTrackError {
 /// * If failed to get the content length of the audio data to download
 /// * If given an invalid `ApiSource`
 /// * If an item is not found
+///
+/// The file is saved at `path` with the extension of the container it is downloaded in
+/// (see [`downloaded_track_path`]); the returned [`DownloadedTrack`] says where.
 #[allow(clippy::too_many_arguments)]
 pub async fn download_track_id(
     api: &dyn MusicApi,
     path: &str,
     track_id: &Id,
-    quality: TrackAudioQuality,
+    quality: AudioQualityTier,
     source: DownloadApiSource,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
     timeout_duration: Option<Duration>,
-) -> Result<Track, DownloadTrackError> {
+) -> Result<DownloadedTrack, DownloadTrackError> {
     log::debug!(
         "Starting download for track_id={track_id} quality={quality:?} source={source:?} path={path}"
     );
@@ -757,7 +831,7 @@ pub async fn download_track_id(
         .await?
         .ok_or(DownloadTrackError::NotFound)?;
 
-    download_track(
+    let path = download_track(
         api,
         path,
         &track,
@@ -769,10 +843,13 @@ pub async fn download_track_id(
     )
     .await?;
 
-    Ok(track)
+    Ok(DownloadedTrack {
+        track,
+        path: path.to_str().unwrap_or_default().to_string(),
+    })
 }
 
-/// Downloads a track with automatic retry on timeout.
+/// Downloads a track with automatic retry on timeout, returning where it was saved.
 ///
 /// This is a wrapper around `download_track_inner` that handles timeout errors by
 /// retrying the download from the last known position.
@@ -794,12 +871,12 @@ async fn download_track(
     api: &dyn MusicApi,
     path: &str,
     track: &Track,
-    quality: TrackAudioQuality,
+    quality: AudioQualityTier,
     start: Option<u64>,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
     timeout_duration: Option<Duration>,
-) -> Result<(), DownloadTrackError> {
+) -> Result<PathBuf, DownloadTrackError> {
     match download_track_inner(
         api,
         path,
@@ -812,7 +889,7 @@ async fn download_track(
     )
     .await
     {
-        Ok(()) => Ok(()),
+        Ok(path) => Ok(path),
         Err(e) => Err(match e {
             DownloadTrackInnerError::DatabaseFetch(e) => DownloadTrackError::DatabaseFetch(e),
             DownloadTrackInnerError::MusicApi(e) => DownloadTrackError::MusicApi(e),
@@ -910,17 +987,17 @@ async fn download_track_inner(
     api: &dyn MusicApi,
     path: &str,
     track: &Track,
-    quality: TrackAudioQuality,
+    quality: AudioQualityTier,
     mut start: Option<u64>,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
     timeout_duration: Option<Duration>,
-) -> Result<(), DownloadTrackInnerError> {
+) -> Result<PathBuf, DownloadTrackInnerError> {
     log::debug!(
         "Starting download for track={track:?} quality={quality:?} path={path} start={start:?}"
     );
 
-    let req = api.track_source(track.into(), quality);
+    let req = api.media_source(track.into(), MediaQualityRequest::audio_only(quality));
 
     let result = if let Some(timeout_duration) = timeout_duration {
         select! {
@@ -961,22 +1038,27 @@ async fn download_track_inner(
 
     // A segmented source is produced in its own format rather than passed on, so a
     // partial download can't be resumed by byte offset: it starts over
-    let segmented = matches!(source, TrackSource::Segmented { .. });
+    let segmented = matches!(source, MediaStreamSource::Segmented { .. });
     if segmented {
         start = None;
     }
 
+    // Named for what is saved: a lossy quality of a FLAC catalog track is an MP3 or
+    // M4A file, a video source's audio a WebM file.
+    let format = downloaded_format(&source);
+    let track_path = downloaded_track_path(&PathBuf::from_str(path).unwrap(), &format);
+
     let size = match &source {
-        TrackSource::LocalFilePath { path, .. } => {
+        MediaStreamSource::LocalFilePath { path, .. } => {
             if let Ok(file) = tokio::fs::File::open(path).await {
                 (file.metadata().await).map_or(None, |metadata| Some(metadata.len()))
             } else {
                 None
             }
         }
-        TrackSource::RemoteUrl { url, .. } => get_content_length(url, start, None).await?,
+        MediaStreamSource::RemoteUrl { url, .. } => get_content_length(url, start, None).await?,
         // Several resources, whose total isn't known until they're read
-        TrackSource::Segmented { .. } => None,
+        MediaStreamSource::Segmented { .. } => None,
     };
 
     log::debug!("Got track size: {size:?}");
@@ -998,8 +1080,6 @@ async fn download_track_inner(
         bytes.size.replace(size);
     }
 
-    let track_path = PathBuf::from_str(path).unwrap();
-
     tokio::fs::create_dir_all(&track_path.parent().unwrap()).await?;
 
     if !segmented && switchy_fs::unsync::is_file(&track_path).await {
@@ -1010,7 +1090,7 @@ async fn download_track_inner(
                 start = Some(len);
                 log::debug!("Resuming track download from {len} bytes");
             } else {
-                return Ok(());
+                return Ok(track_path);
             }
         }
     }
@@ -1084,14 +1164,20 @@ async fn download_track_inner(
         track_path.display()
     );
 
-    tag_track_file(&track_path, track)?;
+    if !tag_track_file(&track_path, track, format.container)? {
+        log::debug!(
+            "Not tagging track_path={}: {} files can't be tagged",
+            track_path.display(),
+            format.container
+        );
+    }
 
     log::debug!(
         "Completed track download for track_path={}",
         track_path.display()
     );
 
-    Ok(())
+    Ok(track_path)
 }
 
 /// Error tagging a track file with metadata.
@@ -1107,13 +1193,29 @@ pub enum TagTrackFileError {
 /// * If the track number fails to be converted to a `u16`
 /// * If the track `Path` fails to be converted to a `str`
 ///
+/// Tags the file at `track_path`, a `container` file, with `track`'s metadata, in the tag
+/// format of its container (see [`tag_type_for_container`]). Returns whether it was
+/// tagged: a container without a tag format is left as it is.
+///
 /// # Errors
 ///
 /// * If `moosicbox_audiotags` fails to tag the audio file
-pub fn tag_track_file(track_path: &Path, track: &Track) -> Result<(), TagTrackFileError> {
-    log::debug!("Adding tags to track_path={}", track_path.display());
+pub fn tag_track_file(
+    track_path: &Path,
+    track: &Track,
+    container: ContainerFormat,
+) -> Result<bool, TagTrackFileError> {
+    let Some(tag_type) = tag_type_for_container(container) else {
+        return Ok(false);
+    };
+    log::debug!(
+        "Adding {tag_type:?} tags to track_path={}",
+        track_path.display()
+    );
 
-    let mut tag = Tag::new().read_from_path(track_path)?;
+    let mut tag = Tag::new()
+        .with_tag_type(tag_type)
+        .read_from_path(track_path)?;
 
     tag.set_title(&track.title);
     tag.set_track_number(u16::try_from(track.number).unwrap());
@@ -1129,7 +1231,7 @@ pub fn tag_track_file(track_path: &Path, track: &Track) -> Result<(), TagTrackFi
 
     tag.write_to_path(track_path.to_str().unwrap())?;
 
-    Ok(())
+    Ok(true)
 }
 
 /// Error downloading an album.
@@ -1187,7 +1289,7 @@ pub async fn download_album_id(
     album_id: &Id,
     try_download_album_cover: bool,
     try_download_artist_cover: bool,
-    quality: TrackAudioQuality,
+    quality: AudioQualityTier,
     source: DownloadApiSource,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
@@ -1431,11 +1533,11 @@ pub trait Downloader {
         &self,
         path: &str,
         track_id: &Id,
-        quality: TrackAudioQuality,
+        quality: AudioQualityTier,
         source: DownloadApiSource,
         on_progress: ProgressListener,
         timeout_duration: Option<Duration>,
-    ) -> Result<Track, DownloadTrackError>;
+    ) -> Result<DownloadedTrack, DownloadTrackError>;
 
     /// Downloads an album cover by album ID.
     ///
@@ -1503,11 +1605,11 @@ impl Downloader for MoosicboxDownloader {
         &self,
         path: &str,
         track_id: &Id,
-        quality: TrackAudioQuality,
+        quality: AudioQualityTier,
         source: DownloadApiSource,
         on_progress: ProgressListener,
         timeout_duration: Option<Duration>,
-    ) -> Result<Track, DownloadTrackError> {
+    ) -> Result<DownloadedTrack, DownloadTrackError> {
         download_track_id(
             &**music_api_from_source(&self.music_apis, source.clone())?,
             path,
@@ -1560,6 +1662,8 @@ impl Downloader for MoosicboxDownloader {
 
 #[cfg(test)]
 mod test {
+    use moosicbox_music_api::models::{AudioCodec, VideoCodec, VideoStreamInfo};
+
     use super::*;
     use moosicbox_music_models::Track;
     use pretty_assertions::assert_eq;
@@ -1640,10 +1744,16 @@ mod test {
             ..Default::default()
         };
 
-        let filename = get_filename_for_track(&track);
+        let filename = get_filename_for_track(&track, Some("flac"));
 
         // sanitize_filename replaces spaces with underscores
         assert_eq!(filename, "1_Test_Song.flac");
+        assert_eq!(
+            get_filename_for_track(&track, Some("m4a")),
+            "1_Test_Song.m4a"
+        );
+        // A track whose format isn't known has no extension until it's downloaded.
+        assert_eq!(get_filename_for_track(&track, None), "1_Test_Song");
     }
 
     #[test_log::test]
@@ -1654,7 +1764,7 @@ mod test {
             ..Default::default()
         };
 
-        let filename = get_filename_for_track(&track);
+        let filename = get_filename_for_track(&track, Some("flac"));
 
         // Should sanitize special characters that are invalid in filenames
         assert!(filename.starts_with("5_"));
@@ -1675,9 +1785,187 @@ mod test {
             ..Default::default()
         };
 
-        let filename = get_filename_for_track(&track);
+        let filename = get_filename_for_track(&track, Some("mp3"));
 
-        assert_eq!(filename, "42_Answer.flac");
+        assert_eq!(filename, "42_Answer.mp3");
+    }
+
+    fn local_source(format: StreamFormat) -> MediaStreamSource {
+        MediaStreamSource::LocalFilePath {
+            path: "/music/track".to_string(),
+            format,
+            media: moosicbox_music_api::models::MediaRef::track(1, TrackApiSource::Local),
+        }
+    }
+
+    fn segmented_source(format: StreamFormat) -> MediaStreamSource {
+        MediaStreamSource::Segmented {
+            stream: moosicbox_music_api::models::SegmentedStream {
+                container: moosicbox_music_api::models::SegmentContainer::Mp4,
+                init: None,
+                segments: vec![],
+            },
+            format,
+            media: moosicbox_music_api::models::MediaRef::track(1, TrackApiSource::Local),
+            headers: None,
+        }
+    }
+
+    #[test_log::test]
+    fn downloads_are_named_for_their_container() {
+        let path = Path::new("/music/artist/album/1_Song.flac");
+        for (format, expected) in [
+            (
+                StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac),
+                "/music/artist/album/1_Song.flac",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Mp3, AudioCodec::Mp3),
+                "/music/artist/album/1_Song.mp3",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac),
+                "/music/artist/album/1_Song.m4a",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus),
+                "/music/artist/album/1_Song.webm",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Ogg, AudioCodec::Opus),
+                "/music/artist/album/1_Song.opus",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Aac)
+                    .with_video(VideoStreamInfo::new(VideoCodec::H264)),
+                "/music/artist/album/1_Song.mp4",
+            ),
+            (
+                StreamFormat::audio(ContainerFormat::Adts, AudioCodec::Aac),
+                "/music/artist/album/1_Song.aac",
+            ),
+            // Nothing known about the container: the task's path stays.
+            (
+                StreamFormat::unknown_audio(),
+                "/music/artist/album/1_Song.flac",
+            ),
+        ] {
+            assert_eq!(
+                downloaded_track_path(path, &format),
+                PathBuf::from(expected),
+                "{format:?}"
+            );
+        }
+        // A path without an extension gets one.
+        assert_eq!(
+            downloaded_track_path(
+                Path::new("/music/1_Song"),
+                &StreamFormat::audio(ContainerFormat::Mp3, AudioCodec::Mp3)
+            ),
+            PathBuf::from("/music/1_Song.mp3")
+        );
+    }
+
+    #[test_log::test]
+    fn a_download_is_the_source_or_its_transcode() {
+        // A file or URL is saved as it is.
+        let webm = StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus);
+        assert_eq!(downloaded_format(&local_source(webm)), webm);
+        // A segmented stream is transcoded to its codec's own file format.
+        let fmp4_flac = StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Flac);
+        let saved = downloaded_format(&segmented_source(fmp4_flac));
+        if AudioFormat::from_str("FLAC").is_ok() {
+            assert_eq!(
+                saved,
+                StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac)
+            );
+        } else {
+            assert_eq!(saved, fmp4_flac);
+        }
+        // A codec without an AudioFormat stays as it is.
+        let vorbis = StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Vorbis);
+        assert_eq!(downloaded_format(&segmented_source(vorbis)), vorbis);
+    }
+
+    #[test_log::test]
+    fn tag_formats_follow_the_container() {
+        let tag_type = |container| format!("{:?}", tag_type_for_container(container));
+        assert_eq!(tag_type(ContainerFormat::Flac), "Some(Flac)");
+        assert_eq!(tag_type(ContainerFormat::Mp3), "Some(Id3v2)");
+        assert_eq!(tag_type(ContainerFormat::Mp4), "Some(Mp4)");
+        for container in [
+            ContainerFormat::Ogg,
+            ContainerFormat::WebM,
+            ContainerFormat::Matroska,
+            ContainerFormat::MpegTs,
+            ContainerFormat::Adts,
+            ContainerFormat::Wav,
+            ContainerFormat::Unknown,
+        ] {
+            assert_eq!(tag_type(container), "None", "{container}");
+        }
+    }
+
+    fn resource(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("test")
+            .join(name)
+    }
+
+    fn tagged_track() -> Track {
+        Track {
+            number: 3,
+            title: "Tagged Title".to_string(),
+            album: "Tagged Album".to_string(),
+            artist: "Tagged Artist".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test_log::test]
+    fn downloads_are_tagged_in_their_container_format() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, container) in [
+            ("test.flac", ContainerFormat::Flac),
+            ("test.mp3", ContainerFormat::Mp3),
+            ("test.m4a", ContainerFormat::Mp4),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::copy(resource(name), &path).unwrap();
+            assert!(
+                tag_track_file(&path, &tagged_track(), container).unwrap(),
+                "{name}"
+            );
+            let tag = Tag::new().read_from_path(&path).unwrap();
+            assert_eq!(tag.title(), Some("Tagged Title"), "{name}");
+            assert_eq!(tag.album_title(), Some("Tagged Album"), "{name}");
+            assert_eq!(tag.artist(), Some("Tagged Artist"), "{name}");
+            assert_eq!(tag.track_number(), Some(3), "{name}");
+        }
+    }
+
+    #[test_log::test]
+    fn containers_without_tags_are_left_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        // An Ogg file saved as WebM: tagging it by its (missing) extension would fail.
+        let path = dir.path().join("track.webm");
+        std::fs::copy(resource("test.ogg"), &path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(!tag_track_file(&path, &tagged_track(), ContainerFormat::WebM).unwrap());
+        assert!(!tag_track_file(&path, &tagged_track(), ContainerFormat::Ogg).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test_log::test]
+    fn tagging_a_file_that_is_not_its_container_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.flac");
+        std::fs::write(&path, b"not a flac file").unwrap();
+        assert!(matches!(
+            tag_track_file(&path, &tagged_track(), ContainerFormat::Flac),
+            Err(TagTrackFileError::Tag(_))
+        ));
     }
 
     #[test_log::test]

@@ -1674,7 +1674,7 @@ impl TunnelSender {
                             ))
                         })?,
                         source: query.source.clone().unwrap_or_else(ApiSource::library),
-                        quality: query.quality,
+                        quality: query.quality.map(Into::into),
                         format: query.format,
                         bitrate: query.bitrate,
                         compression_level: query.compression_level,

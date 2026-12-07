@@ -48,7 +48,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use bytes::Bytes;
-use moosicbox_music_api::{Error, models::TrackAudioQuality};
+use moosicbox_music_api::{Error, models::AudioQualityTier};
 use moosicbox_music_models::{ApiSource, AudioFormat};
 use moosicbox_ws::WebsocketMessageError;
 use serde::Deserialize;
@@ -164,7 +164,7 @@ struct GetTrackQuery {
     /// The FLAC compression level to encode `format` at.
     #[serde(default, deserialize_with = "deserialize_option_number_from_string")]
     compression_level: Option<u8>,
-    quality: Option<TrackAudioQuality>,
+    quality: Option<AudioQualityTier>,
     source: Option<ApiSource>,
     /// Start this many seconds into the track.
     #[serde(default, deserialize_with = "deserialize_option_number_from_string")]

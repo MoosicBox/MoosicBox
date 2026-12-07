@@ -27,7 +27,7 @@ use moosicbox_audio_pipeline::{
     models::{Codec, MediaPos, OutputFormat, RateControl},
     nodes::{ByteStream, byte_stream},
 };
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::MediaStreamSource;
 use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 use moosicbox_stream_utils::{
     http_range_source::{HeaderHttpFetcher, HttpRangeSource},
@@ -89,33 +89,24 @@ fn codec_output_format(format: AudioFormat) -> Option<OutputFormat> {
     }
 }
 
-/// The file extension a demuxer should expect for `format` (its probe hint).
-const fn extension(format: AudioFormat) -> Option<&'static str> {
-    #[allow(unreachable_patterns)]
-    match format {
-        #[cfg(feature = "format-aac")]
-        AudioFormat::Aac => Some("m4a"),
-        #[cfg(feature = "format-flac")]
-        AudioFormat::Flac => Some("flac"),
-        #[cfg(feature = "format-mp3")]
-        AudioFormat::Mp3 => Some("mp3"),
-        #[cfg(feature = "format-opus")]
-        AudioFormat::Opus => Some("opus"),
-        _ => None,
-    }
-}
-
-fn hint(source: &TrackSource) -> Hint {
+/// The probe hint for `source`: the extension and MIME type of its container, so Opus in
+/// `WebM` probes as `WebM` and AAC in MP4 as MP4. A source whose container isn't known
+/// falls back to its file's extension, or its segments' container.
+fn hint(source: &MediaStreamSource) -> Hint {
     let mut hint = Hint::new();
-    let from_path = match source {
-        TrackSource::LocalFilePath { path, .. } => std::path::Path::new(path)
+    let format = source.format();
+    let fallback = match source {
+        MediaStreamSource::LocalFilePath { path, .. } => std::path::Path::new(path)
             .extension()
             .and_then(|extension| extension.to_str()),
-        TrackSource::RemoteUrl { .. } => None,
-        TrackSource::Segmented { stream, .. } => Some(stream.container.extension()),
+        MediaStreamSource::RemoteUrl { .. } => None,
+        MediaStreamSource::Segmented { stream, .. } => Some(stream.container.extension()),
     };
-    if let Some(extension) = from_path.or_else(|| extension(source.format())) {
+    if let Some(extension) = format.extension().or(fallback) {
         hint.with_extension(extension);
+    }
+    if let Some(mime) = format.content_type() {
+        hint.mime_type(mime);
     }
     hint
 }
@@ -126,15 +117,15 @@ fn hint(source: &TrackSource) -> Hint {
 ///
 /// * If a local file cannot be opened
 pub fn decode_pipeline(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     options: &TranscodeOptions,
     pipeline: PipelineOptions,
 ) -> Result<PipelineBuilder, PipelineError> {
     let mut builder = match source {
-        TrackSource::LocalFilePath { path, .. } => {
+        MediaStreamSource::LocalFilePath { path, .. } => {
             PipelineBuilder::new(SymphoniaDemuxer::open(path)?)
         }
-        TrackSource::RemoteUrl { url, headers, .. } => {
+        MediaStreamSource::RemoteUrl { url, headers, .. } => {
             // The source's own request headers (authentication) go with every range.
             let fetcher = HeaderHttpFetcher::new(headers.clone().unwrap_or_default());
             let mut builder = PipelineBuilder::new_async(
@@ -147,7 +138,7 @@ pub fn decode_pipeline(
             });
             builder
         }
-        TrackSource::Segmented {
+        MediaStreamSource::Segmented {
             stream, headers, ..
         } => {
             // The segments, read in order, are one stream, seekable by byte offset;
@@ -172,15 +163,15 @@ pub fn decode_pipeline(
 
 /// What the live pipeline list shows for `source`: a local file's name, or a remote URL
 /// without its query (which may carry credentials).
-fn source_label(source: &TrackSource) -> String {
+fn source_label(source: &MediaStreamSource) -> String {
     match source {
-        TrackSource::LocalFilePath { path, .. } => std::path::Path::new(path)
+        MediaStreamSource::LocalFilePath { path, .. } => std::path::Path::new(path)
             .file_name()
             .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-        TrackSource::RemoteUrl { url, .. } => {
+        MediaStreamSource::RemoteUrl { url, .. } => {
             url.split(['?', '#']).next().unwrap_or_default().to_string()
         }
-        TrackSource::Segmented { stream, .. } => {
+        MediaStreamSource::Segmented { stream, .. } => {
             let url = stream
                 .init
                 .as_ref()
@@ -205,7 +196,7 @@ fn source_label(source: &TrackSource) -> String {
 /// * If the encoder rejects the bitrate or compression level
 /// * If the source cannot be opened, or `options.seek` is past its end
 pub async fn transcode(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: impl Into<PlaybackQuality>,
     options: &TranscodeOptions,
 ) -> Result<TrackBytes, PipelineError> {
@@ -230,7 +221,7 @@ pub async fn transcode(
 /// * If the encoder for `output` is not in this build, or rejects its settings
 /// * If the source cannot be opened, or `options.seek` is past its end
 pub async fn transcode_to(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     output: &OutputFormat,
     format: AudioFormat,
     options: &TranscodeOptions,
@@ -258,12 +249,12 @@ pub async fn transcode_to(
 pub(crate) fn track_bytes(
     stream: ByteStream,
     handle: PipelineHandle,
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: AudioFormat,
 ) -> TrackBytes {
     let filename = match source {
-        TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
-        TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. } => None,
+        MediaStreamSource::LocalFilePath { path, .. } => filename_from_path_str(path),
+        MediaStreamSource::RemoteUrl { .. } | MediaStreamSource::Segmented { .. } => None,
     };
     pipeline_bytes(stream, handle, format, filename)
 }
@@ -298,10 +289,10 @@ pub(crate) fn body(stream: ByteStream) -> impl futures::Stream<Item = BytesStrea
 /// There is one for a local lossless source whose container states its exact length
 /// (FLAC, WAV), to an output with a fixed byte layout (CBR MP3, WAV).
 pub async fn range_profile(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: impl Into<PlaybackQuality>,
 ) -> Option<RangeProfile> {
-    let TrackSource::LocalFilePath { path, .. } = source else {
+    let MediaStreamSource::LocalFilePath { path, .. } = source else {
         return None;
     };
     let output = output_format(format)?;
@@ -327,7 +318,7 @@ pub async fn range_profile(
 ///
 /// * If `byte` is past the end, or the source cannot be opened or seeked
 pub async fn range_encode(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: AudioFormat,
     profile: &RangeProfile,
     byte: u64,
@@ -497,7 +488,7 @@ impl LevelRecording {
 /// # Errors
 ///
 /// * If the source cannot be opened or the decode cannot start
-pub fn record_frame_levels(source: &TrackSource) -> Result<LevelRecording, PipelineError> {
+pub fn record_frame_levels(source: &MediaStreamSource) -> Result<LevelRecording, PipelineError> {
     let levels = Arc::new(Mutex::new(Levels::default()));
     let mut builder = decode_pipeline(
         source,
@@ -518,7 +509,7 @@ pub fn record_frame_levels(source: &TrackSource) -> Result<LevelRecording, Pipel
 /// # Errors
 ///
 /// * If the source cannot be opened or decoded
-pub async fn frame_levels(source: &TrackSource) -> Result<Vec<u8>, PipelineError> {
+pub async fn frame_levels(source: &MediaStreamSource) -> Result<Vec<u8>, PipelineError> {
     let recording = record_frame_levels(source)?;
     recording.finished().await?;
     Ok(recording.into_levels().await)

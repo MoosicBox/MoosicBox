@@ -13,18 +13,18 @@ use std::time::{Duration, Instant};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use futures::StreamExt;
 use moosicbox_files::files::track_stream::{TranscodeOptions, transcode as transcode_track};
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 
-fn source() -> TrackSource {
-    TrackSource::LocalFilePath {
+fn source() -> MediaStreamSource {
+    MediaStreamSource::LocalFilePath {
         path: format!(
             "{}/../audio_pipeline/test_fixtures/sine_s16_44100_stereo.flac",
             env!("CARGO_MANIFEST_DIR")
         ),
-        format: AudioFormat::Flac,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::from_audio_format(AudioFormat::Flac)
+            .unwrap_or_else(StreamFormat::unknown_audio),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     }
 }
 

@@ -120,7 +120,7 @@ mod test {
 
     use moosicbox_music_api_models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-        TrackAudioQuality, TrackOrder, TrackOrderDirection, TrackSource,
+        MediaQualityRequest, MediaStreamSource, TrackOrder, TrackOrderDirection,
     };
     use moosicbox_music_models::{
         Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id,
@@ -241,18 +241,18 @@ mod test {
             Ok(())
         }
 
-        async fn track_source(
+        async fn media_source(
             &self,
             _track: crate::TrackOrId,
-            _quality: TrackAudioQuality,
-        ) -> Result<Option<TrackSource>, Error> {
+            _quality: MediaQualityRequest,
+        ) -> Result<Option<MediaStreamSource>, Error> {
             Ok(None)
         }
 
-        async fn track_size(
+        async fn media_size(
             &self,
             _track: crate::TrackOrId,
-            _source: &TrackSource,
+            _source: &MediaStreamSource,
             _quality: PlaybackQuality,
         ) -> Result<Option<u64>, Error> {
             Ok(None)

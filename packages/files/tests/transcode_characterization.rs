@@ -33,7 +33,7 @@ use moosicbox_audio_pipeline::{
     nodes::CaptureSink,
 };
 use moosicbox_files::files::track_stream::{TranscodeOptions, transcode as transcode_track};
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
 use symphonia::core::formats::probe::Hint;
 
@@ -42,14 +42,13 @@ fn golden_path() -> PathBuf {
 }
 
 async fn transcode(format: AudioFormat) -> Vec<u8> {
-    let source = TrackSource::LocalFilePath {
+    let source = MediaStreamSource::LocalFilePath {
         path: format!(
             "{}/../audio_pipeline/test_fixtures/chirp_s16_44100_stereo.wav",
             env!("CARGO_MANIFEST_DIR")
         ),
-        format: AudioFormat::Source,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::unknown_audio(),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     };
     let bytes = transcode_track(&source, format, &TranscodeOptions::default())
         .await

@@ -42,19 +42,44 @@ use moosicbox_music_api::{
     MusicApi, TrackOrId,
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-        ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder, TrackOrderDirection,
-        TrackSource, search::api::ApiSearchResultsResponse,
+        AudioCodec, ImageCoverSize, ImageCoverSource, MediaQualityRequest, MediaStreamSource,
+        Playable as _, StreamFormat, TrackOrder, TrackOrderDirection,
+        search::api::ApiSearchResultsResponse,
     },
 };
 use moosicbox_music_models::{
-    Album, AlbumType, ApiSource, Artist, AudioFormat, LIBRARY_API_SOURCE, PlaybackQuality, Track,
-    id::Id, lyrics::Lyrics,
+    Album, AlbumType, ApiSource, Artist, LIBRARY_API_SOURCE, PlaybackQuality, Track, id::Id,
+    lyrics::Lyrics,
 };
 use moosicbox_os_interop::path::to_native_path;
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_scan::ScanOrigin;
 use switchy_async::sync::Mutex;
 use switchy_database::profiles::LibraryDatabase;
+
+/// What a library file holds: the container its extension names, with the audio
+/// properties the scan recorded on the track.
+///
+/// The extension is what the file is (an `.aac` file is ADTS, not MP4). When it names no
+/// container, the track's own format is used, and failing that the format is unknown,
+/// for the decoder to probe.
+fn library_stream_format(track: &Track, path: &str) -> StreamFormat {
+    let scanned = track.stream_format();
+    let Some(mut format) = std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(StreamFormat::from_extension)
+    else {
+        return scanned.unwrap_or_else(StreamFormat::unknown_audio);
+    };
+    if let Some(audio) = scanned.and_then(|scanned| scanned.audio) {
+        let codec = format.audio_codec().unwrap_or_default();
+        if codec == AudioCodec::Unknown || codec == audio.codec {
+            format.audio = Some(audio);
+        }
+    }
+    format
+}
 
 /// Profile management for library music API instances.
 ///
@@ -604,16 +629,16 @@ impl MusicApi for LibraryMusicApi {
             .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))
     }
 
-    /// Retrieves the source location for a track at the specified quality.
+    /// The track's file. A library file has one quality, so `quality` is ignored.
     ///
     /// # Errors
     ///
     /// * If failed to fetch the track from the library
-    async fn track_source(
+    async fn media_source(
         &self,
         track: TrackOrId,
-        _quality: TrackAudioQuality,
-    ) -> Result<Option<TrackSource>, moosicbox_music_api::Error> {
+        _quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
         let Some(track) = track.track(self).await? else {
             return Ok(None);
         };
@@ -622,11 +647,10 @@ impl MusicApi for LibraryMusicApi {
         };
         let path = to_native_path(file);
 
-        Ok(Some(TrackSource::LocalFilePath {
+        Ok(Some(MediaStreamSource::LocalFilePath {
+            format: library_stream_format(&track, &path),
+            media: track.media_ref(),
             path,
-            format: track.format.unwrap_or(AudioFormat::Source),
-            track_id: Some(track.id.clone()),
-            source: track.track_source,
         }))
     }
 
@@ -642,10 +666,10 @@ impl MusicApi for LibraryMusicApi {
     /// * If track ID conversion fails
     /// * If the file's metadata cannot be read
     /// * If failed to get content length from remote URL
-    async fn track_size(
+    async fn media_size(
         &self,
         track: TrackOrId,
-        source: &TrackSource,
+        source: &MediaStreamSource,
         quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_music_api::Error> {
         log::debug!(
@@ -653,7 +677,7 @@ impl MusicApi for LibraryMusicApi {
             track.id()
         );
 
-        if !quality.passes_through(source.format()) {
+        if !source.format().passes_through(&quality) {
             // A transcode's size is exact only when its byte layout is fixed or a completed
             // run of it is cached; nothing is encoded just to measure it (K4). Sizes cached
             // by the legacy encoders are not used: the bytes served now differ.
@@ -677,11 +701,11 @@ impl MusicApi for LibraryMusicApi {
         }
 
         let bytes = match source {
-            TrackSource::LocalFilePath { path, .. } => switchy_fs::unsync::metadata(path)
+            MediaStreamSource::LocalFilePath { path, .. } => switchy_fs::unsync::metadata(path)
                 .await
                 .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?
                 .len(),
-            TrackSource::RemoteUrl { url, .. } => {
+            MediaStreamSource::RemoteUrl { url, .. } => {
                 if let Some(bytes) = get_content_length(url, None, None)
                     .await
                     .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?
@@ -692,7 +716,7 @@ impl MusicApi for LibraryMusicApi {
                 }
             }
             // Several resources, whose total isn't known until they're read
-            TrackSource::Segmented { .. } => return Ok(None),
+            MediaStreamSource::Segmented { .. } => return Ok(None),
         };
 
         db::set_track_size(
@@ -729,12 +753,12 @@ impl MusicApi for LibraryMusicApi {
         track_id: &Id,
     ) -> Result<Option<Lyrics>, moosicbox_music_api::Error> {
         let source = self
-            .track_source(
+            .media_source(
                 TrackOrId::Id(track_id.clone()),
-                TrackAudioQuality::default(),
+                MediaQualityRequest::default(),
             )
             .await?;
-        let Some(TrackSource::LocalFilePath { path, .. }) = source else {
+        let Some(MediaStreamSource::LocalFilePath { path, .. }) = source else {
             return Ok(None);
         };
 

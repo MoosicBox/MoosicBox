@@ -39,8 +39,8 @@ use async_trait::async_trait;
 use auth::ApiAuth;
 use models::{
     AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-    ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder, TrackOrderDirection,
-    TrackSource, search::api::ApiSearchResultsResponse,
+    ImageCoverSize, ImageCoverSource, MediaQualityRequest, MediaStreamSource, TrackOrder,
+    TrackOrderDirection, search::api::ApiSearchResultsResponse,
 };
 use moosicbox_menu_models::AlbumVersion;
 use moosicbox_music_models::{
@@ -426,26 +426,30 @@ pub trait MusicApi: Send + Sync {
     /// * If the track could not be removed
     async fn remove_track(&self, track_id: &Id) -> Result<(), Error>;
 
-    /// Retrieves the playback source for a track.
+    /// Resolves where a track's bytes come from at `quality`.
+    ///
+    /// The source maps `quality.audio` onto the best audio it offers at or below that tier.
+    /// A music source has no video, so `quality.video` is ignored. Returns `None` when the
+    /// track has no playable source.
     ///
     /// # Errors
     ///
-    /// * If the track source could not be retrieved
-    async fn track_source(
+    /// * If the track or its stream could not be retrieved
+    async fn media_source(
         &self,
         track: TrackOrId,
-        quality: TrackAudioQuality,
-    ) -> Result<Option<TrackSource>, Error>;
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error>;
 
-    /// Retrieves the size of a track in bytes.
+    /// Retrieves the size in bytes of a track's `source` served at `quality`.
     ///
     /// # Errors
     ///
-    /// * If the track size could not be retrieved
-    async fn track_size(
+    /// * If the size could not be retrieved
+    async fn media_size(
         &self,
         track: TrackOrId,
-        source: &TrackSource,
+        source: &MediaStreamSource,
         quality: PlaybackQuality,
     ) -> Result<Option<u64>, Error>;
 
@@ -1091,21 +1095,21 @@ impl<T: MusicApi> MusicApi for CachedMusicApi<T> {
         self.inner.remove_track(track_id).await
     }
 
-    async fn track_source(
+    async fn media_source(
         &self,
         track: TrackOrId,
-        quality: TrackAudioQuality,
-    ) -> Result<Option<TrackSource>, Error> {
-        self.inner.track_source(track, quality).await
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        self.inner.media_source(track, quality).await
     }
 
-    async fn track_size(
+    async fn media_size(
         &self,
         track: TrackOrId,
-        source: &TrackSource,
+        source: &MediaStreamSource,
         quality: PlaybackQuality,
     ) -> Result<Option<u64>, Error> {
-        self.inner.track_size(track, source, quality).await
+        self.inner.media_size(track, source, quality).await
     }
 
     async fn track_lyrics(&self, track_id: &Id) -> Result<Option<Lyrics>, Error> {
@@ -1189,7 +1193,7 @@ mod test {
     use async_trait::async_trait;
     use moosicbox_music_api_models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-        TrackAudioQuality, TrackOrder, TrackOrderDirection, TrackSource,
+        MediaQualityRequest, MediaStreamSource, TrackOrder, TrackOrderDirection,
     };
     use moosicbox_paging::PagingResponse;
     use pretty_assertions::assert_eq;
@@ -1300,18 +1304,18 @@ mod test {
             Ok(())
         }
 
-        async fn track_source(
+        async fn media_source(
             &self,
             _track: TrackOrId,
-            _quality: TrackAudioQuality,
-        ) -> Result<Option<TrackSource>, Error> {
+            _quality: MediaQualityRequest,
+        ) -> Result<Option<MediaStreamSource>, Error> {
             Ok(None)
         }
 
-        async fn track_size(
+        async fn media_size(
             &self,
             _track: TrackOrId,
-            _source: &TrackSource,
+            _source: &MediaStreamSource,
             _quality: PlaybackQuality,
         ) -> Result<Option<u64>, Error> {
             Ok(None)
@@ -2131,9 +2135,9 @@ mod test {
     mod test_music_api_with_data {
         use super::{
             API_SOURCE, Album, AlbumOrder, AlbumOrderDirection, AlbumType, AlbumVersion,
-            AlbumsRequest, Artist, ArtistOrder, ArtistOrderDirection, Error, Id, MusicApi,
-            PagingResponse, PagingResult, PlaybackQuality, Track, TrackAudioQuality, TrackOrId,
-            TrackOrder, TrackOrderDirection, TrackSource,
+            AlbumsRequest, Artist, ArtistOrder, ArtistOrderDirection, Error, Id,
+            MediaQualityRequest, MediaStreamSource, MusicApi, PagingResponse, PagingResult,
+            PlaybackQuality, Track, TrackOrId, TrackOrder, TrackOrderDirection,
         };
         use async_trait::async_trait;
         use moosicbox_music_models::ApiSource;
@@ -2257,18 +2261,18 @@ mod test {
                 Ok(())
             }
 
-            async fn track_source(
+            async fn media_source(
                 &self,
                 _track: TrackOrId,
-                _quality: TrackAudioQuality,
-            ) -> Result<Option<TrackSource>, Error> {
+                _quality: MediaQualityRequest,
+            ) -> Result<Option<MediaStreamSource>, Error> {
                 Ok(None)
             }
 
-            async fn track_size(
+            async fn media_size(
                 &self,
                 _track: TrackOrId,
-                _source: &TrackSource,
+                _source: &MediaStreamSource,
                 _quality: PlaybackQuality,
             ) -> Result<Option<u64>, Error> {
                 Ok(None)

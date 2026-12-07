@@ -28,7 +28,7 @@ use std::{ops::Range, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use moosicbox_audio_pipeline::PipelineError;
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::MediaStreamSource;
 use moosicbox_music_models::{AudioFormat, PlaybackQuality};
 use thiserror::Error;
 
@@ -302,7 +302,7 @@ impl SegmentLayout {
 
 /// `source` encoded at `bitrate` kbps: from the cache, or starting now.
 #[must_use]
-pub fn encoding(source: &TrackSource, bitrate: u32) -> Arc<Encoding> {
+pub fn encoding(source: &MediaStreamSource, bitrate: u32) -> Arc<Encoding> {
     let quality = PlaybackQuality::new(AudioFormat::Aac).with_bitrate(Some(bitrate));
     let key = cache_key(source, quality);
     EncodedTracks::global().get_or_start(&key, || Encoding::start(source.clone(), quality))
@@ -325,11 +325,11 @@ async fn layout(
 /// unique within a profile: the same id in another profile's library is a
 /// different file. An encode outlives the request that made it, so a local
 /// track's key also names its file.
-fn cache_key(source: &TrackSource, quality: PlaybackQuality) -> String {
+fn cache_key(source: &MediaStreamSource, quality: PlaybackQuality) -> String {
     let key = track_key(source, quality);
     match source {
-        TrackSource::LocalFilePath { path, .. } => format!("{key}:path:{path}"),
-        TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. } => key,
+        MediaStreamSource::LocalFilePath { path, .. } => format!("{key}:path:{path}"),
+        MediaStreamSource::RemoteUrl { .. } | MediaStreamSource::Segmented { .. } => key,
     }
 }
 
@@ -339,7 +339,7 @@ fn cache_key(source: &TrackSource, quality: PlaybackQuality) -> String {
 ///
 /// * If the source can't be read or encoded
 pub async fn hls_media_playlist(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     rendition: Rendition,
     request_query: &str,
 ) -> Result<String, SegmentedError> {
@@ -363,7 +363,7 @@ pub async fn hls_media_playlist(
 /// * [`SegmentedError::BadRequest`] if `bitrates` is empty
 /// * If the source can't be read or encoded
 pub async fn dash_manifest(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     bitrates: &[u32],
     segment_duration: Duration,
     request_query: &str,
@@ -418,7 +418,10 @@ pub async fn dash_manifest(
 /// # Errors
 ///
 /// * If the source can't be read or encoded
-pub async fn init_segment(source: &TrackSource, bitrate: u32) -> Result<Bytes, SegmentedError> {
+pub async fn init_segment(
+    source: &MediaStreamSource,
+    bitrate: u32,
+) -> Result<Bytes, SegmentedError> {
     let header = encoding(source, bitrate).header().await?;
     Ok(Bytes::from(fmp4::init_segment(
         header.format,
@@ -435,7 +438,7 @@ pub async fn init_segment(source: &TrackSource, bitrate: u32) -> Result<Bytes, S
 /// * [`SegmentedError::NotFound`] if there is no segment `number`
 /// * If the source can't be read or encoded
 pub async fn media_segment(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     rendition: Rendition,
     number: u64,
 ) -> Result<Bytes, SegmentedError> {
@@ -482,6 +485,7 @@ mod query {
 
 #[cfg(test)]
 mod tests {
+    use moosicbox_music_api::models::{MediaRef, StreamFormat};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -542,11 +546,11 @@ mod tests {
     fn keys_the_same_library_id_in_two_profiles_apart() {
         use moosicbox_music_models::{ApiSource, TrackApiSource, id::Id};
 
-        let library_track = |path: &str| TrackSource::LocalFilePath {
+        let library_track = |path: &str| MediaStreamSource::LocalFilePath {
             path: path.to_string(),
-            format: AudioFormat::Aac,
-            track_id: Some(Id::Number(7)),
-            source: TrackApiSource::Api(ApiSource::library()),
+            format: StreamFormat::from_audio_format(AudioFormat::Aac)
+                .unwrap_or_else(StreamFormat::unknown_audio),
+            media: MediaRef::track(Id::Number(7), TrackApiSource::Api(ApiSource::library())),
         };
         let quality = PlaybackQuality::new(AudioFormat::Aac).with_bitrate(Some(320));
 

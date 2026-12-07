@@ -16,7 +16,7 @@ The MoosicBox Downloader package provides functionality for downloading music tr
 - **Queue Management**: Background download queue with progress tracking
 - **Resume Support**: Resume interrupted downloads automatically
 - **Progress Tracking**: Real-time download progress and speed monitoring
-- **Audio Quality Selection**: Choose audio quality (`Low`, `FlacLossless`, `FlacHiRes`, `FlacHighestRes`)
+- **Audio Quality Selection**: Choose an audio quality tier (`Low`, `Standard`, `Lossless`, `HiRes`, `Highest`)
 - **File Organization**: Automatic file organization by artist/album/track
 - **Local Scanning**: Automatic library scanning after downloads complete
 
@@ -53,7 +53,7 @@ moosicbox_downloader = { path = "../downloader" }
 ### Basic Track Download
 
 ```rust
-use moosicbox_downloader::{download, DownloadRequest, DownloadApiSource, TrackAudioQuality};
+use moosicbox_downloader::{download, DownloadRequest, DownloadApiSource, AudioQualityTier};
 use moosicbox_music_api::MusicApis;
 use moosicbox_music_models::{ApiSource, id::Id};
 use switchy_database::profiles::LibraryDatabase;
@@ -74,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         album_ids: None,
         download_album_cover: Some(true),
         download_artist_cover: Some(true),
-        quality: Some(TrackAudioQuality::FlacHighestRes),
+        quality: Some(AudioQualityTier::Highest),
         source: DownloadApiSource::Api(api_source),
     };
 
@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Download Multiple Tracks
 
 ```rust
-use moosicbox_downloader::{download, DownloadRequest, DownloadApiSource, TrackAudioQuality};
+use moosicbox_downloader::{download, DownloadRequest, DownloadApiSource, AudioQualityTier};
 use moosicbox_music_models::{ApiSource, id::Id};
 use std::path::PathBuf;
 
@@ -104,7 +104,7 @@ async fn download_tracks() -> Result<(), Box<dyn std::error::Error>> {
         album_ids: None,
         download_album_cover: Some(true),
         download_artist_cover: Some(true),
-        quality: Some(TrackAudioQuality::FlacHighestRes),
+        quality: Some(AudioQualityTier::Highest),
         source: DownloadApiSource::Api(api_source),
     };
 
@@ -117,7 +117,7 @@ async fn download_tracks() -> Result<(), Box<dyn std::error::Error>> {
 ### Download Albums
 
 ```rust
-use moosicbox_downloader::{download, DownloadRequest, DownloadApiSource, TrackAudioQuality};
+use moosicbox_downloader::{download, DownloadRequest, DownloadApiSource, AudioQualityTier};
 use moosicbox_music_models::{ApiSource, id::Id};
 use std::path::PathBuf;
 
@@ -135,7 +135,7 @@ async fn download_album() -> Result<(), Box<dyn std::error::Error>> {
         album_ids: None,
         download_album_cover: Some(true),
         download_artist_cover: Some(true),
-        quality: Some(TrackAudioQuality::FlacHighestRes),
+        quality: Some(AudioQualityTier::Highest),
         source: DownloadApiSource::Api(api_source),
     };
 
@@ -200,7 +200,7 @@ async fn queue_downloads() -> Result<(), Box<dyn std::error::Error>> {
 ```rust
 use moosicbox_downloader::{
     download_track_id, download_album_cover, download_artist_cover,
-    DownloadApiSource, TrackAudioQuality,
+    DownloadApiSource, AudioQualityTier,
 };
 use moosicbox_music_api::MusicApi;
 use moosicbox_music_models::{ApiSource, id::Id};
@@ -225,7 +225,7 @@ async fn manual_downloads(
         api,
         "./downloads/track.flac",
         &Id::from(123),
-        TrackAudioQuality::FlacHighestRes,
+        AudioQualityTier::Highest,
         DownloadApiSource::Api(api_source),
         on_progress.clone(),
         speed.clone(),
@@ -342,7 +342,7 @@ pub struct DownloadRequest {
     pub album_ids: Option<Vec<Id>>,
     pub download_album_cover: Option<bool>,
     pub download_artist_cover: Option<bool>,
-    pub quality: Option<TrackAudioQuality>,
+    pub quality: Option<AudioQualityTier>,
     pub source: DownloadApiSource,
 }
 
@@ -357,7 +357,7 @@ pub enum DownloadItem {
     Track {
         source: DownloadApiSource,
         track_id: Id,
-        quality: TrackAudioQuality,
+        quality: AudioQualityTier,
         artist_id: Id,
         artist: String,
         album_id: Id,
@@ -412,11 +412,14 @@ pub enum ProgressEvent {
 }
 
 // Audio quality options
-pub enum TrackAudioQuality {
-    Low,           // Low quality
-    FlacLossless,  // FLAC lossless
-    FlacHiRes,     // FLAC high resolution
-    FlacHighestRes, // FLAC highest resolution
+// (re-exported from moosicbox_media_models; each source maps a tier onto the best it
+// offers at or below it)
+pub enum AudioQualityTier {
+    Low,      // lossy, around 96-160 kbps
+    Standard, // lossy, around 256-320 kbps
+    Lossless, // 16-bit 44.1kHz
+    HiRes,    // 24-bit up to 96kHz
+    Highest,  // the best the source has
 }
 ```
 
@@ -435,12 +438,12 @@ pub async fn download_track_id(
     api: &dyn MusicApi,
     path: &str,
     track_id: &Id,
-    quality: TrackAudioQuality,
+    quality: AudioQualityTier,
     source: DownloadApiSource,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
     timeout_duration: Option<Duration>,
-) -> Result<Track, DownloadTrackError>
+) -> Result<DownloadedTrack, DownloadTrackError> // saved under its container's extension
 
 // Download album
 pub async fn download_album_id(
@@ -450,7 +453,7 @@ pub async fn download_album_id(
     album_id: &Id,
     try_download_album_cover: bool,
     try_download_artist_cover: bool,
-    quality: TrackAudioQuality,
+    quality: AudioQualityTier,
     source: DownloadApiSource,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
@@ -521,16 +524,22 @@ Downloaded files are automatically organized in the following structure:
   {artist_name}/
     {album_name}/
       01_track_name.flac
-      02_track_name.flac
+      02_track_name.m4a
       cover.jpg
     artist.jpg
 ```
 
-Filenames are automatically sanitized to be filesystem-safe.
+Filenames are automatically sanitized to be filesystem-safe. A track's extension follows the
+container it is downloaded in (`.flac`, `.mp3`, `.m4a`, `.opus`, `.webm`, ...): its task
+starts with the extension of the track's catalog format, and the download renames it once the
+source says what it is. A segmented stream is saved transcoded to its codec's own file
+format.
 
 ### Audio Tagging
 
-Downloaded audio files are automatically tagged with metadata:
+Downloaded audio files are tagged in their container's tag format (Vorbis comments for
+FLAC, ID3v2 for MP3, MP4 atoms for MP4/M4A); containers without one (Ogg, WebM, Matroska,
+ADTS, WAV) are saved untagged. The tags are:
 
 - Title
 - Track number

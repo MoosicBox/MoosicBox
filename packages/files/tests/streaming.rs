@@ -13,8 +13,8 @@ use moosicbox_audio_pipeline::{
     nodes::byte_stream,
 };
 use moosicbox_files::files::track_stream::{TranscodeOptions, decode_pipeline};
-use moosicbox_music_api::models::TrackSource;
-use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
+use moosicbox_music_models::{ApiSource, TrackApiSource};
 
 const RATE: u32 = 44_100;
 const SECONDS: u32 = 180;
@@ -51,11 +51,10 @@ async fn a_transcode_streams_from_the_first_block_within_bounded_memory() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("long.wav");
     long_wav(&path);
-    let source = TrackSource::LocalFilePath {
+    let source = MediaStreamSource::LocalFilePath {
         path: path.to_str().unwrap().to_string(),
-        format: AudioFormat::Source,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::unknown_audio(),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     };
 
     let capacity = 64 * 1024;

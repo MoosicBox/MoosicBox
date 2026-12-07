@@ -193,11 +193,11 @@ pub trait MusicApi: Send + Sync {
     async fn add_track(&self, track_id: &Id) -> Result<(), Error>;
     async fn remove_track(&self, track_id: &Id) -> Result<(), Error>;
 
-    // Track source and quality
-    async fn track_source(&self, track: TrackOrId, quality: TrackAudioQuality)
-                         -> Result<Option<TrackSource>, Error>;
-    async fn track_size(&self, track: TrackOrId, source: &TrackSource, quality: PlaybackQuality)
-                       -> Result<Option<u64>, Error>;
+    // Stream source and quality
+    async fn media_source(&self, track: TrackOrId, quality: MediaQualityRequest)
+                         -> Result<Option<MediaStreamSource>, Error>;
+    async fn media_size(&self, track: TrackOrId, source: &MediaStreamSource,
+                        quality: PlaybackQuality) -> Result<Option<u64>, Error>;
 
     // Scan operations
     async fn enable_scan(&self) -> Result<(), Error>;

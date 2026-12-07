@@ -10,7 +10,7 @@ use moosicbox_music_api::{
     Error, MusicApi, TrackOrId,
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-        TrackAudioQuality, TrackOrder, TrackOrderDirection, TrackSource,
+        MediaQualityRequest, MediaStreamSource, TrackOrder, TrackOrderDirection,
     },
 };
 use moosicbox_music_models::{
@@ -136,18 +136,18 @@ impl MusicApi for LyricsMusicApi {
         Ok(())
     }
 
-    async fn track_source(
+    async fn media_source(
         &self,
         _track: TrackOrId,
-        _quality: TrackAudioQuality,
-    ) -> Result<Option<TrackSource>, Error> {
+        _quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
         Ok(None)
     }
 
-    async fn track_size(
+    async fn media_size(
         &self,
         _track: TrackOrId,
-        _source: &TrackSource,
+        _source: &MediaStreamSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, Error> {
         Ok(None)

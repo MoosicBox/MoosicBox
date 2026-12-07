@@ -12,7 +12,7 @@ use actix_web::{
 };
 use moosicbox_music_api::{
     MusicApis,
-    models::{TrackAudioQuality, TrackSource},
+    models::{AudioQualityTier, MediaStreamSource},
 };
 use moosicbox_music_models::{ApiSource, id::Id};
 use serde::Deserialize;
@@ -56,7 +56,7 @@ pub struct SegmentedTrackQuery {
     /// API source for the track
     pub source: Option<ApiSource>,
     /// The quality to fetch the track's source at
-    pub quality: Option<TrackAudioQuality>,
+    pub quality: Option<AudioQualityTier>,
     /// The AAC bitrate of a media playlist or segment, in kbps (the highest
     /// offered when not given)
     pub bitrate: Option<u32>,
@@ -77,12 +77,12 @@ impl SegmentedTrackQuery {
     /// # Errors
     ///
     /// * If the track, or its source, can't be found
-    pub async fn source(&self, music_apis: MusicApis) -> Result<TrackSource, SegmentedError> {
+    pub async fn source(&self, music_apis: MusicApis) -> Result<MediaStreamSource, SegmentedError> {
         Ok(get_track_id_source(
             music_apis,
             &Id::Number(self.track_id),
             self.source.clone().unwrap_or_else(ApiSource::library),
-            self.quality,
+            self.quality.map(Into::into),
         )
         .await?)
     }
@@ -120,7 +120,7 @@ pub async fn serve(
     req: &HttpRequest,
     query: &SegmentedTrackQuery,
     resource: Resource,
-    source: impl Future<Output = Result<TrackSource, SegmentedError>>,
+    source: impl Future<Output = Result<MediaStreamSource, SegmentedError>>,
 ) -> Result<HttpResponse> {
     serve_resource(req, query, resource, source)
         .await
@@ -132,7 +132,7 @@ async fn serve_resource(
     req: &HttpRequest,
     query: &SegmentedTrackQuery,
     resource: Resource,
-    source: impl Future<Output = Result<TrackSource, SegmentedError>>,
+    source: impl Future<Output = Result<MediaStreamSource, SegmentedError>>,
 ) -> Result<HttpResponse, SegmentedError> {
     let request_query = req.query_string();
     let rendition = query.rendition()?;
@@ -262,7 +262,7 @@ fn respond(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("trackId" = u64, Query, description = "The track ID"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to fetch the track's source at"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
             ("bitrates" = Option<String>, Query, description = "The bitrates to list, in kbps, comma separated"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
@@ -296,7 +296,7 @@ pub async fn hls_master_playlist_endpoint(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("trackId" = u64, Query, description = "The track ID"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to fetch the track's source at"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
             ("bitrate" = Option<u32>, Query, description = "The AAC bitrate, in kbps"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
@@ -332,7 +332,7 @@ pub async fn hls_media_playlist_endpoint(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("trackId" = u64, Query, description = "The track ID"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to fetch the track's source at"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
             ("bitrates" = Option<String>, Query, description = "The bitrates to list, in kbps, comma separated"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),
@@ -369,7 +369,7 @@ pub async fn dash_manifest_endpoint(
             ("protocol" = String, Path, description = "hls or dash"),
             ("trackId" = u64, Query, description = "The track ID"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to fetch the track's source at"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
             ("bitrate" = Option<u32>, Query, description = "The AAC bitrate, in kbps"),
         ),
         responses(
@@ -408,7 +408,7 @@ pub async fn init_segment_endpoint(
             ("number" = u64, Path, description = "The segment's number, from 1"),
             ("trackId" = u64, Query, description = "The track ID"),
             ("source" = Option<ApiSource>, Query, description = "The track API source"),
-            ("quality" = Option<TrackAudioQuality>, Query, description = "The quality to fetch the track's source at"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The quality to fetch the track's source at"),
             ("bitrate" = Option<u32>, Query, description = "The AAC bitrate, in kbps"),
             ("segmentDuration" = Option<f64>, Query, description = "About how long each segment is, in seconds (1 to 30)"),
         ),

@@ -29,7 +29,7 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_auth::NonTunnelRequestAuthorized;
-use moosicbox_music_api::{MusicApis, models::TrackAudioQuality};
+use moosicbox_music_api::{MusicApis, models::AudioQualityTier};
 use moosicbox_music_models::{
     ApiSource,
     id::{Id, parse_id_ranges},
@@ -84,7 +84,7 @@ pub fn bind_services<
     components(schemas(
         DownloadApiSource,
         moosicbox_music_models::id::Id,
-        TrackAudioQuality
+        AudioQualityTier
     ))
 )]
 pub struct Api;
@@ -142,7 +142,7 @@ pub struct DownloadQuery {
     /// Whether to download artist cover
     download_artist_cover: Option<bool>,
     /// Audio quality for tracks
-    quality: Option<TrackAudioQuality>,
+    quality: Option<AudioQualityTier>,
     /// API source identifier
     source: String,
     /// `MoosicBox` server URL
@@ -171,7 +171,7 @@ impl From<DownloadError> for actix_web::Error {
             ("albumIds" = Option<String>, Query, description = "A comma-separated list of albumIds to download"),
             ("downloadAlbumCover" = Option<bool>, Query, description = "Whether or not to download the album cover, if available. Defaults to the downloader settings"),
             ("downloadArtistCover" = Option<bool>, Query, description = "Whether or not to download the artist cover, if available. Defaults to the downloader settings"),
-            ("quality" = Option<TrackAudioQuality>, Query, description = "The track audio quality to download the tracks at"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The track audio quality to download the tracks at"),
             ("source" = String, Query, description = "The API source to download the track from"),
             ("url" = Option<String>, Query, description = "The MoosicBox URL to download the audio from"),
         ),

@@ -21,7 +21,7 @@ use moosicbox_audio_pipeline::{
     nodes::CaptureSink,
 };
 use moosicbox_files::{api::track_response, range::parse_range_header};
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, TrackApiSource};
 use symphonia::core::formats::probe::Hint;
 
@@ -34,20 +34,19 @@ fn fixture(name: &str) -> String {
     )
 }
 
-fn local(name: &str) -> TrackSource {
+fn local(name: &str) -> MediaStreamSource {
     local_flac(name)
 }
 
-fn local_flac(name: &str) -> TrackSource {
+fn local_flac(name: &str) -> MediaStreamSource {
     local_as(name, AudioFormat::Flac)
 }
 
-fn local_as(name: &str, format: AudioFormat) -> TrackSource {
-    TrackSource::LocalFilePath {
+fn local_as(name: &str, format: AudioFormat) -> MediaStreamSource {
+    MediaStreamSource::LocalFilePath {
         path: fixture(name),
-        format,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::from_audio_format(format).unwrap_or_else(StreamFormat::unknown_audio),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     }
 }
 
@@ -85,7 +84,7 @@ async fn get_file(
 }
 
 async fn get_source(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: impl Into<PlaybackQuality>,
     seek: Option<Duration>,
     range: Option<&str>,

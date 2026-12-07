@@ -39,12 +39,13 @@ use moosicbox_music_api::{
     MusicApi, TrackOrId,
     models::{
         AlbumFilters, AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder,
-        ArtistOrderDirection, ImageCoverSize, ImageCoverSource, TrackAudioQuality, TrackOrder,
-        TrackOrderDirection, TrackSource, search::api::ApiSearchResultsResponse,
+        ArtistOrderDirection, ImageCoverSize, ImageCoverSource, MediaQualityRequest,
+        MediaStreamSource, Playable as _, StreamFormat, TrackOrder, TrackOrderDirection,
+        search::api::ApiSearchResultsResponse,
     },
 };
 use moosicbox_music_models::{
-    Album, AlbumType, ApiSource, Artist, AudioFormat, PlaybackQuality, Track,
+    Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track,
     api::{ApiAlbum, ApiArtist, ApiTrack},
     id::Id,
 };
@@ -983,26 +984,28 @@ impl MusicApi for RemoteLibraryMusicApi {
     ///
     /// * [`RequestError::Request`] - HTTP client error occurred
     /// * [`RequestError::Unsuccessful`] - Server returned unsuccessful status code (other than 404)
-    async fn track_source(
+    async fn media_source(
         &self,
         track: TrackOrId,
-        _quality: TrackAudioQuality,
-    ) -> Result<Option<TrackSource>, moosicbox_music_api::Error> {
+        _quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
         let track_id = track.id();
         let url = format!("{host}/files/track?trackId={track_id}", host = self.host);
 
         Ok(track
             .track(self)
             .await?
-            .map(|track| TrackSource::RemoteUrl {
+            .map(|track| MediaStreamSource::RemoteUrl {
                 url,
-                format: track.format.unwrap_or(AudioFormat::Source),
-                track_id: Some(track.id.clone()),
-                source: track.track_source,
+                format: track
+                    .stream_format()
+                    .unwrap_or_else(StreamFormat::unknown_audio),
+                media: track.media_ref(),
                 headers: Some(vec![(
                     "moosicbox-profile".to_string(),
                     self.profile.clone(),
                 )]),
+                expires_at: None,
             }))
     }
 
@@ -1011,10 +1014,10 @@ impl MusicApi for RemoteLibraryMusicApi {
     /// # Errors
     ///
     /// * [`moosicbox_music_api::Error::UnsupportedAction`] - This operation is not supported for remote libraries
-    async fn track_size(
+    async fn media_size(
         &self,
         _track: TrackOrId,
-        _source: &TrackSource,
+        _source: &MediaStreamSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_music_api::Error> {
         Err(moosicbox_music_api::Error::UnsupportedAction(
@@ -1217,15 +1220,14 @@ mod tests {
         let api = create_test_api();
         let track_id = Id::Number(1);
         let track_or_id = TrackOrId::Id(track_id);
-        let track_source = TrackSource::LocalFilePath {
+        let track_source = MediaStreamSource::LocalFilePath {
             path: "/tmp/test.mp3".into(),
-            format: AudioFormat::Source,
-            track_id: None,
-            source: TrackApiSource::Local,
+            format: StreamFormat::unknown_audio(),
+            media: moosicbox_music_api::models::MediaRef::track(0, TrackApiSource::Local),
         };
-        let quality = PlaybackQuality::new(AudioFormat::Source);
+        let quality = PlaybackQuality::new(moosicbox_music_models::AudioFormat::Source);
 
-        let result = api.track_size(track_or_id, &track_source, quality).await;
+        let result = api.media_size(track_or_id, &track_source, quality).await;
 
         assert!(result.is_err());
         match result {

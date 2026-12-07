@@ -27,12 +27,16 @@ The MoosicBox Music API Models package provides:
 
 ### Audio Quality
 
-- **TrackAudioQuality**: Audio quality levels (Low, FlacLossless, FlacHiRes, FlacHighestRes)
+- **MediaQualityRequest**: The quality to resolve a source at: an `AudioQualityTier` (`Low`,
+  `Standard`, `Lossless`, `HiRes`, `Highest`) and a `VideoPreference` (re-exported from
+  `moosicbox_media_models`)
 - **AudioFormat**: Supported audio formats integration
 
 ### Source Types
 
-- **TrackSource**: Local file paths and remote URLs for tracks
+- **MediaStreamSource**: Where a playable item's bytes come from (a local file, a remote
+  URL with an optional expiry, or segments), with its container-aware `StreamFormat` and
+  the `MediaRef` it plays
 - **ImageCoverSource**: Local and remote image sources
 - **ImageCoverSize**: Cover art size specifications
 - **FromId**: Trait for ID type conversions between strings and numeric IDs
@@ -91,39 +95,42 @@ let request = AlbumsRequest {
 ### Audio Quality
 
 ```rust
-use moosicbox_music_api_models::TrackAudioQuality;
+use moosicbox_music_api_models::{AudioQualityTier, MediaQualityRequest};
 
-// Specify desired audio quality
-let quality = TrackAudioQuality::FlacHiRes;
+// The best audio at or below lossless CD quality, no video
+let quality = MediaQualityRequest::audio_only(AudioQualityTier::Lossless);
 
-// Quality levels:
-// - Low: MP3 320kbps
-// - FlacLossless: FLAC 16-bit 44.1kHz
-// - FlacHiRes: FLAC 24-bit ≤96kHz
-// - FlacHighestRes: FLAC 24-bit >96kHz ≤192kHz
+// Tiers, lowest first:
+// - Low: lossy, around 96-160 kbps
+// - Standard: lossy, around 256-320 kbps
+// - Lossless: 16-bit 44.1kHz
+// - HiRes: 24-bit up to 96kHz
+// - Highest: the best the source has
 ```
 
-### Track Sources
+### Stream Sources
 
 ```rust
-use moosicbox_music_api_models::TrackSource;
-use moosicbox_music_models::{AudioFormat, TrackApiSource};
+use std::time::{Duration, SystemTime};
 
-// Local file source
-let local_source = TrackSource::LocalFilePath {
-    path: "/music/artist/album/track.flac".to_string(),
-    format: AudioFormat::Flac,
-    track_id: Some(123.into()),
-    source: TrackApiSource::Local,
+use moosicbox_music_api_models::{
+    AudioCodec, ContainerFormat, MediaOrigin, MediaRef, MediaStreamSource, StreamFormat,
 };
 
-// Remote URL source
-let remote_source = TrackSource::RemoteUrl {
-    url: "https://api.service.com/track/123".to_string(),
-    format: AudioFormat::Flac,
-    track_id: Some(123.into()),
-    source: TrackApiSource::Local,
+// A local FLAC file
+let local_source = MediaStreamSource::LocalFilePath {
+    path: "/music/artist/album/track.flac".to_string(),
+    format: StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac),
+    media: MediaRef::track(123, MediaOrigin::Local),
+};
+
+// Opus in WebM behind a URL that stops working in an hour
+let remote_source = MediaStreamSource::RemoteUrl {
+    url: "https://media.example.com/video/abc".to_string(),
+    format: StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus),
+    media: MediaRef::video("abc", MediaOrigin::Local),
     headers: Some(vec![("Authorization".to_string(), "Bearer token".to_string())]),
+    expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
 };
 ```
 

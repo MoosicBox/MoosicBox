@@ -33,7 +33,7 @@ use moosicbox_audio_pipeline::{
     nodes::byte_stream,
     segment::processor_descriptor,
 };
-use moosicbox_music_api::models::TrackSource;
+use moosicbox_music_api::models::MediaStreamSource;
 use moosicbox_music_models::PlaybackQuality;
 use switchy_async::sync::watch;
 
@@ -142,7 +142,7 @@ enum Step {
 
 /// A track being encoded at one bitrate.
 pub struct Encoding {
-    source: TrackSource,
+    source: MediaStreamSource,
     quality: PlaybackQuality,
     state: Mutex<State>,
     changes: watch::Sender<u64>,
@@ -152,7 +152,7 @@ impl Encoding {
     /// Starts encoding `source` to `quality` (AAC at a bitrate) from its
     /// beginning.
     #[must_use]
-    pub fn start(source: TrackSource, quality: PlaybackQuality) -> Arc<Self> {
+    pub fn start(source: MediaStreamSource, quality: PlaybackQuality) -> Arc<Self> {
         let encoding = Arc::new(Self {
             source,
             quality,

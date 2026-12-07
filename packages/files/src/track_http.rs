@@ -22,7 +22,7 @@ use futures::{Stream, StreamExt as _};
 use moosicbox_audio_pipeline::models::TranscodeTier;
 use moosicbox_music_api::{
     MusicApis, SourceToMusicApi as _,
-    models::{TrackAudioQuality, TrackSource},
+    models::{MediaQualityRequest, MediaStreamSource},
 };
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, id::Id};
 use thiserror::Error;
@@ -34,8 +34,8 @@ use crate::{
         shared_run::{DEFAULT_WAIT, SharedRuns},
         track::{
             GetTrackBytesError, TrackBytes, TrackInfoError, TrackSourceError,
-            get_or_init_track_size, get_track_id_source, passthrough_bytes,
-            track_source_to_content_type,
+            get_or_init_track_size, get_track_id_source, media_source_to_content_type,
+            passthrough_bytes,
         },
         track_stream::{self, TranscodeOptions},
     },
@@ -180,8 +180,8 @@ pub struct TrackRequest<'a> {
     pub track_id: u64,
     /// The API that has it.
     pub source: ApiSource,
-    /// The quality to fetch the source at.
-    pub quality: Option<TrackAudioQuality>,
+    /// The quality to resolve the source at (the best audio, no video, when `None`).
+    pub quality: Option<MediaQualityRequest>,
     /// The format to serve (the source's own when `None`).
     pub format: Option<AudioFormat>,
     /// The bitrate to encode `format` at, in kbps (lossy formats only).
@@ -248,7 +248,10 @@ pub async fn serve_track_request(
     // A start time on a passthrough request is a transcode to the source's own format
     // that starts there.
     if seek.is_some() && quality.format == AudioFormat::Source {
-        quality.format = source.format();
+        quality.format = source
+            .format()
+            .nearest_audio_format()
+            .unwrap_or(AudioFormat::Source);
     }
     let format = quality.format;
 
@@ -315,22 +318,24 @@ pub async fn serve_track_request(
 fn set_provenance_headers(
     response: &mut TrackHttp,
     api_source: &ApiSource,
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: AudioFormat,
 ) {
     response.set_header(SOURCE_ORIGIN_HEADER, api_source.to_string());
-    response.set_header(SOURCE_FORMAT_HEADER, source.format().to_string());
+    let source_format = source.format().label();
     let served = if format == AudioFormat::Source {
-        source.format()
+        source_format.clone()
     } else {
-        format
+        format.to_string()
     };
-    response.set_header(SERVED_FORMAT_HEADER, served.to_string());
+    response.set_header(SOURCE_FORMAT_HEADER, source_format);
+    response.set_header(SERVED_FORMAT_HEADER, served);
 }
 
-fn is_passthrough(source: &TrackSource, quality: PlaybackQuality) -> bool {
+fn is_passthrough(source: &MediaStreamSource, quality: PlaybackQuality) -> bool {
     // A segmented source's bytes are several resources, not one to pass on
-    !matches!(source, TrackSource::Segmented { .. }) && quality.passes_through(source.format())
+    !matches!(source, MediaStreamSource::Segmented { .. })
+        && source.format().passes_through(&quality)
 }
 
 /// A compiled-in transcode format to fall back to when a track must go through
@@ -358,16 +363,20 @@ fn fallback_transcode_format() -> Option<AudioFormat> {
 /// segmented source or a server-side time seek asked for as
 /// [`AudioFormat::Source`], resolve to the source's own format when an encoder
 /// is available, or fall back to an available compiled-in encoder.
-fn served_format(source: &TrackSource, format: AudioFormat, seek: Option<Duration>) -> AudioFormat {
+fn served_format(
+    source: &MediaStreamSource,
+    format: AudioFormat,
+    seek: Option<Duration>,
+) -> AudioFormat {
     if format == AudioFormat::Source
-        && (matches!(source, TrackSource::Segmented { .. }) || seek.is_some())
+        && (matches!(source, MediaStreamSource::Segmented { .. }) || seek.is_some())
     {
-        let native = source.format();
-        if track_stream::output_format(native).is_some() {
-            native
-        } else {
-            fallback_transcode_format().unwrap_or(native)
-        }
+        let native = source.format().nearest_audio_format();
+        native
+            .filter(|&native| track_stream::output_format(native).is_some())
+            .or_else(fallback_transcode_format)
+            .or(native)
+            .unwrap_or(AudioFormat::Source)
     } else {
         format
     }
@@ -385,15 +394,15 @@ fn served_format(source: &TrackSource, format: AudioFormat, seek: Option<Duratio
 /// * If the source cannot be read or transcoded, or `seek` is past its end
 /// * If the encoder rejects the bitrate or compression level
 pub async fn serve_track(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: impl Into<PlaybackQuality>,
     seek: Option<Duration>,
     range: Option<ByteRange>,
     size: Option<u64>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
     let filename = match source {
-        TrackSource::LocalFilePath { path, .. } => filename_from_path_str(path),
-        TrackSource::RemoteUrl { .. } | TrackSource::Segmented { .. } => None,
+        MediaStreamSource::LocalFilePath { path, .. } => filename_from_path_str(path),
+        MediaStreamSource::RemoteUrl { .. } | MediaStreamSource::Segmented { .. } => None,
     };
     let mut quality = format.into();
     quality.format = served_format(source, quality.format, seek);
@@ -401,7 +410,7 @@ pub async fn serve_track(
     let mut response = if seek.is_none() && is_passthrough(source, quality) {
         let mut response = passthrough(source, format, range, size).await?;
         if response.status < 300
-            && let Some(content_type) = track_source_to_content_type(source)
+            && let Some(content_type) = media_source_to_content_type(source)
         {
             response.set_header("content-type", content_type);
         }
@@ -437,7 +446,7 @@ pub async fn serve_track(
 
 /// The source's bytes, with exact ranges when the size is known.
 async fn passthrough(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: AudioFormat,
     range: Option<ByteRange>,
     size: Option<u64>,
@@ -480,7 +489,7 @@ async fn passthrough(
 /// Range header is ignored (a 200 with the whole body is a valid answer to one) and byte
 /// ranges are not advertised.
 async fn time_seek(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     quality: PlaybackQuality,
     seek: Option<Duration>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
@@ -498,7 +507,7 @@ async fn time_seek(
 /// Tier 2: the exact length, and `range` (if any) served by restarting the encode at the
 /// frame that holds its first byte.
 async fn range_addressable(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     format: AudioFormat,
     profile: &moosicbox_audio_encoder::pipeline::range::RangeProfile,
     range: Option<ByteRange>,
@@ -534,7 +543,7 @@ async fn range_addressable(
 
 /// Tier 3: served from the track's shared run.
 async fn shared_run(
-    source: &TrackSource,
+    source: &MediaStreamSource,
     quality: PlaybackQuality,
     range: Option<ByteRange>,
 ) -> Result<TrackHttp, GetTrackBytesError> {
@@ -637,6 +646,8 @@ fn limit(
 
 #[cfg(test)]
 mod tests {
+    use moosicbox_music_api::models::{MediaOrigin, MediaRef, StreamFormat};
+
     use super::*;
 
     fn track_bytes(
@@ -695,18 +706,18 @@ mod tests {
 
     #[test]
     fn served_format_resolves_source_format_for_time_seek() {
-        let mp3_local = TrackSource::LocalFilePath {
-            format: AudioFormat::Mp3,
+        let mp3_local = MediaStreamSource::LocalFilePath {
+            format: StreamFormat::from_audio_format(AudioFormat::Mp3)
+                .unwrap_or_else(StreamFormat::unknown_audio),
             path: "/tmp/track.mp3".to_string(),
-            track_id: None,
-            source: moosicbox_music_models::TrackApiSource::Local,
+            media: MediaRef::track(0, moosicbox_music_models::TrackApiSource::Local),
         };
-        let unknown_remote = TrackSource::RemoteUrl {
-            format: AudioFormat::Source,
+        let unknown_remote = MediaStreamSource::RemoteUrl {
+            format: StreamFormat::unknown_audio(),
             url: "https://example.com/track".to_string(),
-            track_id: None,
-            source: moosicbox_music_models::TrackApiSource::Local,
+            media: MediaRef::track(0, moosicbox_music_models::TrackApiSource::Local),
             headers: None,
+            expires_at: None,
         };
 
         // Without seek, non-segmented Source stays passthrough.
@@ -726,6 +737,68 @@ mod tests {
             assert!(track_stream::output_format(resolved_mp3).is_some());
             assert!(track_stream::output_format(resolved_unknown).is_some());
         }
+    }
+
+    /// Opus in `WebM` is not an Ogg Opus file: it never passes through as `OPUS`, and
+    /// served in its own format it is transcoded to Ogg Opus.
+    #[cfg(all(feature = "format-opus", feature = "encoder-opus"))]
+    #[test]
+    fn opus_in_webm_is_served_as_ogg_opus() {
+        use moosicbox_music_api::models::{AudioCodec, ContainerFormat};
+
+        let webm = MediaStreamSource::RemoteUrl {
+            format: StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus),
+            url: "https://example.com/video".to_string(),
+            media: MediaRef::video("abc", MediaOrigin::Local),
+            headers: None,
+            expires_at: None,
+        };
+        assert!(is_passthrough(
+            &webm,
+            PlaybackQuality::new(AudioFormat::Source)
+        ));
+        assert!(!is_passthrough(
+            &webm,
+            PlaybackQuality::new(AudioFormat::Opus)
+        ));
+        assert_eq!(
+            served_format(&webm, AudioFormat::Source, Some(Duration::from_secs(1))),
+            AudioFormat::Opus
+        );
+    }
+
+    #[test]
+    fn provenance_headers_label_the_source_and_served_formats() {
+        use moosicbox_music_api::models::{AudioCodec, ContainerFormat};
+
+        let vorbis = MediaStreamSource::LocalFilePath {
+            format: StreamFormat::audio(ContainerFormat::Ogg, AudioCodec::Vorbis),
+            path: "/tmp/track.ogg".to_string(),
+            media: MediaRef::track(1, MediaOrigin::Local),
+        };
+        let mut response = TrackHttp::empty(200);
+        set_provenance_headers(
+            &mut response,
+            &ApiSource::library(),
+            &vorbis,
+            AudioFormat::Source,
+        );
+        assert_eq!(response.header(SOURCE_FORMAT_HEADER), Some("VORBIS"));
+        assert_eq!(response.header(SERVED_FORMAT_HEADER), Some("VORBIS"));
+        let unknown = MediaStreamSource::LocalFilePath {
+            format: StreamFormat::unknown_audio(),
+            path: "/tmp/track".to_string(),
+            media: MediaRef::track(1, MediaOrigin::Local),
+        };
+        let mut response = TrackHttp::empty(200);
+        set_provenance_headers(
+            &mut response,
+            &ApiSource::library(),
+            &unknown,
+            AudioFormat::Source,
+        );
+        assert_eq!(response.header(SOURCE_FORMAT_HEADER), Some("SOURCE"));
+        assert_eq!(response.header(SERVED_FORMAT_HEADER), Some("SOURCE"));
     }
 
     #[cfg(feature = "format-flac")]
@@ -762,7 +835,7 @@ mod tests {
 
     /// The tunnel spawns track requests on a multi-threaded runtime: they must be `Send`.
     #[allow(dead_code)]
-    fn serving_is_send(music_apis: MusicApis, source: &TrackSource) {
+    fn serving_is_send(music_apis: MusicApis, source: &MediaStreamSource) {
         let header = |_: &str| None;
         assert_send(&serve_track(source, AudioFormat::Source, None, None, None));
         assert_send(&serve_track_request(

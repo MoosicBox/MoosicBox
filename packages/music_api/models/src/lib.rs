@@ -9,9 +9,10 @@
 //!
 //! * Request/response models for album, artist, and track queries
 //! * Filtering and sorting criteria for music metadata
-//! * Audio quality levels and format specifications
-//! * Track and image source location types (local files, remote URLs and
-//!   segmented streams)
+//! * Stream sources ([`MediaStreamSource`]: local files, remote URLs and segmented
+//!   streams) with their container-aware [`StreamFormat`], and the
+//!   [`MediaQualityRequest`] they are resolved at
+//! * Image source location types
 //! * Search result models with pagination support (behind `search` feature)
 //!
 //! # Examples
@@ -44,18 +45,21 @@
 #[cfg(feature = "search")]
 pub mod search;
 
+use std::time::SystemTime;
+
+pub use moosicbox_media_models::{
+    AudioCodec, AudioQualityTier, AudioStreamInfo, ContainerFormat, MediaKind, MediaOrigin,
+    MediaQualityRequest, MediaRef, Playable, StreamFormat, VideoCodec, VideoPreference,
+    VideoStreamInfo,
+};
 use moosicbox_music_models::{
-    AlbumSort, AlbumSource, AlbumType, AudioFormat, TrackApiSource,
+    AlbumSort, AlbumSource, AlbumType, AudioFormat,
     id::{ApiId, Id},
 };
-use std::str::FromStr as _;
-
-use moosicbox_json_utils::{MissingValue, ParseError, ToValueType};
 use moosicbox_paging::PagingRequest;
-pub use moosicbox_stream_utils_models::SegmentedStream;
+pub use moosicbox_stream_utils_models::{Container as SegmentContainer, SegmentedStream};
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
-use switchy_database::DatabaseValue;
 
 /// Request parameters for fetching albums from the music API.
 ///
@@ -201,56 +205,65 @@ impl std::fmt::Display for TrackOrderDirection {
     }
 }
 
-/// Source location for an audio track.
+/// The format of a segmented stream whose audio is in `codec`: the container its segments
+/// are packaged in (fragmented MP4, MPEG-TS), holding that audio.
+#[must_use]
+pub const fn segmented_stream_format(stream: &SegmentedStream, codec: AudioCodec) -> StreamFormat {
+    let container = match stream.container {
+        SegmentContainer::Mp4 => ContainerFormat::Mp4,
+        SegmentContainer::MpegTs => ContainerFormat::MpegTs,
+    };
+    StreamFormat::audio(container, codec)
+}
+
+/// Where a playable item's bytes come from, and what they are.
 ///
-/// Represents a local file path, a remote URL, or a stream of remote
-/// segments where audio data can be accessed.
+/// A local file, a remote URL, or a stream of remote segments. Each carries the
+/// container-aware [`StreamFormat`] of what it serves (audio, video, or both) and the
+/// [`MediaRef`] of the item it plays.
 #[derive(Clone, Debug)]
-pub enum TrackSource {
-    /// Track located on the local filesystem
+pub enum MediaStreamSource {
+    /// A file on the local filesystem
     LocalFilePath {
-        /// Filesystem path to the audio file
+        /// Filesystem path to the file
         path: String,
-        /// Audio format of the file
-        format: AudioFormat,
-        /// Optional track identifier
-        track_id: Option<Id>,
-        /// API source that provided this track
-        source: TrackApiSource,
+        /// What the file holds
+        format: StreamFormat,
+        /// The item it plays
+        media: MediaRef,
     },
-    /// Track accessible via remote URL
+    /// A resource behind a URL
     RemoteUrl {
-        /// URL to fetch the audio data
+        /// URL to fetch the bytes from
         url: String,
-        /// Audio format of the remote file
-        format: AudioFormat,
-        /// Optional track identifier
-        track_id: Option<Id>,
-        /// API source that provided this track
-        source: TrackApiSource,
+        /// What the resource holds
+        format: StreamFormat,
+        /// The item it plays
+        media: MediaRef,
         /// Optional HTTP headers to include in the request
         headers: Option<Vec<(String, String)>>,
+        /// When the URL stops working, for short-lived (signed) URLs. Past it the source
+        /// has to be resolved again rather than reused.
+        expires_at: Option<SystemTime>,
     },
-    /// Track split across several remote resources read in order as one
-    /// stream, such as a DASH or HLS stream
+    /// Several remote resources read in order as one stream, such as a DASH or HLS
+    /// stream
     Segmented {
         /// The segments, and how they're packaged
         stream: SegmentedStream,
-        /// Audio format (codec) of the stream
-        format: AudioFormat,
-        /// Optional track identifier
-        track_id: Option<Id>,
-        /// API source that provided this track
-        source: TrackApiSource,
+        /// What the stream holds
+        format: StreamFormat,
+        /// The item it plays
+        media: MediaRef,
         /// Optional HTTP headers to include in each segment's request
         headers: Option<Vec<(String, String)>>,
     },
 }
 
-impl TrackSource {
-    /// Returns the audio format of this track source.
+impl MediaStreamSource {
+    /// What this source holds.
     #[must_use]
-    pub const fn format(&self) -> AudioFormat {
+    pub const fn format(&self) -> StreamFormat {
         match self {
             Self::LocalFilePath { format, .. }
             | Self::RemoteUrl { format, .. }
@@ -258,71 +271,37 @@ impl TrackSource {
         }
     }
 
-    /// Returns the track ID if available.
-    #[allow(clippy::must_use_candidate)]
-    pub const fn track_id(&self) -> Option<&Id> {
+    /// The item this source plays.
+    #[must_use]
+    pub const fn media(&self) -> &MediaRef {
         match self {
-            Self::LocalFilePath { track_id, .. }
-            | Self::RemoteUrl { track_id, .. }
-            | Self::Segmented { track_id, .. } => track_id.as_ref(),
+            Self::LocalFilePath { media, .. }
+            | Self::RemoteUrl { media, .. }
+            | Self::Segmented { media, .. } => media,
         }
     }
-}
 
-/// Audio quality levels for track encoding.
-///
-/// Defines the quality tiers available for audio playback, from lossy compression
-/// to high-resolution lossless formats.
-#[derive(
-    Debug, Default, Serialize, Deserialize, EnumString, AsRefStr, PartialEq, Eq, Clone, Copy,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub enum TrackAudioQuality {
-    /// MP3 320 kbps (lossy compression)
-    Low,
-    /// FLAC 16-bit 44.1kHz (CD quality lossless)
-    FlacLossless,
-    /// FLAC 24-bit up to 96kHz (high-resolution lossless)
-    FlacHiRes,
-    /// FLAC 24-bit above 96kHz up to 192kHz (highest resolution lossless)
-    #[default]
-    FlacHighestRes,
-}
-
-impl MissingValue<TrackAudioQuality> for &switchy_database::Row {}
-impl ToValueType<TrackAudioQuality> for DatabaseValue {
-    /// Converts a database value to a `TrackAudioQuality`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ParseError` if:
-    /// * The value is not a string
-    /// * The string does not match a valid `TrackAudioQuality` variant
-    fn to_value_type(self) -> Result<TrackAudioQuality, ParseError> {
-        TrackAudioQuality::from_str(
-            self.as_str()
-                .ok_or_else(|| ParseError::ConvertType("TrackAudioQuality".into()))?,
-        )
-        .map_err(|_| ParseError::ConvertType("TrackAudioQuality".into()))
+    /// The `AudioFormat` this source's bytes already are, when they can be served as that
+    /// output without transcoding (see [`StreamFormat::as_audio_format`]).
+    #[must_use]
+    pub fn audio_format(&self) -> Option<AudioFormat> {
+        self.format().as_audio_format()
     }
-}
 
-impl ToValueType<TrackAudioQuality> for &serde_json::Value {
-    /// Converts a JSON value to a `TrackAudioQuality`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ParseError` if:
-    /// * The value is not a string
-    /// * The string does not match a valid `TrackAudioQuality` variant
-    fn to_value_type(self) -> Result<TrackAudioQuality, ParseError> {
-        TrackAudioQuality::from_str(
-            self.as_str()
-                .ok_or_else(|| ParseError::ConvertType("TrackAudioQuality".into()))?,
-        )
-        .map_err(|_| ParseError::ConvertType("TrackAudioQuality".into()))
+    /// When this source's URL stops working, if it does.
+    #[must_use]
+    pub const fn expires_at(&self) -> Option<SystemTime> {
+        match self {
+            Self::RemoteUrl { expires_at, .. } => *expires_at,
+            Self::LocalFilePath { .. } | Self::Segmented { .. } => None,
+        }
+    }
+
+    /// Whether this source's URL has stopped working by `now`.
+    #[must_use]
+    pub fn is_expired_at(&self, now: SystemTime) -> bool {
+        self.expires_at()
+            .is_some_and(|expires_at| expires_at <= now)
     }
 }
 
@@ -464,5 +443,81 @@ impl FromId for u64 {
     /// Panics if the string cannot be parsed as a valid `u64` integer.
     fn into_id(str: &str) -> Self {
         str.parse::<Self>().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use moosicbox_stream_utils_models::Segment;
+
+    use super::*;
+
+    fn remote(expires_at: Option<SystemTime>) -> MediaStreamSource {
+        MediaStreamSource::RemoteUrl {
+            url: "https://example.com/a".to_string(),
+            format: StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus),
+            media: MediaRef::video("a", MediaOrigin::Local),
+            headers: None,
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn sources_say_what_they_hold_and_play() {
+        let local = MediaStreamSource::LocalFilePath {
+            path: "/music/a.flac".to_string(),
+            format: StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac),
+            media: MediaRef::track(7, MediaOrigin::Local),
+        };
+        assert_eq!(local.format().container, ContainerFormat::Flac);
+        assert_eq!(local.media(), &MediaRef::track(7, MediaOrigin::Local));
+        assert_eq!(local.expires_at(), None);
+        let remote = remote(None);
+        assert_eq!(remote.format().audio_codec(), Some(AudioCodec::Opus));
+        assert_eq!(remote.media().kind, MediaKind::Video);
+        // Opus in WebM is no AudioFormat file.
+        assert_eq!(remote.audio_format(), None);
+    }
+
+    #[test]
+    fn only_remote_urls_expire() {
+        let now = SystemTime::now();
+        let hour = Duration::from_secs(3600);
+        assert!(!remote(None).is_expired_at(now));
+        assert!(!remote(Some(now + hour)).is_expired_at(now));
+        assert!(remote(Some(now)).is_expired_at(now));
+        assert!(remote(Some(now)).is_expired_at(now + hour));
+        assert_eq!(remote(Some(now)).expires_at(), Some(now));
+        let segmented = MediaStreamSource::Segmented {
+            stream: SegmentedStream {
+                container: SegmentContainer::Mp4,
+                init: None,
+                segments: vec![Segment::new("0.mp4")],
+            },
+            format: StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Flac),
+            media: MediaRef::track(1, MediaOrigin::Local),
+            headers: None,
+        };
+        assert_eq!(segmented.expires_at(), None);
+        assert!(!segmented.is_expired_at(now + hour));
+    }
+
+    #[test]
+    fn segmented_streams_are_their_segments_container() {
+        let stream = |container| SegmentedStream {
+            container,
+            init: None,
+            segments: vec![],
+        };
+        assert_eq!(
+            segmented_stream_format(&stream(SegmentContainer::Mp4), AudioCodec::Flac),
+            StreamFormat::audio(ContainerFormat::Mp4, AudioCodec::Flac)
+        );
+        assert_eq!(
+            segmented_stream_format(&stream(SegmentContainer::MpegTs), AudioCodec::Aac),
+            StreamFormat::audio(ContainerFormat::MpegTs, AudioCodec::Aac)
+        );
     }
 }

@@ -7,18 +7,17 @@ use moosicbox_files::files::{
     track::{get_or_init_track_visualization, shape_visualization, stream_track_visualization},
     track_stream::frame_levels,
 };
-use moosicbox_music_api::models::TrackSource;
-use moosicbox_music_models::{ApiSource, AudioFormat, TrackApiSource};
+use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
+use moosicbox_music_models::{ApiSource, TrackApiSource};
 
-fn local(name: &str) -> TrackSource {
-    TrackSource::LocalFilePath {
+fn local(name: &str) -> MediaStreamSource {
+    MediaStreamSource::LocalFilePath {
         path: format!(
             "{}/../audio_pipeline/test_fixtures/{name}",
             env!("CARGO_MANIFEST_DIR")
         ),
-        format: AudioFormat::Source,
-        track_id: None,
-        source: TrackApiSource::Api(ApiSource::library()),
+        format: StreamFormat::unknown_audio(),
+        media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
     }
 }
 

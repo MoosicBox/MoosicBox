@@ -125,7 +125,7 @@ impl EncodedTracks {
 
 #[cfg(test)]
 mod tests {
-    use moosicbox_music_api::models::TrackSource;
+    use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
     use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, TrackApiSource};
     use pretty_assertions::assert_eq;
 
@@ -134,11 +134,11 @@ mod tests {
     #[test_log::test(switchy_async::test(real_fs))]
     async fn shares_an_encoding_and_replaces_one_that_failed() {
         let cache = EncodedTracks::new(u64::MAX);
-        let source = TrackSource::LocalFilePath {
+        let source = MediaStreamSource::LocalFilePath {
             path: "/no/such/track.flac".to_string(),
-            format: AudioFormat::Flac,
-            track_id: None,
-            source: TrackApiSource::Api(ApiSource::library()),
+            format: StreamFormat::from_audio_format(AudioFormat::Flac)
+                .unwrap_or_else(StreamFormat::unknown_audio),
+            media: MediaRef::track(0, TrackApiSource::Api(ApiSource::library())),
         };
         let quality = PlaybackQuality::new(AudioFormat::Aac).with_bitrate(Some(128));
         let start = || Encoding::start(source.clone(), quality);

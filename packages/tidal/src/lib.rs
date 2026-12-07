@@ -79,8 +79,9 @@ use moosicbox_music_api::{
     },
     models::{
         AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
-        ImageCoverSize, ImageCoverSource, SegmentedStream, TrackAudioQuality, TrackOrder,
-        TrackOrderDirection, TrackSource, search::api::ApiSearchResultsResponse,
+        AudioQualityTier, ImageCoverSize, ImageCoverSource, MediaQualityRequest, MediaStreamSource,
+        Playable as _, SegmentedStream, StreamFormat, TrackOrder, TrackOrderDirection,
+        search::api::ApiSearchResultsResponse, segmented_stream_format,
     },
 };
 use moosicbox_music_models::{
@@ -2458,12 +2459,14 @@ impl TidalAudioQuality {
     }
 }
 
-impl From<TrackAudioQuality> for TidalAudioQuality {
-    fn from(value: TrackAudioQuality) -> Self {
+impl From<AudioQualityTier> for TidalAudioQuality {
+    /// The best Tidal quality at or below the tier. Tidal has no lossy tier below its
+    /// 320 kbps AAC, so both lossy tiers get it.
+    fn from(value: AudioQualityTier) -> Self {
         match value {
-            TrackAudioQuality::Low => Self::High,
-            TrackAudioQuality::FlacLossless => Self::Lossless,
-            TrackAudioQuality::FlacHiRes | TrackAudioQuality::FlacHighestRes => Self::HiResLossless,
+            AudioQualityTier::Low | AudioQualityTier::Standard => Self::High,
+            AudioQualityTier::Lossless => Self::Lossless,
+            AudioQualityTier::HiRes | AudioQualityTier::Highest => Self::HiResLossless,
         }
     }
 }
@@ -3768,15 +3771,15 @@ impl MusicApi for TidalMusicApi {
         .await?)
     }
 
-    async fn track_source(
+    async fn media_source(
         &self,
         track: TrackOrId,
-        quality: TrackAudioQuality,
-    ) -> Result<Option<TrackSource>, moosicbox_music_api::Error> {
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
         let info = track_playback_info(
             #[cfg(feature = "db")]
             &self.db,
-            quality.into(),
+            quality.audio.into(),
             track.id(),
             None,
         )
@@ -3786,35 +3789,39 @@ impl MusicApi for TidalMusicApi {
         let Some(track) = track.track(self).await? else {
             return Ok(None);
         };
-        let track_id = Some(track.id.clone());
-        let source = track.track_source;
+        let media = track.media_ref();
 
         Ok(Some(match stream {
-            PlaybackStream::Url { url, format } => TrackSource::RemoteUrl {
+            PlaybackStream::Url { url, format } => MediaStreamSource::RemoteUrl {
                 url,
-                format,
-                track_id,
-                source,
+                format: StreamFormat::from_audio_format(format)
+                    .unwrap_or_else(StreamFormat::unknown_audio),
+                media,
                 headers: None,
+                expires_at: None,
             },
-            PlaybackStream::Segmented { stream, format } => TrackSource::Segmented {
+            PlaybackStream::Segmented { stream, format } => MediaStreamSource::Segmented {
+                format: segmented_stream_format(
+                    &stream,
+                    StreamFormat::from_audio_format(format)
+                        .and_then(|format| format.audio_codec())
+                        .unwrap_or_default(),
+                ),
                 stream,
-                format,
-                track_id,
-                source,
+                media,
                 headers: None,
             },
         }))
     }
 
-    async fn track_size(
+    async fn media_size(
         &self,
         _track: TrackOrId,
-        source: &TrackSource,
+        source: &MediaStreamSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_music_api::Error> {
         // The source's own size: a segmented one's isn't known until it's read
-        let TrackSource::RemoteUrl { url, .. } = source else {
+        let MediaStreamSource::RemoteUrl { url, .. } = source else {
             return Ok(None);
         };
 
@@ -4785,23 +4792,16 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_tidal_audio_quality_from_track_audio_quality() {
-        assert_eq!(
-            TidalAudioQuality::from(TrackAudioQuality::Low),
-            TidalAudioQuality::High
-        );
-        assert_eq!(
-            TidalAudioQuality::from(TrackAudioQuality::FlacLossless),
-            TidalAudioQuality::Lossless
-        );
-        assert_eq!(
-            TidalAudioQuality::from(TrackAudioQuality::FlacHiRes),
-            TidalAudioQuality::HiResLossless
-        );
-        assert_eq!(
-            TidalAudioQuality::from(TrackAudioQuality::FlacHighestRes),
-            TidalAudioQuality::HiResLossless
-        );
+    fn test_tidal_audio_quality_from_audio_quality_tier() {
+        for (tier, expected) in [
+            (AudioQualityTier::Low, TidalAudioQuality::High),
+            (AudioQualityTier::Standard, TidalAudioQuality::High),
+            (AudioQualityTier::Lossless, TidalAudioQuality::Lossless),
+            (AudioQualityTier::HiRes, TidalAudioQuality::HiResLossless),
+            (AudioQualityTier::Highest, TidalAudioQuality::HiResLossless),
+        ] {
+            assert_eq!(TidalAudioQuality::from(tier), expected, "{tier}");
+        }
     }
 
     #[test_log::test]
