@@ -1,0 +1,93 @@
+{
+  "normal": {
+    "video_id": "SkVqJ1SGeL0",
+    "note": "VOD with audio-only 139/140/249/250/251, video-only DASH, and muxed 18",
+    "exit_code": 0,
+    "captured": true,
+    "stdout": "normal.json"
+  },
+  "short": {
+    "video_id": "jNQXAC9IVRw",
+    "note": "19 s VOD",
+    "exit_code": 0,
+    "captured": true,
+    "stdout": "short.json"
+  },
+  "age_restricted_embeddable": {
+    "video_id": "HtVdAasjOgU",
+    "note": "age_limit 18 and availability needs_auth, but anonymous extraction succeeds through the embedded client",
+    "exit_code": 0,
+    "captured": true,
+    "stdout": "age_restricted_embeddable.json"
+  },
+  "live": {
+    "video_id": "rFZHOHl-L8A",
+    "note": "24/7 live stream: HLS (m3u8_native) formats only, is_live true, no duration",
+    "exit_code": 0,
+    "captured": true,
+    "stdout": "live.json"
+  },
+  "audio_only_hls": {
+    "video_id": "Kkju7BqYtws",
+    "note": "itags 233/234 are HLS audio with acodec null; the source of media/sine_sweep_*",
+    "exit_code": 0,
+    "captured": true,
+    "stdout": "audio_only_hls.json"
+  },
+  "smpte_bars": {
+    "video_id": "7nTGJ_F-BHs",
+    "note": "no itag 251, only 139/140; the source of media/smpte_bars_140.m4a",
+    "exit_code": 0,
+    "captured": true,
+    "stdout": "smpte_bars.json"
+  },
+  "age_restricted": {
+    "video_id": "Tq92D6wQ1mg",
+    "note": "age-gated and not embeddable: needs cookies",
+    "exit_code": 1,
+    "captured": true,
+    "stderr": "age_restricted.stderr"
+  },
+  "upcoming": {
+    "video_id": "R0lFk6_7ucE",
+    "note": "scheduled live stream (premieres report the same way)",
+    "exit_code": 1,
+    "stderr": "upcoming.stderr",
+    "captured": true
+  },
+  "members_only": {
+    "video_id": "S6gAI-pMdaY",
+    "note": "members-only video",
+    "exit_code": 1,
+    "captured": true,
+    "stderr": "members_only.stderr"
+  },
+  "region_locked": {
+    "video_id": "sJL6WA-aGkQ",
+    "note": "available in JP only; captured from the US",
+    "exit_code": 1,
+    "captured": true,
+    "stderr": "region_locked.stderr"
+  },
+  "removed": {
+    "video_id": "Cr381pDsSsA",
+    "note": "removed for a Terms of Service violation",
+    "exit_code": 1,
+    "captured": true,
+    "stderr": "removed.stderr"
+  },
+  "not_found": {
+    "video_id": "xxxxxxxxxxx",
+    "note": "an id that doesn't exist",
+    "exit_code": 1,
+    "captured": true,
+    "stderr": "not_found.stderr"
+  },
+  "bot_check": {
+    "video_id": "SkVqJ1SGeL0",
+    "note": "YouTube's bot check; synthesized from age_restricted.stderr, see README.md",
+    "exit_code": 1,
+    "captured": false,
+    "stderr": "bot_check.stderr"
+  }
+}
