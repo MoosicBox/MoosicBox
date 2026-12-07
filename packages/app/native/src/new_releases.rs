@@ -2,7 +2,7 @@
 //!
 //! The server lists a music service's new releases
 //! (`/music-api/new-releases`), and which services list them and are signed
-//! in (`/music-api`). These routes render the new releases page and its
+//! in (`/media-api`). These routes render the new releases page and its
 //! pages of albums.
 
 use hyperchad::renderer::View;
@@ -10,7 +10,7 @@ use hyperchad::router::RouteRequest;
 use moosicbox_app_native_ui::new_releases::{
     self as ui, NEW_RELEASES_PAGE_SIZE, NewReleaseSources,
 };
-use moosicbox_music_api_api::models::ApiMusicApi;
+use moosicbox_media_api_api::models::ApiMediaApi;
 use moosicbox_music_models::{ApiSource, api::ApiAlbum};
 use moosicbox_paging::Page;
 use switchy::http::models::Method;
@@ -119,7 +119,7 @@ pub async fn new_releases_albums_route(req: RouteRequest) -> Result<View, RouteE
 /// signed in.
 async fn fetch_sources(host: &str) -> Result<NewReleaseSources, RouteError> {
     let response = CLIENT
-        .get(&format!("{host}/music-api"))
+        .get(&format!("{host}/media-api"))
         .for_server()
         .send()
         .await?;
@@ -130,14 +130,14 @@ async fn fetch_sources(host: &str) -> Result<NewReleaseSources, RouteError> {
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    let music_apis: Page<ApiMusicApi> = response.json().await?;
+    let music_apis: Page<ApiMediaApi> = response.json().await?;
 
     Ok(new_release_sources(music_apis.into_items()))
 }
 
 /// Splits the music services that list new releases by whether they're
 /// signed in, skipping services the app doesn't know.
-fn new_release_sources(music_apis: impl IntoIterator<Item = ApiMusicApi>) -> NewReleaseSources {
+fn new_release_sources(music_apis: impl IntoIterator<Item = ApiMediaApi>) -> NewReleaseSources {
     let mut sources = NewReleaseSources::default();
 
     for api in music_apis {
@@ -159,14 +159,15 @@ fn new_release_sources(music_apis: impl IntoIterator<Item = ApiMusicApi>) -> New
 
 #[cfg(test)]
 mod tests {
-    use moosicbox_music_api_api::models::{AccountDetails, AuthState};
+    use moosicbox_media_api_api::models::{AccountDetails, AuthState};
 
     use super::*;
 
-    fn music_api(source: &ApiSource, logged_in: bool, supports_new_releases: bool) -> ApiMusicApi {
-        ApiMusicApi {
+    fn music_api(source: &ApiSource, logged_in: bool, supports_new_releases: bool) -> ApiMediaApi {
+        ApiMediaApi {
             id: source.to_string(),
             name: source.to_string_display(),
+            kinds: vec![],
             logged_in,
             account: None,
             account_details: AccountDetails::default(),
@@ -174,6 +175,8 @@ mod tests {
             supports_scan: false,
             scan_enabled: false,
             supports_new_releases,
+            supports_search: false,
+            supports_video_library: false,
             auth_method: None,
             settings: vec![],
         }

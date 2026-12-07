@@ -144,8 +144,9 @@ pub async fn get_album_from_source(
             .map(TryInto::try_into)
             .transpose()?
     } else {
-        let music_api = moosicbox_music_api::profiles::PROFILES
+        let music_api = moosicbox_media_api::profiles::PROFILES
             .get(profile)
+            .map(|apis| apis.music_apis())
             .ok_or_else(|| GetAlbumError::UnknownSource {
                 album_source: source.to_string(),
             })?

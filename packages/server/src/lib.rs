@@ -812,6 +812,11 @@ pub async fn run<T>(
                 "/files",
             )));
 
+            #[cfg(feature = "media-api-api")]
+            let app = app.service(moosicbox_media_api_api::api::bind_services(
+                actix_web::web::scope("/media-api"),
+            ));
+
             #[cfg(feature = "menu-api")]
             let app = app.service(moosicbox_menu::api::bind_services(actix_web::web::scope(
                 "/menu",

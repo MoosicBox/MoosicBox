@@ -15,7 +15,7 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_auth::NonTunnelRequestAuthorized;
-use moosicbox_music_api::MusicApis;
+use moosicbox_media_api::MediaApis;
 #[cfg(feature = "local")]
 use moosicbox_os_interop::path::to_native_path;
 #[cfg(feature = "watch")]
@@ -155,9 +155,10 @@ pub struct ScanQuery {
 pub async fn run_scan_endpoint(
     query: web::Query<ScanQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
+    let music_apis = media_apis.music_apis();
     let origins = query
         .origins
         .as_ref()
@@ -209,9 +210,10 @@ pub async fn run_scan_endpoint(
 pub async fn start_scan_endpoint(
     query: web::Query<ScanQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
+    let music_apis = media_apis.music_apis();
     let origins = query
         .origins
         .as_ref()
@@ -278,9 +280,10 @@ pub struct ScanPathQuery {
 pub async fn run_scan_path_endpoint(
     query: web::Query<ScanPathQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
+    let music_apis = media_apis.music_apis();
     // Validate and canonicalize the path to prevent path traversal attacks
     let validated_path = validate_path(&query.path)?;
 

@@ -93,6 +93,8 @@ default-members = [
     "packages/marketing_site/ui",
     "packages/mdns",
     "packages/media/models",
+    "packages/media_api",
+    "packages/media_api/api",
     "packages/menu",
     "packages/menu/models",
     "packages/middleware",
@@ -302,6 +304,8 @@ members = [
     "packages/marketing_site/ui",
     "packages/mdns",
     "packages/media/models",
+    "packages/media_api",
+    "packages/media_api/api",
     "packages/menu",
     "packages/menu/models",
     "packages/middleware",
@@ -517,6 +521,8 @@ moosicbox_logging                  = { version = "0.5.0", default-features = fal
 moosicbox_marketing_site           = { version = "0.5.0", default-features = false, path = "packages/marketing_site" }
 moosicbox_marketing_site_ui        = { version = "0.5.0", default-features = false, path = "packages/marketing_site/ui" }
 moosicbox_mdns                     = { version = "0.5.0", default-features = false, path = "packages/mdns" }
+moosicbox_media_api                = { version = "0.5.0", default-features = false, path = "packages/media_api" }
+moosicbox_media_api_api            = { version = "0.5.0", default-features = false, path = "packages/media_api/api" }
 moosicbox_media_models             = { version = "0.5.0", default-features = false, path = "packages/media/models" }
 moosicbox_menu                     = { version = "0.5.0", default-features = false, path = "packages/menu" }
 moosicbox_menu_models              = { version = "0.5.0", default-features = false, path = "packages/menu/models" }

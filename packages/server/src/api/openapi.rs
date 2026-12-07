@@ -72,6 +72,12 @@ pub fn init() -> OpenApi {
     let api = nest_api(api, "/files", moosicbox_files::api::Api::openapi());
     #[cfg(feature = "library-api")]
     let api = nest_api(api, "/library", moosicbox_library::api::Api::openapi());
+    #[cfg(feature = "media-api-api")]
+    let api = nest_api(
+        api,
+        "/media-api",
+        moosicbox_media_api_api::api::Api::openapi(),
+    );
     #[cfg(feature = "menu-api")]
     let api = nest_api(api, "/menu", moosicbox_menu::api::Api::openapi());
     #[cfg(feature = "music-api-api")]

@@ -127,8 +127,11 @@ pub async fn load_upnp_players() -> Result<(), switchy_upnp::UpnpDeviceScannerEr
             continue;
         };
 
-        for profile in moosicbox_music_api::profiles::PROFILES.names() {
-            let Some(music_apis) = moosicbox_music_api::profiles::PROFILES.get(&profile) else {
+        for profile in moosicbox_media_api::profiles::PROFILES.names() {
+            let Some(music_apis) = moosicbox_media_api::profiles::PROFILES
+                .get(&profile)
+                .map(|apis| apis.music_apis())
+            else {
                 continue;
             };
 

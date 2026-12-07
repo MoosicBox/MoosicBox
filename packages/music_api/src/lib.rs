@@ -9,7 +9,6 @@
 //! * [`MusicApi`] - Main trait for music API implementations
 //! * [`MusicApis`] - Collection of music APIs indexed by source
 //! * [`CachedMusicApi`] - Caching wrapper for any music API
-//! * [`profiles`] - Profile-based music API registry
 //!
 //! # Example
 //!
@@ -49,8 +48,6 @@ use moosicbox_paging::PagingResult;
 use switchy_async::sync::{Mutex, RwLock};
 
 pub use moosicbox_music_api_models as models;
-
-pub mod profiles;
 
 /// Collection of music API implementations indexed by source.
 #[derive(Clone)]

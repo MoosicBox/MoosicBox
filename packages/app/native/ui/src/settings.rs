@@ -962,6 +962,9 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                                 "Login"
                             }
                         }
+                        AuthMethod::Secret { instructions, fields } => {
+                            (secret_auth_fields(instructions.as_deref(), fields))
+                        }
                         AuthMethod::Poll => {
                             input type=hidden name="type" value="poll";
                             button
@@ -987,6 +990,64 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                 }
             }
             (source_settings_form(settings, &id))
+        }
+    }
+}
+
+/// Renders a sign-in form of labelled secret fields, such as a pasted cookies
+/// file: a multiline field is a text area, a secret one hides what's typed.
+fn secret_auth_fields(
+    instructions: Option<&str>,
+    fields: &[moosicbox_app_models::ApiSecretField],
+) -> Containers {
+    container! {
+        div gap=5 padding-y=5 {
+            input type=hidden name="type" value="secret";
+            @if let Some(instructions) = instructions {
+                div color=#aaa { (instructions) }
+            }
+            @for field in fields {
+                div gap=2 {
+                    div {
+                        (field.label)
+                        @if !field.required {
+                            span color=#888 { " (optional)" }
+                        }
+                    }
+                    @if field.multiline {
+                        textarea
+                            name=(field.name)
+                            placeholder=(field.placeholder.clone().unwrap_or_default())
+                            height=120
+                        {}
+                    } @else if field.secret {
+                        input
+                            type=password
+                            name=(field.name)
+                            placeholder=(field.placeholder.clone().unwrap_or_default());
+                    } @else {
+                        input
+                            type=text
+                            name=(field.name)
+                            placeholder=(field.placeholder.clone().unwrap_or_default());
+                    }
+                    @if let Some(description) = &field.description {
+                        div color=#888 { (description) }
+                    }
+                }
+            }
+            div direction=row {
+                button
+                    type=submit
+                    border-radius=5
+                    background=#111
+                    border="2, #222"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "Sign in"
+                }
+            }
         }
     }
 }
@@ -1914,6 +1975,76 @@ mod tests {
         let unique: BTreeSet<_> = found.iter().collect();
         assert_eq!(unique.len(), found.len(), "duplicate IDs in {found:?}");
         assert!(found.iter().any(|id| id == "settings-auth-error-tidal"));
+    }
+
+    #[test]
+    fn a_secret_form_sign_in_renders_each_labelled_field() {
+        let field = |name: &str, label: &str| moosicbox_app_models::ApiSecretField {
+            name: name.to_string(),
+            label: label.to_string(),
+            description: None,
+            placeholder: None,
+            multiline: false,
+            secret: true,
+            required: true,
+        };
+        let settings = MusicApiSettings {
+            id: "Youtube".to_string(),
+            name: "YouTube".to_string(),
+            logged_in: false,
+            account: None,
+            account_details: AccountDetails::default(),
+            auth_state: moosicbox_app_models::AuthState::NotConfigured,
+            supports_scan: false,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: Some(AuthMethod::Secret {
+                instructions: Some("Paste a cookies.txt from a signed-in browser".to_string()),
+                fields: vec![
+                    moosicbox_app_models::ApiSecretField {
+                        multiline: true,
+                        placeholder: Some("# Netscape HTTP Cookie File".to_string()),
+                        description: Some("Exported with a cookies.txt extension".to_string()),
+                        ..field("cookies", "Cookies")
+                    },
+                    moosicbox_app_models::ApiSecretField {
+                        required: false,
+                        ..field("api_key", "API key")
+                    },
+                    moosicbox_app_models::ApiSecretField {
+                        secret: false,
+                        ..field("region", "Region")
+                    },
+                ],
+            }),
+            settings: vec![],
+        };
+        let markup = format!(
+            "{:?}",
+            Container {
+                children: music_api_settings_content(&settings, None),
+                ..Container::default()
+            }
+        );
+
+        assert!(
+            markup.contains("/music-api/auth?apiSource=Youtube"),
+            "{markup}"
+        );
+        assert!(markup.contains("\"secret\""), "{markup}");
+        assert!(
+            markup.contains("Paste a cookies.txt from a signed-in browser"),
+            "{markup}"
+        );
+        assert!(markup.contains("Textarea"), "{markup}");
+        assert!(markup.contains("# Netscape HTTP Cookie File"), "{markup}");
+        assert!(
+            markup.contains("Exported with a cookies.txt extension"),
+            "{markup}"
+        );
+        assert!(markup.contains("(optional)"), "{markup}");
+        assert!(markup.contains("Password"), "{markup}");
+        assert!(markup.contains("\"region\""), "{markup}");
     }
 
     #[test]

@@ -1639,9 +1639,11 @@ impl TunnelSender {
         }
 
         let db = profile.as_ref().and_then(|x| PROFILES.get(x));
-        let music_apis = profile
-            .as_ref()
-            .and_then(|x| moosicbox_music_api::profiles::PROFILES.get(x));
+        let music_apis = profile.as_ref().and_then(|x| {
+            moosicbox_media_api::profiles::PROFILES
+                .get(x)
+                .map(|apis| apis.music_apis())
+        });
 
         match path.to_lowercase().as_str() {
             "files/track" => match method {

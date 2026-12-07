@@ -58,7 +58,7 @@ hyperchad = { workspace = true, features = [
     "router-static-routes",
     "transformer",
 ] }
-moosicbox_app_models = { workspace = true, features = ["music-api-api"] }
+moosicbox_app_models = { workspace = true, features = ["media-api-api"] }
 moosicbox_app_native_ui = { workspace = true }
 moosicbox_app_state = { workspace = true }
 moosicbox_auth_models = { workspace = true }
@@ -80,7 +80,7 @@ moosicbox_logging = { workspace = true, default-features = false, features = [
     "macros",
 ] }
 moosicbox_music_api = { workspace = true }
-moosicbox_music_api_api = { workspace = true }
+moosicbox_media_api_api = { workspace = true }
 moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true }
 moosicbox_paging = { workspace = true }
@@ -125,6 +125,7 @@ tokio-tungstenite = { workspace = true }
 [dev-dependencies]
 bmux_tui                 = { workspace = true }
 bmux_tui_runtime         = { workspace = true }
+moosicbox_media_api      = { workspace = true }
 moosicbox_remote_library = { workspace = true }
 
 [features]
@@ -158,7 +159,7 @@ fail-on-warnings = [
     "moosicbox_log_runtime/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
-    "moosicbox_music_api_api/fail-on-warnings",
+    "moosicbox_media_api_api/fail-on-warnings",
     "moosicbox_music_api_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
@@ -355,13 +356,13 @@ qobuz = [
     "format-flac",
     "moosicbox_app_native_bundled?/qobuz",
     "moosicbox_app_state/qobuz",
-    "moosicbox_music_api_api/auth-username-password",
+    "moosicbox_media_api_api/auth-username-password",
 ]
 tidal = [
     "format-flac",
     "moosicbox_app_native_bundled?/tidal",
     "moosicbox_app_state/tidal",
-    "moosicbox_music_api_api/auth-poll",
+    "moosicbox_media_api_api/auth-poll",
 ]
 
 assets        = ["hyperchad/renderer-assets"]

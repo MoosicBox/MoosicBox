@@ -1,0 +1,665 @@
+//! Fake music and video APIs for tests of code built on [`crate::MediaApis`].
+//!
+//! [`FakeMusicApi`] and [`FakeVideoApi`] serve what they're built with,
+//! resolve every item to a `RemoteUrl` naming its source and id
+//! (`music://<source>/<id>`, `video://<source>/<id>`), and record what they're
+//! asked to save or change.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use moosicbox_api_auth::ApiAuth;
+use moosicbox_menu_models::AlbumVersion;
+use moosicbox_music_api::{
+    MusicApi, TrackOrId,
+    models::{
+        AlbumOrder, AlbumOrderDirection, AlbumsRequest, ArtistOrder, ArtistOrderDirection,
+        MediaQualityRequest, MediaRef, MediaStreamSource, SourceSetting, StreamFormat, TrackOrder,
+        TrackOrderDirection,
+        search::api::{ApiGlobalSearchResult, ApiSearchResultsResponse},
+    },
+};
+use moosicbox_music_models::{Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id};
+use moosicbox_paging::{Page, PagingResponse, PagingResult};
+use moosicbox_video_api::VideoApi;
+use moosicbox_video_models::{Channel, Video, VideoOrId, VideoPlaylist};
+
+/// Pages through `items`.
+fn paged<T: Clone + Send + Sync + 'static, E: Send + 'static>(
+    items: Vec<T>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> PagingResponse<T, E> {
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(100);
+    let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    let page = items
+        .iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .cloned()
+        .collect();
+
+    PagingResponse::new(
+        Page::WithTotal {
+            items: page,
+            offset,
+            limit,
+            total,
+        },
+        move |offset, limit| {
+            let items = items.clone();
+            Box::pin(async move { Ok(paged(items, Some(offset), Some(limit))) })
+        },
+    )
+}
+
+fn search_failure() -> Box<dyn std::error::Error + Send + Sync> {
+    Box::new(std::io::Error::other("search failed"))
+}
+
+/// The size a fake API gives every stream.
+pub const FAKE_STREAM_SIZE: u64 = 1234;
+
+/// A fake music API.
+#[derive(Clone)]
+pub struct FakeMusicApi {
+    source: ApiSource,
+    auth: Option<ApiAuth>,
+    settings: Vec<SourceSetting>,
+    search: Option<Result<Vec<ApiGlobalSearchResult>, ()>>,
+    /// Every settings save, in order.
+    pub saved_settings: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+}
+
+impl FakeMusicApi {
+    /// A music API for `source` without auth, settings, or search.
+    #[must_use]
+    pub fn new(source: ApiSource) -> Self {
+        Self {
+            source,
+            auth: None,
+            settings: vec![],
+            search: None,
+            saved_settings: Arc::new(Mutex::new(vec![])),
+        }
+    }
+
+    /// Signs in with `auth`.
+    #[must_use]
+    pub fn with_auth(mut self, auth: ApiAuth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    /// Offers `settings`.
+    #[must_use]
+    pub fn with_settings(mut self, settings: Vec<SourceSetting>) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Searches, finding `results` for any query.
+    #[must_use]
+    pub fn with_search(mut self, results: Vec<ApiGlobalSearchResult>) -> Self {
+        self.search = Some(Ok(results));
+        self
+    }
+
+    /// Searches, failing every search.
+    #[must_use]
+    pub fn with_failing_search(mut self) -> Self {
+        self.search = Some(Err(()));
+        self
+    }
+
+    /// Boxes this API the way registries hold it.
+    #[must_use]
+    pub fn boxed(self) -> Arc<Box<dyn MusicApi>> {
+        Arc::new(Box::new(self))
+    }
+}
+
+#[async_trait]
+impl MusicApi for FakeMusicApi {
+    fn source(&self) -> &ApiSource {
+        &self.source
+    }
+
+    async fn artists(
+        &self,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+        _order: Option<ArtistOrder>,
+        _order_direction: Option<ArtistOrderDirection>,
+    ) -> PagingResult<Artist, moosicbox_music_api::Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn artist(&self, _artist_id: &Id) -> Result<Option<Artist>, moosicbox_music_api::Error> {
+        Ok(None)
+    }
+
+    async fn add_artist(&self, _artist_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+        Ok(())
+    }
+
+    async fn remove_artist(&self, _artist_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+        Ok(())
+    }
+
+    async fn albums(
+        &self,
+        _request: &AlbumsRequest,
+    ) -> PagingResult<Album, moosicbox_music_api::Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn album(&self, _album_id: &Id) -> Result<Option<Album>, moosicbox_music_api::Error> {
+        Ok(None)
+    }
+
+    async fn album_versions(
+        &self,
+        _album_id: &Id,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+    ) -> PagingResult<AlbumVersion, moosicbox_music_api::Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn artist_albums(
+        &self,
+        _artist_id: &Id,
+        _album_type: Option<AlbumType>,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+        _order: Option<AlbumOrder>,
+        _order_direction: Option<AlbumOrderDirection>,
+    ) -> PagingResult<Album, moosicbox_music_api::Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn add_album(&self, _album_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+        Ok(())
+    }
+
+    async fn remove_album(&self, _album_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+        Ok(())
+    }
+
+    async fn tracks(
+        &self,
+        _track_ids: Option<&[Id]>,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+        _order: Option<TrackOrder>,
+        _order_direction: Option<TrackOrderDirection>,
+    ) -> PagingResult<Track, moosicbox_music_api::Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn track(&self, _track_id: &Id) -> Result<Option<Track>, moosicbox_music_api::Error> {
+        Ok(None)
+    }
+
+    async fn album_tracks(
+        &self,
+        _album_id: &Id,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+        _order: Option<TrackOrder>,
+        _order_direction: Option<TrackOrderDirection>,
+    ) -> PagingResult<Track, moosicbox_music_api::Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn add_track(&self, _track_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+        Ok(())
+    }
+
+    async fn remove_track(&self, _track_id: &Id) -> Result<(), moosicbox_music_api::Error> {
+        Ok(())
+    }
+
+    async fn media_source(
+        &self,
+        track: TrackOrId,
+        _quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
+        Ok(Some(MediaStreamSource::RemoteUrl {
+            url: format!("music://{}/{}", self.source, track.id()),
+            format: StreamFormat::unknown_audio(),
+            media: MediaRef::track(track.id().clone(), self.source.clone()),
+            headers: None,
+            expires_at: None,
+        }))
+    }
+
+    async fn media_size(
+        &self,
+        _track: TrackOrId,
+        _source: &MediaStreamSource,
+        _quality: PlaybackQuality,
+    ) -> Result<Option<u64>, moosicbox_music_api::Error> {
+        Ok(Some(FAKE_STREAM_SIZE))
+    }
+
+    fn auth(&self) -> Option<&ApiAuth> {
+        self.auth.as_ref()
+    }
+
+    async fn settings(&self) -> Result<Vec<SourceSetting>, moosicbox_music_api::Error> {
+        Ok(self.settings.clone())
+    }
+
+    async fn set_settings(
+        &self,
+        values: BTreeMap<String, String>,
+    ) -> Result<(), moosicbox_music_api::Error> {
+        if self.settings.is_empty() {
+            return Err(moosicbox_music_api::Error::UnsupportedAction(
+                "set_settings",
+            ));
+        }
+        self.saved_settings.lock().unwrap().push(values);
+        Ok(())
+    }
+
+    fn supports_search(&self) -> bool {
+        self.search.is_some()
+    }
+
+    async fn search(
+        &self,
+        _query: &str,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+    ) -> Result<ApiSearchResultsResponse, moosicbox_music_api::Error> {
+        match &self.search {
+            Some(Ok(results)) => Ok(results.clone().into()),
+            Some(Err(())) => Err(moosicbox_music_api::Error::Other(search_failure())),
+            None => Err(moosicbox_music_api::Error::UnsupportedAction("search")),
+        }
+    }
+}
+
+/// What a [`FakeVideoApi`] was asked to add to or remove from its library,
+/// by kind, as `"add:<id>"` or `"remove:<id>"`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LibraryChanges {
+    /// Video changes.
+    pub videos: Vec<String>,
+    /// Channel changes.
+    pub channels: Vec<String>,
+    /// Video playlist changes.
+    pub playlists: Vec<String>,
+}
+
+/// A fake video API.
+#[derive(Clone)]
+pub struct FakeVideoApi {
+    source: ApiSource,
+    videos: Vec<Video>,
+    channels: Vec<Channel>,
+    playlists: Vec<(VideoPlaylist, Vec<Id>)>,
+    library: bool,
+    auth: Option<ApiAuth>,
+    settings: Vec<SourceSetting>,
+    search: Option<Result<Vec<ApiGlobalSearchResult>, ()>>,
+    /// Every settings save, in order.
+    pub saved_settings: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    /// What it was asked to add and remove.
+    pub changes: Arc<Mutex<LibraryChanges>>,
+    kept: Arc<Mutex<BTreeSet<Id>>>,
+}
+
+impl FakeVideoApi {
+    /// A video API for `source` with nothing in it.
+    #[must_use]
+    pub fn new(source: ApiSource) -> Self {
+        Self {
+            source,
+            videos: vec![],
+            channels: vec![],
+            playlists: vec![],
+            library: false,
+            auth: None,
+            settings: vec![],
+            search: None,
+            saved_settings: Arc::new(Mutex::new(vec![])),
+            changes: Arc::new(Mutex::new(LibraryChanges::default())),
+            kept: Arc::new(Mutex::new(BTreeSet::new())),
+        }
+    }
+
+    /// Has `videos`. Every channel's videos are the videos whose channel it is.
+    #[must_use]
+    pub fn with_videos(mut self, videos: Vec<Video>) -> Self {
+        self.videos = videos;
+        self
+    }
+
+    /// Has `channels`.
+    #[must_use]
+    pub fn with_channels(mut self, channels: Vec<Channel>) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// Has `playlist`, holding the videos with `items`' ids in that order.
+    /// A playlist belongs to its owner channel's playlists.
+    #[must_use]
+    pub fn with_playlist(mut self, playlist: VideoPlaylist, items: Vec<Id>) -> Self {
+        self.playlists.push((playlist, items));
+        self
+    }
+
+    /// Keeps a library: its videos, channels, and playlists are the ones
+    /// added and not removed since.
+    #[must_use]
+    pub const fn with_library(mut self) -> Self {
+        self.library = true;
+        self
+    }
+
+    /// Signs in with `auth`.
+    #[must_use]
+    pub fn with_auth(mut self, auth: ApiAuth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    /// Offers `settings`.
+    #[must_use]
+    pub fn with_settings(mut self, settings: Vec<SourceSetting>) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Searches, finding `results` for any query.
+    #[must_use]
+    pub fn with_search(mut self, results: Vec<ApiGlobalSearchResult>) -> Self {
+        self.search = Some(Ok(results));
+        self
+    }
+
+    /// Searches, failing every search.
+    #[must_use]
+    pub fn with_failing_search(mut self) -> Self {
+        self.search = Some(Err(()));
+        self
+    }
+
+    /// Boxes this API the way registries hold it.
+    #[must_use]
+    pub fn boxed(self) -> Arc<Box<dyn VideoApi>> {
+        Arc::new(Box::new(self))
+    }
+
+    const fn require_library(
+        &self,
+        action: &'static str,
+    ) -> Result<(), moosicbox_video_api::Error> {
+        if self.library {
+            Ok(())
+        } else {
+            Err(moosicbox_video_api::Error::UnsupportedAction(action))
+        }
+    }
+
+    fn kept<T: Clone>(&self, items: &[T], id: impl Fn(&T) -> &Id) -> Vec<T> {
+        let kept = self.kept.lock().unwrap();
+        items
+            .iter()
+            .filter(|item| kept.contains(id(item)))
+            .cloned()
+            .collect()
+    }
+
+    fn change(
+        &self,
+        action: &'static str,
+        id: &Id,
+        add: bool,
+        list: impl Fn(&mut LibraryChanges) -> &mut Vec<String>,
+    ) -> Result<(), moosicbox_video_api::Error> {
+        self.require_library(action)?;
+        {
+            let mut kept = self.kept.lock().unwrap();
+            if add {
+                kept.insert(id.clone());
+            } else {
+                kept.remove(id);
+            }
+        }
+        list(&mut self.changes.lock().unwrap())
+            .push(format!("{}:{id}", if add { "add" } else { "remove" }));
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl VideoApi for FakeVideoApi {
+    fn source(&self) -> &ApiSource {
+        &self.source
+    }
+
+    async fn video(&self, video_id: &Id) -> Result<Option<Video>, moosicbox_video_api::Error> {
+        Ok(self.videos.iter().find(|x| &x.id == video_id).cloned())
+    }
+
+    async fn videos(
+        &self,
+        video_ids: Option<&[Id]>,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, moosicbox_video_api::Error> {
+        self.require_library("videos")?;
+        let videos = video_ids.map_or_else(
+            || self.kept(&self.videos, |x| &x.id),
+            |ids| {
+                self.videos
+                    .iter()
+                    .filter(|x| ids.contains(&x.id))
+                    .cloned()
+                    .collect()
+            },
+        );
+        Ok(paged(videos, offset, limit))
+    }
+
+    async fn add_video(&self, video_id: &Id) -> Result<(), moosicbox_video_api::Error> {
+        self.change("add_video", video_id, true, |x| &mut x.videos)
+    }
+
+    async fn remove_video(&self, video_id: &Id) -> Result<(), moosicbox_video_api::Error> {
+        self.change("remove_video", video_id, false, |x| &mut x.videos)
+    }
+
+    async fn channel(
+        &self,
+        channel_id: &Id,
+    ) -> Result<Option<Channel>, moosicbox_video_api::Error> {
+        Ok(self.channels.iter().find(|x| &x.id == channel_id).cloned())
+    }
+
+    async fn channels(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Channel, moosicbox_video_api::Error> {
+        self.require_library("channels")?;
+        Ok(paged(self.kept(&self.channels, |x| &x.id), offset, limit))
+    }
+
+    async fn add_channel(&self, channel_id: &Id) -> Result<(), moosicbox_video_api::Error> {
+        self.change("add_channel", channel_id, true, |x| &mut x.channels)
+    }
+
+    async fn remove_channel(&self, channel_id: &Id) -> Result<(), moosicbox_video_api::Error> {
+        self.change("remove_channel", channel_id, false, |x| &mut x.channels)
+    }
+
+    async fn channel_videos(
+        &self,
+        channel_id: &Id,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, moosicbox_video_api::Error> {
+        let videos = self
+            .videos
+            .iter()
+            .filter(|x| x.channel.as_ref().is_some_and(|c| &c.id == channel_id))
+            .cloned()
+            .collect();
+        Ok(paged(videos, offset, limit))
+    }
+
+    async fn channel_playlists(
+        &self,
+        channel_id: &Id,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<VideoPlaylist, moosicbox_video_api::Error> {
+        let playlists = self
+            .playlists
+            .iter()
+            .map(|(playlist, _)| playlist)
+            .filter(|x| x.owner.as_ref().is_some_and(|o| &o.id == channel_id))
+            .cloned()
+            .collect();
+        Ok(paged(playlists, offset, limit))
+    }
+
+    async fn video_playlist(
+        &self,
+        playlist_id: &Id,
+    ) -> Result<Option<VideoPlaylist>, moosicbox_video_api::Error> {
+        Ok(self
+            .playlists
+            .iter()
+            .find(|(x, _)| &x.id == playlist_id)
+            .map(|(x, _)| x.clone()))
+    }
+
+    async fn video_playlists(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<VideoPlaylist, moosicbox_video_api::Error> {
+        self.require_library("video_playlists")?;
+        let playlists = self
+            .playlists
+            .iter()
+            .map(|(x, _)| x.clone())
+            .collect::<Vec<_>>();
+        Ok(paged(self.kept(&playlists, |x| &x.id), offset, limit))
+    }
+
+    async fn video_playlist_items(
+        &self,
+        playlist_id: &Id,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, moosicbox_video_api::Error> {
+        let items = self
+            .playlists
+            .iter()
+            .find(|(x, _)| &x.id == playlist_id)
+            .map(|(_, items)| {
+                items
+                    .iter()
+                    .filter_map(|id| self.videos.iter().find(|x| &x.id == id).cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(paged(items, offset, limit))
+    }
+
+    async fn add_video_playlist(&self, playlist_id: &Id) -> Result<(), moosicbox_video_api::Error> {
+        self.change("add_video_playlist", playlist_id, true, |x| {
+            &mut x.playlists
+        })
+    }
+
+    async fn remove_video_playlist(
+        &self,
+        playlist_id: &Id,
+    ) -> Result<(), moosicbox_video_api::Error> {
+        self.change("remove_video_playlist", playlist_id, false, |x| {
+            &mut x.playlists
+        })
+    }
+
+    async fn video_source(
+        &self,
+        video: VideoOrId,
+        _quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, moosicbox_video_api::Error> {
+        if !self.videos.iter().any(|x| &x.id == video.id()) {
+            return Ok(None);
+        }
+        Ok(Some(MediaStreamSource::RemoteUrl {
+            url: format!("video://{}/{}", self.source, video.id()),
+            format: StreamFormat::unknown_audio(),
+            media: MediaRef::video(video.id().clone(), self.source.clone()),
+            headers: None,
+            expires_at: None,
+        }))
+    }
+
+    async fn video_size(
+        &self,
+        _video: VideoOrId,
+        _source: &MediaStreamSource,
+        _quality: PlaybackQuality,
+    ) -> Result<Option<u64>, moosicbox_video_api::Error> {
+        Ok(Some(FAKE_STREAM_SIZE))
+    }
+
+    fn auth(&self) -> Option<&ApiAuth> {
+        self.auth.as_ref()
+    }
+
+    async fn settings(&self) -> Result<Vec<SourceSetting>, moosicbox_video_api::Error> {
+        Ok(self.settings.clone())
+    }
+
+    async fn set_settings(
+        &self,
+        values: BTreeMap<String, String>,
+    ) -> Result<(), moosicbox_video_api::Error> {
+        if self.settings.is_empty() {
+            return Err(moosicbox_video_api::Error::UnsupportedAction(
+                "set_settings",
+            ));
+        }
+        self.saved_settings.lock().unwrap().push(values);
+        Ok(())
+    }
+
+    fn supports_library(&self) -> bool {
+        self.library
+    }
+
+    fn supports_search(&self) -> bool {
+        self.search.is_some()
+    }
+
+    async fn search(
+        &self,
+        _query: &str,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+    ) -> Result<ApiSearchResultsResponse, moosicbox_video_api::Error> {
+        match &self.search {
+            Some(Ok(results)) => Ok(results.clone().into()),
+            Some(Err(())) => Err(moosicbox_video_api::Error::Other(search_failure())),
+            None => Err(moosicbox_video_api::Error::UnsupportedAction("search")),
+        }
+    }
+}

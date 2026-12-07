@@ -17,14 +17,15 @@ tests    = false
 [dependencies]
 serde = { workspace = true, features = ["std"] }
 
-moosicbox_music_api_api = { workspace = true, optional = true }
+moosicbox_media_api_api = { workspace = true, optional = true }
 
 [features]
-default = ["auth-poll", "auth-username-password", "music-api-api"]
+default = ["auth-poll", "auth-secret", "auth-username-password", "media-api-api"]
 
-fail-on-warnings = ["moosicbox_music_api_api?/fail-on-warnings"]
+fail-on-warnings = ["moosicbox_media_api_api?/fail-on-warnings"]
 
-music-api-api = ["dep:moosicbox_music_api_api"]
+media-api-api = ["dep:moosicbox_media_api_api"]
 
-auth-poll              = ["moosicbox_music_api_api?/auth-poll"]
-auth-username-password = ["moosicbox_music_api_api?/auth-username-password"]
+auth-poll              = ["moosicbox_media_api_api?/auth-poll"]
+auth-secret            = ["moosicbox_media_api_api?/auth-secret"]
+auth-username-password = ["moosicbox_media_api_api?/auth-username-password"]

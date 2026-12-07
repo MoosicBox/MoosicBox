@@ -6,23 +6,14 @@
 
 //! HTTP API layer for music service provider management.
 //!
-//! This crate provides REST API endpoints and data models for managing music service
-//! providers (such as Qobuz, Tidal, etc.) in `MoosicBox`. It handles authentication,
-//! library scanning, and search operations across multiple music APIs.
-//!
-//! # Features
-//!
-//! * List and query enabled music APIs for a profile
-//! * Authenticate with music services (username/password or OAuth polling)
-//! * Enable and trigger library scanning
-//! * Search across multiple music APIs
+//! This crate provides the REST API endpoints only music sources have in `MoosicBox`
+//! (`/music-api`): library scanning, new releases, and lyrics. Listing sources, signing
+//! in, settings, and search are shared with video sources: see
+//! `moosicbox_media_api_api` (`/media-api`).
 //!
 //! # Modules
 //!
 //! * [`api`] - HTTP endpoint handlers for Actix-Web (requires `api` feature)
-//! * [`models`] - Data models for API request/response types
 
 #[cfg(feature = "api")]
 pub mod api;
-
-pub mod models;

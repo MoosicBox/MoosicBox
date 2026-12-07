@@ -19,6 +19,7 @@ moosicbox_json_utils        = { workspace = true, features = ["database"] }
 moosicbox_library           = { workspace = true }
 moosicbox_library_music_api = { workspace = true }
 moosicbox_menu_models       = { workspace = true }
+moosicbox_media_api         = { workspace = true }
 moosicbox_music_api         = { workspace = true }
 moosicbox_music_models      = { workspace = true }
 moosicbox_paging            = { workspace = true }
@@ -50,6 +51,7 @@ fail-on-warnings = [
     "moosicbox_library/fail-on-warnings",
     "moosicbox_library_music_api/fail-on-warnings",
     "moosicbox_menu_models/fail-on-warnings",
+    "moosicbox_media_api/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
@@ -70,6 +72,7 @@ api = [
     "moosicbox_library/api",
     "moosicbox_library_music_api/api",
     "moosicbox_menu_models/api",
+    "moosicbox_media_api/api",
     "moosicbox_music_api/api",
     "moosicbox_music_models/api",
     "moosicbox_profiles?/api",
@@ -82,6 +85,7 @@ openapi = [
     "dep:utoipa",
     "moosicbox_library/openapi",
     "moosicbox_menu_models/openapi",
+    "moosicbox_media_api/openapi",
     "moosicbox_music_api/openapi",
     "moosicbox_music_models/openapi",
     "moosicbox_paging/openapi",

@@ -17,9 +17,10 @@ use actix_web::{
 };
 use moosicbox_library::db::{get_album_tracks, get_tracks};
 use moosicbox_library_music_api::LibraryMusicApi;
+use moosicbox_media_api::MediaApis;
 use moosicbox_menu_models::api::ApiAlbumVersion;
 use moosicbox_music_api::{
-    MusicApis, SourceToMusicApi as _,
+    SourceToMusicApi as _,
     models::{AlbumFilters, AlbumsRequest},
 };
 use moosicbox_music_models::{
@@ -441,9 +442,10 @@ pub struct GetAlbumsQuery {
 #[get("/albums")]
 pub async fn get_albums_endpoint(
     query: web::Query<GetAlbumsQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
     db: LibraryDatabase,
 ) -> Result<Json<Page<ApiAlbum>>> {
+    let music_apis = media_apis.music_apis();
     let source = query.source.clone().unwrap_or_else(ApiSource::library);
     let artist_id = query
         .artist_id
@@ -797,8 +799,9 @@ pub struct GetArtistQuery {
 #[get("/artist")]
 pub async fn get_artist_endpoint(
     query: web::Query<GetArtistQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<ApiArtist>> {
+    let music_apis = media_apis.music_apis();
     let source = query.source.clone().unwrap_or_else(ApiSource::library);
     let api = music_apis
         .get(&source)
@@ -924,8 +927,9 @@ pub async fn add_album_endpoint(
     query: web::Query<AddAlbumQuery>,
     db: LibraryDatabase,
     library_api: LibraryMusicApi,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<ApiAlbum>> {
+    let music_apis = media_apis.music_apis();
     Ok(Json(
         add_album(
             &**music_apis
@@ -985,8 +989,9 @@ pub async fn remove_album_endpoint(
     query: web::Query<RemoveAlbumQuery>,
     db: LibraryDatabase,
     library_api: LibraryMusicApi,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<ApiAlbum>> {
+    let music_apis = media_apis.music_apis();
     Ok(Json(
         remove_album(
             &**music_apis
@@ -1046,8 +1051,9 @@ pub async fn refavorite_album_endpoint(
     query: web::Query<ReFavoriteAlbumQuery>,
     db: LibraryDatabase,
     library_api: LibraryMusicApi,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<ApiAlbum>> {
+    let music_apis = media_apis.music_apis();
     Ok(Json(
         refavorite_album(
             &**music_apis

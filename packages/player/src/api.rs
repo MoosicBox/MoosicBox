@@ -22,7 +22,8 @@ use actix_web::{
     get, post,
     web::{self, Json},
 };
-use moosicbox_music_api::{MusicApi, MusicApis, SourceToMusicApi as _};
+use moosicbox_media_api::MediaApis;
+use moosicbox_music_api::{MusicApi, SourceToMusicApi as _};
 use moosicbox_music_models::{
     ApiSource, AudioFormat, PlaybackQuality, Track,
     id::{Id, ParseIntegersError, parse_integer_ranges_to_ids},
@@ -349,8 +350,9 @@ pub struct PlayAlbumQuery {
 pub async fn play_album_endpoint(
     query: web::Query<PlayAlbumQuery>,
     profile: ProfileName,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<PlaybackStatus>> {
+    let music_apis = media_apis.music_apis();
     let source = query.source.clone().unwrap_or_else(ApiSource::library);
     let album_id = Id::try_from_str(query.album_id.as_str(), &source)
         .map_err(|e| ErrorBadRequest(format!("Invalid album id: {e:?}")))?;
@@ -447,9 +449,10 @@ pub struct PlayTrackQuery {
 /// * If the underlying playback call fails
 pub async fn play_track_endpoint(
     query: web::Query<PlayTrackQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
     profile: ProfileName,
 ) -> Result<Json<PlaybackStatus>> {
+    let music_apis = media_apis.music_apis();
     let track_id = get_track_or_ids_from_track_id_ranges(
         &**music_apis
             .get(&query.source.clone().unwrap_or_else(ApiSource::library))
@@ -553,8 +556,9 @@ pub struct PlayTracksQuery {
 pub async fn play_tracks_endpoint(
     query: web::Query<PlayTracksQuery>,
     profile: ProfileName,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<PlaybackStatus>> {
+    let music_apis = media_apis.music_apis();
     let track_ids = get_track_or_ids_from_track_id_ranges(
         &**music_apis
             .get(&query.source.clone().unwrap_or_else(ApiSource::library))
@@ -757,8 +761,9 @@ pub struct UpdatePlaybackQuery {
 pub async fn update_playback_endpoint(
     query: web::Query<UpdatePlaybackQuery>,
     profile: ProfileName,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<PlaybackStatus>> {
+    let music_apis = media_apis.music_apis();
     let track_ids = if let Some(track_ids) = &query.track_ids {
         Some(
             get_track_or_ids_from_track_id_ranges(

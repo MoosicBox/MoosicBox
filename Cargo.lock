@@ -10909,7 +10909,7 @@ version = "0.5.0"
 name = "moosicbox_app_models"
 version = "0.5.0"
 dependencies = [
- "moosicbox_music_api_api",
+ "moosicbox_media_api_api",
  "serde",
 ]
 
@@ -10938,8 +10938,9 @@ dependencies = [
  "moosicbox_library_models",
  "moosicbox_log_runtime",
  "moosicbox_logging",
+ "moosicbox_media_api",
+ "moosicbox_media_api_api",
  "moosicbox_music_api",
- "moosicbox_music_api_api",
  "moosicbox_music_api_models",
  "moosicbox_music_models",
  "moosicbox_paging",
@@ -11030,6 +11031,7 @@ dependencies = [
  "moosicbox_audio_zone",
  "moosicbox_auth_models",
  "moosicbox_logging",
+ "moosicbox_media_api",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_paging",
@@ -11406,6 +11408,7 @@ dependencies = [
  "moosicbox_downloader",
  "moosicbox_files",
  "moosicbox_json_utils",
+ "moosicbox_media_api",
  "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -11469,6 +11472,7 @@ dependencies = [
  "moosicbox_config",
  "moosicbox_dash",
  "moosicbox_image",
+ "moosicbox_media_api",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_ogg_opus",
@@ -11544,6 +11548,7 @@ dependencies = [
  "moosicbox_config",
  "moosicbox_json_utils",
  "moosicbox_library_models",
+ "moosicbox_media_api",
  "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_api_models",
@@ -11748,6 +11753,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_media_api"
+version = "0.5.0"
+dependencies = [
+ "actix-web",
+ "async-trait",
+ "futures",
+ "moosicbox_api_auth",
+ "moosicbox_menu_models",
+ "moosicbox_music_api",
+ "moosicbox_music_models",
+ "moosicbox_paging",
+ "moosicbox_profiles",
+ "moosicbox_video_api",
+ "moosicbox_video_models",
+ "pretty_assertions",
+ "switchy_async",
+ "test-log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moosicbox_media_api_api"
+version = "0.5.0"
+dependencies = [
+ "actix-web",
+ "futures",
+ "log 0.4.34",
+ "moosicbox_api_auth",
+ "moosicbox_media_api",
+ "moosicbox_music_api",
+ "moosicbox_music_models",
+ "moosicbox_paging",
+ "moosicbox_profiles",
+ "moosicbox_video_models",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "test-log",
+ "utoipa",
+]
+
+[[package]]
 name = "moosicbox_media_models"
 version = "0.5.0"
 dependencies = [
@@ -11775,6 +11823,7 @@ dependencies = [
  "moosicbox_json_utils",
  "moosicbox_library",
  "moosicbox_library_music_api",
+ "moosicbox_media_api",
  "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -11830,15 +11879,12 @@ dependencies = [
 name = "moosicbox_music_api"
 version = "0.5.0"
 dependencies = [
- "actix-web",
  "async-trait",
- "futures",
  "moosicbox_api_auth",
  "moosicbox_menu_models",
  "moosicbox_music_api_models",
  "moosicbox_music_models",
  "moosicbox_paging",
- "moosicbox_profiles",
  "pretty_assertions",
  "switchy_async",
  "test-log",
@@ -11851,9 +11897,9 @@ version = "0.5.0"
 dependencies = [
  "actix-web",
  "async-trait",
- "futures",
  "log 0.4.34",
- "moosicbox_api_auth",
+ "moosicbox_media_api",
+ "moosicbox_media_api_api",
  "moosicbox_menu_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -11869,6 +11915,7 @@ dependencies = [
 name = "moosicbox_music_api_helpers"
 version = "0.5.0"
 dependencies = [
+ "moosicbox_media_api",
  "moosicbox_music_api",
  "moosicbox_scan",
  "switchy",
@@ -12021,6 +12068,7 @@ dependencies = [
  "moosicbox_audio_pipeline",
  "moosicbox_json_utils",
  "moosicbox_logging",
+ "moosicbox_media_api",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_ogg_opus",
@@ -12165,6 +12213,7 @@ dependencies = [
  "moosicbox_json_utils",
  "moosicbox_library",
  "moosicbox_lofty",
+ "moosicbox_media_api",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_os_interop",
@@ -12287,6 +12336,8 @@ dependencies = [
  "moosicbox_library_music_api",
  "moosicbox_log_runtime",
  "moosicbox_logging",
+ "moosicbox_media_api",
+ "moosicbox_media_api_api",
  "moosicbox_menu",
  "moosicbox_middleware",
  "moosicbox_music_api",
@@ -12531,6 +12582,7 @@ dependencies = [
  "moosicbox_files",
  "moosicbox_image",
  "moosicbox_json_utils",
+ "moosicbox_media_api",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_schema",

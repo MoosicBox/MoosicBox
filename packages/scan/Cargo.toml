@@ -20,6 +20,7 @@ moosicbox_date_utils   = { workspace = true, features = ["chrono"] }
 moosicbox_files        = { workspace = true }
 moosicbox_json_utils   = { workspace = true, features = ["serde_json"] }
 moosicbox_library      = { workspace = true }
+moosicbox_media_api    = { workspace = true }
 moosicbox_music_api    = { workspace = true }
 moosicbox_music_models = { workspace = true }
 moosicbox_os_interop   = { workspace = true, optional = true }
@@ -85,6 +86,7 @@ fail-on-warnings = [
     "moosicbox_files/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_library/fail-on-warnings",
+    "moosicbox_media_api/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_os_interop?/fail-on-warnings",
@@ -106,6 +108,7 @@ api = [
     "moosicbox_config/api",
     "moosicbox_files/api",
     "moosicbox_library/api",
+    "moosicbox_media_api/api",
     "moosicbox_music_api/api",
     "moosicbox_music_models/api",
     "moosicbox_profiles?/api",
@@ -134,6 +137,7 @@ openapi = [
     "moosicbox_config/openapi",
     "moosicbox_files/openapi",
     "moosicbox_library/openapi",
+    "moosicbox_media_api/openapi",
     "moosicbox_music_api/openapi",
     "moosicbox_music_models/openapi",
     "moosicbox_paging/openapi",

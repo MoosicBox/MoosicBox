@@ -18,12 +18,12 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Re-exported authentication method type from the music API module.
+/// Re-exported authentication method type from the media API module.
 ///
 /// Used by [`MusicApiSettings`] to specify the authentication mechanism
 /// for external music API integrations.
-#[cfg(feature = "music-api-api")]
-pub use moosicbox_music_api_api::models::AuthMethod;
+#[cfg(feature = "media-api-api")]
+pub use moosicbox_media_api_api::models::AuthMethod;
 
 /// Observable lifecycle state for a server connection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,8 +87,10 @@ impl AsRef<Self> for Connection {
     }
 }
 
-#[cfg(feature = "music-api-api")]
-pub use moosicbox_music_api_api::models::{AccountDetails, AuthState, SourceSetting};
+#[cfg(feature = "media-api-api")]
+pub use moosicbox_media_api_api::models::{
+    AccountDetails, ApiSecretField, AuthState, SourceSetting,
+};
 
 /// Settings for a music API integration.
 ///
@@ -107,11 +109,11 @@ pub struct MusicApiSettings {
     pub account: Option<String>,
     /// What the API says about the signed-in account besides who it is,
     /// such as its subscription
-    #[cfg(feature = "music-api-api")]
+    #[cfg(feature = "media-api-api")]
     #[serde(default)]
     pub account_details: AccountDetails,
     /// Observable authentication lifecycle state.
-    #[cfg(feature = "music-api-api")]
+    #[cfg(feature = "media-api-api")]
     pub auth_state: AuthState,
     /// Whether the API supports library scanning
     pub supports_scan: bool,
@@ -120,10 +122,10 @@ pub struct MusicApiSettings {
     /// Endpoint URL for triggering a library scan
     pub run_scan_endpoint: Option<String>,
     /// Authentication method used by the API
-    #[cfg(feature = "music-api-api")]
+    #[cfg(feature = "media-api-api")]
     pub auth_method: Option<AuthMethod>,
     /// The settings the API offers
-    #[cfg(feature = "music-api-api")]
+    #[cfg(feature = "media-api-api")]
     pub settings: Vec<SourceSetting>,
 }
 
@@ -134,23 +136,23 @@ impl AsRef<Self> for MusicApiSettings {
     }
 }
 
-#[cfg(feature = "music-api-api")]
-pub mod music_api_api {
-    //! Conversions between music API models.
+#[cfg(feature = "media-api-api")]
+pub mod media_api_api {
+    //! Conversions from the server's media API models.
     //!
     //! Provides `From` trait implementations to convert from API-level
-    //! music API models to application-level settings.
+    //! media source models to application-level settings.
 
-    use moosicbox_music_api_api::models::ApiMusicApi;
+    use moosicbox_media_api_api::models::ApiMediaApi;
 
     use crate::MusicApiSettings;
 
-    /// Converts from API-level music API model to application-level settings.
+    /// Converts from the API-level source model to application-level settings.
     ///
     /// This conversion automatically generates the `run_scan_endpoint` URL
     /// based on the API name if scanning is supported.
-    impl From<ApiMusicApi> for MusicApiSettings {
-        fn from(value: ApiMusicApi) -> Self {
+    impl From<ApiMediaApi> for MusicApiSettings {
+        fn from(value: ApiMediaApi) -> Self {
             Self {
                 logged_in: value.logged_in,
                 account: value.account,

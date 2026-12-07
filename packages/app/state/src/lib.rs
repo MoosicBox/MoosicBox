@@ -85,13 +85,13 @@ type ApiPlayersMap = (ApiPlayer, PlayerType, AudioOutputInfo);
 
 static PROXY_CLIENT: LazyLock<switchy_http::Client> = LazyLock::new(switchy_http::Client::new);
 
-/// The connected server's music APIs, by profile.
+/// The connected server's media APIs, by profile.
 ///
-/// Kept apart from [`moosicbox_music_api::profiles::PROFILES`], the registry a
+/// Kept apart from [`moosicbox_media_api::profiles::PROFILES`], the registry a
 /// server serves its own library from: a bundled server runs in the same
 /// process, and sharing it made the server answer requests by calling itself.
-pub static REMOTE_MUSIC_APIS: LazyLock<moosicbox_music_api::profiles::MusicApisProfiles> =
-    LazyLock::new(moosicbox_music_api::profiles::MusicApisProfiles::default);
+pub static REMOTE_MEDIA_APIS: LazyLock<moosicbox_media_api::profiles::MediaApisProfiles> =
+    LazyLock::new(moosicbox_media_api::profiles::MediaApisProfiles::default);
 
 /// Global `UPnP` listener handle for managing `UPnP` device discovery and events.
 ///
@@ -843,22 +843,23 @@ impl AppState {
         use moosicbox_music_models::ApiSource;
         use moosicbox_remote_library::RemoteLibraryMusicApi;
 
-        let apis = ApiSource::all()
-            .map(|source| {
-                let api: Arc<Box<dyn MusicApi>> =
-                    Arc::new(Box::new(moosicbox_music_api::CachedMusicApi::new(
-                        RemoteLibraryMusicApi::new(
-                            config.api_url.clone(),
-                            source.clone(),
-                            config.profile.clone(),
-                        )
-                        .with_token(config.api_token.clone()),
-                    )));
-                (source, api)
-            })
-            .collect::<BTreeMap<_, _>>();
+        let apis = ApiSource::all().map(|source| {
+            let api: Arc<Box<dyn MusicApi>> =
+                Arc::new(Box::new(moosicbox_music_api::CachedMusicApi::new(
+                    RemoteLibraryMusicApi::new(
+                        config.api_url.clone(),
+                        source,
+                        config.profile.clone(),
+                    )
+                    .with_token(config.api_token.clone()),
+                )));
+            api
+        });
 
-        REMOTE_MUSIC_APIS.upsert(config.profile.clone(), Arc::new(apis));
+        REMOTE_MEDIA_APIS.upsert(
+            config.profile.clone(),
+            moosicbox_media_api::MediaApis::from_apis(apis, []),
+        );
     }
 
     /// Makes the state belong to `config`'s server.

@@ -17,8 +17,9 @@ use actix_web::{
 };
 use bytes::{Bytes, BytesMut};
 use futures::{StreamExt, TryStreamExt as _};
+use moosicbox_media_api::MediaApis;
 use moosicbox_music_api::{
-    MusicApis, SourceToMusicApi as _,
+    SourceToMusicApi as _,
     models::{AudioQualityTier, ImageCoverSize, MediaStreamSource},
 };
 use moosicbox_music_models::{
@@ -189,8 +190,9 @@ pub struct GetTrackVisualizationQuery {
 /// * If visualization generation fails while reading or decoding track audio
 pub async fn track_visualization_endpoint(
     query: web::Query<GetTrackVisualizationQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<Vec<u8>>> {
+    let music_apis = media_apis.music_apis();
     let source = get_track_id_source(
         music_apis,
         &query.track_id.into(),
@@ -263,8 +265,9 @@ pub struct GetTrackVisualizationStreamQuery {
 /// * If the track cannot be opened for decoding
 pub async fn track_visualization_stream_endpoint(
     query: web::Query<GetTrackVisualizationStreamQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let source = get_track_id_source(
         music_apis,
         &query.track_id.into(),
@@ -461,8 +464,9 @@ pub struct GetTrackQuery {
 pub async fn track_endpoint(
     req: HttpRequest,
     query: web::Query<GetTrackQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     log::debug!("{} /track {query:?}", req.method());
     let headers = req.headers().clone();
     let header = move |name: &str| {
@@ -569,8 +573,9 @@ pub struct GetTrackInfoQuery {
 /// * If metadata retrieval fails for the backing music API
 pub async fn track_info_endpoint(
     query: web::Query<GetTrackInfoQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<TrackInfo>> {
+    let music_apis = media_apis.music_apis();
     Ok(Json(
         get_track_info(
             &**music_apis
@@ -624,8 +629,9 @@ pub struct GetTracksInfoQuery {
 /// * If metadata retrieval fails for the backing music API
 pub async fn tracks_info_endpoint(
     query: web::Query<GetTracksInfoQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<Vec<TrackInfo>>> {
+    let music_apis = media_apis.music_apis();
     let ids = parse_integer_ranges_to_ids(&query.track_ids).map_err(|e| match e {
         ParseIntegersError::ParseId(id) => {
             ErrorBadRequest(format!("Could not parse trackId '{id}'"))
@@ -697,8 +703,9 @@ pub struct GetTrackUrlQuery {
 /// * If a track resolves to a local path instead of a remote URL
 pub async fn track_urls_endpoint(
     query: web::Query<GetTrackUrlQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<Vec<String>>> {
+    let music_apis = media_apis.music_apis();
     let source = query.source.clone().unwrap_or_else(ApiSource::library);
     let mut ids = vec![];
     if let Some(track_ids) = &query.track_ids {
@@ -807,8 +814,9 @@ pub async fn artist_source_artwork_endpoint(
     path: web::Path<String>,
     query: web::Query<ArtistCoverQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let paths = path.into_inner();
 
     let artist_id_string = paths;
@@ -887,8 +895,9 @@ pub async fn artist_cover_endpoint(
     path: web::Path<(String, String)>,
     query: web::Query<ArtistCoverQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let paths = path.into_inner();
 
     let artist_id_string = paths.0;
@@ -989,8 +998,9 @@ pub async fn album_source_artwork_endpoint(
     path: web::Path<String>,
     query: web::Query<AlbumCoverQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let paths = path.into_inner();
 
     let album_id_string = paths;
@@ -1069,8 +1079,9 @@ pub async fn album_artwork_endpoint(
     path: web::Path<(String, String)>,
     query: web::Query<AlbumCoverQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let paths = path.into_inner();
 
     let album_id_string = paths.0;

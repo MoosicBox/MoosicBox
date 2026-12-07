@@ -204,8 +204,9 @@ pub async fn get_album_versions_from_source(
     Ok(if source.is_library() {
         library_api.library_album_versions(album_id).await?
     } else {
-        let music_api = moosicbox_music_api::profiles::PROFILES
+        let music_api = moosicbox_media_api::profiles::PROFILES
             .get(profile)
+            .map(|apis| apis.music_apis())
             .ok_or_else(|| GetAlbumVersionsError::UnknownSource {
                 album_source: source.to_string(),
             })?

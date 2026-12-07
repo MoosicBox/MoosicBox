@@ -35,13 +35,12 @@ use moosicbox_app_native_ui::{
     state::State,
 };
 use moosicbox_app_state::AppStateError;
-use moosicbox_app_state::REMOTE_MUSIC_APIS;
+use moosicbox_app_state::REMOTE_MEDIA_APIS;
 use moosicbox_audio_zone_models::{ApiAudioZoneWithSession, UpdateAudioZone};
 use moosicbox_downloader::api::models::{
     ApiDownloadLocation, ApiDownloadTask, ApiDownloaderSettings,
 };
-use moosicbox_music_api::SourceToMusicApi as _;
-use moosicbox_music_api_api::models::{ApiMusicApi, AuthValues};
+use moosicbox_media_api_api::models::{ApiMediaApi, AuthValues};
 use moosicbox_music_api_models::search::api::ApiSearchResultsResponse;
 use moosicbox_music_models::{
     API_SOURCES, AlbumSort, AlbumType, ApiSource, AudioFormat, PlaybackQuality, TrackApiSource,
@@ -1728,9 +1727,9 @@ async fn playback_sessions_content(host: &str) -> Result<Content, RouteError> {
 pub async fn album_music_api(
     source: &ApiSource,
 ) -> Result<std::sync::Arc<Box<dyn moosicbox_music_api::MusicApi>>, RouteError> {
-    REMOTE_MUSIC_APIS
+    REMOTE_MEDIA_APIS
         .get(&profile().await)
-        .and_then(|apis| apis.get(source))
+        .and_then(|apis| apis.music(source))
         .ok_or_else(|| {
             RouteError::MusicApi(moosicbox_music_api::Error::MusicApiNotFound(source.clone()))
         })
@@ -2816,7 +2815,7 @@ async fn settings_music_api_settings_markup(state: &State) -> Result<Container, 
     };
 
     let response = CLIENT
-        .get(&format!("{}/music-api", connection.api_url))
+        .get(&format!("{}/media-api", connection.api_url))
         .for_server()
         .send()
         .await?;
@@ -2835,7 +2834,7 @@ async fn settings_music_api_settings_markup(state: &State) -> Result<Container, 
         );
     }
 
-    let music_apis: Page<ApiMusicApi> = response.json().await?;
+    let music_apis: Page<ApiMediaApi> = response.json().await?;
     let music_api_settings: Vec<MusicApiSettings> = music_apis
         .into_items()
         .into_iter()
@@ -2874,7 +2873,7 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
     if let Some(connection) = &STATE.get_current_connection().await? {
         let host = &connection.api_url;
 
-        let music_api: ApiMusicApi = CLIENT
+        let music_api: ApiMediaApi = CLIENT
             .post(&format!("{host}/music-api/scan"))
             .query_param("apiSource", api_source.as_ref())
             .for_server()
@@ -3106,6 +3105,39 @@ mod tests {
         let result = handle_route_result::<Content>(Err(RouteError::UnsupportedMethod));
         assert!(matches!(result, Err(RouteError::UnsupportedMethod)));
     }
+
+    #[test]
+    fn typed_or_pasted_credentials_that_do_not_sign_in_are_a_rejection() {
+        let password = AuthValues::UsernamePassword {
+            username: "me".to_string(),
+            password: "wrong".to_string(),
+        };
+        let secret = AuthValues::Secret {
+            values: BTreeMap::from([("cookies".to_string(), "x".to_string())]),
+        };
+
+        assert_eq!(
+            sign_in_rejection(&password, false),
+            Some("Sign-in failed: check your username and password")
+        );
+        assert_eq!(
+            sign_in_rejection(&secret, false),
+            Some("Sign-in failed: check what you entered")
+        );
+        assert_eq!(sign_in_rejection(&password, true), None);
+        assert_eq!(sign_in_rejection(&secret, true), None);
+        // A device approval signs in later
+        assert_eq!(sign_in_rejection(&AuthValues::Poll, false), None);
+        assert_eq!(
+            sign_in_rejection(
+                &AuthValues::PastedUrl {
+                    url: "https://x".to_string()
+                },
+                false
+            ),
+            None
+        );
+    }
 }
 
 /// Handles enabling scan origins for a music API.
@@ -3134,7 +3166,7 @@ pub async fn music_api_enable_scan_origin_route(req: RouteRequest) -> Result<Con
     if let Some(connection) = &STATE.get_current_connection().await? {
         let host = &connection.api_url;
 
-        let music_api: ApiMusicApi = CLIENT
+        let music_api: ApiMediaApi = CLIENT
             .post(&format!("{host}/music-api/scan-origins"))
             .query_param("apiSource", api_source.as_ref())
             .for_server()
@@ -3197,7 +3229,7 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
         let host = &connection.api_url;
 
         let response = CLIENT
-            .post(&format!("{host}/music-api/auth"))
+            .post(&format!("{host}/media-api/auth"))
             .query_param("apiSource", api_source.as_ref())
             .form(&auth_values)
             .for_server()
@@ -3215,11 +3247,9 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
                 .build());
         }
 
-        let music_api: ApiMusicApi = response.json().await?;
-        let rejected =
-            matches!(auth_values, AuthValues::UsernamePassword { .. }) && !music_api.logged_in;
+        let music_api: ApiMediaApi = response.json().await?;
+        let error = sign_in_rejection(&auth_values, music_api.logged_in);
         let settings = music_api.into();
-        let error = rejected.then_some("Sign-in failed: check your username and password");
 
         return Ok(Content::builder()
             .with_primary(
@@ -3234,6 +3264,22 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
             Some("Failed to authenticate"),
         ))
         .build())
+}
+
+/// Why a sign-in with `auth_values` failed, when the source answered without
+/// signing in: credentials the user typed or pasted were rejected. Starting
+/// or finishing a device approval signs in later, so it isn't a rejection.
+fn sign_in_rejection(auth_values: &AuthValues, logged_in: bool) -> Option<&'static str> {
+    if logged_in {
+        return None;
+    }
+    match auth_values {
+        AuthValues::UsernamePassword { .. } => {
+            Some("Sign-in failed: check your username and password")
+        }
+        AuthValues::Secret { .. } => Some("Sign-in failed: check what you entered"),
+        AuthValues::Poll | AuthValues::PastedUrl { .. } => None,
+    }
 }
 
 /// Saves a music service's settings from the form of values by setting name,
@@ -3265,7 +3311,7 @@ pub async fn music_api_settings_save_route(req: RouteRequest) -> Result<Content,
     let host = &require_ready_connection(&state)?.api_url;
 
     let response = CLIENT
-        .post(&format!("{host}/music-api/settings"))
+        .post(&format!("{host}/media-api/settings"))
         .query_param("apiSource", api_source.as_ref())
         .form(&values)
         .for_server()
@@ -3283,7 +3329,7 @@ pub async fn music_api_settings_save_route(req: RouteRequest) -> Result<Content,
             .build());
     }
 
-    let music_api: ApiMusicApi = response.json().await?;
+    let music_api: ApiMediaApi = response.json().await?;
 
     Ok(Content::builder()
         .with_primary(
@@ -3298,7 +3344,7 @@ async fn music_api_sign_out(api_source: &ApiSource) -> Result<Content, RouteErro
     let host = &require_ready_connection(&state)?.api_url;
 
     let response = CLIENT
-        .delete(&format!("{host}/music-api/auth"))
+        .delete(&format!("{host}/media-api/auth"))
         .query_param("apiSource", api_source.as_ref())
         .for_server()
         .send()
@@ -3315,7 +3361,7 @@ async fn music_api_sign_out(api_source: &ApiSource) -> Result<Content, RouteErro
             .build());
     }
 
-    let music_api: ApiMusicApi = response.json().await?;
+    let music_api: ApiMediaApi = response.json().await?;
 
     Ok(Content::builder()
         .with_primary(
@@ -3448,7 +3494,7 @@ async fn search_api_source(
     query: &str,
     api_source: &ApiSource,
 ) -> Result<(), SearchError> {
-    let url = format!("{host}/music-api/search");
+    let url = format!("{host}/media-api/search");
     let response = CLIENT
         .get(&url)
         .query_param("query", query)

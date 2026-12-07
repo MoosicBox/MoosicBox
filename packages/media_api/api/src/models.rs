@@ -1,15 +1,18 @@
-//! Data models for music API HTTP requests and responses.
+//! Data models for the media API HTTP endpoints.
 //!
-//! This module provides the API-layer representations of music service providers,
-//! authentication methods, and conversion utilities from the core music API types
-//! to their HTTP API equivalents.
+//! These are the wire forms of a source's state: its kinds, sign-in state and
+//! method, settings, and capabilities ([`ApiMediaApi`]), and of what a client
+//! sends to sign in ([`AuthValues`]).
+
+use std::collections::BTreeMap;
 
 use moosicbox_api_auth::{Account, Auth};
-use moosicbox_music_api::MusicApi;
+use moosicbox_media_api::MediaSource;
+use moosicbox_music_api::models::MediaKind;
 pub use moosicbox_music_api::models::SourceSetting;
 use serde::{Deserialize, Serialize};
 
-/// Observable authentication lifecycle for a music source.
+/// Observable authentication lifecycle for a media source.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -61,7 +64,7 @@ impl From<moosicbox_api_auth::AuthState> for AuthState {
     }
 }
 
-/// What a music API says about the signed-in account besides who it is.
+/// What a media API says about the signed-in account besides who it is.
 /// Each part is `None` where the API doesn't say.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -109,137 +112,185 @@ impl From<Account> for AccountDetails {
     }
 }
 
-/// API representation of a music service provider.
-///
-/// Contains the current state and capabilities of a music API provider,
-/// including authentication status, scanning capabilities, and configuration.
+/// A media source as the HTTP API lists it: what it offers, how it signs in
+/// and whether it is signed in, its settings, and what it supports.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[allow(clippy::struct_excessive_bools)]
-pub struct ApiMusicApi {
-    /// Unique identifier for the music API source
+pub struct ApiMediaApi {
+    /// Unique identifier for the source
     pub id: String,
-    /// Display name of the music API
+    /// Display name of the source
     pub name: String,
-    /// Whether the user is currently authenticated with this API
+    /// The kinds of media the source offers
+    #[serde(default)]
+    pub kinds: Vec<MediaKind>,
+    /// Whether the user is currently authenticated with this source
     pub logged_in: bool,
     /// Which account is signed in, such as its user name or email address,
-    /// where the API says
+    /// where the source says
     #[serde(default)]
     pub account: Option<String>,
-    /// What the API says about the signed-in account besides who it is,
+    /// What the source says about the signed-in account besides who it is,
     /// such as its subscription
     #[serde(default)]
     pub account_details: AccountDetails,
     /// Observable authentication lifecycle state.
     pub auth_state: AuthState,
-    /// Whether this API supports library scanning
+    /// Whether the source's music supports library scanning
     pub supports_scan: bool,
-    /// Whether library scanning is currently enabled for this API
+    /// Whether library scanning is currently enabled for the source
     pub scan_enabled: bool,
-    /// Whether this API lists the service's new releases
+    /// Whether the source lists the service's new releases
     #[serde(default)]
     pub supports_new_releases: bool,
-    /// The authentication method supported by this API, if any
+    /// Whether the source searches, music or video
+    #[serde(default)]
+    pub supports_search: bool,
+    /// Whether the source keeps the user's videos, channels, and playlists
+    #[serde(default)]
+    pub supports_video_library: bool,
+    /// The authentication method supported by the source, if any
     pub auth_method: Option<AuthMethod>,
-    /// The settings the API offers
+    /// The settings the source offers
     #[serde(default)]
     pub settings: Vec<SourceSetting>,
 }
 
-/// Converts a `MusicApi` trait object into its API representation.
-///
-/// This function queries the music API's current state to build an `ApiMusicApi`
-/// struct containing authentication status, scanning capabilities, and configuration.
+/// Converts a source's APIs into how the HTTP API lists the source.
 ///
 /// # Errors
 ///
-/// * Returns an error if checking the login status fails
-/// * Returns an error if checking the scan enabled status fails
-///
-/// # Examples
-///
-/// ```rust,ignore
-/// use moosicbox_music_api::MusicApi;
-/// use moosicbox_music_api_api::models::convert_to_api_music_api;
-///
-/// async fn map_api(api: &dyn MusicApi) {
-///     let mapped = convert_to_api_music_api(api).await;
-///     assert!(mapped.is_ok());
-/// }
-/// ```
-pub async fn convert_to_api_music_api(
-    api: &dyn MusicApi,
-) -> Result<ApiMusicApi, moosicbox_music_api::Error> {
-    let auth = api.auth();
+/// * If checking the login status fails
+/// * If checking whether scanning is enabled fails
+/// * If reading the settings fails
+pub async fn convert_to_api_media_api(
+    source: &MediaSource,
+) -> Result<ApiMediaApi, moosicbox_media_api::Error> {
+    let auth = source.auth();
     let account = match auth {
         // Not knowing who's signed in only leaves the account unshown
         Some(auth) => auth.account().await.unwrap_or_else(|e| {
-            log::warn!("Failed to get the {} account: {e}", api.source());
+            log::warn!("Failed to get the {} account: {e}", source.source());
             None
         }),
         None => None,
     }
     .unwrap_or_default();
-    let name = account.name.clone();
-    Ok(ApiMusicApi {
-        id: api.source().to_string(),
-        name: api.source().to_string_display(),
+    let music = source.music();
+    let supports_scan = music.is_some_and(|music| music.supports_scan());
+
+    Ok(ApiMediaApi {
+        id: source.source().to_string(),
+        name: source.source().to_string_display(),
+        kinds: source.kinds().into_iter().collect(),
         auth_method: auth.and_then(|x| auth_method(x)),
         auth_state: auth.map_or(AuthState::NotConfigured, |auth| auth.state().into()),
-        logged_in: if let Some(auth) = auth {
-            auth.is_logged_in().await?
-        } else {
-            false
+        logged_in: match auth {
+            Some(auth) => auth
+                .is_logged_in()
+                .await
+                .map_err(moosicbox_music_api::Error::from)?,
+            None => false,
         },
-        account: name,
+        account: account.name.clone(),
         account_details: account.into(),
-        supports_scan: api.supports_scan(),
-        scan_enabled: if api.supports_scan() {
-            api.scan_enabled().await?
-        } else {
-            false
+        supports_scan,
+        scan_enabled: match music {
+            Some(music) if supports_scan => music.scan_enabled().await?,
+            _ => false,
         },
-        supports_new_releases: api.supports_new_releases(),
-        settings: api.settings().await?,
+        supports_new_releases: music.is_some_and(|music| music.supports_new_releases()),
+        supports_search: source.supports_search(),
+        supports_video_library: source.video().is_some_and(|video| video.supports_library()),
+        settings: source.settings().await?,
     })
 }
 
 /// Determines the API authentication method from an `Auth` enum variant.
 ///
-/// Maps the internal authentication representation to the API's public `AuthMethod` enum.
 /// Returns `None` if the authentication type is not supported by the enabled features.
-const fn auth_method(value: &Auth) -> Option<AuthMethod> {
+fn auth_method(value: &Auth) -> Option<AuthMethod> {
     match value {
         #[cfg(feature = "auth-username-password")]
         Auth::UsernamePassword(..) => Some(AuthMethod::UsernamePassword),
         #[cfg(feature = "auth-poll")]
         Auth::Poll(..) => Some(AuthMethod::Poll),
-        #[cfg(not(feature = "_auth"))]
+        #[cfg(feature = "auth-secret")]
+        Auth::Secret(secret) => Some(AuthMethod::Secret {
+            instructions: secret.instructions().map(ToString::to_string),
+            fields: secret.fields().iter().cloned().map(Into::into).collect(),
+        }),
+        #[allow(unreachable_patterns)]
         _ => None,
-        #[cfg(feature = "_auth")]
-        Auth::None => None,
     }
 }
 
-/// Authentication method supported by a music API provider.
-///
-/// Different music APIs may support different authentication mechanisms.
+/// One labelled field of a secret sign-in form.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiSecretField {
+    /// What the value is sent as
+    pub name: String,
+    /// What the field is called
+    pub label: String,
+    /// What to put in it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A hint shown in the empty field
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// Whether the value spans lines, such as a pasted file
+    #[serde(default)]
+    pub multiline: bool,
+    /// Whether the value is hidden while typed
+    #[serde(default)]
+    pub secret: bool,
+    /// Whether the form can't be sent without it
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[cfg(feature = "auth-secret")]
+impl From<moosicbox_api_auth::secret::SecretField> for ApiSecretField {
+    fn from(value: moosicbox_api_auth::secret::SecretField) -> Self {
+        Self {
+            name: value.name,
+            label: value.label,
+            description: value.description,
+            placeholder: value.placeholder,
+            multiline: value.multiline,
+            secret: value.secret,
+            required: value.required,
+        }
+    }
+}
+
+/// Authentication method supported by a media source.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum AuthMethod {
     /// Traditional username and password authentication
     UsernamePassword,
     /// OAuth-style device polling authentication
     Poll,
+    /// A form of labelled secret fields, such as pasted cookies
+    Secret {
+        /// What the form is for, shown above its fields
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
+        /// The form's fields, in order
+        fields: Vec<ApiSecretField>,
+    },
 }
 
-/// Authentication credentials for authenticating with a music API.
+/// Authentication credentials for authenticating with a media source.
 ///
 /// Contains the actual credential values needed for the specified authentication method.
-#[derive(Debug, Serialize, Deserialize)]
+/// Sent as a form, with `type` naming the method.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 #[serde(tag = "type")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -259,6 +310,12 @@ pub enum AuthValues {
         /// The address
         url: String,
     },
+    /// A filled-in secret form: each field's value by field name
+    Secret {
+        /// The values, by field name
+        #[serde(flatten)]
+        values: BTreeMap<String, String>,
+    },
 }
 
 #[cfg(test)]
@@ -266,10 +323,11 @@ mod tests {
     use super::*;
 
     #[test_log::test]
-    fn test_api_music_api_serialization() {
-        let api = ApiMusicApi {
+    fn test_api_media_api_serialization() {
+        let api = ApiMediaApi {
             id: "qobuz".to_string(),
             name: "Qobuz".to_string(),
+            kinds: vec![MediaKind::Track],
             logged_in: true,
             account: Some("me@example.com".to_string()),
             account_details: AccountDetails {
@@ -282,6 +340,8 @@ mod tests {
             supports_scan: true,
             scan_enabled: false,
             supports_new_releases: true,
+            supports_search: true,
+            supports_video_library: false,
             auth_method: Some(AuthMethod::UsernamePassword),
             settings: vec![SourceSetting {
                 name: "client".to_string(),
@@ -294,16 +354,17 @@ mod tests {
         };
 
         let json = serde_json::to_string(&api).unwrap();
-        let deserialized: ApiMusicApi = serde_json::from_str(&json).unwrap();
+        let deserialized: ApiMediaApi = serde_json::from_str(&json).unwrap();
 
         assert_eq!(api, deserialized);
     }
 
     #[test_log::test]
-    fn test_api_music_api_camel_case_serialization() {
-        let api = ApiMusicApi {
+    fn test_api_media_api_camel_case_serialization() {
+        let api = ApiMediaApi {
             id: "tidal".to_string(),
             name: "Tidal".to_string(),
+            kinds: vec![MediaKind::Track, MediaKind::Video],
             logged_in: false,
             account: None,
             account_details: AccountDetails::default(),
@@ -311,6 +372,8 @@ mod tests {
             supports_scan: true,
             scan_enabled: true,
             supports_new_releases: false,
+            supports_search: false,
+            supports_video_library: true,
             auth_method: None,
             settings: vec![],
         };
@@ -323,6 +386,8 @@ mod tests {
         assert!(json.contains("\"supportsScan\":true"));
         assert!(json.contains("\"scanEnabled\":true"));
         assert!(json.contains("\"authMethod\":null"));
+        assert!(json.contains("\"kinds\":[\"TRACK\",\"VIDEO\"]"));
+        assert!(json.contains("\"supportsVideoLibrary\":true"));
     }
 
     #[test_log::test]
@@ -331,7 +396,7 @@ mod tests {
             "authState":{"type":"AUTHENTICATED"},"supportsScan":false,
             "scanEnabled":false,"authMethod":null}"#;
 
-        let api: ApiMusicApi = serde_json::from_str(json).unwrap();
+        let api: ApiMediaApi = serde_json::from_str(json).unwrap();
 
         assert_eq!(api.account.as_deref(), Some("me"));
         assert!(api.account_details.is_empty());
@@ -385,7 +450,7 @@ mod tests {
                 assert_eq!(username, "test_user");
                 assert_eq!(password, "secret123");
             }
-            AuthValues::Poll | AuthValues::PastedUrl { .. } => {
+            AuthValues::Poll | AuthValues::PastedUrl { .. } | AuthValues::Secret { .. } => {
                 panic!("Expected UsernamePassword variant")
             }
         }
@@ -402,7 +467,9 @@ mod tests {
 
         match deserialized {
             AuthValues::Poll => {}
-            AuthValues::UsernamePassword { .. } | AuthValues::PastedUrl { .. } => {
+            AuthValues::UsernamePassword { .. }
+            | AuthValues::PastedUrl { .. }
+            | AuthValues::Secret { .. } => {
                 panic!("Expected Poll variant")
             }
         }
@@ -463,5 +530,108 @@ mod tests {
         assert!(json.contains("\"type\":\"username-password\""));
         assert!(json.contains("\"username\":\"user\""));
         assert!(json.contains("\"password\":\"pass\""));
+    }
+
+    #[test_log::test]
+    fn a_listing_without_kinds_or_newer_flags_still_reads() {
+        let json = r#"{"id":"tidal","name":"Tidal","loggedIn":false,
+            "authState":{"type":"NOT_CONFIGURED"},"supportsScan":false,
+            "scanEnabled":false,"authMethod":"Poll"}"#;
+
+        let api: ApiMediaApi = serde_json::from_str(json).unwrap();
+
+        assert_eq!(api.kinds, vec![]);
+        assert!(!api.supports_search);
+        assert!(!api.supports_video_library);
+        assert_eq!(api.auth_method, Some(AuthMethod::Poll));
+    }
+
+    fn cookies_method() -> AuthMethod {
+        AuthMethod::Secret {
+            instructions: Some("Paste a cookies.txt".to_string()),
+            fields: vec![ApiSecretField {
+                name: "cookies".to_string(),
+                label: "Cookies".to_string(),
+                description: None,
+                placeholder: Some("# Netscape HTTP Cookie File".to_string()),
+                multiline: true,
+                secret: true,
+                required: true,
+            }],
+        }
+    }
+
+    #[test_log::test]
+    fn a_secret_auth_method_lists_its_fields() {
+        let json = serde_json::to_value(cookies_method()).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "Secret": {
+                    "instructions": "Paste a cookies.txt",
+                    "fields": [{
+                        "name": "cookies",
+                        "label": "Cookies",
+                        "placeholder": "# Netscape HTTP Cookie File",
+                        "multiline": true,
+                        "secret": true,
+                        "required": true,
+                    }],
+                }
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<AuthMethod>(json).unwrap(),
+            cookies_method()
+        );
+    }
+
+    #[test_log::test]
+    fn secret_values_round_trip_through_a_form() {
+        let cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n";
+        let values = AuthValues::Secret {
+            values: BTreeMap::from([
+                ("cookies".to_string(), cookies.to_string()),
+                ("po_token".to_string(), "token".to_string()),
+            ]),
+        };
+
+        let form = serde_urlencoded::to_string(&values).unwrap();
+        assert!(form.starts_with("type=secret&"), "{form}");
+
+        let parsed: AuthValues = serde_urlencoded::from_str(&form).unwrap();
+        assert_eq!(parsed, values);
+    }
+
+    #[test_log::test]
+    fn a_secret_form_without_values_reads_as_empty() {
+        let parsed: AuthValues = serde_urlencoded::from_str("type=secret").unwrap();
+
+        assert_eq!(
+            parsed,
+            AuthValues::Secret {
+                values: BTreeMap::new()
+            }
+        );
+    }
+
+    #[test_log::test]
+    fn other_auth_values_still_read_from_forms() {
+        assert_eq!(
+            serde_urlencoded::from_str::<AuthValues>(
+                "type=username-password&username=a&password=b"
+            )
+            .unwrap(),
+            AuthValues::UsernamePassword {
+                username: "a".to_string(),
+                password: "b".to_string(),
+            }
+        );
+        assert_eq!(
+            serde_urlencoded::from_str::<AuthValues>("type=poll").unwrap(),
+            AuthValues::Poll
+        );
+        assert!(serde_urlencoded::from_str::<AuthValues>("type=telepathy").is_err());
     }
 }

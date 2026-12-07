@@ -29,7 +29,8 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_auth::NonTunnelRequestAuthorized;
-use moosicbox_music_api::{MusicApis, models::AudioQualityTier};
+use moosicbox_media_api::MediaApis;
+use moosicbox_music_api::models::AudioQualityTier;
 use moosicbox_music_models::{
     ApiSource,
     id::{Id, parse_id_ranges},
@@ -198,8 +199,9 @@ impl From<DownloadError> for actix_web::Error {
 pub async fn download_endpoint(
     query: web::Query<DownloadQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<Value>> {
+    let music_apis = media_apis.music_apis();
     let download_path = get_download_path(&db, query.location_id).await?;
 
     let api_source = match query.source.as_str() {
@@ -311,8 +313,9 @@ pub struct RetryDownloadQuery {
 pub async fn retry_download_endpoint(
     query: web::Query<RetryDownloadQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<Json<Value>> {
+    let music_apis = media_apis.music_apis();
     let tasks = get_download_tasks(&db)
         .await
         .map_err(ErrorInternalServerError)?;

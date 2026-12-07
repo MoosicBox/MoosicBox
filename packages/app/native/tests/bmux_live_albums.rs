@@ -613,13 +613,15 @@ fn live_albums_load_while_websocket_is_connecting_or_reconnecting() {
                 let api: std::sync::Arc<Box<dyn moosicbox_music_api::MusicApi>> =
                     std::sync::Arc::new(Box::new(moosicbox_music_api::CachedMusicApi::new(
                         moosicbox_remote_library::RemoteLibraryMusicApi::new(
-                            endpoint.clone(), source.clone(), "master".into(),
+                            endpoint.clone(), source, "master".into(),
                         ),
                     )));
-                (source, api)
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        moosicbox_app_state::REMOTE_MUSIC_APIS.upsert("master".into(), std::sync::Arc::new(apis));
+                api
+            });
+        moosicbox_app_state::REMOTE_MEDIA_APIS.upsert(
+            "master".into(),
+            moosicbox_media_api::MediaApis::from_apis(apis, []),
+        );
         moosicbox_app_native::STATE_LOCK.set(state.clone()).unwrap();
         let router = moosicbox_app_native::init();
         fn has_album_link(node: &Container) -> bool {

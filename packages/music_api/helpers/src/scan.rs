@@ -3,7 +3,8 @@
 //! This module provides functions for enabling, checking, and performing
 //! music library scans for different music API sources.
 
-use moosicbox_music_api::{MusicApi, SourceToMusicApi as _, profiles::PROFILES};
+use moosicbox_media_api::profiles::PROFILES;
+use moosicbox_music_api::MusicApi;
 use switchy::database::profiles::LibraryDatabase;
 
 /// Enables scanning for the music API's source in the library database.
@@ -75,7 +76,7 @@ pub async fn scan_enabled(
 /// # Panics
 ///
 /// * Panics if the hard-coded `master` profile is missing from
-///   [`moosicbox_music_api::profiles::PROFILES`].
+///   [`moosicbox_media_api::profiles::PROFILES`].
 pub async fn scan(
     music_api: &dyn MusicApi,
     db: &LibraryDatabase,
@@ -90,11 +91,15 @@ pub async fn scan(
 
     let source = music_api.source();
 
-    let music_api = PROFILES.get(PROFILE).unwrap().get(source).ok_or_else(|| {
-        moosicbox_music_api::Error::Other(Box::new(moosicbox_music_api::Error::MusicApiNotFound(
-            source.clone(),
-        )))
-    })?;
+    let music_api = PROFILES
+        .get(PROFILE)
+        .unwrap()
+        .music(source)
+        .ok_or_else(|| {
+            moosicbox_music_api::Error::Other(Box::new(
+                moosicbox_music_api::Error::MusicApiNotFound(source.clone()),
+            ))
+        })?;
 
     let scanner = moosicbox_scan::Scanner::from_origin(db, source.into())
         .await

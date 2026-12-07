@@ -5,9 +5,8 @@ A unified API abstraction layer for music services in the MoosicBox ecosystem. T
 ## Features
 
 - **MusicApi Trait**: Common async trait defining operations for music services (artists, albums, tracks)
-- **Authentication Management**: Flexible authentication system with poll and username/password support
+- **Authentication**: Sources sign in through `moosicbox_api_auth`
 - **Caching Support**: Built-in `CachedMusicApi` wrapper with cascade delete options
-- **Profile Integration**: Multi-profile support for different user configurations
 - **Pagination Support**: Efficient handling of large result sets using `moosicbox_paging`
 - **Async/Await Support**: Non-blocking operations using async/await
 - **Error Handling**: Comprehensive error types with detailed context
@@ -18,7 +17,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-moosicbox_music_api = "0.1.4"
+moosicbox_music_api = "0.5.0"
 ```
 
 ## Usage
@@ -89,44 +88,9 @@ if api.supports_search() {
 
 ### Authentication
 
-```rust
-use moosicbox_music_api::auth::{ApiAuth, Auth};
-
-// Using username/password authentication (requires auth-username-password feature)
-#[cfg(feature = "auth-username-password")]
-{
-    use moosicbox_music_api::auth::username_password::UsernamePasswordAuth;
-
-    let username_auth = UsernamePasswordAuth::builder()
-        .with_handler(|username, password| async move {
-            // Implement your authentication logic
-            Ok(true)
-        })
-        .build()?;
-
-    let api_auth = ApiAuth::builder()
-        .with_auth(username_auth)
-        .build();
-
-    let logged_in = api_auth.attempt_login(|auth| async move {
-        // Perform login with the auth
-        Ok(true)
-    }).await?;
-}
-
-// Using poll-based authentication (requires auth-poll feature)
-#[cfg(feature = "auth-poll")]
-{
-    use moosicbox_music_api::auth::poll::PollAuth;
-
-    let poll_auth = PollAuth::new()
-        .with_timeout_secs(120);
-
-    let api_auth = ApiAuth::builder()
-        .with_auth(poll_auth)
-        .build();
-}
-```
+A source's sign-in comes from `moosicbox_api_auth` (shared with video
+sources): `MusicApi::auth` returns its `ApiAuth`, built from a poll,
+username/password, or secret form `Auth` kind.
 
 ### Working with Pagination
 
@@ -236,11 +200,11 @@ pub struct CachedMusicApi<T: MusicApi> {
 ### Feature Flags
 
 - `default`: Includes `all-auth`, `api`, and `openapi` features
-- `api`: Enable Actix Web integration for profile-based API request extraction
+- `api`: Enable the API features of the models
 - `openapi`: Enable OpenAPI documentation generation (delegates to models)
-- `all-auth`: Enables both `auth-poll` and `auth-username-password`
-- `auth-poll`: Enable polling-based authentication support
-- `auth-username-password`: Enable username/password authentication support
+- `all-auth`: Enables `auth-poll`, `auth-secret`, and `auth-username-password`
+- `auth-poll`, `auth-secret`, `auth-username-password`: Enable that
+  `moosicbox_api_auth` kind
 - `models-api-search`: Enable search API models (delegates to `moosicbox_music_api_models`)
 - `models-search`: Enable search models (delegates to `moosicbox_music_api_models`)
 - `fail-on-warnings`: Treat warnings as errors (development feature)
@@ -294,24 +258,9 @@ for api in &apis {
 
 ## Profile Integration
 
-The `profiles` module provides multi-profile support with the `MusicApisProfiles` type:
-
-```rust
-use moosicbox_music_api::profiles::PROFILES;
-
-// Add APIs for a profile
-PROFILES.add("my-profile".to_string(), music_apis_map);
-
-// Get APIs for a profile
-if let Some(apis) = PROFILES.get("my-profile") {
-    // Use the APIs
-}
-
-// List all profile names
-let profile_names = PROFILES.names();
-```
-
-When the `api` feature is enabled, `MusicApis` can be extracted from Actix Web requests based on the profile header.
+Each profile's sources, music and video alike, are kept in
+`moosicbox_media_api::profiles::PROFILES` as `MediaApis`;
+`MediaApis::music_apis` gives the music APIs as `MusicApis`.
 
 ## Caching
 

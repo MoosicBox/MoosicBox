@@ -16,7 +16,8 @@ use actix_web::{
 };
 use moosicbox_auth::NonTunnelRequestAuthorized;
 use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_music_api::{MusicApis, SourceToMusicApi as _};
+use moosicbox_media_api::MediaApis;
+use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_api_models::{AlbumsRequest, search::api::ApiSearchResultsResponse};
 use moosicbox_music_models::{
     AlbumSort, ApiSource, Track, api::ApiAlbum, id::parse_integer_ranges_to_ids,
@@ -1359,9 +1360,10 @@ pub struct ClearLibraryQuery {
 pub async fn clear_library_endpoint(
     query: web::Query<ClearLibraryQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
+    let music_apis = media_apis.music_apis();
     if !query.confirm {
         return Err(ErrorBadRequest(
             "The library can't be brought back, only scanned again; send confirm=true to clear it",
@@ -1646,9 +1648,10 @@ pub struct RemoveItemQuery {
 pub async fn remove_item_endpoint(
     query: web::Query<RemoveItemQuery>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
     not_tunnel: Option<NonTunnelRequestAuthorized>,
 ) -> Result<Json<ApiRemovedItems>> {
+    let music_apis = media_apis.music_apis();
     if !query.confirm {
         return Err(ErrorBadRequest(
             "Scanning won't bring it back; send confirm=true to remove it",
@@ -1761,7 +1764,7 @@ pub async fn include_file_endpoint(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::sync::Arc;
 
     use actix_web::{App, http::StatusCode, test};
     use moosicbox_schema::get_sqlite_library_migrations;
@@ -1783,7 +1786,8 @@ mod tests {
             .run(&**database)
             .await
             .unwrap();
-        moosicbox_music_api::profiles::PROFILES.add(name.to_string(), Arc::new(BTreeMap::new()));
+        moosicbox_media_api::profiles::PROFILES
+            .add(name.to_string(), moosicbox_media_api::MediaApis::new());
         PROFILES.add_fetch(name, database)
     }
 
@@ -1894,7 +1898,7 @@ mod tests {
         assert_eq!(count(&db, "liked_tracks").await, 1);
 
         PROFILES.remove(PROFILE);
-        moosicbox_music_api::profiles::PROFILES.remove(PROFILE);
+        moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
     }
 
     #[actix_web::test]
@@ -2026,7 +2030,7 @@ mod tests {
         );
 
         PROFILES.remove(PROFILE);
-        moosicbox_music_api::profiles::PROFILES.remove(PROFILE);
+        moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
     }
 
     #[actix_web::test]
@@ -2074,6 +2078,6 @@ mod tests {
         assert_eq!(count(&db, "excluded_files").await, 0);
 
         PROFILES.remove(PROFILE);
-        moosicbox_music_api::profiles::PROFILES.remove(PROFILE);
+        moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
     }
 }

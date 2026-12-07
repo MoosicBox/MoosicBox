@@ -1,0 +1,72 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools", "multimedia", "network-programming"]
+description = "MoosicBox media API HTTP API package"
+edition     = { workspace = true }
+keywords    = ["api", "auth", "media", "search", "video"]
+license     = { workspace = true }
+name        = "moosicbox_media_api_api"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+moosicbox_api_auth     = { workspace = true }
+moosicbox_media_api    = { workspace = true }
+moosicbox_music_api    = { workspace = true }
+moosicbox_music_models = { workspace = true }
+moosicbox_paging       = { workspace = true }
+
+# API Dependencies
+actix-web = { workspace = true, optional = true }
+futures   = { workspace = true, optional = true }
+utoipa    = { workspace = true, optional = true }
+
+log   = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+actix-web              = { workspace = true, features = ["macros"] }
+moosicbox_media_api    = { workspace = true, features = ["test-utils"] }
+moosicbox_profiles     = { workspace = true }
+moosicbox_video_models = { workspace = true }
+pretty_assertions      = { workspace = true }
+serde_json             = { workspace = true, features = ["std"] }
+serde_urlencoded       = { workspace = true }
+test-log               = { workspace = true }
+
+[features]
+default = ["all-auth", "api", "openapi"]
+
+fail-on-warnings = [
+    "moosicbox_api_auth/fail-on-warnings",
+    "moosicbox_media_api/fail-on-warnings",
+    "moosicbox_music_api/fail-on-warnings",
+    "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_paging/fail-on-warnings",
+]
+
+openapi = [
+    "dep:utoipa",
+    "moosicbox_media_api/openapi",
+    "moosicbox_music_api/openapi",
+    "moosicbox_music_models/openapi",
+    "moosicbox_paging/openapi",
+]
+
+api = [
+    "dep:actix-web",
+    "dep:futures",
+    "moosicbox_media_api/api",
+    "moosicbox_music_api/api",
+    "moosicbox_music_models/api",
+]
+
+_auth                  = []
+all-auth               = ["auth-poll", "auth-secret", "auth-username-password"]
+auth-poll              = ["_auth", "moosicbox_api_auth/auth-poll"]
+auth-secret            = ["_auth", "moosicbox_api_auth/auth-secret"]
+auth-username-password = ["_auth", "moosicbox_api_auth/auth-username-password"]

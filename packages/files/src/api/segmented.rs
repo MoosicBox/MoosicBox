@@ -10,6 +10,7 @@ use actix_web::{
     route,
     web::{self, Bytes},
 };
+use moosicbox_media_api::MediaApis;
 use moosicbox_music_api::{
     MusicApis,
     models::{AudioQualityTier, MediaStreamSource},
@@ -316,8 +317,9 @@ pub async fn hls_master_playlist_endpoint(
 pub async fn hls_media_playlist_endpoint(
     req: HttpRequest,
     query: web::Query<SegmentedTrackQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let source = query.source(music_apis);
     serve(&req, &query, Resource::HlsMediaPlaylist, source).await
 }
@@ -352,8 +354,9 @@ pub async fn hls_media_playlist_endpoint(
 pub async fn dash_manifest_endpoint(
     req: HttpRequest,
     query: web::Query<SegmentedTrackQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let source = query.source(music_apis);
     serve(&req, &query, Resource::DashManifest, source).await
 }
@@ -390,8 +393,9 @@ pub async fn dash_manifest_endpoint(
 pub async fn init_segment_endpoint(
     req: HttpRequest,
     query: web::Query<SegmentedTrackQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let source = query.source(music_apis);
     serve(&req, &query, Resource::InitSegment, source).await
 }
@@ -436,8 +440,9 @@ pub async fn media_segment_endpoint(
     req: HttpRequest,
     path: web::Path<(String, u64)>,
     query: web::Query<SegmentedTrackQuery>,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<HttpResponse> {
+    let music_apis = media_apis.music_apis();
     let (_, number) = path.into_inner();
     let source = query.source(music_apis);
     serve(&req, &query, Resource::MediaSegment(number), source).await

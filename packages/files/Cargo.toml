@@ -24,6 +24,7 @@ moosicbox_audio_pipeline = { workspace = true, optional = true, features = [
 moosicbox_config = { workspace = true, optional = true }
 moosicbox_dash = { workspace = true, features = ["std"], optional = true }
 moosicbox_image = { workspace = true, optional = true }
+moosicbox_media_api = { workspace = true, optional = true }
 moosicbox_music_api = { workspace = true, optional = true }
 moosicbox_music_models = { workspace = true, optional = true, features = [
     "db",
@@ -100,6 +101,7 @@ fail-on-warnings = [
     "moosicbox_config?/fail-on-warnings",
     "moosicbox_dash?/fail-on-warnings",
     "moosicbox_image?/fail-on-warnings",
+    "moosicbox_media_api?/fail-on-warnings",
     "moosicbox_music_api?/fail-on-warnings",
     "moosicbox_music_models?/fail-on-warnings",
     "moosicbox_parsing_utils?/fail-on-warnings",
@@ -122,6 +124,7 @@ api = [
     "dep:moosicbox_audio_decoder",
     "files",
     "moosicbox_config?/api",
+    "moosicbox_media_api?/api",
     "moosicbox_music_api?/api",
     "moosicbox_music_models?/api",
     "range",
@@ -135,6 +138,7 @@ files = [
     "dep:moosicbox_audio_pipeline",
     "dep:moosicbox_config",
     "dep:moosicbox_dash",
+    "dep:moosicbox_media_api",
     "dep:moosicbox_music_api",
     "dep:moosicbox_music_models",
     "dep:moosicbox_parsing_utils",
@@ -149,6 +153,7 @@ files = [
 openapi = [
     "dep:utoipa",
     "moosicbox_config?/openapi",
+    "moosicbox_media_api?/openapi",
     "moosicbox_music_api?/openapi",
     "moosicbox_music_models?/openapi",
 ]

@@ -2,7 +2,7 @@
 #![cfg(feature = "api")]
 //! `GET /music-api/lyrics`: a track's lyrics from its source.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use actix_web::{App, http::StatusCode, test};
 use moosicbox_menu_models::AlbumVersion;
@@ -164,9 +164,9 @@ fn register() {
     // The server knows the library's source from the start
     let _ = ApiSource::register_library();
     let api: Arc<Box<dyn MusicApi>> = Arc::new(Box::new(LyricsMusicApi { source: source() }));
-    moosicbox_music_api::profiles::PROFILES.upsert(
+    moosicbox_media_api::profiles::PROFILES.upsert(
         PROFILE.to_string(),
-        Arc::new(BTreeMap::from([(source(), api)])),
+        moosicbox_media_api::MediaApis::from_apis([api], []),
     );
     moosicbox_profiles::PROFILES.add(PROFILE.to_string());
 }

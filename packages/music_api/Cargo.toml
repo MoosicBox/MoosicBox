@@ -19,14 +19,9 @@ moosicbox_menu_models      = { workspace = true }
 moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models     = { workspace = true }
 moosicbox_paging           = { workspace = true }
-moosicbox_profiles         = { workspace = true }
 switchy_async              = { workspace = true, features = ["sync"] }
 
-# API Dependencies
-actix-web = { workspace = true, optional = true }
-
 async-trait = { workspace = true }
-futures     = { workspace = true }
 thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
@@ -43,7 +38,6 @@ fail-on-warnings = [
     "moosicbox_music_api_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
-    "moosicbox_profiles/fail-on-warnings",
     "switchy_async/fail-on-warnings",
 ]
 
@@ -55,11 +49,9 @@ openapi = [
 ]
 
 api = [
-    "dep:actix-web",
     "moosicbox_menu_models/api",
     "moosicbox_music_api_models/api",
     "moosicbox_music_models/api",
-    "moosicbox_profiles/api",
 ]
 
 all-auth               = ["auth-poll", "auth-secret", "auth-username-password"]

@@ -1,15 +1,16 @@
 //! Profile management event handling and initialization.
 //!
 //! This module handles profile lifecycle events including creating and removing profiles,
-//! initializing profile-specific databases, and setting up music API instances for each
-//! profile's enabled services (Library, Tidal, Qobuz).
+//! initializing profile-specific databases, and registering each profile's media APIs
+//! (Library, Tidal, Qobuz) in `moosicbox_media_api::profiles::PROFILES`.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use moosicbox_config::AppType;
 use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_music_api::MusicApi;
-use moosicbox_music_models::ApiSource;
+use moosicbox_media_api::MediaApis;
+#[cfg(any(feature = "library", feature = "qobuz", feature = "tidal"))]
+use moosicbox_music_api::MusicApi as _;
 use moosicbox_profiles::events::{
     BoxErrorSend, on_profiles_updated_event, trigger_profiles_updated_event,
 };
@@ -95,37 +96,28 @@ async fn add_profile(
         moosicbox_library_music_api::LibraryMusicApi::new(library_database.clone());
 
     #[allow(unused_mut)]
-    let mut apis_map: BTreeMap<ApiSource, Arc<Box<dyn MusicApi>>> = BTreeMap::new();
+    let mut media_apis = MediaApis::new();
     #[cfg(feature = "library")]
-    apis_map.insert(
-        ApiSource::library(),
-        Arc::new(Box::new(library_music_api.cached())),
-    );
+    media_apis.add_music(Arc::new(Box::new(library_music_api.cached())));
     #[cfg(feature = "tidal")]
-    apis_map.insert(
-        moosicbox_tidal::API_SOURCE.clone(),
-        Arc::new(Box::new(
-            #[allow(clippy::redundant_clone)]
-            moosicbox_tidal::TidalMusicApi::builder()
-                .with_db(library_database.clone())
-                .build()
-                .await?
-                .cached(),
-        )),
-    );
+    media_apis.add_music(Arc::new(Box::new(
+        #[allow(clippy::redundant_clone)]
+        moosicbox_tidal::TidalMusicApi::builder()
+            .with_db(library_database.clone())
+            .build()
+            .await?
+            .cached(),
+    )));
     #[cfg(feature = "qobuz")]
-    apis_map.insert(
-        moosicbox_qobuz::API_SOURCE.clone(),
-        Arc::new(Box::new(
-            #[allow(clippy::redundant_clone)]
-            moosicbox_qobuz::QobuzMusicApi::builder()
-                .with_db(library_database.clone())
-                .build()
-                .await?
-                .cached(),
-        )),
-    );
-    moosicbox_music_api::profiles::PROFILES.add(profile.to_string(), Arc::new(apis_map));
+    media_apis.add_music(Arc::new(Box::new(
+        #[allow(clippy::redundant_clone)]
+        moosicbox_qobuz::QobuzMusicApi::builder()
+            .with_db(library_database.clone())
+            .build()
+            .await?
+            .cached(),
+    )));
+    moosicbox_media_api::profiles::PROFILES.add(profile.to_string(), media_apis);
 
     #[cfg(feature = "library")]
     moosicbox_library_music_api::profiles::PROFILES.add(profile.to_string(), library_database);
@@ -152,7 +144,7 @@ async fn remove_profile(
     #[cfg(feature = "scan")]
     moosicbox_scan::watch::stop(profile);
     switchy_database::profiles::PROFILES.remove(profile);
-    moosicbox_music_api::profiles::PROFILES.remove(profile);
+    moosicbox_media_api::profiles::PROFILES.remove(profile);
     #[cfg(feature = "library")]
     moosicbox_library_music_api::profiles::PROFILES.remove(profile);
 

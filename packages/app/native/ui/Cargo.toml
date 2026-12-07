@@ -24,7 +24,7 @@ hyperchad = { workspace = true, features = [
     "template",
     "transformer",
 ] }
-moosicbox_app_models = { workspace = true, features = ["music-api-api"] }
+moosicbox_app_models = { workspace = true, features = ["media-api-api"] }
 moosicbox_auth_models = { workspace = true }
 moosicbox_audio_pipeline_models = { workspace = true }
 moosicbox_audio_zone_models = { workspace = true }
