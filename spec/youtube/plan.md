@@ -8,12 +8,24 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 10 and 12 complete,
-Phase 11 implemented and its anonymous manual run re-verified (2026-12-07); only
-the cookies-mode part of its manual check remains, which needs a signed-in
-account's cookies
+Phases 13–17 ("Seamless Sign-In") make signing in close to one click and
+keep the session alive: a phone sign-in (the TV device flow, shown as a QR
+code and the code) leads the settings, with the `TVHTML5` client taking a
+token `WEB` refuses; browsers signed in to YouTube are found on the server's
+computer or the app's and used with one click; rotated cookies are saved back
+and a dead session flips the profile to "needs reconnect", shown as a banner
+in the app. Google rejects its sign-in page in a webview (Phase 16), so no
+embedded sign-in window ships.
 
-**Completion Estimate:** ~98% complete
+**Current Status:** 🟡 **In Progress** - Phases 0 through 10, 12, 13, 15, and
+16 complete (16 rejected the webview, as S3 allows); Phases 11, 14, and 17
+implemented and audited end to end (2026-12-07, "Seamless Sign-In Audit"
+below). What remains are manual checks that need a real Google account: the
+cookies-mode part of Phase 11's, approving a phone sign-in (Phases 14 and
+17), and using a browser signed in to YouTube (Phase 17)
+
+**Completion Estimate:** ~97% complete (code complete; the manual sign-in
+checks wait for the user)
 
 ## Status Legend
 
@@ -2973,6 +2985,83 @@ Found and fixed in the audit:
   run in three (`packages/youtube/src/extract/ytdlp/runner.rs`
   `ProcessYtDlpRunner::spawn`; test
   `the_real_runner_waits_out_a_program_still_open_for_writing`).
+
+## Seamless Sign-In Audit (2026-12-07)
+
+Phases 13–17 were checked end to end against S1–S5 after rebasing onto
+`origin/master` (no merge commits). Every checked box has its proof in the
+code; the only unchecked boxes are the manual sign-ins that need a real
+Google account (Phases 11, 14, and 17).
+
+Run live, a debug `moosicbox_server` (sqlite, a scratch `HOME`, yt-dlp
+2026.11.23 from `nix develop`):
+
+- S1: `POST /youtube/auth/device` from an anonymous profile answered
+  `deviceSignIn: WAITING` with `https://www.google.com/device?user_code=…`
+  and the code; `GET /youtube/auth` kept answering it while the server
+  polled Google; starting again replaced the code; 15 minutes later
+  (`OAUTH_SIGN_IN_TIMEOUT`) `deviceSignIn` was gone and the profile still
+  anonymous, with nothing logged but the start.
+- S2: `GET /youtube/auth/detected-browsers` from `127.0.0.1` listed two
+  made-up Firefox profiles through the real yt-dlp (one with a made-up
+  session: `SIGNED_OUT`/`REJECTED` by YouTube's account menu; one without:
+  `NO_SESSION`), and both browser routes answered `403` from the LAN address.
+- S4: `POST /youtube/auth/cookies` with a signed-out jar answered `400`
+  ("no unexpired SAPISID cookie"); with a made-up session it signed in and
+  answered `NEEDS_RECONNECT`/`SIGNED_OUT` at once, as did
+  `GET /youtube/status`. Search
+  (`/media-api/search?apiSource=Youtube`) and play (`/files/media`, a
+  `206` of WebM) still worked with that dead jar, as the banner says.
+- No cookie value appeared in the server's log or log files, the profile
+  database (sealed), or a stray temporary file; no device code or token was
+  logged.
+- S5 and the UI states: `run-visual-suite 'seeded-youtube-*'
+  seeded-settings settings-disconnected` (run `audit-final`): all 9 pass
+  against the committed baselines (the optional explainer first, the phone
+  sign-in's QR code and code, detected browsers, the signed-in account,
+  the reconnect banner and notice, and the Advanced disclosure).
+
+Found and fixed:
+
+- Anonymous play failed for some videos (live: `dQw4w9WgXcQ`): googlevideo
+  now refuses a fresh URL of some formats with `403` until yt-dlp's
+  `available_at` (4 to 14 s after the extraction), so the first request and
+  the re-extraction's retry were both refused and the video was reported as
+  needing a newer extractor. Not caused by these phases (`origin/master`
+  ignores `available_at` too), but it broke the "play works without an
+  account" promise S5 makes. `ExtractedFormat::available_at` (models
+  `extract.rs`, read by `extract/ytdlp/json.rs`), and the provider answers a
+  stream once its URL works (`provider/stream.rs` `availability_wait`, at
+  most 30 s; `provider/mod.rs` `selected_source`). Tests:
+  `json.rs` `formats_say_when_their_urls_start_working`, `stream.rs`
+  `a_format_waits_until_its_url_starts_working`, `tests/video_api.rs`
+  `a_stream_is_answered_once_its_url_works`. Live afterwards: both videos
+  that failed played (`206`), and `live_smoke` (3) passes.
+
+Verification: `cargo fmt --all -- --check` and `cargo clippy --all-targets
+-- -D warnings` (workspace, inside `nix develop`) pass; also
+`moosicbox_youtube`/`_models` with `--no-default-features`, `db`, `ytdlp`,
+and `--all-features`; Tauri `cargo check -p moosicbox_app` in
+`nix develop .#tauri-hyperchad-vanilla-js`. Tests, each package on its own
+with `LD_LIBRARY_PATH` unset: `moosicbox_youtube` 373 (18 ignored live),
+`moosicbox_youtube_models` 66, `switchy_http` 35, `moosicbox_ws` 70,
+`moosicbox_api_auth` 74, `moosicbox_schema` 46, `moosicbox_app_native_ui`
+283, `moosicbox_app_native` 91, `moosicbox_server` 30,
+`hyperchad_transformer` 546, `hyperchad_renderer_egui` 294. Live (ignored)
+tests: `auth_live` 5 (all but the manual device flow), `detect_live` 2,
+`ytdlp_live` 3, `live_smoke` 3.
+
+Still manual (needs the user and a Google account):
+
+- Phase 14 / 17 phone sign-in: `nix develop -c cargo test -p
+  moosicbox_youtube --test auth_live -- --ignored --nocapture
+  live_device_flow` and approve the printed code; or in the app, Settings →
+  YouTube → "Sign in with your phone".
+- Phase 17 detected browser: sign in to youtube.com in Firefox or Chromium
+  on the server's computer, then Settings → YouTube → "Find signed-in
+  browsers" → "Use … from …".
+- Phase 11 cookies mode: with a signed-in session, liked videos,
+  subscriptions, and playlists sync.
 
 ## Success Criteria
 
