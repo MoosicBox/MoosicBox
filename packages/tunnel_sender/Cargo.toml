@@ -55,6 +55,8 @@ tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
 futures-util              = { workspace = true }
+moosicbox_media_api       = { workspace = true, features = ["test-utils"] }
+moosicbox_video_models    = { workspace = true }
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }
 pretty_assertions         = { workspace = true }
 switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }

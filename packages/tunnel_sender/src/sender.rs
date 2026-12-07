@@ -1995,6 +1995,10 @@ impl TunnelSender {
 
 #[cfg(test)]
 mod tests {
+    use moosicbox_media_api::{MediaApis, test_utils::FakeVideoApi};
+    use moosicbox_music_api::models::{MediaRef, MediaStreamSource, StreamFormat};
+    use moosicbox_video_models::{ChannelRef, Video, VideoSource};
+
     use super::*;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
@@ -2652,5 +2656,135 @@ mod tests {
             assert_eq!(buf.len(), 0);
             assert_eq!(overflow_buf.len(), 0);
         }
+    }
+
+    const TUNNEL_MEDIA_PROFILE: &str = "tunnel_media";
+
+    /// The responses queued in `rx`, as the tunnel server reads them.
+    fn responses(rx: &mut TestReceiver) -> Vec<moosicbox_tunnel::TunnelResponse> {
+        queued(rx)
+            .into_iter()
+            .filter_map(|message| match message {
+                TunnelResponseMessage::Packet(packet) => match packet.message {
+                    Message::Binary(bytes) => {
+                        Some(moosicbox_tunnel::TunnelResponse::try_from(bytes).unwrap())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The status and body of request `request_id`'s response.
+    fn response(responses: &[moosicbox_tunnel::TunnelResponse], request_id: u64) -> (u16, Vec<u8>) {
+        let packets = responses
+            .iter()
+            .filter(|response| response.request_id == request_id)
+            .collect::<Vec<_>>();
+        let status = packets
+            .iter()
+            .find_map(|packet| packet.status)
+            .expect("a status");
+        let body = packets
+            .iter()
+            .flat_map(|packet| packet.bytes.to_vec())
+            .collect();
+        (status, body)
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn media_items_are_served_through_the_tunnel() {
+        let tube = ApiSource::register("TunnelTube", "Tunnel Tube");
+        let file =
+            std::env::temp_dir().join(format!("moosicbox_tunnel_media_{}.bin", std::process::id()));
+        std::fs::write(&file, b"the video's bytes").unwrap();
+        let apis = MediaApis::from_apis(
+            [],
+            [FakeVideoApi::new(tube.clone())
+                .with_videos(vec![Video {
+                    id: Id::String("v1".to_string()),
+                    title: "A video".to_string(),
+                    channel: Some(ChannelRef {
+                        id: Id::String("c".to_string()),
+                        name: "The Channel".to_string(),
+                    }),
+                    source: VideoSource::Api(tube.clone()),
+                    api_source: tube.clone(),
+                    ..Video::default()
+                }])
+                .with_streams(
+                    "v1",
+                    vec![MediaStreamSource::LocalFilePath {
+                        path: file.to_string_lossy().to_string(),
+                        format: StreamFormat::unknown_audio(),
+                        media: MediaRef::video("v1", tube),
+                    }],
+                )
+                .boxed()],
+        );
+        moosicbox_media_api::profiles::PROFILES.upsert(TUNNEL_MEDIA_PROFILE.to_string(), apis);
+        let (sender, _handle) = TunnelSender::with_target(None, config_db().await);
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        sender.sender.write().unwrap().replace(tx);
+        let request = |request_id, path: &str, query| {
+            sender.tunnel_request(
+                8080,
+                request_id,
+                Method::Get,
+                path.to_string(),
+                query,
+                None,
+                None,
+                Some(TUNNEL_MEDIA_PROFILE.to_string()),
+                TunnelEncoding::Binary,
+            )
+        };
+
+        request(
+            1,
+            "files/media/info",
+            serde_json::json!({"type": "VIDEO", "id": "v1", "source": "TunnelTube"}),
+        )
+        .await
+        .unwrap();
+        request(
+            2,
+            "files/media",
+            serde_json::json!({"type": "VIDEO", "id": "v1", "source": "TunnelTube"}),
+        )
+        .await
+        .unwrap();
+        request(
+            3,
+            "files/media",
+            serde_json::json!({"type": "VIDEO", "id": "nope", "source": "TunnelTube"}),
+        )
+        .await
+        .unwrap();
+        let unknown = request(
+            4,
+            "files/media",
+            serde_json::json!({"type": "VIDEO", "id": "v1", "source": "Nowhere"}),
+        )
+        .await;
+
+        let responses = responses(&mut rx);
+        let (status, body) = response(&responses, 1);
+        assert_eq!(status, 200);
+        let info: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(info["title"], "A video");
+        assert_eq!(info["subtitle"], "The Channel");
+        assert_eq!(info["media"]["kind"], "VIDEO");
+        assert_eq!(
+            response(&responses, 2),
+            (200, b"the video's bytes".to_vec())
+        );
+        assert_eq!(response(&responses, 3).0, 404);
+        assert!(
+            matches!(unknown, Err(TunnelRequestError::BadRequest(ref error)) if error.contains("Nowhere")),
+            "{unknown:?}"
+        );
+        std::fs::remove_file(file).unwrap();
     }
 }

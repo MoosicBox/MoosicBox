@@ -12620,6 +12620,7 @@ dependencies = [
  "moosicbox_music_models",
  "moosicbox_schema",
  "moosicbox_tunnel",
+ "moosicbox_video_models",
  "moosicbox_ws",
  "pretty_assertions",
  "regex",
