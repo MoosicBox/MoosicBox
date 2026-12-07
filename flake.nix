@@ -900,6 +900,11 @@
 
         };
 
+        # The yt-dlp the server package and devShells use, on its own: the
+        # nightly YouTube live tests put it on the PATH
+        # (.github/workflows/youtube-live.yml).
+        packages.yt-dlp = ytDlp;
+
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "moosicbox";
           version = "0.1.0";

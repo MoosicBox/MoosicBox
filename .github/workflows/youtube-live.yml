@@ -1,0 +1,97 @@
+name: YouTube live
+
+# The YouTube provider's ignored live tests against the real YouTube
+# (spec/youtube Phase 12): InnerTube search and browse, yt-dlp extraction and
+# managed installs, the OAuth endpoints and browser-cookie export, and the
+# smoke tests that search, browse a channel, and play a video through
+# `/files/media` (the first 10 s decoded, then byte and time seeks).
+#
+# YouTube changes without notice and often asks data-center addresses to prove
+# they aren't bots, so this job is allowed to fail: a failure is a prompt to
+# look (see packages/youtube/README.md#troubleshooting), not a broken build.
+# Two yt-dlp builds run: the one the flake pins (what the server package and
+# devShells ship) and the latest release (whether bumping the pin would help).
+
+on:
+    schedule:
+        - cron: "23 5 * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}
+    cancel-in-progress: true
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    live:
+        name: Live tests (${{ matrix.ytdlp }} yt-dlp)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        # Allowed to fail: YouTube, not this repository, decides the outcome.
+        continue-on-error: true
+
+        strategy:
+            fail-fast: false
+            matrix:
+                ytdlp: [flake, latest]
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: youtube-live
+
+            - uses: cachix/install-nix-action@v31
+              if: matrix.ytdlp == 'flake'
+              with:
+                  github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+            # nixpkgs wraps yt-dlp with Deno, the JavaScript runtime it needs
+            # for YouTube's challenges.
+            - name: Put the flake's yt-dlp on PATH
+              if: matrix.ytdlp == 'flake'
+              run: |
+                  nix build .#yt-dlp --out-link "$RUNNER_TEMP/yt-dlp"
+                  echo "$RUNNER_TEMP/yt-dlp/bin" >> "$GITHUB_PATH"
+
+            - uses: denoland/setup-deno@v2
+              if: matrix.ytdlp == 'latest'
+              with:
+                  deno-version: v2.x
+
+            # The `default` extra brings yt-dlp's challenge solver scripts.
+            - name: Install the latest yt-dlp release
+              if: matrix.ytdlp == 'latest'
+              run: pipx install 'yt-dlp[default]'
+
+            - name: yt-dlp version
+              run: yt-dlp --version
+
+            - name: Build the live tests
+              run: >-
+                  cargo test -p moosicbox_youtube --all-features --no-run
+                  --test innertube_live --test ytdlp_live --test auth_live --test live_smoke
+
+            - name: Run the live tests
+              run: >-
+                  cargo test -p moosicbox_youtube --all-features
+                  --test innertube_live --test ytdlp_live --test auth_live --test live_smoke
+                  -- --ignored --test-threads 1
+
+            - name: Summary
+              if: always()
+              run: |
+                  {
+                    echo "### YouTube live (${{ matrix.ytdlp }} yt-dlp $(yt-dlp --version 2>/dev/null || echo missing))"
+                    echo
+                    echo "Outcome: ${{ job.status }}. A bot check (\"Sign in to confirm you're not a bot\") from"
+                    echo "the runner's address is YouTube's answer to data centers, not a regression."
+                  } >> "$GITHUB_STEP_SUMMARY"
