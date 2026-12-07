@@ -1179,6 +1179,11 @@ Recorded in `architecture.md` ("Notes on the types"):
       (`video_pages`, also with `--features bmux`, with every bmux test
       binary passing), moosicbox_app 10, app_state 61 + 5, switchy_http 31 +
       2 (player-linked binaries with `LD_LIBRARY_PATH` unset, as before).
+      Run each package on its own: `video_pages` talks to a real server, so
+      it fails ("EOF while parsing a value") when one `cargo test` also
+      builds `switchy_http` with its default `simulator` feature (for
+      example `-p moosicbox_app_native -p switchy_http`), which unifies the
+      app's HTTP client into the no-op simulator.
 - [x] clippier feature matrix for app crates passes
       Every feature `clippier features` lists for the app crates
       (`moosicbox_app_native_ui`, `moosicbox_app_models`,

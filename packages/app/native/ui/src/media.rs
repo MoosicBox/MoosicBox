@@ -153,8 +153,10 @@ pub fn queue_item(item: &ApiMediaItem, next: bool) -> Action {
     }
 }
 
-/// The query naming `item` for the routes that take one (adding it to a
-/// playlist, liking it): its `source` and its `trackId` or `videoId`.
+/// The query naming `item` by its `source` and its `trackId` or `videoId`.
+///
+/// Adding to a playlist takes it. Liking names an item by `type` and `id`
+/// instead ([`crate::playlists::liked_item_url`]).
 #[must_use]
 pub fn item_query(item: &impl Playable) -> String {
     let media = item.media_ref();
