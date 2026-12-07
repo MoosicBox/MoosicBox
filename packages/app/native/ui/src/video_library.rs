@@ -93,8 +93,8 @@ pub fn video_library_button(
             button
                 id=(button_id)
                 direction=row
+                width=160
                 height=40
-                padding-x=15
                 background=#fff
                 color=#000
                 border-radius=5
@@ -108,8 +108,8 @@ pub fn video_library_button(
             button
                 id=(button_id)
                 direction=row
+                width=160
                 height=40
-                padding-x=15
                 background=#fff
                 color=#000
                 border-radius=5

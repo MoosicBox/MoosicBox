@@ -37,11 +37,11 @@ impl TimeFormat for f64 {
 impl TimeFormat for u64 {
     fn into_formatted(self) -> String {
         let hours = self / 60 / 60;
-        let minutes = self / 60;
+        let minutes = self / 60 % 60;
         let seconds = self % 60;
 
         if hours > 0 {
-            format!("{hours}:{minutes}:{seconds:0>2}")
+            format!("{hours}:{minutes:0>2}:{seconds:0>2}")
         } else {
             format!("{minutes}:{seconds:0>2}")
         }
@@ -452,9 +452,10 @@ mod tests {
 
         #[test_log::test]
         fn test_u64_formats_hours_minutes_seconds() {
-            assert_eq!(3600_u64.into_formatted(), "1:60:00");
-            assert_eq!(3661_u64.into_formatted(), "1:61:01");
-            assert_eq!(7325_u64.into_formatted(), "2:122:05");
+            assert_eq!(3600_u64.into_formatted(), "1:00:00");
+            assert_eq!(3661_u64.into_formatted(), "1:01:01");
+            assert_eq!(5011_u64.into_formatted(), "1:23:31");
+            assert_eq!(7325_u64.into_formatted(), "2:02:05");
         }
 
         #[test_log::test]
