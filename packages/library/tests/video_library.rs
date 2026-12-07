@@ -559,6 +559,12 @@ async fn a_playlist_is_added_with_its_videos_in_order_and_removed_with_its_own_o
     );
     let owner = playlist.owner.clone().unwrap();
     assert_eq!(owner.name, "Channel One");
+    assert!(
+        video_db::is_video_item_saved(&db, VideoItemKind::VideoPlaylist, library_id(&playlist.id))
+            .await
+            .unwrap(),
+        "playlists are always saved"
+    );
     assert_eq!(
         changes(&remote).playlists,
         vec!["add:PL2".to_string(), "add:PL1".to_string()]
@@ -730,10 +736,26 @@ async fn a_channel_is_saved_as_a_subscription_and_stays_for_its_videos_on(db: Li
     // The video's channel is already in the library; adding it saves it, and the
     // source subscribes.
     assert_eq!(listed_channels(&library).await, Vec::<String>::new());
+    let channel_id = library_id(&video.channel.clone().unwrap().id);
+    assert!(
+        !video_db::is_video_item_saved(&db, VideoItemKind::Channel, channel_id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        video_db::is_video_item_saved(&db, VideoItemKind::Video, library_id(&video.id))
+            .await
+            .unwrap()
+    );
     let channel = video::add_channel(&remote, &db, &sid("UC1")).await.unwrap();
     assert_eq!(
         Some(channel.id.clone()),
         video.channel.clone().map(|x| x.id)
+    );
+    assert!(
+        video_db::is_video_item_saved(&db, VideoItemKind::Channel, channel_id)
+            .await
+            .unwrap()
     );
     assert_eq!(changes(&remote).channels, vec!["add:UC1".to_string()]);
     assert_eq!(
@@ -750,7 +772,18 @@ async fn a_channel_is_saved_as_a_subscription_and_stays_for_its_videos_on(db: Li
         changes(&remote).channels,
         vec!["add:UC1".to_string(), "remove:UC1".to_string()]
     );
-    // Its video keeps it.
+    // Its video keeps it, no longer saved.
+    assert!(
+        !video_db::is_video_item_saved(&db, VideoItemKind::Channel, channel_id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !video_db::is_video_item_saved(&db, VideoItemKind::VideoPlaylist, 12_345)
+            .await
+            .unwrap(),
+        "no such playlist"
+    );
     assert_eq!(library.video(&video.id).await.unwrap(), Some(video.clone()));
     assert_eq!(
         library.channel(&channel.id).await.unwrap(),

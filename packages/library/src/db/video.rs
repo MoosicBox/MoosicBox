@@ -840,6 +840,24 @@ pub async fn set_video_item_saved(
         .is_empty())
 }
 
+/// Whether the library `kind` item `id` is saved (added by the user themselves, hidden
+/// or not). Playlists are always saved, so a playlist is saved when it exists.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn is_video_item_saved(
+    db: &LibraryDatabase,
+    kind: VideoItemKind,
+    id: u64,
+) -> Result<bool, DatabaseFetchError> {
+    let mut query = select(kind.table()).columns(&["id"]).where_eq("id", id);
+    if kind != VideoItemKind::VideoPlaylist {
+        query = query.where_eq("saved", 1_i64);
+    }
+    Ok(query.execute_first(&**db).await?.is_some())
+}
+
 /// Whether the library video `id` is in a library playlist.
 ///
 /// # Errors
