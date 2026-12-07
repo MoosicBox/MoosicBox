@@ -128,7 +128,7 @@ pub fn extract_args(
                     "the static PO token has characters yt-dlp can't take".into(),
                 ));
             }
-            if token.contains('+') {
+            if has_po_token_context(token) {
                 youtube.push(format!("po_token={token}"));
             } else {
                 youtube.push(format!("po_token=web.gvs+{token}"));
@@ -156,6 +156,23 @@ pub fn extract_args(
     args.push("--".into());
     args.push(watch_url(video_id).into());
     Ok(args)
+}
+
+/// Whether a static PO token already names its `CLIENT.CONTEXT+` (yt-dlp's
+/// `po_token` form, e.g. `mweb.gvs+TOKEN`). A bare token may itself contain
+/// `+` (standard base64), so only a `client.context` prefix counts.
+fn has_po_token_context(token: &str) -> bool {
+    let is_name = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    token
+        .split_once('+')
+        .and_then(|(prefix, rest)| (!rest.is_empty()).then_some(prefix))
+        .and_then(|prefix| prefix.split_once('.'))
+        .is_some_and(|(client, context)| is_name(client) && is_name(context))
 }
 
 /// The cookies of one run: a private temporary file, removed when this is
@@ -437,6 +454,22 @@ mod tests {
                 "firefox:default",
                 "--extractor-args",
                 "youtube:po_token=web.gvs+TOKEN",
+                "--",
+                "https://www.youtube.com/watch?v=SkVqJ1SGeL0",
+            ]
+        );
+
+        // A bare standard-base64 token with `+` in it still gets the context.
+        let base64 = ExtractContext {
+            po_token: PoTokenConfig::Static("Mn+aB/c=".into()),
+            ..ExtractContext::default()
+        };
+        let args = extract_args("SkVqJ1SGeL0", &base64, CookieArg::None).unwrap();
+        assert_eq!(
+            strings(&args)[4..],
+            [
+                "--extractor-args",
+                "youtube:po_token=web.gvs+Mn+aB/c=",
                 "--",
                 "https://www.youtube.com/watch?v=SkVqJ1SGeL0",
             ]

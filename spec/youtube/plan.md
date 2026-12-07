@@ -607,6 +607,11 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       `youtubepot-bgutilhttp:base_url=…` for a provider URL; the id goes as a
       watch URL after `--`. The temp file is created 0600 by `tempfile` and
       dropped right after the run, whatever its outcome.
+    - PROOF (verification follow-up): a bare static token was treated as
+      already carrying its context whenever it contained `+`, which standard
+      base64 tokens can. Only a `client.context+` prefix counts now
+      (`has_po_token_context`); covered in
+      `cookies_po_tokens_and_clients_become_args`.
     - PROOF: unit tests in `ytdlp/mod.rs` (args, rejected ids/clients/tokens
       without echoing the token, 0600 and removal) and
       `cookie_files_exist_only_while_yt_dlp_runs` /
@@ -631,6 +636,12 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       `is_outdated`/`reset_outdated`; fresh until `expires_at` minus a 30
       minute margin, or 30 minutes without an expiry, by `switchy_time`;
       single-flight per video; failures not cached).
+    - PROOF (verification follow-up): a retry whose URLs expired within the
+      margin wasn't kept, so a `403` on it re-extracted again instead of
+      reporting `Outdated` (an endless retry loop). Retries are now kept (not
+      served) until their URLs expire; `len()` counts only served entries.
+      Test `a_403_on_a_retry_too_short_lived_to_cache_is_still_outdated` in
+      `tests/stream_cache.rs`.
     - Deviation: keyed by video id, not (video id, selection): selection is a
       pure function of the cached formats, so every quality shares one
       extraction. A cache serves one configuration; `clear()` it when the
@@ -653,7 +664,7 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       Clean, also with `--no-default-features`, `--no-default-features
       --features ytdlp`, and for `moosicbox_youtube_models`.
 - [x] `cargo test -p moosicbox_youtube`
-      84 unit, 21 client, 15 parse, 9 cache, 13 extractor tests pass (6
+      84 unit, 21 client, 15 parse, 10 cache, 13 extractor tests pass (6
       live tests ignored); `moosicbox_youtube_models` 39. With
       `--no-default-features`, 60 unit tests plus the InnerTube and cache
       integration tests.

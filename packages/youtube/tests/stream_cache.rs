@@ -235,6 +235,40 @@ async fn urls_expiring_within_the_margin_are_not_cached() {
 }
 
 #[test_log::test(switchy_async::test)]
+async fn a_403_on_a_retry_too_short_lived_to_cache_is_still_outdated() {
+    simulated_clock();
+    let extractor = FakeExtractor::new([
+        Answer::Expiring(Some(URL_LIFETIME)),
+        Answer::Expiring(Some(DEFAULT_EXPIRY_MARGIN / 2)),
+    ]);
+    let cache = cache(&extractor);
+    let context = ExtractContext::default();
+
+    let first = cache.resolve(VIDEO, &context).await.unwrap();
+    let retry = cache
+        .report_forbidden(VIDEO, &first, &context)
+        .await
+        .unwrap();
+    assert_eq!(title(&retry), "extraction 2");
+    // Too close to expiring to be served again...
+    assert!(cache.is_empty());
+    // ...but a resolve of another video doesn't forget it was a retry.
+    cache.resolve(OTHER, &context).await.unwrap();
+
+    let error = cache
+        .report_forbidden(VIDEO, &retry, &context)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ExtractError::Outdated { .. }), "{error:?}");
+    assert_eq!(extractor.calls(), [VIDEO, VIDEO, OTHER]);
+    assert!(cache.is_outdated());
+
+    // Never served from the cache: the next resolve extracts afresh.
+    let next = cache.resolve(VIDEO, &context).await.unwrap();
+    assert_eq!(title(&next), "extraction 4");
+}
+
+#[test_log::test(switchy_async::test)]
 async fn concurrent_resolves_share_one_extraction() {
     simulated_clock();
     let extractor = FakeExtractor::slow([]);

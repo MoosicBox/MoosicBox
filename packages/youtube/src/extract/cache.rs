@@ -216,14 +216,20 @@ impl StreamCache {
         self.outdated.load(Ordering::Relaxed)
     }
 
-    /// How many videos have a cached extraction.
+    /// How many videos have a cached extraction that is still served (or is
+    /// being extracted).
     #[must_use]
     pub fn len(&self) -> usize {
+        let now = switchy_time::now();
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .filter(|slot| slot.try_lock().map_or(true, |entry| entry.is_some()))
+            .filter(|slot| {
+                slot.try_lock().map_or(true, |entry| {
+                    entry.as_ref().is_some_and(|entry| now < entry.stale_at)
+                })
+            })
             .count()
     }
 
@@ -283,8 +289,13 @@ impl StreamCache {
             },
         );
         if stale_at <= now {
-            log::debug!("extract: {video_id}'s URLs expire within the margin; not caching them");
-        } else {
+            log::debug!(
+                "extract: {video_id}'s URLs expire within the margin; not serving them again"
+            );
+        }
+        if stale_at > now || after_forbidden {
+            // A retry is kept even when it can't be served again, so a `403`
+            // on it is still recognized as surviving a fresh extraction.
             *entry = Some(Entry {
                 video: video.clone(),
                 stale_at,
@@ -295,7 +306,7 @@ impl StreamCache {
     }
 
     /// Drops the slots of videos with nothing fresh cached that nobody is
-    /// resolving.
+    /// resolving. A retry whose URLs still work is kept until they expire.
     fn prune(&self) {
         let now = switchy_time::now();
         self.slots
@@ -304,7 +315,11 @@ impl StreamCache {
             .retain(|_, slot| {
                 Arc::strong_count(slot) > 1
                     || slot.try_lock().map_or(true, |entry| {
-                        entry.as_ref().is_some_and(|entry| now < entry.stale_at)
+                        entry.as_ref().is_some_and(|entry| {
+                            now < entry.stale_at
+                                || (entry.after_forbidden
+                                    && entry.video.expires_at.is_some_and(|expires| now < expires))
+                        })
                     })
             });
     }
