@@ -31,16 +31,34 @@ hex           = { workspace = true, features = ["std"] }
 log           = { workspace = true }
 thiserror     = { workspace = true, features = ["std"] }
 
+# The iroh backend (`iroh` feature).
+bytes = { workspace = true, optional = true }
+iroh = { workspace = true, optional = true, features = [
+    "fast-apple-datapath",
+    "metrics",
+    "portmapper",
+    "tls-ring",
+    "unstable-net-report",
+] }
+switchy_log = { workspace = true, optional = true }
+# Local relay servers for tests (`iroh-test-relay`).
+iroh-relay = { workspace = true, optional = true, features = ["server"] }
+
 [features]
 default = ["simulator"]
 
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
+    "switchy_log?/fail-on-warnings",
     "switchy_network?/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
 ]
+
+# The iroh peer-to-peer backend (`switchy_p2p::iroh`). Iroh runs on Tokio,
+# never in a simulation.
+iroh = ["dep:bytes", "dep:iroh", "dep:switchy_log"]
 
 # The simulated backend, over switchy_network.
 simulator = [
@@ -51,9 +69,16 @@ simulator = [
     "switchy_random/simulator",
 ]
 
-# `switchy_p2p::conformance`: the test suite every backend passes.
+# `switchy_p2p::conformance`, the test suite every backend passes, and (with
+# `iroh`) local iroh endpoint pairs for tests.
 test-utils = []
+
+# Local iroh relay servers for tests (`switchy_p2p::iroh::test_utils::local_relay`).
+iroh-test-relay = ["dep:iroh-relay", "iroh", "test-utils"]
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
+switchy_async     = { workspace = true, features = ["macros", "tokio"] }
+switchy_time      = { workspace = true }
 test-log          = { workspace = true }
+tokio             = { workspace = true, features = ["macros", "rt-multi-thread"] }

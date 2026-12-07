@@ -17,6 +17,8 @@
 //!   contract.
 //! * `test-utils`: [`conformance`], the test suite every backend passes,
 //!   generic over any [`Endpoint`].
+//! * `iroh`: `iroh`, the iroh peer-to-peer backend (runs on Tokio).
+//! * `iroh-test-relay`: local iroh relay servers for tests.
 //!
 //! # Example
 //!
@@ -79,6 +81,8 @@ pub mod addr;
 pub mod endpoint;
 pub mod error;
 pub mod identity;
+#[cfg(feature = "iroh")]
+pub mod iroh;
 pub mod route;
 
 pub use addr::{AddrHint, IncomingAddr, PeerAddr};

@@ -41,6 +41,13 @@ impl PeerId {
         Ok(Self(*bytes))
     }
 
+    /// The peer id for public key bytes a backend has already validated (an
+    /// iroh public key, say).
+    #[cfg(feature = "iroh")]
+    pub(crate) const fn from_valid_bytes(bytes: [u8; KEY_LENGTH]) -> Self {
+        Self(bytes)
+    }
+
     /// The public key bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; KEY_LENGTH] {

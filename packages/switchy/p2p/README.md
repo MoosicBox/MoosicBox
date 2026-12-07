@@ -23,6 +23,13 @@ same on every backend.
   deterministic simulated network of switchy simulations.
 - `test-utils`: `switchy_p2p::conformance`, the test suite every backend
   passes, generic over any `Endpoint`.
+- `iroh`: `switchy_p2p::iroh`, the iroh backend. `IrohEndpoint` implements the
+  `Endpoint` contract over iroh 1.5 (hole punching, relays with runtime control
+  and fallback relays, per-path routes and statistics, QUIC datagrams). Runs on
+  Tokio, never in a simulation. With `test-utils` it also has local endpoint
+  pairs for tests.
+- `iroh-test-relay`: local iroh relay servers for tests (implies `iroh` and
+  `test-utils`).
 - `fail-on-warnings`: treat warnings as errors (CI use).
 
 ## The simulator backend
