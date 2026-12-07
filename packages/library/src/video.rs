@@ -6,7 +6,8 @@
 //!   source to the library, the way adding a music source's album does: the source
 //!   keeps it too (when it keeps a library), and the library links it to its id there
 //!   through `api_sources`. [`remove_video`], [`remove_channel`], and
-//!   [`remove_video_playlist`] undo it.
+//!   [`remove_video_playlist`] undo it, and [`refresh_video_playlist`] brings a
+//!   playlist's videos up to date with its source.
 //!
 //! A playlist's videos come with it, and a video's channel with the video, but only
 //! what the user added themselves is *saved*: the library's videos and channels (its
@@ -331,6 +332,80 @@ pub async fn add_video_playlist(
     }
 
     saved_item(db, kind, id, db::get_video_playlist).await
+}
+
+/// Brings the library's copy of the video playlist `playlist_id` of `api`'s source up
+/// to date with the source, the way a sync of the source's playlists does.
+///
+/// The playlist's title, description, owner, count, and thumbnails are updated, and
+/// its videos become the source's, in order: videos new to the library are added (not
+/// saved, with their channels), and the videos it no longer has go when they were only
+/// there (not saved and in no other playlist), as do the channels nothing has any
+/// more. The source isn't asked to keep anything. Returns the library's playlist.
+///
+/// # Errors
+///
+/// * [`LibraryVideoError::NotInLibrary`] if the playlist isn't in the library, or the
+///   source is the library itself
+/// * [`LibraryVideoError::NotFound`] if the source no longer has the playlist
+/// * [`LibraryVideoError::VideoApi`] if the source fails, in which case nothing changes
+/// * [`LibraryVideoError::DatabaseFetch`] if a database operation fails
+pub async fn refresh_video_playlist(
+    api: &dyn VideoApi,
+    db: &LibraryDatabase,
+    playlist_id: &Id,
+) -> Result<VideoPlaylist, LibraryVideoError> {
+    let source = api.source();
+    log::debug!("refresh_video_playlist: playlist_id={playlist_id} source={source}");
+    let kind = VideoItemKind::VideoPlaylist;
+    if source.is_library() {
+        return Err(not_in_library(kind, playlist_id, source));
+    }
+    let id = in_library(db, kind, source, playlist_id).await?;
+
+    let playlist = api
+        .video_playlist(playlist_id)
+        .await?
+        .ok_or_else(|| not_found(kind, playlist_id, source))?;
+    let items = api
+        .video_playlist_items(playlist_id, None, None)
+        .await?
+        .with_rest_of_items_in_batches()
+        .await?;
+
+    let owner = match &playlist.owner {
+        Some(owner) => Some(library_channel(api, db, owner).await?),
+        None => None,
+    };
+    let mut video_ids = Vec::with_capacity(items.len());
+    for video in &items {
+        video_ids.push(library_video(api, db, video).await?);
+    }
+
+    let before = db::get_video_playlist_video_ids(db, id).await?;
+    db::update_video_playlist(db, id, &playlist, owner.as_ref()).await?;
+    db::set_video_playlist_items(db, id, &video_ids).await?;
+
+    let mut dropped = before
+        .into_iter()
+        .filter(|x| !video_ids.contains(x))
+        .collect::<Vec<_>>();
+    dropped.sort_unstable();
+    dropped.dedup();
+    if !dropped.is_empty() {
+        let elsewhere = db::get_videos_in_other_playlists(db, id, &dropped).await?;
+        let saved = db::get_saved_video_ids(db, &dropped).await?;
+        let gone = dropped
+            .into_iter()
+            .filter(|x| !elsewhere.contains(x) && !saved.contains(x))
+            .collect::<Vec<_>>();
+        db::delete_video_items(db, VideoItemKind::Video, &gone).await?;
+    }
+    db::delete_unreferenced_channels(db).await?;
+
+    db::get_video_playlist(db, id)
+        .await?
+        .ok_or_else(|| not_in_library(kind, playlist_id, source))
 }
 
 fn not_found(kind: VideoItemKind, id: &Id, source: &ApiSource) -> LibraryVideoError {

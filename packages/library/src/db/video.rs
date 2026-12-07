@@ -733,6 +733,44 @@ pub async fn add_video_playlist(
     .await
 }
 
+/// Updates the library playlist `id` with what its source says of it now: its title,
+/// description, owner (`owner` is the owner's library channel), video count, and
+/// thumbnails. Its `api_sources` stay.
+///
+/// # Errors
+///
+/// * If `owner`'s id isn't a library id
+/// * If there was a database error
+pub async fn update_video_playlist(
+    db: &LibraryDatabase,
+    id: u64,
+    playlist: &VideoPlaylist,
+    owner: Option<&ChannelRef>,
+) -> Result<(), DatabaseFetchError> {
+    let (owner_id, owner_title) = channel_columns(owner)?;
+    db.update(VideoItemKind::VideoPlaylist.table())
+        .value("title", DatabaseValue::String(playlist.title.clone()))
+        .value(
+            "description",
+            optional_string(playlist.description.as_ref()),
+        )
+        .value("owner_channel_id", owner_id)
+        .value("owner_channel_title", owner_title)
+        .value(
+            "item_count",
+            optional_count(playlist.item_count.map(u64::from)),
+        )
+        .value(
+            "thumbnails",
+            DatabaseValue::String(json(&playlist.thumbnails)?),
+        )
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", id)
+        .execute(&**db)
+        .await?;
+    Ok(())
+}
+
 /// Makes the library videos `video_ids`, in that order, what the library playlist
 /// `playlist_id` holds.
 ///

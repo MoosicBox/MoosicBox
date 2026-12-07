@@ -1045,3 +1045,109 @@ async fn a_library_video_from_another_source_keeps_where_it_comes_from() {
         remote_video("v4", "Four", None).thumbnails
     );
 }
+
+#[test_log::test(switchy_async::test)]
+async fn refreshing_a_playlist_follows_its_source() {
+    refreshing_a_playlist_follows_its_source_on(library().await).await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn refreshing_a_playlist_follows_its_source_on_postgres() {
+    let Some(db) = postgres_library("moosicbox_library_video_refresh").await else {
+        return;
+    };
+    refreshing_a_playlist_follows_its_source_on(db).await;
+}
+
+async fn refreshing_a_playlist_follows_its_source_on(db: LibraryDatabase) {
+    let library = LibraryVideoApi::new(db.clone());
+    let before = source();
+    let playlist = video::add_video_playlist(&before, &db, &sid("PL1"))
+        .await
+        .unwrap();
+    video::add_video_playlist(&before, &db, &sid("PL2"))
+        .await
+        .unwrap();
+    // `v2` is only in PL1; `v1` is in both.
+    let titles = |videos: Vec<Video>| videos.into_iter().map(|x| x.title).collect::<Vec<_>>();
+    let items = |id: Id| {
+        let library = library.clone();
+        async move {
+            library
+                .video_playlist_items(&id, None, None)
+                .await
+                .unwrap()
+                .with_rest_of_items_in_batches()
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(titles(items(playlist.id.clone()).await), ["Two", "One"]);
+
+    // The source's PL1 now holds `v3` then `v1`, under a new title and owner-less.
+    let after = FakeVideoApi::new(tube())
+        .with_videos(vec![
+            remote_video("v1", "One", Some(("UC1", "Channel One"))),
+            remote_video("v2", "Two", Some(("UC2", "Channel Two"))),
+            remote_video("v3", "Three", Some(("UC1", "Channel One"))),
+        ])
+        .with_channels(vec![remote_channel("UC1", "Channel One")])
+        .with_playlist(
+            VideoPlaylist {
+                item_count: Some(2),
+                ..remote_playlist("PL1", "Renamed Mix", None)
+            },
+            vec![sid("v3"), sid("v1")],
+        )
+        .with_library();
+    let refreshed = video::refresh_video_playlist(&after, &db, &sid("PL1"))
+        .await
+        .unwrap();
+    assert_eq!(refreshed.id, playlist.id);
+    assert_eq!(refreshed.title, "Renamed Mix");
+    assert_eq!(refreshed.owner, None);
+    assert_eq!(refreshed.item_count, Some(2));
+    assert_eq!(titles(items(playlist.id.clone()).await), ["Three", "One"]);
+    assert_eq!(
+        changes(&after),
+        LibraryChanges::default(),
+        "the source isn't asked to keep anything"
+    );
+
+    // `v2` was only in PL1 and not saved, so it went, with its channel.
+    let sources = api_sources(&db).await;
+    let ids = sources
+        .iter()
+        .map(|(kind, _, _, id)| format!("{kind}:{id}"))
+        .collect::<Vec<_>>();
+    assert!(!ids.contains(&"videos:v2".to_string()), "{ids:?}");
+    assert!(!ids.contains(&"channels:UC2".to_string()), "{ids:?}");
+    assert!(ids.contains(&"videos:v3".to_string()), "{ids:?}");
+    assert_eq!(db.select("videos").execute(&*db).await.unwrap().len(), 2);
+    assert_eq!(listed_videos(&library).await, Vec::<String>::new());
+
+    // A saved video stays when a refresh drops it.
+    video::add_video(&after, &db, &sid("v3")).await.unwrap();
+    let emptied = FakeVideoApi::new(tube())
+        .with_playlist(remote_playlist("PL1", "Renamed Mix", None), vec![])
+        .with_library();
+    video::refresh_video_playlist(&emptied, &db, &sid("PL1"))
+        .await
+        .unwrap();
+    assert_eq!(items(playlist.id.clone()).await, vec![]);
+    assert_eq!(listed_videos(&library).await, ["Three".to_string()]);
+
+    // Not in the library, gone from the source, or the library itself: errors.
+    assert!(matches!(
+        video::refresh_video_playlist(&after, &db, &sid("PL9")).await,
+        Err(LibraryVideoError::NotInLibrary { .. })
+    ));
+    assert!(matches!(
+        video::refresh_video_playlist(&FakeVideoApi::new(tube()), &db, &sid("PL1")).await,
+        Err(LibraryVideoError::NotFound { .. })
+    ));
+    assert!(matches!(
+        video::refresh_video_playlist(&library, &db, &playlist.id).await,
+        Err(LibraryVideoError::NotInLibrary { .. })
+    ));
+}
