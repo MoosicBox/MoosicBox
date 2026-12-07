@@ -2122,6 +2122,7 @@ mod tests {
     use actix_web::{App, http::StatusCode, test};
     use moosicbox_schema::get_sqlite_library_migrations;
     use pretty_assertions::assert_eq;
+    use serial_test::serial;
     use switchy_database::{Database, profiles::PROFILES, query::FilterableQuery as _};
     use switchy_schema_test_utils::MigrationTestBuilder;
 
@@ -2207,6 +2208,7 @@ mod tests {
     }
 
     #[actix_web::test]
+    #[serial(search_index)]
     async fn clearing_the_library_needs_confirming_and_keeps_scan_paths_and_likes() {
         const PROFILE: &str = "clearing_the_library";
         let db = profile(PROFILE).await;
@@ -2275,6 +2277,7 @@ mod tests {
     }
 
     #[actix_web::test]
+    #[serial(search_index)]
     async fn removing_an_item_needs_confirming_and_keeps_its_files_out_of_scans() {
         const PROFILE: &str = "removing_an_item";
         let db = profile(PROFILE).await;
@@ -2407,6 +2410,7 @@ mod tests {
     }
 
     #[actix_web::test]
+    #[serial(search_index)]
     async fn removing_an_artist_with_files_deletes_them() {
         const PROFILE: &str = "removing_an_artist_with_files";
         let db = profile(PROFILE).await;

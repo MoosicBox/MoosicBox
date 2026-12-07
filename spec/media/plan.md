@@ -641,11 +641,13 @@ Recorded in `architecture.md` ("Notes on the types"):
 - [x] `cargo test -p moosicbox_library -p moosicbox_schema`
       library 79 unit + 7 + 5 + 7 + 16 integration + 3 doc, schema 36 + 7 doc,
       all passing with `POSTGRES_TEST_URL` set (local PostgreSQL 18), and
-      server 28. Once in about seven runs of the two packages together,
-      `api::tests::clearing_the_library_needs_confirming_and_keeps_scan_paths_and_likes`
-      got a 500 from the endpoint's search-index rebuild (the test's shared
-      search index folder; it didn't recur in ten runs alone and nothing in
-      this phase touches the index). `clippier machete check` finds nothing
+      server 28. `api::tests::clearing_the_library_needs_confirming_and_keeps_scan_paths_and_likes`
+      sometimes got a 500 from the endpoint's search-index rebuild: it and two
+      other `api` tests (`removing_an_item_needs_confirming_and_keeps_its_files_out_of_scans`,
+      `removing_an_artist_with_files_deletes_them`) write the same tests-folder
+      search index at once. They now run one at a time
+      (`#[serial(search_index)]`), and eight runs in a row of both packages
+      pass. `clippier machete check` finds nothing
       unused in `moosicbox_library`, `moosicbox_schema`, or `moosicbox_server`.
 
 ## Phase 5: Queue, Session, Playlists, History → `MediaItem` (hard break) 🔴 **NOT STARTED**
