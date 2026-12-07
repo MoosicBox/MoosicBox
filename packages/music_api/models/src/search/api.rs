@@ -10,7 +10,8 @@
 //! * [`ApiGlobalArtistSearchResult`] - Artist search result with basic metadata
 //! * [`ApiGlobalAlbumSearchResult`] - Album search result with artist info and available versions
 //! * [`ApiGlobalTrackSearchResult`] - Track search result with full audio quality metadata
-//! * [`ApiGlobalSearchResult`] - Tagged enum containing any of the above result types
+//! * [`ApiGlobalSearchResult`] - Tagged enum containing any of the above result types, or a
+//!   video, channel, or video playlist from a video source
 //!
 //! # Examples
 //!
@@ -30,6 +31,7 @@ use moosicbox_json_utils::{ParseError, ToValueType, tantivy::ToValue as _};
 use moosicbox_music_models::{
     ApiSource, AudioFormat, TrackApiSource, api::ApiAlbumVersionQuality, id::Id,
 };
+use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
 use serde::{Deserialize, Serialize};
 use tantivy::schema::NamedFieldDocument;
 
@@ -122,9 +124,10 @@ pub struct ApiGlobalTrackSearchResult {
     pub api_source: ApiSource,
 }
 
-/// A search result that can be an artist, album, or track.
+/// A search result: an artist, album, or track from a music source, or a video,
+/// channel, or video playlist from a video source.
 ///
-/// Tagged enum representing different types of music entities that can be returned
+/// Tagged enum representing the different kinds of entities that can be returned
 /// from a global search operation.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -137,6 +140,12 @@ pub enum ApiGlobalSearchResult {
     Album(ApiGlobalAlbumSearchResult),
     /// A track search result
     Track(ApiGlobalTrackSearchResult),
+    /// A video search result
+    Video(ApiVideo),
+    /// A channel search result
+    Channel(ApiChannel),
+    /// A video playlist search result
+    VideoPlaylist(ApiVideoPlaylist),
 }
 
 /// Response containing search results with pagination information.
@@ -327,6 +336,138 @@ impl ApiGlobalSearchResult {
             Self::Track(track) => {
                 format!("track|{}|{}|{}", track.title, track.album, track.artist)
             }
+            Self::Video(video) => format!(
+                "video|{}|{}",
+                video.title,
+                video.channel_name().unwrap_or_default()
+            ),
+            Self::Channel(channel) => format!("channel|{}", channel.title),
+            Self::VideoPlaylist(playlist) => format!(
+                "video_playlist|{}|{}",
+                playlist.title,
+                playlist
+                    .owner
+                    .as_ref()
+                    .map(|owner| owner.name.as_str())
+                    .unwrap_or_default()
+            ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
+    use moosicbox_video_models::{
+        ChannelRef, VideoSource,
+        api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
+    };
+    use pretty_assertions::assert_eq;
+
+    use super::{ApiGlobalSearchResult, ApiSearchResultsResponse};
+
+    fn source() -> ApiSource {
+        ApiSource::register("SearchVideoSource", "Search Video Source")
+    }
+
+    fn channel_ref() -> ChannelRef {
+        ChannelRef {
+            id: Id::String("UC1".to_string()),
+            name: "A Channel".to_string(),
+        }
+    }
+
+    fn video() -> ApiVideo {
+        ApiVideo {
+            video_id: Id::String("v1".to_string()),
+            title: "A Video".to_string(),
+            duration: 61.0,
+            channel: Some(channel_ref()),
+            source: VideoSource::Api(source()),
+            api_source: source(),
+            sources: ApiSources::default(),
+            ..ApiVideo::default()
+        }
+    }
+
+    fn channel() -> ApiChannel {
+        ApiChannel {
+            channel_id: Id::String("UC1".to_string()),
+            title: "A Channel".to_string(),
+            source: VideoSource::Api(source()),
+            api_source: source(),
+            ..ApiChannel::default()
+        }
+    }
+
+    fn playlist() -> ApiVideoPlaylist {
+        ApiVideoPlaylist {
+            playlist_id: Id::String("PL1".to_string()),
+            title: "A Playlist".to_string(),
+            owner: Some(channel_ref()),
+            source: VideoSource::Api(source()),
+            api_source: source(),
+            ..ApiVideoPlaylist::default()
+        }
+    }
+
+    #[test_log::test]
+    fn video_results_are_tagged_by_kind_and_round_trip() {
+        let results = vec![
+            ApiGlobalSearchResult::Video(video()),
+            ApiGlobalSearchResult::Channel(channel()),
+            ApiGlobalSearchResult::VideoPlaylist(playlist()),
+        ];
+        let json = serde_json::to_value(ApiSearchResultsResponse::from(results)).unwrap();
+
+        assert_eq!(json["results"][0]["type"], "VIDEO");
+        assert_eq!(json["results"][0]["videoId"], "v1");
+        assert_eq!(json["results"][1]["type"], "CHANNEL");
+        assert_eq!(json["results"][1]["channelId"], "UC1");
+        assert_eq!(json["results"][2]["type"], "VIDEO_PLAYLIST");
+        assert_eq!(json["results"][2]["playlistId"], "PL1");
+
+        let parsed: ApiSearchResultsResponse = serde_json::from_value(json).unwrap();
+        assert!(matches!(&parsed.results[0], ApiGlobalSearchResult::Video(v) if *v == video()));
+        assert!(matches!(&parsed.results[1], ApiGlobalSearchResult::Channel(c) if *c == channel()));
+        assert!(matches!(
+            &parsed.results[2],
+            ApiGlobalSearchResult::VideoPlaylist(p) if *p == playlist()
+        ));
+    }
+
+    #[test_log::test]
+    fn an_unknown_result_kind_does_not_parse() {
+        assert!(
+            serde_json::from_value::<ApiGlobalSearchResult>(serde_json::json!({
+                "type": "EPISODE",
+                "title": "x",
+            }))
+            .is_err()
+        );
+    }
+
+    #[test_log::test]
+    fn video_result_keys_name_the_kind_title_and_owner() {
+        assert_eq!(
+            ApiGlobalSearchResult::Video(video()).to_key(),
+            "video|A Video|A Channel"
+        );
+        assert_eq!(
+            ApiGlobalSearchResult::Channel(channel()).to_key(),
+            "channel|A Channel"
+        );
+        assert_eq!(
+            ApiGlobalSearchResult::VideoPlaylist(playlist()).to_key(),
+            "video_playlist|A Playlist|A Channel"
+        );
+        assert_eq!(
+            ApiGlobalSearchResult::Video(ApiVideo {
+                channel: None,
+                ..video()
+            })
+            .to_key(),
+            "video|A Video|"
+        );
     }
 }

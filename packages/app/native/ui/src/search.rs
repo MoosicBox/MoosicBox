@@ -246,6 +246,33 @@ pub fn results_content(
                     ApiGlobalSearchResult::Track(track) => {
                         (track_result(host, track))
                     }
+                    ApiGlobalSearchResult::Video(video) => {
+                        (video_kind_result(
+                            video.thumbnail().map(|x| x.url.as_str()),
+                            &video.title,
+                            &video.channel_name().map_or_else(
+                                || "Video".to_string(),
+                                |channel| format!("Video by {channel}"),
+                            ),
+                        ))
+                    }
+                    ApiGlobalSearchResult::Channel(channel) => {
+                        (video_kind_result(
+                            channel.thumbnail().map(|x| x.url.as_str()),
+                            &channel.title,
+                            "Channel",
+                        ))
+                    }
+                    ApiGlobalSearchResult::VideoPlaylist(playlist) => {
+                        (video_kind_result(
+                            playlist.thumbnail().map(|x| x.url.as_str()),
+                            &playlist.title,
+                            &playlist.owner.as_ref().map_or_else(
+                                || "Playlist".to_string(),
+                                |owner| format!("Playlist by {}", owner.name),
+                            ),
+                        ))
+                    }
                 }
             }
         }
@@ -357,6 +384,26 @@ fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
     )
 }
 
+/// Renders a video, channel, or video playlist search result: its thumbnail,
+/// title, and what kind of result it is. Video pages and their actions come
+/// with the video presentation (spec/media Phase 7).
+fn video_kind_result(thumbnail: Option<&str>, title: &str, kind: &str) -> Containers {
+    let cover = crate::cover_img(
+        RESULT_COVER_SIZE,
+        thumbnail.map(|url| move |_pixels| url.to_string()),
+    );
+
+    container! {
+        div direction=row gap=10 align-items=center {
+            div width=(RESULT_COVER_SIZE) height=(RESULT_COVER_SIZE) { (cover) }
+            div flex=1 gap=3 {
+                div { (title) }
+                div color=#888 { (kind) }
+            }
+        }
+    }
+}
+
 /// Edge length of a search result's cover.
 const RESULT_COVER_SIZE: u16 = 70;
 
@@ -397,6 +444,43 @@ fn result_action(icon: &str, action: Action) -> Containers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod video_kind_result_tests {
+        use hyperchad::transformer::Container;
+
+        use super::*;
+
+        fn markup(containers: Containers) -> String {
+            format!(
+                "{:?}",
+                Container {
+                    children: containers,
+                    ..Container::default()
+                }
+            )
+        }
+
+        #[test_log::test]
+        fn a_video_result_shows_its_thumbnail_title_and_kind() {
+            let markup = markup(video_kind_result(
+                Some("https://i.example/v1.jpg"),
+                "A Video",
+                "Video by A Channel",
+            ));
+
+            assert!(markup.contains("https://i.example/v1.jpg"), "{markup}");
+            assert!(markup.contains("A Video"), "{markup}");
+            assert!(markup.contains("Video by A Channel"), "{markup}");
+        }
+
+        #[test_log::test]
+        fn a_result_without_a_thumbnail_shows_the_placeholder() {
+            let markup = markup(video_kind_result(None, "A Channel", "Channel"));
+
+            assert!(markup.contains("album.svg"), "{markup}");
+            assert!(markup.contains("A Channel"), "{markup}");
+        }
+    }
 
     mod results_content_container_id_tests {
         use super::*;

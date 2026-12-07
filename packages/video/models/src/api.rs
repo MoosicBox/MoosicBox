@@ -121,6 +121,14 @@ pub struct ApiChannel {
     pub sources: ApiSources,
 }
 
+impl ApiChannel {
+    /// The avatar to show (see [`best_thumbnail`]).
+    #[must_use]
+    pub fn thumbnail(&self) -> Option<&Thumbnail> {
+        best_thumbnail(&self.thumbnails)
+    }
+}
+
 impl From<Channel> for ApiChannel {
     fn from(value: Channel) -> Self {
         Self {
@@ -180,6 +188,14 @@ pub struct ApiVideoPlaylist {
     pub sources: ApiSources,
 }
 
+impl ApiVideoPlaylist {
+    /// The thumbnail to show (see [`best_thumbnail`]).
+    #[must_use]
+    pub fn thumbnail(&self) -> Option<&Thumbnail> {
+        best_thumbnail(&self.thumbnails)
+    }
+}
+
 impl From<VideoPlaylist> for ApiVideoPlaylist {
     fn from(value: VideoPlaylist) -> Self {
         Self {
@@ -222,6 +238,27 @@ mod tests {
 
     fn source() -> ApiSource {
         ApiSource::register("VideoApiModelsYouTube", "YouTube")
+    }
+
+    #[test_log::test]
+    fn api_channels_and_playlists_show_their_largest_thumbnail() {
+        let thumbnails = vec![
+            Thumbnail::new("small").with_size(88, 88),
+            Thumbnail::new("large").with_size(800, 800),
+        ];
+        let channel = ApiChannel {
+            thumbnails: thumbnails.clone(),
+            ..ApiChannel::default()
+        };
+        let playlist = ApiVideoPlaylist {
+            thumbnails,
+            ..ApiVideoPlaylist::default()
+        };
+
+        assert_eq!(channel.thumbnail().map(|x| x.url.as_str()), Some("large"));
+        assert_eq!(playlist.thumbnail().map(|x| x.url.as_str()), Some("large"));
+        assert_eq!(ApiChannel::default().thumbnail(), None);
+        assert_eq!(ApiVideoPlaylist::default().thumbnail(), None);
     }
 
     #[test_log::test]
