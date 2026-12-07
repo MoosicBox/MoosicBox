@@ -55,6 +55,8 @@ const PARSED: &[&str] = &[
     "browse_subscriptions_anonymous",
     "browse_liked_anonymous",
     "browse_playlist_aggregation_anonymous",
+    "account_menu_anonymous",
+    "account_menu_signed_in",
 ];
 
 fn settings() -> insta::Settings {
@@ -615,6 +617,37 @@ fn a_removed_video_is_unavailable_without_details() {
         }
     );
     assert_eq!(parsed.details, None);
+}
+
+#[test]
+fn the_account_menu_names_a_signed_in_account() {
+    let anonymous = fixture("account_menu_anonymous");
+    assert!(parse::is_signed_out(&anonymous));
+    assert_eq!(parse::account(&anonymous), None);
+
+    let signed_in = fixture("account_menu_signed_in");
+    assert!(!parse::is_signed_out(&signed_in));
+    assert_eq!(
+        parse::account(&signed_in),
+        Some(moosicbox_youtube_models::innertube::YoutubeAccount {
+            name: Some("MoosicBox Test".into()),
+            handle: Some("@moosicboxtest".into()),
+            photo_url: Some(
+                "https://yt3.ggpht.com/example-avatar=s88-c-k-c0x00ffffff-no-rj".into()
+            ),
+        })
+    );
+
+    // A signed-in answer without the header is an unnamed account
+    let mut headless = signed_in;
+    headless["actions"][0]["openPopupAction"]["popup"]["multiPageMenuRenderer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("header");
+    assert_eq!(
+        parse::account(&headless),
+        Some(moosicbox_youtube_models::innertube::YoutubeAccount::default())
+    );
 }
 
 #[test]
