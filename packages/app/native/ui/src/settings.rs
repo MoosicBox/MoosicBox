@@ -5,6 +5,8 @@
 
 #![allow(clippy::module_name_repetitions)]
 
+use std::collections::BTreeMap;
+
 use hyperchad::{
     template::{Containers, container},
     transformer::models::Selector,
@@ -781,6 +783,18 @@ pub fn music_api_settings_section(
     settings: &[MusicApiSettings],
     error: Option<&str>,
 ) -> Containers {
+    music_api_settings_section_with_extras(settings, error, &BTreeMap::new())
+}
+
+/// Renders the music API settings section, with the settings only a service
+/// has (like `YouTube`'s auth modes, yt-dlp and account sync) under its
+/// common ones, from `extras` by the service's id.
+#[must_use]
+pub fn music_api_settings_section_with_extras(
+    settings: &[MusicApiSettings],
+    error: Option<&str>,
+    extras: &BTreeMap<String, Containers>,
+) -> Containers {
     container! {
         div #settings-music-api-settings-section gap=10 {
             @if let Some(error) = error {
@@ -792,20 +806,12 @@ pub fn music_api_settings_section(
                 section {
                     h2 { (settings.name) }
                     (music_api_settings_content(settings, None))
-                    (source_extra_settings(settings))
+                    @if let Some(extra) = extras.get(&settings.id) {
+                        (extra)
+                    }
                 }
             }
         }
-    }
-}
-
-/// Renders the settings only a music service has, under its common ones:
-/// `YouTube`'s auth modes, yt-dlp and account sync.
-fn source_extra_settings(settings: &MusicApiSettings) -> Containers {
-    match settings.id.as_str() {
-        #[cfg(feature = "youtube")]
-        crate::youtube::YOUTUBE_SOURCE_ID => crate::youtube::youtube_settings_loader(),
-        _ => container! {},
     }
 }
 
@@ -2128,9 +2134,8 @@ mod tests {
         containers.iter().map(ToString::to_string).collect()
     }
 
-    #[cfg(feature = "youtube")]
     #[test]
-    fn youtube_loads_its_own_settings_under_its_sign_in() {
+    fn a_service_shows_its_own_settings_under_its_sign_in() {
         let service = |id: &str| MusicApiSettings {
             id: id.to_string(),
             name: id.to_string(),
@@ -2144,17 +2149,26 @@ mod tests {
             auth_method: None,
             settings: vec![],
         };
+        let extras = BTreeMap::from([(
+            "Youtube".to_string(),
+            container! { div id="youtube-extra" { "yt-dlp" } },
+        )]);
+        let html = settings_html(&music_api_settings_section_with_extras(
+            &[service("Tidal"), service("Youtube")],
+            None,
+            &extras,
+        ));
 
-        let youtube = settings_html(&music_api_settings_section(&[service("Youtube")], None));
+        assert_eq!(html.matches("youtube-extra").count(), 1, "{html}");
+        // Under YouTube's own section, after Tidal's
+        let position = |text: &str| html.find(text).unwrap();
         assert!(
-            youtube.contains(crate::youtube::YOUTUBE_SETTINGS_URL),
-            "{youtube}"
+            position("youtube-extra") > position("\"settings-youtube\""),
+            "{html}"
         );
-
-        let tidal = settings_html(&music_api_settings_section(&[service("Tidal")], None));
         assert!(
-            !tidal.contains(crate::youtube::YOUTUBE_SETTINGS_URL),
-            "{tidal}"
+            position("\"settings-youtube\"") > position("\"settings-tidal\""),
+            "{html}"
         );
     }
 

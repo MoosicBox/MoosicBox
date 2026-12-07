@@ -350,16 +350,29 @@ fn changing_the_auth_mode_refreshes_every_music_service() {
 
         assert_eq!(requests(), [r#"PUT /youtube/auth/mode {"mode":"OAUTH"}"#]);
         assert_eq!(*MODE.lock().unwrap(), AuthMode::OAuth);
-        // The music services, with YouTube's section loading under its own
+        // The music services, with YouTube's section under its own
         assert!(
             answer.contains("settings-music-api-settings-section"),
             "{answer}"
         );
-        assert!(answer.contains("/settings/youtube"), "{answer}");
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(
+            answer.contains("Signed in with: Sign in with Google (experimental)"),
+            "{answer}"
+        );
 
         // "Default" clears the profile's own mode
         post(router, "/settings/youtube/auth-mode", &[("mode", "")]).await;
         assert_eq!(requests(), [r#"PUT /youtube/auth/mode {"mode":null}"#]);
+    });
+}
+
+#[test]
+fn the_music_services_show_youtubes_section_under_its_own() {
+    run(|router| async move {
+        let services = send(router, Method::Get, "/settings/music-api-settings", &[]).await;
+        assert!(services.contains("settings-youtube-provider"), "{services}");
+        assert!(services.contains("yt-dlp 2026.11.23"), "{services}");
     });
 }
 

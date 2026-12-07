@@ -52,14 +52,46 @@ async fn send(request: RequestBuilder) -> Result<Result<String, String>, RouteEr
 /// The section's answer: the section, freshly loaded from the server, with
 /// what the change did.
 async fn section(outcome: Outcome) -> Result<Content, RouteError> {
+    Ok(fragments(markup(&outcome).await?))
+}
+
+/// The settings only `YouTube` has, by its source id, to show under its
+/// common ones in `settings` (none when the server has no `YouTube`). A
+/// section that can't be loaded says why.
+///
+/// # Errors
+///
+/// * [`RouteError::BackendUnavailable`] or [`RouteError::MissingConnection`]
+///   without a server
+/// * [`RouteError::Reqwest`] if a request to the server fails
+pub async fn settings_extras(
+    settings: &[moosicbox_app_models::MusicApiSettings],
+) -> Result<BTreeMap<String, hyperchad::template::Containers>, RouteError> {
+    if !settings.iter().any(|x| x.id == ui::YOUTUBE_SOURCE_ID) {
+        return Ok(BTreeMap::new());
+    }
+    let section = match markup(&Outcome::Quiet).await {
+        Err(RouteError::RouteFailed(e)) => {
+            ui::youtube_settings_unavailable(&format!("Couldn't load YouTube's settings: {e}"))
+        }
+        other => other?,
+    };
+    Ok(BTreeMap::from([(
+        ui::YOUTUBE_SOURCE_ID.to_string(),
+        section,
+    )]))
+}
+
+/// The section, freshly loaded from the server, with what a change did.
+async fn markup(outcome: &Outcome) -> Result<hyperchad::template::Containers, RouteError> {
     let host = server_host().await?;
     let status = match send(CLIENT.get(&format!("{host}/youtube/status"))).await? {
         Ok(body) => serde_json::from_str::<YoutubeStatus>(&body)
             .map_err(|e| RouteError::RouteFailed(e.into()))?,
         Err(message) => {
-            return Ok(fragments(ui::youtube_settings_unavailable(&format!(
+            return Ok(ui::youtube_settings_unavailable(&format!(
                 "Couldn't load YouTube's settings: {message}"
-            ))));
+            )));
         }
     };
     // A profile without a provider has no sync
@@ -67,19 +99,19 @@ async fn section(outcome: Outcome) -> Result<Content, RouteError> {
         .await?
         .ok()
         .and_then(|body| serde_json::from_str::<SyncStatus>(&body).ok());
-    let (message, error) = match &outcome {
+    let (message, error) = match outcome {
         Outcome::Quiet => (None, None),
         Outcome::Done(message) => (Some(message.as_str()), None),
         Outcome::Failed(error) => (None, Some(error.as_str())),
     };
 
-    Ok(fragments(ui::youtube_settings(&YoutubeSettings {
+    Ok(ui::youtube_settings(&YoutubeSettings {
         status: &status,
         sync: sync.as_ref(),
         can_upload_cookies: crate::host::can_pick_files(),
         message,
         error,
-    })))
+    }))
 }
 
 /// `markup` as fragments that replace the elements with their IDs.

@@ -2858,11 +2858,34 @@ async fn settings_music_api_settings_markup(state: &State) -> Result<Container, 
         .into_iter()
         .map(Into::into)
         .collect();
+    let extras = source_settings_extras(&music_api_settings).await?;
 
     Ok(
-        moosicbox_app_native_ui::settings::music_api_settings_section(&music_api_settings, None)
-            .into(),
+        moosicbox_app_native_ui::settings::music_api_settings_section_with_extras(
+            &music_api_settings,
+            None,
+            &extras,
+        )
+        .into(),
     )
+}
+
+/// The settings only some services have (`YouTube`'s), by service id, to show
+/// under their common ones.
+#[cfg(feature = "youtube")]
+async fn source_settings_extras(
+    settings: &[MusicApiSettings],
+) -> Result<BTreeMap<String, Containers>, RouteError> {
+    crate::youtube::settings_extras(settings).await
+}
+
+/// The settings only some services have: none without `youtube`.
+#[cfg(not(feature = "youtube"))]
+#[allow(clippy::unused_async)]
+async fn source_settings_extras(
+    _settings: &[MusicApiSettings],
+) -> Result<BTreeMap<String, Containers>, RouteError> {
+    Ok(BTreeMap::new())
 }
 
 /// Handles triggering a music API scan operation.

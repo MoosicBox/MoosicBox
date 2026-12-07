@@ -3,7 +3,7 @@
 //! `YouTube` signs in like any other source, in its section of the music
 //! services: the cookies form (a pasted `cookies.txt`) or the device sign-in
 //! (OAuth), whichever the auth mode calls for, and its preferred audio
-//! format and sync interval are its settings there. This section, loaded
+//! format and sync interval are its settings there. This section, shown
 //! under it, has what only `YouTube` has: how requests are authenticated
 //! (the auth mode, an uploaded `cookies.txt`, a browser's cookies, the PO
 //! token), where yt-dlp comes from and whether it runs, and the account
@@ -37,7 +37,8 @@ pub const YOUTUBE_SOURCE_ID: &str = "Youtube";
 /// DOM element ID for the `YouTube` settings section.
 pub const YOUTUBE_SETTINGS_ID: &str = "settings-youtube-provider";
 
-/// The URL of the route that renders the `YouTube` settings section.
+/// The URL of the route that renders the `YouTube` settings section on its
+/// own (the music services' settings show it under `YouTube`'s).
 pub const YOUTUBE_SETTINGS_URL: &str = "/settings/youtube";
 /// The URL of the route that sets the auth mode (form field `mode`).
 pub const YOUTUBE_AUTH_MODE_URL: &str = "/settings/youtube/auth-mode";
@@ -70,14 +71,6 @@ pub struct YoutubeSettings<'a> {
     pub message: Option<&'a str>,
     /// Why the last change failed
     pub error: Option<&'a str>,
-}
-
-/// Renders the section's placeholder, which loads it once shown.
-#[must_use]
-pub fn youtube_settings_loader() -> Containers {
-    container! {
-        div id=(YOUTUBE_SETTINGS_ID) hx-get=(YOUTUBE_SETTINGS_URL) hx-trigger="load" {}
-    }
 }
 
 /// Renders why the section couldn't load, like a server without the
@@ -697,14 +690,6 @@ mod tests {
             message: None,
             error: None,
         }
-    }
-
-    #[test_log::test]
-    fn the_loader_loads_the_section_in_its_place() {
-        let html = html(&youtube_settings_loader());
-        assert!(html.contains(YOUTUBE_SETTINGS_ID), "{html}");
-        assert!(html.contains("hx-get=\"/settings/youtube\""), "{html}");
-        assert!(html.contains("hx-trigger=\"load\""), "{html}");
     }
 
     #[test_log::test]
