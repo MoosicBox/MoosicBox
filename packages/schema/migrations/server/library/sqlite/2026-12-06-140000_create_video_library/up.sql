@@ -4,7 +4,9 @@
 -- whose `entity_type` is the table name (`videos`, `channels`, or
 -- `video_playlists`), with a JSON copy in the row's own `api_sources` column.
 -- A video's channel and a playlist's owner are library channels, with their
--- title kept on the row so it reads without a join.
+-- title kept on the row so it reads without a join. `saved` marks the videos
+-- and channels the user added themselves, rather than with a playlist (its
+-- videos) or a video (its channel).
 CREATE TABLE IF NOT EXISTS channels (
     `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
     `title` TEXT NOT NULL,
@@ -16,6 +18,7 @@ CREATE TABLE IF NOT EXISTS channels (
     `source` TEXT NOT NULL,
     `api_sources` TEXT NOT NULL DEFAULT '[]',
     `hidden` INTEGER NOT NULL DEFAULT 0,
+    `saved` INTEGER NOT NULL DEFAULT 0,
     `created` TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
     `updated` TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
 );
@@ -34,6 +37,7 @@ CREATE TABLE IF NOT EXISTS videos (
     `source` TEXT NOT NULL,
     `api_sources` TEXT NOT NULL DEFAULT '[]',
     `hidden` INTEGER NOT NULL DEFAULT 0,
+    `saved` INTEGER NOT NULL DEFAULT 0,
     `created` TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
     `updated` TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now'))
 );

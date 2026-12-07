@@ -3,7 +3,8 @@
 -- each playlist holds, in order). Their ids at their sources are
 -- `api_sources` rows whose `entity_type` is the table name (`videos`,
 -- `channels`, or `video_playlists`), with a JSON copy in each row's own
--- `api_sources` column.
+-- `api_sources` column. `saved` marks the videos and channels the user added
+-- themselves, rather than with a playlist (its videos) or a video (its channel).
 CREATE TABLE IF NOT EXISTS channels (
     "id" BIGSERIAL PRIMARY KEY NOT NULL,
     "title" TEXT NOT NULL,
@@ -15,6 +16,7 @@ CREATE TABLE IF NOT EXISTS channels (
     "source" TEXT NOT NULL,
     "api_sources" TEXT NOT NULL DEFAULT '[]',
     "hidden" BIGINT NOT NULL DEFAULT 0,
+    "saved" BIGINT NOT NULL DEFAULT 0,
     created TIMESTAMP NOT NULL DEFAULT NOW(),
     updated TIMESTAMP NOT NULL DEFAULT NOW()
 );
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS videos (
     "source" TEXT NOT NULL,
     "api_sources" TEXT NOT NULL DEFAULT '[]',
     "hidden" BIGINT NOT NULL DEFAULT 0,
+    "saved" BIGINT NOT NULL DEFAULT 0,
     created TIMESTAMP NOT NULL DEFAULT NOW(),
     updated TIMESTAMP NOT NULL DEFAULT NOW()
 );
