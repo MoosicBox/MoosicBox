@@ -64,8 +64,13 @@ const HIGH_WATER: usize = 512 * 1024;
 /// How long, after a write fails, the reader may take to find why (the
 /// peer's CLOSE, or the end of the pipe) before the failure is reported.
 const WRITE_FAILURE_GRACE: Duration = Duration::from_secs(1);
-/// Datagrams kept unread before the oldest is dropped.
-const MAX_QUEUED_DATAGRAMS: usize = 256;
+/// Bytes of datagrams kept unread before the oldest are dropped.
+const MAX_QUEUED_DATAGRAM_BYTES: usize = 1024 * 1024;
+/// Bytes queued for the pipe past which the peer is taken to be flooding
+/// control frames (pings, streams to refuse) without reading the answers:
+/// writers stop at [`HIGH_WATER`] and datagrams drop there, so only the
+/// peer can push the queue this far.
+const FLOOD: usize = 4 * HIGH_WATER;
 
 const DATA: u8 = 0;
 const WINDOW: u8 = 1;
@@ -164,6 +169,7 @@ struct State {
     accept_wakers: Wakers,
     closed_wakers: Wakers,
     datagrams: VecDeque<Vec<u8>>,
+    datagram_bytes: usize,
     datagram_wakers: Wakers,
     outgoing: VecDeque<Vec<u8>>,
     outgoing_bytes: usize,
@@ -233,6 +239,7 @@ pub fn start(
         accept_wakers: Wakers::default(),
         closed_wakers: Wakers::default(),
         datagrams: VecDeque::new(),
+        datagram_bytes: 0,
         datagram_wakers: Wakers::default(),
         outgoing: VecDeque::new(),
         outgoing_bytes: 0,
@@ -448,9 +455,12 @@ impl Inner {
             PING => {
                 let id = body.u64().ok_or_else(violation)?;
                 body.end().ok_or_else(violation)?;
-                let mut frame = vec![PONG];
-                frame.extend_from_slice(&id.to_be_bytes());
-                state.push(frame);
+                // Pongs are best effort: none while the queue is backed up.
+                if state.outgoing_bytes < HIGH_WATER {
+                    let mut frame = vec![PONG];
+                    frame.extend_from_slice(&id.to_be_bytes());
+                    state.push(frame);
+                }
             }
             PONG => {
                 let id = body.u64().ok_or_else(violation)?;
@@ -463,9 +473,13 @@ impl Inner {
                 }
             }
             DATAGRAM => {
-                if state.datagrams.len() >= MAX_QUEUED_DATAGRAMS {
-                    state.datagrams.pop_front();
+                // Datagrams are unreliable: past the limit, drop the oldest.
+                while state.datagram_bytes + body.0.len() > MAX_QUEUED_DATAGRAM_BYTES
+                    && let Some(dropped) = state.datagrams.pop_front()
+                {
+                    state.datagram_bytes -= dropped.len();
                 }
+                state.datagram_bytes += body.0.len();
                 state.datagrams.push_back(body.0.to_vec());
                 state.datagram_wakers.wake();
             }
@@ -705,9 +719,14 @@ async fn read_loop(inner: Arc<Inner>, mut reader: RecordReader, idle: Option<Dur
                     inner.lock().abort(code, &reason);
                     return;
                 }
-                if inner.lock().closed.is_some() {
+                let mut state = inner.lock();
+                if state.outgoing_bytes > FLOOD {
+                    state.abort(PROTOCOL_VIOLATION, "the peer floods without reading");
+                }
+                if state.closed.is_some() {
                     return;
                 }
+                drop(state);
             }
             Ok(None) => {
                 inner.lock().shut(CloseReason::Reset, None);
@@ -902,6 +921,7 @@ impl Session for MuxSession {
         poll_fn(|cx| {
             let mut state = self.inner.lock();
             if let Some(datagram) = state.datagrams.pop_front() {
+                state.datagram_bytes -= datagram.len();
                 return Poll::Ready(Ok(datagram));
             }
             if let Some(reason) = &state.closed {

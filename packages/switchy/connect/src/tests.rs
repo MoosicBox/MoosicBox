@@ -953,3 +953,77 @@ mod tcp {
         assert!(listening.set_protocols(&[]).is_err());
     }
 }
+
+/// A multiplexer (as the acceptor) over a plain pipe, and the raw other end.
+fn raw_mux(config: &UpgradeConfig) -> (crate::mux::MuxSession, MemoryPipe) {
+    let (a, b) = pipe_pair();
+    let (reader, writer) = crate::record::split(Box::new(a));
+    let session = crate::mux::start(
+        crate::record::RecordReader::new(reader),
+        crate::record::RecordWriter::new(writer),
+        false,
+        dialer_key().public(),
+        PROTOCOL.to_vec(),
+        route(),
+        config,
+    );
+    (session, b)
+}
+
+fn raw_record(frame: &[u8]) -> Vec<u8> {
+    let mut record = u16::try_from(frame.len()).unwrap().to_be_bytes().to_vec();
+    record.extend_from_slice(frame);
+    record
+}
+
+#[switchy_async::test]
+async fn data_past_the_window_aborts_the_session() {
+    let config = UpgradeConfig {
+        stream_window: 1024,
+        ..UpgradeConfig::default()
+    };
+    let (session, mut raw) = raw_mux(&config);
+    // DATA on stream 1 (the dialer's first), past its 1 KiB window.
+    let mut frame = vec![0, 0, 0, 0, 1, 0];
+    frame.extend_from_slice(&[7; 2000]);
+    raw.write_all(&raw_record(&frame)).await.unwrap();
+    assert_eq!(
+        session.closed().await,
+        CloseReason::TransportError {
+            code: crate::mux::FLOW_CONTROL_ERROR,
+            reason: "data past stream 1's window".into()
+        }
+    );
+    // The peer is told why: an ABORT frame after the settings and the ping.
+    let mut seen = Vec::new();
+    raw.read_to_end(&mut seen).await.unwrap();
+    assert!(contains(&seen, b"data past stream 1's window"));
+}
+
+#[switchy_async::test]
+async fn an_oversized_record_aborts_the_session() {
+    let (session, mut raw) = raw_mux(&UpgradeConfig::default());
+    raw.write_all(&[0xff, 0xff]).await.unwrap();
+    let reason = session.closed().await;
+    assert!(
+        matches!(
+            &reason,
+            CloseReason::TransportError { code, reason }
+                if *code == crate::mux::TRANSPORT_FAILURE && reason.contains("exceeds")
+        ),
+        "{reason:?}"
+    );
+}
+
+#[switchy_async::test]
+async fn a_malformed_frame_is_a_protocol_violation() {
+    let (session, mut raw) = raw_mux(&UpgradeConfig::default());
+    raw.write_all(&raw_record(&[200, 1, 2])).await.unwrap();
+    assert!(matches!(
+        session.closed().await,
+        CloseReason::TransportError {
+            code: crate::mux::PROTOCOL_VIOLATION,
+            ..
+        }
+    ));
+}
