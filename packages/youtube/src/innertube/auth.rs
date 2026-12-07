@@ -91,6 +91,23 @@ pub enum CookieJarError {
     Empty,
 }
 
+/// Microseconds from 1601-01-01 (Chromium's cookie epoch) to the Unix
+/// epoch. A jar expiry at least this large can't be Unix seconds (that
+/// would be past the year 370,000): it is a Chromium timestamp.
+const CHROMIUM_EPOCH_OFFSET_MICROS: f64 = 11_644_473_600_000_000.0;
+
+/// A jar expiry in Unix seconds. yt-dlp writes a Chromium browser's
+/// `expires_utc` as it is (microseconds since 1601), so those are
+/// converted.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn unix_expiry(expires: f64) -> u64 {
+    if expires >= CHROMIUM_EPOCH_OFFSET_MICROS {
+        ((expires - CHROMIUM_EPOCH_OFFSET_MICROS) / 1_000_000.0) as u64
+    } else {
+        expires as u64
+    }
+}
+
 /// The prefix of a Netscape jar line holding an `HttpOnly` cookie.
 pub const HTTP_ONLY_PREFIX: &str = "#HttpOnly_";
 
@@ -148,8 +165,7 @@ impl CookieJar {
                 path: path.to_string(),
                 secure: secure.eq_ignore_ascii_case("TRUE"),
                 http_only,
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                expires: expires as u64,
+                expires: unix_expiry(expires),
                 name: name.to_string(),
                 value: value.to_string(),
             });
@@ -444,6 +460,21 @@ mod tests {
         assert!(sid.include_subdomains && sid.secure);
         assert_eq!(sid.expires, 1_900_000_000);
         assert_eq!(sid.value, "sid");
+    }
+
+    #[test]
+    fn chromium_expiries_yt_dlp_writes_as_they_are_become_unix_seconds() {
+        // yt-dlp writes a Chromium cookie's `expires_utc` (microseconds
+        // since 1601): 13414962561645748 is 2026-02-07 17:49:21 UTC
+        let jar = CookieJar::parse(
+            ".youtube.com\tTRUE\t/\tTRUE\t13414962561645748\tSAPISID\tx\n\
+             .youtube.com\tTRUE\t/\tTRUE\t1770488961\tSID\ty\n",
+        )
+        .unwrap();
+        assert_eq!(jar.cookies()[0].expires, 1_770_488_961);
+        assert_eq!(jar.cookies()[1].expires, 1_770_488_961);
+        assert!(jar.is_signed_in(1_770_488_960));
+        assert!(!jar.is_signed_in(1_770_488_962));
     }
 
     #[test]
