@@ -1163,7 +1163,7 @@ mod tests {
 
     /// While a download saved under another extension than its task guessed runs, the
     /// queue knows the file by its new path: progress reads it, and cancelling removes it.
-    #[test_log::test(switchy_async::test(real_time))]
+    #[test_log::test(switchy_async::test(no_simulator))]
     async fn cancelling_a_renamed_download_removes_its_partial_file() {
         let dir = tempfile::tempdir().unwrap();
         let queued_path = dir.path().join("1_title.flac");

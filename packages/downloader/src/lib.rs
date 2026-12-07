@@ -2154,7 +2154,7 @@ mod test {
 
     /// A track whose task guessed `.flac` but whose source is an MP3 file is saved,
     /// announced, and tagged as an `.mp3`.
-    #[test_log::test(switchy_async::test(real_time))]
+    #[test_log::test(switchy_async::test(no_simulator))]
     async fn a_download_is_saved_and_tagged_as_the_container_it_gets() {
         let dir = tempfile::tempdir().unwrap();
         let task_path = dir
@@ -2185,7 +2185,7 @@ mod test {
         assert!(announced.is_empty(), "{announced:?}");
     }
 
-    #[test_log::test(switchy_async::test(real_time))]
+    #[test_log::test(switchy_async::test(no_simulator))]
     async fn a_track_without_a_source_is_not_downloaded() {
         let dir = tempfile::tempdir().unwrap();
         let task_path = dir.path().join("2_Tagged_Title.flac");
