@@ -1709,19 +1709,25 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
 
 - [x] `cargo fmt`
       Workspace `cargo fmt` changes nothing.
-- [ ] `cargo clippy --all-targets -- -D warnings`
-      Clean per package: `moosicbox_downloader` (default, `--all-features`,
+- [x] `cargo clippy --all-targets -- -D warnings`
+      The workspace-wide run is clean (verification pass). Also clean per
+      package: `moosicbox_downloader` (default, `--all-features`,
       `--no-default-features`), `moosicbox_youtube`, `moosicbox_library`,
       `moosicbox_scan`, `moosicbox_schema` (`--all-features`),
-      `moosicbox_app_native_ui`; `cargo check -p moosicbox_server -p
-      moosicbox_app_native -p moosicbox --all-targets` is clean. The
-      workspace-wide run had not finished when this phase was handed over.
+      `moosicbox_app_native_ui`.
 - [x] `cargo test -p moosicbox_downloader -p moosicbox_youtube`
       `moosicbox_downloader` 147 lib + 1 doc; `moosicbox_youtube` 129 lib,
       `download` 4, `playback` 6, the rest unchanged. Also passing:
       `moosicbox_library --test video_library` (20), `moosicbox_scan --test
       scan_database` (8), `moosicbox_schema --features sqlite` (39),
-      `moosicbox_app_native_ui` downloads tests.
+      `moosicbox_app_native_ui` downloads tests. Note: testing
+      `moosicbox_library` or `moosicbox_scan` in one `cargo test` with
+      `moosicbox_youtube` fails three time-based tests
+      (`cache::tests::get_or_set_to_cache_recomputes_value_when_expired`,
+      `db::tests::test_purging_deletes_long_missing_tracks_and_what_they_leave_empty`,
+      `scan_database` `missing_files_on_sqlite`): `moosicbox_youtube`'s
+      dev-dependency on `switchy_time` with `simulator` (from before this
+      phase) unifies into them. Each passes tested on its own.
 
 ## Phase 11: UI (audio-only presentation) 🔴 **NOT STARTED**
 
