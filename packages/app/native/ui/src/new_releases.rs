@@ -106,7 +106,18 @@ pub fn new_releases_content(
     }
 }
 
-/// Renders what to do when no service that lists new releases is signed in.
+/// Names `names` as alternatives, like "Tidal, Qobuz or Deezer".
+fn or_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => name.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+/// Renders what to do when no service that lists new releases is signed in:
+/// sign in to one of the services that list them, named as the server names
+/// them (a service without new releases, like a video source, isn't one).
 fn sign_in_message(signed_out: &[ApiSource]) -> Containers {
     let names = signed_out
         .iter()
@@ -116,9 +127,9 @@ fn sign_in_message(signed_out: &[ApiSource]) -> Containers {
     container! {
         div direction=row gap=5 color=#888 {
             @if names.is_empty() {
-                "None of your music services list new releases."
+                "None of your services list new releases."
             } @else {
-                (format!("Sign in to {} in", names.join(" or ")))
+                (format!("Sign in to {} in", or_list(&names)))
                 anchor href="/settings" color=#8af { "Settings" }
                 "to see new releases."
             }
@@ -202,9 +213,25 @@ mod tests {
         let html = render(&new_releases_content(&sources(&[], &[]), None));
 
         assert!(
-            html.contains("None of your music services list new releases."),
+            html.contains("None of your services list new releases."),
             "{html}"
         );
+    }
+
+    #[test_log::test]
+    fn the_services_to_sign_in_to_are_named_as_alternatives() {
+        let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(or_list(&names(&[])), "");
+        assert_eq!(or_list(&names(&["Tidal"])), "Tidal");
+        assert_eq!(or_list(&names(&["Tidal", "Qobuz"])), "Tidal or Qobuz");
+        assert_eq!(
+            or_list(&names(&["Tidal", "Qobuz", "Deezer"])),
+            "Tidal, Qobuz or Deezer"
+        );
+
+        let deezer = ApiSource::register("Deezer", "Deezer");
+        let html = render(&new_releases_content(&sources(&[], &[&deezer]), None));
+        assert!(html.contains("Sign in to Deezer in"), "{html}");
     }
 
     #[test_log::test]

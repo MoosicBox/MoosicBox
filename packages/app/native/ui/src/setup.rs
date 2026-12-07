@@ -172,7 +172,7 @@ pub fn music_step() -> Containers {
             div {
                 (crate::profile::profile_prompt_loader())
                 div color=#aaa {
-                    "Choose the folders your music is in, and sign in to any music services you use."
+                    "Choose the folders your music is in, and sign in to any streaming services you use."
                 }
             }
             section hx-get="/settings/scan-settings" hx-trigger="load" {

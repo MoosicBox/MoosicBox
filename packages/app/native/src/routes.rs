@@ -2809,7 +2809,7 @@ async fn settings_music_api_settings_markup(state: &State) -> Result<Container, 
         &state.connection_status
     {
         let message = format!(
-            "Choose a profile for this server to see its music services (it doesn't have \"{profile}\")"
+            "Choose a profile for this server to see its services (it doesn't have \"{profile}\")"
         );
         return Ok(
             moosicbox_app_native_ui::settings::music_api_settings_section(&[], Some(&message))
@@ -2840,7 +2840,7 @@ async fn settings_music_api_settings_markup(state: &State) -> Result<Container, 
 
     if !response.status().is_success() {
         let message = format!(
-            "Couldn't load music services for profile \"{}\": {} {}",
+            "Couldn't load the services of profile \"{}\": {} {}",
             profile().await,
             response.status(),
             response.text().await?

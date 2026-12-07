@@ -172,6 +172,7 @@ pub fn search_results(
                         @let id = results_content_container_id(source);
 
                         div
+                            id=(results_tab_id(source))
                             border-top-left-radius=5
                             border-top-right-radius=5
                             padding=10
@@ -192,7 +193,7 @@ pub fn search_results(
 
                         div id=(id) .search-results-container hidden=(!selected) {
                             div id=(results_content_id(source)) padding=10 color=#888 {
-                                "Search for artists, albums and tracks"
+                                "Search for music and videos"
                             }
                         }
                     }
@@ -200,6 +201,13 @@ pub fn search_results(
             }
         }
     }
+}
+
+/// Generates the DOM element ID for the tab that shows a source's search
+/// results.
+#[must_use]
+pub fn results_tab_id(api_source: &ApiSource) -> String {
+    format!("search-tab-{}", classify_name(api_source))
 }
 
 /// Generates the DOM element ID for a search results container.
@@ -561,6 +569,22 @@ fn result_action(icon: &str, action: Action) -> Containers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn each_source_has_a_tab_for_its_results() {
+        let youtube = ApiSource::register("Youtube", "YouTube");
+        let html = search_results(&[ApiSource::library(), youtube.clone()], None, false)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<String>();
+
+        assert_eq!(results_tab_id(&youtube), "search-tab-youtube");
+        assert!(html.contains("id=\"search-tab-youtube\""), "{html}");
+        assert!(html.contains("id=\"search-tab-library\""), "{html}");
+        assert!(html.contains(">YouTube<"), "{html}");
+        // The first source's results show until another tab is chosen
+        assert!(html.contains("Search for music and videos"), "{html}");
+    }
 
     mod video_results_tests {
         use hyperchad::transformer::Container;

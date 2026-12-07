@@ -89,7 +89,7 @@ div [0 0 1000x600]
           section [260 378 710x16]
             div#settings-music-api-settings-section [260 378 710x16]
               div [260 378 710x16]
-                text [260 378 279x16] "This server has no music services to sig…"
+                text [260 378 240x16] "This server has no services to sign in t…"
           section#settings-hidden [260 404 710x48]
             heading [260 421 710x24]
               text [260 421 67x24] "Hidden"

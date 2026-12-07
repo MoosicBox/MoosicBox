@@ -112,10 +112,10 @@ div [0 0 1000x600]
           div#search-results [20 94 960x486]
             div [20 94 960x72]
               div [20 94 960x36]
-                div [20 94 63x36]
+                div#search-tab-library [20 94 63x36]
                   text [30 104 43x16] "Library"
               div [20 130 960x36]
                 div#search-results-container-library [20 130 960x36]
                   div#search-results-library [20 130 960x36]
-                    text [30 140 224x16] "Search for artists, albums and tracks"
+                    text [30 140 172x16] "Search for music and videos"
     button#search-button hidden

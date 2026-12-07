@@ -786,7 +786,7 @@ pub fn music_api_settings_section(
             @if let Some(error) = error {
                 div color=#c66 { (error) }
             } @else if settings.is_empty() {
-                div color=#888 { "This server has no music services to sign in to" }
+                div color=#888 { "This server has no services to sign in to" }
             }
             @for settings in settings {
                 section {
