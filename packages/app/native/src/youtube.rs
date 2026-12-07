@@ -65,16 +65,20 @@ async fn exchange(request: RequestBuilder) -> Result<Result<String, Refusal>, Ro
     if status.is_success() {
         return Ok(Ok(body));
     }
-    log::error!("youtube settings: the server answered {status}: {body}");
     Ok(Err(Refusal { status, body }))
 }
 
 /// Sends `request` to the server, answering with its body on success, or a
 /// message saying why it failed (the server's own words where it says).
 async fn send(request: RequestBuilder) -> Result<Result<String, String>, RouteError> {
-    Ok(exchange(request)
-        .await?
-        .map_err(|refusal| refusal.message()))
+    Ok(exchange(request).await?.map_err(|refusal| {
+        log::error!(
+            "youtube settings: the server answered {}: {}",
+            refusal.status,
+            refusal.body
+        );
+        refusal.message()
+    }))
 }
 
 /// The section's answer: the section, freshly loaded from the server, with
@@ -328,11 +332,24 @@ pub async fn detect_browsers_route(req: RouteRequest) -> Result<Content, RouteEr
         ),
         // The server is elsewhere (or doesn't detect browsers): this
         // computer's browsers can sign it in instead
-        Err(refusal) if is_elsewhere(&refusal) => match local_browsers().await {
-            Ok(browsers) => Outcome::Browsers(BrowserLocation::ThisComputer, browsers),
-            Err(error) => Outcome::Failed(error),
-        },
-        Err(refusal) => Outcome::Failed(refusal.message()),
+        Err(refusal) if is_elsewhere(&refusal) => {
+            log::debug!(
+                "youtube settings: the server can't list its browsers here ({}); reading this computer's",
+                refusal.status
+            );
+            match local_browsers().await {
+                Ok(browsers) => Outcome::Browsers(BrowserLocation::ThisComputer, browsers),
+                Err(error) => Outcome::Failed(error),
+            }
+        }
+        Err(refusal) => {
+            log::error!(
+                "youtube settings: the server answered {}: {}",
+                refusal.status,
+                refusal.body
+            );
+            Outcome::Failed(refusal.message())
+        }
     };
     section(outcome).await
 }

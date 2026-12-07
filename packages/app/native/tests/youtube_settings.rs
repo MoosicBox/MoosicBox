@@ -35,6 +35,11 @@ static MODE: LazyLock<Mutex<AuthMode>> = LazyLock::new(|| Mutex::new(AuthMode::A
 /// another computer (it refuses to list them).
 static SERVER_BROWSERS: Mutex<Option<Vec<DetectedBrowser>>> = Mutex::new(None);
 
+/// The status the server answers a request for its browsers with instead,
+/// when set: `404` like a server from before browser detection, `500` when
+/// it fails.
+static SERVER_BROWSERS_STATUS: Mutex<Option<u16>> = Mutex::new(None);
+
 /// What the host's file picker does: `None` while there's no file picker,
 /// else the file the user picks (`None` when they cancel).
 static PICKER: Mutex<Option<Option<String>>> = Mutex::new(None);
@@ -238,6 +243,12 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
                         "/youtube/auth/detected-browsers",
                         web::get().to(|req: HttpRequest, body: web::Bytes| async move {
                             record(&req, &body);
+                            if let Some(status) = *SERVER_BROWSERS_STATUS.lock().unwrap() {
+                                return HttpResponse::build(
+                                    actix_web::http::StatusCode::from_u16(status).unwrap(),
+                                )
+                                .body("The server couldn't read its browsers");
+                            }
                             SERVER_BROWSERS.lock().unwrap().clone().map_or_else(
                                 || {
                                     HttpResponse::Forbidden().json(serde_json::json!({
@@ -372,6 +383,7 @@ fn run<F: Future<Output = ()>>(test: impl FnOnce(&'static hyperchad::router::Rou
     *MODE.lock().unwrap() = AuthMode::Anonymous;
     *PICKER.lock().unwrap() = None;
     *SERVER_BROWSERS.lock().unwrap() = None;
+    *SERVER_BROWSERS_STATUS.lock().unwrap() = None;
     requests();
     runtime.block_on(test(router));
 }
@@ -841,6 +853,27 @@ fn a_server_on_this_computer_lists_and_uses_its_browsers() {
 }
 
 #[test]
+fn a_server_failing_to_list_its_browsers_says_so_without_reading_this_computers() {
+    run(|router| async move {
+        *SERVER_BROWSERS_STATUS.lock().unwrap() = Some(500);
+
+        let answer = post(router, "/settings/youtube/detect-browsers", &[]).await;
+        assert_eq!(requests(), ["GET /youtube/auth/detected-browsers "]);
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(
+            answer.contains("The server couldn't read its browsers"),
+            "{answer}"
+        );
+        // A failure isn't a server elsewhere: nothing here is listed
+        assert!(!answer.contains("Browsers on this computer"), "{answer}");
+        assert!(
+            !answer.contains("/settings/youtube/use-browser"),
+            "{answer}"
+        );
+    });
+}
+
+#[test]
 fn an_invalid_use_browser_form_is_refused_without_asking_the_server() {
     run(|router| async move {
         let answer = post(
@@ -981,6 +1014,20 @@ mod local_browsers {
                 answer.contains("chromium:Default isn't signed in to YouTube"),
                 "{answer}"
             );
+        });
+    }
+
+    #[test]
+    fn a_server_from_before_browser_detection_lists_this_computers_browsers() {
+        run(|router| async move {
+            // It doesn't have the endpoint
+            *SERVER_BROWSERS_STATUS.lock().unwrap() = Some(404);
+
+            let answer = post(router, "/settings/youtube/detect-browsers", &[]).await;
+            assert_eq!(requests(), ["GET /youtube/auth/detected-browsers "]);
+            assert!(answer.contains("Browsers on this computer"), "{answer}");
+            assert!(answer.contains("Firefox (abc.default)"), "{answer}");
+            assert!(answer.contains("value=\"THIS_COMPUTER\""), "{answer}");
         });
     }
 }
