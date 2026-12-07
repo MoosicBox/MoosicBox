@@ -9,7 +9,9 @@
 //!
 //! The golden summaries were recorded from the legacy decode loop before it was removed;
 //! the pipeline reproduces every one of them bit for bit. A line may change only with a
-//! documented defect fix (K24 below is the known one still open).
+//! documented defect fix (K24 below is the known one still open). The Opus 0.5 s seek
+//! line changed with one: spec/youtube Phase 9 decodes an Opus seek from 80 ms of
+//! pre-roll, so the audio after it matches the full decode (it was up to 0.07 off).
 //!
 //! Opus decodes with the native Rust decoder, whose output is pinned bit-exactly; a build
 //! without the `opus` feature skips the Opus cases.

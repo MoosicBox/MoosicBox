@@ -7,8 +7,19 @@
 //! copy).
 //!
 //! * The end of stream is recognized by error kind, never by message text (K11).
-//! * Seeks are frame accurate: the demuxer seeks the container, and the decoder drops every
-//!   frame before the landing position the discontinuity announces.
+//! * Seeks are frame accurate: the demuxer seeks the container (an Opus track from its
+//!   pre-roll before the target), and the decoder drops every frame before the landing
+//!   position the discontinuity announces. Containers that seek to a Cue point (`WebM`)
+//!   land before the target, and their timestamps are coarser than a frame (milliseconds):
+//!   after a seek the decoder positions what it decodes from the first packet's timestamp
+//!   (snapped to the packet grid when that is within the timestamp's precision) and the
+//!   exact frame counts after it, so the frames before the target are dropped exactly.
+//! * Positions count the frames decoded: a stream whose first packet starts before zero
+//!   without being trimmed (Opus in `WebM`, whose timestamps leave out the codec delay)
+//!   starts at zero, so a seek lands where playing from the start would be at that time.
+//! * A seek past the end of a stream of known length lands at its end; a seek the
+//!   container finds nothing after (its end, when the length isn't known) ends the stream
+//!   instead of failing it.
 //! * Decoded audio is copied once, straight into pooled planar blocks (no allocation in
 //!   steady state).
 //! * Corrupt packets are skipped and counted per the decoder's [`ErrorPolicy`].
@@ -33,11 +44,12 @@ use symphonia::core::{
         audio::{AudioCodecParameters, AudioDecoder, CODEC_ID_NULL_AUDIO, well_known as codecs},
     },
     errors::Error as SymphoniaError,
+    errors::SeekErrorKind,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackFlags, probe::Hint},
     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
     packet::Packet,
-    units::{Duration as SymphoniaDuration, Time, Timestamp},
+    units::{Duration as SymphoniaDuration, Timestamp},
 };
 
 use crate::{DecodeOptions, create_format_probe, options::make_decoder};
@@ -152,6 +164,13 @@ fn frames_to_ts(pos: MediaPos, track: &Track, rate: NonZeroU32) -> i64 {
     i64::try_from((scaled + per - 1) / per).unwrap_or(i64::MAX)
 }
 
+/// How long before a seek target an Opus stream is decoded from, so the decoder converges
+/// on the target's audio (RFC 7845 §4.6 recommends at least 80 ms of pre-roll).
+pub const OPUS_SEEK_PRE_ROLL: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// The short name of symphonia's Matroska (and `WebM`) reader.
+const MATROSKA_READER: &str = "matroska";
+
 /// Reads a container and emits its audio track's compressed packets.
 pub struct SymphoniaDemuxer {
     input: Option<Box<dyn MediaSource>>,
@@ -164,6 +183,25 @@ pub struct SymphoniaDemuxer {
     announced: bool,
     seekable: bool,
     name: String,
+    /// A packet read ahead (the first, read to find the stream's origin), emitted next.
+    pending: Option<Packet>,
+    /// The first packet's timestamp when it starts before zero with nothing to trim it
+    /// (else zero): positions are counted from it.
+    origin: i64,
+    /// Where reading stands after the last seek.
+    state: ReadState,
+}
+
+/// Where a [`SymphoniaDemuxer`] reading stands after its last seek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadState {
+    /// Reading packets.
+    Reading,
+    /// A seek landed and nothing was read since: the packet the reader found is still
+    /// buffered in it.
+    Seeked,
+    /// A seek found nothing after its target: the stream has ended.
+    Ended,
 }
 
 impl SymphoniaDemuxer {
@@ -183,6 +221,9 @@ impl SymphoniaDemuxer {
             announced: false,
             seekable,
             name: "stream".to_string(),
+            pending: None,
+            origin: 0,
+            state: ReadState::Reading,
         }
     }
 
@@ -261,6 +302,61 @@ impl SymphoniaDemuxer {
     }
 }
 
+impl SymphoniaDemuxer {
+    /// Reads the first packet ahead, to count positions from it when it starts before
+    /// zero without being trimmed.
+    fn read_origin(&mut self) -> Result<()> {
+        let (Some(reader), Some(track)) = (&mut self.reader, &self.track) else {
+            return Err(PipelineError::new(ErrorKind::Internal, "not started"));
+        };
+        loop {
+            match reader.next_packet() {
+                Ok(Some(packet)) if packet.track_id == track.id => {
+                    // Before zero with no delay the decoder could trim it by: a container
+                    // whose timestamps leave the codec delay out (Matroska's Opus). Ogg
+                    // states its pre-skip as the track's delay instead.
+                    if packet.pts.get() < 0
+                        && packet.trim_start.get() == 0
+                        && track.delay.unwrap_or(0) == 0
+                    {
+                        self.origin = packet.pts.get();
+                    }
+                    self.pending = Some(packet);
+                    return Ok(());
+                }
+                Ok(Some(_)) => {}
+                // Empty, or read when it's pulled.
+                Ok(None) | Err(_) => return Ok(()),
+            }
+        }
+    }
+
+    /// `packet` as the pipeline's packet, positioned from the stream's origin.
+    fn encoded(&self, packet: Packet) -> Result<EncodedPacket> {
+        let track = self
+            .track
+            .as_ref()
+            .ok_or_else(|| PipelineError::new(ErrorKind::Internal, "not started"))?;
+        Ok(EncodedPacket {
+            pts: MediaPos::new(
+                ts_to_frames(
+                    packet.pts.get().saturating_sub(self.origin),
+                    track,
+                    self.rate,
+                ),
+                self.rate,
+            ),
+            duration: u32::try_from(packet.dur.get()).unwrap_or(u32::MAX),
+            trim_start: u32::try_from(packet.trim_start.get()).unwrap_or(u32::MAX),
+            trim_end: u32::try_from(packet.trim_end.get()).unwrap_or(u32::MAX),
+            keyframe: true,
+            epoch: Epoch::INITIAL,
+            track: self.tag,
+            data: Bytes::from(Vec::from(packet.data)),
+        })
+    }
+}
+
 /// `MediaSource` over a [`BlockingByteReader`].
 struct ReaderSource(BlockingByteReader);
 
@@ -306,7 +402,9 @@ impl Source for SymphoniaDemuxer {
             )
             .map_err(|e| symphonia_error(ErrorKind::Unsupported, e))?;
         self.reader = Some(reader);
-        self.select_track()
+        let format = self.select_track()?;
+        self.read_origin()?;
+        Ok(format)
     }
 
     fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
@@ -317,31 +415,27 @@ impl Source for SymphoniaDemuxer {
                 duration: self.duration(),
             }))?;
         }
-        // The track is borrowed, not cloned, per packet: it carries codec parameters and
-        // metadata, and cloning them allocated on every packet.
+        if self.state == ReadState::Ended {
+            return Ok(Pull::End);
+        }
+        if let Some(packet) = self.pending.take() {
+            let encoded = self.encoded(packet)?;
+            out.emit(Data::Packet(encoded))?;
+            return Ok(Pull::More);
+        }
         loop {
             let (Some(reader), Some(track)) = (&mut self.reader, &self.track) else {
                 return Err(PipelineError::new(ErrorKind::Internal, "not started"));
             };
-            match reader.next_packet() {
+            let next = reader.next_packet();
+            self.state = ReadState::Reading;
+            match next {
                 Ok(None) => return Ok(Pull::End),
                 Ok(Some(packet)) => {
                     if packet.track_id != track.id {
                         continue;
                     }
-                    let encoded = EncodedPacket {
-                        pts: MediaPos::new(
-                            ts_to_frames(packet.pts.get(), track, self.rate),
-                            self.rate,
-                        ),
-                        duration: u32::try_from(packet.dur.get()).unwrap_or(u32::MAX),
-                        trim_start: u32::try_from(packet.trim_start.get()).unwrap_or(u32::MAX),
-                        trim_end: u32::try_from(packet.trim_end.get()).unwrap_or(u32::MAX),
-                        keyframe: true,
-                        epoch: Epoch::INITIAL,
-                        track: self.tag,
-                        data: Bytes::from(Vec::from(packet.data)),
-                    };
+                    let encoded = self.encoded(packet)?;
                     out.emit(Data::Packet(encoded))?;
                     return Ok(Pull::More);
                 }
@@ -368,18 +462,10 @@ impl Source for SymphoniaDemuxer {
         let (Some(reader), Some(track)) = (&mut self.reader, &self.track) else {
             return Err(PipelineError::new(ErrorKind::Internal, "not started"));
         };
-        let to = match to {
-            SeekTarget::Time(time) => SeekTo::Time {
-                time: Time::try_from_secs_f64(time.as_secs_f64())
-                    .ok_or_else(|| PipelineError::new(ErrorKind::Seek, "invalid seek time"))?,
-                track_id: Some(track.id),
-            },
-            // A frame position becomes the track timestamp exactly: through seconds, a
-            // position that is not a whole number of nanoseconds lands a frame early.
-            SeekTarget::Position(pos) => SeekTo::Timestamp {
-                ts: Timestamp::new(frames_to_ts(pos, track, self.rate)),
-                track_id: track.id,
-            },
+        let rate = self.rate;
+        let target = match to {
+            SeekTarget::Time(time) => MediaPos::from_duration(time, rate),
+            SeekTarget::Position(pos) => pos.rescale(rate),
             SeekTarget::Byte(_) => {
                 return Err(PipelineError::new(
                     ErrorKind::Unsupported,
@@ -387,13 +473,47 @@ impl Source for SymphoniaDemuxer {
                 ));
             }
         };
-        let seeked = reader
-            .seek(SeekMode::Accurate, to)
-            .map_err(|e| symphonia_error(ErrorKind::Seek, e))?;
-        Ok(MediaPos::new(
-            ts_to_frames(seeked.required_ts.get(), track, self.rate),
-            self.rate,
-        ))
+        // At or past the end of a stream of known length: it ends there, with nothing to
+        // ask the reader for (some fail at the very end, and fail every seek after).
+        // (A fragmented MP4 whose `moov` lists no samples states a length of zero.)
+        if let Some(frames) = track.num_frames.filter(|&frames| frames > 0)
+            && target.frames() >= frames
+        {
+            self.pending = None;
+            self.state = ReadState::Ended;
+            return Ok(MediaPos::new(frames, rate));
+        }
+        // Matroska's reader keeps the packet the last seek found buffered until it is read,
+        // and would hand it out first after this seek (symphonia 0.6.1 doesn't clear its
+        // frame buffer on a seek): read it now. Other readers haven't read it yet.
+        if self.state == ReadState::Seeked && reader.format_info().short_name == MATROSKA_READER {
+            let _ = reader.next_packet();
+        }
+        self.state = ReadState::Reading;
+        self.pending = None;
+        let pre_roll =
+            if audio_params(track).is_some_and(|params| params.codec == codecs::CODEC_ID_OPUS) {
+                MediaPos::from_duration(OPUS_SEEK_PRE_ROLL, rate).frames()
+            } else {
+                0
+            };
+        let from = MediaPos::new(target.frames().saturating_sub(pre_roll), rate);
+        let ts = (frames_to_ts(from, track, rate) + self.origin).max(0);
+        match reader.seek(
+            SeekMode::Accurate,
+            SeekTo::Timestamp {
+                ts: Timestamp::new(ts),
+                track_id: track.id,
+            },
+        ) {
+            Ok(_) => self.state = ReadState::Seeked,
+            // Nothing after the target: the stream ends there.
+            Err(SymphoniaError::SeekError(SeekErrorKind::OutOfRange)) => {
+                self.state = ReadState::Ended;
+            }
+            Err(error) => return Err(symphonia_error(ErrorKind::Seek, error)),
+        }
+        Ok(target)
     }
 
     fn capabilities(&self) -> SourceCaps {
@@ -416,6 +536,12 @@ pub struct SymphoniaDecoder {
     rate: NonZeroU32,
     /// Frames before this position are dropped (after a seek).
     skip_until: Option<u64>,
+    /// While dropping: where the next decoded packet starts, counted in exact frames from
+    /// the first packet after the seek.
+    cursor: Option<u64>,
+    /// How far (in frames) a timestamp may be from where its packet really starts, when
+    /// the container's timestamps are coarser than a frame (`WebM`'s milliseconds).
+    tolerance: Option<u64>,
     consecutive_errors: u32,
 }
 
@@ -437,6 +563,8 @@ impl SymphoniaDecoder {
             spec: None,
             rate: NonZeroU32::MIN,
             skip_until: None,
+            cursor: None,
+            tolerance: None,
             consecutive_errors: 0,
         }
     }
@@ -478,6 +606,7 @@ impl Processor for SymphoniaDecoder {
             .map_err(|e| PipelineError::new(ErrorKind::Unsupported, format!("{e}")))?;
         self.rate = NonZeroU32::new(format.spec.sample_rate)
             .ok_or_else(|| PipelineError::new(ErrorKind::Unsupported, "sample rate 0"))?;
+        self.tolerance = timestamp_tolerance(&track, self.rate);
         self.decoder = Some(decoder);
         self.track = Some(track);
         self.spec = Some(format.spec);
@@ -505,8 +634,11 @@ impl Processor for SymphoniaDecoder {
         packet.trim_start = SymphoniaDuration::new(u64::from(encoded.trim_start));
         packet.trim_end = SymphoniaDuration::new(u64::from(encoded.trim_end));
         let gapless = self.options.decoder.gapless;
+        // Trimmed, a packet's audio starts after what is trimmed, except at the very start
+        // of the stream: what the first packet trims (an encoder's delay, Opus's
+        // pre-skip) is before zero, and what's left starts at zero.
         let pts = encoded.pts.frames()
-            + if gapless {
+            + if gapless && encoded.pts.frames() > 0 {
                 u64::from(encoded.trim_start)
             } else {
                 0
@@ -521,7 +653,11 @@ impl Processor for SymphoniaDecoder {
                     pts,
                     &mut self.spec,
                     self.rate,
-                    &mut self.skip_until,
+                    &mut Skip {
+                        until: &mut self.skip_until,
+                        cursor: &mut self.cursor,
+                        tolerance: self.tolerance,
+                    },
                     out,
                 )
             }
@@ -555,10 +691,45 @@ impl Processor for SymphoniaDecoder {
                 decoder.reset();
             }
             self.skip_until = at.map(|pos| pos.rescale(self.rate).frames());
+            self.cursor = None;
             self.consecutive_errors = 0;
         }
         out.emit_event(event.clone())
     }
+}
+
+/// How far a packet's timestamp may be from where it really starts, in frames at `rate`:
+/// two of the track's timestamp ticks (the muxer's rounding and the codec delay's) when a
+/// tick is longer than a frame, `None` when timestamps are frame exact.
+fn timestamp_tolerance(track: &Track, rate: NonZeroU32) -> Option<u64> {
+    let base = track.time_base?;
+    let per_tick = u64::from(base.numer.get()).saturating_mul(u64::from(rate.get()))
+        / u64::from(base.denom.get());
+    (per_tick > 1).then(|| per_tick.saturating_mul(2))
+}
+
+/// Where a packet decoded to `frames` frames at timestamp `pts` starts: on the packet
+/// grid (a multiple of `frames` from the stream's start) when that is within `tolerance`
+/// of `pts`, as it is for a codec of fixed packet length whose container rounds its
+/// timestamps; `pts` otherwise.
+fn snapped(pts: u64, frames: u64, tolerance: Option<u64>) -> u64 {
+    let Some(tolerance) = tolerance.filter(|_| frames > 0) else {
+        return pts;
+    };
+    let grid = (pts + frames / 2) / frames * frames;
+    if grid.abs_diff(pts) <= tolerance {
+        grid
+    } else {
+        pts
+    }
+}
+
+/// What the decoder drops after a seek: the frames before `until`, positioned from
+/// `cursor` (see [`SymphoniaDecoder`]'s fields).
+struct Skip<'a> {
+    until: &'a mut Option<u64>,
+    cursor: &'a mut Option<u64>,
+    tolerance: Option<u64>,
 }
 
 /// Copies a decoded buffer into a pooled block and emits it, announcing a format change
@@ -568,13 +739,24 @@ fn emit_decoded(
     pts: u64,
     current_spec: &mut Option<StreamSpec>,
     rate: NonZeroU32,
-    skip_until: &mut Option<u64>,
+    skip: &mut Skip<'_>,
     out: &mut Emitter<'_>,
 ) -> Result<()> {
     let frames = decoded.frames();
     if frames == 0 {
         return Ok(());
     }
+    // After a seek, packets are positioned from the first one's timestamp and the exact
+    // frame counts decoded since, not each one's own (rounded) timestamp.
+    let pts = if skip.until.is_some() {
+        let pos = skip
+            .cursor
+            .unwrap_or_else(|| snapped(pts, frames as u64, skip.tolerance));
+        *skip.cursor = Some(pos + frames as u64);
+        pos
+    } else {
+        pts
+    };
     let channels = decoded.spec().channels().count();
     let source_format = current_spec.map_or(SampleFormat::F32, |spec| spec.source_format);
     let spec = StreamSpec::new(
@@ -586,6 +768,12 @@ fn emit_decoded(
         *current_spec = Some(spec);
         out.emit_event(StreamEvent::Format(FormatInfo::new(Format::Pcm(spec))))?;
     }
+    if let Some(target) = *skip.until
+        && target.saturating_sub(pts) >= frames as u64
+    {
+        // Wholly before the target.
+        return Ok(());
+    }
     let mut block = out.pool().block(spec, frames, MediaPos::new(pts, rate));
     {
         let mut planes: [&mut [f32]; 8] = Default::default();
@@ -595,13 +783,10 @@ fn emit_decoded(
         }
         decoded.copy_to_slice_planar(&mut planes[..count]);
     }
-    if let Some(target) = *skip_until {
-        let skip = usize::try_from(target.saturating_sub(pts)).unwrap_or(usize::MAX);
-        if skip >= frames {
-            return Ok(());
-        }
-        block.trim_start(skip);
-        *skip_until = None;
+    if let Some(target) = skip.until.take() {
+        *skip.cursor = None;
+        let start = usize::try_from(target.saturating_sub(pts)).unwrap_or(usize::MAX);
+        block.trim_start(start);
     }
     out.emit(Data::Pcm(block))
 }
@@ -769,6 +954,32 @@ mod tests {
         }
         segment.run_to_end().unwrap();
         captured.take_interleaved()
+    }
+
+    #[test]
+    fn coarse_timestamps_snap_to_the_packet_grid_within_their_precision() {
+        let rate = NonZeroU32::new(48_000).unwrap();
+        let mut webm = Track::new(1);
+        webm.with_time_base(symphonia::core::units::TimeBase::new(
+            NonZeroU32::MIN,
+            NonZeroU32::new(1_000).unwrap(),
+        ));
+        // Milliseconds at 48 kHz: 48 frames a tick, two ticks of slack.
+        assert_eq!(timestamp_tolerance(&webm, rate), Some(96));
+        let mut exact = Track::new(1);
+        exact.with_time_base(symphonia::core::units::TimeBase::new(NonZeroU32::MIN, rate));
+        assert_eq!(timestamp_tolerance(&exact, rate), None);
+        assert_eq!(timestamp_tolerance(&Track::new(1), rate), None);
+
+        // itag 251's packet 196 says 3 921 ms (188 208 frames); it starts at 196 x 960.
+        assert_eq!(snapped(188_208, 960, Some(96)), 188_160);
+        assert_eq!(snapped(188_112, 960, Some(96)), 188_160);
+        // Too far from the grid to be rounding (a packet of another length): kept.
+        assert_eq!(snapped(188_400, 960, Some(96)), 188_400);
+        // Exact timestamps are never moved.
+        assert_eq!(snapped(188_208, 960, None), 188_208);
+        assert_eq!(snapped(0, 960, Some(96)), 0);
+        assert_eq!(snapped(17, 0, Some(96)), 17);
     }
 
     /// A frame position is exact: through seconds, 1003 frames at 44.1 kHz rounds to a

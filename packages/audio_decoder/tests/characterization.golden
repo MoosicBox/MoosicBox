@@ -29,7 +29,7 @@ sine_44100_stereo_vbr.mp3 gapless=false seek=none rate=44100 channels=2 frames=8
 sine_44100_stereo_vbr.mp3 gapless=true seek=0.500 rate=44100 channels=2 frames=66150 hash=5e0d41095b27cbcb
 sine_44100_stereo_vbr.mp3 gapless=true seek=none rate=44100 channels=2 frames=88200 hash=18f797b3c55abb72
 sine_48000_stereo.opus gapless=false seek=none rate=48000 channels=2 frames=96960 hash=bbfcdfc0f57d731c
-sine_48000_stereo.opus gapless=true seek=0.500 rate=48000 channels=2 frames=72000 hash=23cfb1080b001dfd
+sine_48000_stereo.opus gapless=true seek=0.500 rate=48000 channels=2 frames=72000 hash=a807a9c62ebf34b0
 sine_48000_stereo.opus gapless=true seek=none rate=48000 channels=2 frames=96000 hash=a3d06432787e0c87
 sine_s16_44100_stereo.flac gapless=false seek=none rate=44100 channels=2 frames=88200 hash=dad5f346b947ee05
 sine_s16_44100_stereo.flac gapless=true seek=0.500 rate=44100 channels=2 frames=66150 hash=d65e5964bbe8f06d

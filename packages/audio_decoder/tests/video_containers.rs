@@ -46,8 +46,10 @@ const AAC_PEAK: f32 = 0.126;
 /// 2 s of 48 kHz Opus plus one 20 ms packet's worth of frames the decoder doesn't trim
 /// (it isn't gapless by default).
 const OPUS_FRAMES: usize = 96_960;
-/// Frames decoded after seeking an Opus fixture to 1 s.
-const OPUS_FRAMES_AFTER_1S: usize = 48_720;
+/// Frames decoded after seeking an Opus fixture to 1 s: everything after the first
+/// second of what the decoder produces (positions count decoded frames, the codec delay's
+/// included, so a seek lands where playing from the start would be; spec/youtube Phase 9).
+const OPUS_FRAMES_AFTER_1S: usize = OPUS_FRAMES - 48_000;
 /// A sine at FFmpeg's default amplitude of 1/8, as Opus decodes it (FFmpeg's own decode
 /// of the same file peaks at -20.9 dBFS).
 const OPUS_PEAK: f32 = 0.0897;

@@ -19,8 +19,12 @@
 //!   byte offset.
 //! * itag 251 decodes in full with one open-ended request (spec/media Phase 2 taught
 //!   `moosicbox_opus` symphonia's Matroska channel description, `Channels::Discrete`).
-//!   Its seeks are Cue-accurate, not frame-accurate: a seek reports the target but
-//!   decoding restarts at the Cue point before it (spec/youtube Phase 9).
+//!   Its seeks land on the exact frame (spec/youtube Phase 9): the demuxer seeks to the
+//!   Cue point before the target's pre-roll, and the decoder drops the packets before the
+//!   target, positioned from the first one's (millisecond) timestamp snapped to the
+//!   20 ms packet grid.
+//! * A seek past the end lands at the end (the known duration, or where the container
+//!   finds nothing more) instead of failing the pipeline, and a seek back from there plays.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -52,8 +56,6 @@ const ITAG_251_FRAMES: u64 = 369_600;
 /// Where seeks to 7 s and 4 s land in itag 251 (48 kHz).
 const ITAG_251_SEEK_7S: u64 = 336_000;
 const ITAG_251_SEEK_4S: u64 = 192_000;
-/// Frames decoded after the 4 s seek today: the whole stream plus one pre-roll packet.
-const ITAG_251_FRAMES_AFTER_CUE_SEEK: u64 = ITAG_251_FRAMES + 960;
 /// The byte offset of itag 251's only cluster, where a seek restarts reading.
 const ITAG_251_FIRST_CLUSTER: u64 = 277;
 
@@ -222,7 +224,7 @@ fn itag_251_decodes_in_full_over_http() {
 }
 
 #[test_log::test]
-fn itag_251_seeks_to_the_cue_point_over_http() {
+fn itag_251_seeks_to_the_exact_frame_over_http() {
     runtime().block_on(async {
         let remote = remote(
             "sine_sweep_251.webm",
@@ -244,15 +246,77 @@ fn itag_251_seeks_to_the_cue_point_over_http() {
         remote.handle.finished().await.unwrap();
         remote.handle.stop().await;
 
-        // The seek reports 4 s, but this short file is a single cluster, so the demuxer
-        // restarts at the cluster's Cue point and decodes from the start (plus one
-        // packet of pre-roll). spec/youtube Phase 9 makes WebM seeks frame-accurate; then this
-        // becomes `ITAG_251_FRAMES - ITAG_251_SEEK_4S`.
-        assert_eq!(remote.totals.frames(), ITAG_251_FRAMES_AFTER_CUE_SEEK);
+        // This short file is a single cluster, so the demuxer restarts at the cluster's
+        // Cue point; the packets before 4 s are decoded (the last 80 ms as pre-roll) and
+        // dropped, so exactly the audio from 4 s on is heard.
+        assert_eq!(remote.totals.frames(), ITAG_251_FRAMES - ITAG_251_SEEK_4S);
         // The seek goes back to the cluster with a new request past the header.
         let ranges = remote.ranges.lock().unwrap().clone();
         assert_eq!(ranges, [(0, None), (ITAG_251_FIRST_CLUSTER, None)]);
     });
+}
+
+#[test_log::test]
+fn seeks_past_the_end_land_at_the_end_and_seeking_back_plays() {
+    runtime().block_on(async {
+        for (name, frames, duration_known, seek_4s) in [
+            (
+                "sine_sweep_140.m4a",
+                ITAG_140_FRAMES,
+                true,
+                ITAG_140_SEEK_4S,
+            ),
+            (
+                "sine_sweep_251.webm",
+                ITAG_251_FRAMES,
+                false,
+                ITAG_251_SEEK_4S,
+            ),
+        ] {
+            let remote = remote(
+                name,
+                PipelineOptions {
+                    start_paused: true,
+                    ..PipelineOptions::default()
+                },
+            );
+            // Far past the end: the MP4 states its length, so the seek is clamped to it;
+            // the WebM doesn't, and its reader finds nothing after the target.
+            let landed = remote
+                .handle
+                .seek(Duration::from_secs(600))
+                .await
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            if duration_known {
+                assert_eq!(landed.frames(), frames, "{name}");
+            }
+            // The pipeline is still seekable: back to 4 s, which plays to the end.
+            let landed = remote.handle.seek(Duration::from_secs(4)).await.unwrap();
+            assert_eq!(landed.frames(), seek_4s, "{name}");
+            remote.handle.resume();
+            remote.handle.finished().await.unwrap();
+            remote.handle.stop().await;
+            assert_eq!(remote.totals.frames(), frames - seek_4s, "{name}");
+
+            // Left at the end, a stream ends there without failing.
+            let remote = remote_paused(name);
+            remote.handle.seek(Duration::from_secs(600)).await.unwrap();
+            remote.handle.resume();
+            remote.handle.finished().await.unwrap();
+            remote.handle.stop().await;
+            assert_eq!(remote.totals.frames(), 0, "{name}");
+        }
+    });
+}
+
+fn remote_paused(name: &str) -> Remote {
+    remote(
+        name,
+        PipelineOptions {
+            start_paused: true,
+            ..PipelineOptions::default()
+        },
+    )
 }
 
 #[test_log::test]
