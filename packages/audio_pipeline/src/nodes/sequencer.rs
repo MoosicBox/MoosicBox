@@ -7,7 +7,9 @@
 //! track, and announces a new [`StreamEvent::Format`] when a track's format differs from
 //! the last (the pipeline re-converts for the device). The next track is opened as soon as
 //! the current one starts, so its first block is ready the moment the current one ends:
-//! no silence is inserted at the boundary.
+//! no silence is inserted at the boundary. It is opened on a thread of its own: opening a
+//! remote track can take seconds (a server resolving a `YouTube` stream with yt-dlp, about
+//! 2 to 4 s), and the current track keeps playing meanwhile.
 //!
 //! The queue is controlled through a [`SequencerHandle`]. Playing something else, or
 //! seeking, is a pipeline seek: the pipeline flushes every queue and the device, and the
@@ -21,7 +23,7 @@ use moosicbox_audio_pipeline_models::{
     CostUnit, Epoch, Format, MediaPos, NodeDescriptor, PipelineDescription, PipelineSnapshot,
     PortKind, QueueId, StreamSpec, TrackTag,
 };
-use switchy_thread::sync::{Arc, Mutex, PoisonError};
+use switchy_thread::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use crate::{
     Data, Emitter, ErrorKind, FormatInfo, Item, Negotiated, PipelineBuilder, PipelineError,
@@ -321,13 +323,73 @@ impl Active {
     }
 }
 
+/// The track opened ahead of the one playing: still opening on its own thread, or open.
+enum Ahead {
+    Opening {
+        track: SequencedTrack,
+        opened: mpsc::Receiver<Result<TrackFeed>>,
+    },
+    Open(Active),
+}
+
+impl Ahead {
+    /// Opens `track` from its start on a thread of its own (inline if no thread can be
+    /// started).
+    fn open(track: SequencedTrack) -> Self {
+        let (sender, opened) = mpsc::sync_channel(1);
+        let open = StdArc::clone(&track.open);
+        let start = track.start;
+        let spawned = switchy_thread::thread::Builder::new()
+            .name(format!("sequencer: open track {} ahead", track.tag.0))
+            .spawn(move || {
+                // Dropped with the sequencer's interest in it: the feed stops.
+                let _ = sender.send(open(start));
+            });
+        match spawned {
+            Ok(_) => Self::Opening { track, opened },
+            Err(_) => match Sequencer::open(track.clone(), start) {
+                Ok(active) => Self::Open(active),
+                Err(error) => {
+                    let (sender, opened) = mpsc::sync_channel(1);
+                    let _ = sender.send(Err(error));
+                    Self::Opening { track, opened }
+                }
+            },
+        }
+    }
+
+    /// The track opened ahead.
+    const fn track(&self) -> &SequencedTrack {
+        match self {
+            Self::Opening { track, .. } | Self::Open(Active { track, .. }) => track,
+        }
+    }
+
+    /// The track, once open (waiting for it if it is still opening). A track that failed
+    /// to open is handed back, to be opened again when it is due.
+    fn wait(self) -> std::result::Result<Active, SequencedTrack> {
+        match self {
+            Self::Open(active) => Ok(active),
+            Self::Opening { track, opened } => match opened.recv() {
+                Ok(Ok(feed)) => Ok(Active {
+                    track,
+                    feed,
+                    format: None,
+                    pending: VecDeque::new(),
+                }),
+                Ok(Err(_)) | Err(_) => Err(track),
+            },
+        }
+    }
+}
+
 /// Plays a queue of tracks back to back; see the module docs.
 pub struct Sequencer {
     handle: SequencerHandle,
     /// The format announced downstream, initially the device's.
     announced: FormatInfo,
     current: Option<Active>,
-    next: Option<Active>,
+    next: Option<Ahead>,
     feed_frames: u64,
     /// Output in order (data and the events between it).
     ready: VecDeque<Item>,
@@ -397,10 +459,16 @@ impl Sequencer {
             (head, control.queue.pop_front())
         };
         match head {
-            None => {
-                let next = self.next.take();
-                self.set_current(next);
-            }
+            None => match self.next.take().map(Ahead::wait) {
+                Some(Ok(active)) => self.set_current(Some(active)),
+                // It failed to open ahead: try again now it is due, and fail if it still
+                // cannot open.
+                Some(Err(track)) => {
+                    let start = track.start;
+                    self.set_current(Some(Self::open(track, start)?));
+                }
+                None => self.set_current(None),
+            },
             Some(track) => {
                 self.next = None;
                 let start = from.unwrap_or(track.start);
@@ -409,14 +477,7 @@ impl Sequencer {
         }
         // Open the following track now, so it is ready when this one ends (gapless).
         if let Some(track) = following {
-            let start = track.start;
-            match Self::open(track.clone(), start) {
-                Ok(active) => self.next = Some(active),
-                Err(_) => {
-                    // Try again when it is due, and fail then if it still cannot open.
-                    self.handle.lock().queue.push_front(track);
-                }
-            }
+            self.next = Some(Ahead::open(track));
         }
         Ok(true)
     }
@@ -531,7 +592,7 @@ impl Sequencer {
             && self
                 .next
                 .as_ref()
-                .is_some_and(|next| next.track.crossfade_into);
+                .is_some_and(|next| next.track().crossfade_into);
         if !crossfades {
             self.release();
             return Ok(());

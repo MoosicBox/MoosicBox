@@ -618,3 +618,114 @@ fn seeking_a_seekable_track_reuses_feed_in_place() {
         });
     }
 }
+
+/// A track that opens only once `opened` is told to (a remote track the server is still
+/// resolving), playing `value(i)` like [`track`].
+fn gated(tag: u64, frames: usize, value: fn(usize) -> f32, opened: GateReceiver) -> SequencedTrack {
+    let opened = Arc::new(switchy_thread::sync::Mutex::new(opened));
+    SequencedTrack {
+        tag: TrackTag(tag),
+        start: Duration::ZERO,
+        open: Arc::new(move |start| {
+            opened
+                .lock()
+                .unwrap()
+                .recv()
+                .map_err(|_| PipelineError::new(ErrorKind::Io, "never resolved"))?;
+            let plane: Vec<f32> = (0..frames).map(value).collect();
+            let source = MemorySource::new(stereo(DEVICE_RATE), vec![plane.clone(), plane])?
+                .with_block_frames(480);
+            TrackFeed::start(PipelineBuilder::new(StartAt::new(source, start)), 24_000)
+        }),
+        crossfade_into: true,
+    }
+}
+
+type GateReceiver = switchy_thread::sync::mpsc::Receiver<()>;
+
+/// The next track opens on its own thread: the current one plays while the next is still
+/// opening (a server resolving a `YouTube` stream takes seconds), and the boundary stays
+/// gapless once it has opened.
+#[test]
+fn the_next_track_opens_while_the_current_one_plays() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let (open, opened) = switchy_thread::sync::mpsc::channel();
+            let session = session(vec![
+                track(1, DEVICE_RATE, 48_000, ramp_a),
+                gated(2, 24_000, ramp_b, opened),
+            ]);
+            // The first track is heard before the second has opened.
+            let mut heard = false;
+            for _ in 0..500 {
+                if session
+                    .capture
+                    .samples()
+                    .iter()
+                    .any(|sample| *sample != 0.0)
+                {
+                    heard = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            open.send(()).unwrap();
+            assert!(
+                heard,
+                "seed {seed}: the first track waited for the next to open"
+            );
+            wait_until_ended(&session);
+            let expected: Vec<f32> = (0..48_000)
+                .map(ramp_a)
+                .chain((0..24_000).map(ramp_b))
+                .collect();
+            let played = audible(&session.capture);
+            assert_eq!(played.len(), expected.len(), "seed {seed}");
+            assert!(
+                played == expected,
+                "seed {seed}: the boundary isn't gapless"
+            );
+            session.handle.blocking().stop();
+        });
+    }
+}
+
+/// A next track that fails to open ahead is opened again when it is due, and fails
+/// playback then if it still can't.
+#[test]
+fn a_next_track_failing_to_open_ahead_is_retried_when_due() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let failing = {
+                let attempts = Arc::clone(&attempts);
+                SequencedTrack {
+                    tag: TrackTag(2),
+                    start: Duration::ZERO,
+                    open: Arc::new(move |_| {
+                        attempts.fetch_add(1, Ordering::SeqCst);
+                        Err(PipelineError::new(ErrorKind::Io, "the server is gone"))
+                    }),
+                    crossfade_into: true,
+                }
+            };
+            let session = session(vec![track(1, DEVICE_RATE, 24_000, ramp_a), failing]);
+            let error = session
+                .handle
+                .blocking()
+                .finished()
+                .expect_err("a track that can't open fails playback");
+            assert!(
+                error.to_string().contains("the server is gone"),
+                "seed {seed}: {error}"
+            );
+            // Ahead, then again when due.
+            assert_eq!(attempts.load(Ordering::SeqCst), 2, "seed {seed}");
+            // The first track played until then.
+            assert!(!audible(&session.capture).is_empty(), "seed {seed}");
+            session.handle.blocking().stop();
+        });
+    }
+}
