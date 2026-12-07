@@ -455,8 +455,14 @@ packages/downloader/src/remux/webm.rs   WebmOpusReader: the audio track's OpusHe
   M4A; `tests/download.rs` downloads itags 251 and 140 through the provider
   from the fake googlevideo (thumbnail included), directly and through the
   download queue, and checks the library video plays the file
-- `#[ignore]`d live smoke tests (search → play first 10s → seek) for manual
-  and CI-nightly runs
+- `#[ignore]`d live tests for manual and CI-nightly runs: `innertube_live`,
+  `ytdlp_live`, `auth_live`, and the smoke tests (`tests/live_smoke.rs`):
+  the provider as the server builds it (real InnerTube, yt-dlp from the
+  `PATH`) searched, a channel browsed, and a video played through
+  `/files/media` (the first 10 s decoded, a byte range, a time seek). The
+  nightly `YouTube live` workflow runs them with the flake's pinned yt-dlp
+  (`packages.yt-dlp`) and the latest release, and may fail (bot checks of
+  the runners' addresses)
 
 ## Risks
 

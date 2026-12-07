@@ -8,11 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 10 complete, Phase 11
-implemented (its cookies-mode manual check waits for an account); Phase 12
-onward build on `spec/media/` Phases 1–6
+**Current Status:** 🟡 **In Progress** - Phases 0 through 10 and 12 complete,
+Phase 11 implemented (its cookies-mode manual check waits for an account)
 
-**Completion Estimate:** ~90% complete
+**Completion Estimate:** ~98% complete
 
 ## Status Legend
 
@@ -1941,13 +1940,74 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       encoders (the visual suite's) refuses time seeks of a video with 400
       "encoding … is not supported by this build", as for any source.
 
-## Phase 12: Live Smoke Tests and Docs 🔴 **NOT STARTED**
+## Phase 12: Live Smoke Tests and Docs ✅ **COMPLETE**
 
-- [ ] `#[ignore]`d live tests: search, channel browse, resolve plus the first
+- [x] `#[ignore]`d live tests: search, channel browse, resolve plus the first
       10s of decode
-- [ ] Nightly CI job (optional, allowed to fail) running the live tests
-- [ ] README for both crates (full version numbers), settings docs, and
+    - PROOF: `packages/youtube/tests/live_smoke.rs` (`[[test]] live_smoke`,
+      features `video-api` + `ytdlp`, in `packages/youtube/Cargo.toml`): the
+      provider as the server builds it (`YoutubeVideoApi` over the real
+      InnerTube and `ProcessYtDlpRunner::system()`, a sqlite profile,
+      registered in `MediaApis` for the `/files` routes).
+      `live_search_finds_videos_channels_and_playlists` (30 results then a
+      continuation window, Blender Studio videos, the Blender channel, a
+      playlist); `live_channel_browse_pages_uploads_and_playlists` (the
+      channel's handle, two non-overlapping windows of uploads across a
+      continuation, its playlists, a playlist and its items);
+      `live_play_decodes_the_first_ten_seconds_and_seeks` (`video_source` is
+      a googlevideo Opus URL with an expiry; `/files/media` serves the first
+      MiB as a `206` of `audio/webm` from `Youtube`, decoded forward-only
+      until 10 s of 48 kHz audio with a non-silent peak; a 64 KiB byte range
+      from the middle has its `Content-Range`; a `seek` 10 s before the end
+      transcodes to FLAC through the `time-seek` tier and decodes to 9–11 s).
+    - Run locally on 2026-12-07 with the flake's yt-dlp 2026.11.23 (Deno) on
+      the `PATH`, outside the shell's `LD_LIBRARY_PATH`:
+      `cargo test -p moosicbox_youtube --all-features --test innertube_live
+      --test ytdlp_live --test auth_live --test live_smoke -- --ignored`:
+      all 12 pass (`auth_live` 2, `innertube_live` 4, `live_smoke` 3 in
+      9.3 s, `ytdlp_live` 3). Without yt-dlp on the `PATH` the playback test
+      fails at `video_source` with `NotInstalled { program: "yt-dlp" }`.
+- [x] Nightly CI job (optional, allowed to fail) running the live tests
+    - PROOF: `.github/workflows/youtube-live.yml` (daily cron and
+      `workflow_dispatch`, `continue-on-error: true`, a matrix of the flake's
+      pinned yt-dlp and the latest release (`pipx install 'yt-dlp[default]'`
+      with `denoland/setup-deno`), running the four live test binaries with
+      `--ignored --test-threads 1` and a step summary). `flake.nix` exposes
+      the pinned yt-dlp as `packages.yt-dlp` for it (`nix build .#yt-dlp`).
+      `actionlint` passes.
+- [x] README for both crates (full version numbers), settings docs, and
       troubleshooting (bot checks, PO tokens, outdated yt-dlp)
+    - PROOF: `packages/youtube/README.md`: installation of both crates
+      (`0.5.0`) and the server features, the usage example's
+      `load_config(&db, key, file)`, **Settings** (the three layers with a
+      config-file example, a table of every setting with its config-file
+      field, environment variable, values, default, and where the app sets
+      it; the HTTP endpoints; server-wide `YOUTUBE_SECRET_KEY` and
+      `YOUTUBE_INNERTUBE_URL`; **yt-dlp** provisioning and its JavaScript
+      runtime), **Troubleshooting** (bot checks, PO tokens and the bgutil
+      provider, "possibly outdated" and how to update per provisioning, no
+      JavaScript runtime, not installed / NixOS, age-restricted, rate
+      limits, expired cookies, OAuth, the secret key, timeouts), and
+      **Testing** (each live test binary and the nightly workflow).
+      `packages/youtube/models/README.md`: **Settings forms** (each setting's
+      config-file and environment form, and what `from_layers` validates).
+      `packages/server/README.md`: the `YOUTUBE_*` variables in its
+      environment table and a troubleshooting entry linking the provider's.
+      All three are Prettier-formatted (`--ignore-path /dev/null`, since
+      `.prettierignore` skips Markdown).
+
+### Phase 12 deviations
+
+- The spec's smoke flow is "search → play first 10s → seek": the playback
+  test plays through the server's `/files/media` (not the extractor alone),
+  so it also covers bounded upstream ranges and the transcode's time seek.
+  Its first 10 s are decoded forward-only (`ReadOnlySource`), as the bytes
+  of a stream arrive: symphonia's seekable Matroska reader refuses the first
+  MiB of a file ("missing segment element") because the segment it
+  declares runs past the bytes it has.
+- The nightly job also runs `auth_live` (the OAuth endpoints and a browser
+  cookie export), and tests the latest yt-dlp beside the pinned one, so a
+  failure says whether bumping `nixpkgs-ytdlp` would fix it.
 
 ## Future Work (out of scope)
 
