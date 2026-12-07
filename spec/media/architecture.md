@@ -421,6 +421,9 @@ As built in Phase 7:
   page the album page's `album_layout` and `media_table`. Search lists
   music results, then sections for videos, channels and video playlists.
   The app fetches videos, channels and playlists from `/video-api`.
+  `GET /video-api/video/stream-format?videoId=&apiSource=` answers the
+  `StreamFormat` a video plays from at the default quality, which the now
+  playing page shows as "YouTube Opus 160k" (spec/youtube Phase 11).
 - Likes are by `MediaRef` (`LikedItems`, the app's
   `/liked-items?type=&source=&id=`); videos have a menu (play, queue, add
   to a playlist, like, go to channel).

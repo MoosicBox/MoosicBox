@@ -1768,10 +1768,12 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       `a_service_shows_its_own_settings_under_its_sign_in`),
       `music_api/models` `a_setting_lists_its_choices_only_when_it_has_some`,
       `youtube/tests/video_api.rs` (the format's choices), and
-      `packages/app/native/tests/youtube_settings.rs` (9: the app against a
+      `packages/app/native/tests/youtube_settings.rs` (11: the app against a
       server answering `/youtube` like the provider's routes: loading,
       mode changes, refused sign-ins, invalid forms, PO token,
-      provisioning set/clear/update, sync, no file picker).
+      provisioning set/clear/update, sync, no file picker, and, through a
+      test `Host`, an uploaded `cookies.txt` signing in, a cancelled pick,
+      an unreadable file, and a file the server refuses).
 - [x] Search: Videos, Channels, and Playlists sections
       Built in spec/media Phase 7 (`packages/app/native/ui/src/search.rs`
       `results_content`: music results, then "Videos", "Channels" and
@@ -1900,7 +1902,7 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       `moosicbox_downloader` and `moosicbox_youtube`. Tests:
       `moosicbox_app_native_ui` 266 + 4 (egui layout, `search-open` and
       `settings` re-blessed) + 2, `moosicbox_app_native` `youtube_settings`
-      9 and `video_pages` 9 (each run on its own, `LD_LIBRARY_PATH` unset),
+      11 and `video_pages` 9 (each run on its own, `LD_LIBRARY_PATH` unset),
       `moosicbox_video_api_api` 12, `moosicbox_youtube` `youtube_api` 14 and
       `video_api` (settings), `moosicbox_music_api_models`,
       `moosicbox_media_api(_api)`, `moosicbox_downloader` `api` 34.

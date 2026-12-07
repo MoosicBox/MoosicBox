@@ -262,7 +262,12 @@ PO token: `None | Static(String) | ProviderUrl(Url)` (a bgutil-style HTTP
 provider), passed to yt-dlp as extractor args; `PoTokenConfig::check`
 refuses what `--extractor-args` can't carry before it is saved. The settings
 UI uses the `Secret`/form auth kind from `spec/media/` for cookies and the
-existing Poll UI for OAuth.
+existing Poll UI for OAuth. Under that generic sign-in, the app's
+`YouTube` section (`moosicbox_app_native_ui::youtube`, routes under
+`/settings/youtube/*` passing to the server's `/youtube` endpoints) sets
+the auth mode, uploads a `cookies.txt` through the host's file picker
+(`Host::pick_file`), signs in with a browser's cookies, sets the PO token,
+runs the account sync, and shows and sets yt-dlp's provisioning (Phase 11).
 
 Encryption at rest: with a `SecretKey` (32 bytes, `YOUTUBE_SECRET_KEY` as
 hex or base64, or a `0600` key file `SecretKey::load_or_create` makes), the
@@ -412,6 +417,9 @@ packages/downloader/src/remux/webm.rs   WebmOpusReader: the audio track's OpusHe
   `YOUTUBE_SECRET_KEY`, else `youtube/secret.key` there (made `0600`), and
   managed yt-dlp goes under `youtube/yt-dlp`. A simulated server uses the
   variable or a key made for the run, and writes nothing.
+  `YOUTUBE_INNERTUBE_URL` (`profiles::INNERTUBE_URL_ENV`, server-wide, not
+  a config layer) points every profile's provider at another InnerTube
+  endpoint: a proxy, or the screenshot suite's stand-in YouTube.
 - Per profile (`profiles_event.rs`): `YoutubeProfiles::add` with the
   profile config file's `services.youtube` (a malformed file fails the
   profile, as a malformed global config fails the server), the provider
