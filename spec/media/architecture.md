@@ -430,6 +430,46 @@ As built in Phase 7:
 - Tauri's media session entry (`convert_item`) reads `Playable`, with the
   item's `MediaRef` key as its id.
 
+### Adding a media kind
+
+A third kind (say podcast episodes) is additive: new variants, a new catalog
+trait, and the per-kind arms the compiler asks for. Nothing is renamed, and
+nothing stored or sent changes shape. Walking through `Episode`:
+
+1. **Domain models.** A `moosicbox_podcast_models` `_models` crate beside
+   `moosicbox_video_models`: `Episode`, `ApiEpisode` (the wire form), `Podcast`,
+   with `Id`/`ApiSource`/`ApiSources` from `moosicbox_music_models`, and
+   `impl Playable for Episode` (title, the podcast as subtitle, artwork, length).
+2. **Media models** (`moosicbox_media_models`): `MediaKind::Episode` (wire and
+   DB value `"EPISODE"`), `MediaItem::Episode`, `ApiMediaItem::Episode`,
+   `MediaRef::episode`, and their `From` conversions. `MediaItem`,
+   `ApiMediaItem` and `MediaKind` are matched exhaustively, so the build now
+   lists every place that dispatches on kind; each of the steps below is one
+   of those arms.
+3. **Catalog** (`moosicbox_media_api`): a `PodcastApi` trait beside `MusicApi`
+   and `VideoApi`, with `episode`, `media_source` and `media_size`. `MediaApis`
+   gains `add_podcast`/`podcast`, a source's `MediaSource` an optional podcast
+   API (`kinds()` lists `Episode` when it has one), and `MediaApis::item`,
+   `resolve_item_source`, `refresh_refused_source` and `media_size` get their
+   `MediaKind::Episode`/`MediaItem::Episode` arm. Resolution, the source cache (keyed by
+   `MediaRef`), `expires_at` renewal, and `/files/media?type=EPISODE` then
+   work unchanged; `moosicbox_files`' `get_medias_info` and the player API's
+   `get_media_items` fetch items by kind and get an arm each.
+4. **Storage: nothing.** Session queues, playlists, likes, and play history
+   store `media_type` (a string column) and the tagged `ApiMediaItem` JSON, so
+   an episode row is `media_type = 'EPISODE'` with `{"type":"EPISODE",...}`.
+   No migration.
+5. **Playback: per-kind details only.** The pipeline plays any
+   `MediaStreamSource`. What differs is whether an item has local bytes
+   (`moosicbox_player::session::local_file`), its origin stage in the signal
+   path (`signal_path.rs`), and, for UPnP, whether a renderer may get its
+   source as is and its DIDL class (`moosicbox_upnp::player`).
+6. **Optional surfaces.** Downloading (`DownloadItem::Episode` in
+   `moosicbox_downloader`), search results (`ApiGlobalSearchResult` variants
+   and `MediaApis` search), and the app's pages and rows
+   (`moosicbox_app_native_ui::media` presents any `Playable` already; menus,
+   search sections and a podcast page are new UI).
+
 ## Testing Strategy
 
 - Serde round-trip and snapshot tests for every wire type (`MediaItem`

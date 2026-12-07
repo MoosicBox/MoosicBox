@@ -9,7 +9,9 @@ provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
 **Current Status:** 🟡 **In Progress** - Phases 0 through 10 and 12 complete,
-Phase 11 implemented (its cookies-mode manual check waits for an account)
+Phase 11 implemented and its anonymous manual run re-verified (2026-12-07); only
+the cookies-mode part of its manual check remains, which needs a signed-in
+account's cookies
 
 **Completion Estimate:** ~98% complete
 
@@ -1939,6 +1941,25 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       "Sync now" by `youtube_settings.rs`. A server built without
       encoders (the visual suite's) refuses time seeks of a video with 400
       "encoding … is not supported by this build", as for any source.
+      Re-run anonymously on 2026-12-07 (final audit, a `cargo server:debug`
+      build, sqlite, a fresh `HOME`, the flake's yt-dlp 2026.11.23 with Deno
+      2.9.8 reported by `/youtube/status`): `/media-api/search?query=big buck
+      bunny blender&apiSource=Youtube` (50 results, 2.9 s);
+      `/video-api/video/stream-format` for `YE7VzlLtp-4` (WebM Opus 48 kHz
+      stereo, 130 501 bps, 5.8 s cold); `/files/media?type=VIDEO` a `200` of
+      `audio/webm` (9 730 538 bytes, passthrough, source and served `OPUS`)
+      that ffmpeg decodes without an error (596.5 s); a `Range: bytes=
+      5000000-5065535` is a `206` whose bytes equal the whole file's;
+      `seek=540` with FLAC, MP3, Opus and AAC is tier `time-seek` and decodes
+      to the last 55-57 s; HEAD answers the length; liked through
+      `/playlist/liked-items` and added to the library (`POST /video-api/video`,
+      listed by `/video-api/videos`); downloaded (`/downloader/download?
+      videoId=`, `FINISHED`, `Blender/Big_Buck_Bunny_YE7VzlLtp_4.opus`, Ogg
+      Opus, 596.5 s). The same video also played, seeked and resumed after a
+      restart in a mixed queue on the server's own output (spec/media Phase
+      7's manual check, which found and fixed three server-zone playback
+      bugs). Cookies mode and liked sync are still not done: they need a
+      signed-in account's cookies.
 
 ## Phase 12: Live Smoke Tests and Docs ✅ **COMPLETE**
 

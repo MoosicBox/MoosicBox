@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 6 complete; Phase 7 implemented and verified except its manual check, which needs a real video source (`spec/youtube/`)
+**Current Status:** ✅ **Complete** - Phases 0 through 7 complete, including the manual mixed track and video queue check with YouTube (2026-12-07)
 
-**Completion Estimate:** ~97% complete
+**Completion Estimate:** 100% complete
 
 ## Status Legend
 
@@ -1037,7 +1037,7 @@ Recorded in `architecture.md` ("Notes on the types"):
       `tokio`); `files` dropped `moosicbox_parsing_utils`, which it no
       longer uses.
 
-## Phase 7: Clients (audio-only presentation) 🟡 **IMPLEMENTED** (manual check pending a video source)
+## Phase 7: Clients (audio-only presentation) ✅ **COMPLETE**
 
 - [x] `app/state` and `app/models`: `MediaItem` queue and now-playing
       Phase 6 left: the player plays items (`Playback.items`,
@@ -1200,17 +1200,42 @@ Recorded in `architecture.md` ("Notes on the types"):
       `formatting.rs` that couldn't cover formats another crate enables, an
       unused `async` without a canvas in `events.rs`, and the Tauri app's
       unused `LOG_LAYER` with `tauri-logger`); fixed, all 100 pass.
-- [ ] Manual: queue a track and a video, play, seek, skip, and restore the session after restart
-      Not done: no source in the server serves videos yet (`FakeVideoApi`
-      lives in test utilities; YouTube is `spec/youtube/`), so there is no
-      video to queue in a running app. What is covered automatically: the
-      player plays, seeks and transcodes a video through the server
-      (`packages/player/tests/video_item.rs`, Phase 6), a mixed queue plays
-      as its items (`a_session_queue_of_tracks_and_videos_plays_as_its_items`),
-      the session stores and restores mixed queues (Phase 5), and the app
-      renders, queues and likes videos against a `FakeVideoApi` server
-      (`packages/app/native/tests/video_pages.rs`). Do this check once the
-      first video source lands.
+- [x] Manual: queue a track and a video, play, seek, skip, and restore the session after restart
+      Done on 2026-12-07 with YouTube as the video source (`spec/youtube/`),
+      against a debug server (`cargo server:debug`'s features, sqlite, its
+      own `HOME`, yt-dlp 2026.11.23 from the flake) driven over its
+      WebSocket and HTTP API as a client drives it: a scanned local FLAC
+      track and "Big Buck Bunny" (`YE7VzlLtp-4`) queued in one session
+      (`CREATE_SESSION` with both `ApiMediaItem`s) on an audio zone of the
+      server's own output, volume 0. Played: the track from 5 s (the
+      session's seek advanced 5 → 9 s, a `playback: session 1` pipeline
+      `RUNNING`); seeked to 30 s (→ 33 s); skipped to the video (position 1,
+      the player resolved it ahead through `/files/media/prefetch`, then
+      played it: 0 → 10 s); seeked the video to 300 s (→ 308 s); paused.
+      Restarted the server: `/session/session?sessionId=1` came back with the
+      same queue (`TRACK 1`, `VIDEO YE7VzlLtp-4`), position 1, seek and
+      volume, and `playing: true` resumed the video where it was ("Resuming
+      playback from position"). The check found three bugs in playing on
+      the server's own outputs, none of them in the media layer and all
+      already on master, fixed with tests:
+      * `get_session_audio_zone` joined the config database's
+        `audio_zones` inside the library database, so the server's zone
+        player panicked on every update ("no such table: audio_zones"): the
+        zone id is now read from the library database and the zone from the
+        config database (`packages/session/src/lib.rs`, `db.rs`,
+        `packages/server/src/players/local.rs`; tests
+        `packages/session/tests/audio_zone.rs`).
+      * The server's own player (`PlayerSource::Local`) sent no
+        `moosicbox-profile`, so `/files/media` and the prefetch answered
+        400: `get_media_url`/`prefetch_media` take the playback's profile
+        and send it unless the source names one (`packages/player/src/lib.rs`,
+        `session.rs`, `local.rs`, `packages/upnp/src/player.rs`; test
+        `the_profile_played_in_is_sent_with_the_servers_media_requests`).
+      * `init_from_session` seeded a new server player with the update's
+        `playing`, so the update after it found nothing to start (a zone
+        session's first play, and resuming after a restart): a new player
+        starts not playing, with the stored progress while the update stays
+        on its item (tests `a_server_player_made_for_*`).
 
 ## Success Criteria
 
@@ -1219,7 +1244,7 @@ Recorded in `architecture.md` ("Notes on the types"):
 - A fake video source plays end to end (audio-only) in every client
 - Legacy DBs migrate losslessly (fixture tests)
 - Adding a third media kind is purely additive (documented walkthrough in the
-  architecture doc)
+  architecture doc: "Adding a media kind")
 
 ## Risks
 
