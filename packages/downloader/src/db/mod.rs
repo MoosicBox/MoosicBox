@@ -106,6 +106,7 @@ pub async fn get_downloader_settings(
 /// # Errors
 ///
 /// * If there was a database error
+#[cfg(any(feature = "api", test))]
 pub async fn set_downloader_settings(
     db: &LibraryDatabase,
     settings: DownloaderSettings,
@@ -222,6 +223,7 @@ pub async fn delete_download_task(
 
 /// The download task states that are history: done with, one way or
 /// another, rather than waiting or underway.
+#[cfg(feature = "api")]
 pub const DOWNLOAD_HISTORY_STATES: [models::DownloadTaskState; 3] = [
     models::DownloadTaskState::Finished,
     models::DownloadTaskState::Error,
