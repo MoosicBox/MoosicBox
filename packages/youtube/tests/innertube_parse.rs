@@ -1,0 +1,693 @@
+//! Every captured `InnerTube` response (`tests/fixtures/innertube/`, spec/youtube
+//! Phase 0) parses into its expected snapshot (`tests/snapshots/`), plus
+//! explicit checks of the fields that matter.
+
+#![allow(clippy::too_many_lines)]
+
+use std::{collections::BTreeSet, path::PathBuf};
+
+use moosicbox_youtube::innertube::parse;
+use moosicbox_youtube_models::innertube::{
+    ChannelTab, LiveStatus, Playability, PlaylistKind, SearchItem, Visibility, YtChannelRef,
+    YtVideo,
+};
+use pretty_assertions::assert_eq;
+use serde_json::Value;
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/innertube")
+}
+
+fn fixture(name: &str) -> Value {
+    let path = fixtures_dir().join(format!("{name}.json"));
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+}
+
+/// Every fixture these tests parse.
+const PARSED: &[&str] = &[
+    "search_all",
+    "search_videos",
+    "search_channels",
+    "search_playlists",
+    "search_live",
+    "search_all_continuation",
+    "search_videos_continuation",
+    "search_channels_continuation",
+    "search_playlists_continuation",
+    "browse_channel_home",
+    "browse_channel_videos",
+    "browse_channel_playlists",
+    "browse_channel_videos_continuation",
+    "browse_channel_playlists_continuation",
+    "browse_playlist",
+    "browse_playlist_continuation",
+    "next",
+    "next_playlist",
+    "player",
+    "player_reload_required",
+    "player_age_restricted",
+    "player_members_only",
+    "player_region_locked",
+    "player_live",
+    "player_upcoming",
+    "guide_anonymous",
+    "browse_library_anonymous",
+    "browse_subscriptions_anonymous",
+    "browse_liked_anonymous",
+    "browse_playlist_aggregation_anonymous",
+];
+
+fn settings() -> insta::Settings {
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_path("snapshots");
+    settings.set_prepend_module_to_snapshot(false);
+    settings
+}
+
+fn ids(items: &[SearchItem]) -> Vec<&str> {
+    items.iter().map(SearchItem::id).collect()
+}
+
+fn videos(items: &[SearchItem]) -> Vec<&YtVideo> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            SearchItem::Video(video) => Some(video),
+            _ => None,
+        })
+        .collect()
+}
+
+fn blender() -> YtChannelRef {
+    YtChannelRef {
+        id: "UCSMOQeBJ2RAnuFungnQOxLg".into(),
+        name: "Blender".into(),
+        handle: Some("@BlenderOfficial".into()),
+    }
+}
+
+#[test]
+fn every_fixture_is_covered() {
+    let on_disk = std::fs::read_dir(fixtures_dir())
+        .unwrap()
+        .map(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<BTreeSet<_>>();
+    let parsed = PARSED
+        .iter()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(on_disk, parsed);
+}
+
+#[test]
+fn search_pages_parse() {
+    let settings = settings();
+    for name in [
+        "search_all",
+        "search_videos",
+        "search_channels",
+        "search_playlists",
+        "search_live",
+    ] {
+        let results = parse::search(&fixture(name)).unwrap();
+        assert!(!results.page.items.is_empty(), "{name}");
+        assert!(results.page.continuation.is_some(), "{name}");
+        settings.bind(|| insta::assert_json_snapshot!(name, results));
+    }
+}
+
+#[test]
+fn mixed_search_results_keep_every_known_kind_and_skip_the_rest() {
+    let results = parse::search(&fixture("search_all")).unwrap();
+    assert_eq!(results.estimated_results, Some(8_452_667));
+    // 27 items: 16 videos, 3 playlists, 1 channel, and 7 the parser skips
+    // (4 ads, 2 Shorts shelves, an ad slot).
+    assert_eq!(
+        ids(&results.page.items),
+        [
+            "PL6B3937A5D230E335",
+            "WhWc3b3KhnY",
+            "_cMxraX_5RE",
+            "PLav47HAVZMjnTFVZL-aImCQIC0uLZtNCz",
+            "UXqq0ZvbOnk",
+            "yKXsm7Ko0-w",
+            "UCz75RVbH8q2jdBJ4SnwuZZQ",
+            "p3BVgW0XQls",
+            "-hwMHF1rXvU",
+            "FDOXcBINN8s",
+            "u9lj-c29dxI",
+            "PVGeM40dABA",
+            "l5OZu-IrXpw",
+            "mN0zPOpADL4",
+            "PLxfDB46ZKGWSFqExTR2L4ruShEVI0-qf8",
+            "0YEP4XuE2BQ",
+            "o8P4F7MnJqo",
+            "RJnKaAtBPhA",
+            "eRsGyueVLvQ",
+            "Z4C82eyhwgU",
+        ]
+    );
+
+    let SearchItem::Video(spring) = &results.page.items[1] else {
+        panic!("not a video");
+    };
+    assert_eq!(spring.title, "Spring - Blender Open Movie");
+    assert_eq!(
+        spring.channel,
+        Some(YtChannelRef {
+            id: "UCz75RVbH8q2jdBJ4SnwuZZQ".into(),
+            name: "Blender Studio".into(),
+            handle: Some("@BlenderStudio".into()),
+        })
+    );
+    assert_eq!(spring.duration_secs, Some(465));
+    assert_eq!(spring.view_count, Some(11_035_888));
+    assert_eq!(spring.published_text.as_deref(), Some("7 years ago"));
+    assert_eq!(spring.live, LiveStatus::None);
+    assert!(
+        spring
+            .description
+            .as_deref()
+            .unwrap()
+            .starts_with("Produced by Blender Studio.")
+    );
+    assert_eq!(spring.thumbnails.len(), 2);
+    assert_eq!(spring.thumbnails[1].width, Some(720));
+
+    let SearchItem::Playlist(movies) = &results.page.items[0] else {
+        panic!("not a playlist");
+    };
+    assert_eq!(movies.title, "Official Blender Open Movies");
+    assert_eq!(movies.kind, PlaylistKind::Playlist);
+    assert_eq!(movies.owner, Some(blender()));
+    assert_eq!(movies.video_count, Some(17));
+    assert_eq!(
+        movies.description.as_deref(),
+        Some("Watch all the films made by Blender!")
+    );
+    assert_eq!(movies.thumbnails.len(), 2);
+
+    let SearchItem::Channel(channel) = &results.page.items[6] else {
+        panic!("not a channel");
+    };
+    assert_eq!(channel.title, "Blender Studio");
+    assert_eq!(channel.handle.as_deref(), Some("@BlenderStudio"));
+    assert_eq!(channel.subscriber_count, Some(578_000));
+    // Protocol-relative avatar URLs get `https:`.
+    assert!(
+        channel.thumbnails[0]
+            .url
+            .starts_with("https://yt3.ggpht.com/")
+    );
+}
+
+#[test]
+fn filtered_searches_return_their_kind() {
+    let videos_only = parse::search(&fixture("search_videos")).unwrap().page.items;
+    // 25 items, 5 of them ads.
+    assert_eq!(videos_only.len(), 20);
+    assert!(
+        videos_only
+            .iter()
+            .all(|item| matches!(item, SearchItem::Video(_)))
+    );
+
+    let channels = parse::search(&fixture("search_channels"))
+        .unwrap()
+        .page
+        .items;
+    assert_eq!(channels.len(), 20);
+    let handles = channels
+        .iter()
+        .map(|item| match item {
+            SearchItem::Channel(channel) => channel.handle.clone().unwrap(),
+            _ => panic!("not a channel"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        handles[..3],
+        ["@BlenderOfficial", "@estoesblender", "@blenderguru"]
+    );
+    let SearchItem::Channel(guru) = &channels[2] else {
+        unreachable!()
+    };
+    assert_eq!(guru.subscriber_count, Some(3_450_000));
+
+    let playlists = parse::search(&fixture("search_playlists"))
+        .unwrap()
+        .page
+        .items;
+    assert_eq!(playlists.len(), 20);
+    assert!(
+        playlists
+            .iter()
+            .all(|item| matches!(item, SearchItem::Playlist(_)))
+    );
+    assert_eq!(
+        ids(&playlists)[..2],
+        ["PL6B3937A5D230E335", "PLav47HAVZMjnTFVZL-aImCQIC0uLZtNCz"]
+    );
+
+    let live = parse::search(&fixture("search_live")).unwrap().page.items;
+    let live = videos(&live);
+    assert_eq!(live.len(), 20);
+    for video in live {
+        assert_eq!(video.live, LiveStatus::Live, "{}", video.id);
+        assert_eq!(video.duration_secs, None, "{}", video.id);
+        assert!(video.view_count.is_some(), "{}", video.id);
+    }
+}
+
+#[test]
+fn search_continuations_parse() {
+    let settings = settings();
+    for (name, kind) in [
+        ("search_all_continuation", None),
+        ("search_videos_continuation", Some("video")),
+        ("search_channels_continuation", Some("channel")),
+        ("search_playlists_continuation", Some("playlist")),
+    ] {
+        let page = parse::continuation(&fixture(name));
+        assert!(!page.items.is_empty(), "{name}");
+        assert!(page.continuation.is_some(), "{name}");
+        if let Some(kind) = kind {
+            assert!(
+                page.items.iter().all(|item| match item {
+                    SearchItem::Video(_) => kind == "video",
+                    SearchItem::Channel(_) => kind == "channel",
+                    SearchItem::Playlist(_) => kind == "playlist",
+                }),
+                "{name}"
+            );
+        }
+        settings.bind(|| insta::assert_json_snapshot!(name, page));
+    }
+    // The mixed continuation's `movieRenderer` (a paid film) and Shorts
+    // shelves are skipped: 22 items, 19 kept.
+    assert_eq!(
+        parse::continuation(&fixture("search_all_continuation"))
+            .items
+            .len(),
+        19
+    );
+}
+
+#[test]
+fn channel_tabs_parse() {
+    let settings = settings();
+    for (name, tab) in [
+        ("browse_channel_home", ChannelTab::Home),
+        ("browse_channel_videos", ChannelTab::Videos),
+        ("browse_channel_playlists", ChannelTab::Playlists),
+    ] {
+        let page = parse::channel(&fixture(name), tab).unwrap();
+        settings.bind(|| insta::assert_json_snapshot!(name, page));
+    }
+
+    let home = parse::channel(&fixture("browse_channel_home"), ChannelTab::Home).unwrap();
+    let channel = &home.channel;
+    assert_eq!(channel.id, "UCSMOQeBJ2RAnuFungnQOxLg");
+    assert_eq!(channel.title, "Blender");
+    assert_eq!(channel.handle.as_deref(), Some("@BlenderOfficial"));
+    assert_eq!(channel.subscriber_count, Some(1_260_000));
+    assert_eq!(channel.video_count, Some(1_500));
+    assert!(
+        channel
+            .description
+            .as_deref()
+            .unwrap()
+            .starts_with("Official YouTube channel for Blender")
+    );
+    assert_eq!(channel.thumbnails[0].width, Some(900));
+    assert!(!channel.banner.is_empty());
+    // The featured video, 9 shelves of lockups (4 each, cut by the capture),
+    // and the two channels of the "Official Blender Channels" shelf; the
+    // posts shelf is skipped.
+    assert_eq!(home.page.items[0].id(), "pvUy69I_Xuk");
+    let channels = home
+        .page
+        .items
+        .iter()
+        .filter(|item| matches!(item, SearchItem::Channel(_)))
+        .count();
+    assert_eq!(channels, 2);
+    assert_eq!(home.page.continuation, None);
+
+    let uploads = parse::channel(&fixture("browse_channel_videos"), ChannelTab::Videos).unwrap();
+    assert_eq!(uploads.channel.id, "UCSMOQeBJ2RAnuFungnQOxLg");
+    let uploads_videos = videos(&uploads.page.items);
+    assert_eq!(uploads_videos.len(), 10);
+    let first = uploads_videos[0];
+    assert_eq!(first.id, "pvUy69I_Xuk");
+    assert_eq!(first.title, "What's New in Blender 5.3! Official Overview");
+    assert_eq!(first.duration_secs, Some(28 * 60 + 1));
+    assert_eq!(first.view_count, Some(348_000));
+    assert_eq!(first.published_text.as_deref(), Some("3 weeks ago"));
+    // A channel's own uploads don't name the channel; the parser fills it in.
+    assert_eq!(first.channel, Some(blender()));
+    assert!(uploads.page.continuation.is_some());
+
+    let playlists =
+        parse::channel(&fixture("browse_channel_playlists"), ChannelTab::Playlists).unwrap();
+    assert_eq!(playlists.page.items.len(), 10);
+    let SearchItem::Playlist(conference) = &playlists.page.items[0] else {
+        panic!("not a playlist");
+    };
+    assert_eq!(conference.id, "PLa1F2ddGya_-I9y1nXALrBqrZNdlUE012");
+    assert_eq!(conference.title, "Blender Conference 2026");
+    assert_eq!(conference.video_count, Some(95));
+    // The byline is just "Playlist", linking to the channel: the owner is
+    // the page's channel.
+    assert_eq!(conference.owner, Some(blender()));
+    assert!(playlists.page.items.iter().any(|item| matches!(
+        item,
+        SearchItem::Playlist(playlist) if playlist.kind == PlaylistKind::Podcast
+    )));
+    assert!(playlists.page.continuation.is_some());
+}
+
+#[test]
+fn a_missing_tab_is_an_empty_page_not_the_home_page() {
+    // A channel without the requested tab answers with its home tab selected.
+    let page = parse::channel(&fixture("browse_channel_home"), ChannelTab::Podcasts).unwrap();
+    assert_eq!(page.channel.id, "UCSMOQeBJ2RAnuFungnQOxLg");
+    assert!(page.page.items.is_empty());
+    assert_eq!(page.page.continuation, None);
+}
+
+#[test]
+fn channel_tab_continuations_parse() {
+    let settings = settings();
+    let videos_page = parse::continuation(&fixture("browse_channel_videos_continuation"));
+    assert_eq!(videos(&videos_page.items).len(), 10);
+    assert!(videos_page.continuation.is_some());
+    settings.bind(|| {
+        insta::assert_json_snapshot!("browse_channel_videos_continuation", videos_page);
+    });
+
+    let playlists_page = parse::continuation(&fixture("browse_channel_playlists_continuation"));
+    assert_eq!(playlists_page.items.len(), 7);
+    // The last page.
+    assert_eq!(playlists_page.continuation, None);
+    settings.bind(|| {
+        insta::assert_json_snapshot!("browse_channel_playlists_continuation", playlists_page);
+    });
+}
+
+#[test]
+fn playlists_parse() {
+    let settings = settings();
+    let page = parse::playlist(
+        &fixture("browse_playlist"),
+        "PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB",
+    )
+    .unwrap();
+    settings.bind(|| insta::assert_json_snapshot!("browse_playlist", page));
+
+    let playlist = &page.playlist;
+    assert_eq!(playlist.id, "PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB");
+    assert_eq!(playlist.title, "Blender Today LIVE");
+    assert_eq!(playlist.owner, Some(blender()));
+    assert_eq!(playlist.video_count, Some(320));
+    assert!(
+        playlist
+            .description
+            .as_deref()
+            .unwrap()
+            .starts_with("Weekly live show")
+    );
+    assert_eq!(playlist.thumbnails[0].width, Some(480));
+
+    assert_eq!(page.page.items.len(), 10);
+    let first = &page.page.items[0];
+    assert_eq!(first.id, "x-IFZHHKrW8");
+    assert_eq!(
+        first.title,
+        "PAINT features + Bye 2026! | Blender Today LIVE #294"
+    );
+    assert_eq!(first.channel, Some(blender()));
+    assert_eq!(first.duration_secs, Some(5_011));
+    assert_eq!(first.view_count, Some(19_000));
+    assert_eq!(
+        first.published_text.as_deref(),
+        Some("Streamed 12 days ago")
+    );
+    assert_eq!(first.thumbnails.len(), 4);
+    // The items' own continuation, not the section list's.
+    assert!(
+        page.page
+            .continuation
+            .as_deref()
+            .unwrap()
+            .starts_with("4qmFsgKBARIk")
+    );
+
+    let next = parse::video_continuation(&fixture("browse_playlist_continuation"));
+    assert_eq!(next.items.len(), 10);
+    assert_eq!(next.items[0].id, "PZ0Ujy9OW5Q");
+    assert!(next.continuation.is_some());
+    settings.bind(|| insta::assert_json_snapshot!("browse_playlist_continuation", next));
+}
+
+#[test]
+fn watch_pages_parse() {
+    let settings = settings();
+    let page = parse::watch(&fixture("next")).unwrap();
+    settings.bind(|| insta::assert_json_snapshot!("next", page));
+
+    assert_eq!(page.video.id, "SkVqJ1SGeL0");
+    assert_eq!(page.video.title, "Caminandes 3: Llamigos");
+    assert_eq!(page.video.channel, Some(blender()));
+    assert_eq!(page.video.view_count, Some(1_086_112));
+    assert_eq!(page.video.published_text.as_deref(), Some("10 years ago"));
+    assert!(
+        page.video
+            .description
+            .as_deref()
+            .unwrap()
+            .starts_with("In this episode")
+    );
+    assert_eq!(
+        page.published_at.unwrap().to_string(),
+        "2016-01-29 00:00:00"
+    );
+    assert_eq!(page.channel_subscriber_count, Some(1_260_000));
+    assert_eq!(page.related.items.len(), 6);
+    assert_eq!(page.related.items[0].id, "Z4C82eyhwgU");
+    assert_eq!(page.related.items[0].view_count, Some(1_300_000));
+    assert_eq!(
+        page.related.items[0].published_text.as_deref(),
+        Some("13y ago")
+    );
+    // Related videos' bylines aren't links; the avatar links the channel.
+    assert_eq!(page.related.items[0].channel, Some(blender()));
+    assert!(page.related.continuation.is_some());
+    assert_eq!(page.playlist, None);
+
+    let with_playlist = parse::watch(&fixture("next_playlist")).unwrap();
+    settings.bind(|| insta::assert_json_snapshot!("next_playlist", with_playlist));
+    let panel = with_playlist.playlist.unwrap();
+    assert_eq!(panel.playlist.id, "PL6B3937A5D230E335");
+    assert_eq!(panel.playlist.title, "Official Blender Open Movies");
+    assert_eq!(panel.playlist.owner, Some(blender()));
+    assert_eq!(panel.playlist.video_count, Some(17));
+    assert_eq!(panel.videos.len(), 17);
+    assert_eq!(panel.current_index, Some(9));
+    assert_eq!(panel.videos[9].id, "SkVqJ1SGeL0");
+    assert_eq!(panel.videos[0].duration_secs, Some(391));
+    // A collaboration's byline links the first collaborator.
+    assert_eq!(
+        panel.videos[0]
+            .channel
+            .as_ref()
+            .map(|channel| channel.name.as_str()),
+        Some("Blender Studio")
+    );
+}
+
+#[test]
+fn player_responses_parse_and_classify() {
+    let settings = settings();
+    for name in [
+        "player",
+        "player_reload_required",
+        "player_age_restricted",
+        "player_members_only",
+        "player_region_locked",
+        "player_live",
+        "player_upcoming",
+    ] {
+        let response = parse::player(&fixture(name), "US").unwrap();
+        assert!(response.details.is_some(), "{name}");
+        settings.bind(|| insta::assert_json_snapshot!(name, response));
+    }
+
+    let ok = parse::player(&fixture("player"), "US").unwrap();
+    assert_eq!(ok.playability, Playability::Ok);
+    let details = ok.details.unwrap();
+    assert_eq!(details.video.id, "SkVqJ1SGeL0");
+    assert_eq!(details.video.duration_secs, Some(150));
+    assert_eq!(details.video.view_count, Some(1_086_112));
+    assert_eq!(details.video.channel, Some(blender()));
+    assert_eq!(
+        details.published_at.unwrap().to_string(),
+        "2016-01-30 00:05:27"
+    );
+    assert_eq!(details.category.as_deref(), Some("Film & Animation"));
+    assert_eq!(details.like_count, Some(13_345));
+    assert!(details.is_family_safe);
+    assert_eq!(details.visibility, Visibility::Public);
+    assert!(details.keywords.contains(&"blender".to_string()));
+
+    assert!(matches!(
+        parse::player(&fixture("player_reload_required"), "US").unwrap().playability,
+        Playability::MetadataOnly { reason: Some(reason) } if reason == "The page needs to be reloaded."
+    ));
+    assert_eq!(
+        parse::player(&fixture("player_age_restricted"), "US")
+            .unwrap()
+            .playability,
+        Playability::AgeRestricted {
+            reason: Some("Sign in to confirm your age".into())
+        }
+    );
+    assert!(matches!(
+        parse::player(&fixture("player_members_only"), "US").unwrap().playability,
+        Playability::MembersOnly { reason: Some(reason) } if reason.contains("members on level")
+    ));
+    assert_eq!(
+        parse::player(&fixture("player_region_locked"), "US")
+            .unwrap()
+            .playability,
+        Playability::RegionLocked {
+            reason: Some("Video unavailable".into()),
+            available_countries: vec!["JP".into()],
+        }
+    );
+    // From Japan it isn't region locked, just unplayable for this client.
+    assert_eq!(
+        parse::player(&fixture("player_region_locked"), "JP")
+            .unwrap()
+            .playability,
+        Playability::Unplayable {
+            reason: Some("Video unavailable".into())
+        }
+    );
+
+    let live = parse::player(&fixture("player_live"), "US").unwrap();
+    assert_eq!(live.playability, Playability::Ok);
+    let live = live.details.unwrap();
+    assert_eq!(live.video.live, LiveStatus::Live);
+    assert_eq!(live.video.duration_secs, None);
+    assert!(live.is_live_content);
+    assert_eq!(live.live_start.unwrap().to_string(), "2026-08-19 07:43:43");
+
+    let upcoming = parse::player(&fixture("player_upcoming"), "US").unwrap();
+    assert_eq!(
+        upcoming.playability,
+        Playability::Upcoming {
+            reason: Some("This live event will begin in 17 minutes.".into()),
+            starts_at: Some(
+                moosicbox_date_utils::chrono::DateTime::from_timestamp(1_796_602_500, 0)
+                    .unwrap()
+                    .naive_utc()
+            ),
+        }
+    );
+    assert_eq!(upcoming.details.unwrap().video.live, LiveStatus::Upcoming);
+}
+
+#[test]
+fn a_removed_video_is_unavailable_without_details() {
+    // The live answer for a removed or unknown id (captured by hand on
+    // 2026-12-06; the fixtures only cover yt-dlp's side of it).
+    let response = serde_json::json!({
+        "playabilityStatus": {"status": "ERROR", "reason": "This video is unavailable"}
+    });
+    let parsed = parse::player(&response, "US").unwrap();
+    assert_eq!(
+        parsed.playability,
+        Playability::Unavailable {
+            reason: Some("This video is unavailable".into())
+        }
+    );
+    assert_eq!(parsed.details, None);
+}
+
+#[test]
+fn anonymous_account_responses_are_told_apart() {
+    let guide = parse::guide(&fixture("guide_anonymous")).unwrap();
+    assert!(!guide.signed_in);
+    assert!(guide.subscriptions.is_empty());
+    settings().bind(|| insta::assert_json_snapshot!("guide_anonymous", guide));
+
+    for name in [
+        "browse_library_anonymous",
+        "browse_subscriptions_anonymous",
+        "browse_liked_anonymous",
+    ] {
+        let response = fixture(name);
+        assert!(parse::is_signed_out(&response), "{name}");
+        assert!(
+            parse::is_sign_in_prompt(&response) || parse::error_alert(&response).is_some(),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        parse::error_alert(&fixture("browse_liked_anonymous")).as_deref(),
+        Some("The playlist does not exist.")
+    );
+    assert!(matches!(
+        parse::playlist(&fixture("browse_liked_anonymous"), "LL"),
+        Err(parse::ParseError::Alert(alert)) if alert == "The playlist does not exist."
+    ));
+    // The 401 body carries no InnerTube response at all.
+    let unauthorized = fixture("browse_playlist_aggregation_anonymous");
+    assert_eq!(unauthorized["error"]["status"], "UNAUTHENTICATED");
+    assert!(parse::feed(&unauthorized).items.is_empty());
+
+    // Signed-out content responses are signed out too, but aren't prompts.
+    assert!(parse::is_signed_out(&fixture("browse_playlist")));
+    assert!(!parse::is_sign_in_prompt(&fixture("browse_playlist")));
+}
+
+#[test]
+fn every_response_carries_the_sessions_visitor_data() {
+    for name in PARSED {
+        if *name == "browse_playlist_aggregation_anonymous" {
+            continue;
+        }
+        assert_eq!(
+            parse::visitor_data(&fixture(name)).as_deref(),
+            Some("CgtGSVhUVVJFLVZJU0lUT1Io3LHUrgYyCgoCVVMSBBoAIGc%3D"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn unknown_renderers_in_a_real_response_are_skipped() {
+    let mut response = fixture("search_videos");
+    let expected = parse::search(&response).unwrap();
+    let items = response["contents"]["twoColumnSearchResultsRenderer"]["primaryContents"]
+        ["sectionListRenderer"]["contents"][0]["itemSectionRenderer"]["contents"]
+        .as_array_mut()
+        .unwrap();
+    items.insert(
+        0,
+        serde_json::json!({"brandNewRenderer": {"videoId": "zzzzzzzzzzz"}}),
+    );
+    items.insert(5, serde_json::json!({"lockupViewModel": {"contentId": "x", "contentType": "LOCKUP_CONTENT_TYPE_NEW"}}));
+    items.push(serde_json::json!({"videoRenderer": {"title": {"simpleText": "no id"}}}));
+    items.push(serde_json::json!(42));
+
+    assert_eq!(parse::search(&response).unwrap(), expected);
+}

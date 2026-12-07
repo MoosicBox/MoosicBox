@@ -1,0 +1,258 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: page
+---
+{
+  "channel": {
+    "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+    "title": "Blender",
+    "handle": "@BlenderOfficial",
+    "description": "Official YouTube channel for Blender, the Free and Open Source 3D Creation Suite.\n\nThe Freedom to Create",
+    "thumbnails": [
+      {
+        "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+        "width": 900,
+        "height": 900
+      }
+    ],
+    "banner": [
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1060-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1060,
+        "height": 175
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1138-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1138,
+        "height": 188
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1707-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1707,
+        "height": 283
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2120-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2120,
+        "height": 351
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2276-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2276,
+        "height": 377
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2560-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2560,
+        "height": 424
+      }
+    ],
+    "subscriberCount": 1260000,
+    "videoCount": 1500
+  },
+  "page": {
+    "items": [
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_-I9y1nXALrBqrZNdlUE012",
+        "title": "Blender Conference 2026",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 95,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/WfXW6iY7_Gw/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLDT_G5vxJCXy0xQ7mxTLZRWY4Cbnw",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_8u-HEvmfCVuS_OImW8HaLd",
+        "title": "Blender Conference 2025",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 84,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/JXm0-ilIknE/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Af4JgALQBYoCDAgAEAEYZSBdKFMwDw==&rs=AOn4CLBAJvVCYx9dpHGXA9U1gCElG9COoQ",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_-Ymw4YlOjqrdQxiRMJql5x",
+        "title": "Blender Conference 2024",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 87,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/VZ5022VaMmA/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Af4JgALQBYoCDAgAEAEYZSBlKGUwDw==&rs=AOn4CLA6TsO494xGjXtJ7ckv63UIpPjRHw",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_8NhFM-rx_xh5SlIGbHyrZZ",
+        "title": "Blender Feature Demos",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 1,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/bLojKyJx7fA/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLCBgkcf3nN8iYN9aNnddU_Opjz1Ag",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_84ye1JAvIGh0Yp7utEKZI_",
+        "title": "Blender Conference 2023",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 93,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/0P-hQNzDSk8/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLDi1s_KJVdDII32VejTiY4gl_Ojug",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_8I8QCMCKlQUOQpgOga2nZ-",
+        "title": "BLENDERHEADS",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 13,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/pTHmtHXwVKY/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLC7mIK0Vm9kvFMUMdQSn3iwyIt0wA",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya__t5L-fgRpzUZmbjFLTDI1o",
+        "title": "Blender Conference 2022 Podcasts",
+        "kind": "PODCAST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 8,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/StnulcC9-3U/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Af4JgALQBYoCDAgAEAEYZSBaKFAwDw==&rs=AOn4CLBFkMV_ySGtLBxBVtfI-ZfLZ9J1EQ",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya__2Ip2UB-xp6M54cQVvw1W-",
+        "title": "Blender Conference 2022",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 96,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/gsGkvF5-i-I/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Af4JgALQBYoCDAgAEAEYSiBPKGUwDw==&rs=AOn4CLB0kIJVqh0Rer9UDTvOl_B4P7Hl8g",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_86Vmu2clTpAfBvBWnfLc9s",
+        "title": "Blender Releases",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 20,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLCRbbVj88g4o58-wzKk7_2jeMwUEw",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      },
+      {
+        "type": "PLAYLIST",
+        "id": "PLa1F2ddGya_8Geu0rJ4y4dVCc9jZxS2IB",
+        "title": "Blender HQ",
+        "kind": "PLAYLIST",
+        "owner": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "videoCount": 3,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/mf2uAJepT44/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLDxLFnPBY95mZmcDvQN2zuLDQ97-w",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "description": null
+      }
+    ],
+    "continuation": "4qmFsgJ4EhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaKkVnbHdiR0Y1YkdsemRITVlBeUFBTUFFNEFlb0RCME5uVGtSUmFsRSUzRJoCL2Jyb3dzZS1mZWVkVUNTTU9RZUJKMlJBbnVGdW5nblFPeExncGxheWxpc3RzMTA0"
+  }
+}

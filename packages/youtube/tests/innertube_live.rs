@@ -1,0 +1,123 @@
+//! The `InnerTube` client against the real `YouTube`, anonymously.
+//!
+//! Ignored by default (they need the network, and `YouTube` changes): run with
+//! `cargo test -p moosicbox_youtube --test innertube_live -- --ignored`.
+//! The subjects are the Phase 0 fixtures' (the Blender channel and its Creative
+//! Commons films).
+
+use std::time::Duration;
+
+use moosicbox_youtube::innertube::{InnerTubeClient, InnerTubeError};
+use moosicbox_youtube_models::{
+    config::PacingConfig,
+    innertube::{ChannelTab, LiveStatus, Playability, SearchFilter, SearchItem},
+};
+
+const CHANNEL: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
+const PLAYLIST: &str = "PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB";
+const VIDEO: &str = "SkVqJ1SGeL0";
+
+fn client() -> InnerTubeClient {
+    InnerTubeClient::builder()
+        // Test builds simulate `switchy_time`, whose clock the real timer
+        // doesn't advance: don't pace.
+        .pacing(PacingConfig {
+            min_request_interval: Duration::ZERO,
+            max_retries: 3,
+        })
+        .build()
+        .unwrap()
+}
+
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(switchy_async::test(real_time))]
+async fn live_search_pages_and_assigns_visitor_data() {
+    let client = client();
+    assert_eq!(client.visitor_data(), None);
+
+    let page = client
+        .search_paged("blender open movie", SearchFilter::Videos, 0, 30)
+        .await
+        .unwrap();
+    assert_eq!(page.items().len(), 30);
+    assert!(
+        page.items()
+            .iter()
+            .all(|item| matches!(item, SearchItem::Video(_)))
+    );
+    assert!(client.visitor_data().is_some());
+
+    let channels = client
+        .search("blender", SearchFilter::Channels)
+        .await
+        .unwrap();
+    assert!(channels.page.items.iter().any(|item| item.id() == CHANNEL));
+}
+
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(switchy_async::test(real_time))]
+async fn live_channel_tabs_and_playlists() {
+    let client = client();
+
+    let page = client.channel(CHANNEL, ChannelTab::Home).await.unwrap();
+    assert_eq!(page.channel.handle.as_deref(), Some("@BlenderOfficial"));
+
+    let uploads = client.channel_videos_paged(CHANNEL, 0, 40).await.unwrap();
+    assert_eq!(uploads.items().len(), 40);
+    assert!(uploads.items().iter().all(|video| video.channel.is_some()));
+
+    let playlists = client
+        .channel_playlists_paged(CHANNEL, 0, 40)
+        .await
+        .unwrap();
+    assert!(playlists.items().len() > 10);
+
+    let videos = client
+        .playlist_videos_paged(PLAYLIST, 90, 20)
+        .await
+        .unwrap();
+    assert_eq!(videos.items().len(), 20);
+    assert!(videos.has_more());
+}
+
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(switchy_async::test(real_time))]
+async fn live_watch_page_and_player_metadata() {
+    let client = client();
+
+    let page = client.watch(VIDEO, None).await.unwrap();
+    assert_eq!(page.video.title, "Caminandes 3: Llamigos");
+    assert!(!page.related.items.is_empty());
+
+    let player = client.player(VIDEO).await.unwrap();
+    assert!(player.playability.is_playable(), "{:?}", player.playability);
+    let details = player.details.unwrap();
+    assert_eq!(details.video.duration_secs, Some(150));
+    assert_eq!(details.video.live, LiveStatus::None);
+
+    let removed = client.player("xxxxxxxxxxx").await.unwrap();
+    assert!(matches!(
+        removed.playability,
+        Playability::Unavailable { .. }
+    ));
+    assert_eq!(removed.details, None);
+}
+
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(switchy_async::test(real_time))]
+async fn live_account_feeds_need_sign_in() {
+    let client = client();
+    assert!(matches!(
+        client.liked_videos().await,
+        Err(InnerTubeError::NotSignedIn)
+    ));
+    assert!(matches!(
+        client.user_playlists().await,
+        Err(InnerTubeError::NotSignedIn)
+    ));
+    assert!(matches!(
+        client.subscriptions().await,
+        Err(InnerTubeError::NotSignedIn)
+    ));
+    assert!(!client.guide().await.unwrap().signed_in);
+}

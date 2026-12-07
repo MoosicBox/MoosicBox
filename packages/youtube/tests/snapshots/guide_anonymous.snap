@@ -1,0 +1,8 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: guide
+---
+{
+  "signedIn": false,
+  "subscriptions": []
+}

@@ -13,9 +13,18 @@ YouTube, played as audio.
   layers winning field by field (`config::load_config`).
 - **Persistence** (`db`): the `youtube_config` table holds a profile's
   settings, OAuth tokens, and InnerTube `visitorData`
+- **InnerTube client** (`innertube::InnerTubeClient`): YouTube's own JSON API
+  as the web client calls it. Search (all, videos, channels, playlists,
+  live), channel tabs, playlists, watch pages, player metadata, and a
+  signed-in account's liked videos, Watch Later, subscriptions, and
+  playlists. Continuation tokens page through `moosicbox_paging`; requests
+  are paced and `429`s retried with backoff; a cookie jar signs requests
+  with `SAPISIDHASH`; the session's `visitorData` is assigned by YouTube and
+  persisted (`innertube::visitor`). `innertube::convert` maps the results
+  onto `moosicbox_video_models`.
 
-The InnerTube client, the yt-dlp stream extractor, and the `VideoApi`
-implementation follow; see `spec/youtube/plan.md`.
+The yt-dlp stream extractor and the `VideoApi` implementation follow; see
+`spec/youtube/plan.md`.
 
 ## Features
 
@@ -41,3 +50,24 @@ use moosicbox_youtube::config::load_config;
 let config = load_config(&db, file).await?;
 println!("yt-dlp: {}", config.ytdlp.kind());
 ```
+
+```rust,ignore
+use std::sync::Arc;
+
+use moosicbox_youtube::innertube::{InnerTubeClient, visitor::LibraryVisitorDataStore};
+use moosicbox_youtube_models::innertube::SearchFilter;
+
+let client = InnerTubeClient::builder()
+    .pacing(config.pacing)
+    .visitor_store(Arc::new(LibraryVisitorDataStore::new(db.clone())))
+    .build()?;
+
+// The first 20 videos for "blender", fetching continuation pages as needed
+let page = client.search_paged("blender", SearchFilter::Videos, 0, 20).await?;
+for item in page.items() {
+    println!("{}", item.id());
+}
+```
+
+The live tests (`tests/innertube_live.rs`) run against YouTube:
+`cargo test -p moosicbox_youtube --test innertube_live -- --ignored`.

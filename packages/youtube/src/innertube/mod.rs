@@ -1,0 +1,981 @@
+//! A native `InnerTube` client: `YouTube`'s own JSON API
+//! (`youtubei/v1/*`), as the web client (`WEB`) calls it.
+//!
+//! [`InnerTubeClient`] searches, browses channels and playlists, reads watch
+//! pages and player metadata, and reads a signed-in account's feeds (liked
+//! videos, subscriptions, playlists). It never resolves streams: the web
+//! client's `player` responses only carry SABR streams (spec/youtube Phase
+//! 0), so playable URLs come from the stream extractor.
+//!
+//! * Context: the `WEB` client name and version, `hl`/`gl`, and the
+//!   session's `visitorData` (bootstrapped from the first response and
+//!   persisted through a [`visitor::VisitorDataStore`])
+//! * Auth: with a cookie jar, every request carries the jar's `Cookie`
+//!   header and a `SAPISIDHASH` `Authorization` header ([`auth`])
+//! * Pacing: requests are spaced by the configured interval, and `429`s are
+//!   retried with backoff ([`pacing`])
+//! * Paging: continuation tokens are mapped onto `moosicbox_paging`
+//!   ([`paging`])
+
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, UNIX_EPOCH},
+};
+
+use moosicbox_paging::PagingResult;
+use moosicbox_youtube_models::{
+    config::PacingConfig,
+    innertube::{
+        ChannelPage, ChannelTab, Guide, ItemsPage, PlayerResponse, PlaylistPage, SearchFilter,
+        SearchItem, SearchResults, WatchPage, YtChannel, YtChannelRef, YtPlaylist, YtVideo,
+    },
+};
+use serde_json::{Value, json};
+use thiserror::Error;
+
+use self::{
+    auth::CookieJar,
+    pacing::{Pacer, RetryPolicy, RuntimeSleeper, Sleeper},
+    paging::{NextPage, paged},
+    parse::ParseError,
+    transport::{HttpTransport, Transport, TransportError, TransportRequest},
+    visitor::VisitorDataStore,
+};
+
+pub mod auth;
+pub mod convert;
+pub mod pacing;
+pub mod paging;
+pub mod parse;
+pub mod transport;
+pub mod visitor;
+
+/// The web client's `clientName`.
+pub const WEB_CLIENT_NAME: &str = "WEB";
+
+/// The web client's numeric id (`X-YouTube-Client-Name`).
+pub const WEB_CLIENT_ID: &str = "1";
+
+/// The web client version sent by default (the one the Phase 0 fixtures were
+/// captured with).
+pub const DEFAULT_CLIENT_VERSION: &str = "2.20261203.03.00";
+
+/// Where the endpoints are.
+pub const DEFAULT_BASE_URL: &str = "https://www.youtube.com/youtubei/v1";
+
+/// The origin requests claim, and sign with when cookied.
+pub const ORIGIN: &str = "https://www.youtube.com";
+
+/// The browser `User-Agent` requests carry.
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// The language `player` requests always use: its playability reasons are
+/// classified by their (English) wording.
+const PLAYER_HL: &str = "en";
+
+/// The client identity every request's `context.client` carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientContext {
+    /// `clientName` (`WEB`).
+    pub client_name: String,
+    /// `clientVersion`.
+    pub client_version: String,
+    /// The interface language (`en`).
+    pub hl: String,
+    /// The country (`US`): decides region locks and localized results.
+    pub gl: String,
+    /// The `User-Agent` header.
+    pub user_agent: String,
+}
+
+impl Default for ClientContext {
+    fn default() -> Self {
+        Self {
+            client_name: WEB_CLIENT_NAME.to_string(),
+            client_version: DEFAULT_CLIENT_VERSION.to_string(),
+            hl: "en".to_string(),
+            gl: "US".to_string(),
+            user_agent: DEFAULT_USER_AGENT.to_string(),
+        }
+    }
+}
+
+/// Why an `InnerTube` request failed.
+#[derive(Debug, Error)]
+pub enum InnerTubeError {
+    /// The request never got a response.
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    /// `YouTube` kept answering `429 Too Many Requests`.
+    #[error("YouTube rate limited the request (gave up after {retries} retries)")]
+    RateLimited {
+        /// How many times the request was retried.
+        retries: u32,
+    },
+    /// The request needs a signed-in account (no cookies, or cookies `YouTube`
+    /// no longer accepts).
+    #[error("This YouTube request needs a signed-in account")]
+    NotSignedIn,
+    /// `YouTube` answered with an error status.
+    #[error("YouTube answered HTTP {status}{}", message.as_ref().map(|m| format!(": {m}")).unwrap_or_default())]
+    Http {
+        /// The HTTP status.
+        status: u16,
+        /// The error message of `YouTube`'s error body.
+        message: Option<String>,
+    },
+    /// The response body isn't JSON.
+    #[error("YouTube's response isn't JSON: {0}")]
+    InvalidJson(String),
+    /// The response doesn't have the endpoint's shape, or is an error alert.
+    #[error(transparent)]
+    Parse(#[from] ParseError),
+}
+
+/// Configures an [`InnerTubeClient`].
+pub struct InnerTubeClientBuilder {
+    transport: Option<Arc<dyn Transport>>,
+    sleeper: Arc<dyn Sleeper>,
+    context: ClientContext,
+    base_url: String,
+    cookies: Option<CookieJar>,
+    visitor_data: Option<String>,
+    visitor_store: Option<Arc<dyn VisitorDataStore>>,
+    min_request_interval: Duration,
+    retry: RetryPolicy,
+    timeout: Duration,
+}
+
+impl Default for InnerTubeClientBuilder {
+    fn default() -> Self {
+        Self {
+            transport: None,
+            sleeper: Arc::new(RuntimeSleeper),
+            context: ClientContext::default(),
+            base_url: DEFAULT_BASE_URL.to_string(),
+            cookies: None,
+            visitor_data: None,
+            visitor_store: None,
+            min_request_interval: moosicbox_youtube_models::config::DEFAULT_MIN_REQUEST_INTERVAL,
+            retry: RetryPolicy::default(),
+            timeout: HttpTransport::DEFAULT_TIMEOUT,
+        }
+    }
+}
+
+impl InnerTubeClientBuilder {
+    /// Sends requests through `transport` instead of `switchy_http`.
+    #[must_use]
+    pub fn transport(mut self, transport: Arc<dyn Transport>) -> Self {
+        self.transport = Some(transport);
+        self
+    }
+
+    /// Waits (pacing and backoff) through `sleeper` instead of the runtime's
+    /// timer.
+    #[must_use]
+    pub fn sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
+        self.sleeper = sleeper;
+        self
+    }
+
+    /// The client identity (name, version, `hl`, `gl`, `User-Agent`).
+    #[must_use]
+    pub fn context(mut self, context: ClientContext) -> Self {
+        self.context = context;
+        self
+    }
+
+    /// The endpoints' base URL (`https://www.youtube.com/youtubei/v1`).
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Signs requests in with `cookies` (or anonymous with `None`).
+    #[must_use]
+    pub fn cookies(mut self, cookies: Option<CookieJar>) -> Self {
+        self.cookies = cookies;
+        self
+    }
+
+    /// Starts the session with `visitor_data` (otherwise it is loaded from the
+    /// store, or `YouTube` assigns one).
+    #[must_use]
+    pub fn visitor_data(mut self, visitor_data: Option<String>) -> Self {
+        self.visitor_data = visitor_data;
+        self
+    }
+
+    /// Loads and saves the session's `visitorData` in `store`.
+    #[must_use]
+    pub fn visitor_store(mut self, store: Arc<dyn VisitorDataStore>) -> Self {
+        self.visitor_store = Some(store);
+        self
+    }
+
+    /// Paces requests and retries `429`s as `pacing` says.
+    #[must_use]
+    pub const fn pacing(mut self, pacing: PacingConfig) -> Self {
+        self.min_request_interval = pacing.min_request_interval;
+        self.retry = RetryPolicy {
+            max_retries: pacing.max_retries,
+            ..self.retry
+        };
+        self
+    }
+
+    /// Retries `429`s with `retry`.
+    #[must_use]
+    pub const fn retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// The per-request timeout of the default `switchy_http` transport.
+    #[must_use]
+    pub const fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Builds the client.
+    ///
+    /// # Errors
+    ///
+    /// * If no transport was given and the HTTP client can't be built
+    pub fn build(self) -> Result<InnerTubeClient, TransportError> {
+        let transport = match self.transport {
+            Some(transport) => transport,
+            None => Arc::new(HttpTransport::new(self.timeout)?),
+        };
+        let loaded = self.visitor_data.is_some() || self.visitor_store.is_none();
+        Ok(InnerTubeClient {
+            inner: Arc::new(Inner {
+                transport,
+                sleeper: self.sleeper,
+                context: self.context,
+                base_url: self.base_url.trim_end_matches('/').to_string(),
+                cookies: self.cookies,
+                visitor: Mutex::new(VisitorState {
+                    value: self.visitor_data,
+                    loaded,
+                }),
+                visitor_store: self.visitor_store,
+                pacer: Pacer::new(self.min_request_interval),
+                retry: self.retry,
+            }),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct VisitorState {
+    value: Option<String>,
+    /// Whether the store was read (or needn't be).
+    loaded: bool,
+}
+
+struct Inner {
+    transport: Arc<dyn Transport>,
+    sleeper: Arc<dyn Sleeper>,
+    context: ClientContext,
+    base_url: String,
+    cookies: Option<CookieJar>,
+    visitor: Mutex<VisitorState>,
+    visitor_store: Option<Arc<dyn VisitorDataStore>>,
+    pacer: Pacer,
+    retry: RetryPolicy,
+}
+
+/// A native `InnerTube` client. Cheap to clone: clones share the session
+/// (`visitorData`, pacing).
+#[derive(Clone)]
+pub struct InnerTubeClient {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for InnerTubeClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InnerTubeClient")
+            .field("context", &self.inner.context)
+            .field("base_url", &self.inner.base_url)
+            .field("signed_in", &self.inner.cookies.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The current Unix time in seconds (`switchy_time`).
+fn unix_now() -> u64 {
+    switchy_time::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// `YouTube`'s error message from an error body
+/// (`{"error": {"message": …}}`).
+fn error_message(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()?
+        .get("error")?
+        .get("message")?
+        .as_str()
+        .map(ToString::to_string)
+}
+
+impl InnerTubeClient {
+    /// A builder with the defaults: `switchy_http`, the `WEB` client in
+    /// English for the US, anonymous, 100 ms between requests, 3 retries.
+    #[must_use]
+    pub fn builder() -> InnerTubeClientBuilder {
+        InnerTubeClientBuilder::default()
+    }
+
+    /// The client identity.
+    #[must_use]
+    pub fn context(&self) -> &ClientContext {
+        &self.inner.context
+    }
+
+    /// Whether requests carry a cookie jar.
+    #[must_use]
+    pub fn has_cookies(&self) -> bool {
+        self.inner.cookies.is_some()
+    }
+
+    /// The session's current `visitorData`.
+    #[must_use]
+    pub fn visitor_data(&self) -> Option<String> {
+        self.inner
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .value
+            .clone()
+    }
+
+    /// Loads the stored `visitorData` on first use.
+    async fn load_visitor_data(&self) {
+        let needs_load = !self
+            .inner
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .loaded;
+        if !needs_load {
+            return;
+        }
+        let stored = match &self.inner.visitor_store {
+            Some(store) => store.load().await.unwrap_or_else(|e| {
+                log::warn!("Failed to load the InnerTube visitorData: {e}");
+                None
+            }),
+            None => None,
+        };
+        let mut state = self
+            .inner
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.loaded {
+            state.loaded = true;
+            if state.value.is_none() {
+                state.value = stored;
+            }
+        }
+    }
+
+    /// Keeps (and saves) the `visitorData` a response assigns: a new
+    /// `responseContext.visitorData`, or the tracked one while the session has
+    /// none.
+    async fn take_visitor_data(&self, response: &Value) {
+        let assigned = response
+            .get("responseContext")
+            .and_then(|context| context.get("visitorData"))
+            .and_then(Value::as_str)
+            .filter(|data| !data.is_empty())
+            .map(ToString::to_string);
+        let new = {
+            let mut state = self
+                .inner
+                .visitor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let new = match assigned {
+                Some(assigned) if state.value.as_deref() != Some(assigned.as_str()) => {
+                    Some(assigned)
+                }
+                None if state.value.is_none() => parse::visitor_data(response),
+                Some(_) | None => None,
+            };
+            if let Some(new) = &new {
+                state.value = Some(new.clone());
+            }
+            new
+        };
+        if let (Some(new), Some(store)) = (new, &self.inner.visitor_store) {
+            log::debug!("InnerTube assigned a new visitorData");
+            if let Err(e) = store.save(&new).await {
+                log::warn!("Failed to save the InnerTube visitorData: {e}");
+            }
+        }
+    }
+
+    /// Makes sure the session has a `visitorData`: the stored one, or one
+    /// `YouTube` assigns to a `guide` request. Returns it.
+    ///
+    /// # Errors
+    ///
+    /// * If the bootstrap request fails
+    pub async fn bootstrap_visitor_data(&self) -> Result<Option<String>, InnerTubeError> {
+        self.load_visitor_data().await;
+        if self.visitor_data().is_none() {
+            self.post("guide", json!({})).await?;
+        }
+        Ok(self.visitor_data())
+    }
+
+    /// The request for `endpoint` with `body` plus the context.
+    fn request(&self, endpoint: &str, mut body: Value, hl: Option<&str>) -> TransportRequest {
+        let context = &self.inner.context;
+        let visitor_data = self.visitor_data();
+        let hl = hl.unwrap_or(&context.hl);
+        let mut client = json!({
+            "clientName": context.client_name,
+            "clientVersion": context.client_version,
+            "hl": hl,
+            "gl": context.gl,
+        });
+        if let Some(visitor_data) = &visitor_data {
+            client["visitorData"] = json!(visitor_data);
+        }
+        body["context"] = json!({
+            "client": client,
+            "user": {"lockedSafetyMode": false},
+        });
+
+        let mut headers = std::collections::BTreeMap::from([
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("User-Agent".to_string(), context.user_agent.clone()),
+            ("Accept-Language".to_string(), format!("{hl},en;q=0.9")),
+            ("Origin".to_string(), ORIGIN.to_string()),
+            (
+                "X-YouTube-Client-Name".to_string(),
+                WEB_CLIENT_ID.to_string(),
+            ),
+            (
+                "X-YouTube-Client-Version".to_string(),
+                context.client_version.clone(),
+            ),
+        ]);
+        if let Some(visitor_data) = visitor_data {
+            headers.insert("X-Goog-Visitor-Id".to_string(), visitor_data);
+        }
+        if let Some(cookies) = &self.inner.cookies {
+            let now = unix_now();
+            let path = format!("/youtubei/v1/{endpoint}");
+            if let Some(cookie) = cookies.cookie_header(CookieJar::YOUTUBE_HOST, &path, now) {
+                headers.insert("Cookie".to_string(), cookie);
+            }
+            if let Some(authorization) =
+                cookies.sapisidhash(ORIGIN, CookieJar::YOUTUBE_HOST, &path, now)
+            {
+                headers.insert("Authorization".to_string(), authorization);
+            }
+            headers.insert("X-Origin".to_string(), ORIGIN.to_string());
+            headers.insert("X-Goog-AuthUser".to_string(), "0".to_string());
+        }
+        TransportRequest {
+            url: format!("{}/{endpoint}?prettyPrint=false", self.inner.base_url),
+            headers,
+            body,
+        }
+    }
+
+    /// Posts `body` to `endpoint`, pacing it and retrying `429`s.
+    async fn post(&self, endpoint: &str, body: Value) -> Result<Value, InnerTubeError> {
+        self.post_with(endpoint, body, None).await
+    }
+
+    async fn post_with(
+        &self,
+        endpoint: &str,
+        body: Value,
+        hl: Option<&str>,
+    ) -> Result<Value, InnerTubeError> {
+        self.load_visitor_data().await;
+        let sleeper = &*self.inner.sleeper;
+        let retry = self.inner.retry;
+        let mut attempt = 0;
+        loop {
+            self.inner.pacer.wait(sleeper).await;
+            let request = self.request(endpoint, body.clone(), hl);
+            log::trace!("InnerTube {endpoint} request");
+            let response = self.inner.transport.post(request).await?;
+            match response.status {
+                200..=299 => {
+                    let json = serde_json::from_str::<Value>(&response.body)
+                        .map_err(|e| InnerTubeError::InvalidJson(e.to_string()))?;
+                    self.take_visitor_data(&json).await;
+                    return Ok(json);
+                }
+                429 if attempt < retry.max_retries => {
+                    let delay = retry.delay(attempt, response.header("Retry-After"));
+                    attempt += 1;
+                    log::debug!(
+                        "InnerTube {endpoint} was rate limited; retry {attempt}/{} in {delay:?}",
+                        retry.max_retries
+                    );
+                    sleeper.sleep(delay).await;
+                }
+                429 => return Err(InnerTubeError::RateLimited { retries: attempt }),
+                401 => return Err(InnerTubeError::NotSignedIn),
+                status => {
+                    return Err(InnerTubeError::Http {
+                        status,
+                        message: error_message(&response.body),
+                    });
+                }
+            }
+        }
+    }
+
+    /// A browse request for an account feed: signed-out answers are
+    /// [`InnerTubeError::NotSignedIn`].
+    async fn account_browse(&self, browse_id: &str) -> Result<Value, InnerTubeError> {
+        let response = self.post("browse", json!({"browseId": browse_id})).await?;
+        if parse::is_signed_out(&response) || parse::is_sign_in_prompt(&response) {
+            return Err(InnerTubeError::NotSignedIn);
+        }
+        Ok(response)
+    }
+
+    // -- Search ---------------------------------------------------------------
+
+    /// Searches for `query`.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails or the response isn't a search response
+    pub async fn search(
+        &self,
+        query: &str,
+        filter: SearchFilter,
+    ) -> Result<SearchResults, InnerTubeError> {
+        let mut body = json!({"query": query});
+        if let Some(params) = filter.params() {
+            body["params"] = json!(params);
+        }
+        Ok(parse::search(&self.post("search", body).await?)?)
+    }
+
+    /// The search page a continuation token names.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails
+    pub async fn search_continuation(
+        &self,
+        token: &str,
+    ) -> Result<ItemsPage<SearchItem>, InnerTubeError> {
+        Ok(parse::continuation(
+            &self.post("search", json!({"continuation": token})).await?,
+        ))
+    }
+
+    /// The `offset`/`limit` window of the results for `query`.
+    ///
+    /// # Errors
+    ///
+    /// * If a request fails
+    pub async fn search_paged(
+        &self,
+        query: &str,
+        filter: SearchFilter,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<SearchItem, InnerTubeError> {
+        let first = self.search(query, filter).await?.page;
+        let client = self.clone();
+        let next: NextPage<SearchItem> = Arc::new(move |token| {
+            let client = client.clone();
+            Box::pin(async move { client.search_continuation(&token).await })
+        });
+        paged(first, next, offset, limit).await
+    }
+
+    // -- Channels -------------------------------------------------------------
+
+    /// A channel's `tab`: the channel and the tab's first page.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails or the response doesn't describe a channel
+    pub async fn channel(
+        &self,
+        channel_id: &str,
+        tab: ChannelTab,
+    ) -> Result<ChannelPage, InnerTubeError> {
+        let response = self
+            .post(
+                "browse",
+                json!({"browseId": channel_id, "params": tab.params()}),
+            )
+            .await?;
+        Ok(parse::channel(&response, tab)?)
+    }
+
+    /// The channel tab page (or any browse list page) a continuation token
+    /// names.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails
+    pub async fn browse_continuation(
+        &self,
+        token: &str,
+    ) -> Result<ItemsPage<SearchItem>, InnerTubeError> {
+        Ok(parse::continuation(
+            &self.post("browse", json!({"continuation": token})).await?,
+        ))
+    }
+
+    /// The `offset`/`limit` window of a channel tab's items.
+    ///
+    /// # Errors
+    ///
+    /// * If a request fails
+    pub async fn channel_paged(
+        &self,
+        channel_id: &str,
+        tab: ChannelTab,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<SearchItem, InnerTubeError> {
+        let page = self.channel(channel_id, tab).await?;
+        let owner = (tab != ChannelTab::Home).then(|| channel_ref(&page.channel));
+        paged(page.page, self.channel_next(owner, Ok), offset, limit).await
+    }
+
+    /// The `offset`/`limit` window of a channel's uploads.
+    ///
+    /// # Errors
+    ///
+    /// * If a request fails
+    pub async fn channel_videos_paged(
+        &self,
+        channel_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<YtVideo, InnerTubeError> {
+        let page = self.channel(channel_id, ChannelTab::Videos).await?;
+        let owner = channel_ref(&page.channel);
+        let next = self.channel_next(Some(owner), |page| Ok(only_videos(page)));
+        paged(only_videos(page.page), next, offset, limit).await
+    }
+
+    /// The `offset`/`limit` window of a channel's playlists.
+    ///
+    /// # Errors
+    ///
+    /// * If a request fails
+    pub async fn channel_playlists_paged(
+        &self,
+        channel_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<YtPlaylist, InnerTubeError> {
+        let page = self.channel(channel_id, ChannelTab::Playlists).await?;
+        let owner = channel_ref(&page.channel);
+        let next = self.channel_next(Some(owner), |page| Ok(only_playlists(page)));
+        paged(only_playlists(page.page), next, offset, limit).await
+    }
+
+    /// Fetches a channel tab's continuation pages, filling in the channel the
+    /// page leaves out (see [`parse::fill_channel`]) and keeping `select`'s
+    /// items.
+    fn channel_next<T: Send + 'static>(
+        &self,
+        owner: Option<YtChannelRef>,
+        select: fn(ItemsPage<SearchItem>) -> Result<ItemsPage<T>, InnerTubeError>,
+    ) -> NextPage<T> {
+        let client = self.clone();
+        Arc::new(move |token| {
+            let client = client.clone();
+            let owner = owner.clone();
+            Box::pin(async move {
+                let mut page = client.browse_continuation(&token).await?;
+                if let Some(owner) = &owner {
+                    for item in &mut page.items {
+                        parse::fill_channel(item, owner, true);
+                    }
+                }
+                select(page)
+            })
+        })
+    }
+
+    fn browse_next_videos(&self) -> NextPage<YtVideo> {
+        let client = self.clone();
+        Arc::new(move |token| {
+            let client = client.clone();
+            Box::pin(async move { client.playlist_continuation(&token).await })
+        })
+    }
+
+    fn browse_next_playlists(&self) -> NextPage<YtPlaylist> {
+        self.channel_next(None, |page| Ok(only_playlists(page)))
+    }
+
+    fn browse_next_channels(&self) -> NextPage<YtChannel> {
+        self.channel_next(None, |page| Ok(only_channels(page)))
+    }
+
+    // -- Playlists ------------------------------------------------------------
+
+    /// A playlist and its first page of videos. `playlist_id` is the
+    /// playlist's id (`PL…`, `LL`, `WL`), without the browse id's `VL`.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails
+    /// * If `YouTube` says the playlist doesn't exist
+    ///   ([`ParseError::Alert`])
+    pub async fn playlist(&self, playlist_id: &str) -> Result<PlaylistPage, InnerTubeError> {
+        let response = self
+            .post("browse", json!({"browseId": format!("VL{playlist_id}")}))
+            .await?;
+        Ok(parse::playlist(&response, playlist_id)?)
+    }
+
+    /// The playlist (or related videos) page a continuation token names.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails
+    pub async fn playlist_continuation(
+        &self,
+        token: &str,
+    ) -> Result<ItemsPage<YtVideo>, InnerTubeError> {
+        Ok(parse::video_continuation(
+            &self.post("browse", json!({"continuation": token})).await?,
+        ))
+    }
+
+    /// The `offset`/`limit` window of a playlist's videos.
+    ///
+    /// # Errors
+    ///
+    /// * If a request fails
+    pub async fn playlist_videos_paged(
+        &self,
+        playlist_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<YtVideo, InnerTubeError> {
+        let first = self.playlist(playlist_id).await?.page;
+        paged(first, self.browse_next_videos(), offset, limit).await
+    }
+
+    // -- Videos ---------------------------------------------------------------
+
+    /// A video's watch page (`next`): its details, related videos, and, with
+    /// `playlist_id`, the playlist panel.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails or the response isn't a watch page
+    pub async fn watch(
+        &self,
+        video_id: &str,
+        playlist_id: Option<&str>,
+    ) -> Result<WatchPage, InnerTubeError> {
+        let mut body = json!({"videoId": video_id});
+        if let Some(playlist_id) = playlist_id {
+            body["playlistId"] = json!(playlist_id);
+        }
+        Ok(parse::watch(&self.post("next", body).await?)?)
+    }
+
+    /// The related videos page a continuation token names.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails
+    pub async fn related_continuation(
+        &self,
+        token: &str,
+    ) -> Result<ItemsPage<YtVideo>, InnerTubeError> {
+        Ok(parse::video_continuation(
+            &self.post("next", json!({"continuation": token})).await?,
+        ))
+    }
+
+    /// A video's metadata and playability (`player`). The response carries
+    /// no playable streams.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails or the response has no playability status
+    pub async fn player(&self, video_id: &str) -> Result<PlayerResponse, InnerTubeError> {
+        let response = self
+            .post_with(
+                "player",
+                json!({"videoId": video_id, "contentCheckOk": true, "racyCheckOk": true}),
+                Some(PLAYER_HL),
+            )
+            .await?;
+        Ok(parse::player(&response, &self.inner.context.gl)?)
+    }
+
+    // -- Account --------------------------------------------------------------
+
+    /// The guide: whether the cookies are signed in, and the subscriptions it
+    /// lists.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails or the response has no guide
+    pub async fn guide(&self) -> Result<Guide, InnerTubeError> {
+        Ok(parse::guide(&self.post("guide", json!({})).await?)?)
+    }
+
+    /// The account's liked videos (`LL`).
+    ///
+    /// # Errors
+    ///
+    /// * [`InnerTubeError::NotSignedIn`] when not signed in
+    /// * If the request fails
+    pub async fn liked_videos(&self) -> Result<PlaylistPage, InnerTubeError> {
+        Ok(parse::playlist(&self.account_browse("VLLL").await?, "LL")?)
+    }
+
+    /// The account's Watch Later list (`WL`).
+    ///
+    /// # Errors
+    ///
+    /// * [`InnerTubeError::NotSignedIn`] when not signed in
+    /// * If the request fails
+    pub async fn watch_later(&self) -> Result<PlaylistPage, InnerTubeError> {
+        Ok(parse::playlist(&self.account_browse("VLWL").await?, "WL")?)
+    }
+
+    /// The `offset`/`limit` window of the account's liked videos.
+    ///
+    /// # Errors
+    ///
+    /// * [`InnerTubeError::NotSignedIn`] when not signed in
+    /// * If a request fails
+    pub async fn liked_videos_paged(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<YtVideo, InnerTubeError> {
+        let first = self.liked_videos().await?.page;
+        paged(first, self.browse_next_videos(), offset, limit).await
+    }
+
+    /// The first page of the account's subscribed channels (`FEchannels`).
+    ///
+    /// # Errors
+    ///
+    /// * [`InnerTubeError::NotSignedIn`] when not signed in
+    /// * If the request fails
+    pub async fn subscriptions(&self) -> Result<ItemsPage<YtChannel>, InnerTubeError> {
+        Ok(only_channels(parse::feed(
+            &self.account_browse("FEchannels").await?,
+        )))
+    }
+
+    /// The `offset`/`limit` window of the account's subscribed channels.
+    ///
+    /// # Errors
+    ///
+    /// * [`InnerTubeError::NotSignedIn`] when not signed in
+    /// * If a request fails
+    pub async fn subscriptions_paged(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<YtChannel, InnerTubeError> {
+        let first = self.subscriptions().await?;
+        paged(first, self.browse_next_channels(), offset, limit).await
+    }
+
+    /// The first page of the account's playlists, made or saved
+    /// (`FEplaylist_aggregation`).
+    ///
+    /// # Errors
+    ///
+    /// * [`InnerTubeError::NotSignedIn`] when not signed in
+    /// * If the request fails
+    pub async fn user_playlists(&self) -> Result<ItemsPage<YtPlaylist>, InnerTubeError> {
+        Ok(only_playlists(parse::feed(
+            &self.account_browse("FEplaylist_aggregation").await?,
+        )))
+    }
+
+    /// The `offset`/`limit` window of the account's playlists.
+    ///
+    /// # Errors
+    ///
+    /// * [`InnerTubeError::NotSignedIn`] when not signed in
+    /// * If a request fails
+    pub async fn user_playlists_paged(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<YtPlaylist, InnerTubeError> {
+        let first = self.user_playlists().await?;
+        paged(first, self.browse_next_playlists(), offset, limit).await
+    }
+}
+
+fn channel_ref(channel: &YtChannel) -> YtChannelRef {
+    YtChannelRef {
+        id: channel.id.clone(),
+        name: channel.title.clone(),
+        handle: channel.handle.clone(),
+    }
+}
+
+fn only_videos(page: ItemsPage<SearchItem>) -> ItemsPage<YtVideo> {
+    ItemsPage::new(
+        page.items
+            .into_iter()
+            .filter_map(|item| match item {
+                SearchItem::Video(video) => Some(video),
+                SearchItem::Channel(_) | SearchItem::Playlist(_) => None,
+            })
+            .collect(),
+        page.continuation,
+    )
+}
+
+fn only_playlists(page: ItemsPage<SearchItem>) -> ItemsPage<YtPlaylist> {
+    ItemsPage::new(
+        page.items
+            .into_iter()
+            .filter_map(|item| match item {
+                SearchItem::Playlist(playlist) => Some(playlist),
+                SearchItem::Video(_) | SearchItem::Channel(_) => None,
+            })
+            .collect(),
+        page.continuation,
+    )
+}
+
+fn only_channels(page: ItemsPage<SearchItem>) -> ItemsPage<YtChannel> {
+    ItemsPage::new(
+        page.items
+            .into_iter()
+            .filter_map(|item| match item {
+                SearchItem::Channel(channel) => Some(channel),
+                SearchItem::Video(_) | SearchItem::Playlist(_) => None,
+            })
+            .collect(),
+        page.continuation,
+    )
+}

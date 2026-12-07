@@ -1,0 +1,587 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: results
+---
+{
+  "estimatedResults": 3968,
+  "page": {
+    "items": [
+      {
+        "type": "VIDEO",
+        "id": "rFZHOHl-L8A",
+        "title": "lofi hip hop radio 📚 beats to relax/study to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/rFZHOHl-L8A/hq720.jpg?v=6ad62bed&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDN3Yy-Dw3B9x_HYcTaGXq7gEVppA",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/rFZHOHl-L8A/hq720.jpg?v=6ad62bed&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCdekX1ygqqUJynjbliA5ayfR7tlw",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 9410,
+        "publishedText": null,
+        "description": "Holiday season is approaching 2026 Christmas playlist available now: https://lnk.to/Christmas_lofi02 | Listen on Spotify, ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "4t4AQ15yj1M",
+        "title": "christmas lofi radio 🎄 cozy ambience to relax to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/4t4AQ15yj1M/hq720.jpg?v=6aea0b77&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBkFwpXc8OM2Qe0Ydwh3bvHG5AF-w",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/4t4AQ15yj1M/hq720.jpg?v=6aea0b77&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAvFULKolKf1uPBge-AzfljwUzKaw",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 4293,
+        "publishedText": null,
+        "description": "Some Christmas memories stay with us forever. This year, Lofi Girl takes a trip down memory lane! Wearing the same outfit she ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "E2vONfzoyRI",
+        "title": "jazz lofi radio 🎷 beats to chill/study to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/E2vONfzoyRI/hq720.jpg?v=6ad62c7c&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDh_N_OOdgt4_uozVkIBk71whEo_A",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/E2vONfzoyRI/hq720.jpg?v=6ad62c7c&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDr1swd-lDrjY0DjbIw5ksMHgBGHw",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 555,
+        "publishedText": null,
+        "description": "Listen on Spotify, Apple music and more → https://fanlink.tv/Jazz-Lofi-Girl | Lofi Girl on all social media ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "uWzSqdcfPZw",
+        "title": "lofi hip hop radio – beats to sleep/study/relax to ☕",
+        "channel": {
+          "id": "UCsIg9WMfxjZZvwROleiVsQg",
+          "name": "STEEZYASFUCK",
+          "handle": "@steezyasfvck"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/uWzSqdcfPZw/hqdefault.jpg?v=6ad32a49&sqp=-oaymwEcCOADEI4CSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBx_n8W4TrPHxzYiE0eHFywqNFDSQ",
+            "width": 480,
+            "height": 270
+          }
+        ],
+        "viewCount": 336,
+        "publishedText": null,
+        "description": "Lofi Hip-Hop Beats on Spotify: → https://fanlink.to/LofiHipHop Welcome to our 24/7 lofi hip-hop live stream. Good for relaxing ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "JD-kMIpDfnY",
+        "title": "lofi hip hop radio 💤 beats to sleep/chill to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/JD-kMIpDfnY/hq720.jpg?v=6ad62daa&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDLRVuAe8mlXTNmFnQpI19bshxE2g",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/JD-kMIpDfnY/hq720.jpg?v=6ad62daa&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAvnKB17vr74kxVQz64qz2irNlE4A",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 2497,
+        "publishedText": null,
+        "description": "Listen on Spotify, Apple music and more → https://fanlink.tv/Lofi-Sleep | Lofi Girl on all social media ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "blAFxjhg62k",
+        "title": "Coffee Shop Radio  - 24/7 Chill Lo-Fi & Jazzy Beats",
+        "channel": {
+          "id": "UCsIg9WMfxjZZvwROleiVsQg",
+          "name": "STEEZYASFUCK",
+          "handle": "@steezyasfvck"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/blAFxjhg62k/hq720.jpg?v=692ca885&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBxAoCaZTb5TrmLTJQbx2SwUisqFA",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/blAFxjhg62k/hq720.jpg?v=692ca885&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLA511L83EdHWJEG9r_2NY2XG3AhDA",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 163,
+        "publishedText": null,
+        "description": "Coffee Shop Vibes on Spotify: https://fanlink.to/CSVibes This stream's playlist is curated with an emphasis on meditation and ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "lQoG1uj74Lc",
+        "title": "🔴 Video Game Lofi & Chill Beats 🎮 24/7 Radio",
+        "channel": {
+          "id": "UC-lmdv0OTb4uQQSzwbzhLsg",
+          "name": "GlitchxCity",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/lQoG1uj74Lc/hq720.jpg?v=6ae0cc88&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBi4rzWHPrOMnM6twRpeI7ZxaC27w",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/lQoG1uj74Lc/hq720.jpg?v=6ae0cc88&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBcYXg6CDPYT0t5wfAFSInmaILSdA",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 148,
+        "publishedText": null,
+        "description": "Video game lofi covers & chill beats to shiny hunt, work, study, relax, and sleep to~ ⭐ This livestream radio was made possible by ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "J4lbi9rXDr8",
+        "title": "Live | Old Radio Story 🎧 Lofi beats to chill/work to | 2026.12.06",
+        "channel": {
+          "id": "UCATyidusLbgd54WOCIryJow",
+          "name": "Myour Music",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/J4lbi9rXDr8/hq720.jpg?v=692f95ee&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDhxalGrw0kaAqW_-jYNCL2zla1Wg",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/J4lbi9rXDr8/hq720.jpg?v=692f95ee&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBZe6sgcCx0AZT4OWIAFmbAjrj_hw",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 43,
+        "publishedText": null,
+        "description": "Just as music has brought comfort to each and every member of the ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "N0snMcR6aaA",
+        "title": "relaxing piano radio 🎹 calm music to focus to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/N0snMcR6aaA/hq720.jpg?v=69e0cd17&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBhoaK13eJBeaLULeEYc6pfebhByw",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/N0snMcR6aaA/hq720.jpg?v=69e0cd17&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBRsQQZUKxSv3GjHMWujzDVv72Z1Q",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 106,
+        "publishedText": null,
+        "description": "Embrace the calm of spring with our relaxing piano radio, an endless loop of soft melodies that slow time and fill your ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "3PFJ9SETS4M",
+        "title": "lofi house radio 🌅  lounge music to vibe/chill to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/3PFJ9SETS4M/hq720.jpg?v=6ace2c85&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCmeps9ISbV3poKt4cVSiQKwEMANQ",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/3PFJ9SETS4M/hq720.jpg?v=6ace2c85&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDkXfFkwL3BxQKnAlUMefPMYcHkMg",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 536,
+        "publishedText": null,
+        "description": "The bell has rung, work hours are officially over, and it's time to ease into your afterwork energy! Welcome Lofi Teacher, from the ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "BMBttJ0ue6I",
+        "title": "Alan Becker lofi radio - beats to animate to",
+        "channel": {
+          "id": "UCbKWv2x9t6u8yZoB3KcPtnw",
+          "name": "Alan Becker",
+          "handle": "@alanbecker"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/BMBttJ0ue6I/hq720.jpg?v=6a9f37fe&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAmuYpQudCtid-KkQkUhrsooG1nBw",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/BMBttJ0ue6I/hq720.jpg?v=6a9f37fe&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAlk3AUdHHP4sn_w3q0XMQS0_yF1w",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 218,
+        "publishedText": null,
+        "description": "Chill out to some lofi versions of Alan Becker's animation soundtracks! Also available on: Spotify: ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "FWjZ0x2M8og",
+        "title": "lofi hip hop radio 😴 sad & sleepy beats",
+        "channel": {
+          "id": "UC0fiLCwTmAukotCXYnqfj0A",
+          "name": "the bootleg boy",
+          "handle": "@thebootlegboy"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/FWjZ0x2M8og/hq720.jpg?v=68ee1521&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAJD8AGfin1NNQN1QR83QyypadAXQ",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/FWjZ0x2M8og/hq720.jpg?v=68ee1521&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLB1_6x7jsT6kVeyEritWUJmp5vsqA",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 32,
+        "publishedText": null,
+        "description": "Relaxing & Chill lofi hip hop beats for sleeping/studying. Listen on Spotify - https://sptfy.in/sleep This is a 24/7 lofi hip hop stream ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "Fo5BDohM9Fo",
+        "title": "gaming lofi radio 24/7 👾 RPG game music for work, focus & relaxing",
+        "channel": {
+          "id": "UCOxtz12SJHLzY2Ylo5O9jpA",
+          "name": "bits & hits",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/Fo5BDohM9Fo/hq720.jpg?v=6aa15cf2&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLD0fbLqj6evu9G_1g-BY9-K8wK6lg",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/Fo5BDohM9Fo/hq720.jpg?v=6aa15cf2&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBf4D_wA1ZRHvNDKtHJ5_pnygmFcA",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 9,
+        "publishedText": null,
+        "description": "Enjoy the greatest lofi hits from bits & hits, including covers of Lord Of The Rings, Pokémon, Age of Empires, Skyrim, Oblivion, ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "5yx6BWlEVcY",
+        "title": "Chillhop Radio - jazzy & lofi hip hop beats 🐾",
+        "channel": {
+          "id": "UCOxqgCwgOqC2lMqC5PYz_Dg",
+          "name": "Chillhop Music",
+          "handle": "@ChillhopMusic"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/5yx6BWlEVcY/hq720.jpg?v=69ce2d4d&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAgU8C3A0_EB02iQ2cWolnacaHIgg",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/5yx6BWlEVcY/hq720.jpg?v=69ce2d4d&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAOK5e22DUtbaVwwHlJUseMKiiv6Q",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 339,
+        "publishedText": null,
+        "description": "Chillhop Charity Fundraiser 2026! This year we're supporting Groev, a Rotterdam-based charity that helps people with intellectual ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "VAlMDl00mYY",
+        "title": "sleep lofi radio 🌌 relaxing music to sleep/dream to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/VAlMDl00mYY/hq720.jpg?v=6ad62e47&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAwoKA78RrAHugJD_9vQXN44vQw1w",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/VAlMDl00mYY/hq720.jpg?v=6ad62e47&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAgGDF433vsw7GaUAacYgzDg9S27w",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 734,
+        "publishedText": null,
+        "description": "Relaxing lofi music to sleep, dream and unwind in a cozy bedroom atmosphere. | Listen on Spotify, Apple Music and more ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "i6WzngxTnBA",
+        "title": "late night vibes radio - calm lofi / dreamy beats 😴",
+        "channel": {
+          "id": "UCOxqgCwgOqC2lMqC5PYz_Dg",
+          "name": "Chillhop Music",
+          "handle": "@ChillhopMusic"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/i6WzngxTnBA/hq720.jpg?v=69ce2cdb&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBXi6KkVJ6RBLijvj-Y1X35ewkSEg",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/i6WzngxTnBA/hq720.jpg?v=69ce2cdb&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLA4_NstxcsXe833qylXnIGCJApeYg",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 106,
+        "publishedText": null,
+        "description": "Chillhop Charity Fundraiser 2026! This year we're supporting Groev, a Rotterdam-based charity that helps people with intellectual ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "CwPCy1GLS38",
+        "title": "sad lofi radio ☔ beats for rainy days",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/CwPCy1GLS38/hq720.jpg?v=6ad62d0f&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBhe4EC3k6Z6MQPV0PGoEg9tgI-VQ",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/CwPCy1GLS38/hq720.jpg?v=6ad62d0f&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDSkng6Lj5W4bAbc51xvN_6C_PtRA",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 101,
+        "publishedText": null,
+        "description": "Listen on Spotify, Apple music and more → https://fanlink.tv/Sad-Lofi | Lofi Girl on all social media ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "erUTqlcsDJI",
+        "title": "LO:FI",
+        "channel": {
+          "id": "UCncxHd8o_VhhHAJ7QqB5azg",
+          "name": "InYourChill",
+          "handle": "@InYourChill"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/erUTqlcsDJI/hq720.jpg?v=65937394&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLB9Qh50DoFCdgT6FkprOiMqJjn0Bg",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/erUTqlcsDJI/hq720.jpg?v=65937394&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDHOk6D60BkRLISl2-M8qEJ3aqQng",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 233,
+        "publishedText": null,
+        "description": "... and exclusive visuals lofi, lofi radio, lofi live, Shiloh Dynasty, lofi hip hop radio - beats to relax/study to,coffee shop radio,lowfi.",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "A8jDx9TLMQc",
+        "title": "relaxing jazz music 🌹 cozy radio to study/chill to",
+        "channel": {
+          "id": "UCSJ4gkVC6NrvII8umztf0Ow",
+          "name": "Lofi Girl",
+          "handle": null
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/A8jDx9TLMQc/hq720.jpg?v=698f87e4&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDNz8f9xJUPqNb9eWYuqBfPmo6r_A",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/A8jDx9TLMQc/hq720.jpg?v=698f87e4&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDrP7Sl4P7dol6FAMajcROEcHSJNA",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 126,
+        "publishedText": null,
+        "description": "Settle into the warm glow of a jazz bar as piano, bass, and drums weave smooth, mellow jazz through the room. | Listen on ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "zBRFf8gAsR8",
+        "title": "24/7 Lofi Radio | Rainy Cafe & Cozy Ocean Beats ☕🌧️ Chill Beats to Study/Sleep/Relax",
+        "channel": {
+          "id": "UCaya-hpXjRkHvBBsdT3O-aA",
+          "name": "Calm Lofi Room",
+          "handle": "@CalmLofiRoom-l3s"
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/zBRFf8gAsR8/hq720.jpg?v=6a783d80&sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDUS5p9PfgCy0sAuHWwwxCaMX5_bA",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/zBRFf8gAsR8/hq720.jpg?v=6a783d80&sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAdPM9oL0KD3QlYV4sziaQA9Ch--A",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 354,
+        "publishedText": null,
+        "description": "🌧️ Welcome to Calm Lofi Room. \nStep inside a cosy seaside cafe, grab a warm drink, and listen to the relaxing sound of rain ...",
+        "live": "LIVE",
+        "isShort": false,
+        "membersOnly": false
+      }
+    ],
+    "continuation": "Ep8DEgpsb2ZpIHJhZGlvGpADRWdKQUFVZ1VnZ0VMY2taYVNFOUliQzFNT0VHQ0FRczBkRFJCVVRFMWVXb3hUWUlCQzBVeWRrOU9abnB2ZVZKSmdnRUxkVmQ2VTNGa1kyWlFXbmVDQVF0S1JDMXJUVWx3UkdadVdZSUJDMkpzUVVaNGFtaG5OakpyZ2dFTGJGRnZSekYxYWpjMFRHT0NBUXRLTkd4aWFUbHlXRVJ5T0lJQkMwNHdjMjVOWTFJMllXRkJnZ0VMTTFCR1NqbFRSVlJUTkUyQ0FRdENUVUowZEVvd2RXVTJTWUlCQzBaWGFsb3dlREpOT0c5bmdnRUxSbTgxUWtSdmFFMDVSbS1DQVFzMWVYZzJRbGRzUlZaaldZSUJDMVpCYkUxRWJEQXdiVmxaZ2dFTGFUWlhlbTVuZUZSdVFrR0NBUXREZDFCRGVURkhURk16T0lJQkMyVnlWVlJ4YkdOelJFcEpnZ0VMUVRocVJIZzVWRXhOVVdPQ0FRdDZRbEpHWmpoblFYTlNPTElCQmdvRUNCUVFBZyUzRCUzRBiB4OgYIgtzZWFyY2gtZmVlZA%3D%3D"
+  }
+}

@@ -1,0 +1,199 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: page
+---
+{
+  "video": {
+    "id": "SkVqJ1SGeL0",
+    "title": "Caminandes 3: Llamigos",
+    "channel": {
+      "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+      "name": "Blender",
+      "handle": "@BlenderOfficial"
+    },
+    "durationSecs": null,
+    "thumbnails": [],
+    "viewCount": 1086112,
+    "publishedText": "10 years ago",
+    "description": "In this episode of the Caminandes cartoon series we get to know our hero Koro even better! It's winter in Patagonia, food is getting scarce. Koro the Llama engages with Oti the pesky penguin in an epic fight over that last tasty berry.\n\nThis short 'Free Culture' animation film was made with the free 3D software Blender and funded by the subscribers of the Blender Cloud platform. Already since 2007, Blender Institute successfully combines film and media production with improving a free and open source 3D creation pipeline.\n\nCurrently a lot of extra material and tutorials is being produced, to share the full production with the cloud subscribers.\n\nSpecial thanks goes to the music by Torin Borrowdale, the sfx by Sander Houtman and the render power of RenderStreet.\n\nThe film and all of the files that made the film are available on Blender Cloud, in Creative Commons. Get your free downloads and read more about Caminandes and our other work here:\nhttps://cloud.blender.org/p/caminandes-3.\n\nRelease date: 29 January 2016\nDuration: 2:30 minutes\nDirector: Pablo Vazquez\nMusic: Torin Borrowdale\nSound design: Sander Houtman\nAnimation Director and Layout: Hjalti Hjalmarsson\nCharacter modeling and animation: Sarah Feldlaufer\nModeling, design, lighting, effects: Andy Goralczyk\nPipeline and production: Francesco Siddi\nStory artist: Matias Mendiola\nRigging: Juan Pablo Bouza\nSoftware support: Sergey Sharybin\nProduced by: Ton Roosendaal",
+    "live": "NONE",
+    "isShort": false,
+    "membersOnly": false
+  },
+  "publishedAt": "2016-01-29T00:00:00",
+  "channelSubscriberCount": 1260000,
+  "related": {
+    "items": [
+      {
+        "id": "Z4C82eyhwgU",
+        "title": "\"Caminandes 2: Gran Dillama\" - Blender Animated Short",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 147,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/Z4C82eyhwgU/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAzBTV95imeu-LHIfkx0AESpUAAbQ",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/Z4C82eyhwgU/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLClg3FPXt6lBGYVECSLOYXCDp7xuw",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 1300000,
+        "publishedText": "13y ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "RJnKaAtBPhA",
+        "title": "The Daily Dweebs",
+        "channel": {
+          "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
+          "name": "Blender Studio",
+          "handle": "@BlenderStudio"
+        },
+        "durationSecs": 61,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/RJnKaAtBPhA/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAiFyNMKMbFrB04UECzgRLbMceX8g",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/RJnKaAtBPhA/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDCj3rvdJ4QUBe-v_LXwSspi9hwVg",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 256000,
+        "publishedText": "9y ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "gdL17lg-GUw",
+        "title": "WILDEBEEST",
+        "channel": {
+          "id": "UCkkTPLg7Up0Bz-r0M881LTA",
+          "name": "FILMINUTE",
+          "handle": "@FILMINUTE"
+        },
+        "durationSecs": 61,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/gdL17lg-GUw/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHOBYAClgOKAgwIABABGGUgWyhLMA8=&rs=AOn4CLCNYhigb6DfbGbpCRUJuHqhotfxLQ",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/gdL17lg-GUw/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgBzgWAApYDigIMCAAQARhlIFsoSzAP&rs=AOn4CLB9r0jGHI55r0ZZJRY_1xMK-OYWRA",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 1800000,
+        "publishedText": "14y ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "FImxUf0jKGI",
+        "title": "Gatto - Official Trailer (2026) Mark Ruffalo, Laurence Fishburne",
+        "channel": {
+          "id": "UCKy1dAqELo0zrOtPkf0eTMw",
+          "name": "IGN",
+          "handle": "@IGN"
+        },
+        "durationSecs": 143,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/FImxUf0jKGI/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCPgfbTLxQw2vHCqlI6P8aAvZx2Fg",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/FImxUf0jKGI/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDHMOCwmW7Ad8PdKyTfrrxTmxETsw",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 1600000,
+        "publishedText": "3w ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "ma89QkTDDBc",
+        "title": "Caminandes 3 - Llamigos (Jazz Rescore)",
+        "channel": {
+          "id": "UCLC7QPZL2blsJRJ9hiUFOBg",
+          "name": "Angus Macnaughton",
+          "handle": "@AngusMacnaughtonGames"
+        },
+        "durationSecs": 164,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/ma89QkTDDBc/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCS_iIfT13itjiXp5lKwRCayc2HXQ",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/ma89QkTDDBc/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAh831PpCic-uGOuJSx1qmZ6l7daQ",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 63000,
+        "publishedText": "6y ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "9Hq9rf0XgrI",
+        "title": "Lambs",
+        "channel": {
+          "id": "UCfzh7Y26wtYpOd4VXHqfdVw",
+          "name": "Filmbilder & Friends",
+          "handle": "@filmbilder"
+        },
+        "durationSecs": 253,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/9Hq9rf0XgrI/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCsf3TIyXoW7RZcFhpn7bRnMx3suw",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/9Hq9rf0XgrI/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLB4X7D3aom2n8kHQW_bt9xVDE5oHQ",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 157000000,
+        "publishedText": "13y ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      }
+    ],
+    "continuation": "CBQSDRILU2tWcUoxU0dlTDAYACqbBk1nc0lpdHZWaV9LRWxmVDBBZHJPaS1zTXdBUUt2UVFLQV9JLUFBb053ajRLQ0lXRWgtV2VtNl9BWndvRDhqNEFDZzNDUGdvSWtQeUUyb0ROOHN4RUNnUHlQZ0FLRHNJLUN3ak1zdmpCNWIyOTZZRUJDZ1B5UGdBS0RjSS1DZ2ppMEl6cG42cnN4QlFLQV9JLUFBb093ajRMQ0plWWpLYWtxTV9YbVFFS0FfSS1BQW9Pd2o0TENMS0YzdWpmdGEtOTlBRUtBX0ktQUFvT3dqNExDSnk5clpHLXQtYkpsd0VLQV9JLUFBb053ajRLQ0lLd3p1NjduOWpRWVFvRDhqNEFDZzNDUGdvSXR2ZVcwZHVlLU40RENnUHlQZ0FLRGNJLUNnaWt5ZTc4aE1XXzFtb0tBX0ktQUFvTndqNEtDSXpvZ2J6SXJmYmxMd29EOGo0QUNnN0NQZ3NJaEplRndOdTloYlRZQVFvRDhqNEFDZzdDUGdzSTU3NkFwZlRYNjRHdkFRb0Q4ajRBQ2czQ1Bnb0kycTZabmNEWDc2UVJDZ1B5UGdBS0RjSS1DZ2lhemNTTTRJWDRwQjBLQV9JLUFBb093ajRMQ092UjhMek1qLXloNEFFS0FfSS1BQW9Od2o0S0NPUHo0dm01ajhld0Vnb0Q4ajRBQ2czQ1Bnb0l4NXJoN1kyQTRMQW5DZ1B5UGdBS0RzSS1Dd2pEMkl1Qzk3Xzg1TVFCQ2dQeVBnQUtEc0ktQ3dpSzI5V0w4b1NWOVBRQkVoUUFBZ1FHQ0FvTURoQVNGQllZR2h3ZUlDSWtKaG9FQ0FBUUFSb0VDQUlRQXhvRUNBUVFCUm9FQ0FZUUJ4b0VDQWdRQ1JvRUNBb1FDeG9FQ0F3UURSb0VDQTRRRHhvRUNCQVFFUm9FQ0JJUUV4b0VDQlFRRlJvRUNCWVFGeG9FQ0JnUUdSb0VDQm9RR3hvRUNCd1FIUm9FQ0I0UUh4b0VDQ0FRSVJvRUNDSVFJeG9FQ0NRUUpSb0VDQ1lRSnlvVUFBSUVCZ2dLREE0UUVoUVdHQm9jSGlBaUpDWWoPd2F0Y2gtbmV4dC1mZWVk"
+  },
+  "playlist": null
+}

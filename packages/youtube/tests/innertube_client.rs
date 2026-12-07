@@ -1,0 +1,901 @@
+//! `InnerTubeClient` against a fake transport answering with the captured
+//! fixtures: request shape, `visitorData` bootstrap and persistence,
+//! `SAPISIDHASH` signing, pacing and `429` retries under simulated time
+//! (`switchy_time`), error mapping, account feeds signed out, and
+//! continuation paging.
+
+#![allow(clippy::too_many_lines)]
+
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use moosicbox_youtube::innertube::{
+    ClientContext, InnerTubeClient, InnerTubeError, ORIGIN,
+    auth::CookieJar,
+    pacing::{RetryPolicy, Sleeper},
+    parse,
+    transport::{Transport, TransportError, TransportRequest, TransportResponse},
+    visitor::{MemoryVisitorDataStore, VisitorDataStore},
+};
+use moosicbox_youtube_models::{
+    config::PacingConfig,
+    innertube::{ChannelTab, Playability, SearchFilter, SearchItem},
+};
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+
+const VISITOR: &str = "CgtGSVhUVVJFLVZJU0lUT1Io3LHUrgYyCgoCVVMSBBoAIGc%3D";
+
+fn fixture_text(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/innertube")
+        .join(format!("{name}.json"));
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn fixture(name: &str) -> Value {
+    serde_json::from_str(&fixture_text(name)).unwrap()
+}
+
+/// The continuation token of a fixture's first list (as the client finds it).
+fn token_of(name: &str) -> String {
+    let response = fixture(name);
+    let token = match name {
+        "search_all" | "search_videos" => parse::search(&response).unwrap().page.continuation,
+        "browse_channel_videos" => {
+            parse::channel(&response, ChannelTab::Videos)
+                .unwrap()
+                .page
+                .continuation
+        }
+        "browse_channel_playlists" => {
+            parse::channel(&response, ChannelTab::Playlists)
+                .unwrap()
+                .page
+                .continuation
+        }
+        "browse_playlist" => {
+            parse::playlist(&response, "PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB")
+                .unwrap()
+                .page
+                .continuation
+        }
+        "browse_playlist_continuation" => parse::video_continuation(&response).continuation,
+        _ => panic!("no token for {name}"),
+    };
+    token.unwrap()
+}
+
+/// Answers each request with the fixture its endpoint and body name, and
+/// records the requests.
+fn route(request: &TransportRequest) -> TransportResponse {
+    let endpoint = request
+        .url
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .split('?')
+        .next()
+        .unwrap();
+    let body = &request.body;
+    let continuation = body["continuation"].as_str();
+    let name = match (endpoint, continuation) {
+        ("search", Some(token)) if token == token_of("search_videos") => {
+            "search_videos_continuation"
+        }
+        ("search", Some(token)) if token == token_of("search_all") => "search_all_continuation",
+        ("search", None) if body["params"] == "EgIQAQ%3D%3D" => "search_videos",
+        ("search", None) => "search_all",
+        ("browse", Some(token)) if token == token_of("browse_channel_videos") => {
+            "browse_channel_videos_continuation"
+        }
+        ("browse", Some(token)) if token == token_of("browse_channel_playlists") => {
+            "browse_channel_playlists_continuation"
+        }
+        ("browse", Some(token)) if token == token_of("browse_playlist") => {
+            "browse_playlist_continuation"
+        }
+        ("browse", None) => match (body["browseId"].as_str().unwrap(), body["params"].as_str()) {
+            ("UCSMOQeBJ2RAnuFungnQOxLg", Some(params)) if params == ChannelTab::Videos.params() => {
+                "browse_channel_videos"
+            }
+            ("UCSMOQeBJ2RAnuFungnQOxLg", Some(params))
+                if params == ChannelTab::Playlists.params() =>
+            {
+                "browse_channel_playlists"
+            }
+            ("UCSMOQeBJ2RAnuFungnQOxLg", _) => "browse_channel_home",
+            ("VLPLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB", None) => "browse_playlist",
+            // Watch Later answers signed out like Liked does.
+            ("VLLL" | "VLWL", None) => "browse_liked_anonymous",
+            ("FEchannels", None) => "browse_subscriptions_anonymous",
+            ("FElibrary", None) => "browse_library_anonymous",
+            ("FEplaylist_aggregation", None) => {
+                return TransportResponse::new(
+                    401,
+                    fixture_text("browse_playlist_aggregation_anonymous"),
+                );
+            }
+            other => panic!("unexpected browse {other:?}"),
+        },
+        ("next", None) if body["playlistId"].is_string() => "next_playlist",
+        ("next", None) => "next",
+        ("player", None) => match body["videoId"].as_str().unwrap() {
+            "sJL6WA-aGkQ" => "player_region_locked",
+            _ => "player",
+        },
+        ("guide", None) => "guide_anonymous",
+        other => panic!("unexpected request {other:?}"),
+    };
+    TransportResponse::new(200, fixture_text(name))
+}
+
+type Handler =
+    Box<dyn Fn(&TransportRequest) -> Result<TransportResponse, TransportError> + Send + Sync>;
+
+/// A transport answering through a handler, or from a queue of canned
+/// responses first.
+struct FakeTransport {
+    queue: Mutex<VecDeque<Result<TransportResponse, TransportError>>>,
+    handler: Handler,
+    requests: Mutex<Vec<TransportRequest>>,
+}
+
+impl FakeTransport {
+    fn fixtures() -> Arc<Self> {
+        Self::with(Box::new(|request| Ok(route(request))))
+    }
+
+    fn with(handler: Handler) -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(VecDeque::new()),
+            handler,
+            requests: Mutex::new(vec![]),
+        })
+    }
+
+    fn queue(&self, response: Result<TransportResponse, TransportError>) {
+        self.queue.lock().unwrap().push_back(response);
+    }
+
+    fn requests(&self) -> Vec<TransportRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Transport for FakeTransport {
+    async fn post(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
+        self.requests.lock().unwrap().push(request.clone());
+        let queued = self.queue.lock().unwrap().pop_front();
+        queued.unwrap_or_else(|| (self.handler)(&request))
+    }
+}
+
+/// Advances the simulated clock instead of waiting, and records the waits.
+#[derive(Default)]
+struct SimulatedSleeper {
+    sleeps: Mutex<Vec<Duration>>,
+}
+
+impl SimulatedSleeper {
+    fn sleeps(&self) -> Vec<Duration> {
+        self.sleeps.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Sleeper for SimulatedSleeper {
+    async fn sleep(&self, duration: Duration) {
+        self.sleeps.lock().unwrap().push(duration);
+        let _ =
+            switchy_time::simulator::advance_to(switchy_time::simulator::instant_now() + duration);
+    }
+}
+
+/// One simulated millisecond per step from Unix time 1 700 000 000 s.
+fn simulated_clock() {
+    switchy_time::simulator::set_step_multiplier(1);
+    switchy_time::simulator::set_epoch_offset(1_700_000_000_000);
+    switchy_time::simulator::reset_step();
+}
+
+fn client(transport: Arc<FakeTransport>, sleeper: Arc<SimulatedSleeper>) -> InnerTubeClient {
+    InnerTubeClient::builder()
+        .transport(transport)
+        .sleeper(sleeper)
+        .build()
+        .unwrap()
+}
+
+fn anonymous() -> (InnerTubeClient, Arc<FakeTransport>, Arc<SimulatedSleeper>) {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let sleeper = Arc::new(SimulatedSleeper::default());
+    (
+        client(transport.clone(), sleeper.clone()),
+        transport,
+        sleeper,
+    )
+}
+
+#[test_log::test(switchy_async::test)]
+async fn requests_carry_the_web_client_context() {
+    let (client, transport, _) = anonymous();
+
+    let results = client
+        .search("blender open movie", SearchFilter::Videos)
+        .await
+        .unwrap();
+    assert_eq!(results.page.items.len(), 20);
+
+    let request = &transport.requests()[0];
+    assert_eq!(
+        request.url,
+        "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+    );
+    assert_eq!(
+        request.body,
+        json!({
+            "query": "blender open movie",
+            "params": "EgIQAQ%3D%3D",
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20261203.03.00",
+                    "hl": "en",
+                    "gl": "US"
+                },
+                "user": {"lockedSafetyMode": false}
+            }
+        })
+    );
+    assert_eq!(request.header("Content-Type"), Some("application/json"));
+    assert_eq!(request.header("X-YouTube-Client-Name"), Some("1"));
+    assert_eq!(
+        request.header("X-YouTube-Client-Version"),
+        Some("2.20261203.03.00")
+    );
+    assert_eq!(request.header("Origin"), Some(ORIGIN));
+    assert!(
+        request
+            .header("User-Agent")
+            .unwrap()
+            .starts_with("Mozilla/5.0")
+    );
+    assert_eq!(request.header("Accept-Language"), Some("en,en;q=0.9"));
+    // A fresh session has no visitorData and no cookies.
+    assert_eq!(request.header("X-Goog-Visitor-Id"), None);
+    assert_eq!(request.header("Cookie"), None);
+    assert_eq!(request.header("Authorization"), None);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_custom_context_and_base_url_are_used() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .base_url("https://example.test/youtubei/v1/")
+        .context(ClientContext {
+            client_version: "2.20990101.00.00".into(),
+            hl: "de".into(),
+            gl: "DE".into(),
+            ..ClientContext::default()
+        })
+        .build()
+        .unwrap();
+
+    client.search("x", SearchFilter::All).await.unwrap();
+    // Player requests always ask for English reasons.
+    client.player("SkVqJ1SGeL0").await.unwrap();
+
+    let requests = transport.requests();
+    assert_eq!(
+        requests[0].url,
+        "https://example.test/youtubei/v1/search?prettyPrint=false"
+    );
+    assert_eq!(requests[0].body["context"]["client"]["hl"], "de");
+    assert_eq!(requests[0].body["context"]["client"]["gl"], "DE");
+    assert_eq!(requests[0].body.get("params"), None);
+    assert_eq!(
+        requests[0].header("X-YouTube-Client-Version"),
+        Some("2.20990101.00.00")
+    );
+    assert_eq!(requests[1].body["context"]["client"]["hl"], "en");
+    assert_eq!(requests[1].body["context"]["client"]["gl"], "DE");
+    assert_eq!(requests[1].body["contentCheckOk"], true);
+    assert_eq!(requests[1].body["racyCheckOk"], true);
+    assert_eq!(client.context().gl, "DE");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn visitor_data_is_bootstrapped_from_the_first_response_and_saved() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let store = MemoryVisitorDataStore::default();
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .visitor_store(Arc::new(store.clone()))
+        .build()
+        .unwrap();
+    assert_eq!(client.visitor_data(), None);
+
+    // `YouTube` assigns a visitorData to a request without one.
+    let mut assigned = fixture("guide_anonymous");
+    assigned["responseContext"]["visitorData"] = json!("Cgtmresh");
+    transport.queue(Ok(TransportResponse::new(200, assigned.to_string())));
+
+    assert_eq!(
+        client.bootstrap_visitor_data().await.unwrap().as_deref(),
+        Some("Cgtmresh")
+    );
+    assert_eq!(store.get().as_deref(), Some("Cgtmresh"));
+
+    client.search("blender", SearchFilter::All).await.unwrap();
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].header("X-Goog-Visitor-Id"), None);
+    assert_eq!(requests[1].header("X-Goog-Visitor-Id"), Some("Cgtmresh"));
+    assert_eq!(
+        requests[1].body["context"]["client"]["visitorData"],
+        "Cgtmresh"
+    );
+    // The fixture's tracked visitorData doesn't replace the session's.
+    assert_eq!(client.visitor_data().as_deref(), Some("Cgtmresh"));
+
+    // A bootstrapped session doesn't request again.
+    assert_eq!(
+        client.bootstrap_visitor_data().await.unwrap().as_deref(),
+        Some("Cgtmresh")
+    );
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn without_an_assigned_one_the_tracked_visitor_data_is_kept() {
+    let (client, transport, _) = anonymous();
+    client.search("blender", SearchFilter::All).await.unwrap();
+    assert_eq!(client.visitor_data().as_deref(), Some(VISITOR));
+    client.search("blender", SearchFilter::All).await.unwrap();
+    assert_eq!(
+        transport.requests()[1].header("X-Goog-Visitor-Id"),
+        Some(VISITOR)
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn stored_visitor_data_is_loaded_before_the_first_request() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let store = MemoryVisitorDataStore::new(Some("Cgtstored".into()));
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .visitor_store(Arc::new(store.clone()))
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        client.bootstrap_visitor_data().await.unwrap().as_deref(),
+        Some("Cgtstored")
+    );
+    assert!(transport.requests().is_empty());
+    client.guide().await.unwrap();
+    assert_eq!(
+        transport.requests()[0].header("X-Goog-Visitor-Id"),
+        Some("Cgtstored")
+    );
+    assert_eq!(store.get().as_deref(), Some("Cgtstored"));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_failing_store_doesnt_fail_requests() {
+    struct Broken;
+
+    #[async_trait]
+    impl VisitorDataStore for Broken {
+        async fn load(
+            &self,
+        ) -> Result<Option<String>, moosicbox_youtube::innertube::visitor::VisitorDataStoreError>
+        {
+            Err(moosicbox_youtube::innertube::visitor::VisitorDataStoreError("down".into()))
+        }
+
+        async fn save(
+            &self,
+            _: &str,
+        ) -> Result<(), moosicbox_youtube::innertube::visitor::VisitorDataStoreError> {
+            Err(moosicbox_youtube::innertube::visitor::VisitorDataStoreError("down".into()))
+        }
+    }
+
+    simulated_clock();
+    let client = InnerTubeClient::builder()
+        .transport(FakeTransport::fixtures())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .visitor_store(Arc::new(Broken))
+        .build()
+        .unwrap();
+    client.search("blender", SearchFilter::All).await.unwrap();
+    assert_eq!(client.visitor_data().as_deref(), Some(VISITOR));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn an_explicit_visitor_data_wins() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .visitor_data(Some("Cgtgiven".into()))
+        .visitor_store(Arc::new(MemoryVisitorDataStore::new(Some(
+            "Cgtstored".into(),
+        ))))
+        .build()
+        .unwrap();
+    client.guide().await.unwrap();
+    assert_eq!(
+        transport.requests()[0].header("X-Goog-Visitor-Id"),
+        Some("Cgtgiven")
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn cookies_sign_requests_with_sapisidhash() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let jar = CookieJar::parse(
+        ".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tSAPISIDvalue\n\
+         .youtube.com\tTRUE\t/\tTRUE\t1900000000\tSID\tsid",
+    )
+    .unwrap();
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .cookies(Some(jar))
+        .build()
+        .unwrap();
+    assert!(client.has_cookies());
+
+    client.guide().await.unwrap();
+
+    let request = &transport.requests()[0];
+    assert_eq!(
+        request.header("Cookie"),
+        Some("SAPISID=SAPISIDvalue; SID=sid")
+    );
+    // sha1("1700000000 SAPISIDvalue https://www.youtube.com") at the
+    // simulated time.
+    assert_eq!(
+        request.header("Authorization"),
+        Some("SAPISIDHASH 1700000000_0a4ca0ae5507d5981e6bb5ebe0f2ce2ab998ee51")
+    );
+    assert_eq!(request.header("X-Origin"), Some(ORIGIN));
+    assert_eq!(request.header("X-Goog-AuthUser"), Some("0"));
+    assert!(format!("{client:?}").contains("signed_in: true"));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn requests_are_paced_by_the_configured_interval() {
+    simulated_clock();
+    let sleeper = Arc::new(SimulatedSleeper::default());
+    let client = InnerTubeClient::builder()
+        .transport(FakeTransport::fixtures())
+        .sleeper(sleeper.clone())
+        .pacing(PacingConfig {
+            min_request_interval: Duration::from_millis(250),
+            max_retries: 3,
+        })
+        .build()
+        .unwrap();
+    let start = switchy_time::Instant::now();
+
+    for _ in 0..3 {
+        client.guide().await.unwrap();
+    }
+
+    assert_eq!(
+        sleeper.sleeps(),
+        vec![Duration::from_millis(250), Duration::from_millis(250)]
+    );
+    assert_eq!(start.elapsed(), Duration::from_millis(500));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn rate_limited_requests_are_retried_with_backoff() {
+    let (client, transport, sleeper) = anonymous();
+    transport.queue(Ok(TransportResponse::new(429, "")));
+    transport.queue(Ok(TransportResponse::new(429, "")));
+    let start = switchy_time::Instant::now();
+
+    let guide = client.guide().await.unwrap();
+
+    assert!(!guide.signed_in);
+    assert_eq!(transport.requests().len(), 3);
+    // 1 s, then 2 s of backoff; each retry also waits out the 100 ms pacing
+    // interval, which the backoff already covers.
+    assert_eq!(
+        sleeper.sleeps(),
+        vec![Duration::from_secs(1), Duration::from_secs(2)]
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(3));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn retry_after_is_honored() {
+    let (client, transport, sleeper) = anonymous();
+    transport.queue(Ok(
+        TransportResponse::new(429, "").with_header("retry-after", "5")
+    ));
+
+    client.guide().await.unwrap();
+
+    assert_eq!(sleeper.sleeps(), vec![Duration::from_secs(5)]);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn rate_limiting_gives_up_after_the_configured_retries() {
+    simulated_clock();
+    let transport = FakeTransport::with(Box::new(|_| Ok(TransportResponse::new(429, ""))));
+    let sleeper = Arc::new(SimulatedSleeper::default());
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(sleeper.clone())
+        .retry_policy(RetryPolicy {
+            max_retries: 2,
+            base_delay: Duration::from_millis(500),
+            max_delay: Duration::from_secs(60),
+        })
+        .build()
+        .unwrap();
+
+    let error = client.guide().await.unwrap_err();
+
+    assert!(
+        matches!(error, InnerTubeError::RateLimited { retries: 2 }),
+        "{error:?}"
+    );
+    assert_eq!(transport.requests().len(), 3);
+    assert_eq!(
+        sleeper.sleeps(),
+        vec![Duration::from_millis(500), Duration::from_secs(1)]
+    );
+
+    // No retries at all.
+    let transport = FakeTransport::with(Box::new(|_| Ok(TransportResponse::new(429, ""))));
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .pacing(PacingConfig {
+            min_request_interval: Duration::ZERO,
+            max_retries: 0,
+        })
+        .build()
+        .unwrap();
+    assert!(matches!(
+        client.guide().await.unwrap_err(),
+        InnerTubeError::RateLimited { retries: 0 }
+    ));
+    assert_eq!(transport.requests().len(), 1);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn failures_map_to_errors() {
+    let (client, transport, _) = anonymous();
+
+    transport.queue(Ok(TransportResponse::new(
+        500,
+        r#"{"error":{"code":500,"message":"Internal error encountered.","status":"INTERNAL"}}"#,
+    )));
+    let error = client.guide().await.unwrap_err();
+    assert!(
+        matches!(&error, InnerTubeError::Http { status: 500, message: Some(message) } if message == "Internal error encountered."),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "YouTube answered HTTP 500: Internal error encountered."
+    );
+
+    transport.queue(Ok(TransportResponse::new(404, "<html>")));
+    let error = client.guide().await.unwrap_err();
+    assert!(matches!(
+        error,
+        InnerTubeError::Http {
+            status: 404,
+            message: None
+        }
+    ));
+    assert_eq!(error.to_string(), "YouTube answered HTTP 404");
+
+    transport.queue(Ok(TransportResponse::new(200, "<html>not json")));
+    assert!(matches!(
+        client.guide().await.unwrap_err(),
+        InnerTubeError::InvalidJson(_)
+    ));
+
+    transport.queue(Err(TransportError {
+        message: "timed out".into(),
+        timeout: true,
+    }));
+    assert!(matches!(
+        client.guide().await.unwrap_err(),
+        InnerTubeError::Transport(TransportError { timeout: true, .. })
+    ));
+
+    transport.queue(Ok(TransportResponse::new(200, "{}")));
+    assert!(matches!(
+        client.search("x", SearchFilter::All).await.unwrap_err(),
+        InnerTubeError::Parse(parse::ParseError::Missing {
+            endpoint: "search",
+            ..
+        })
+    ));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn account_feeds_signed_out_need_sign_in() {
+    let (client, _, _) = anonymous();
+
+    for result in [
+        client.liked_videos().await.map(|_| ()),
+        client.watch_later().await.map(|_| ()),
+        client.subscriptions().await.map(|_| ()),
+        client.user_playlists().await.map(|_| ()),
+        client.liked_videos_paged(0, 10).await.map(|_| ()),
+        client.subscriptions_paged(0, 10).await.map(|_| ()),
+        client.user_playlists_paged(0, 10).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(InnerTubeError::NotSignedIn)),
+            "{result:?}"
+        );
+    }
+    assert!(!client.guide().await.unwrap().signed_in);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn signed_in_account_feeds_parse() {
+    // Signed-in responses aren't captured (spec/youtube Phase 0); these take
+    // the public responses of the same shape and mark them signed in.
+    simulated_clock();
+    let signed_in = |name: &str| {
+        let mut response = fixture(name);
+        response["responseContext"]["mainAppWebResponseContext"]["loggedOut"] = json!(false);
+        response
+    };
+    let liked = signed_in("browse_playlist");
+    let playlists = signed_in("browse_channel_playlists");
+    let subscriptions = json!({
+        "responseContext": {"mainAppWebResponseContext": {"loggedOut": false}},
+        "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {
+            "selected": true,
+            "content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [
+                {"shelfRenderer": {"content": {"expandedShelfContentsRenderer": {"items":
+                    fixture("search_channels")["contents"]["twoColumnSearchResultsRenderer"]["primaryContents"]["sectionListRenderer"]["contents"][0]["itemSectionRenderer"]["contents"]
+                }}}}
+            ]}}]}}
+        }}]}}
+    });
+    let transport = FakeTransport::with(Box::new(move |request| {
+        let response = match request.body["browseId"].as_str() {
+            Some("VLLL") => &liked,
+            Some("FEplaylist_aggregation") => &playlists,
+            Some("FEchannels") => &subscriptions,
+            other => panic!("unexpected {other:?}"),
+        };
+        Ok(TransportResponse::new(200, response.to_string()))
+    }));
+    let client = client(transport, Arc::new(SimulatedSleeper::default()));
+
+    let liked = client.liked_videos().await.unwrap();
+    assert_eq!(liked.playlist.id, "LL");
+    assert_eq!(liked.page.items.len(), 10);
+
+    let playlists = client.user_playlists().await.unwrap();
+    assert_eq!(playlists.items.len(), 10);
+    assert!(playlists.continuation.is_some());
+
+    let channels = client.subscriptions().await.unwrap();
+    assert_eq!(channels.items.len(), 20);
+    assert_eq!(channels.items[0].id, "UCSMOQeBJ2RAnuFungnQOxLg");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn search_pages_through_continuations() {
+    let (client, transport, _) = anonymous();
+
+    let first = client
+        .search_paged("blender open movie", SearchFilter::Videos, 0, 15)
+        .await
+        .unwrap();
+    assert_eq!(first.items().len(), 15);
+    assert!(first.has_more());
+    assert_eq!(transport.requests().len(), 1);
+
+    // 20 on the first page, so 15..35 needs the continuation.
+    let second = (first.fetch.lock().await)(15, 20).await.unwrap();
+    assert_eq!(second.items().len(), 20);
+    assert_eq!(second.offset(), 15);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].body["continuation"], token_of("search_videos"));
+    assert!(requests[1].body.get("query").is_none());
+
+    let expected = parse::continuation(&fixture("search_videos_continuation"));
+    assert_eq!(second.items()[5].id(), expected.items[0].id());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn channel_tabs_page_through_continuations() {
+    let (client, transport, _) = anonymous();
+
+    let videos = client
+        .channel_videos_paged("UCSMOQeBJ2RAnuFungnQOxLg", 5, 10)
+        .await
+        .unwrap();
+    assert_eq!(videos.items().len(), 10);
+    let first_page = parse::channel(&fixture("browse_channel_videos"), ChannelTab::Videos)
+        .unwrap()
+        .page;
+    let continuation = parse::continuation(&fixture("browse_channel_videos_continuation"));
+    assert_eq!(videos.items()[0].id, first_page.items[5].id());
+    assert_eq!(videos.items()[5].id, continuation.items[0].id());
+    // The continuation page's videos get the channel too.
+    assert!(videos.items().iter().all(|video| {
+        video.channel.as_ref().map(|channel| channel.name.as_str()) == Some("Blender")
+    }));
+    assert_eq!(
+        transport.requests()[0].body["params"],
+        ChannelTab::Videos.params()
+    );
+    assert_eq!(transport.requests().len(), 2);
+
+    let playlists = client
+        .channel_playlists_paged("UCSMOQeBJ2RAnuFungnQOxLg", 0, 100)
+        .await
+        .unwrap();
+    // 10 + the 7 of the last page.
+    assert_eq!(playlists.items().len(), 17);
+    assert!(!playlists.has_more());
+    assert!(playlists.items().iter().all(|playlist| {
+        playlist.owner.as_ref().map(|owner| owner.name.as_str()) == Some("Blender")
+    }));
+
+    let home = client
+        .channel_paged("UCSMOQeBJ2RAnuFungnQOxLg", ChannelTab::Home, 0, 3)
+        .await
+        .unwrap();
+    assert_eq!(home.items()[0].id(), "pvUy69I_Xuk");
+
+    let all_playlists = client
+        .channel_paged("UCSMOQeBJ2RAnuFungnQOxLg", ChannelTab::Playlists, 0, 50)
+        .await
+        .unwrap();
+    assert_eq!(all_playlists.items().len(), 17);
+    assert!(
+        all_playlists
+            .items()
+            .iter()
+            .all(|item| matches!(item, SearchItem::Playlist(_)))
+    );
+
+    let page = client
+        .channel("UCSMOQeBJ2RAnuFungnQOxLg", ChannelTab::Home)
+        .await
+        .unwrap();
+    assert_eq!(page.channel.title, "Blender");
+    let more = client
+        .browse_continuation(&token_of("browse_channel_videos"))
+        .await
+        .unwrap();
+    assert_eq!(more.items.len(), 10);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn playlists_page_through_continuations() {
+    let (client, transport, _) = anonymous();
+
+    let page = client
+        .playlist_videos_paged("PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB", 8, 4)
+        .await
+        .unwrap();
+    assert_eq!(page.items().len(), 4);
+    assert_eq!(page.items()[2].id, "PZ0Ujy9OW5Q");
+    assert!(page.has_more());
+    let requests = transport.requests();
+    assert_eq!(
+        requests[0].body["browseId"],
+        "VLPLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB"
+    );
+    assert_eq!(
+        requests[1].body["continuation"],
+        token_of("browse_playlist")
+    );
+
+    let playlist = client
+        .playlist("PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB")
+        .await
+        .unwrap();
+    assert_eq!(playlist.playlist.title, "Blender Today LIVE");
+    let next = client
+        .playlist_continuation(&token_of("browse_playlist"))
+        .await
+        .unwrap();
+    assert_eq!(
+        next.continuation.as_deref(),
+        Some(token_of("browse_playlist_continuation").as_str())
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn watch_pages_and_player_metadata() {
+    let (client, transport, _) = anonymous();
+
+    let page = client.watch("SkVqJ1SGeL0", None).await.unwrap();
+    assert_eq!(page.video.title, "Caminandes 3: Llamigos");
+    assert_eq!(page.related.items.len(), 6);
+
+    let with_playlist = client
+        .watch("SkVqJ1SGeL0", Some("PL6B3937A5D230E335"))
+        .await
+        .unwrap();
+    assert_eq!(with_playlist.playlist.unwrap().videos.len(), 17);
+    let requests = transport.requests();
+    assert_eq!(requests[0].body["videoId"], "SkVqJ1SGeL0");
+    assert_eq!(requests[0].body.get("playlistId"), None);
+    assert_eq!(requests[1].body["playlistId"], "PL6B3937A5D230E335");
+
+    let player = client.player("SkVqJ1SGeL0").await.unwrap();
+    assert_eq!(player.playability, Playability::Ok);
+    assert_eq!(player.details.unwrap().video.duration_secs, Some(150));
+
+    let locked = client.player("sJL6WA-aGkQ").await.unwrap();
+    assert!(matches!(
+        locked.playability,
+        Playability::RegionLocked { .. }
+    ));
+
+    transport.queue(Ok(TransportResponse::new(
+        200,
+        json!({"onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {"continuationItems":
+            fixture("next")["contents"]["twoColumnWatchNextResults"]["secondaryResults"]["secondaryResults"]["results"]
+        }}]})
+        .to_string(),
+    )));
+    let related = client.related_continuation("token").await.unwrap();
+    assert_eq!(related.items.len(), 6);
+    assert!(related.continuation.is_some());
+    assert_eq!(
+        transport.requests().last().unwrap().body["continuation"],
+        "token"
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn search_continuation_pages_parse_through_the_client() {
+    let (client, _, _) = anonymous();
+    let page = client
+        .search_continuation(&token_of("search_all"))
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 19);
+}
+
+#[test]
+fn the_default_http_transport_builds() {
+    let client = InnerTubeClient::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    assert!(!client.has_cookies());
+    assert_eq!(client.context(), &ClientContext::default());
+}

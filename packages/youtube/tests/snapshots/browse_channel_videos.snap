@@ -1,0 +1,348 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: page
+---
+{
+  "channel": {
+    "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+    "title": "Blender",
+    "handle": "@BlenderOfficial",
+    "description": "Official YouTube channel for Blender, the Free and Open Source 3D Creation Suite.\n\nThe Freedom to Create",
+    "thumbnails": [
+      {
+        "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+        "width": 900,
+        "height": 900
+      }
+    ],
+    "banner": [
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1060-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1060,
+        "height": 175
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1138-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1138,
+        "height": 188
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1707-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1707,
+        "height": 283
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2120-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2120,
+        "height": 351
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2276-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2276,
+        "height": 377
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2560-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2560,
+        "height": 424
+      }
+    ],
+    "subscriberCount": 1260000,
+    "videoCount": 1500
+  },
+  "page": {
+    "items": [
+      {
+        "type": "VIDEO",
+        "id": "pvUy69I_Xuk",
+        "title": "What's New in Blender 5.3! Official Overview",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 1681,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLARPiVRIA-J7IjkWRYbqqt3AvHM-A",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAo5Ry3d88sgWQeGWlYHGIFf3bbVQ",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 348000,
+        "publishedText": "3 weeks ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "mHrHLqQj7Ts",
+        "title": "Making of: The Blender Open Movies Exhibition",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 280,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/mHrHLqQj7Ts/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLC0SfPcbnDJzQ0eDaLrViSRkK42gw",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/mHrHLqQj7Ts/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAvbKYqOkRN_PVAG9arBYx0xnIiXg",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 20000,
+        "publishedText": "1 month ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "dVrELpmfcEQ",
+        "title": "Blender Education Community Meeting — BCON26",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 7482,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/dVrELpmfcEQ/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCKkr_92uFKBufsCpSDLe2eObX-ww",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/dVrELpmfcEQ/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDKXibjiSRrBgZVMqO8Wj6iYebUSQ",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 13000,
+        "publishedText": "1 month ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "sO_lhW8av3U",
+        "title": "Blender Conference 2026 Recap",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 149,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/sO_lhW8av3U/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDuR0n6G8rK1ByMhmqfiJrLVi3S6A",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/sO_lhW8av3U/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLATSInaX-ioZnhhXqDUbtLJl2MELg",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 24000,
+        "publishedText": "1 month ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "SVJiCL3K0j4",
+        "title": "The Future of Rendering — BCON26",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 1106,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/SVJiCL3K0j4/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDVpq4Er8DMMtbv-oTZ72wGsh8tfA",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/SVJiCL3K0j4/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBwSTr0tf5Q-b9ULG9O8BuBqenH-A",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 30000,
+        "publishedText": "2 months ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "TqP7Hyy_MFo",
+        "title": "Subject Extraction for Scene Reconstruction in VFX — BCON26",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 1418,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/TqP7Hyy_MFo/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBiuXt2LSi-kXlAeiUB5TmrSWnneA",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/TqP7Hyy_MFo/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAK7HC24pG3PS6A8hBrND6Efzem5A",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 6900,
+        "publishedText": "2 months ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "0wpz3oqb0YA",
+        "title": "Audio Nodes: Live Sound, Living Geometry — BCON26",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 2930,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/0wpz3oqb0YA/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCNTmju7fl0hfNhLXt44J16CpLy9Q",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/0wpz3oqb0YA/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLABAMynMYIW7Y3L-j_N5xUFhCjy7Q",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 7600,
+        "publishedText": "2 months ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "k6l1CK0O_r4",
+        "title": "Closing Event — BCON26",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 777,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/k6l1CK0O_r4/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCSknFEmWdIa7OHGSpCKomhtYEJfg",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/k6l1CK0O_r4/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLC_oos8wssbVohzEcJ9vsIwJMofKA",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 2300,
+        "publishedText": "2 months ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "EJEYFsWwqKk",
+        "title": "Suzanne Awards — BCON26",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 453,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/EJEYFsWwqKk/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBygpEQH236dFujxIgBRvPXiXSOhA",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/EJEYFsWwqKk/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDTkY13vyn1nToRBN9HYa_V3643lQ",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 6600,
+        "publishedText": "2 months ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "TXtDfATbe0M",
+        "title": "Blender JAM: A Collective Animation Experiment — BCON26",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial"
+        },
+        "durationSecs": 3234,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/TXtDfATbe0M/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCenMD2KxTbMbnImyh6XAUfVmXNmw",
+            "width": 360,
+            "height": 202
+          },
+          {
+            "url": "https://i.ytimg.com/vi/TXtDfATbe0M/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCuIib-7k-VmTeuf3mSy4bMmNdt7w",
+            "width": 720,
+            "height": 404
+          }
+        ],
+        "viewCount": 4800,
+        "publishedText": "2 months ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      }
+    ],
+    "continuation": "4qmFsgKzCxIYVUNTTU9RZUJKMlJBbnVGdW5nblFPeExnGpYLOGdhcUNCcW5DSHFrQ0RxaENBb2tObU5tTVdWa1pqZ3RNREF3TUMweU1Ea3dMV0l6TURVdE5UZ3lOREk1WVRaa01EaGpFdmdIUVdOV09GWmtWMVZ4TFhGa1RUWlRNVjlyYXpsdFEwMU5ZM013VTB0cFJ6RldkRFJpWW5Cd1JHcDZPVTk0WldVME5XOTRhV1V5U0ZOWlNEaEhSRFZNVm05U1RucFNVR1ZNYmpkdlYxOURjQzFOYzNGUlVsWktNVm80T1VkeE1qSkxORkZGWWxSSVVXWXdVbUZmYm5kSGRtMTZiM2szVVdsNmNXRmhiWEZRYldkNVJsZDBNMnhHVG5oNlpEZFlZVTlZWWxSblJXRnBlVk5VV0hoNWFVNDVVVzB0ZURFMmVUUnZkREZpY3psU2FFeFBRalJvZEhOeFVVaHNWbUpFV2xJeU1GODRXVzB4YnpCeFkzRnhRMXBYYkV0TFpEaEthMk5TYkZVd2MxcG9RM0p0Y25GdFlXUXhVMjVsZW1aT1IzTjNUamxKU0V0bFNtOXhXRlV6VFdwU1JXbDJlRkJMUWtaeFYybG9kRWRwZUU5RGNWYzFXSE55V20xMk4xaE1NVGxmY1V4cmFWQkdOMlJZT1hKQlQwNXljVTlmVWw4emIwUlphbFo1VkhOVWJGWnFNbGx4YTNWVlQzcE1hMnBwUTJOdFF6WmpVME41Y1hwTE0zWmpRbkZaV0hwbGRYQTJjRVpwZGt0bE1VWlFVM2xVZFVaWFdGcGZjMWxtTTBscVpXTldkbmxuWjBoTE1sVktNVUZ2ZG0xMFRHWnZlREEyTTBsNkxWY3ljV2hFZFdoQ2RURlpORlZNTURsdU5GSkVNSFI1VlZkTGFqQjFUak5EWmpKRlltTkNiVFJzZUVoR2FXWnNXRVIwWW5oeGJuZHFNVFZxVUVodllsUTBRakpxUmtKelZIUnlhSHB4UWtWVFlUaFdMVzR0VjFWUE1UZzNRMk5tZFVKQmRVeFhNVTloY2twb2RUWXlkVVJUWkhOTGJ6WnZXRXR3VHpCSVNGODRhM2hCTFhNNFgyOTZNVnBpUjFOV1ZETXRNamhUVEdSZlpuY3daamhVT0dKRFJFUktWMWRXV2xkVmJ6UlJUMHRKVVdkUFlVWnFRbU56UjBsSVNqSXpPSHBRTmw5SVJsUnBiMXBSUlMxM2RtUlhSa1k1ZVhOQlpqTk9NMVZUYUdaWlprOHRSazFzVHpZd1dqRnpZak5KWDJSd2NtRkdNRE5oVG5aRVMyODVSMXA0YXpaRldUVTBUM1ZNVlVWVldVVkJYelpxTm5CUFpubHZTM0k1VW10VGFWbGlhbFZwUm1zNVltWk9XVGRGVFhkdlpVOWZkalJxZFVaWVlYWndVV2xVVlhsMmMwcFhSMGRLZWkxMlFubFdWVFZhU0hBMmNUZERVWE5yUTIxdFdqSmljMDFtV204NGEwdzVUWHBtVkMxeVdIZFBVbFYyVDBwWk9YcGxXV05sV1VOME1sOVNXREo2VWtWb1YzaFdUMGR5VkRkUVVHSlhXSEF4UVc1SFp6ZElUVGN6ZUY5Zk1GUXdlRVZWTVRGbVRVVldSMHBQUW1Vd1JFOTViazFOZERaQlJXOUNWa3BNWjA1cFEzYzVWM2h4ZGpaQ1lUVkNkVGxDVVd0TmJsQXhhWEF4U3pCaGVFaDBTMkZvVVc1SWFsZG5TelphTkhRNU5EUlFNRWRaZDI5UGFGWTJSekkwYzBWSmVXWjJNVzR5YUMxRVFUZFZibWMwUkRkQ1ZIbEVMV3hwYVRKdVREZFVaREJsYVRoMVRXTTJjV1Z2Ukc1a1NWWnRXRWhOZFc5UlZtczFSbWh5ZDBkWmFsTnhYMEl4ZHpSSU1YZEtRMko2VUVKUExXZGFlRXMlM0Q%3D"
+  }
+}

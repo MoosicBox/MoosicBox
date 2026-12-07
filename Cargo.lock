@@ -12793,18 +12793,28 @@ dependencies = [
 name = "moosicbox_youtube"
 version = "0.5.0"
 dependencies = [
+ "async-trait",
+ "hex",
+ "insta",
+ "log 0.4.34",
+ "moosicbox_date_utils",
  "moosicbox_json_utils",
  "moosicbox_music_models",
+ "moosicbox_paging",
  "moosicbox_schema",
+ "moosicbox_video_models",
  "moosicbox_youtube_models",
  "pretty_assertions",
  "serde",
  "serde_json",
  "serial_test",
+ "sha1 0.11.0",
  "switchy_async",
  "switchy_database",
  "switchy_database_connection",
  "switchy_env",
+ "switchy_http",
+ "switchy_time",
  "test-log",
  "thiserror 2.0.21",
 ]

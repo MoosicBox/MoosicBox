@@ -1,0 +1,149 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: playlists_page
+---
+{
+  "items": [
+    {
+      "type": "PLAYLIST",
+      "id": "PLE60B16E828FF5A87",
+      "title": "Blender Conference 2011",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "",
+        "handle": "@BlenderOfficial"
+      },
+      "videoCount": 34,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/OC1bsRrcPfM/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLBq_Rmgire-ciDj1GK7dpc5gl_YUQ",
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "description": null
+    },
+    {
+      "type": "PLAYLIST",
+      "id": "PL83F5B6F78A5BA316",
+      "title": "Blender Conference 2010",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "",
+        "handle": "@BlenderOfficial"
+      },
+      "videoCount": 34,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/gCoQXgXWSc8/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Af4EgALgA4oCDAgAEAEYciBQKDQwDw==&rs=AOn4CLD-utlpivfeGn0GPw--zm04UaK28Q",
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "description": null
+    },
+    {
+      "type": "PLAYLIST",
+      "id": "PL61B7B6547923C101",
+      "title": "Durian Open Movie",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "",
+        "handle": "@BlenderOfficial"
+      },
+      "videoCount": 32,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/im5XhbpGXjw/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4AZQFgALgA4oCDAgAEAEYYCBgKGAwDw==&rs=AOn4CLDhC-LDi4gXXggsprwDDKCh8pYqwg",
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "description": null
+    },
+    {
+      "type": "PLAYLIST",
+      "id": "PLE974FFAA4B189511",
+      "title": "Blender Conference 2009",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "",
+        "handle": "@BlenderOfficial"
+      },
+      "videoCount": 13,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/SdGNY-HyOwA/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLD9Y69Ro0hBJ7ZxPRW091s1qnXimw",
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "description": null
+    },
+    {
+      "type": "PLAYLIST",
+      "id": "PL6B3937A5D230E335",
+      "title": "Official Blender Open Movies",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "",
+        "handle": "@BlenderOfficial"
+      },
+      "videoCount": 17,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/pl_c/PL6B3937A5D230E335/studio_square_thumbnail.jpg?sqp=CIfQ19gG-oaymwEICKoDEPABSFqi85f_AwYIm_-l2AY=&rs=AOn4CLDgSyv7wuXlv6y39ncFH5qlWYnAQQ",
+          "width": 426,
+          "height": 240
+        }
+      ],
+      "description": null
+    },
+    {
+      "type": "PLAYLIST",
+      "id": "PL38ADAEC1D8529C4D",
+      "title": "Mancandy FAQ - German",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "",
+        "handle": "@BlenderOfficial"
+      },
+      "videoCount": 1,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/yrg6HZO32xc/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Ab4HgALQBYoCDAgAEAEYZSBlKGUwDw==&rs=AOn4CLAnxksqKoD2Lxj6vmMgbfWxtGddVA",
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "description": null
+    },
+    {
+      "type": "PLAYLIST",
+      "id": "PL5643529BBE9522A1",
+      "title": "Mancandy FAQ - English",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "",
+        "handle": "@BlenderOfficial"
+      },
+      "videoCount": 38,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/JEiJJ1nMI4k/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Af4EgALgA4oCDAgAEAEYfyBJKCMwDw==&rs=AOn4CLD1AhpZJdOhRx754_i025bGboCXIA",
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "description": null
+    }
+  ],
+  "continuation": null
+}

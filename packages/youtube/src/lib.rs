@@ -6,6 +6,13 @@
 //! modeled as video (`moosicbox_video_models`), with audio-only presentation
 //! for now. See `spec/youtube/` for the plan.
 //!
+//! # `InnerTube`
+//!
+//! [`innertube::InnerTubeClient`] is a native client for `YouTube`'s own JSON
+//! API: search, channel and playlist browsing, watch pages, player metadata,
+//! and a signed-in account's feeds, with continuation paging mapped onto
+//! `moosicbox_paging` and configurable request pacing.
+//!
 //! # Configuration
 //!
 //! Settings ([`YoutubeConfig`]) layer the config file, the environment
@@ -38,6 +45,9 @@ pub mod config;
 /// Persistence of settings and credentials in the profile database.
 #[cfg(feature = "db")]
 pub mod db;
+
+/// The native `InnerTube` client.
+pub mod innertube;
 
 /// The API source of `YouTube` videos, channels, and playlists: id `Youtube`,
 /// shown as `YouTube`.

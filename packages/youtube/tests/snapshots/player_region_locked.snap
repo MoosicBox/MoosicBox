@@ -1,0 +1,84 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: response
+---
+{
+  "playability": {
+    "type": "REGION_LOCKED",
+    "reason": "Video unavailable",
+    "available_countries": [
+      "JP"
+    ]
+  },
+  "details": {
+    "video": {
+      "id": "sJL6WA-aGkQ",
+      "title": "西野カナ 『Dear Bride』MV(Short Ver.)",
+      "channel": {
+        "id": "UCXq19VXLNkTtVE9LfRBKd5Q",
+        "name": "西野カナ Official YouTube Channel",
+        "handle": "@kananishinoSMEJ"
+      },
+      "durationSecs": 128,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/sJL6WA-aGkQ/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLDLeA8dm_3OaLR4m47aZ9XVw-OZ7A",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/sJL6WA-aGkQ/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAfIDhZP7sVYgDUwVy_3IxRlXfUMw",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/sJL6WA-aGkQ/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAiaxIvmIVy0Kbltsi7W94KLJ5s3g",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/sJL6WA-aGkQ/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLChbEO-iC-P8BTEaRnc1pKlFzDUXQ",
+          "width": 336,
+          "height": 188
+        },
+        {
+          "url": "https://i.ytimg.com/vi_webp/sJL6WA-aGkQ/maxresdefault.webp",
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "viewCount": 23139163,
+      "publishedText": null,
+      "description": "■「はじめての西野カナ」配信中！\nhttps://nishinokana.lnk.to/SongSelection\n\n■「Kana Nishino Fall In Love With You Again Tour 2025」ご予約はこちら\nhttps://nishinokana.lnk.to/Kana_Nishino_Fall_In_Love_With_You_Again_Tour_2025\n--------------------------------------------\n\n『Dear Bride』…2016年10月発売シングル/2018年11月発売BEST AL「Love Collection 2 ～pink～」収録/2017年11月発売AL「LOVE it」収録\n西野カナDL/STREAMING→https://nishinokana.lnk.to/DLST\nサブスク未配信曲106曲を追加し、全181曲配信中！\nこれまで配信していたシングル表題曲・アルバムリード曲・ベストアルバム“75曲”に加え、未配信だったアルバム曲・カップリング曲・ベストアルバム新録曲など“106曲”を追加。西野カナの楽曲【全181曲】がサブスクで聴けるようになりました！\n\n【未配信曲追加・全曲解禁によって変わること】\n・オリジナルアルバムが、1枚の作品として通して聴けるようになります。\n・シングルパッケージが、カップリング曲も含めて通して聴けるようになります。\n・ベストアルバムも、新録曲を含めて通して聴けるようになります。\n・プレイリストのバリエーションが広がります。\n・これまで未配信だったSpotifyの配信もスタート。\n\n“恋する気持ちをもう一度”\nサブスクで西野カナを聴こう。\n\n■「Dear Bride」歌詞・コード譜面\nhttps://www.ufret.jp/song.php?data=34562\n\n■サブスク・ダウンロード\nhttps://nishinokana.lnk.to/DLST\n■CD・DVD・Blu-rayパッケージ\nhttps://www.sonymusicshop.jp/m/arti/artiItm.php?site=S&ima=3019&cd=70005022\n■西野カナOfficial Site\nhttp://www.nishinokana.com/\n■公式SNS\n[Twitter] https://twitter.com/kanayanofficial\n[Facebook] https://ja-jp.facebook.com/nishinokanaofficial\n\n＃西野カナサブスク全曲解禁 #恋する気持ちをもう一度",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    "publishedAt": "2016-10-05T03:00:03",
+    "liveStart": null,
+    "keywords": [
+      "PV",
+      "MV",
+      "西野カナ",
+      "ニシノカナ",
+      "『Dear Bride』MV(Short Ver.)",
+      "ディアーブライドミュージックビデオショートヴァージョン",
+      "カナやん",
+      "dear bride",
+      "めざまし",
+      "ミュージックビデオ",
+      "トリセツ",
+      "darling",
+      "pv",
+      "mv"
+    ],
+    "category": "Music",
+    "availableCountries": [
+      "JP"
+    ],
+    "isFamilySafe": true,
+    "isLiveContent": false,
+    "visibility": "PUBLIC",
+    "likeCount": 50851
+  }
+}
