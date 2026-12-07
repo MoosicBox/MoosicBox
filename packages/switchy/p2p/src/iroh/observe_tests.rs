@@ -492,11 +492,15 @@ mod relayed {
 
         // Traffic, while the endpoints find their direct path.
         let echo = switchy_async::tokio::task::spawn(async move {
+            // Until the dialer closes, whenever in a stream that comes.
             while let Ok((mut send, mut recv)) = accepted.accept_bi().await {
                 let mut data = Vec::new();
-                recv.read_to_end(&mut data).await.unwrap();
-                send.write_all(&data).await.unwrap();
-                send.finish().unwrap();
+                if recv.read_to_end(&mut data).await.is_err()
+                    || send.write_all(&data).await.is_err()
+                    || send.finish().is_err()
+                {
+                    return;
+                }
             }
         });
         let mut paths = connection.observer().replay();

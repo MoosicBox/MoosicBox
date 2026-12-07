@@ -28,10 +28,32 @@
 //! records every [`ConnectionEvent`] (see [`IrohConnection::observer`]): the
 //! paths it opens and closes, the one it sends on (relayed to direct is a
 //! hole punch, with how long after the connection was established it
-//! happened), and its close with the reason. Both name iroh's internals in
+//! happened), and its close with the reason. A dial's route
+//! ([`EndpointEvent::DialSucceeded`]) is the path its handshake ran on; a
+//! connection that moved off that path before it was established records
+//! the move as happening at establishment. Both name iroh's internals in
 //! their [`Details`] ([`IrohEndpoint::details`],
-//! [`IrohConnection::details`], and per path [`RouteInfo::details`], see
-//! [`convert::route_info`]).
+//! [`IrohConnection::details`], and per path [`RouteInfo::details`]).
+//!
+//! Each route's [`RouteInfo::details`] are:
+//!
+//! * `path_id` (count): iroh's id for the path within the connection (the
+//!   handshake's path is 0)
+//! * `remote_addr` (text): the peer's socket address or relay URL
+//! * `local_addr` (text): the local IP the path leaves from, or the relay
+//!   it goes through
+//!
+//! and, while iroh measures the path, what it measures beyond
+//! [`RouteStats`](crate::route::RouteStats):
+//!
+//! * `current_mtu` (bytes): the largest UDP payload the path carries now
+//! * `sent_packets` (count), `sent_bytes` and `lost_bytes` (bytes): QUIC
+//!   packets and their payload bytes, not counting UDP/IP headers
+//! * `udp_tx_datagrams`, `udp_rx_datagrams` (counts)
+//! * `spurious_congestion_events`, `black_holes_detected`,
+//!   `sent_plpmtud_probes`, `lost_plpmtud_probes` (counts)
+//! * `frames_sent`, `frames_received` (maps of frame type to count, for
+//!   types seen at least once)
 
 #[cfg(all(test, feature = "test-utils", not(feature = "simulator")))]
 mod conformance_tests;
@@ -695,7 +717,7 @@ impl Endpoint for IrohEndpoint {
         let elapsed = started.elapsed();
         match &dialed {
             Ok(connection) => {
-                let route = connection.routes().into_iter().find(|route| route.selected);
+                let route = observe::first_route(&connection.inner);
                 let id = connection.stable_id();
                 switchy_log::info!(
                     attempt,

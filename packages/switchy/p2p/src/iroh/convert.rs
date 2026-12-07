@@ -277,24 +277,8 @@ pub fn path_id(id: PathId) -> Detail {
 }
 
 /// The route of one iroh path; `stats` when the path still has them (a
-/// path known only from an event has none).
-///
-/// Its [`RouteInfo::details`] are:
-///
-/// * `path_id` (count): iroh's id for the path within the connection
-/// * `remote_addr` (text): the peer's socket address or relay URL
-/// * `local_addr` (text): the local IP the path leaves from, or the relay
-///   it goes through
-///
-/// and, with `stats`, iroh's measurements beyond [`RouteStats`]:
-///
-/// * `current_mtu` (bytes): the largest UDP payload the path carries now
-/// * `sent_packets`, `sent_bytes`, `lost_bytes` (QUIC packets and their
-///   payload bytes, not counting UDP/IP headers)
-/// * `udp_tx_datagrams`, `udp_rx_datagrams` (counts)
-/// * `spurious_congestion_events`, `black_holes_detected`,
-///   `sent_plpmtud_probes`, `lost_plpmtud_probes` (counts)
-/// * `frames_sent`, `frames_received` (maps of frame type to count)
+/// path known only from an event has none). Its details are listed in the
+/// module docs of [`super`] (Observing).
 pub fn route_info(
     id: PathId,
     remote: &TransportAddr,

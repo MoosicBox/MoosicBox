@@ -546,6 +546,17 @@ impl Paths {
     }
 }
 
+/// The route a connection's handshake ran on (its first path, multipath
+/// QUIC's path 0) while it is open, else the one it sends on now.
+pub fn first_route(connection: &::iroh::endpoint::Connection) -> Option<RouteInfo> {
+    let routes = path_routes(connection);
+    routes
+        .iter()
+        .find(|(id, _)| *id == PathId::ZERO)
+        .or_else(|| routes.iter().find(|(_, route)| route.selected))
+        .map(|(_, route)| route.clone())
+}
+
 /// The connection's paths now, by id.
 fn path_routes(connection: &::iroh::endpoint::Connection) -> Vec<(PathId, RouteInfo)> {
     connection
@@ -586,7 +597,22 @@ pub fn watch_connection(
     // Registered while the connection lives, so it resolves however it ends.
     let closed = weak.closed();
     let mut paths = Paths::default();
-    paths.resync(&recorder, &path_routes(connection), established.elapsed());
+    let routes = path_routes(connection);
+    // The handshake ran on the first path (multipath QUIC's path 0). When
+    // the connection already moved off it (a hole punch that finished
+    // within the handshake), that move is recorded too, as happening at
+    // establishment: the selection on path 0, then on the current path.
+    if let Some((id, route)) = routes
+        .iter()
+        .find(|(id, route)| *id == PathId::ZERO && !route.selected)
+        && routes.iter().any(|(_, route)| route.selected)
+    {
+        let mut first = route.clone();
+        paths.opened(&recorder, *id, first.clone());
+        first.selected = true;
+        paths.selected(&recorder, *id, first, Duration::ZERO);
+    }
+    paths.resync(&recorder, &routes, established.elapsed());
     drop(switchy_async::tokio::task::spawn(async move {
         let mut closed = std::pin::pin!(closed);
         let closed = loop {
