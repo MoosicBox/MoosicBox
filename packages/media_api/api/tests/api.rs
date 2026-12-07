@@ -48,6 +48,7 @@ fn setting(name: &str) -> SourceSetting {
         value: Some("x".to_string()),
         secret: false,
         is_set: true,
+        choices: vec![],
     }
 }
 

@@ -3192,6 +3192,7 @@ fn playback_client_settings(
             value: client.map(|(id, _)| id.clone()),
             secret: false,
             is_set: client.is_some(),
+            choices: vec![],
         },
         moosicbox_music_api::models::SourceSetting {
             name: PLAYBACK_CLIENT_SECRET_SETTING.to_string(),
@@ -3200,6 +3201,7 @@ fn playback_client_settings(
             value: None,
             secret: true,
             is_set: client.is_some_and(|(_, secret)| secret.is_some()),
+            choices: vec![],
         },
     ]
 }

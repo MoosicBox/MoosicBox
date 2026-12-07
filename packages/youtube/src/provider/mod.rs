@@ -449,6 +449,10 @@ impl YoutubeVideoApi {
                         .to_string(),
                 ),
                 is_set: format.is_some(),
+                choices: PreferredAudioFormat::ALL
+                    .iter()
+                    .map(|format| format.as_str().to_string())
+                    .collect(),
                 value: format,
                 secret: false,
             },
@@ -462,6 +466,7 @@ impl YoutubeVideoApi {
                     moosicbox_youtube_models::config::MIN_SYNC_INTERVAL.as_secs()
                 )),
                 is_set: interval.is_some(),
+                choices: vec![],
                 value: interval,
                 secret: false,
             },

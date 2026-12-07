@@ -351,6 +351,7 @@ mod tests {
                 value: None,
                 secret: true,
                 is_set: true,
+                choices: vec![],
             }],
         };
 

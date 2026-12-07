@@ -65,6 +65,9 @@ pub enum PreferredAudioFormat {
 }
 
 impl PreferredAudioFormat {
+    /// Every format, in the order a settings choice lists them.
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Opus, Self::Aac];
+
     /// The format's string form: `AUTO`, `OPUS`, or `AAC`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

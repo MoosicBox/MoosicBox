@@ -322,6 +322,10 @@ pub struct SourceSetting {
     pub secret: bool,
     /// Whether the setting has a value.
     pub is_set: bool,
+    /// The values it takes, when it takes only these (a client shows a
+    /// choice of them); empty when it takes any text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 /// Source location for album/artist cover images.
@@ -518,6 +522,37 @@ mod tests {
         assert_eq!(
             segmented_stream_format(&stream(SegmentContainer::MpegTs), AudioCodec::Aac),
             StreamFormat::audio(ContainerFormat::MpegTs, AudioCodec::Aac)
+        );
+    }
+
+    #[test]
+    fn a_setting_lists_its_choices_only_when_it_has_some() {
+        let setting = SourceSetting {
+            name: "format".to_string(),
+            label: "Format".to_string(),
+            description: None,
+            value: None,
+            secret: false,
+            is_set: false,
+            choices: vec![],
+        };
+        let json = serde_json::to_value(&setting).unwrap();
+        assert!(json.get("choices").is_none(), "{json}");
+        // An older server's settings have no choices
+        assert_eq!(
+            serde_json::from_value::<SourceSetting>(json).unwrap(),
+            setting
+        );
+
+        let choice = SourceSetting {
+            choices: vec!["A".to_string(), "B".to_string()],
+            ..setting
+        };
+        let json = serde_json::to_value(&choice).unwrap();
+        assert_eq!(json["choices"], serde_json::json!(["A", "B"]));
+        assert_eq!(
+            serde_json::from_value::<SourceSetting>(json).unwrap(),
+            choice
         );
     }
 }

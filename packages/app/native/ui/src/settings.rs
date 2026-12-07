@@ -1075,6 +1075,8 @@ fn source_settings_form(settings: &MusicApiSettings, id: &str) -> Containers {
                             type=password
                             name=(setting.name)
                             placeholder=(if setting.is_set { "Saved (leave blank to keep)" } else { "" });
+                    } @else if !setting.choices.is_empty() {
+                        (setting_choice(setting))
                     } @else {
                         input
                             type=text
@@ -1099,6 +1101,19 @@ fn source_settings_form(settings: &MusicApiSettings, id: &str) -> Containers {
                 }
             }
             (source_settings_error(&settings.id, None))
+        }
+    }
+}
+
+/// Renders a setting that takes one of its choices as a dropdown, with
+/// "Default" (no value of its own) first.
+fn setting_choice(setting: &moosicbox_app_models::SourceSetting) -> Containers {
+    container! {
+        select name=(setting.name) selected=(setting.value.clone().unwrap_or_default()) {
+            option value="" { "Default" }
+            @for choice in &setting.choices {
+                option value=(choice) { (choice) }
+            }
         }
     }
 }
@@ -2068,6 +2083,7 @@ mod tests {
                     value: Some("the-client".to_string()),
                     secret: false,
                     is_set: true,
+                    choices: vec![],
                 },
                 moosicbox_app_models::SourceSetting {
                     name: "client_secret".to_string(),
@@ -2076,6 +2092,7 @@ mod tests {
                     value: None,
                     secret: true,
                     is_set: true,
+                    choices: vec![],
                 },
             ],
         };
@@ -2094,6 +2111,53 @@ mod tests {
         assert!(markup.contains("the-client"), "{markup}");
         assert!(markup.contains("Saved (leave blank to keep)"), "{markup}");
         assert!(markup.contains("What to sign in with"), "{markup}");
+    }
+
+    fn settings_html(containers: &Containers) -> String {
+        containers.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_setting_with_choices_is_a_dropdown_of_them() {
+        let settings = MusicApiSettings {
+            id: "Youtube".to_string(),
+            name: "YouTube".to_string(),
+            logged_in: false,
+            account: None,
+            account_details: AccountDetails::default(),
+            auth_state: moosicbox_app_models::AuthState::NotConfigured,
+            supports_scan: false,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: None,
+            settings: vec![moosicbox_app_models::SourceSetting {
+                name: "preferredAudioFormat".to_string(),
+                label: "Preferred audio format".to_string(),
+                description: None,
+                value: Some("OPUS".to_string()),
+                secret: false,
+                is_set: true,
+                choices: vec!["AUTO".to_string(), "OPUS".to_string(), "AAC".to_string()],
+            }],
+        };
+        let html = settings_html(&music_api_settings_content(&settings, None));
+
+        assert!(
+            html.contains("<select name=\"preferredAudioFormat\" sx-selected=\"OPUS\""),
+            "{html}"
+        );
+        for value in ["", "AUTO", "OPUS", "AAC"] {
+            assert!(
+                html.contains(&format!("value=\"{value}\"")),
+                "{value}: {html}"
+            );
+        }
+        assert!(html.contains("Default"), "{html}");
+        // Not a text field as well
+        assert!(
+            !html.contains("type=\"text\" name=\"preferredAudioFormat\""),
+            "{html}"
+        );
     }
 
     #[test]

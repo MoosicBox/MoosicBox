@@ -86,6 +86,7 @@ fn setting(name: &str) -> SourceSetting {
         value: None,
         secret: false,
         is_set: false,
+        choices: vec![],
     }
 }
 

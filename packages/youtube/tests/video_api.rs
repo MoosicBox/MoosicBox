@@ -496,6 +496,9 @@ async fn the_preferred_format_setting_and_sign_in_steer_extraction() {
         [PREFERRED_AUDIO_FORMAT_SETTING, SYNC_INTERVAL_SETTING]
     );
     assert!(settings.iter().all(|x| !x.is_set && !x.secret));
+    // The format is a choice, the interval any number
+    assert_eq!(settings[0].choices, ["AUTO", "OPUS", "AAC"]);
+    assert!(settings[1].choices.is_empty());
 
     let first = api
         .video_source(sid(VIDEO).into(), audio(AudioQualityTier::Highest))
