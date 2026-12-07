@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use moosicbox_api_auth::ApiAuth;
+use moosicbox_media_models::MediaItem;
 use moosicbox_music_api::models::{
     MediaKind, MediaOrigin, MediaQualityRequest, MediaRef, MediaStreamSource, SourceSetting,
     search::api::{ApiGlobalArtistSearchResult, ApiGlobalSearchResult},
 };
-use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
+use moosicbox_music_models::{
+    ApiSource, ApiSources, PlaybackQuality, Track, TrackApiSource, id::Id,
+};
 use moosicbox_video_models::{Video, VideoSource, api::ApiVideo};
 use pretty_assertions::assert_eq;
 
@@ -37,6 +40,41 @@ fn video(id: &str, source: &ApiSource) -> Video {
         source: VideoSource::Api(source.clone()),
         api_source: source.clone(),
         ..Video::default()
+    }
+}
+
+fn track(id: u64, source: &ApiSource) -> Track {
+    Track {
+        id: Id::Number(id),
+        title: format!("Track {id}"),
+        track_source: if source.is_library() {
+            TrackApiSource::Local
+        } else {
+            TrackApiSource::Api(source.clone())
+        },
+        api_source: source.clone(),
+        ..Track::default()
+    }
+}
+
+/// A library video added from `source`, where it is `source_id`.
+fn library_video(id: u64, source: &ApiSource, source_id: &str) -> Video {
+    Video {
+        id: Id::Number(id),
+        title: format!("Library video {id}"),
+        source: VideoSource::Api(source.clone()),
+        api_source: ApiSource::library(),
+        sources: ApiSources::default().with_source(source.clone(), Id::String(source_id.into())),
+        ..Video::default()
+    }
+}
+
+/// A library track added from `source`, where it is `source_id`.
+fn library_track(id: u64, source: &ApiSource, source_id: u64) -> Track {
+    Track {
+        track_source: TrackApiSource::Api(source.clone()),
+        sources: ApiSources::default().with_source(source.clone(), Id::Number(source_id)),
+        ..track(id, &ApiSource::library())
     }
 }
 
@@ -79,12 +117,32 @@ fn result_titles(results: &[ApiGlobalSearchResult]) -> Vec<String> {
 fn apis() -> MediaApis {
     MediaApis::from_apis(
         [
-            FakeMusicApi::new(music_source()).boxed(),
-            FakeMusicApi::new(ApiSource::library()).boxed(),
+            FakeMusicApi::new(music_source())
+                .with_tracks(vec![track(7, &music_source()), track(1, &music_source())])
+                .boxed(),
+            FakeMusicApi::new(ApiSource::library())
+                .with_tracks(vec![
+                    track(3, &ApiSource::library()),
+                    library_track(4, &music_source(), 7),
+                    library_track(5, &music_source(), 99),
+                ])
+                .boxed(),
         ],
-        [FakeVideoApi::new(video_source())
-            .with_videos(vec![video("v1", &video_source())])
-            .boxed()],
+        [
+            FakeVideoApi::new(video_source())
+                .with_videos(vec![video("v1", &video_source())])
+                .boxed(),
+            FakeVideoApi::new(ApiSource::library())
+                .with_videos(vec![
+                    library_video(8, &video_source(), "v1"),
+                    library_video(9, &video_source(), "gone"),
+                    Video {
+                        sources: ApiSources::default(),
+                        ..library_video(10, &video_source(), "v1")
+                    },
+                ])
+                .boxed(),
+        ],
     )
 }
 
@@ -166,7 +224,6 @@ async fn media_without_an_api_for_its_kind_fails_to_resolve() {
         );
         assert!(
             apis.media_size(
-                &media,
                 &MediaStreamSource::RemoteUrl {
                     url: String::new(),
                     format: moosicbox_music_api::models::StreamFormat::unknown_audio(),
@@ -196,12 +253,176 @@ async fn media_size_dispatches_on_kind() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            apis.media_size(&media, &stream, PlaybackQuality::default())
+            apis.media_size(&stream, PlaybackQuality::default())
                 .await
                 .unwrap(),
             Some(FAKE_STREAM_SIZE)
         );
     }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn items_are_fetched_from_their_sources_api_for_their_kind() {
+    let apis = apis();
+
+    let item = apis
+        .item(&MediaRef::track(Id::Number(7), music_source()))
+        .await
+        .unwrap();
+    assert_eq!(item, Some(MediaItem::Track(track(7, &music_source()))));
+    let item = apis
+        .item(&MediaRef::video(Id::String("v1".into()), video_source()))
+        .await
+        .unwrap();
+    assert_eq!(item, Some(MediaItem::Video(video("v1", &video_source()))));
+    assert_eq!(
+        apis.item(&MediaRef::track(Id::Number(70), music_source()))
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        apis.item(&MediaRef::video(Id::String("v1".into()), music_source()))
+            .await,
+        Err(Error::ApiNotFound {
+            kind: MediaKind::Video,
+            ..
+        })
+    ));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_library_video_resolves_through_the_source_it_was_added_from() {
+    let apis = apis();
+    let media = MediaRef::video(Id::Number(8), MediaOrigin::Local);
+
+    let stream = apis
+        .resolve_source(&media, MediaQualityRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The source's own stream, for its own item
+    assert_eq!(
+        stream.media(),
+        &MediaRef::video(Id::String("v1".into()), video_source())
+    );
+    assert_eq!(url(Some(stream.clone())), "video://MediaApiVideo/v1");
+    // And sized by that source
+    assert_eq!(
+        apis.media_size(&stream, PlaybackQuality::default())
+            .await
+            .unwrap(),
+        Some(FAKE_STREAM_SIZE)
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_library_track_resolves_through_the_source_it_was_added_from() {
+    let apis = apis();
+
+    let stream = apis
+        .resolve_source(
+            &MediaRef::track(Id::Number(4), MediaOrigin::Local),
+            MediaQualityRequest::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        stream.media(),
+        &MediaRef::track(Id::Number(7), music_source())
+    );
+    assert_eq!(url(Some(stream)), "music://MediaApiMusic/7");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_library_item_its_source_no_longer_has_has_no_stream() {
+    let apis = apis();
+
+    for media in [
+        // Gone from the source
+        MediaRef::video(Id::Number(9), MediaOrigin::Local),
+        MediaRef::track(Id::Number(5), MediaOrigin::Local),
+        // Without an id in its source
+        MediaRef::video(Id::Number(10), MediaOrigin::Local),
+        // Not in the library
+        MediaRef::video(Id::Number(11), MediaOrigin::Local),
+    ] {
+        assert!(
+            apis.resolve_source(&media, MediaQualityRequest::default())
+                .await
+                .unwrap()
+                .is_none(),
+            "{media}"
+        );
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_library_item_from_a_source_that_is_not_registered_fails_to_resolve() {
+    let apis = MediaApis::from_apis(
+        [],
+        [FakeVideoApi::new(ApiSource::library())
+            .with_videos(vec![library_video(8, &video_source(), "v1")])
+            .boxed()],
+    );
+
+    let error = apis
+        .resolve_source(
+            &MediaRef::video(Id::Number(8), MediaOrigin::Local),
+            MediaQualityRequest::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, Error::ApiNotFound { kind: MediaKind::Video, api_source } if *api_source == video_source()),
+        "{error:?}"
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_fake_resolves_the_streams_it_is_given_in_turn() {
+    let stream = |url: &str| MediaStreamSource::RemoteUrl {
+        url: url.to_string(),
+        format: moosicbox_music_api::models::StreamFormat::unknown_audio(),
+        media: MediaRef::video(Id::String("v1".into()), video_source()),
+        headers: None,
+        expires_at: None,
+    };
+    let api = FakeVideoApi::new(video_source())
+        .with_videos(vec![video("v1", &video_source())])
+        .with_streams("v1", vec![stream("https://a"), stream("https://b")]);
+    let streams = api.streams.clone();
+    let apis = MediaApis::from_apis([], [api.boxed()]);
+    let media = MediaRef::video(Id::String("v1".into()), video_source());
+
+    let mut urls = vec![];
+    for _ in 0..3 {
+        let stream = apis
+            .resolve_source(&media, MediaQualityRequest::default())
+            .await
+            .unwrap();
+        urls.push(url(stream));
+    }
+
+    // The last one repeats
+    assert_eq!(urls, vec!["https://a", "https://b", "https://b"]);
+    assert_eq!(streams.resolutions(&Id::String("v1".into())), 3);
+    // Given streams are sized as they are: a remote one's size is unknown
+    let stream = apis
+        .resolve_source(&media, MediaQualityRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        apis.media_size(&stream, PlaybackQuality::default())
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[test_log::test]

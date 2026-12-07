@@ -6,7 +6,9 @@
 //!
 //! * [`MediaApis::resolve_source`] turns a [`MediaRef`] into where its bytes
 //!   come from, dispatching on its kind: a track to its source's `MusicApi`,
-//!   a video to its source's `VideoApi`
+//!   a video to its source's `VideoApi`. An item listed by one source whose
+//!   bytes are another's (a library item added from a source) is resolved in
+//!   the source it came from
 //! * [`MediaApis::search`] fans a search out to every source that searches,
 //!   music and video alike
 //! * [`MediaSource`] is one source's APIs, with the auth and settings they
@@ -22,6 +24,7 @@ use std::{
 };
 
 use moosicbox_api_auth::ApiAuth;
+use moosicbox_media_models::{MediaItem, Playable as _};
 use moosicbox_music_api::{
     MusicApi, MusicApis, SourceToMusicApi as _, TrackOrId,
     models::{
@@ -29,7 +32,7 @@ use moosicbox_music_api::{
         search::api::ApiSearchResultsResponse,
     },
 };
-use moosicbox_music_models::{ApiSource, PlaybackQuality};
+use moosicbox_music_models::{ApiSource, ApiSources, PlaybackQuality};
 use moosicbox_video_api::VideoApi;
 use moosicbox_video_models::VideoOrId;
 
@@ -354,56 +357,139 @@ impl MediaApis {
             .collect()
     }
 
-    /// Resolves where `media`'s bytes come from at `quality`, asking the API
-    /// for its kind: a track's source's `MusicApi::media_source`, or a
-    /// video's source's `VideoApi::video_source`. Returns `None` when the
-    /// source has no playable stream for it.
+    /// The item `media` refers to, asked of its source's API for its kind.
+    /// Returns `None` when the source has no such item.
     ///
     /// # Errors
     ///
     /// * [`Error::ApiNotFound`] if the source has no API for the media's kind
-    /// * If the API fails to resolve the stream
+    /// * If the API fails to fetch the item
+    pub async fn item(&self, media: &MediaRef) -> Result<Option<MediaItem>, Error> {
+        let source = media.api_source();
+        Ok(match media.kind {
+            MediaKind::Track => self
+                .music(&source)
+                .ok_or(Error::ApiNotFound {
+                    kind: MediaKind::Track,
+                    api_source: source,
+                })?
+                .track(&media.id)
+                .await?
+                .map(MediaItem::Track),
+            MediaKind::Video => self
+                .video(&source)
+                .ok_or(Error::ApiNotFound {
+                    kind: MediaKind::Video,
+                    api_source: source,
+                })?
+                .video(&media.id)
+                .await?
+                .map(MediaItem::Video),
+        })
+    }
+
+    /// Resolves where `media`'s bytes come from at `quality`: the item is
+    /// fetched from its source (see [`Self::item`]) and resolved with
+    /// [`Self::resolve_item_source`]. Returns `None` when there is no such
+    /// item, or no playable stream for it.
+    ///
+    /// # Errors
+    ///
+    /// * [`Error::ApiNotFound`] if a source on the way has no API for the
+    ///   media's kind
+    /// * If an API fails to fetch the item or resolve its stream
     pub async fn resolve_source(
         &self,
         media: &MediaRef,
         quality: MediaQualityRequest,
     ) -> Result<Option<MediaStreamSource>, Error> {
-        let source = media.api_source();
-        match media.kind {
-            MediaKind::Track => {
+        match self.item(media).await? {
+            Some(item) => self.resolve_item_source(&item, quality).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Resolves where `item`'s bytes come from at `quality`, asking the API
+    /// for its kind: a track's `MusicApi::media_source`, or a video's
+    /// `VideoApi::video_source`.
+    ///
+    /// The bytes come from the source the item is from (a track's
+    /// `track_source`, a video's `source`). When that is not the source that
+    /// listed it (a library item added from a source, which keeps no stream of
+    /// its own), the item is resolved by its id in that source, taken from its
+    /// `sources`. Returns `None` when the item has no id there, or that source
+    /// has no playable stream for it.
+    ///
+    /// # Errors
+    ///
+    /// * [`Error::ApiNotFound`] if the source has no API for the item's kind
+    /// * If an API fails to fetch the item or resolve its stream
+    pub async fn resolve_item_source(
+        &self,
+        item: &MediaItem,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        let listed_by = item.media_ref().api_source();
+        let origin = bytes_origin(item);
+        if origin != listed_by {
+            let Some(id) = item_sources(item).get(&origin) else {
+                return Ok(None);
+            };
+            let media = MediaRef::new(item.kind(), id.clone(), origin.clone());
+            // The item as its own source knows it, resolved there (never
+            // redirected again: an item is its own source's)
+            return match self.item(&media).await? {
+                Some(item) if bytes_origin(&item) == origin => {
+                    self.resolve_own_source(item, quality).await
+                }
+                Some(_) | None => Ok(None),
+            };
+        }
+        self.resolve_own_source(item.clone(), quality).await
+    }
+
+    /// Resolves `item` with the API of the source that listed it.
+    async fn resolve_own_source(
+        &self,
+        item: MediaItem,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        let source = item.media_ref().api_source();
+        match item {
+            MediaItem::Track(track) => {
                 let api = self.music(&source).ok_or(Error::ApiNotFound {
                     kind: MediaKind::Track,
                     api_source: source,
                 })?;
                 Ok(api
-                    .media_source(TrackOrId::Id(media.id.clone()), quality)
+                    .media_source(TrackOrId::Track(Box::new(track)), quality)
                     .await?)
             }
-            MediaKind::Video => {
+            MediaItem::Video(video) => {
                 let api = self.video(&source).ok_or(Error::ApiNotFound {
                     kind: MediaKind::Video,
                     api_source: source,
                 })?;
                 Ok(api
-                    .video_source(VideoOrId::Id(media.id.clone()), quality)
+                    .video_source(VideoOrId::Video(Box::new(video)), quality)
                     .await?)
             }
         }
     }
 
-    /// The size in bytes of `media`'s `stream` served at `quality`, asking
-    /// the API for its kind.
+    /// The size in bytes of `stream` served at `quality`, asking the API that
+    /// resolved it (the one for its [`MediaStreamSource::media`]).
     ///
     /// # Errors
     ///
-    /// * [`Error::ApiNotFound`] if the source has no API for the media's kind
+    /// * [`Error::ApiNotFound`] if the stream's source has no API for its kind
     /// * If the API fails to size the stream
     pub async fn media_size(
         &self,
-        media: &MediaRef,
         stream: &MediaStreamSource,
         quality: PlaybackQuality,
     ) -> Result<Option<u64>, Error> {
+        let media = stream.media();
         let source = media.api_source();
         match media.kind {
             MediaKind::Track => {
@@ -460,6 +546,23 @@ impl MediaApis {
             .zip(results)
             .map(|(source, results)| Ok((source.source, results?)))
             .collect()
+    }
+}
+
+/// The source an item's bytes come from: a track's `track_source`, a video's
+/// `source` (the library for local files).
+fn bytes_origin(item: &MediaItem) -> ApiSource {
+    match item {
+        MediaItem::Track(track) => track.track_source.clone().into(),
+        MediaItem::Video(video) => video.source.clone().into(),
+    }
+}
+
+/// The item's ids in other sources.
+const fn item_sources(item: &MediaItem) -> &ApiSources {
+    match item {
+        MediaItem::Track(track) => &track.sources,
+        MediaItem::Video(video) => &video.sources,
     }
 }
 

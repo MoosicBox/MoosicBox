@@ -1,12 +1,12 @@
 //! Fake music and video APIs for tests of code built on [`crate::MediaApis`].
 //!
 //! [`FakeMusicApi`] and [`FakeVideoApi`] serve what they're built with,
-//! resolve every item to a `RemoteUrl` naming its source and id
-//! (`music://<source>/<id>`, `video://<source>/<id>`), and record what they're
-//! asked to save or change.
+//! resolve every item they have to a `RemoteUrl` naming its source and id
+//! (`music://<source>/<id>`, `video://<source>/<id>`) unless they're given
+//! its streams, and record what they're asked to save, change, or resolve.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -64,28 +64,104 @@ fn search_failure() -> Box<dyn std::error::Error + Send + Sync> {
 /// The size a fake API gives every stream.
 pub const FAKE_STREAM_SIZE: u64 = 1234;
 
+/// The streams a fake API resolves its items to, by item id, and the items
+/// it was asked to resolve.
+#[derive(Clone, Default)]
+pub struct FakeStreams {
+    streams: Arc<Mutex<BTreeMap<Id, VecDeque<MediaStreamSource>>>>,
+    /// Every item id a stream was resolved for, in order.
+    pub resolved: Arc<Mutex<Vec<Id>>>,
+}
+
+impl FakeStreams {
+    fn add(&self, id: Id, streams: Vec<MediaStreamSource>) {
+        self.streams.lock().unwrap().insert(id, streams.into());
+    }
+
+    /// The next stream given for `id` (the last one repeats), else `default`.
+    fn resolve(&self, id: &Id, default: impl FnOnce() -> MediaStreamSource) -> MediaStreamSource {
+        self.resolved.lock().unwrap().push(id.clone());
+        let mut streams = self.streams.lock().unwrap();
+        match streams.get_mut(id) {
+            Some(queue) if queue.len() > 1 => queue.pop_front().unwrap_or_else(default),
+            Some(queue) => queue.front().cloned().unwrap_or_else(default),
+            None => default(),
+        }
+    }
+
+    /// The size of `stream`: a stream given with `with_streams` is sized as it is (a local
+    /// file's length; a remote one's is unknown), any other is [`FAKE_STREAM_SIZE`].
+    fn size(&self, stream: &MediaStreamSource) -> Option<u64> {
+        if !self
+            .streams
+            .lock()
+            .unwrap()
+            .contains_key(&stream.media().id)
+        {
+            return Some(FAKE_STREAM_SIZE);
+        }
+        match stream {
+            MediaStreamSource::LocalFilePath { path, .. } => {
+                std::fs::metadata(path).ok().map(|metadata| metadata.len())
+            }
+            MediaStreamSource::RemoteUrl { .. } | MediaStreamSource::Segmented { .. } => None,
+        }
+    }
+
+    /// How many times a stream was resolved for `id`.
+    #[must_use]
+    pub fn resolutions(&self, id: &Id) -> usize {
+        self.resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|x| *x == id)
+            .count()
+    }
+}
+
 /// A fake music API.
 #[derive(Clone)]
 pub struct FakeMusicApi {
     source: ApiSource,
+    tracks: Vec<Track>,
     auth: Option<ApiAuth>,
     settings: Vec<SourceSetting>,
     search: Option<Result<Vec<ApiGlobalSearchResult>, ()>>,
     /// Every settings save, in order.
     pub saved_settings: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    /// The streams its tracks resolve to, and what was resolved.
+    pub streams: FakeStreams,
 }
 
 impl FakeMusicApi {
-    /// A music API for `source` without auth, settings, or search.
+    /// A music API for `source` without tracks, auth, settings, or search.
     #[must_use]
     pub fn new(source: ApiSource) -> Self {
         Self {
             source,
+            tracks: vec![],
             auth: None,
             settings: vec![],
             search: None,
             saved_settings: Arc::new(Mutex::new(vec![])),
+            streams: FakeStreams::default(),
         }
+    }
+
+    /// Has `tracks`.
+    #[must_use]
+    pub fn with_tracks(mut self, tracks: Vec<Track>) -> Self {
+        self.tracks = tracks;
+        self
+    }
+
+    /// Resolves track `id` to `streams`, one per resolution (the last one
+    /// repeats), instead of its `music://` URL.
+    #[must_use]
+    pub fn with_streams(self, id: impl Into<Id>, streams: Vec<MediaStreamSource>) -> Self {
+        self.streams.add(id.into(), streams);
+        self
     }
 
     /// Signs in with `auth`.
@@ -193,17 +269,25 @@ impl MusicApi for FakeMusicApi {
 
     async fn tracks(
         &self,
-        _track_ids: Option<&[Id]>,
-        _offset: Option<u32>,
-        _limit: Option<u32>,
+        track_ids: Option<&[Id]>,
+        offset: Option<u32>,
+        limit: Option<u32>,
         _order: Option<TrackOrder>,
         _order_direction: Option<TrackOrderDirection>,
     ) -> PagingResult<Track, moosicbox_music_api::Error> {
-        Ok(PagingResponse::empty())
+        let tracks = track_ids.map_or_else(
+            || self.tracks.clone(),
+            |ids| {
+                ids.iter()
+                    .filter_map(|id| self.tracks.iter().find(|x| &x.id == id).cloned())
+                    .collect()
+            },
+        );
+        Ok(paged(tracks, offset, limit))
     }
 
-    async fn track(&self, _track_id: &Id) -> Result<Option<Track>, moosicbox_music_api::Error> {
-        Ok(None)
+    async fn track(&self, track_id: &Id) -> Result<Option<Track>, moosicbox_music_api::Error> {
+        Ok(self.tracks.iter().find(|x| &x.id == track_id).cloned())
     }
 
     async fn album_tracks(
@@ -230,22 +314,27 @@ impl MusicApi for FakeMusicApi {
         track: TrackOrId,
         _quality: MediaQualityRequest,
     ) -> Result<Option<MediaStreamSource>, moosicbox_music_api::Error> {
-        Ok(Some(MediaStreamSource::RemoteUrl {
-            url: format!("music://{}/{}", self.source, track.id()),
-            format: StreamFormat::unknown_audio(),
-            media: MediaRef::track(track.id().clone(), self.source.clone()),
-            headers: None,
-            expires_at: None,
-        }))
+        if !self.tracks.iter().any(|x| &x.id == track.id()) {
+            return Ok(None);
+        }
+        Ok(Some(self.streams.resolve(track.id(), || {
+            MediaStreamSource::RemoteUrl {
+                url: format!("music://{}/{}", self.source, track.id()),
+                format: StreamFormat::unknown_audio(),
+                media: MediaRef::track(track.id().clone(), self.source.clone()),
+                headers: None,
+                expires_at: None,
+            }
+        })))
     }
 
     async fn media_size(
         &self,
         _track: TrackOrId,
-        _source: &MediaStreamSource,
+        source: &MediaStreamSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_music_api::Error> {
-        Ok(Some(FAKE_STREAM_SIZE))
+        Ok(self.streams.size(source))
     }
 
     fn auth(&self) -> Option<&ApiAuth> {
@@ -315,6 +404,8 @@ pub struct FakeVideoApi {
     /// What it was asked to add and remove.
     pub changes: Arc<Mutex<LibraryChanges>>,
     kept: Arc<Mutex<BTreeSet<Id>>>,
+    /// The streams its videos resolve to, and what was resolved.
+    pub streams: FakeStreams,
 }
 
 impl FakeVideoApi {
@@ -333,7 +424,16 @@ impl FakeVideoApi {
             saved_settings: Arc::new(Mutex::new(vec![])),
             changes: Arc::new(Mutex::new(LibraryChanges::default())),
             kept: Arc::new(Mutex::new(BTreeSet::new())),
+            streams: FakeStreams::default(),
         }
+    }
+
+    /// Resolves video `id` to `streams`, one per resolution (the last one
+    /// repeats), instead of its `video://` URL.
+    #[must_use]
+    pub fn with_streams(self, id: impl Into<Id>, streams: Vec<MediaStreamSource>) -> Self {
+        self.streams.add(id.into(), streams);
+        self
     }
 
     /// Has `videos`. Every channel's videos are the videos whose channel it is.
@@ -603,22 +703,24 @@ impl VideoApi for FakeVideoApi {
         if !self.videos.iter().any(|x| &x.id == video.id()) {
             return Ok(None);
         }
-        Ok(Some(MediaStreamSource::RemoteUrl {
-            url: format!("video://{}/{}", self.source, video.id()),
-            format: StreamFormat::unknown_audio(),
-            media: MediaRef::video(video.id().clone(), self.source.clone()),
-            headers: None,
-            expires_at: None,
-        }))
+        Ok(Some(self.streams.resolve(video.id(), || {
+            MediaStreamSource::RemoteUrl {
+                url: format!("video://{}/{}", self.source, video.id()),
+                format: StreamFormat::unknown_audio(),
+                media: MediaRef::video(video.id().clone(), self.source.clone()),
+                headers: None,
+                expires_at: None,
+            }
+        })))
     }
 
     async fn video_size(
         &self,
         _video: VideoOrId,
-        _source: &MediaStreamSource,
+        source: &MediaStreamSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_video_api::Error> {
-        Ok(Some(FAKE_STREAM_SIZE))
+        Ok(self.streams.size(source))
     }
 
     fn auth(&self) -> Option<&ApiAuth> {

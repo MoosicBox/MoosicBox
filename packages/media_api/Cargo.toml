@@ -15,6 +15,7 @@ examples = false
 
 [dependencies]
 moosicbox_api_auth     = { workspace = true }
+moosicbox_media_models = { workspace = true }
 moosicbox_music_api    = { workspace = true }
 moosicbox_music_models = { workspace = true }
 moosicbox_profiles     = { workspace = true }
@@ -46,6 +47,7 @@ default = ["api", "openapi"]
 
 fail-on-warnings = [
     "moosicbox_api_auth/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_menu_models?/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
@@ -56,6 +58,7 @@ fail-on-warnings = [
 ]
 
 openapi = [
+    "moosicbox_media_models/openapi",
     "moosicbox_music_api/openapi",
     "moosicbox_music_models/openapi",
     "moosicbox_video_api/openapi",
