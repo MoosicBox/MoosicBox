@@ -63,17 +63,35 @@ YouTube, played as audio.
   provisioning, and auth state), `GET`/`PUT`/`DELETE /provisioning`,
   `POST /provisioning/update`, `GET`/`DELETE /auth`, `PUT /auth/mode`,
   `POST /auth/cookies` (upload a `cookies.txt`), `PUT /auth/browser-cookies`
-  (only from the server's own machine), and `PUT /auth/po-token`, over a
+  (only from the server's own machine), `PUT /auth/po-token`, and
+  `GET`/`POST /sync` (the account sync's state, and syncing now), over a
   `YoutubeApiState`.
 
-The `VideoApi` implementation follows; see `spec/youtube/plan.md`.
+- **`VideoApi` provider** (`YoutubeVideoApi`, feature `video-api`): YouTube
+  as a `moosicbox_video_api::VideoApi` source. Videos, channels, playlists,
+  and search come from the InnerTube client; `video_source` resolves the
+  video through the profile's `StreamCache` and maps the selected format to
+  a `MediaStreamSource::RemoteUrl` with its headers and `expires_at`
+  (`video_size` is the extraction's file size, else the server's); the
+  user's videos, channels, and playlists are the library's YouTube items,
+  added and removed through `moosicbox_library::video` and linked by their
+  YouTube ids in `api_sources`. A signed-in account's subscriptions, liked
+  videos, and playlists sync into the library when asked (`sync_account`,
+  `POST /youtube/sync`) or every `syncIntervalSecs` in the background
+  (`start_periodic_sync`); a later sync adds what is new, refreshes synced
+  playlists, and removes what the account dropped. The provider's settings
+  are the preferred audio format and the sync interval. `YoutubeVideoApis`
+  holds each profile's provider for the `/youtube/sync` routes.
 
 ## Features
 
-- `api`: the `/youtube` HTTP endpoints (enables `db` and `ytdlp`)
+- `api`: the `/youtube` HTTP endpoints (enables `db`, `video-api`, and
+  `ytdlp`)
 - `db`: settings and credentials (encrypted at rest) in the profile
   database, and the auth modes
 - `openapi`: `utoipa` schemas
+- `video-api`: the `VideoApi` provider (`YoutubeVideoApi`), the library, and
+  account sync (enables `db`)
 - `ytdlp`: the yt-dlp stream extractor backend
 
 ## Installation
@@ -147,6 +165,21 @@ let provisioner = YtDlpProvisioner::new(data_dir.join("youtube/yt-dlp"))?;
 // Installs a managed binary if needed and starts its updater
 provisioner.apply(&config.ytdlp).await?;
 let extractor = YtDlpExtractor::with_config(provisioner.runner(&config.ytdlp), &config.extraction);
+```
+
+```rust,ignore
+use std::sync::Arc;
+
+use moosicbox_youtube::{YoutubeVideoApi, auth::YoutubeAuths, extract::StreamCache};
+
+// The profile's sign-in, shared with the `/youtube` routes
+let auth = auths.get(&profile, &db).await?;
+let api = YoutubeVideoApi::builder(auth, Arc::new(StreamCache::new(extractor)))
+    .build()
+    .await?;
+// Sync a signed-in account every `syncIntervalSecs`
+api.start_periodic_sync();
+let api = api.cached();
 ```
 
 The live tests run against YouTube (the yt-dlp ones need a current yt-dlp

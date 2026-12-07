@@ -1,0 +1,963 @@
+//! [`YoutubeVideoApi`]: `YouTube` as a `VideoApi` source.
+//!
+//! * Browsing and search go through the native `InnerTube` client: a video
+//!   is the `player` endpoint's metadata, a channel its home tab's header, a
+//!   playlist its browse page, and lists (a channel's uploads and playlists,
+//!   a playlist's videos, search results) are continuation-paged windows.
+//! * Streams come from the stream extractor through the profile's
+//!   [`StreamCache`]: the selected format ([`select_format`]) becomes a
+//!   `MediaStreamSource::RemoteUrl` with the format's headers and the URL's
+//!   `expires_at` ([`stream`]).
+//! * The user's videos, channels, and playlists are the library's `YouTube`
+//!   ones: adding one runs the library's flow (`moosicbox_library::video`),
+//!   which links it to its `YouTube` id through `api_sources`, and listing
+//!   them shows the library's items by their `YouTube` ids ([`library`]).
+//! * A signed-in account's liked videos, subscriptions, and playlists sync
+//!   into the library, when asked or periodically ([`sync`]).
+//!
+//! The provider signs requests in through the profile's [`YoutubeAuth`],
+//! the one the `/youtube` routes share ([`crate::auth::YoutubeAuths`]), so a
+//! sign-in through either is seen by both. [`YoutubeVideoApis`] holds each
+//! profile's provider for the routes that need it (account sync).
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use async_trait::async_trait;
+use moosicbox_api_auth::ApiAuth;
+use moosicbox_music_api_models::{
+    MediaQualityRequest, MediaStreamSource, SourceSetting,
+    search::api::{ApiGlobalSearchResult, ApiSearchResultsResponse},
+};
+use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
+use moosicbox_paging::{Page, PagingResponse, PagingResult};
+use moosicbox_video_api::{Error, VideoApi};
+use moosicbox_video_models::{Channel, Video, VideoOrId, VideoPlaylist};
+use moosicbox_youtube_models::{
+    config::{PreferredAudioFormat, YoutubeConfig, YoutubeConfigLayer},
+    innertube::{ChannelTab, Playability, SearchFilter, SearchItem},
+};
+use thiserror::Error;
+
+use self::{
+    library::Catalog,
+    stream::{HttpStreamSizer, StreamSizer},
+};
+use crate::{
+    API_SOURCE,
+    auth::{YoutubeAuth, YoutubeAuthError},
+    extract::{ExtractContext, StreamCache, is_video_id, select_format},
+    innertube::{
+        ClientContext, InnerTubeClient, InnerTubeError, convert,
+        pacing::Sleeper,
+        parse::ParseError,
+        transport::{HttpTransport, Transport, TransportError},
+        visitor::LibraryVisitorDataStore,
+    },
+};
+
+pub mod library;
+pub mod stream;
+pub mod sync;
+
+/// How many items a list's window holds when the caller doesn't say.
+pub const DEFAULT_PAGE_SIZE: u32 = 50;
+
+/// The setting that picks the preferred audio-only format.
+pub const PREFERRED_AUDIO_FORMAT_SETTING: &str = "preferredAudioFormat";
+
+/// The setting that sets how often a signed-in account syncs.
+pub const SYNC_INTERVAL_SETTING: &str = "syncIntervalSecs";
+
+/// Why a [`YoutubeVideoApi`] couldn't be built.
+#[derive(Debug, Error)]
+pub enum YoutubeVideoApiError {
+    /// The `InnerTube` HTTP client couldn't be built
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    /// The stream sizer's HTTP client couldn't be built
+    #[error("The YouTube stream HTTP client couldn't be built: {0}")]
+    Http(String),
+}
+
+/// Configures a [`YoutubeVideoApi`].
+pub struct YoutubeVideoApiBuilder {
+    auth: YoutubeAuth,
+    streams: Arc<StreamCache>,
+    transport: Option<Arc<dyn Transport>>,
+    sleeper: Option<Arc<dyn Sleeper>>,
+    base_url: Option<String>,
+    context: Option<ClientContext>,
+    sizer: Option<Arc<dyn StreamSizer>>,
+    sync_sleeper: Option<Arc<dyn Sleeper>>,
+}
+
+impl YoutubeVideoApiBuilder {
+    /// Sends `InnerTube` requests through `transport` instead of
+    /// `switchy_http`.
+    #[must_use]
+    pub fn transport(mut self, transport: Arc<dyn Transport>) -> Self {
+        self.transport = Some(transport);
+        self
+    }
+
+    /// Paces `InnerTube` requests (and backs off) through `sleeper` instead
+    /// of the runtime's timer.
+    #[must_use]
+    pub fn sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
+        self.sleeper = Some(sleeper);
+        self
+    }
+
+    /// The `InnerTube` endpoints' base URL.
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = Some(base_url.into());
+        self
+    }
+
+    /// The `InnerTube` client identity (version, `hl`, `gl`, `User-Agent`).
+    #[must_use]
+    pub fn context(mut self, context: ClientContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    /// Sizes streams the extraction doesn't size through `sizer` instead of
+    /// `switchy_http`.
+    #[must_use]
+    pub fn stream_sizer(mut self, sizer: Arc<dyn StreamSizer>) -> Self {
+        self.sizer = Some(sizer);
+        self
+    }
+
+    /// Waits between periodic account syncs through `sleeper` instead of the
+    /// runtime's timer.
+    #[must_use]
+    pub fn sync_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
+        self.sync_sleeper = Some(sleeper);
+        self
+    }
+
+    /// Builds the provider. Its `InnerTube` requests are paced as the
+    /// profile's settings say now (the defaults when they can't be read),
+    /// and its `visitorData` is kept in the profile's `youtube_config`.
+    ///
+    /// # Errors
+    ///
+    /// * If no transport was given and the `InnerTube` HTTP client can't be
+    ///   built
+    /// * If no stream sizer was given and its HTTP client can't be built
+    pub async fn build(self) -> Result<YoutubeVideoApi, YoutubeVideoApiError> {
+        let pacing = match self.auth.config().await {
+            Ok(config) => config.pacing,
+            Err(e) => {
+                log::warn!("YouTube settings can't be read, pacing with the defaults: {e}");
+                YoutubeConfig::default().pacing
+            }
+        };
+        let mut client = InnerTubeClient::builder()
+            .credentials(Arc::new(self.auth.clone()))
+            .visitor_store(Arc::new(LibraryVisitorDataStore::new(
+                self.auth.db().clone(),
+            )))
+            .pacing(pacing);
+        if let Some(transport) = self.transport {
+            client = client.transport(transport);
+        }
+        if let Some(sleeper) = self.sleeper {
+            client = client.sleeper(sleeper);
+        }
+        if let Some(base_url) = self.base_url {
+            client = client.base_url(base_url);
+        }
+        if let Some(context) = self.context {
+            client = client.context(context);
+        }
+        let sizer: Arc<dyn StreamSizer> = match self.sizer {
+            Some(sizer) => sizer,
+            None => Arc::new(
+                HttpStreamSizer::new(HttpTransport::DEFAULT_TIMEOUT)
+                    .map_err(|e| YoutubeVideoApiError::Http(e.to_string()))?,
+            ),
+        };
+
+        Ok(YoutubeVideoApi {
+            inner: Arc::new(Inner {
+                auth: self.auth,
+                client: client.build()?,
+                streams: self.streams,
+                sizer,
+                stream_context: Mutex::new(None),
+                sync_sleeper: self
+                    .sync_sleeper
+                    .unwrap_or_else(|| Arc::new(crate::innertube::pacing::RuntimeSleeper)),
+                periodic_sync: Mutex::new(None),
+            }),
+        })
+    }
+}
+
+pub(crate) struct Inner {
+    auth: YoutubeAuth,
+    client: InnerTubeClient,
+    streams: Arc<StreamCache>,
+    sizer: Arc<dyn StreamSizer>,
+    /// The extraction context the stream cache's entries were made with.
+    stream_context: Mutex<Option<ExtractContext>>,
+    sync_sleeper: Arc<dyn Sleeper>,
+    periodic_sync: Mutex<Option<sync::PeriodicSync>>,
+}
+
+/// `YouTube` as a `VideoApi` source (source `Youtube`). Cheap to clone:
+/// clones share the client, the stream cache, and the sign-in.
+#[derive(Clone)]
+pub struct YoutubeVideoApi {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for YoutubeVideoApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("YoutubeVideoApi")
+            .field("auth", &self.inner.auth)
+            .field("client", &self.inner.client)
+            .field("streams", &self.inner.streams)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A `video_api` error for an `InnerTube` failure: signing in is
+/// [`Error::Unauthorized`].
+pub(crate) fn innertube_error(error: InnerTubeError) -> Error {
+    match error {
+        InnerTubeError::NotSignedIn => Error::Unauthorized,
+        error => Error::Other(Box::new(error)),
+    }
+}
+
+/// Whether `error` says the item doesn't exist: `YouTube` answering `400`
+/// (an id it can't read) or `404`, or an error alert ("The playlist does not
+/// exist.").
+const fn is_not_found(error: &InnerTubeError) -> bool {
+    matches!(
+        error,
+        InnerTubeError::Http {
+            status: 400 | 404,
+            ..
+        } | InnerTubeError::Parse(ParseError::Alert(_))
+    )
+}
+
+/// The `YouTube` id an id names: ids are strings.
+fn youtube_id(id: &Id) -> Option<&str> {
+    match id {
+        Id::String(id) if !id.is_empty() => Some(id),
+        Id::String(_) | Id::Number(_) => None,
+    }
+}
+
+/// The `YouTube` video id of `video`: the id of a `YouTube` video, or the
+/// `YouTube` id among another source's (such as the library's) `sources`.
+fn video_youtube_id(video: &VideoOrId) -> Option<String> {
+    match video {
+        VideoOrId::Id(id) => youtube_id(id).map(ToString::to_string),
+        VideoOrId::Video(video) => {
+            let id = if video.api_source == *API_SOURCE {
+                Some(&video.id)
+            } else {
+                video.sources.get(&API_SOURCE)
+            };
+            id.and_then(youtube_id).map(ToString::to_string)
+        }
+    }
+}
+
+fn window(offset: Option<u32>, limit: Option<u32>) -> (u32, u32) {
+    (offset.unwrap_or(0), limit.unwrap_or(DEFAULT_PAGE_SIZE))
+}
+
+/// A page of `items`, `offset`/`limit` at a time (all of them without a
+/// limit), with the total known.
+pub(crate) fn page_of<T: Clone + Send + Sync + 'static>(
+    items: Vec<T>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> PagingResponse<T, Error> {
+    // Without a limit, the whole list is one page (at least one item long,
+    // so walking the rest of the pages ends).
+    let all = u32::try_from(items.len()).unwrap_or(u32::MAX).max(1);
+    let items = Arc::new(items);
+    let (offset, limit) = (offset.unwrap_or(0), limit.unwrap_or(all));
+    PagingResponse::new(slice(&items, offset, limit), move |offset, limit| {
+        let items = items.clone();
+        Box::pin(async move { Ok(page_of_shared(items, offset, limit)) })
+    })
+}
+
+fn page_of_shared<T: Clone + Send + Sync + 'static>(
+    items: Arc<Vec<T>>,
+    offset: u32,
+    limit: u32,
+) -> PagingResponse<T, Error> {
+    PagingResponse::new(slice(&items, offset, limit), move |offset, limit| {
+        let items = items.clone();
+        Box::pin(async move { Ok(page_of_shared(items, offset, limit)) })
+    })
+}
+
+fn slice<T: Clone>(items: &[T], offset: u32, limit: u32) -> Page<T> {
+    Page::WithTotal {
+        items: items
+            .iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .cloned()
+            .collect(),
+        offset,
+        limit,
+        total: u32::try_from(items.len()).unwrap_or(u32::MAX),
+    }
+}
+
+fn setting_error(message: String) -> Error {
+    Error::Other(message.into())
+}
+
+fn auth_error(error: YoutubeAuthError) -> Error {
+    Error::Other(Box::new(error))
+}
+
+impl YoutubeVideoApi {
+    /// A builder for the provider of the profile `auth` signs in, resolving
+    /// streams through `streams` (the profile's cache over its extractor).
+    #[must_use]
+    pub fn builder(auth: YoutubeAuth, streams: Arc<StreamCache>) -> YoutubeVideoApiBuilder {
+        YoutubeVideoApiBuilder {
+            auth,
+            streams,
+            transport: None,
+            sleeper: None,
+            base_url: None,
+            context: None,
+            sizer: None,
+            sync_sleeper: None,
+        }
+    }
+
+    /// The profile's sign-in.
+    #[must_use]
+    pub fn youtube_auth(&self) -> &YoutubeAuth {
+        &self.inner.auth
+    }
+
+    /// The `InnerTube` client.
+    #[must_use]
+    pub fn client(&self) -> &InnerTubeClient {
+        &self.inner.client
+    }
+
+    /// The stream cache.
+    #[must_use]
+    pub fn streams(&self) -> &Arc<StreamCache> {
+        &self.inner.streams
+    }
+
+    /// The profile's effective settings and the extraction context they
+    /// describe. The stream cache is cleared when the context changed since
+    /// the last extraction (other cookies or another PO token).
+    ///
+    /// # Errors
+    ///
+    /// * If the profile's settings can't be read or are invalid
+    pub async fn extract_context(&self) -> Result<(YoutubeConfig, ExtractContext), Error> {
+        let config = self.inner.auth.config().await.map_err(auth_error)?;
+        let context = ExtractContext::from_config(&config);
+        let changed = {
+            let mut last = self
+                .inner
+                .stream_context
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let changed = last.as_ref().is_some_and(|last| *last != context);
+            *last = Some(context.clone());
+            changed
+        };
+        if changed {
+            log::debug!("The YouTube extraction settings changed; dropping cached streams");
+            self.inner.streams.clear();
+        }
+        Ok((config, context))
+    }
+
+    /// Runs a library flow (`moosicbox_library::video`) with the provider's
+    /// catalog as the source: the library links the item to its `YouTube` id,
+    /// and nothing calls back into the provider's own library methods.
+    async fn with_library(
+        &self,
+        add: impl AsyncFnOnce(&Catalog<'_>) -> Result<(), moosicbox_library::video::LibraryVideoError>,
+    ) -> Result<(), Error> {
+        add(&Catalog::new(self)).await.map_err(Into::into)
+    }
+
+    /// The settings the provider offers: the preferred audio-only format and
+    /// the account sync interval, with the profile's own values.
+    ///
+    /// # Errors
+    ///
+    /// * If the stored settings can't be read
+    pub async fn source_settings(&self) -> Result<Vec<SourceSetting>, Error> {
+        let stored = self.inner.auth.stored().await.map_err(auth_error)?;
+        let format = stored
+            .settings
+            .preferred_audio_format
+            .map(|x| x.as_str().to_string());
+        let interval = stored.settings.sync_interval_secs.map(|x| x.to_string());
+        Ok(vec![
+            SourceSetting {
+                name: PREFERRED_AUDIO_FORMAT_SETTING.to_string(),
+                label: "Preferred audio format".to_string(),
+                description: Some(
+                    "AUTO (Opus, which beats AAC at every bitrate YouTube serves), OPUS, or AAC"
+                        .to_string(),
+                ),
+                is_set: format.is_some(),
+                value: format,
+                secret: false,
+            },
+            SourceSetting {
+                name: SYNC_INTERVAL_SETTING.to_string(),
+                label: "Account sync interval (seconds)".to_string(),
+                description: Some(format!(
+                    "How often a signed-in account's liked videos, subscriptions, and \
+                     playlists sync into the library; empty syncs only when asked (at least \
+                     {} s)",
+                    moosicbox_youtube_models::config::MIN_SYNC_INTERVAL.as_secs()
+                )),
+                is_set: interval.is_some(),
+                value: interval,
+                secret: false,
+            },
+        ])
+    }
+
+    /// Saves new values of the settings [`Self::source_settings`] lists, by
+    /// name. An empty value clears a setting, so lower layers (the
+    /// environment, the config file, the default) show through.
+    ///
+    /// # Errors
+    ///
+    /// * If a name isn't one of the settings, or a value doesn't parse
+    /// * If the merged settings would be invalid (an interval below the
+    ///   minimum), in which case nothing is saved
+    /// * If the settings can't be read or saved
+    pub async fn save_source_settings(
+        &self,
+        values: &BTreeMap<String, String>,
+    ) -> Result<YoutubeConfig, Error> {
+        let mut settings: YoutubeConfigLayer =
+            self.inner.auth.stored().await.map_err(auth_error)?.settings;
+        for (name, value) in values {
+            let value = value.trim();
+            match name.as_str() {
+                PREFERRED_AUDIO_FORMAT_SETTING => {
+                    settings.preferred_audio_format = (!value.is_empty())
+                        .then(|| value.parse::<PreferredAudioFormat>())
+                        .transpose()
+                        .map_err(|e| setting_error(format!("Invalid {name}: {e}")))?;
+                }
+                SYNC_INTERVAL_SETTING => {
+                    settings.sync_interval_secs = (!value.is_empty())
+                        .then(|| value.parse::<u64>())
+                        .transpose()
+                        .map_err(|e| setting_error(format!("Invalid {name}: {e}")))?;
+                }
+                _ => return Err(setting_error(format!("Unknown YouTube setting '{name}'"))),
+            }
+        }
+        self.inner
+            .auth
+            .save_settings(settings)
+            .await
+            .map_err(auth_error)
+    }
+}
+
+#[async_trait]
+impl VideoApi for YoutubeVideoApi {
+    fn source(&self) -> &ApiSource {
+        &API_SOURCE
+    }
+
+    async fn video(&self, video_id: &Id) -> Result<Option<Video>, Error> {
+        let Some(id) = youtube_id(video_id).filter(|id| is_video_id(id)) else {
+            return Ok(None);
+        };
+        match self.inner.client.player(id).await {
+            Ok(response) => Ok(match (response.playability, response.details) {
+                (Playability::Unavailable { .. }, _) | (_, None) => None,
+                (_, Some(details)) => Some(convert::video_details(&details)),
+            }),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(innertube_error(e)),
+        }
+    }
+
+    async fn videos(
+        &self,
+        video_ids: Option<&[Id]>,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, Error> {
+        let Some(video_ids) = video_ids else {
+            return library::videos(self, offset, limit).await;
+        };
+        let mut videos = Vec::with_capacity(video_ids.len());
+        for id in video_ids {
+            if let Some(video) = self.video(id).await? {
+                videos.push(video);
+            }
+        }
+        Ok(page_of(videos, offset, limit))
+    }
+
+    async fn add_video(&self, video_id: &Id) -> Result<(), Error> {
+        self.with_library(async |catalog| {
+            moosicbox_library::video::add_video(catalog, self.inner.auth.db(), video_id)
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
+
+    async fn remove_video(&self, video_id: &Id) -> Result<(), Error> {
+        self.with_library(async |catalog| {
+            moosicbox_library::video::remove_video(catalog, self.inner.auth.db(), video_id)
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
+
+    async fn channel(&self, channel_id: &Id) -> Result<Option<Channel>, Error> {
+        let Some(id) = youtube_id(channel_id) else {
+            return Ok(None);
+        };
+        match self.inner.client.channel(id, ChannelTab::Home).await {
+            Ok(page) => Ok(Some(convert::channel(&page.channel))),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(innertube_error(e)),
+        }
+    }
+
+    async fn channels(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Channel, Error> {
+        library::channels(self, offset, limit).await
+    }
+
+    async fn add_channel(&self, channel_id: &Id) -> Result<(), Error> {
+        self.with_library(async |catalog| {
+            moosicbox_library::video::add_channel(catalog, self.inner.auth.db(), channel_id)
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
+
+    async fn remove_channel(&self, channel_id: &Id) -> Result<(), Error> {
+        self.with_library(async |catalog| {
+            moosicbox_library::video::remove_channel(catalog, self.inner.auth.db(), channel_id)
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
+
+    async fn channel_videos(
+        &self,
+        channel_id: &Id,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, Error> {
+        let Some(id) = youtube_id(channel_id) else {
+            return Ok(page_of(vec![], offset, limit));
+        };
+        let (offset, limit) = window(offset, limit);
+        Ok(self
+            .inner
+            .client
+            .channel_videos_paged(id, offset, limit)
+            .await
+            .map_err(innertube_error)?
+            .map(|video| convert::video(&video))
+            .map_err(innertube_error))
+    }
+
+    async fn channel_playlists(
+        &self,
+        channel_id: &Id,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<VideoPlaylist, Error> {
+        let Some(id) = youtube_id(channel_id) else {
+            return Ok(page_of(vec![], offset, limit));
+        };
+        let (offset, limit) = window(offset, limit);
+        Ok(self
+            .inner
+            .client
+            .channel_playlists_paged(id, offset, limit)
+            .await
+            .map_err(innertube_error)?
+            .map(|playlist| convert::playlist(&playlist))
+            .map_err(innertube_error))
+    }
+
+    async fn video_playlist(&self, playlist_id: &Id) -> Result<Option<VideoPlaylist>, Error> {
+        let Some(id) = youtube_id(playlist_id) else {
+            return Ok(None);
+        };
+        match self.inner.client.playlist(id).await {
+            Ok(page) => Ok(Some(convert::playlist(&page.playlist))),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(innertube_error(e)),
+        }
+    }
+
+    async fn video_playlists(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<VideoPlaylist, Error> {
+        library::video_playlists(self, offset, limit).await
+    }
+
+    async fn video_playlist_items(
+        &self,
+        playlist_id: &Id,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, Error> {
+        let Some(id) = youtube_id(playlist_id) else {
+            return Ok(page_of(vec![], offset, limit));
+        };
+        let (offset, limit) = window(offset, limit);
+        Ok(self
+            .inner
+            .client
+            .playlist_videos_paged(id, offset, limit)
+            .await
+            .map_err(innertube_error)?
+            .map(|video| convert::video(&video))
+            .map_err(innertube_error))
+    }
+
+    async fn add_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
+        self.with_library(async |catalog| {
+            moosicbox_library::video::add_video_playlist(catalog, self.inner.auth.db(), playlist_id)
+                .await
+                .map(|_| ())
+        })
+        .await
+    }
+
+    async fn remove_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
+        self.with_library(async |catalog| {
+            moosicbox_library::video::remove_video_playlist(
+                catalog,
+                self.inner.auth.db(),
+                playlist_id,
+            )
+            .await
+            .map(|_| ())
+        })
+        .await
+    }
+
+    async fn video_source(
+        &self,
+        video: VideoOrId,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        let Some(video_id) = video_youtube_id(&video).filter(|id| is_video_id(id)) else {
+            log::debug!("video_source: {:?} has no YouTube video id", video.id());
+            return Ok(None);
+        };
+        let (config, context) = self.extract_context().await?;
+        let extracted = self
+            .inner
+            .streams
+            .resolve(&video_id, &context)
+            .await
+            .map_err(|e| Error::Other(Box::new(e)))?;
+        let Some(format) =
+            select_format(&extracted.formats, quality, config.preferred_audio_format)
+        else {
+            log::info!(
+                "video_source: YouTube video {video_id} has no format the server can stream \
+                 directly ({}); live streams and premieres aren't supported",
+                stream::unplayable_reason(&extracted)
+            );
+            return Ok(None);
+        };
+        log::debug!(
+            "video_source: YouTube video {video_id} plays format {} ({:?})",
+            format.format_id,
+            format.format
+        );
+        Ok(Some(stream::remote_url(&video_id, &extracted, format)))
+    }
+
+    async fn video_size(
+        &self,
+        video: VideoOrId,
+        source: &MediaStreamSource,
+        quality: PlaybackQuality,
+    ) -> Result<Option<u64>, Error> {
+        let _ = quality;
+        let MediaStreamSource::RemoteUrl { url, headers, .. } = source else {
+            return Ok(None);
+        };
+        if let Some(size) = video_youtube_id(&video)
+            .and_then(|id| self.inner.streams.peek(&id))
+            .and_then(|extracted| stream::extracted_size(&extracted, url))
+        {
+            return Ok(Some(size));
+        }
+        self.inner
+            .sizer
+            .size(url, headers.as_deref().unwrap_or_default())
+            .await
+            .map_err(|e| Error::Other(Box::new(e)))
+    }
+
+    fn auth(&self) -> Option<&ApiAuth> {
+        Some(self.inner.auth.api_auth())
+    }
+
+    async fn settings(&self) -> Result<Vec<SourceSetting>, Error> {
+        self.source_settings().await
+    }
+
+    async fn set_settings(&self, values: BTreeMap<String, String>) -> Result<(), Error> {
+        self.save_source_settings(&values).await.map(|_| ())
+    }
+
+    fn supports_library(&self) -> bool {
+        true
+    }
+
+    fn supports_search(&self) -> bool {
+        true
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<ApiSearchResultsResponse, Error> {
+        let (offset, limit) = window(offset, limit);
+        let page = self
+            .inner
+            .client
+            .search_paged(query, SearchFilter::All, offset, limit)
+            .await
+            .map_err(innertube_error)?;
+        let results = page
+            .page
+            .into_items()
+            .into_iter()
+            .map(|item| match item {
+                SearchItem::Video(video) => {
+                    ApiGlobalSearchResult::Video(convert::video(&video).into())
+                }
+                SearchItem::Channel(channel) => {
+                    ApiGlobalSearchResult::Channel(convert::channel(&channel).into())
+                }
+                SearchItem::Playlist(playlist) => {
+                    ApiGlobalSearchResult::VideoPlaylist(convert::playlist(&playlist).into())
+                }
+            })
+            .collect::<Vec<_>>();
+        Ok(ApiSearchResultsResponse {
+            position: offset.saturating_add(u32::try_from(results.len()).unwrap_or(u32::MAX)),
+            results,
+        })
+    }
+}
+
+/// Each profile's [`YoutubeVideoApi`], for the routes that act on the
+/// provider itself (account sync). Cheap to clone: clones share the
+/// registry.
+#[derive(Debug, Clone, Default)]
+pub struct YoutubeVideoApis {
+    profiles: Arc<Mutex<BTreeMap<String, YoutubeVideoApi>>>,
+}
+
+impl YoutubeVideoApis {
+    /// An empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `api` as `profile`'s provider (replacing an earlier one).
+    pub fn insert(&self, profile: impl Into<String>, api: YoutubeVideoApi) {
+        self.profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(profile.into(), api);
+    }
+
+    /// `profile`'s provider, if one is registered.
+    #[must_use]
+    pub fn get(&self, profile: &str) -> Option<YoutubeVideoApi> {
+        self.profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(profile)
+            .cloned()
+    }
+
+    /// Forgets `profile`'s provider (the profile was removed), stopping its
+    /// periodic sync. Returns it.
+    pub fn remove(&self, profile: &str) -> Option<YoutubeVideoApi> {
+        let api = self
+            .profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(profile);
+        if let Some(api) = &api {
+            api.stop_periodic_sync();
+        }
+        api
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_music_models::ApiSources;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn not_found_answers_are_told_apart_from_failures() {
+        for (error, not_found) in [
+            (
+                InnerTubeError::Http {
+                    status: 404,
+                    message: None,
+                },
+                true,
+            ),
+            (
+                InnerTubeError::Http {
+                    status: 400,
+                    message: Some("Request contains an invalid argument.".into()),
+                },
+                true,
+            ),
+            (
+                InnerTubeError::Parse(ParseError::Alert("The playlist does not exist.".into())),
+                true,
+            ),
+            (
+                InnerTubeError::Http {
+                    status: 500,
+                    message: None,
+                },
+                false,
+            ),
+            (InnerTubeError::RateLimited { retries: 3 }, false),
+            (InnerTubeError::NotSignedIn, false),
+            (
+                InnerTubeError::Parse(ParseError::Missing {
+                    endpoint: "browse",
+                    what: "channel metadata",
+                }),
+                false,
+            ),
+        ] {
+            assert_eq!(is_not_found(&error), not_found, "{error}");
+        }
+        assert!(matches!(
+            innertube_error(InnerTubeError::NotSignedIn),
+            Error::Unauthorized
+        ));
+        assert!(matches!(
+            innertube_error(InnerTubeError::RateLimited { retries: 1 }),
+            Error::Other(_)
+        ));
+    }
+
+    #[test]
+    fn videos_are_resolved_by_their_youtube_id() {
+        let id = |id: &str| Id::String(id.to_string());
+        assert_eq!(
+            video_youtube_id(&VideoOrId::Id(id("SkVqJ1SGeL0"))).as_deref(),
+            Some("SkVqJ1SGeL0")
+        );
+        assert_eq!(video_youtube_id(&VideoOrId::Id(Id::Number(7))), None);
+        assert_eq!(video_youtube_id(&VideoOrId::Id(id(""))), None);
+
+        // A library video plays by the YouTube id among its sources.
+        let library = Video {
+            id: Id::Number(3),
+            api_source: ApiSource::library(),
+            sources: ApiSources::default().with_source(API_SOURCE.clone(), id("SkVqJ1SGeL0")),
+            ..Video::default()
+        };
+        assert_eq!(
+            video_youtube_id(&library.clone().into()).as_deref(),
+            Some("SkVqJ1SGeL0")
+        );
+        assert_eq!(
+            video_youtube_id(
+                &Video {
+                    sources: ApiSources::default(),
+                    ..library
+                }
+                .into()
+            ),
+            None
+        );
+        assert_eq!(
+            video_youtube_id(
+                &Video {
+                    id: id("jNQXAC9IVRw"),
+                    api_source: API_SOURCE.clone(),
+                    ..Video::default()
+                }
+                .into()
+            )
+            .as_deref(),
+            Some("jNQXAC9IVRw")
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn pages_of_known_items_have_a_total_and_fetch_further_windows() {
+        let page = page_of(vec![1, 2, 3, 4, 5], Some(1), Some(2));
+        assert_eq!(page.items(), [2, 3]);
+        assert_eq!(page.total(), Some(5));
+        assert!(page.has_more());
+        let next = (page.fetch.lock().await)(3, 5).await.unwrap();
+        assert_eq!(next.items(), [4, 5]);
+        assert!(!next.has_more());
+        assert_eq!(
+            page_of(vec![1, 2], None, None)
+                .with_rest_of_items_in_batches()
+                .await
+                .unwrap(),
+            [1, 2]
+        );
+        assert_eq!(window(None, None), (0, DEFAULT_PAGE_SIZE));
+        assert_eq!(window(Some(5), Some(7)), (5, 7));
+    }
+}

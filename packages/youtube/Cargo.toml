@@ -17,10 +17,13 @@ examples = false
 moosicbox_api_auth       = { workspace = true, optional = true, features = ["auth-poll", "auth-secret"] }
 moosicbox_date_utils     = { workspace = true, features = ["chrono"] }
 moosicbox_json_utils     = { workspace = true, optional = true, features = ["database"] }
+moosicbox_library        = { workspace = true, optional = true }
 moosicbox_media_models   = { workspace = true }
+moosicbox_music_api_models = { workspace = true, optional = true, features = ["api-search"] }
 moosicbox_music_models   = { workspace = true }
 moosicbox_paging         = { workspace = true }
 moosicbox_profiles       = { workspace = true, optional = true, features = ["api"] }
+moosicbox_video_api      = { workspace = true, optional = true }
 moosicbox_video_models   = { workspace = true }
 moosicbox_youtube_models = { workspace = true }
 switchy_async            = { workspace = true, features = ["sync", "time", "tokio"] }
@@ -47,6 +50,7 @@ utoipa           = { workspace = true, optional = true }
 [dev-dependencies]
 actix-web                   = { workspace = true }
 insta                       = { workspace = true, features = ["json"] }
+moosicbox_library           = { workspace = true }
 moosicbox_profiles          = { workspace = true, features = ["api"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
 pretty_assertions           = { workspace = true }
@@ -75,6 +79,14 @@ name              = "youtube_auth"
 required-features = ["db"]
 
 [[test]]
+name              = "video_api"
+required-features = ["video-api", "ytdlp"]
+
+[[test]]
+name              = "account_sync"
+required-features = ["video-api", "ytdlp"]
+
+[[test]]
 name              = "auth_live"
 required-features = ["db", "ytdlp"]
 
@@ -83,16 +95,19 @@ name              = "ytdlp_live"
 required-features = ["ytdlp"]
 
 [features]
-default = ["api", "db", "openapi", "ytdlp"]
+default = ["api", "db", "openapi", "video-api", "ytdlp"]
 
 fail-on-warnings = [
     "moosicbox_api_auth?/fail-on-warnings",
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_json_utils?/fail-on-warnings",
+    "moosicbox_library?/fail-on-warnings",
     "moosicbox_media_models/fail-on-warnings",
+    "moosicbox_music_api_models?/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_profiles?/fail-on-warnings",
+    "moosicbox_video_api?/fail-on-warnings",
     "moosicbox_video_models/fail-on-warnings",
     "moosicbox_youtube_models/fail-on-warnings",
     "switchy_async/fail-on-warnings",
@@ -109,6 +124,7 @@ api = [
     "dep:actix-web",
     "dep:moosicbox_profiles",
     "switchy_database/api",
+    "video-api",
     "ytdlp",
 ]
 # Settings and credentials in the profile database (`youtube_config`),
@@ -123,7 +139,20 @@ db = [
     "dep:switchy_random",
 ]
 # `utoipa` schemas
-openapi = ["dep:utoipa", "moosicbox_youtube_models/openapi"]
+openapi = [
+    "dep:utoipa",
+    "moosicbox_music_api_models?/openapi",
+    "moosicbox_video_api?/openapi",
+    "moosicbox_youtube_models/openapi",
+]
+# The `VideoApi` provider (`YoutubeVideoApi`): browsing, search, streams,
+# the library, and account sync
+video-api = [
+    "db",
+    "dep:moosicbox_library",
+    "dep:moosicbox_music_api_models",
+    "dep:moosicbox_video_api",
+]
 # The yt-dlp stream extractor backend
 ytdlp = [
     "dep:serde",

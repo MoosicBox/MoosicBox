@@ -2,12 +2,15 @@
 //! auth, the stream cache's outdated flag), getting, setting, clearing, and
 //! updating the yt-dlp provisioning against a fake release server, and the
 //! auth endpoints (cookie upload, modes, browser cookies from the server's
-//! machine only, the PO token, sign-out), with the settings in a sqlite
+//! machine only, the PO token, sign-out), and the account sync endpoints
+//! over a provider on a fake `InnerTube`, with the settings in a sqlite
 //! profile database. The "binaries" are shell
 //! scripts, so this is Unix only.
 
 #![cfg(unix)]
 #![allow(clippy::too_many_lines)]
+
+mod common;
 
 use std::{
     collections::BTreeMap,
@@ -872,4 +875,86 @@ async fn browser_cookies_are_only_set_from_the_servers_machine() {
     let open = state.clone().allow_remote_browser_cookies(true);
     let (status, body) = setup.call(&open, put("firefox", Some(remote))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[actix_web::test]
+async fn the_sync_endpoints_sync_the_profiles_account() {
+    let setup = Setup::new("youtube-api-sync").await;
+    let provider = common::Setup::new().await;
+    let apis = moosicbox_youtube::YoutubeVideoApis::new();
+    let state = YoutubeApiState::new(setup.provisioner.clone()).with_video_apis(apis.clone());
+
+    // No provider registered for the profile yet.
+    let (status, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("youtube-api-sync"));
+
+    apis.insert(setup.profile.clone(), provider.api.clone());
+    assert_eq!(
+        state
+            .video_apis()
+            .get(&setup.profile)
+            .map(|x| x.streams().len()),
+        Some(0)
+    );
+
+    // Anonymous: nothing to sync.
+    let (status, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"signedIn": false, "intervalSecs": null, "lastSyncedAt": null})
+    );
+    let (status, body) = setup
+        .call(&state, test::TestRequest::post().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    // Signed in, it syncs and reports what it did.
+    provider.sign_in().await;
+    let (status, body) = setup
+        .call(&state, test::TestRequest::post().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["channels"]["added"], 20);
+    assert_eq!(body["playlists"]["failed"], 1);
+    let synced_at = body["syncedAt"].as_u64().unwrap();
+    let (_, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/sync"))
+        .await;
+    assert_eq!(body["signedIn"], true);
+    assert_eq!(body["lastSyncedAt"], synced_at);
+
+    // YouTube signing the account out mid-sync is 401; failing is 502.
+    provider
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("browse".into(), 401);
+    let (status, _) = setup
+        .call(&state, test::TestRequest::post().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    provider
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("browse".into(), 500);
+    let (status, _) = setup
+        .call(&state, test::TestRequest::post().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+
+    // Removing the profile's provider stops its periodic sync.
+    provider.api.start_periodic_sync();
+    assert!(provider.api.is_syncing_periodically());
+    assert!(apis.remove(&setup.profile).is_some());
+    assert!(!provider.api.is_syncing_periodically());
+    assert!(apis.get(&setup.profile).is_none());
 }

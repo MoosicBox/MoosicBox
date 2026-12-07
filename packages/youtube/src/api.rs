@@ -17,6 +17,10 @@
 //! * `PUT /auth/po-token`: sets (or clears) the PO-token setting
 //! * `DELETE /auth`: signs out (clears the auth mode, cookies, and OAuth
 //!   tokens)
+//! * `GET /sync`: whether the account syncs, how often, and when it last did
+//!   ([`SyncStatus`])
+//! * `POST /sync`: syncs the signed-in account's liked videos,
+//!   subscriptions, and playlists into the library now ([`SyncReport`])
 //!
 //! Signing in through the source's generic `ApiAuth` (`/media-api/auth`: the
 //! cookies form, or the OAuth device flow) goes through the same
@@ -47,6 +51,7 @@ use moosicbox_youtube_models::{
         AuthStatus, ProvisioningStatus, SetAuthModeRequest, SetBrowserCookiesRequest,
         SetPoTokenRequest, YoutubeStatus,
     },
+    sync::{SyncReport, SyncStatus},
     ytdlp::{UpdateOutcome, YtDlpProvisioning},
 };
 use switchy_database::profiles::LibraryDatabase;
@@ -68,7 +73,8 @@ use crate::{
             provision::{ProvisionError, YtDlpProvisioner, install::unix_now},
         },
     },
-    innertube::transport::HttpTransport,
+    innertube::{InnerTubeError, transport::HttpTransport},
+    provider::{YoutubeVideoApi, YoutubeVideoApis, sync::SyncError},
     secrets::SecretKey,
 };
 
@@ -82,6 +88,7 @@ pub struct YoutubeApiState {
     provisioner: Arc<YtDlpProvisioner>,
     auths: YoutubeAuths,
     stream_cache: Option<Arc<StreamCache>>,
+    video_apis: YoutubeVideoApis,
     allow_remote_browser_cookies: bool,
 }
 
@@ -97,6 +104,7 @@ impl YoutubeApiState {
             provisioner,
             auths: YoutubeAuths::new(options),
             stream_cache: None,
+            video_apis: YoutubeVideoApis::new(),
             allow_remote_browser_cookies: false,
         }
     }
@@ -172,6 +180,20 @@ impl YoutubeApiState {
     pub const fn provisioner(&self) -> &Arc<YtDlpProvisioner> {
         &self.provisioner
     }
+
+    /// This state finding each profile's provider in `apis` (the registry
+    /// the server fills as it builds them), for account sync.
+    #[must_use]
+    pub fn with_video_apis(mut self, apis: YoutubeVideoApis) -> Self {
+        self.video_apis = apis;
+        self
+    }
+
+    /// The profiles' providers.
+    #[must_use]
+    pub const fn video_apis(&self) -> &YoutubeVideoApis {
+        &self.video_apis
+    }
 }
 
 /// Why a `/youtube` request failed.
@@ -205,6 +227,12 @@ pub enum YoutubeApiError {
     /// The uploaded cookie file is too large or not text
     #[error("The cookie file must be UTF-8 text of at most {MAX_COOKIES_SIZE} bytes")]
     InvalidUpload,
+    /// The profile has no `YouTube` provider registered
+    #[error("YouTube isn't set up for the profile '{0}'")]
+    NoProvider(String),
+    /// Syncing the account failed
+    #[error(transparent)]
+    Sync(#[from] SyncError),
 }
 
 impl From<LoadYoutubeConfigError> for YoutubeApiError {
@@ -226,8 +254,17 @@ impl ResponseError for YoutubeApiError {
                 StatusCode::BAD_REQUEST
             }
             Self::NotLocal => StatusCode::FORBIDDEN,
-            Self::Auth(error) if error.is_invalid_request() => StatusCode::BAD_REQUEST,
+            Self::NoProvider(_) => StatusCode::NOT_FOUND,
+            Self::Sync(
+                SyncError::NotSignedIn | SyncError::InnerTube(InnerTubeError::NotSignedIn),
+            ) => StatusCode::UNAUTHORIZED,
+            Self::Sync(SyncError::Auth(error)) | Self::Auth(error)
+                if error.is_invalid_request() =>
+            {
+                StatusCode::BAD_REQUEST
+            }
             Self::Auth(YoutubeAuthError::OAuth(_))
+            | Self::Sync(SyncError::InnerTube(_))
             | Self::Provision(
                 ProvisionError::Fetch(_)
                 | ProvisionError::InvalidChecksums(_)
@@ -239,6 +276,7 @@ impl ResponseError for YoutubeApiError {
             Self::Read(_)
             | Self::Save(_)
             | Self::Auth(_)
+            | Self::Sync(SyncError::Auth(_) | SyncError::Read(_) | SyncError::Database(_))
             | Self::Provision(ProvisionError::Io { .. }) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -515,6 +553,45 @@ pub async fn logout(
     Ok(profile_auth(state, profile, db).await?.logout().await?)
 }
 
+fn profile_video_api(
+    state: &YoutubeApiState,
+    profile: &str,
+) -> Result<YoutubeVideoApi, YoutubeApiError> {
+    state
+        .video_apis
+        .get(profile)
+        .ok_or_else(|| YoutubeApiError::NoProvider(profile.to_string()))
+}
+
+/// Whether `profile`'s account is signed in, how often it syncs in the
+/// background, and when it last synced.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::NoProvider`] if the profile has no provider
+/// * [`YoutubeApiError::Sync`] if the settings can't be read
+pub async fn sync_status(
+    state: &YoutubeApiState,
+    profile: &str,
+) -> Result<SyncStatus, YoutubeApiError> {
+    Ok(profile_video_api(state, profile)?.sync_status().await?)
+}
+
+/// Syncs `profile`'s signed-in account's library into the library now
+/// (waiting for a sync already running).
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::NoProvider`] if the profile has no provider
+/// * [`YoutubeApiError::Sync`] if the profile isn't signed in, an account
+///   list can't be read, or what the sync saw can't be stored
+pub async fn sync_account(
+    state: &YoutubeApiState,
+    profile: &str,
+) -> Result<SyncReport, YoutubeApiError> {
+    Ok(profile_video_api(state, profile)?.sync_account().await?)
+}
+
 /// Whether a request came from the server's own machine.
 ///
 /// It did when its peer is a loopback address. Behind a reverse proxy on the
@@ -555,6 +632,8 @@ pub fn bind_services<
         .service(set_browser_cookies_endpoint)
         .service(set_po_token_endpoint)
         .service(logout_endpoint)
+        .service(sync_status_endpoint)
+        .service(sync_endpoint)
 }
 
 /// `OpenAPI` documentation for the `/youtube` endpoints.
@@ -574,6 +653,8 @@ pub fn bind_services<
         set_browser_cookies_endpoint,
         set_po_token_endpoint,
         logout_endpoint,
+        sync_status_endpoint,
+        sync_endpoint,
     ),
     components(schemas(
         SetAuthModeRequest,
@@ -591,6 +672,9 @@ pub fn bind_services<
         moosicbox_youtube_models::status::OAuthStatus,
         moosicbox_youtube_models::ytdlp::ManagedInstall,
         moosicbox_youtube_models::ytdlp::ReleaseChannel,
+        SyncStatus,
+        SyncReport,
+        moosicbox_youtube_models::sync::SyncCounts,
     ))
 )]
 pub struct Api;
@@ -933,6 +1017,64 @@ pub async fn logout_endpoint(
     Ok(Json(logout(&state, &profile.0, &db).await?))
 }
 
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        get,
+        path = "/sync",
+        description = "Whether the account is signed in, how often it syncs into the library, and when it last did",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (status = 200, description = "The account sync state", body = SyncStatus),
+            (status = 404, description = "YouTube isn't set up for the profile"),
+        )
+    )
+)]
+#[route("/sync", method = "GET")]
+/// `GET /sync`: [`sync_status`].
+///
+/// # Errors
+///
+/// * Whatever [`sync_status`] fails with
+pub async fn sync_status_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+) -> Result<Json<SyncStatus>> {
+    Ok(Json(sync_status(&state, &profile.0).await?))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        post,
+        path = "/sync",
+        description = "Sync the signed-in account's liked videos, subscriptions, and playlists into the library now",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (status = 200, description = "What the sync did", body = SyncReport),
+            (status = 401, description = "The profile isn't signed in to an account"),
+            (status = 404, description = "YouTube isn't set up for the profile"),
+            (status = 502, description = "YouTube failed to list the account's library"),
+        )
+    )
+)]
+#[route("/sync", method = "POST")]
+/// `POST /sync`: [`sync_account`].
+///
+/// # Errors
+///
+/// * Whatever [`sync_account`] fails with
+pub async fn sync_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+) -> Result<Json<SyncReport>> {
+    Ok(Json(sync_account(&state, &profile.0).await?))
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -947,6 +1089,33 @@ mod tests {
             (
                 YoutubeApiError::NotManaged("SYSTEM"),
                 StatusCode::BAD_REQUEST,
+            ),
+            (
+                YoutubeApiError::NoProvider("p".into()),
+                StatusCode::NOT_FOUND,
+            ),
+            (SyncError::NotSignedIn.into(), StatusCode::UNAUTHORIZED),
+            (
+                SyncError::InnerTube(InnerTubeError::NotSignedIn).into(),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                SyncError::InnerTube(InnerTubeError::RateLimited { retries: 3 }).into(),
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                SyncError::Auth(YoutubeAuthError::InvalidConfig(
+                    YoutubeConfigError::InvalidValue {
+                        name: "syncIntervalSecs",
+                        reason: "too short".into(),
+                    },
+                ))
+                .into(),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                SyncError::Database(switchy_database::DatabaseError::NoRow).into(),
+                StatusCode::INTERNAL_SERVER_ERROR,
             ),
             (
                 YoutubeApiError::InvalidConfig(YoutubeConfigError::InvalidValue {

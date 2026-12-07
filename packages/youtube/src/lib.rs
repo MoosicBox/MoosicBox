@@ -35,6 +35,15 @@
 //! `InnerTube` requests their credentials, and keeps cookies and tokens
 //! encrypted at rest with the server's secret key ([`secrets`]).
 //!
+//! # Provider
+//!
+//! `YoutubeVideoApi` (feature `video-api`) is the `VideoApi` source:
+//! browsing and search over `InnerTube`, streams resolved through the
+//! profile's [`extract::StreamCache`] into `MediaStreamSource::RemoteUrl`s
+//! with their expiry, the user's videos, channels, and playlists kept in the
+//! library (linked by their `YouTube` ids through `api_sources`), and a
+//! signed-in account's library synced into it (`provider::sync`).
+//!
 //! # Configuration
 //!
 //! Settings ([`YoutubeConfig`]) layer the config file, the environment
@@ -45,11 +54,13 @@
 //! # Features
 //!
 //! * `api` - The `/youtube` HTTP endpoints (`api::bind_services`: extractor
-//!   status, yt-dlp provisioning, and signing in and out); needs `db` and
-//!   `ytdlp`
+//!   status, yt-dlp provisioning, signing in and out, and account sync);
+//!   needs `db`, `video-api`, and `ytdlp`
 //! * `db` - Settings and credentials persisted in the profile database
 //!   (encrypted at rest), and the auth modes (`auth`)
 //! * `openapi` - `utoipa` schemas
+//! * `video-api` - The `VideoApi` provider (`YoutubeVideoApi`), its
+//!   library, and account sync; needs `db`
 //! * `ytdlp` - The yt-dlp stream extractor backend
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
@@ -78,8 +89,14 @@ pub mod extract;
 
 pub mod innertube;
 
+#[cfg(feature = "video-api")]
+pub mod provider;
+
 #[cfg(feature = "db")]
 pub mod secrets;
+
+#[cfg(feature = "video-api")]
+pub use provider::{YoutubeVideoApi, YoutubeVideoApis};
 
 /// The API source of `YouTube` videos, channels, and playlists: id `Youtube`,
 /// shown as `YouTube`.

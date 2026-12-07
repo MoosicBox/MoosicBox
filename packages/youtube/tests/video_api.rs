@@ -1,0 +1,801 @@
+//! `YoutubeVideoApi` over a fake `InnerTube` (the captured fixtures) and a
+//! fake extractor (yt-dlp's captures): browsing and search, streams mapped
+//! to `MediaStreamSource::RemoteUrl` with their expiry, stream sizes, the
+//! library through `api_sources`, settings, sign-in, and the `cached()`
+//! wrapper.
+
+#![allow(clippy::too_many_lines)]
+
+mod common;
+
+use std::{collections::BTreeMap, time::Duration};
+
+use common::{
+    CHANNEL, LIVE, MISSING_VIDEO, PLAYLIST, SIGNED_IN_JAR, Setup, VIDEO, extraction, innertube,
+    token_of,
+};
+use moosicbox_library::video::{self as library, LibraryVideoApi};
+use moosicbox_media_models::{
+    AudioCodec, AudioQualityTier, ContainerFormat, MediaKind, MediaQualityRequest, VideoPreference,
+};
+use moosicbox_music_api_models::{MediaStreamSource, search::api::ApiGlobalSearchResult};
+use moosicbox_music_models::{ApiSource, ApiSources, PlaybackQuality, id::Id};
+use moosicbox_video_api::{Error, VideoApi};
+use moosicbox_video_models::{Video, VideoSource};
+use moosicbox_youtube::{
+    API_SOURCE,
+    innertube::{convert, parse},
+    provider::{PREFERRED_AUDIO_FORMAT_SETTING, SYNC_INTERVAL_SETTING},
+};
+use moosicbox_youtube_models::{
+    auth::AuthMode,
+    config::PreferredAudioFormat,
+    innertube::{ChannelTab, SearchItem},
+};
+use pretty_assertions::assert_eq;
+
+fn sid(id: &str) -> Id {
+    Id::String(id.to_string())
+}
+
+fn audio(tier: AudioQualityTier) -> MediaQualityRequest {
+    MediaQualityRequest {
+        audio: tier,
+        video: VideoPreference::None,
+    }
+}
+
+/// The URL of the `normal` capture's format `format_id`.
+fn format_url(format_id: &str) -> String {
+    extraction("normal").format(format_id).unwrap().url.clone()
+}
+
+fn remote(source: MediaStreamSource) -> (String, moosicbox_media_models::StreamFormat) {
+    match source {
+        MediaStreamSource::RemoteUrl { url, format, .. } => (url, format),
+        other => panic!("not a remote URL: {other:?}"),
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn videos_come_from_the_player_endpoint() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    assert_eq!(api.source(), &*API_SOURCE);
+    assert!(api.supports_library());
+    assert!(api.supports_search());
+
+    let video = api.video(&sid(VIDEO)).await.unwrap().unwrap();
+    let expected = convert::video_details(
+        parse::player(&innertube("player"), "US")
+            .unwrap()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    assert_eq!(video, expected);
+    assert_eq!(video.title, "Caminandes 3: Llamigos");
+    assert!(video.published_at.is_some());
+    assert_eq!(video.channel.as_ref().unwrap().id, sid(CHANNEL));
+    assert_eq!(video.api_source, *API_SOURCE);
+    assert_eq!(video.source, VideoSource::Api(API_SOURCE.clone()));
+
+    // An unavailable video is none; an id that isn't a video id isn't asked
+    // for at all.
+    assert_eq!(api.video(&sid(MISSING_VIDEO)).await.unwrap(), None);
+    setup.innertube.clear();
+    assert_eq!(api.video(&sid("not-an-id")).await.unwrap(), None);
+    assert_eq!(api.video(&Id::Number(5)).await.unwrap(), None);
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+
+    // Asked by ids, the ones YouTube has, in order.
+    let page = api
+        .videos(Some(&[sid(MISSING_VIDEO), sid(VIDEO)]), None, None)
+        .await
+        .unwrap();
+    assert_eq!(page.total(), Some(1));
+    assert_eq!(page.items(), [expected]);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn failures_are_errors_and_signing_in_is_unauthorized() {
+    let setup = Setup::new().await;
+    setup
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("player".into(), 500);
+    assert!(matches!(
+        setup.api.video(&sid(VIDEO)).await,
+        Err(Error::Other(_))
+    ));
+
+    setup
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("browse".into(), 401);
+    assert!(matches!(
+        setup.api.channel(&sid(CHANNEL)).await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        setup
+            .api
+            .video_playlist_items(&sid(PLAYLIST), None, None)
+            .await,
+        Err(Error::Unauthorized)
+    ));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn channels_and_their_videos_and_playlists_page_through_continuations() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    let channel = api.channel(&sid(CHANNEL)).await.unwrap().unwrap();
+    assert_eq!(channel.title, "Blender");
+    assert_eq!(channel.id, sid(CHANNEL));
+    assert_eq!(channel.api_source, *API_SOURCE);
+    assert_eq!(api.channel(&sid("UCnope")).await.unwrap(), None);
+    assert_eq!(api.channel(&Id::Number(1)).await.unwrap(), None);
+
+    // The uploads: the first page, then the continuation.
+    let first = parse::channel(&innertube("browse_channel_videos"), ChannelTab::Videos)
+        .unwrap()
+        .page
+        .items;
+    let first_count = u32::try_from(first.len()).unwrap();
+    let videos = api
+        .channel_videos(&sid(CHANNEL), None, Some(first_count))
+        .await
+        .unwrap();
+    assert_eq!(videos.items().len(), first.len());
+    assert!(videos.has_more());
+    assert!(
+        !setup
+            .innertube
+            .calls()
+            .contains(&"browse:continuation".to_string()),
+        "the first window needs no continuation"
+    );
+    assert_eq!(videos.items()[0].channel.as_ref().unwrap().name, "Blender");
+    let window = api
+        .channel_videos(&sid(CHANNEL), Some(first_count - 1), Some(2))
+        .await
+        .unwrap();
+    assert_eq!(window.items().len(), 2);
+    assert!(
+        setup
+            .innertube
+            .calls()
+            .contains(&"browse:continuation".to_string()),
+        "{:?}",
+        setup.innertube.calls()
+    );
+    assert!(
+        window
+            .items()
+            .iter()
+            .all(|video| video.api_source == *API_SOURCE)
+    );
+
+    let playlists = api
+        .channel_playlists(&sid(CHANNEL), Some(0), Some(3))
+        .await
+        .unwrap();
+    assert_eq!(playlists.items().len(), 3);
+    assert!(
+        playlists
+            .items()
+            .iter()
+            .all(|playlist| playlist.owner.as_ref().unwrap().id == sid(CHANNEL))
+    );
+
+    // A non-YouTube id has nothing.
+    assert_eq!(
+        api.channel_videos(&Id::Number(1), None, None)
+            .await
+            .unwrap()
+            .items()
+            .len(),
+        0
+    );
+    assert_eq!(
+        api.channel_playlists(&Id::Number(1), None, None)
+            .await
+            .unwrap()
+            .items()
+            .len(),
+        0
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn playlists_and_their_videos_page_through_continuations() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    let playlist = api.video_playlist(&sid(PLAYLIST)).await.unwrap().unwrap();
+    let expected = convert::playlist(
+        &parse::playlist(&innertube("browse_playlist"), PLAYLIST)
+            .unwrap()
+            .playlist,
+    );
+    assert_eq!(playlist, expected);
+    assert_eq!(
+        api.video_playlist(&sid("PLmissing")).await.unwrap(),
+        None,
+        "an error alert is no playlist"
+    );
+
+    let first = parse::playlist(&innertube("browse_playlist"), PLAYLIST)
+        .unwrap()
+        .page
+        .items;
+    let rest = parse::video_continuation(&innertube("browse_playlist_continuation")).items;
+    let all = api
+        .video_playlist_items(&sid(PLAYLIST), None, None)
+        .await
+        .unwrap()
+        .with_rest_of_items()
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
+        first
+            .iter()
+            .chain(&rest)
+            .map(|x| sid(&x.id))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        api.video_playlist_items(&sid("PLmissing"), None, None)
+            .await
+            .is_err()
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn search_lists_videos_channels_and_playlists() {
+    let setup = Setup::new().await;
+    let expected = parse::search(&innertube("search_all")).unwrap().page.items;
+
+    let results = setup
+        .api
+        .search("blender open movie", None, Some(5))
+        .await
+        .unwrap();
+    assert_eq!(results.position, 5);
+    assert_eq!(results.results.len(), 5);
+    for (result, item) in results.results.iter().zip(&expected) {
+        match (result, item) {
+            (ApiGlobalSearchResult::Video(video), SearchItem::Video(item)) => {
+                assert_eq!(video.video_id, sid(&item.id));
+            }
+            (ApiGlobalSearchResult::Channel(channel), SearchItem::Channel(item)) => {
+                assert_eq!(channel.channel_id, sid(&item.id));
+            }
+            (ApiGlobalSearchResult::VideoPlaylist(playlist), SearchItem::Playlist(item)) => {
+                assert_eq!(playlist.playlist_id, sid(&item.id));
+            }
+            other => panic!("mismatched result {other:?}"),
+        }
+    }
+    let request = &setup.innertube.requests()[0];
+    assert_eq!(request.body["query"], "blender open movie");
+
+    // A window past the first page follows the continuation.
+    let count = u32::try_from(expected.len()).unwrap();
+    let later = setup
+        .api
+        .search("blender open movie", Some(count), Some(3))
+        .await
+        .unwrap();
+    assert_eq!(later.position, count + 3);
+    assert_eq!(
+        setup.innertube.calls().last().map(String::as_str),
+        Some("search:continuation")
+    );
+    assert!(token_of("search_all").len() > 10);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn streams_are_the_selected_format_as_a_remote_url_with_its_expiry() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+    let normal = extraction("normal");
+
+    let source = api
+        .video_source(sid(VIDEO).into(), audio(AudioQualityTier::Highest))
+        .await
+        .unwrap()
+        .unwrap();
+    let MediaStreamSource::RemoteUrl {
+        url,
+        format,
+        media,
+        headers,
+        expires_at,
+    } = source.clone()
+    else {
+        panic!("not a remote URL: {source:?}");
+    };
+    // AUTO prefers Opus: itag 251, not the DRC variant.
+    assert_eq!(url, format_url("251"));
+    assert_eq!(format.container, ContainerFormat::WebM);
+    assert_eq!(format.audio.unwrap().codec, AudioCodec::Opus);
+    assert_eq!(media.kind, MediaKind::Video);
+    assert_eq!(media.id, sid(VIDEO));
+    assert_eq!(media.api_source(), *API_SOURCE);
+    let expected_headers = normal.format("251").unwrap().headers.clone();
+    assert_eq!(
+        headers.unwrap_or_default(),
+        expected_headers.into_iter().collect::<Vec<_>>()
+    );
+    assert_eq!(expires_at, normal.format("251").unwrap().expires_at);
+    assert!(expires_at.is_some());
+
+    // Every quality shares one extraction.
+    let low = api
+        .video_source(sid(VIDEO).into(), audio(AudioQualityTier::Low))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote(low).0, format_url("251"));
+    assert_eq!(setup.extractor.calls(), [VIDEO]);
+
+    // Wanting video takes the muxed format.
+    let muxed = api
+        .video_source(
+            sid(VIDEO).into(),
+            MediaQualityRequest {
+                audio: AudioQualityTier::Highest,
+                video: VideoPreference::Best,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote(muxed).0, format_url("18"));
+
+    // A library video resolves by the YouTube id among its sources.
+    let library_video = Video {
+        id: Id::Number(9),
+        api_source: ApiSource::library(),
+        source: VideoSource::Api(API_SOURCE.clone()),
+        sources: ApiSources::default().with_source(API_SOURCE.clone(), sid(VIDEO)),
+        ..Video::default()
+    };
+    let resolved = api
+        .video_source(library_video.into(), audio(AudioQualityTier::Highest))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote(resolved).0, format_url("251"));
+    assert_eq!(setup.extractor.calls(), [VIDEO]);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn videos_without_a_direct_stream_have_no_source_and_failures_are_errors() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    // A live stream only has HLS formats.
+    assert!(
+        api.video_source(sid(LIVE).into(), audio(AudioQualityTier::Highest))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Not a YouTube video id: nothing to extract.
+    assert!(
+        api.video_source(Id::Number(4).into(), audio(AudioQualityTier::Highest))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        api.video_source(
+            Video {
+                api_source: ApiSource::library(),
+                ..Video::default()
+            }
+            .into(),
+            audio(AudioQualityTier::Highest)
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(setup.extractor.calls(), [LIVE]);
+
+    // The extractor failing is an error, and isn't cached.
+    for _ in 0..2 {
+        let error = api
+            .video_source(sid(MISSING_VIDEO).into(), audio(AudioQualityTier::Highest))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not found"), "{error}");
+    }
+    assert_eq!(
+        setup.extractor.calls(),
+        [LIVE, MISSING_VIDEO, MISSING_VIDEO]
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_preferred_format_setting_and_sign_in_steer_extraction() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    let settings = api.settings().await.unwrap();
+    assert_eq!(
+        settings.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+        [PREFERRED_AUDIO_FORMAT_SETTING, SYNC_INTERVAL_SETTING]
+    );
+    assert!(settings.iter().all(|x| !x.is_set && !x.secret));
+
+    let first = api
+        .video_source(sid(VIDEO).into(), audio(AudioQualityTier::Highest))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote(first).0, format_url("251"));
+
+    // Preferring AAC picks itag 140 from the same extraction.
+    api.set_settings(BTreeMap::from([(
+        PREFERRED_AUDIO_FORMAT_SETTING.to_string(),
+        "aac".to_string(),
+    )]))
+    .await
+    .unwrap();
+    let settings = api.settings().await.unwrap();
+    assert_eq!(settings[0].value.as_deref(), Some("AAC"));
+    assert!(settings[0].is_set);
+    let aac = api
+        .video_source(sid(VIDEO).into(), audio(AudioQualityTier::Highest))
+        .await
+        .unwrap()
+        .unwrap();
+    let (url, format) = remote(aac);
+    assert_eq!(url, format_url("140"));
+    assert_eq!(format.container, ContainerFormat::Mp4);
+    assert_eq!(
+        setup.auth.config().await.unwrap().preferred_audio_format,
+        PreferredAudioFormat::Aac
+    );
+    assert_eq!(setup.extractor.calls(), [VIDEO]);
+
+    // Signing in changes what extractions send, so cached streams go.
+    assert_eq!(setup.extractor.contexts()[0].cookies, None);
+    setup.auth.submit_cookies(SIGNED_IN_JAR).await.unwrap();
+    assert_eq!(setup.auth.mode(), AuthMode::Cookies);
+    api.video_source(sid(VIDEO).into(), audio(AudioQualityTier::Highest))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(setup.extractor.calls(), [VIDEO, VIDEO]);
+    assert!(setup.extractor.contexts()[1].cookies.is_some());
+
+    // Clearing a setting lets lower layers show through.
+    api.set_settings(BTreeMap::from([(
+        PREFERRED_AUDIO_FORMAT_SETTING.to_string(),
+        String::new(),
+    )]))
+    .await
+    .unwrap();
+    assert!(!api.settings().await.unwrap()[0].is_set);
+
+    // Bad values, names, and intervals are refused, and nothing is saved.
+    for (name, value) in [
+        (PREFERRED_AUDIO_FORMAT_SETTING, "flac"),
+        (SYNC_INTERVAL_SETTING, "hourly"),
+        (SYNC_INTERVAL_SETTING, "60"),
+        ("ytdlp", "MANAGED"),
+    ] {
+        let error = api
+            .set_settings(BTreeMap::from([(name.to_string(), value.to_string())]))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Other(_)), "{name}={value}: {error}");
+    }
+    api.set_settings(BTreeMap::from([(
+        SYNC_INTERVAL_SETTING.to_string(),
+        "3600".to_string(),
+    )]))
+    .await
+    .unwrap();
+    assert_eq!(
+        setup.auth.config().await.unwrap().sync_interval,
+        Some(Duration::from_hours(1))
+    );
+    assert_eq!(
+        api.settings().await.unwrap()[1].value.as_deref(),
+        Some("3600")
+    );
+    // Saving settings keeps the sign-in.
+    assert_eq!(setup.auth.mode(), AuthMode::Cookies);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn stream_sizes_come_from_the_extraction_or_the_server() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+    let normal = extraction("normal");
+
+    let source = api
+        .video_source(sid(VIDEO).into(), audio(AudioQualityTier::Highest))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        api.video_size(sid(VIDEO).into(), &source, PlaybackQuality::default())
+            .await
+            .unwrap(),
+        normal.format("251").unwrap().filesize
+    );
+    assert!(setup.sizer.sized.lock().unwrap().is_empty());
+
+    // A URL the extraction doesn't size (or that isn't cached) is asked.
+    let MediaStreamSource::RemoteUrl {
+        format,
+        media,
+        expires_at,
+        ..
+    } = source
+    else {
+        unreachable!()
+    };
+    let other = MediaStreamSource::RemoteUrl {
+        url: "https://googlevideo.example/other".into(),
+        format,
+        media: media.clone(),
+        headers: Some(vec![("Referer".into(), "https://www.youtube.com".into())]),
+        expires_at,
+    };
+    assert_eq!(
+        api.video_size(sid(VIDEO).into(), &other, PlaybackQuality::default())
+            .await
+            .unwrap(),
+        Some(42)
+    );
+    assert_eq!(
+        *setup.sizer.sized.lock().unwrap(),
+        [(
+            "https://googlevideo.example/other".to_string(),
+            vec![("Referer".to_string(), "https://www.youtube.com".to_string())]
+        )]
+    );
+
+    // A refused request is an error; a local file has no remote size.
+    let forbidden = MediaStreamSource::RemoteUrl {
+        url: "https://googlevideo.example/forbidden".into(),
+        format,
+        media: media.clone(),
+        headers: None,
+        expires_at: None,
+    };
+    assert!(
+        api.video_size(
+            sid(MISSING_VIDEO).into(),
+            &forbidden,
+            PlaybackQuality::default()
+        )
+        .await
+        .is_err()
+    );
+    let local = MediaStreamSource::LocalFilePath {
+        path: "/x.webm".into(),
+        format,
+        media,
+    };
+    assert_eq!(
+        api.video_size(sid(VIDEO).into(), &local, PlaybackQuality::default())
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_sign_in_is_the_profiles_shared_auth() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    // Anonymous: the cookies form, to sign in.
+    let auth = api.auth().unwrap();
+    assert!(!auth.is_logged_in().await.unwrap());
+
+    // Signing in through the shared sign-in signs the provider's requests.
+    setup.auth.submit_cookies(SIGNED_IN_JAR).await.unwrap();
+    setup.innertube.clear();
+    api.video(&sid(VIDEO)).await.unwrap();
+    let request = &setup.innertube.requests()[0];
+    assert!(
+        request
+            .header("Authorization")
+            .is_some_and(|x| x.starts_with("SAPISIDHASH ")),
+        "{:?}",
+        request.headers
+    );
+    assert!(api.auth().unwrap().is_logged_in().await.unwrap());
+
+    // The same registry hands the routes the same sign-in.
+    let routes = setup.auths.get("profile", &setup.db).await.unwrap();
+    assert_eq!(routes.mode(), AuthMode::Cookies);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn videos_are_added_to_the_library_linked_by_their_youtube_id() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+    let library_api = LibraryVideoApi::new(setup.db.clone());
+
+    api.add_video(&sid(VIDEO)).await.unwrap();
+
+    // The library has the video, saved, with its channel, both linked to
+    // their YouTube ids.
+    let sources = setup.api_sources().await;
+    assert!(sources.contains(&("videos".into(), "Youtube".into(), VIDEO.into())));
+    assert!(sources.contains(&("channels".into(), "Youtube".into(), CHANNEL.into())));
+    let saved = library_api
+        .videos(None, None, None)
+        .await
+        .unwrap()
+        .page
+        .into_items();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].title, "Caminandes 3: Llamigos");
+    let library_id = saved[0].id.clone();
+
+    // The provider lists it by its YouTube ids, with the library id kept.
+    let listed = api.videos(None, None, None).await.unwrap();
+    assert_eq!(listed.total(), Some(1));
+    let video = &listed.items()[0];
+    assert_eq!(video.id, sid(VIDEO));
+    assert_eq!(video.api_source, *API_SOURCE);
+    assert_eq!(video.channel.as_ref().unwrap().id, sid(CHANNEL));
+    assert_eq!(video.sources.get(&ApiSource::library()), Some(&library_id));
+    assert_eq!(video.sources.get(&API_SOURCE), Some(&sid(VIDEO)));
+
+    // The library's own flow (the `/library/favorites` routes) with the
+    // provider as the source works the same, once.
+    library::add_video(api, &setup.db, &sid(VIDEO))
+        .await
+        .unwrap();
+    assert_eq!(setup.count("videos").await, 1);
+    assert_eq!(api.videos(None, None, None).await.unwrap().total(), Some(1));
+
+    // A video YouTube doesn't have isn't added.
+    assert!(api.add_video(&sid(MISSING_VIDEO)).await.is_err());
+
+    // Removing it takes it, and its channel, out of the library.
+    api.remove_video(&sid(VIDEO)).await.unwrap();
+    assert_eq!(api.videos(None, None, None).await.unwrap().total(), Some(0));
+    assert_eq!(setup.count("videos").await, 0);
+    assert_eq!(setup.count("channels").await, 0);
+    assert!(
+        api.remove_video(&sid(VIDEO)).await.is_err(),
+        "not in the library"
+    );
+
+    // Removing through the library's flow works too.
+    api.add_video(&sid(VIDEO)).await.unwrap();
+    library::remove_video(api, &setup.db, &sid(VIDEO))
+        .await
+        .unwrap();
+    assert_eq!(setup.count("videos").await, 0);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn channels_and_playlists_are_added_to_the_library_too() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    api.add_channel(&sid(CHANNEL)).await.unwrap();
+    let channels = api.channels(None, None).await.unwrap();
+    assert_eq!(channels.total(), Some(1));
+    assert_eq!(channels.items()[0].id, sid(CHANNEL));
+    assert_eq!(channels.items()[0].title, "Blender");
+    assert_eq!(channels.items()[0].api_source, *API_SOURCE);
+    assert!(api.add_channel(&sid("UCnope")).await.is_err());
+
+    // A playlist comes with every video, in order (both pages).
+    api.add_video_playlist(&sid(PLAYLIST)).await.unwrap();
+    let playlists = api.video_playlists(None, None).await.unwrap();
+    assert_eq!(playlists.total(), Some(1));
+    let playlist = &playlists.items()[0];
+    assert_eq!(playlist.id, sid(PLAYLIST));
+    assert_eq!(playlist.api_source, *API_SOURCE);
+    let first = parse::playlist(&innertube("browse_playlist"), PLAYLIST)
+        .unwrap()
+        .page
+        .items;
+    let rest = parse::video_continuation(&innertube("browse_playlist_continuation")).items;
+    let library_playlist_id = playlist.sources.get(&ApiSource::library()).unwrap().clone();
+    let items = LibraryVideoApi::new(setup.db.clone())
+        .video_playlist_items(&library_playlist_id, None, None)
+        .await
+        .unwrap()
+        .with_rest_of_items_in_batches()
+        .await
+        .unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|x| x.sources.get(&API_SOURCE).cloned().unwrap())
+            .collect::<Vec<_>>(),
+        first
+            .iter()
+            .chain(&rest)
+            .map(|x| sid(&x.id))
+            .collect::<Vec<_>>()
+    );
+    // Its videos aren't saved ones.
+    assert_eq!(api.videos(None, None, None).await.unwrap().total(), Some(0));
+    assert!(api.add_video_playlist(&sid("PLmissing")).await.is_err());
+
+    // Paging the library's lists.
+    let page = api.video_playlists(Some(1), Some(5)).await.unwrap();
+    assert_eq!(page.items().len(), 0);
+    assert_eq!(page.total(), Some(1));
+
+    api.remove_video_playlist(&sid(PLAYLIST)).await.unwrap();
+    assert_eq!(
+        api.video_playlists(None, None).await.unwrap().total(),
+        Some(0)
+    );
+    assert_eq!(setup.count("video_playlist_items").await, 0);
+    api.remove_channel(&sid(CHANNEL)).await.unwrap();
+    assert_eq!(api.channels(None, None).await.unwrap().total(), Some(0));
+    assert!(api.remove_channel(&sid(CHANNEL)).await.is_err());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_cached_wrapper_keeps_lookups_but_never_streams() {
+    let setup = Setup::new().await;
+    let cached = setup.api.clone().cached();
+
+    for _ in 0..2 {
+        assert!(cached.video(&sid(VIDEO)).await.unwrap().is_some());
+        assert!(cached.channel(&sid(CHANNEL)).await.unwrap().is_some());
+        assert!(
+            cached
+                .video_playlist(&sid(PLAYLIST))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(cached.video(&sid(MISSING_VIDEO)).await.unwrap(), None);
+    }
+    assert_eq!(
+        setup.innertube.calls(),
+        [
+            format!("player:{VIDEO}"),
+            format!("browse:{CHANNEL}"),
+            format!("browse:VL{PLAYLIST}"),
+            format!("player:{MISSING_VIDEO}"),
+        ]
+    );
+
+    // Streams always go to the provider (its own cache keeps extractions).
+    for _ in 0..2 {
+        cached
+            .video_source(sid(VIDEO).into(), audio(AudioQualityTier::Highest))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(setup.extractor.calls(), [VIDEO]);
+    assert_eq!(cached.source(), &*API_SOURCE);
+    assert!(cached.supports_library() && cached.supports_search());
+    assert!(cached.auth().is_some());
+
+    // Adding through the wrapper reaches the library.
+    cached.add_video(&sid(VIDEO)).await.unwrap();
+    assert_eq!(setup.count("videos").await, 1);
+}
