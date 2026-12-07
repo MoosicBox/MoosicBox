@@ -264,7 +264,8 @@ Recorded in `architecture.md` ("Notes on the types"):
       `2026-12-06-130000_rename_download_task_qualities` (sqlite + postgres)
       renames stored values, tested in `packages/schema/src/lib.rs`
       (`test_download_task_qualities_are_renamed_to_tiers`,
-      `download_task_qualities_are_renamed_to_tiers`).
+      `download_task_qualities_are_renamed_to_tiers`; both pass, the postgres one
+      against a local PostgreSQL 18 via `POSTGRES_TEST_URL`).
 - [x] `MusicApi::track_source` → `media_source`, `track_size` → `media_size`.
       Update library, tidal, qobuz, and remote_library impls.
       `packages/music_api/src/lib.rs` (trait + `CachedMusicApi`), all impls and
@@ -364,7 +365,11 @@ Recorded in `architecture.md` ("Notes on the types"):
       125, music_api_api 15, files 126, downloader 119, player 108, upnp 13,
       library 98, library_music_api 1, tidal 135, qobuz 124, remote_library 13,
       schema 41, opus 111, tunnel_sender 57, app_native_ui 211, app_native 58,
-      server 28. Pre-existing, not from this phase (fail the same on the base
+      server 28. Test binaries that link ALSA (`player` `tests/session.rs`) must
+      run with the shell's `LD_LIBRARY_PATH` unset when it names another
+      alsa-lib than the one linked (an environment mismatch, not a failure).
+      `audio_decoder` `truncated.rs` passes with `--all-features`: it needs the
+      Opus decoder and isn't gated on it. Pre-existing, not from this phase (fail the same on the base
       commit `99dde2419`): `audio_decoder` `truncated.rs` and the flaky
       `segmented_decode.rs`. The workspace-wide run (`cargo test` at the root,
       one feature set for every crate) hangs in `hyperchad_app`,
