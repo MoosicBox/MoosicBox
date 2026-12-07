@@ -79,10 +79,18 @@ impl Hub {
         {
             let mut counters = self.counters();
             match &event {
-                ConnectorEvent::ConnectStarted { .. } => counters.connects += 1,
-                ConnectorEvent::ConnectFinished { error: Some(_), .. } => {
-                    counters.connects_failed += 1;
-                }
+                ConnectorEvent::ConnectStarted { link: None, .. } => counters.connects += 1,
+                ConnectorEvent::ConnectStarted { link: Some(_), .. } => counters.redials += 1,
+                ConnectorEvent::ConnectFinished {
+                    redial: None,
+                    error: Some(_),
+                    ..
+                } => counters.connects_failed += 1,
+                ConnectorEvent::ConnectFinished {
+                    redial: Some(_),
+                    error: Some(_),
+                    ..
+                } => counters.redials_failed += 1,
                 ConnectorEvent::BackendSkipped { backend, .. } => {
                     Self::backend(&mut counters, backend).skipped += 1;
                 }
@@ -153,6 +161,8 @@ pub struct Attempt {
     hub: Arc<Hub>,
     /// Its number.
     pub number: u64,
+    /// The link it redials for, when it is a redial.
+    redial: Option<u64>,
     started: Instant,
     state: Mutex<AttemptState>,
 }
@@ -177,6 +187,7 @@ impl Attempt {
         Self {
             hub: hub.clone(),
             number,
+            redial: link,
             started: Instant::now(),
             state: Mutex::new(AttemptState {
                 remaining: 0,
@@ -277,6 +288,7 @@ impl Attempt {
         }
         self.hub.record(ConnectorEvent::ConnectFinished {
             attempt: self.number,
+            redial: self.redial,
             link,
             error,
             elapsed: self.elapsed(),

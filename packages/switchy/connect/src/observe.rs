@@ -106,6 +106,9 @@ pub enum ConnectorEvent {
     ConnectFinished {
         /// The connect's number.
         attempt: u64,
+        /// The link it redialed for, when it was a redial (as
+        /// [`ConnectorEvent::ConnectStarted::link`] said).
+        redial: Option<u64>,
         /// The link, when it succeeded.
         link: Option<u64>,
         /// The error returned, when it failed.
@@ -417,10 +420,18 @@ pub struct BackendCounters {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConnectorCounters {
-    /// Connects started.
+    /// Connects started by [`Connector::connect`](crate::Connector::connect)
+    /// (redials are counted apart).
     pub connects: u64,
-    /// Connects that failed on every backend.
+    /// Of those, connects that failed on every backend.
     pub connects_failed: u64,
+    /// Redials a link started on its own: rounds after it lost every route,
+    /// and the periodic redials of backends without a live route
+    /// ([`REDIAL_INTERVAL`](crate::link::REDIAL_INTERVAL)).
+    pub redials: u64,
+    /// Of those, redials that failed on every backend (a periodic redial of
+    /// a backend that cannot reach the peer fails every time).
+    pub redials_failed: u64,
     /// Links opened (dialed and accepted).
     pub links_opened: u64,
     /// Links closed.

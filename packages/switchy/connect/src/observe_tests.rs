@@ -48,11 +48,13 @@ fn untimed(event: ConnectorEvent) -> ConnectorEvent {
         },
         ConnectorEvent::ConnectFinished {
             attempt,
+            redial,
             link,
             error,
             ..
         } => ConnectorEvent::ConnectFinished {
             attempt,
+            redial,
             link,
             error,
             elapsed: Duration::ZERO,
@@ -165,6 +167,7 @@ async fn a_connect_records_each_backend_dialed_failed_and_skipped() {
         of_attempt.last(),
         Some(&ConnectorEvent::ConnectFinished {
             attempt,
+            redial: None,
             link: Some(link.stable_id()),
             error: None,
             elapsed: Duration::ZERO,
@@ -240,6 +243,55 @@ async fn a_connect_records_each_backend_dialed_failed_and_skipped() {
     };
     assert!(events(&a.connector.observer().history()).contains(&closed));
     assert_eq!(a.connector.counters().links_closed, 1);
+}
+
+/// A link's periodic redial of a backend that cannot reach the peer is
+/// counted as a redial, not as a connect (nor a failed one).
+#[test_log::test(switchy_async::test)]
+async fn redials_are_counted_apart_from_connects() {
+    let _clock = Clock::drive();
+    let (a, b) = crate::link_tests::pair(
+        &[
+            ("ok", RouteSpec::direct(20)),
+            ("broken", RouteSpec::direct(10)),
+        ],
+        &RoutePolicy::default(),
+        &[],
+    );
+    a.backend("broken").set_fail_dials(true);
+    let (link, _accepted) = connect(&a, &b).await;
+    crate::link_tests::until(crate::link::REDIAL_INTERVAL * 3, || {
+        a.connector.counters().redials_failed >= 2
+    })
+    .await;
+    let counters = a.connector.counters();
+    assert_eq!((counters.connects, counters.connects_failed), (1, 0));
+    assert!(counters.redials >= counters.redials_failed, "{counters:#?}");
+    let broken = &counters.backends["broken"];
+    assert_eq!(broken.dials, broken.dials_failed, "{counters:#?}");
+    assert!(broken.dials >= 3, "{counters:#?}");
+    let history = events(&a.connector.observer().history());
+    let redials: Vec<u64> = history
+        .iter()
+        .filter_map(|event| match event {
+            ConnectorEvent::ConnectStarted {
+                attempt,
+                link: Some(id),
+                ..
+            } if *id == link.stable_id() => Some(*attempt),
+            _ => None,
+        })
+        .collect();
+    assert!(redials.len() >= 2, "{history:#?}");
+    // Each failed redial says which link it was for.
+    assert!(
+        history.iter().any(|event| matches!(
+            event,
+            ConnectorEvent::ConnectFinished { attempt, redial: Some(id), link: None, error: Some(_), .. }
+                if *id == link.stable_id() && redials.contains(attempt)
+        )),
+        "{history:#?}"
+    );
 }
 
 #[test_log::test(switchy_async::test)]
