@@ -440,3 +440,26 @@ async fn invalidate_and_clear_drop_entries() {
     assert_eq!(cache.extractor().name(), "fake");
     assert!(format!("{cache:?}").contains("fake"));
 }
+
+#[test_log::test(switchy_async::test)]
+async fn peeking_serves_only_fresh_extractions_and_never_extracts() {
+    simulated_clock();
+    let extractor = FakeExtractor::new([]);
+    let cache = cache(&extractor);
+    let context = ExtractContext::default();
+
+    assert!(cache.peek(VIDEO).is_none());
+    assert!(extractor.calls().is_empty(), "peeking doesn't extract");
+
+    let resolved = cache.resolve(VIDEO, &context).await.unwrap();
+    assert!(Arc::ptr_eq(&cache.peek(VIDEO).unwrap(), &resolved));
+    assert!(cache.peek(OTHER).is_none());
+
+    // Past the margin before expiry it is stale, and peeking says so.
+    advance(URL_LIFETIME - DEFAULT_EXPIRY_MARGIN);
+    assert!(cache.peek(VIDEO).is_none());
+    assert_eq!(extractor.calls(), [VIDEO]);
+
+    cache.invalidate(VIDEO).await;
+    assert!(cache.peek(VIDEO).is_none());
+}

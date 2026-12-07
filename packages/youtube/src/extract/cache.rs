@@ -130,6 +130,24 @@ impl StreamCache {
         video
     }
 
+    /// `video_id`'s cached extraction while it is fresh, without extracting
+    /// (`None` while one is being extracted).
+    #[must_use]
+    pub fn peek(&self, video_id: &str) -> Option<Arc<ExtractedVideo>> {
+        let slot = self
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(video_id)
+            .cloned()?;
+        let now = switchy_time::now();
+        slot.try_lock()
+            .ok()?
+            .as_ref()
+            .filter(|cached| now < cached.stale_at)
+            .map(|cached| cached.video.clone())
+    }
+
     /// Reports that googlevideo answered `403` for a URL of `failed` (an
     /// extraction this cache returned for `video_id`), and returns the
     /// formats to retry with.
