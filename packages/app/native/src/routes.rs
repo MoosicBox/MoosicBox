@@ -2787,6 +2787,7 @@ pub async fn settings_music_api_settings_route(req: RouteRequest) -> Result<Cont
 /// # Errors
 ///
 /// * [`RouteError::Reqwest`] if the request to the server fails
+#[cfg(feature = "youtube")]
 pub async fn music_api_settings_content() -> Result<Content, RouteError> {
     let state = convert_state(&STATE).await;
     Ok(music_api_settings_response(
