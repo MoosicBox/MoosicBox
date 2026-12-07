@@ -2767,9 +2767,9 @@ and Safari user agents gave a third answer (a CAPTCHA). The plan counts
 anything other than "couldn't find your account" as not accepted. What
 follows a solved CAPTCHA wasn't checked and doesn't change the decision.
 
-## Phase 17: Sign-In UX 🔴 **NOT STARTED**
+## Phase 17: Sign-In UX 🟡 **IMPLEMENTED** (the manual sign-ins wait for the user)
 
-- [ ] Settings YouTube section, top to bottom:
+- [x] Settings YouTube section, top to bottom:
     * an "optional" explainer
     * "Sign in with your phone" (QR code plus code, live status)
     * detected browser accounts as one-click buttons
@@ -2777,22 +2777,162 @@ follows a solved CAPTCHA wasn't checked and doesn't change the decision.
       Phase 16 didn't accept the webview (see "Phase 16 spike")
     * "Advanced" disclosure: paste or upload cookies, pick a browser by hand,
       PO token, yt-dlp provisioning
-- [ ] Signed-in state shows the account (name or handle and avatar when
+    - PROOF (layout): `packages/app/native/ui/src/youtube.rs`
+      `youtube_settings` → `sign_in_section` ("Signing in is optional:
+      search, browse and play work without an account…", then
+      `reconnect_notice`, `account_card`, and, when not signed in, needing
+      a reconnect, or a phone sign-in/browser search is under way,
+      `phone_sign_in` and `detected_browsers`), `sync_section`,
+      `extractor_section` (whether yt-dlp runs stays in sight), and
+      `advanced` (`details`/`summary` "Advanced": `auth_mode_section` with
+      the encryption note, `cookies_form` paste/upload, `browser_cookies_form`
+      by hand, `po_token_section`, `provisioning_form`).
+      The music services leave YouTube's generic sign-in out
+      (`settings.rs` `signs_in_elsewhere`; its source settings stay).
+    - PROOF (phone): the server starts the device flow in any mode
+      (`packages/youtube/src/auth/account.rs`
+      `YoutubeAuth::start_device_sign_in` / `device_sign_in`;
+      `POST /youtube/auth/device`, `api.rs` `start_device_sign_in`;
+      `AuthStatus.deviceSignIn` = `DeviceSignIn::{Waiting {url, userCode},
+      Failed {message}}`, `models/src/status.rs`; a denied or refused code
+      is remembered until the next sign-in; `refresh` no longer ends a
+      waiting flow). The app (`packages/app/native/src/youtube.rs`
+      `phone_sign_in_route`): `POST` starts it, `GET` checks every 2 s
+      (`hx-trigger="load delay:2s"`) and answers with the phone part alone
+      while it waits (typing elsewhere survives), then the section: "Signed
+      in with your phone", why it failed, or "The code expired before it
+      was approved". The UI shows the QR code, the code in big text
+      (`user_code_in`), the verification page as a link, "Waiting for you
+      to approve MoosicBox on your phone…", and "Get a new code".
+    - PROOF (browsers): each signed-in profile is a button "Use
+      @moosicboxtest from Firefox (default)" (`use_browser_button`,
+      `use_browser_label`), the others listed with why
+      (`detected_browser`), then "Search again".
+    - Deviation (phone sign-in in any mode): the generic `/media-api/auth`
+      poll only works while the profile's `ApiAuth` is the device flow
+      (anonymous or OAuth), so a cookies profile that needs a reconnect
+      couldn't sign in by phone. The new endpoint drives the same `Poll`
+      `ApiAuth` whatever the mode. Fixed on the way: a replaced poll login
+      ending (timing out) reset the newer login's state
+      (`packages/api_auth/src/lib.rs` `begin_poll_login`, test
+      `a_replaced_poll_login_ending_changes_nothing`).
+- [x] Signed-in state shows the account (name or handle and avatar when
       known), the method, and "Sign out"
-- [ ] `NeedsReconnect` banner in the app shell, linking to the sign-in section
-- [ ] QR rendering: add a workspace QR crate (latest version,
+    - PROOF: `AuthStatus.account` (`YoutubeAccount`, `#[serde(default)]`):
+      `YoutubeAuth::account` asks the account menu through the profile's
+      provider once per sign-in (keyed by `session_epoch`; a failed lookup
+      retried after `ACCOUNT_RETRY_AFTER`, 1 min), filled by `api.rs`
+      `auth_status` for every auth answer and `/youtube/status` (the
+      health is read after it, since a signed-out answer breaks the
+      session). UI `account_card`: the avatar (`image`, 48 px round), the
+      name, the handle under it, `signed_in_with` ("Signed in with your
+      phone" / "a browser's cookies" / "a cookies.txt"), the phone's note
+      on age-restricted videos, and "Sign out" (`YOUTUBE_SIGN_OUT_URL` →
+      `DELETE /youtube/auth`, `sign_out_route`). An OAuth sign-in's account
+      is shown when the account menu answers the token (else "Signed in to
+      YouTube").
+- [x] `NeedsReconnect` banner in the app shell, linking to the sign-in section
+    - PROOF: `ui/src/youtube.rs` `youtube_reconnect_banner` (in the sidebar
+      under the connection's status, `ui/src/lib.rs` `sidebar_navigation`;
+      hidden and roomless while `OK`): "YouTube needs you to sign in
+      again", `ReconnectReason::message()`, and "Sign in to YouTube" →
+      `YOUTUBE_SIGN_IN_PAGE_URL` (`/settings/youtube/sign-in`, a page with
+      the section alone, `sign_in_page_route`). Its state
+      (`ui::state::State::youtube_reconnect`, set by `convert_state`) comes
+      from `native/src/youtube.rs`: the `YOUTUBE_AUTH_HEALTH` websocket
+      event for the profile in use (`handle_ws_message`, registered in
+      `init_app_state`), `refresh_health` when the connection is ready
+      (`events.rs`), and every section load (each answer carries the banner
+      fragment). The section shows the same notice (`reconnect_notice`) and
+      offers the ways in again.
+    - Deviation: the banner first floated over the page, but it covered the
+      page it leads to; the sidebar shows it on every page without
+      covering any.
+- [x] QR rendering: add a workspace QR crate (latest version,
       `default-features = false`) and render as an image or SVG through
       hyperchad
-- [ ] Screenshot baselines for each state (signed out, waiting for the phone,
+    - PROOF: `qrcode = { version = "0.15.0", default-features = false }`
+      (latest on crates.io, 2026-11-19) in the workspace `Cargo.toml`;
+      `moosicbox_app_native_ui` opts into `svg` under its `youtube`
+      feature. `youtube::qr_code_svg` (level M, quiet zone, 8 px modules,
+      black on white), served as `image/svg+xml` by
+      `qr_code_route` (`YOUTUBE_QR_CODE_URL?text=…`) and shown with
+      `image src=(qr_code_url(url))`. Fixed on the way: egui's app image
+      routes lost their URL's query (`hyperchad_renderer_egui`
+      `feedback.rs` `load_router_resource` now uses
+      `RouteRequest::from_path`; test
+      `raw_asset_routes_get_the_query_of_their_url`).
+- [x] Screenshot baselines for each state (signed out, waiting for the phone,
       detected browsers, signed in, needs reconnect), committed inside the Nix
       shell
+    - PROOF: `packages/hyperchad/renderer/egui/scripts/scenarios/`
+      `seeded-youtube-settings` (`signed-out`, `youtube-yt-dlp`,
+      `advanced`), `seeded-youtube-phone-sign-in` (`waiting-for-phone`: the
+      QR code and `MBX-QRS-TUVW`), `seeded-youtube-browsers`
+      (`detected-browsers`, then `signed-in` after the one-click button: the
+      stand-in account's avatar, name, handle, method, Sign out),
+      `seeded-youtube-reconnect` (`banner` on the home page, then
+      `needs-reconnect` on the page it leads to). Baselines under
+      `baselines/seeded-youtube-*/` (git LFS, committed with `nix develop
+      -c git commit`). The stand-ins: `fake_youtube.py` (account menu by the
+      jar's `SAPISID`, the OAuth device flow, `write_fake_browsers`, the
+      stand-in yt-dlp exporting their cookies), `seeded_server.py`
+      (`YOUTUBE_OAUTH_URL`, a scenario's `youtube_sign_in:
+      "revoked-cookies"`), `profiles.rs` `OAUTH_URL_ENV`
+      (`YOUTUBE_OAUTH_URL`) and the server's browser detection asking the
+      same `InnerTube` URL as the providers.
+    - Fixed on the way (renderer bugs the scenarios found):
+      `hyperchad_transformer` `layout/calc.rs` panicked on justified
+      content whose children are all out of the flow (test
+      `justify_content_with_only_out_of_flow_children_lays_out`); egui
+      didn't lay a `details` out again when toggled (`widgets/dispatch.rs`,
+      test `toggling_a_disclosure_asks_for_a_new_layout`); and the music
+      services section kept its load trigger around its answer, so egui
+      loaded it again when anything inside changed, dropping the browsers a
+      search found (`settings.rs` `music_api_settings_loader`, the answer
+      now replaces the loader).
 
 #### Phase 17 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Screenshot tests pass
+- [x] `cargo fmt`
+    - PROOF: `cargo fmt --all -- --check` passes.
+- [x] `cargo clippy --all-targets -- -D warnings`
+    - PROOF: passes workspace-wide inside `nix develop`; also
+      `moosicbox_youtube` with `--no-default-features` and each of `db`,
+      `db,ytdlp`, `detect`, `api`, and `--all-features`;
+      `moosicbox_app_native_ui` with and without default features;
+      `moosicbox_app_native` without `youtube`, with `youtube` but not
+      `youtube-detect`, and with its defaults; `hyperchad_renderer_egui`
+      with `feedback`. Tauri: `cargo check -p moosicbox_app` in
+      `nix develop .#tauri-hyperchad-vanilla-js` passes.
+- [x] Tests pass for the touched packages
+    - PROOF: `moosicbox_youtube` (172 unit; `youtube_auth` 19, +3: a phone
+      sign-in in any mode switching to OAuth once approved, a denied one
+      saying why until the next sign-in, the account asked once per
+      sign-in and retried after a failure; `youtube_api` 17, +2: the
+      account and the phone sign-in in the auth state over a local
+      stand-in, `YOUTUBE_OAUTH_URL`; the rest as in Phase 15),
+      `moosicbox_youtube_models` 66 (+2), `moosicbox_api_auth` 73 (+1),
+      `moosicbox_app_native_ui` 277 (+8 YouTube UI: layout order, Advanced,
+      the account card, reconnect, waiting and failed phone sign-ins, QR
+      codes, the banner; +1 settings: YouTube's sign-in left out of its
+      music service) and `egui_layout` 4 (snapshots re-blessed for the
+      banner slot and the music services loader), `moosicbox_app_native`
+      lib 61, `youtube_settings` 21 (+4: phone sign-in waiting/approved/
+      sign out, expired/failed, the QR route, the banner following the
+      health), `bmux_settings`/`bmux_actual_app`/`bmux_background` with
+      `bmux`, `hyperchad_renderer_egui` 293 (+2), `hyperchad_transformer`
+      (`layout`) 537 (+1). Each run on its own, `LD_LIBRARY_PATH` unset.
+- [x] Screenshot tests pass
+    - PROOF: `run-visual-suite 'seeded-youtube-*' seeded-settings
+      settings-disconnected` (run `p17-verify`, after blessing): all 9
+      pass, the new baselines matching on the rerun. Python contract tests
+      (`test_*.py`, 64) pass in `nix develop .#egui-visual-test`.
 - [ ] Manual (needs the user): sign in by phone; sign in by detected browser
+      Not done: it needs a real Google account approving a code on a phone,
+      and a browser signed in to YouTube on this machine (none is: Phase 15).
+      In the app: Settings → YouTube → "Sign in with your phone", scan the
+      QR code and approve; and "Find signed-in browsers" → "Use … from …".
 
 ## Future Work (out of scope)
 
