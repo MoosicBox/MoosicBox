@@ -35,6 +35,7 @@ use thiserror::Error;
 use crate::models::{
     AudioZoneWithSessionsPayload, ConnectionIdPayload, ConnectionsPayload, DownloadEventPayload,
     InboundPayload, OutboundPayload, ScanEventPayload, SessionUpdatedPayload, SessionsPayload,
+    YoutubeAuthHealthPayload,
 };
 
 /// Response for websocket operations.
@@ -644,6 +645,43 @@ pub async fn send_scan_event<ProgressEvent: Serialize + Send>(
     Ok(())
 }
 
+/// Broadcasts that a profile's `YouTube` sign-in started or stopped working
+/// (`YOUTUBE_AUTH_HEALTH`) to every websocket client: each shows it for the
+/// profile it names.
+///
+/// # Errors
+///
+/// * If the `OutboundPayload::YoutubeAuthHealth` fails to serialize
+/// * If the ws message fails to broadcast
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// # use moosicbox_ws::{send_youtube_auth_health_event, WebsocketSender};
+/// # async fn demo(sender: &impl WebsocketSender) -> Result<(), moosicbox_ws::WebsocketSendError> {
+/// send_youtube_auth_health_event(
+///     sender,
+///     serde_json::json!({"profile": "master", "health": {"state": "OK"}}),
+/// )
+/// .await
+/// # }
+/// ```
+pub async fn send_youtube_auth_health_event<Event: Serialize + Send>(
+    sender: &impl WebsocketSender,
+    event: Event,
+) -> Result<(), WebsocketSendError> {
+    let message = serde_json::to_value(OutboundPayload::YoutubeAuthHealth(
+        YoutubeAuthHealthPayload {
+            payload: serde_json::to_value(event)?,
+        },
+    ))?
+    .to_string();
+
+    sender.send_all(&message).await?;
+
+    Ok(())
+}
+
 /// Errors that can occur when updating a session.
 #[derive(Debug, Error)]
 pub enum UpdateSessionError {
@@ -1122,6 +1160,7 @@ mod tests {
     struct RecordingMockSender {
         send_called: AtomicBool,
         send_all_called: AtomicBool,
+        sent_to_all: std::sync::Mutex<Vec<String>>,
         send_all_except_called: AtomicBool,
         fail_on_send: bool,
         fail_on_send_all: bool,
@@ -1133,6 +1172,7 @@ mod tests {
             Self {
                 send_called: AtomicBool::new(false),
                 send_all_called: AtomicBool::new(false),
+                sent_to_all: std::sync::Mutex::new(vec![]),
                 send_all_except_called: AtomicBool::new(false),
                 fail_on_send: false,
                 fail_on_send_all: false,
@@ -1162,8 +1202,9 @@ mod tests {
             }
         }
 
-        async fn send_all(&self, _data: &str) -> Result<(), WebsocketSendError> {
+        async fn send_all(&self, data: &str) -> Result<(), WebsocketSendError> {
             self.send_all_called.store(true, Ordering::SeqCst);
+            self.sent_to_all.lock().unwrap().push(data.to_string());
             if self.fail_on_send_all {
                 Err(WebsocketSendError::Unknown("send_all failed".to_string()))
             } else {
@@ -1249,6 +1290,42 @@ mod tests {
             WebsocketSendError::Unknown(msg) => assert_eq!(msg, "send_all_except failed"),
             _ => panic!("Expected Unknown error variant"),
         }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_send_youtube_auth_health_event_broadcasts_to_everyone() {
+        let sender = RecordingMockSender::new();
+        let event = serde_json::json!({
+            "profile": "master",
+            "health": {"state": "NEEDS_RECONNECT", "reason": "SIGNED_OUT", "since": 5},
+        });
+
+        send_youtube_auth_health_event(&sender, event.clone())
+            .await
+            .unwrap();
+
+        assert!(!sender.send_all_except_called.load(Ordering::SeqCst));
+        let sent = sender.sent_to_all.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        let message: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
+        assert_eq!(
+            message,
+            serde_json::json!({"type": "YOUTUBE_AUTH_HEALTH", "payload": event})
+        );
+        assert!(matches!(
+            serde_json::from_str::<OutboundPayload>(&sent[0]).unwrap(),
+            OutboundPayload::YoutubeAuthHealth(_)
+        ));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_send_youtube_auth_health_event_propagates_send_all_error() {
+        let sender = RecordingMockSender::new().with_send_all_failing();
+
+        let result =
+            send_youtube_auth_health_event(&sender, serde_json::json!({"profile": "p"})).await;
+
+        assert!(matches!(result, Err(WebsocketSendError::Unknown(_))));
     }
 
     #[test_log::test(switchy_async::test)]

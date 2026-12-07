@@ -71,6 +71,8 @@ pub enum OutboundPayload {
     DownloadEvent(DownloadEventPayload),
     /// Scan progress event notification.
     ScanEvent(ScanEventPayload),
+    /// A profile's `YouTube` sign-in started or stopped working.
+    YoutubeAuthHealth(YoutubeAuthHealthPayload),
     /// List of connections.
     Connections(ConnectionsPayload),
     /// Seek position update.
@@ -189,6 +191,15 @@ pub struct DownloadEventPayload {
 #[serde(rename_all = "camelCase")]
 pub struct ScanEventPayload {
     /// Scan event data as a JSON value.
+    pub payload: Value,
+}
+
+/// Payload for `YouTube` sign-in health notifications.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct YoutubeAuthHealthPayload {
+    /// The profile and its sign-in health
+    /// (`moosicbox_youtube_models::health::AuthHealthEvent`) as JSON.
     pub payload: Value,
 }
 
