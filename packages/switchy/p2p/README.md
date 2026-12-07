@@ -107,7 +107,9 @@ many concurrent streams, reset and stop codes, close codes and reasons,
 endpoint close, routes and datagrams. The simulator runs the suite directly,
 through a relay, and over a lossy, duplicating, reordering network, plus its
 own tests of loss, partitions, relay fallback and upgrade, throttling, crashes
-and determinism.
+and determinism. The iroh backend runs it over local endpoint pairs (with
+`iroh` and `test-utils`, without `simulator`, since the suite runs on
+`switchy_async`'s selected runtime and iroh needs Tokio).
 
 ## Installation
 

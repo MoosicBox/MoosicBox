@@ -17,3 +17,15 @@ streams and datagrams over it.
 - `simulator`: deterministic tasks, timers, randomness and sockets for the
   switchy simulator.
 - `test-utils`: `testing::pipe_pair`, in-memory pipes for tests.
+- `tokio`: run on Tokio (through `switchy_async`).
+
+Backends in this crate: `P2pBackend` (any `switchy_p2p` endpoint, such as the
+iroh or simulated one) and, with `tcp`, `TcpBackend`.
+
+## Tests
+
+The tests run on the switchy simulator: links over an in-memory backend
+(route switching, draining, failover, redial, throttling), the pipe upgrade
+and multiplexer, and links across real backends in one simulation (the
+`switchy_p2p` simulator endpoint, TCP pipes, and both at once, with routes
+healed, slowed and partitioned).

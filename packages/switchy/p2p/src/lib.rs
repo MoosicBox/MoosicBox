@@ -15,7 +15,7 @@
 //!   simulated network of switchy simulations (`switchy_network`), with
 //!   relays, partitions, loss and crashes, for testing code built on this
 //!   contract.
-//! * `test-utils`: [`conformance`], the test suite every backend passes,
+//! * `test-utils`: `conformance`, the test suite every backend passes,
 //!   generic over any [`Endpoint`].
 //! * `iroh`: `iroh`, the iroh peer-to-peer backend (runs on Tokio).
 //! * `iroh-test-relay`: local iroh relay servers for tests.

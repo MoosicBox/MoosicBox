@@ -24,7 +24,7 @@
 //! relay); the connection then uses the direct route whenever the peer
 //! answers on it, and falls back to a relay when the direct route goes quiet
 //! (a partition, say). Routes not in use are probed every
-//! [`PROBE_INTERVAL`](conn::PROBE_INTERVAL), so a connection that started
+//! [`PROBE_INTERVAL`], so a connection that started
 //! relayed upgrades to direct once the two nodes can reach each other, as
 //! hole punching would. [`Connection::routes`] reports every route heard
 //! from, with its counters.
