@@ -15,6 +15,11 @@
 //! * `POST /auth/cookies`: signs in with an uploaded `cookies.txt` (the body)
 //! * `PUT /auth/browser-cookies`: reads cookies from a local browser profile
 //!   (only from a request on the server's own machine)
+//! * `GET /auth/detected-browsers`: the browser profiles on the server's
+//!   machine and whether each is signed in to `YouTube`
+//!   ([`DetectedBrowser`]; only from a request on that machine)
+//! * `POST /auth/use-browser`: signs in with one of them (what
+//!   `PUT /auth/browser-cookies` does; only from that machine)
 //! * `PUT /auth/po-token`: sets (or clears) the PO-token setting
 //! * `DELETE /auth`: signs out (clears the auth mode, cookies, and OAuth
 //!   tokens)
@@ -47,6 +52,7 @@ use actix_web::{
 use moosicbox_profiles::api::ProfileName;
 use moosicbox_youtube_models::{
     config::{YoutubeConfig, YoutubeConfigError, YoutubeConfigLayer},
+    detect::DetectedBrowser,
     extract::ExtractorStatus,
     status::{
         AuthStatus, ProvisioningStatus, SetAuthModeRequest, SetBrowserCookiesRequest,
@@ -64,6 +70,7 @@ use crate::{
     db::{
         GetYoutubeConfigError, SaveYoutubeConfigError, get_youtube_config, save_youtube_settings,
     },
+    detect::BrowserDetector,
     extract::{
         StreamCache, StreamExtractor as _,
         ytdlp::{
@@ -88,23 +95,33 @@ pub struct YoutubeApiState {
     auths: YoutubeAuths,
     stream_cache: Option<Arc<StreamCache>>,
     video_apis: YoutubeVideoApis,
+    browser_detector: BrowserDetector,
     allow_remote_browser_cookies: bool,
 }
 
 impl YoutubeApiState {
-    /// State using `provisioner` for yt-dlp (and for reading browser
-    /// cookies), with no config-file settings, no secret key, and the TV
-    /// client for OAuth.
+    /// State using `provisioner` for yt-dlp (and for reading and detecting
+    /// browser cookies), with no config-file settings, no secret key, and
+    /// the TV client for OAuth.
     #[must_use]
     pub fn new(provisioner: Arc<YtDlpProvisioner>) -> Self {
         let options = YoutubeProfiles::default_options(&provisioner);
         Self {
+            browser_detector: BrowserDetector::with_provisioner(provisioner.clone()),
             provisioner,
             auths: YoutubeAuths::new(options),
             stream_cache: None,
             video_apis: YoutubeVideoApis::new(),
             allow_remote_browser_cookies: false,
         }
+    }
+
+    /// This state finding the server's browsers with `detector` (by
+    /// default the user's browsers, read with the profile's yt-dlp).
+    #[must_use]
+    pub fn with_browser_detector(mut self, detector: BrowserDetector) -> Self {
+        self.browser_detector = detector;
+        self
     }
 
     /// This state with the config file's `services.youtube` settings, the
@@ -143,9 +160,10 @@ impl YoutubeApiState {
         self
     }
 
-    /// Whether `PUT /auth/browser-cookies` is taken from other machines too.
-    /// Off by default: the browser is the server's, so only a request from
-    /// the server's own machine (a loopback address) may pick it.
+    /// Whether `PUT /auth/browser-cookies`, `GET /auth/detected-browsers`,
+    /// and `POST /auth/use-browser` are taken from other machines too. Off
+    /// by default: the browsers are the server's, so only a request from
+    /// the server's own machine (a loopback address) may list or pick them.
     #[must_use]
     pub const fn allow_remote_browser_cookies(mut self, allow: bool) -> Self {
         self.allow_remote_browser_cookies = allow;
@@ -212,10 +230,10 @@ pub enum YoutubeApiError {
     /// Signing in or out, or an auth setting, failed
     #[error(transparent)]
     Auth(#[from] YoutubeAuthError),
-    /// Browser cookies were asked for from another machine than the
+    /// The server's browsers were asked for from another machine than the
     /// server's
     #[error(
-        "Cookies from a browser can only be set from the server's own machine: \
+        "The server's browsers can only be listed or used from the server's own machine: \
          the browser must be on the machine the server runs on"
     )]
     NotLocal,
@@ -572,6 +590,30 @@ pub async fn set_browser_cookies(
         .await?)
 }
 
+/// The browser profiles on the server's machine and whether each is signed
+/// in to `YouTube`, read with `profile`'s yt-dlp. `local` says whether the
+/// request came from that machine.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::NotLocal`] if it didn't (and remote requests aren't
+///   allowed)
+/// * [`YoutubeApiError::Auth`] if the profile's sign-in can't be made
+/// * [`YoutubeApiError::Read`] if the stored settings can't be read
+/// * [`YoutubeApiError::InvalidConfig`] if the merged settings are invalid
+pub async fn detected_browsers(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+    local: bool,
+) -> Result<Vec<DetectedBrowser>, YoutubeApiError> {
+    if !local && !state.allow_remote_browser_cookies {
+        return Err(YoutubeApiError::NotLocal);
+    }
+    let (config, _) = profile_config(state, profile, db).await?;
+    Ok(state.browser_detector.detect(&config.ytdlp).await)
+}
+
 /// Sets (or, with `None`, clears) `profile`'s PO-token setting.
 ///
 /// # Errors
@@ -712,6 +754,8 @@ pub fn bind_services<
         .service(set_auth_mode_endpoint)
         .service(upload_cookies_endpoint)
         .service(set_browser_cookies_endpoint)
+        .service(detected_browsers_endpoint)
+        .service(use_browser_endpoint)
         .service(set_po_token_endpoint)
         .service(logout_endpoint)
         .service(sync_status_endpoint)
@@ -733,6 +777,8 @@ pub fn bind_services<
         set_auth_mode_endpoint,
         upload_cookies_endpoint,
         set_browser_cookies_endpoint,
+        detected_browsers_endpoint,
+        use_browser_endpoint,
         set_po_token_endpoint,
         logout_endpoint,
         sync_status_endpoint,
@@ -755,6 +801,11 @@ pub fn bind_services<
         moosicbox_youtube_models::health::AuthHealth,
         moosicbox_youtube_models::health::ReconnectReason,
         moosicbox_youtube_models::health::AuthHealthEvent,
+        DetectedBrowser,
+        moosicbox_youtube_models::detect::BrowserLogin,
+        moosicbox_youtube_models::detect::SignedOutReason,
+        moosicbox_youtube_models::detect::UnreadableReason,
+        moosicbox_youtube_models::innertube::YoutubeAccount,
         moosicbox_youtube_models::ytdlp::ManagedInstall,
         moosicbox_youtube_models::ytdlp::ReleaseChannel,
         SyncStatus,
@@ -1028,6 +1079,81 @@ pub async fn upload_cookies_endpoint(
 ///
 /// * Whatever [`set_browser_cookies`] fails with
 pub async fn set_browser_cookies_endpoint(
+    local: LocalRequest,
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+    request: Json<SetBrowserCookiesRequest>,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(
+        set_browser_cookies(
+            &state,
+            &profile.0,
+            &db,
+            request.into_inner().browser,
+            local.0,
+        )
+        .await?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        get,
+        path = "/auth/detected-browsers",
+        description = "The browser profiles on the server's machine and whether each is signed in to YouTube (only from that machine)",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (status = 200, description = "The browser profiles: signed in (with the account when YouTube names it), signed out, or unreadable with the reason", body = Vec<DetectedBrowser>),
+            (status = 403, description = "The request isn't from the server's machine"),
+        )
+    )
+)]
+#[route("/auth/detected-browsers", method = "GET")]
+/// `GET /auth/detected-browsers`: [`detected_browsers`].
+///
+/// # Errors
+///
+/// * Whatever [`detected_browsers`] fails with
+pub async fn detected_browsers_endpoint(
+    local: LocalRequest,
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+) -> Result<Json<Vec<DetectedBrowser>>> {
+    Ok(Json(
+        detected_browsers(&state, &profile.0, &db, local.0).await?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        post,
+        path = "/auth/use-browser",
+        description = "Sign in with a browser profile GET /auth/detected-browsers found on the server's machine: yt-dlp reads it each time its cookies are needed (only from that machine)",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        request_body = SetBrowserCookiesRequest,
+        responses(
+            (status = 200, description = "Signed in", body = AuthStatus),
+            (status = 400, description = "yt-dlp doesn't support the browser, can't read it, or its cookies don't sign in"),
+            (status = 403, description = "The request isn't from the server's machine"),
+        )
+    )
+)]
+#[route("/auth/use-browser", method = "POST")]
+/// `POST /auth/use-browser`: [`set_browser_cookies`] with the body's
+/// browser (one `GET /auth/detected-browsers` listed).
+///
+/// # Errors
+///
+/// * Whatever [`set_browser_cookies`] fails with
+pub async fn use_browser_endpoint(
     local: LocalRequest,
     state: web::Data<YoutubeApiState>,
     profile: ProfileName,
@@ -1336,6 +1462,8 @@ mod tests {
             ("/auth/mode", "put"),
             ("/auth/cookies", "post"),
             ("/auth/browser-cookies", "put"),
+            ("/auth/detected-browsers", "get"),
+            ("/auth/use-browser", "post"),
             ("/auth/po-token", "put"),
         ] {
             assert!(
@@ -1355,6 +1483,11 @@ mod tests {
             "AuthHealth",
             "ReconnectReason",
             "AuthHealthEvent",
+            "DetectedBrowser",
+            "BrowserLogin",
+            "SignedOutReason",
+            "UnreadableReason",
+            "YoutubeAccount",
         ] {
             assert!(
                 api["components"]["schemas"].get(schema).is_some(),

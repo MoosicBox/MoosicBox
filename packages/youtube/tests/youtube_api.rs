@@ -1,8 +1,8 @@
 //! The `/youtube` endpoints over actix: the status (extractor, provisioning,
 //! auth, the stream cache's outdated flag), getting, setting, clearing, and
 //! updating the yt-dlp provisioning against a fake release server, and the
-//! auth endpoints (cookie upload, modes, browser cookies from the server's
-//! machine only, the PO token, sign-out), and the account sync endpoints
+//! auth endpoints (cookie upload, modes, browser cookies and detected
+//! browsers from the server's machine only, the PO token, sign-out), and the account sync endpoints
 //! over a provider on a fake `InnerTube`, with the settings in a sqlite
 //! profile database. The "binaries" are shell
 //! scripts, so this is Unix only.
@@ -26,6 +26,7 @@ use moosicbox_api_auth::AuthState;
 use moosicbox_youtube::{
     api::{YoutubeApiState, bind_services},
     db::{get_youtube_settings, save_youtube_oauth_tokens, save_youtube_settings},
+    detect::{BrowserDetector, BrowserDirs},
     extract::{
         ExtractContext, ExtractError, StreamCache, StreamExtractor,
         ytdlp::provision::{
@@ -896,6 +897,141 @@ async fn browser_cookies_are_only_set_from_the_servers_machine() {
     let open = state.clone().allow_remote_browser_cookies(true);
     let (status, body) = setup.call(&open, put("firefox", Some(remote))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A stand-in yt-dlp reading two browsers: a signed-in Firefox profile,
+/// and a Chromium one whose cookies it can't decrypt.
+fn detect_script() -> Vec<u8> {
+    b"#!/bin/sh\n\
+      if [ \"$1\" = \"--version\" ]; then echo 2026.11.23; exit 0; fi\n\
+      out=''; browser=''; prev=''\n\
+      for arg in \"$@\"; do\n\
+        [ \"$prev\" = \"--cookies\" ] && out=\"$arg\"\n\
+        [ \"$prev\" = \"--cookies-from-browser\" ] && browser=\"$arg\"\n\
+        prev=\"$arg\"\n\
+      done\n\
+      case \"$browser\" in\n\
+        firefox:*)\n\
+          echo \"Extracted 3 cookies from firefox\"\n\
+          printf '# Netscape HTTP Cookie File\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t1900000000\\tSAPISID\\tsecret-sapisid\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t1900000000\\t__Secure-1PSID\\tsecret-psid\\n.bank.example\\tTRUE\\t/\\tTRUE\\t1900000000\\tsession\\tsecret-bank\\n' > \"$out\" ;;\n\
+        chromium:*)\n\
+          echo 'WARNING: cannot decrypt v11 cookies: no key found' >&2\n\
+          echo \"Extracted 0 cookies from chromium (12 could not be decrypted)\"\n\
+          printf '# Netscape HTTP Cookie File\\n' > \"$out\" ;;\n\
+        *) echo \"ERROR: could not find $browser cookies database\" >&2; exit 1 ;;\n\
+      esac\n\
+      echo 'yt-dlp: error: You must provide at least one URL.' >&2\n\
+      exit 2\n"
+        .to_vec()
+}
+
+#[actix_web::test]
+async fn detected_browsers_are_listed_and_used_only_from_the_servers_machine() {
+    let setup = Setup::new("youtube-api-detect").await;
+    let path = write_script(setup.dir.path(), "detect-yt-dlp", &detect_script());
+    let home = tempfile::tempdir().unwrap();
+    let firefox = home.path().join(".mozilla/firefox/abc.default");
+    std::fs::create_dir_all(&firefox).unwrap();
+    std::fs::write(firefox.join("cookies.sqlite"), b"").unwrap();
+    let chromium = home.path().join(".config/chromium/Default");
+    std::fs::create_dir_all(&chromium).unwrap();
+    std::fs::write(chromium.join("Cookies"), b"").unwrap();
+    let state = YoutubeApiState::new(setup.provisioner.clone())
+        .with_file_layer(Some(YoutubeConfigLayer {
+            ytdlp: Some(YtDlpProvisioning::Path { path }),
+            ..YoutubeConfigLayer::default()
+        }))
+        .with_browser_detector(
+            BrowserDetector::with_provisioner(setup.provisioner.clone())
+                .with_dirs(Some(BrowserDirs::linux(home.path())))
+                .with_account_lookup(None),
+        );
+    let local: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let remote: std::net::SocketAddr = "192.168.1.20:50000".parse().unwrap();
+    let list = |peer: std::net::SocketAddr| {
+        test::TestRequest::get()
+            .uri("/youtube/auth/detected-browsers")
+            .peer_addr(peer)
+    };
+    let firefox_browser = format!("firefox:{}", firefox.display());
+    let open = |browser: &str, peer: std::net::SocketAddr| {
+        test::TestRequest::post()
+            .uri("/youtube/auth/use-browser")
+            .set_json(json!({"browser": browser}))
+            .peer_addr(peer)
+    };
+
+    // From another machine, or relayed by the tunnel: refused
+    let (status, body) = setup.call(&state, list(remote)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("server's own machine"),
+        "{body}"
+    );
+    let (status, _) = setup
+        .call(
+            &state,
+            list(local).insert_header(("user-agent", "MOOSICBOX_TUNNEL")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = setup.call(&state, open(&firefox_browser, remote)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // From the server's machine: every profile, signed in or not
+    let (status, body) = setup.call(&state, list(local)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!([
+            {
+                "browser": firefox_browser,
+                "browserName": "Firefox",
+                "profileName": "abc.default",
+                "login": {"state": "SIGNED_IN", "account": null},
+            },
+            {
+                "browser": "chromium:Default",
+                "browserName": "Chromium",
+                "profileName": "Default",
+                "login": {
+                    "state": "UNREADABLE",
+                    "reason": "NO_KEY",
+                    "message": "12 of its cookies couldn't be decrypted; cannot decrypt v11 cookies: no key found",
+                },
+            },
+        ])
+    );
+    assert!(!body.to_string().contains("secret"), "{body}");
+
+    // A profile that isn't signed in can't be used
+    let (status, body) = setup.call(&state, open("chromium:Default", local)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        get_youtube_settings(&setup.db, None).await.unwrap().cookies,
+        None
+    );
+
+    // The signed-in one signs the profile in: yt-dlp reads it each time
+    let (status, body) = setup.call(&state, open(&firefox_browser, local)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "BROWSER_COOKIES");
+    assert_eq!(body["cookies"], "BROWSER");
+    assert_eq!(
+        get_youtube_settings(&setup.db, None).await.unwrap().cookies,
+        Some(CookieSource::Browser {
+            browser: firefox_browser.parse().unwrap(),
+        })
+    );
+
+    // A server that allows it takes remote requests too
+    let open_state = state.clone().allow_remote_browser_cookies(true);
+    let (status, body) = setup.call(&open_state, list(remote)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body.as_array().unwrap().len(), 2);
 }
 
 #[actix_web::test]

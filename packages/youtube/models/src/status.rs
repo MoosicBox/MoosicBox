@@ -198,8 +198,12 @@ pub struct SetAuthModeRequest {
     pub mode: Option<AuthMode>,
 }
 
-/// The body of `PUT /youtube/auth/browser-cookies`: the browser profile yt-dlp
-/// reads cookies from, in its `BROWSER[+KEYRING][:PROFILE][::CONTAINER]` form.
+/// The body of `PUT /youtube/auth/browser-cookies` and
+/// `POST /youtube/auth/use-browser`.
+///
+/// It names the browser profile yt-dlp reads cookies from, in its
+/// `BROWSER[+KEYRING][:PROFILE][::CONTAINER]` form (like a detected
+/// browser's `browser`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
