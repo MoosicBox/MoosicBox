@@ -17,6 +17,7 @@ examples = false
 actix-web              = { workspace = true }
 moosicbox_api_auth     = { workspace = true }
 moosicbox_media_api    = { workspace = true, features = ["api"] }
+moosicbox_media_models = { workspace = true }
 moosicbox_music_models = { workspace = true, features = ["api"] }
 moosicbox_paging       = { workspace = true }
 moosicbox_video_api    = { workspace = true }
@@ -27,8 +28,9 @@ log   = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 
 [dev-dependencies]
-moosicbox_media_api = { workspace = true, features = ["api", "test-utils"] }
-pretty_assertions   = { workspace = true }
+moosicbox_media_api        = { workspace = true, features = ["api", "test-utils"] }
+moosicbox_music_api_models = { workspace = true }
+pretty_assertions          = { workspace = true }
 serde_json          = { workspace = true, features = ["std"] }
 test-log            = { workspace = true }
 
@@ -38,6 +40,7 @@ default = ["openapi"]
 fail-on-warnings = [
     "moosicbox_api_auth/fail-on-warnings",
     "moosicbox_media_api/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_video_api/fail-on-warnings",
@@ -47,6 +50,7 @@ fail-on-warnings = [
 openapi = [
     "dep:utoipa",
     "moosicbox_media_api/openapi",
+    "moosicbox_media_models/openapi",
     "moosicbox_music_models/openapi",
     "moosicbox_paging/openapi",
     "moosicbox_video_api/openapi",

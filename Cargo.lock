@@ -12762,6 +12762,8 @@ dependencies = [
  "log 0.4.34",
  "moosicbox_api_auth",
  "moosicbox_media_api",
+ "moosicbox_media_models",
+ "moosicbox_music_api_models",
  "moosicbox_music_models",
  "moosicbox_paging",
  "moosicbox_video_api",

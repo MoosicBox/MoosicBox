@@ -6,6 +6,10 @@ use moosicbox_media_api::{
     MediaApis,
     test_utils::{FakeMusicApi, FakeVideoApi},
 };
+use moosicbox_media_models::{
+    AudioCodec, AudioStreamInfo, ContainerFormat, MediaRef, StreamFormat,
+};
+use moosicbox_music_api_models::MediaStreamSource;
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_video_models::{Channel, ChannelRef, Video, VideoPlaylist, VideoSource};
 use pretty_assertions::assert_eq;
@@ -369,4 +373,64 @@ async fn an_unknown_profile_is_a_bad_request() {
     .await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[actix_web::test]
+async fn a_videos_stream_format_is_the_one_it_plays_from() {
+    let profile = "video-api-api-stream-format";
+    let opus =
+        StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus).with_audio(AudioStreamInfo {
+            codec: AudioCodec::Opus,
+            sample_rate: Some(48_000),
+            channels: Some(2),
+            bit_depth: None,
+            bitrate: Some(160_000),
+        });
+    let api = FakeVideoApi::new(source())
+        .with_videos(vec![video("v1", "UC1")])
+        .with_streams(
+            "v1",
+            vec![MediaStreamSource::RemoteUrl {
+                url: "https://example.com/v1".to_string(),
+                format: opus,
+                media: MediaRef::video(id("v1"), source()),
+                headers: None,
+                expires_at: None,
+            }],
+        );
+    moosicbox_media_api::profiles::PROFILES
+        .add(profile.to_string(), MediaApis::from_apis([], [api.boxed()]));
+
+    let (status, body) = get(
+        profile,
+        &format!(
+            "/video-api/video/stream-format?videoId=v1&apiSource={}",
+            source()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, serde_json::to_value(&opus).unwrap());
+
+    // A video with no playable stream has no format
+    let (status, body) = get(
+        profile,
+        &format!(
+            "/video-api/video/stream-format?videoId=nope&apiSource={}",
+            source()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // Nor does a source without videos
+    let (status, _) = get(
+        profile,
+        &format!(
+            "/video-api/video/stream-format?videoId=v1&apiSource={}",
+            music_source()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

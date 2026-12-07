@@ -9,7 +9,8 @@
 //! Every endpoint names its source with `apiSource` and asks that source's
 //! `VideoApi` (from the profile's `MediaApis`), whatever the source is:
 //!
-//! * `GET /video`, `GET /videos`, `POST /video`, `DELETE /video`
+//! * `GET /video`, `GET /videos`, `POST /video`, `DELETE /video`,
+//!   `GET /video/stream-format`
 //! * `GET /channel`, `GET /channels`, `POST /channel`, `DELETE /channel`,
 //!   `GET /channel/videos`, `GET /channel/playlists`
 //! * `GET /playlist`, `GET /playlists`, `POST /playlist`, `DELETE /playlist`,
@@ -28,10 +29,14 @@ use actix_web::{
     web::{self, Json},
 };
 use moosicbox_media_api::MediaApis;
+use moosicbox_media_models::{MediaQualityRequest, StreamFormat};
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
 use moosicbox_video_api::VideoApi;
-use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
+use moosicbox_video_models::{
+    VideoOrId,
+    api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
+};
 use serde::Deserialize;
 
 /// How many items a page holds when the request doesn't say.
@@ -46,6 +51,7 @@ pub fn bind_services<
 ) -> Scope<T> {
     scope
         .service(video_endpoint)
+        .service(video_stream_format_endpoint)
         .service(videos_endpoint)
         .service(add_video_endpoint)
         .service(remove_video_endpoint)
@@ -69,6 +75,7 @@ pub fn bind_services<
     tags((name = "VideoApi")),
     paths(
         video_endpoint,
+        video_stream_format_endpoint,
         videos_endpoint,
         add_video_endpoint,
         remove_video_endpoint,
@@ -84,7 +91,7 @@ pub fn bind_services<
         remove_playlist_endpoint,
         playlist_videos_endpoint,
     ),
-    components(schemas(ApiVideo, ApiChannel, ApiVideoPlaylist))
+    components(schemas(ApiVideo, ApiChannel, ApiVideoPlaylist, StreamFormat))
 )]
 pub struct Api;
 
@@ -257,6 +264,50 @@ pub async fn video_endpoint(
         .map_err(error)?
         .map(|video| Json(video.into()))
         .ok_or_else(|| ErrorNotFound(format!("Video '{id}' not found")))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
+        path = "/video/stream-format",
+        description = "Get the format of the stream a video plays from: its source's best audio, \
+            as the video is played when no quality is asked for",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("videoId" = String, Query, description = "The video's id"),
+            ("apiSource" = String, Query, description = "The video's source"),
+        ),
+        responses(
+            (status = 200, description = "The stream's format", body = StreamFormat),
+            (status = 404, description = "The video has no playable stream"),
+        )
+    )
+)]
+#[route("/video/stream-format", method = "GET")]
+/// Gets the format of the stream a video plays from, resolved at the
+/// default quality (its source's best audio, no video), as playback
+/// resolves it when no quality is asked for. A source that caches what it
+/// resolved answers a playing video's format without resolving it again.
+///
+/// # Errors
+///
+/// * 404 if the source has no video API, or the video has no playable stream
+/// * 400 if the id is invalid for the source
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn video_stream_format_endpoint(
+    query: web::Query<VideoQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<StreamFormat>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.video_id, &source, "videoId")?;
+
+    api.video_source(VideoOrId::from(id.clone()), MediaQualityRequest::default())
+        .await
+        .map_err(error)?
+        .map(|stream| Json(stream.format()))
+        .ok_or_else(|| ErrorNotFound(format!("Video '{id}' has no playable stream")))
 }
 
 #[cfg_attr(
