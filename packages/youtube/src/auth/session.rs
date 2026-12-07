@@ -123,22 +123,30 @@ fn jar_trouble(jar: &CookieJar, had_login_info: bool, now: u64) -> Option<Reconn
 }
 
 /// Writes `contents` over the cookie file `path`: a private (`0600`) file
-/// next to it, renamed over it.
+/// next to it, renamed over it. A symlinked cookie file stays a symlink: the
+/// file it points to is replaced. A temporary file left behind earlier is
+/// removed first, so the new one is created fresh (never through a link, and
+/// never keeping an old file's permissions).
 fn write_cookie_file(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".moosicbox-tmp");
     let temporary = path.with_file_name(name);
+    match std::fs::remove_file(&temporary) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let written = options.open(&temporary).and_then(|mut file| {
         file.write_all(contents.as_bytes())?;
         file.sync_all()
     });
-    match written.and_then(|()| std::fs::rename(&temporary, path)) {
+    match written.and_then(|()| std::fs::rename(&temporary, &path)) {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = std::fs::remove_file(&temporary);
@@ -589,5 +597,64 @@ mod tests {
 
         let missing = dir.path().join("missing").join("cookies.txt");
         assert!(write_cookie_file(&missing, "new").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_temporary_file_doesnt_leak_its_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cookies.txt");
+        std::fs::write(&path, "old").unwrap();
+        let stale = dir.path().join("cookies.txt.moosicbox-tmp");
+        std::fs::write(&stale, "stale").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_cookie_file(&path, "new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!stale.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_symlink_is_never_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cookies.txt");
+        std::fs::write(&path, "old").unwrap();
+        let elsewhere = dir.path().join("elsewhere.txt");
+        std::fs::write(&elsewhere, "untouched").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join("cookies.txt.moosicbox-tmp"))
+            .unwrap();
+
+        write_cookie_file(&path, "new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_cookie_file_stays_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real-cookies.txt");
+        std::fs::write(&target, "old").unwrap();
+        let link = dir.path().join("cookies.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_cookie_file(&link, "new").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
     }
 }

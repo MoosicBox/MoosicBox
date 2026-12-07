@@ -2126,7 +2126,11 @@ phases make signing in close to one click and keep the session alive.
       `db::save_youtube_rotated_cookies` (only the `cookies` column, sealed
       with the key) unless a new sign-in replaced it meanwhile; a cookie
       file is written back through a `0600` temporary file renamed over it
-      unless it changed meanwhile. Requests use the merged jar at once
+      unless it changed meanwhile (a stale temporary file is removed and the
+      new one created exclusively, so it never keeps an old file's mode or
+      writes through a link; a symlinked cookie file stays a link and its
+      target is replaced: `auth/session.rs` `write_cookie_file` and its
+      tests). Requests use the merged jar at once
       (`jar_of`/`source_jar` in `auth/mod.rs`). `YoutubeAuths::remove` and
       `save_rotated_cookies` (the server's shutdown, `packages/server/src/lib.rs`)
       save what is pending. The provider's stream cache keeps its entries
