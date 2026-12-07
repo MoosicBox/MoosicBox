@@ -42,14 +42,14 @@ use std::{
 
 use moosicbox_app_state::{AppStateError, UPNP_LISTENER_HANDLE};
 use moosicbox_mdns::scanner::service::Commander;
-use moosicbox_music_models::{ApiSource, api::ApiTrack, id::Id};
+use moosicbox_media_models::{ArtworkRef, Playable as _};
+use moosicbox_music_models::ApiSource;
 use moosicbox_player::{Playback, PlayerError};
 use moosicbox_session::models::{ApiSession, ApiUpdateSession, UpdateSession};
 use moosicbox_ws::models::{
     InboundPayload, OutboundPayload, SessionUpdatedPayload, UpdateSessionPayload,
 };
 use serde::{Deserialize, Serialize};
-use strum_macros::{AsRefStr, EnumString};
 use tauri::{AppHandle, Emitter, Manager as _};
 use tauri_plugin_fs::FsExt as _;
 use thiserror::Error;
@@ -155,7 +155,7 @@ async fn update_player_plugin_playlist(session: ApiSession) {
                 tracks: session
                     .playlist
                     .items
-                    .into_iter()
+                    .iter()
                     .map(|x| convert_item(x, &url, &query))
                     .collect::<Vec<_>>(),
             }),
@@ -165,33 +165,6 @@ async fn update_player_plugin_playlist(session: ApiSession) {
         }
         Err(e) => {
             log::error!("Failed to set state: {e:?}");
-        }
-    }
-}
-
-/// Track identifier that can reference tracks from different sources.
-#[derive(Copy, Debug, Serialize, Deserialize, EnumString, AsRefStr, PartialEq, Eq, Clone)]
-#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
-#[serde(untagged)]
-pub enum TrackId {
-    /// A track from the local library.
-    Library(u64),
-    /// A track from the Tidal service.
-    #[cfg(feature = "tidal")]
-    Tidal(u64),
-    /// A track from the Qobuz service.
-    #[cfg(feature = "qobuz")]
-    Qobuz(u64),
-}
-
-impl From<TrackId> for Id {
-    fn from(value: TrackId) -> Self {
-        match value {
-            TrackId::Library(id) => Self::Number(id),
-            #[cfg(feature = "tidal")]
-            TrackId::Tidal(id) => Self::Number(id),
-            #[cfg(feature = "qobuz")]
-            TrackId::Qobuz(id) => Self::Number(id),
         }
     }
 }
@@ -267,7 +240,7 @@ async fn propagate_state_to_plugin(update: ApiUpdateSession) {
                     tracks: x
                         .items
                         .iter()
-                        .map(|x| convert_item(x.clone(), &url, &query))
+                        .map(|x| convert_item(x, &url, &query))
                         .collect::<Vec<_>>(),
                 }),
         }) {
@@ -285,58 +258,49 @@ fn album_cover_url(album_id: &str, source: &ApiSource, url: &str, query: &str) -
     format!("{url}/files/albums/{album_id}/300x300?source={source}{query}")
 }
 
-/// The player plugin's (the OS media session's) entry for a queued item: a track
-/// with its album cover, or a video with its channel as the artist and its
-/// thumbnail as the cover.
+/// The player plugin's (the OS media session's) entry for a queued item, read
+/// through [`Playable`]: its title, its subtitle as the artist (a track's
+/// artist, a video's channel) and its artwork as the cover (a track's album
+/// cover from the server, a video's thumbnail). A track also has its album
+/// and number.
+///
+/// The entry's id is the item's [`MediaRef`](moosicbox_media_models::MediaRef)
+/// key (`TRACK:LOCAL:17`, `VIDEO:API:YouTube:abc`), so items of different
+/// kinds and sources never share one.
 #[must_use]
 fn convert_item(
-    item: moosicbox_media_models::ApiMediaItem,
+    item: &moosicbox_media_models::ApiMediaItem,
     url: &str,
     query: &str,
 ) -> app_tauri_plugin_player::Track {
-    match item {
-        moosicbox_media_models::ApiMediaItem::Track(track) => convert_track(track, url, query),
-        moosicbox_media_models::ApiMediaItem::Video(video) => app_tauri_plugin_player::Track {
-            id: video.video_id.to_string(),
-            number: 0,
-            album_cover: video.thumbnail().map(|thumbnail| thumbnail.url.clone()),
-            artist: video.channel_name().unwrap_or_default().to_string(),
-            title: video.title,
-            album: String::new(),
-            artist_cover: None,
-            duration: video.duration,
-        },
+    let (number, album) = item.as_track().map_or((0, String::new()), |track| {
+        (track.number, track.album.clone())
+    });
+
+    app_tauri_plugin_player::Track {
+        id: item.media_ref().to_string(),
+        number,
+        title: item.title().to_string(),
+        album,
+        album_cover: item
+            .artwork()
+            .map(|artwork| artwork_url(&artwork, url, query)),
+        artist: item.subtitle().unwrap_or_default().to_string(),
+        artist_cover: None,
+        duration: item.duration(),
     }
 }
 
-/// Converts an `ApiTrack` to a plugin `Track` structure.
-///
-/// This function transforms track metadata from the API format into the format
-/// expected by the Tauri player plugin, including generating album cover URLs
-/// when available.
+/// The URL of `artwork`: an album cover from the server, or an image where
+/// its source keeps it.
 #[must_use]
-fn convert_track(track: ApiTrack, url: &str, query: &str) -> app_tauri_plugin_player::Track {
-    let api_source = track.api_source;
-
-    let album_cover = if track.contains_cover {
-        Some(album_cover_url(
-            &track.album_id.to_string(),
-            &api_source,
-            url,
-            query,
-        ))
-    } else {
-        None
-    };
-    app_tauri_plugin_player::Track {
-        id: track.track_id.to_string(),
-        number: track.number,
-        title: track.title,
-        album: track.album,
-        album_cover,
-        artist: track.artist,
-        artist_cover: None,
-        duration: track.duration,
+fn artwork_url(artwork: &ArtworkRef, url: &str, query: &str) -> String {
+    match artwork {
+        ArtworkRef::AlbumCover {
+            album_id,
+            api_source,
+        } => album_cover_url(&album_id.to_string(), api_source, url, query),
+        ArtworkRef::Image(thumbnail) => thumbnail.url.clone(),
     }
 }
 
@@ -1377,7 +1341,7 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_convert_track_with_cover_generates_album_cover_url() {
+    fn test_convert_item_gives_a_track_its_album_cover() {
         let track = ApiTrack {
             track_id: 1.into(),
             number: 1,
@@ -1390,36 +1354,30 @@ mod tests {
             ..Default::default()
         };
 
-        let result = convert_track(track, "http://localhost:8080", "");
+        let result = convert_item(&track.into(), "http://localhost:8080", "");
 
-        assert!(result.album_cover.is_some());
         assert_eq!(
-            result.album_cover.unwrap(),
-            "http://localhost:8080/files/albums/100/300x300?source=Library"
+            result.album_cover.as_deref(),
+            Some("http://localhost:8080/files/albums/100/300x300?source=Library")
         );
     }
 
     #[test_log::test]
-    fn test_convert_track_without_cover_has_no_album_cover_url() {
+    fn test_convert_item_gives_a_track_without_a_cover_none() {
         let track = ApiTrack {
             track_id: 2.into(),
-            number: 3,
-            title: "Another Track".to_string(),
-            duration: 240.5,
-            album: "Another Album".to_string(),
             album_id: 200.into(),
-            artist: "Another Artist".to_string(),
             contains_cover: false,
             ..Default::default()
         };
 
-        let result = convert_track(track, "http://localhost:8080", "");
+        let result = convert_item(&track.into(), "http://localhost:8080", "");
 
         assert!(result.album_cover.is_none());
     }
 
     #[test_log::test]
-    fn test_convert_track_preserves_track_metadata() {
+    fn test_convert_item_keeps_a_tracks_metadata() {
         let track = ApiTrack {
             track_id: 42.into(),
             number: 5,
@@ -1432,9 +1390,9 @@ mod tests {
             ..Default::default()
         };
 
-        let result = convert_track(track, "http://localhost", "");
+        let result = convert_item(&track.into(), "http://localhost", "");
 
-        assert_eq!(result.id, "42");
+        assert_eq!(result.id, "TRACK:LOCAL:42");
         assert_eq!(result.number, 5);
         assert_eq!(result.title, "My Song");
         assert!((result.duration - 300.0).abs() < f64::EPSILON);
@@ -1444,25 +1402,24 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_convert_item_keeps_a_track_as_its_track_entry() {
+    fn test_convert_item_ids_name_the_kind_and_source() {
+        let source = ApiSource::register("TauriTube", "Tauri Tube");
         let track = ApiTrack {
             track_id: 7.into(),
-            number: 2,
-            title: "Queued Track".to_string(),
-            album_id: 3.into(),
-            contains_cover: true,
+            api_source: source.clone(),
             ..Default::default()
         };
+        let video = ApiVideo {
+            video_id: 7.into(),
+            api_source: source,
+            ..ApiVideo::default()
+        };
 
-        let result = convert_item(track.into(), "http://localhost", "");
+        let track = convert_item(&track.into(), "http://localhost", "");
+        let video = convert_item(&video.into(), "http://localhost", "");
 
-        assert_eq!(result.id, "7");
-        assert_eq!(result.number, 2);
-        assert_eq!(result.title, "Queued Track");
-        assert_eq!(
-            result.album_cover.as_deref(),
-            Some("http://localhost/files/albums/3/300x300?source=Library")
-        );
+        assert_eq!(track.id, "TRACK:API:TauriTube:7");
+        assert_eq!(video.id, "VIDEO:API:TauriTube:7");
     }
 
     #[test_log::test]
@@ -1483,9 +1440,9 @@ mod tests {
             ..ApiVideo::default()
         };
 
-        let result = convert_item(video.into(), "http://localhost", "");
+        let result = convert_item(&video.into(), "http://localhost", "");
 
-        assert_eq!(result.id, "dQw4w9WgXcQ");
+        assert_eq!(result.id, "VIDEO:LOCAL:dQw4w9WgXcQ");
         assert_eq!(result.number, 0);
         assert_eq!(result.title, "A Video");
         assert_eq!(result.artist, "The Channel");
@@ -1506,7 +1463,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = convert_item(video.into(), "http://localhost", "");
+        let result = convert_item(&video.into(), "http://localhost", "");
 
         assert_eq!(result.artist, "");
         assert!(result.album_cover.is_none());

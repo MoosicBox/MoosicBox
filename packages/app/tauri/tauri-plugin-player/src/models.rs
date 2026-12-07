@@ -6,21 +6,23 @@
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
-/// Represents a music track with metadata.
+/// An item the OS media session lists: a music track, or a video played as
+/// audio (its channel as the artist, its thumbnail as the album cover).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
-    /// Unique identifier for the track.
+    /// Unique identifier for the item: its `MediaRef` key, like
+    /// `TRACK:LOCAL:17` or `VIDEO:API:YouTube:abc`.
     pub id: String,
-    /// Track number in the album.
+    /// Track number in the album (0 for a video).
     pub number: u32,
     /// Title of the track.
     pub title: String,
-    /// Album name.
+    /// Album name (empty for a video).
     pub album: String,
-    /// Optional URL to the album cover image.
+    /// Optional URL to the album cover image (a video's thumbnail).
     pub album_cover: Option<String>,
-    /// Artist name.
+    /// Artist name (a video's channel).
     pub artist: String,
     /// Optional URL to the artist cover image.
     pub artist_cover: Option<String>,
