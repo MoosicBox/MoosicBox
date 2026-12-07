@@ -31,8 +31,8 @@ serde = { workspace = true, features = ["derive", "std"] }
 moosicbox_media_api        = { workspace = true, features = ["api", "test-utils"] }
 moosicbox_music_api_models = { workspace = true }
 pretty_assertions          = { workspace = true }
-serde_json          = { workspace = true, features = ["std"] }
-test-log            = { workspace = true }
+serde_json                 = { workspace = true, features = ["std"] }
+test-log                   = { workspace = true }
 
 [features]
 default = ["openapi"]
