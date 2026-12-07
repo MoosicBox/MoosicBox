@@ -1242,6 +1242,21 @@ Recorded in `architecture.md` ("Notes on the types"):
         starts not playing, with the stored progress while the update stays
         on its item (tests `a_server_player_made_for_*`).
 
+## Final Audit (2026-12-07)
+
+Every checkbox was checked against the code, and the branch rebased onto
+`origin/master` (no merge commits). `cargo fmt --all -- --check` and
+`cargo clippy --all-targets -- -D warnings` (inside `nix develop`) pass
+workspace-wide. Tests pass per package (`files`, `player`, `session`, `upnp`,
+`server`, `youtube`, `app_native`, `app_native_ui`, `downloader`,
+`media_api`, `media_models`, `playlist`, `library`, `audio_pipeline`,
+`backup`, `app_ws`), run each on its own with `LD_LIBRARY_PATH` unset. A
+single workspace-wide `cargo test` is not a valid run here: unifying every
+crate's features turns on the `switchy` simulators (async runtime, network,
+filesystem) for crates whose tests need real I/O, so about 30 test binaries
+fail or hang that pass alone (and `clippier`/`hyperchad` tests this branch
+doesn't touch fail the same way).
+
 ## Success Criteria
 
 - No playback, queue, or serving path is typed as `Track` where any media

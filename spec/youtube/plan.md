@@ -2037,6 +2037,31 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
 - Video playback and rendering (separate spec), full-video downloads
 - Live streams and premieres, SponsorBlock, chapters, captions as lyrics
 
+## Final Audit (2026-12-07)
+
+Every checkbox was checked against the code, and the branch rebased onto
+`origin/master` (no merge commits). `cargo fmt --all -- --check` and
+`cargo clippy --all-targets -- -D warnings` (inside `nix develop`) pass
+workspace-wide. Tests pass per package (`files`, `player`, `session`, `upnp`,
+`server`, `youtube`, `app_native`, `app_native_ui`, `downloader`,
+`media_api`, `media_models`, `playlist`, `library`, `audio_pipeline`,
+`backup`, `app_ws`), run each on its own with `LD_LIBRARY_PATH` unset. A
+single workspace-wide `cargo test` is not a valid run here: unifying every
+crate's features turns on the `switchy` simulators (async runtime, network,
+filesystem) for crates whose tests need real I/O, so about 30 test binaries
+fail or hang that pass alone (and `clippier`/`hyperchad` tests this branch
+doesn't touch fail the same way).
+
+Found and fixed in the audit:
+
+- `ProcessYtDlpRunner` now tries a program that is "Text file busy"
+  again (up to 10 times, 20 ms apart): a managed yt-dlp just written can be
+  held open for writing by a process forked elsewhere in the server for a
+  moment. It made `the_real_runner_kills_runs_that_time_out` fail about one
+  run in three (`packages/youtube/src/extract/ytdlp/runner.rs`
+  `ProcessYtDlpRunner::spawn`; test
+  `the_real_runner_waits_out_a_program_still_open_for_writing`).
+
 ## Success Criteria
 
 - An anonymous user can search, browse, play (with seeking), favorite, and
