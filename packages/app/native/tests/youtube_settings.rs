@@ -12,10 +12,11 @@ use hyperchad::router::RouteRequest;
 use moosicbox_app_models::Connection;
 use moosicbox_youtube_models::{
     auth::{AuthMode, PoTokenConfig},
+    detect::{BrowserLogin, DetectedBrowser, UnreadableReason},
     extract::ExtractorStatus,
     status::{
-        AuthStatus, PoTokenKind, ProvisioningStatus, SetAuthModeRequest, SetPoTokenRequest,
-        YoutubeStatus,
+        AuthStatus, PoTokenKind, ProvisioningStatus, SetAuthModeRequest, SetBrowserCookiesRequest,
+        SetPoTokenRequest, YoutubeStatus,
     },
     sync::{SyncCounts, SyncReport, SyncStatus},
     ytdlp::{ManagedInstall, ReleaseChannel, UpdateOutcome, YtDlpProvisioning},
@@ -29,6 +30,10 @@ static REQUESTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 
 /// The auth mode the server is in.
 static MODE: LazyLock<Mutex<AuthMode>> = LazyLock::new(|| Mutex::new(AuthMode::Anonymous));
+
+/// The browsers the server finds on its computer: `None` while it's on
+/// another computer (it refuses to list them).
+static SERVER_BROWSERS: Mutex<Option<Vec<DetectedBrowser>>> = Mutex::new(None);
 
 /// What the host's file picker does: `None` while there's no file picker,
 /// else the file the user picks (`None` when they cancel).
@@ -230,6 +235,34 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
                         }),
                     )
                     .route(
+                        "/youtube/auth/detected-browsers",
+                        web::get().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            SERVER_BROWSERS.lock().unwrap().clone().map_or_else(
+                                || {
+                                    HttpResponse::Forbidden().json(serde_json::json!({
+                                        "error": "The server's browsers can only be listed or used from the server's own machine",
+                                    }))
+                                },
+                                |browsers| HttpResponse::Ok().json(browsers),
+                            )
+                        }),
+                    )
+                    .route(
+                        "/youtube/auth/use-browser",
+                        web::post().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            let request: SetBrowserCookiesRequest =
+                                serde_json::from_slice(&body).unwrap();
+                            if request.browser.browser != "firefox" {
+                                return HttpResponse::BadRequest()
+                                    .body("The cookies don't sign in to YouTube");
+                            }
+                            *MODE.lock().unwrap() = AuthMode::BrowserCookies;
+                            HttpResponse::Ok().json(status().auth)
+                        }),
+                    )
+                    .route(
                         "/youtube/provisioning",
                         web::put().to(|req: HttpRequest, body: web::Bytes| async move {
                             record(&req, &body);
@@ -321,6 +354,8 @@ static ROUTER: LazyLock<hyperchad::router::Router> = LazyLock::new(|| {
         moosicbox_app_native::STATE_LOCK.set(state).unwrap();
     });
     moosicbox_app_native::host::set_host(TestHost);
+    #[cfg(all(unix, feature = "youtube-detect"))]
+    local_browsers::set_up();
     moosicbox_app_native::init()
 });
 
@@ -336,6 +371,7 @@ fn run<F: Future<Output = ()>>(test: impl FnOnce(&'static hyperchad::router::Rou
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *MODE.lock().unwrap() = AuthMode::Anonymous;
     *PICKER.lock().unwrap() = None;
+    *SERVER_BROWSERS.lock().unwrap() = None;
     requests();
     runtime.block_on(test(router));
 }
@@ -716,4 +752,235 @@ fn an_upload_that_fails_says_why_in_the_section() {
         assert!(answer.contains("settings-youtube-provider"), "{answer}");
         assert_eq!(*MODE.lock().unwrap(), AuthMode::Anonymous);
     });
+}
+
+fn detected(browser: &str, name: &str, profile: &str, login: BrowserLogin) -> DetectedBrowser {
+    DetectedBrowser {
+        browser: browser.parse().unwrap(),
+        browser_name: name.to_string(),
+        profile_name: Some(profile.to_string()),
+        login,
+    }
+}
+
+#[test]
+fn a_server_on_this_computer_lists_and_uses_its_browsers() {
+    run(|router| async move {
+        *SERVER_BROWSERS.lock().unwrap() = Some(vec![
+            detected(
+                "firefox:/home/server/.mozilla/firefox/abc.default",
+                "Firefox",
+                "default",
+                BrowserLogin::SignedIn { account: None },
+            ),
+            detected(
+                "chrome:Default",
+                "Google Chrome",
+                "Default",
+                BrowserLogin::Unreadable {
+                    reason: UnreadableReason::NoKey,
+                    message: "40 of its cookies couldn't be decrypted".to_string(),
+                },
+            ),
+        ]);
+
+        let answer = post(router, "/settings/youtube/detect-browsers", &[]).await;
+        assert_eq!(requests(), ["GET /youtube/auth/detected-browsers "]);
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(
+            answer.contains("Browsers on the server's computer"),
+            "{answer}"
+        );
+        assert!(answer.contains("Firefox (default)"), "{answer}");
+        assert!(answer.contains("Signed in to YouTube"), "{answer}");
+        assert!(answer.contains("Google Chrome (Default)"), "{answer}");
+        assert!(
+            answer.contains("40 of its cookies couldn't be decrypted"),
+            "{answer}"
+        );
+        assert!(answer.contains("value=\"SERVER\""), "{answer}");
+
+        // The server reads the browser itself
+        let answer = post(
+            router,
+            "/settings/youtube/use-browser",
+            &[
+                (
+                    "browser",
+                    "firefox:/home/server/.mozilla/firefox/abc.default",
+                ),
+                ("location", "SERVER"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            requests(),
+            [
+                r#"POST /youtube/auth/use-browser {"browser":"firefox:/home/server/.mozilla/firefox/abc.default"}"#
+            ]
+        );
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::BrowserCookies);
+        assert!(
+            answer.contains("settings-music-api-settings-section"),
+            "{answer}"
+        );
+
+        // One the server can't sign in with says why
+        let answer = post(
+            router,
+            "/settings/youtube/use-browser",
+            &[("browser", "chrome:Default"), ("location", "SERVER")],
+        )
+        .await;
+        assert_eq!(requests().len(), 1);
+        assert!(
+            answer.contains("The cookies don't sign in to YouTube"),
+            "{answer}"
+        );
+    });
+}
+
+#[test]
+fn an_invalid_use_browser_form_is_refused_without_asking_the_server() {
+    run(|router| async move {
+        let answer = post(
+            router,
+            "/settings/youtube/use-browser",
+            &[("browser", "firefox")],
+        )
+        .await;
+        assert!(answer.contains("Choose where the browser is"), "{answer}");
+        let answer = post(
+            router,
+            "/settings/youtube/use-browser",
+            &[("location", "THIS_COMPUTER")],
+        )
+        .await;
+        assert!(answer.contains("Enter a browser"), "{answer}");
+        assert!(requests().is_empty());
+    });
+}
+
+/// This computer's browsers, for a server elsewhere: a made-up home with a
+/// signed-in Firefox profile and a Chromium profile whose session expired,
+/// read by a stand-in yt-dlp.
+#[cfg(all(unix, feature = "youtube-detect"))]
+mod local_browsers {
+    use std::{os::unix::fs::PermissionsExt as _, path::PathBuf, sync::Arc};
+
+    use moosicbox_app_native::youtube_browsers::{LocalBrowsers, set_local_browsers};
+    use moosicbox_youtube::{
+        detect::{BrowserDetector, BrowserDirs},
+        extract::ytdlp::provision::YtDlpProvisioner,
+    };
+    use moosicbox_youtube_models::ytdlp::YtDlpProvisioning;
+
+    use super::*;
+
+    /// The stand-in yt-dlp: Firefox has a signed-in session (and a cookie
+    /// of another site), Chromium an expired one.
+    const SCRIPT: &str = "#!/bin/sh\n\
+        if [ \"$1\" = \"--version\" ]; then echo 2026.11.23; exit 0; fi\n\
+        out=''; browser=''; prev=''\n\
+        for arg in \"$@\"; do\n\
+          [ \"$prev\" = \"--cookies\" ] && out=\"$arg\"\n\
+          [ \"$prev\" = \"--cookies-from-browser\" ] && browser=\"$arg\"\n\
+          prev=\"$arg\"\n\
+        done\n\
+        case \"$browser\" in\n\
+          firefox:*) printf '# Netscape HTTP Cookie File\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t4000000000\\tSAPISID\\tlocal-sapisid\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t4000000000\\t__Secure-3PSID\\tlocal-psid\\n.bank.example\\tTRUE\\t/\\tTRUE\\t4000000000\\tsession\\tbank-secret\\n' > \"$out\" ;;\n\
+          chromium:*) printf '# Netscape HTTP Cookie File\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t1600000000\\tSAPISID\\told\\n.youtube.com\\tTRUE\\t/\\tTRUE\\t1600000000\\t__Secure-3PSID\\told\\n' > \"$out\" ;;\n\
+          *) echo \"ERROR: could not find $browser cookies database\" >&2; exit 1 ;;\n\
+        esac\n\
+        exit 2\n";
+
+    fn dir() -> PathBuf {
+        std::env::temp_dir().join(format!("youtube-browsers-{}", std::process::id()))
+    }
+
+    pub fn firefox() -> String {
+        format!(
+            "firefox:{}",
+            dir().join("home/.mozilla/firefox/abc.default").display()
+        )
+    }
+
+    fn touch(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+
+    /// Sets the app's local browsers up (before the router is made).
+    pub fn set_up() {
+        let dir = dir();
+        let home = dir.join("home");
+        touch(&home.join(".mozilla/firefox/abc.default/cookies.sqlite"));
+        touch(&home.join(".config/chromium/Default/Network/Cookies"));
+        let program = dir.join("yt-dlp");
+        std::fs::write(&program, SCRIPT).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let provisioner = Arc::new(YtDlpProvisioner::new(dir.join("managed")).unwrap());
+        set_local_browsers(LocalBrowsers::new(
+            BrowserDetector::with_provisioner(provisioner.clone())
+                .with_dirs(Some(BrowserDirs::linux(home)))
+                .with_account_lookup(None),
+            provisioner,
+            YtDlpProvisioning::Path { path: program },
+        ));
+    }
+
+    #[test]
+    fn a_server_elsewhere_is_signed_in_with_this_computers_browser() {
+        run(|router| async move {
+            // The server is elsewhere: it refuses to list its browsers, so
+            // this computer's are listed
+            let answer = post(router, "/settings/youtube/detect-browsers", &[]).await;
+            assert_eq!(requests(), ["GET /youtube/auth/detected-browsers "]);
+            assert!(answer.contains("Browsers on this computer"), "{answer}");
+            assert!(answer.contains("Firefox (abc.default)"), "{answer}");
+            assert!(answer.contains("Chromium (Default)"), "{answer}");
+            assert!(answer.contains("Its YouTube sign-in expired"), "{answer}");
+            assert!(answer.contains("value=\"THIS_COMPUTER\""), "{answer}");
+            assert_eq!(answer.matches("/settings/youtube/use-browser").count(), 1);
+            assert!(!answer.contains("local-sapisid"), "{answer}");
+
+            // Using it uploads its youtube.com cookies, and nothing else
+            let answer = post(
+                router,
+                "/settings/youtube/use-browser",
+                &[("browser", &firefox()), ("location", "THIS_COMPUTER")],
+            )
+            .await;
+            let sent = requests();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(
+                sent[0].starts_with("POST /youtube/auth/cookies # Netscape HTTP Cookie File"),
+                "{sent:?}"
+            );
+            assert!(sent[0].contains("SAPISID\tlocal-sapisid"), "{sent:?}");
+            assert!(sent[0].contains("__Secure-3PSID\tlocal-psid"), "{sent:?}");
+            assert!(!sent[0].contains("bank"), "{sent:?}");
+            assert_eq!(*MODE.lock().unwrap(), AuthMode::Cookies);
+            assert!(
+                answer.contains("settings-music-api-settings-section"),
+                "{answer}"
+            );
+
+            // A browser that isn't signed in isn't uploaded
+            let answer = post(
+                router,
+                "/settings/youtube/use-browser",
+                &[
+                    ("browser", "chromium:Default"),
+                    ("location", "THIS_COMPUTER"),
+                ],
+            )
+            .await;
+            assert!(requests().is_empty());
+            assert!(
+                answer.contains("chromium:Default isn't signed in to YouTube"),
+                "{answer}"
+            );
+        });
+    }
 }

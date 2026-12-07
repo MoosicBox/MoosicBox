@@ -58,6 +58,8 @@ pub mod videos;
 pub mod visualization;
 #[cfg(feature = "youtube")]
 mod youtube;
+#[cfg(feature = "youtube-detect")]
+pub mod youtube_browsers;
 
 /// Global router instance for handling application routes.
 pub static ROUTER: OnceLock<Router> = OnceLock::new();
@@ -553,6 +555,12 @@ impl AppRoutes for Router {
         })
         .with_route_result(ui::YOUTUBE_BROWSER_COOKIES_URL, |req| async move {
             routes::answer(req, youtube::browser_cookies_route).await
+        })
+        .with_route_result(ui::YOUTUBE_DETECT_BROWSERS_URL, |req| async move {
+            routes::answer(req, youtube::detect_browsers_route).await
+        })
+        .with_route_result(ui::YOUTUBE_USE_BROWSER_URL, |req| async move {
+            routes::answer(req, youtube::use_browser_route).await
         })
         .with_route_result(ui::YOUTUBE_PO_TOKEN_URL, |req| async move {
             routes::answer(req, youtube::po_token_route).await

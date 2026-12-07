@@ -11498,6 +11498,7 @@ dependencies = [
  "moosicbox_video_api_api",
  "moosicbox_video_models",
  "moosicbox_ws",
+ "moosicbox_youtube",
  "moosicbox_youtube_models",
  "open",
  "reqwest 0.13.5",

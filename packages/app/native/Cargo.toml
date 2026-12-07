@@ -90,6 +90,7 @@ moosicbox_playlist_models = { workspace = true }
 moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 moosicbox_video_models = { workspace = true }
+moosicbox_youtube = { workspace = true, optional = true, features = ["detect"] }
 moosicbox_youtube_models = { workspace = true, optional = true }
 
 moosicbox_ws = { workspace = true }
@@ -146,6 +147,7 @@ default = [
     "html",
     "unsafe",
     "vanilla-js",
+    "youtube-detect",
 ]
 
 fail-on-warnings = [
@@ -176,6 +178,7 @@ fail-on-warnings = [
     "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
     "moosicbox_video_models/fail-on-warnings",
+    "moosicbox_youtube?/fail-on-warnings",
     "moosicbox_youtube_models?/fail-on-warnings",
     "moosicbox_ws/fail-on-warnings",
     "switchy/fail-on-warnings",
@@ -384,6 +387,9 @@ youtube = [
     "moosicbox_media_api_api/auth-poll",
     "moosicbox_media_api_api/auth-secret",
 ]
+# Finding the browsers on this computer that are signed in to YouTube, to
+# sign a server elsewhere in with one (desktop only)
+youtube-detect = ["dep:moosicbox_youtube", "youtube"]
 
 assets        = ["hyperchad/renderer-assets"]
 static-routes = ["hyperchad/router-static-routes"]

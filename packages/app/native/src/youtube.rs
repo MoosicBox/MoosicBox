@@ -9,16 +9,20 @@ use std::collections::BTreeMap;
 
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_native_ui::youtube::{
-    self as ui, FormError, YoutubeSettings, auth_mode_from_form, browser_cookies_from_form,
-    cookies_from_form, po_token_from_form, provisioning_from_form, sync_report_message,
-    update_outcome_message,
+    self as ui, BrowserLocation, DetectedBrowsers, FormError, YoutubeSettings, auth_mode_from_form,
+    browser_cookies_from_form, cookies_from_form, po_token_from_form, provisioning_from_form,
+    sync_report_message, update_outcome_message, use_browser_from_form,
 };
 use moosicbox_youtube_models::{
+    detect::DetectedBrowser,
     status::{SetAuthModeRequest, SetBrowserCookiesRequest, SetPoTokenRequest, YoutubeStatus},
     sync::{SyncReport, SyncStatus},
     ytdlp::UpdateOutcome,
 };
-use switchy::http::{RequestBuilder, models::Method};
+use switchy::http::{
+    RequestBuilder,
+    models::{Method, StatusCode},
+};
 
 use crate::routes::{CLIENT, ForServer as _, RouteError, server_host};
 
@@ -30,11 +34,31 @@ enum Outcome {
     Done(String),
     /// Why it failed
     Failed(String),
+    /// The browsers a search for signed-in browsers found
+    Browsers(BrowserLocation, Vec<DetectedBrowser>),
 }
 
-/// Sends `request` to the server, answering with its body on success, or a
-/// message saying why it failed (the server's own words where it says).
-async fn send(request: RequestBuilder) -> Result<Result<String, String>, RouteError> {
+/// A server's answer that wasn't a success: its status and body.
+struct Refusal {
+    status: StatusCode,
+    body: String,
+}
+
+impl Refusal {
+    /// Why it failed: the server's own words where it says.
+    fn message(&self) -> String {
+        let body = self.body.trim();
+        if body.is_empty() {
+            format!("The server couldn't do that ({})", self.status)
+        } else {
+            body.to_string()
+        }
+    }
+}
+
+/// Sends `request` to the server, answering with its body on success, or
+/// its status and body.
+async fn exchange(request: RequestBuilder) -> Result<Result<String, Refusal>, RouteError> {
     let response = request.for_server().send().await?;
     let status = response.status();
     let body = response.text().await?;
@@ -42,12 +66,15 @@ async fn send(request: RequestBuilder) -> Result<Result<String, String>, RouteEr
         return Ok(Ok(body));
     }
     log::error!("youtube settings: the server answered {status}: {body}");
-    let body = body.trim();
-    Ok(Err(if body.is_empty() {
-        format!("The server couldn't do that ({status})")
-    } else {
-        body.to_string()
-    }))
+    Ok(Err(Refusal { status, body }))
+}
+
+/// Sends `request` to the server, answering with its body on success, or a
+/// message saying why it failed (the server's own words where it says).
+async fn send(request: RequestBuilder) -> Result<Result<String, String>, RouteError> {
+    Ok(exchange(request)
+        .await?
+        .map_err(|refusal| refusal.message()))
 }
 
 /// The section's answer: the section, freshly loaded from the server, with
@@ -101,15 +128,23 @@ async fn markup(outcome: &Outcome) -> Result<hyperchad::template::Containers, Ro
         .ok()
         .and_then(|body| serde_json::from_str::<SyncStatus>(&body).ok());
     let (message, error) = match outcome {
-        Outcome::Quiet => (None, None),
+        Outcome::Quiet | Outcome::Browsers(..) => (None, None),
         Outcome::Done(message) => (Some(message.as_str()), None),
         Outcome::Failed(error) => (None, Some(error.as_str())),
+    };
+    let browsers = match outcome {
+        Outcome::Browsers(location, browsers) => Some(DetectedBrowsers {
+            location: *location,
+            browsers,
+        }),
+        Outcome::Quiet | Outcome::Done(_) | Outcome::Failed(_) => None,
     };
 
     Ok(ui::youtube_settings(&YoutubeSettings {
         status: &status,
         sync: sync.as_ref(),
         can_upload_cookies: crate::host::can_pick_files(),
+        browsers,
         message,
         error,
     }))
@@ -270,6 +305,115 @@ pub async fn browser_cookies_route(req: RouteRequest) -> Result<Content, RouteEr
     )
     .await?;
     signed_in(result).await
+}
+
+/// Handles finding the browsers signed in to `YouTube`: the server's, when
+/// it's on this computer (it answers requests from its own machine only),
+/// else this computer's, which the app reads itself.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::BackendUnavailable`] or [`RouteError::MissingConnection`]
+///   without a server
+/// * [`RouteError::Reqwest`] if a request to the server fails
+pub async fn detect_browsers_route(req: RouteRequest) -> Result<Content, RouteError> {
+    require(&req, Method::Post)?;
+    let host = server_host().await?;
+    let answer = exchange(CLIENT.get(&format!("{host}/youtube/auth/detected-browsers"))).await?;
+    let outcome = match answer {
+        Ok(body) => serde_json::from_str::<Vec<DetectedBrowser>>(&body).map_or_else(
+            |e| Outcome::Failed(format!("The server's browsers didn't parse: {e}")),
+            |browsers| Outcome::Browsers(BrowserLocation::Server, browsers),
+        ),
+        // The server is elsewhere (or doesn't detect browsers): this
+        // computer's browsers can sign it in instead
+        Err(refusal) if is_elsewhere(&refusal) => match local_browsers().await {
+            Ok(browsers) => Outcome::Browsers(BrowserLocation::ThisComputer, browsers),
+            Err(error) => Outcome::Failed(error),
+        },
+        Err(refusal) => Outcome::Failed(refusal.message()),
+    };
+    section(outcome).await
+}
+
+/// Whether the server refused to list its browsers because it isn't on
+/// this computer (`403`), or can't list them (`404`: a server from before
+/// browser detection).
+const fn is_elsewhere(refusal: &Refusal) -> bool {
+    matches!(refusal.status, StatusCode::Forbidden | StatusCode::NotFound)
+}
+
+/// The browsers on this computer and whether each is signed in to `YouTube`
+/// (without `youtube-detect`, this app can't read them).
+#[cfg_attr(not(feature = "youtube-detect"), allow(clippy::unused_async))]
+async fn local_browsers() -> Result<Vec<DetectedBrowser>, String> {
+    #[cfg(feature = "youtube-detect")]
+    {
+        crate::youtube_browsers::detect().await
+    }
+    #[cfg(not(feature = "youtube-detect"))]
+    {
+        Err(NO_LOCAL_BROWSERS.to_string())
+    }
+}
+
+/// The youtube.com cookies of `browser` on this computer, to upload
+/// (without `youtube-detect`, this app can't read them).
+#[cfg_attr(not(feature = "youtube-detect"), allow(clippy::unused_async))]
+async fn local_youtube_cookies(
+    browser: &moosicbox_youtube_models::auth::BrowserCookies,
+) -> Result<String, String> {
+    #[cfg(feature = "youtube-detect")]
+    {
+        crate::youtube_browsers::youtube_cookies(browser).await
+    }
+    #[cfg(not(feature = "youtube-detect"))]
+    {
+        let _ = browser;
+        Err(NO_LOCAL_BROWSERS.to_string())
+    }
+}
+
+/// Why this app can't sign a server elsewhere in with a browser here.
+#[cfg(not(feature = "youtube-detect"))]
+const NO_LOCAL_BROWSERS: &str = "The server is on another computer, and this app can't read \
+     browsers: sign in with your phone, or paste cookies instead";
+
+/// Handles signing in with a detected browser: the server reads one on its
+/// computer itself; one on this computer has its youtube.com cookies
+/// uploaded.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::ParseBody`] if the form is invalid
+/// * [`RouteError::BackendUnavailable`] or [`RouteError::MissingConnection`]
+///   without a server
+/// * [`RouteError::Reqwest`] if a request to the server fails
+pub async fn use_browser_route(req: RouteRequest) -> Result<Content, RouteError> {
+    require(&req, Method::Post)?;
+    let form = form(&req)?;
+    let (browser, location) = match use_browser_from_form(&form) {
+        Ok(parsed) => parsed,
+        Err(e) => return invalid(&e).await,
+    };
+    match location {
+        BrowserLocation::Server => {
+            let host = server_host().await?;
+            let result = send(
+                CLIENT
+                    .post(&format!("{host}/youtube/auth/use-browser"))
+                    .json(&SetBrowserCookiesRequest { browser }),
+            )
+            .await?;
+            signed_in(result).await
+        }
+        BrowserLocation::ThisComputer => match local_youtube_cookies(&browser).await {
+            Ok(jar) => upload_cookies(jar.into_bytes()).await,
+            Err(error) => section(Outcome::Failed(error)).await,
+        },
+    }
 }
 
 /// The section after a change `result`, saying `done` when it worked.

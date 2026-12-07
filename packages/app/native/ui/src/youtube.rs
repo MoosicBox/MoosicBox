@@ -7,7 +7,9 @@
 //! there. This section, shown under it, has what only `YouTube` has: how
 //! requests are authenticated (the auth mode, a pasted or uploaded
 //! `cookies.txt`, a browser's cookies, the PO token), where yt-dlp comes
-//! from and whether it runs, and the account sync.
+//! from and whether it runs, and the account sync. It also finds the
+//! browsers signed in to `YouTube` (on the server's computer, or on this
+//! one when the server is elsewhere) and signs in with one.
 //!
 //! The forms post to the app's routes, which pass them to the server's
 //! `/youtube` endpoints. A change of sign-in answers with every music
@@ -23,6 +25,7 @@ use hyperchad::template::{Containers, container};
 use moosicbox_date_utils::chrono::DateTime;
 use moosicbox_youtube_models::{
     auth::{AuthMode, BrowserCookies, PoTokenConfig},
+    detect::{BrowserLogin, DetectedBrowser},
     extract::ExtractorStatus,
     status::{AuthStatus, PoTokenKind, ProvisioningStatus, YoutubeStatus},
     sync::{SyncReport, SyncStatus},
@@ -50,6 +53,11 @@ pub const YOUTUBE_COOKIES_FILE_URL: &str = "/settings/youtube/cookies-file";
 /// The URL of the route that signs in with a browser's cookies (form field
 /// `browser`).
 pub const YOUTUBE_BROWSER_COOKIES_URL: &str = "/settings/youtube/browser-cookies";
+/// The URL of the route that finds the browsers signed in to `YouTube`.
+pub const YOUTUBE_DETECT_BROWSERS_URL: &str = "/settings/youtube/detect-browsers";
+/// The URL of the route that signs in with a detected browser (form fields
+/// `browser` and `location`).
+pub const YOUTUBE_USE_BROWSER_URL: &str = "/settings/youtube/use-browser";
 /// The URL of the route that sets the PO token (form fields `kind` and
 /// `value`).
 pub const YOUTUBE_PO_TOKEN_URL: &str = "/settings/youtube/po-token";
@@ -70,10 +78,51 @@ pub struct YoutubeSettings<'a> {
     pub sync: Option<&'a SyncStatus>,
     /// Whether this app can pick a `cookies.txt` to upload
     pub can_upload_cookies: bool,
+    /// The browsers a search for signed-in browsers found, when one ran
+    pub browsers: Option<DetectedBrowsers<'a>>,
     /// What the last change did, like "Synced 3 videos"
     pub message: Option<&'a str>,
     /// Why the last change failed
     pub error: Option<&'a str>,
+}
+
+/// Where detected browsers are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserLocation {
+    /// On the server's computer: the server reads the browser itself
+    Server,
+    /// On this computer: the app reads the browser and uploads its
+    /// youtube.com cookies (the server is elsewhere)
+    ThisComputer,
+}
+
+impl BrowserLocation {
+    /// The location as the use-browser form sends it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "SERVER",
+            Self::ThisComputer => "THIS_COMPUTER",
+        }
+    }
+
+    /// Where the browsers are, for the user.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Server => "Browsers on the server's computer",
+            Self::ThisComputer => "Browsers on this computer",
+        }
+    }
+}
+
+/// The browsers a search for signed-in browsers found, and where.
+#[derive(Debug, Clone, Copy)]
+pub struct DetectedBrowsers<'a> {
+    /// Where they are
+    pub location: BrowserLocation,
+    /// The browser profiles, signed in or not
+    pub browsers: &'a [DetectedBrowser],
 }
 
 /// Renders why the section couldn't load, like a server without the
@@ -98,7 +147,7 @@ pub fn youtube_settings(settings: &YoutubeSettings<'_>) -> Containers {
             @if let Some(error) = settings.error {
                 div color=#c66 { (error) }
             }
-            (sign_in_section(&status.auth, settings.can_upload_cookies))
+            (sign_in_section(&status.auth, settings.can_upload_cookies, settings.browsers))
             (po_token_section(&status.auth))
             @if let Some(sync) = settings.sync {
                 (sync_section(sync))
@@ -163,7 +212,11 @@ const AUTH_MODES: [AuthMode; 4] = [
 ];
 
 /// Renders how requests are authenticated, and the ways to change it.
-fn sign_in_section(auth: &AuthStatus, can_upload_cookies: bool) -> Containers {
+fn sign_in_section(
+    auth: &AuthStatus,
+    can_upload_cookies: bool,
+    browsers: Option<DetectedBrowsers<'_>>,
+) -> Containers {
     let modes = std::iter::once(("", "Default"))
         .chain(
             AUTH_MODES
@@ -199,6 +252,7 @@ fn sign_in_section(auth: &AuthStatus, can_upload_cookies: bool) -> Containers {
                     "Signed in with your phone: your liked videos, subscriptions and playlists sync. Age-restricted videos still need a browser's cookies."
                 }
             }
+            (detected_browsers(browsers))
             @if auth.mode == AuthMode::BrowserCookies {
                 (browser_cookies_form())
             } @else {
@@ -206,6 +260,72 @@ fn sign_in_section(auth: &AuthStatus, can_upload_cookies: bool) -> Containers {
             }
         },
     )
+}
+
+/// Renders the search for browsers signed in to `YouTube`, and what it
+/// found.
+fn detected_browsers(browsers: Option<DetectedBrowsers<'_>>) -> Containers {
+    container! {
+        div gap=5 {
+            div direction=row gap=10 align-items=center {
+                (settings_button("Find signed-in browsers", Some(YOUTUBE_DETECT_BROWSERS_URL)))
+                div color=#888 { "Use the YouTube account a browser is signed in to." }
+            }
+            @if let Some(found) = browsers {
+                div { (found.location.label()) }
+                @if found.browsers.is_empty() {
+                    div color=#888 { "No browsers were found." }
+                }
+                @for browser in found.browsers {
+                    (detected_browser(browser, found.location))
+                }
+            }
+        }
+    }
+}
+
+/// What a browser's login says, for the user.
+fn login_text(login: &BrowserLogin) -> String {
+    match login {
+        BrowserLogin::SignedIn { account } => account
+            .as_ref()
+            .and_then(|account| account.display_name())
+            .map_or_else(
+                || "Signed in to YouTube".to_string(),
+                |name| format!("Signed in as {name}"),
+            ),
+        BrowserLogin::SignedOut { reason } => reason.message().to_string(),
+        BrowserLogin::Unreadable { reason, .. } => reason.message().to_string(),
+    }
+}
+
+/// Renders one detected browser profile: whether it is signed in, why it
+/// can't be read, and the button that signs in with it.
+fn detected_browser(browser: &DetectedBrowser, location: BrowserLocation) -> Containers {
+    let color = match &browser.login {
+        BrowserLogin::SignedIn { .. } => "#8c8",
+        BrowserLogin::SignedOut { .. } => "#888",
+        BrowserLogin::Unreadable { .. } => "#c84",
+    };
+
+    container! {
+        div gap=2 {
+            div direction=row gap=10 align-items=center {
+                div { (browser.label()) }
+                div color=(color) { (login_text(&browser.login)) }
+                @if browser.is_signed_in() {
+                    form hx-post=(YOUTUBE_USE_BROWSER_URL) {
+                        input type=hidden name="browser" value=(browser.browser.to_string());
+                        input type=hidden name="location" value=(location.as_str());
+                        (settings_button("Use this account", None))
+                    }
+                }
+            }
+            @if let BrowserLogin::Unreadable { message, .. } = &browser.login {
+                div color=#888 { (message) }
+            }
+        }
+    }
 }
 
 /// Renders the forms that sign in with a `cookies.txt`: pasted, or picked
@@ -578,6 +698,25 @@ pub fn browser_cookies_from_form(
         )
 }
 
+/// The browser profile and its location the use-browser form names.
+///
+/// # Errors
+///
+/// * [`FormError::Missing`] if `browser` is empty
+/// * [`FormError::Invalid`] if it isn't a `--cookies-from-browser` value
+/// * [`FormError::Unknown`] if `location` isn't a location
+pub fn use_browser_from_form(
+    form: &BTreeMap<String, String>,
+) -> Result<(BrowserCookies, BrowserLocation), FormError> {
+    let browser = browser_cookies_from_form(form)?;
+    let location = match form_value(form, "location") {
+        Some("SERVER") => BrowserLocation::Server,
+        Some("THIS_COMPUTER") => BrowserLocation::ThisComputer,
+        _ => return Err(FormError::Unknown("where the browser is")),
+    };
+    Ok((browser, location))
+}
+
 /// The `cookies.txt` the cookies form pasted.
 ///
 /// # Errors
@@ -657,6 +796,8 @@ pub fn provisioning_from_form(
 #[cfg(test)]
 mod tests {
     use moosicbox_youtube_models::{
+        detect::{SignedOutReason, UnreadableReason},
+        innertube::YoutubeAccount,
         status::{CookieKind, YoutubeStatus},
         sync::SyncCounts,
         ytdlp::ManagedInstall,
@@ -716,6 +857,7 @@ mod tests {
             status,
             sync: None,
             can_upload_cookies: false,
+            browsers: None,
             message: None,
             error: None,
         }
@@ -1000,6 +1142,141 @@ mod tests {
             browser_cookies_from_form(&form(&[("browser", "+gnomekeyring")])),
             Err(FormError::Invalid(_))
         ));
+    }
+
+    #[test_log::test]
+    fn the_use_browser_form_names_a_browser_and_where_it_is() {
+        assert_eq!(
+            use_browser_from_form(&form(&[
+                ("browser", "chromium:Profile 1"),
+                ("location", "THIS_COMPUTER"),
+            ])),
+            Ok((
+                "chromium:Profile 1".parse().unwrap(),
+                BrowserLocation::ThisComputer
+            ))
+        );
+        assert_eq!(
+            use_browser_from_form(&form(&[("browser", "firefox"), ("location", "SERVER")]))
+                .unwrap()
+                .1,
+            BrowserLocation::Server
+        );
+        assert_eq!(
+            use_browser_from_form(&form(&[("browser", "firefox"), ("location", "MARS")])),
+            Err(FormError::Unknown("where the browser is"))
+        );
+        assert_eq!(
+            use_browser_from_form(&form(&[("location", "SERVER")])),
+            Err(FormError::Missing("a browser"))
+        );
+    }
+
+    fn detected(label: &str, browser: &str, login: BrowserLogin) -> DetectedBrowser {
+        DetectedBrowser {
+            browser: browser.parse().unwrap(),
+            browser_name: label.to_string(),
+            profile_name: Some("Default".to_string()),
+            login,
+        }
+    }
+
+    #[test_log::test]
+    fn detected_browsers_are_listed_with_a_button_for_the_signed_in_ones() {
+        let status = status(AuthMode::Anonymous);
+        // Before a search: only the button
+        let html_before = html(&youtube_settings(&settings(&status)));
+        assert!(
+            html_before.contains(YOUTUBE_DETECT_BROWSERS_URL),
+            "{html_before}"
+        );
+        assert!(
+            html_before.contains("Find signed-in browsers"),
+            "{html_before}"
+        );
+        assert!(
+            !html_before.contains(YOUTUBE_USE_BROWSER_URL),
+            "{html_before}"
+        );
+
+        let browsers = [
+            detected(
+                "Firefox",
+                "firefox:/home/me/.mozilla/firefox/abc.default",
+                BrowserLogin::SignedIn {
+                    account: Some(YoutubeAccount {
+                        name: Some("Me".to_string()),
+                        handle: Some("@me".to_string()),
+                        photo_url: None,
+                    }),
+                },
+            ),
+            detected(
+                "Chromium",
+                "chromium:Default",
+                BrowserLogin::SignedOut {
+                    reason: SignedOutReason::SessionExpired,
+                },
+            ),
+            detected(
+                "Google Chrome",
+                "chrome:Default",
+                BrowserLogin::Unreadable {
+                    reason: UnreadableReason::AppBoundEncryption,
+                    message: "12 of its cookies couldn't be decrypted".to_string(),
+                },
+            ),
+        ];
+        let html_found = html(&youtube_settings(&YoutubeSettings {
+            browsers: Some(DetectedBrowsers {
+                location: BrowserLocation::ThisComputer,
+                browsers: &browsers,
+            }),
+            ..settings(&status)
+        }));
+        assert!(
+            html_found.contains("Browsers on this computer"),
+            "{html_found}"
+        );
+        assert!(html_found.contains("Firefox (Default)"), "{html_found}");
+        assert!(html_found.contains("Signed in as @me"), "{html_found}");
+        assert!(
+            html_found.contains("Its YouTube sign-in expired"),
+            "{html_found}"
+        );
+        // Unreadable browsers are listed with why, not hidden
+        assert!(html_found.contains("app-bound encryption"), "{html_found}");
+        assert!(
+            html_found.contains("12 of its cookies couldn't be decrypted"),
+            "{html_found}"
+        );
+        // Only the signed-in one can be used, and the form says where it is
+        assert_eq!(
+            html_found.matches(YOUTUBE_USE_BROWSER_URL).count(),
+            1,
+            "{html_found}"
+        );
+        assert!(
+            html_found.contains("value=\"firefox:/home/me/.mozilla/firefox/abc.default\""),
+            "{html_found}"
+        );
+        assert!(
+            html_found.contains("value=\"THIS_COMPUTER\""),
+            "{html_found}"
+        );
+
+        let html_none = html(&youtube_settings(&YoutubeSettings {
+            browsers: Some(DetectedBrowsers {
+                location: BrowserLocation::Server,
+                browsers: &[],
+            }),
+            ..settings(&status)
+        }));
+        assert!(
+            html_none.contains("Browsers on the server's computer"),
+            "{html_none}"
+        );
+        assert!(html_none.contains("No browsers were found."), "{html_none}");
     }
 
     #[test_log::test]
