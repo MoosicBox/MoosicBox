@@ -626,7 +626,11 @@ impl State {
         }
         self.closed = true;
         for conn in self.conns.values_mut() {
+            let dialing = conn.phase == Phase::Dialing;
             conn.close(true, 0, b"endpoint closed", now);
+            if dialing {
+                conn.set_connect_error(ConnectError::dial("endpoint closed"));
+            }
         }
         self.incoming.clear();
         self.wake_endpoint();
@@ -689,6 +693,10 @@ impl SimEndpoint {
     /// # Errors
     ///
     /// * [`BindError::Network`] if the node is down
+    ///
+    /// # Panics
+    ///
+    /// * Outside an async runtime (it spawns the endpoint's task)
     pub fn bind(config: SimEndpointConfig) -> Result<Self, BindError> {
         let net = switchy_network::Endpoint::bind(config.node.clone())?;
         let id = config.endpoint.secret.public();

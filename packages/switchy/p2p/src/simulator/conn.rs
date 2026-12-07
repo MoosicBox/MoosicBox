@@ -69,6 +69,15 @@ pub const BAD_IDENTITY: u64 = 0x100 | 0x2a;
 /// The transport code of an endpoint going away.
 pub const INTERNAL_ERROR: u64 = 0x1;
 
+/// An idle timeout announced in milliseconds; zero (as in QUIC) disables it.
+const fn idle_timeout(millis: u64) -> Duration {
+    if millis == 0 {
+        Duration::MAX
+    } else {
+        Duration::from_millis(millis)
+    }
+}
+
 /// A way to the peer.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PathKey {
@@ -360,7 +369,7 @@ impl Conn {
         now: Instant,
     ) -> Self {
         let local_max_streams = u64::from(local.params.max_streams);
-        let idle = Duration::from_millis(local.params.idle_ms);
+        let idle = idle_timeout(local.params.idle_ms);
         Self {
             cid,
             peer_cid: None,
@@ -637,9 +646,9 @@ impl Conn {
     }
 
     fn effective_idle(&self) -> Duration {
-        let local = Duration::from_millis(self.local.params.idle_ms);
+        let local = idle_timeout(self.local.params.idle_ms);
         self.peer_params
-            .map_or(local, |peer| local.min(Duration::from_millis(peer.idle_ms)))
+            .map_or(local, |peer| local.min(idle_timeout(peer.idle_ms)))
     }
 
     /// The hello was refused (dialer side).
@@ -653,6 +662,11 @@ impl Conn {
             Some(closed.clone()),
         );
         self.set_closed(closed, Some(error));
+    }
+
+    /// Report `error` from the dial or accept instead of the close reason.
+    pub fn set_connect_error(&mut self, error: ConnectError) {
+        self.connect_error = Some(error);
     }
 
     /// The handshake failed here (a bad proof): close, telling the peer.
