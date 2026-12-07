@@ -215,6 +215,16 @@ The suite seeds once per run and gives each scenario its own copy of the server
 on a random loopback port. Run one by hand with
 `python3 seeded_server.py --server target/debug/moosicbox_server --root /tmp/x`.
 
+Its YouTube is a stand-in (`fake_youtube.py`): the server's
+`YOUTUBE_INNERTUBE_URL` points at a local server answering InnerTube with the
+captured fixtures of `packages/youtube/tests/fixtures/innertube/` (a search
+for "blender" finds the Blender open movies, any other search nothing; any
+`UC…` channel is the Blender channel, any `VL…` playlist its playlist), every
+thumbnail rewritten to a PNG made from its URL, and a stand-in `yt-dlp` first
+on the server's `PATH` reports version 2026.11.23 with a Deno runtime and
+extracts nothing. The `seeded-youtube-*` scenarios screenshot YouTube's
+search, a channel, a playlist and the settings section.
+
 The launcher's `--connection http://127.0.0.1:<port>` writes that connection
 into the isolated config root exactly as the app persists it
 (`app/profiles/master/persistence.db`), routes ALSA's default device to a
