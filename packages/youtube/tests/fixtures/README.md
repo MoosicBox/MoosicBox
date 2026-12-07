@@ -16,7 +16,7 @@ the `media/` files.
 bodies, scrubbing, and trimming are all in the script):
 
 ```sh
-nix shell nixpkgs#yt-dlp -c ./capture.sh all      # or: innertube | ytdlp
+nix shell github:NixOS/nixpkgs/nixos-unstable#yt-dlp -c ./capture.sh all  # or: innertube | ytdlp
 UPCOMING=<id of a scheduled stream or premiere> ./capture.sh innertube
 ```
 

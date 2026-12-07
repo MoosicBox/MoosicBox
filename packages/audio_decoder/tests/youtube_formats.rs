@@ -6,7 +6,7 @@
 //!
 //! The fixtures are the unmodified bytes googlevideo served for itag 140 (AAC-LC in
 //! fragmented MP4) and itag 251 (Opus in WebM) of short Creative Commons videos; see
-//! `packages/youtube/tests/fixtures/media/README.md`. They are served through a fetcher
+//! `packages/youtube/tests/fixtures/README.md`. They are served through a fetcher
 //! that answers range requests the way googlevideo does (`206` with the requested bytes),
 //! so time seeks turn into range requests exactly as they would against YouTube.
 //!
@@ -160,7 +160,7 @@ fn itag_140_decodes_in_full_over_http() {
         remote.handle.stop().await;
         assert_eq!(remote.totals.frames(), ITAG_140_FRAMES);
         // The demuxer rewinds to the start once after probing; every request is
-        // open-ended ("bytes=N-"), which googlevideo throttles above ~11.5 MiB.
+        // open-ended ("bytes=N-"), which googlevideo throttles above ~11 MiB.
         let ranges = remote.ranges.lock().unwrap().clone();
         assert_eq!(ranges, [(0, None), (0, None)]);
     });

@@ -4,8 +4,10 @@
 #
 # usage: capture.sh [innertube|ytdlp|all] [OUT_DIR]
 #
-# Needs curl, jq, python3, and yt-dlp (`nix develop` provides them; or
-# `nix shell nixpkgs#yt-dlp`). Anonymous only: nothing here sends cookies, so the
+# Needs curl, jq, python3, and a current yt-dlp (2026.11.23 or newer; the flake
+# devShell gains yt-dlp in spec/youtube Phase 5, until then use
+# `nix shell github:NixOS/nixpkgs/nixos-unstable#yt-dlp`, not the older registry
+# `nixpkgs#yt-dlp`). Anonymous only: nothing here sends cookies, so the
 # authenticated fixtures listed in README.md are captured by hand.
 #
 # The subjects (videos, channel, playlists) are listed below; when one disappears,
