@@ -2603,9 +2603,23 @@ phases make signing in close to one click and keep the session alive.
       (remote and tunnel refused, the list, a signed-out one refused, the
       signed-in one saved, remote allowed); models `detect.rs` (3),
       `innertube.rs` (+1); app UI (+2); `packages/app/native/tests/youtube_settings.rs`
-      (+3: the server's browsers listed and used, an invalid form refused,
+      (+5: the server's browsers listed and used, an invalid form refused,
       a remote server signed in with this computer's browser: only its
-      youtube.com cookies uploaded, a signed-out one not).
+      youtube.com cookies uploaded, a signed-out one not; a server from
+      before detection (`404`) falls back to this computer's browsers, a
+      server failing to list its own (`500`) says so without reading this
+      computer's).
+    - Verified (adversarial pass, 2026-12-07): the real server
+      (`moosicbox_server`, a home linking this machine's browser
+      directories) answered `GET /youtube/auth/detected-browsers` from
+      `127.0.0.1` with the five profiles above and `403` from the LAN
+      address; `POST /youtube/auth/use-browser` answered `403` remotely and
+      `400` locally for the expired Chromium profile (the auth mode stayed
+      anonymous). Fixed on the way: that `400` said "there is no SAPISID
+      cookie" for an expired one (now "no unexpired SAPISID cookie",
+      `auth/mod.rs` `NotSignedIn`), and the app logged the expected
+      `403`/`404` fallback as an error (now `debug`; other refusals still
+      `error`, `native/src/youtube.rs`).
 
 #### Phase 15 Verification Checklist
 
@@ -2621,7 +2635,7 @@ phases make signing in close to one click and keep the session alive.
       rest as in Phase 14, all pass; `detect_live` (2) and `auth_live`'s
       `live_yt_dlp_exports_a_firefox_profile` pass live;
       `moosicbox_youtube_models` 64; `moosicbox_app_native_ui`'s YouTube
-      tests (15); `moosicbox_app_native`'s `youtube_settings` (15); the
+      tests (15); `moosicbox_app_native`'s `youtube_settings` (17); the
       egui visual suite's `seeded-settings`, `settings-disconnected`, and
       `seeded-youtube-settings` (re-blessed for the search button; the
       blessed baselines then match on a rerun).
