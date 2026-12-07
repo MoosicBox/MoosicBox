@@ -371,15 +371,29 @@ cookies only (`BrowserDetector::youtube_cookies`) to `POST
 
 PO token: `None | Static(String) | ProviderUrl(Url)` (a bgutil-style HTTP
 provider), passed to yt-dlp as extractor args; `PoTokenConfig::check`
-refuses what `--extractor-args` can't carry before it is saved. The settings
-UI uses the existing Poll UI for the device flow (the primary sign-in) and
-the `Secret`/form auth kind from `spec/media/` for cookies mode. Under that
-generic sign-in, the app's `YouTube` section
-(`moosicbox_app_native_ui::youtube`, routes under `/settings/youtube/*`
-passing to the server's `/youtube` endpoints) sets the auth mode, pastes or
-uploads a `cookies.txt` (the host's file picker, `Host::pick_file`), signs
-in with a browser's cookies, sets the PO token, runs the account sync, and
-shows and sets yt-dlp's provisioning (Phase 11, Phase 14).
+refuses what `--extractor-args` can't carry before it is saved. The source's
+generic sign-in (`/media-api/auth`: the Poll UI, the `Secret` form) still
+works over HTTP, but the app leaves it out of YouTube's part of the music
+services: the app's `YouTube` section (`moosicbox_app_native_ui::youtube`,
+routes under `/settings/youtube/*` passing to the server's `/youtube`
+endpoints) has the sign-in (Phase 17). Top to bottom: that signing in is
+optional, why it needs a reconnect (`AuthStatus.health`), the account
+(`AuthStatus.account`: avatar, name or handle; how it signed in; "Sign
+out", `DELETE /youtube/auth`), and, when not signed in or reconnecting, the
+phone sign-in (`POST /youtube/auth/device`, then `AuthStatus.deviceSignIn`:
+a QR code of the verification URL drawn as SVG by the `qrcode` crate at
+`/settings/youtube/qr-code`, the code in text, and a check every 2 s that
+answers with that part alone while it waits) and the detected browsers as
+one-click buttons. Then the account sync, whether yt-dlp runs, and an
+"Advanced" disclosure: the auth mode, a pasted or uploaded `cookies.txt`
+(the host's file picker, `Host::pick_file`), a browser named by hand, the
+PO token, and yt-dlp's provisioning (Phase 11, Phase 14, Phase 17).
+
+The app shell shows a banner while the profile's sign-in needs a reconnect
+(`moosicbox_app_native::youtube`: the `YOUTUBE_AUTH_HEALTH` websocket event
+for the profile in use, the auth state when the connection is ready, and
+every section load). It leads to `/settings/youtube/sign-in`, a page with
+the `YouTube` section alone.
 
 ### Session keep-alive and health (Phase 13)
 

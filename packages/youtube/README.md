@@ -281,15 +281,22 @@ win field by field, and fields no layer sets take the defaults):
 Only one of the three cookie variables can be set. With no `authMode`, a jar means
 `COOKIES`, a browser `BROWSER_COOKIES`, and none `ANONYMOUS`; `COOKIES` and
 `BROWSER_COOKIES` need a matching cookie source. In the native app, the
-**Music services** settings hold YouTube's sign-in form (a pasted
-`cookies.txt`, or OAuth's device code), preferred audio format, and sync
-interval; the **YouTube** section under them holds the auth mode, a
-`cookies.txt` upload, a browser's cookies (only for a server on the same
-machine), "Find signed-in browsers" (the server's browsers when it is on the
-same machine, else the desktop app's own, whose youtube.com cookies it
-uploads), the PO token, where yt-dlp comes from, whether it runs, and the
-account sync. Over HTTP the same settings are `PUT /youtube/auth/mode`,
-`POST /youtube/auth/cookies`, `PUT /youtube/auth/browser-cookies`,
+**Music services** settings hold YouTube's preferred audio format and sync
+interval; the **YouTube** section under them holds the sign-in, top to
+bottom: that signing in is optional (search, browse, and play work without
+an account), why it needs a reconnect when it does, the signed-in account
+(avatar, name or handle, how it signed in, and "Sign out"), and, when not
+signed in or reconnecting, "Sign in with your phone" (a QR code of the
+verification page with the code filled in, the code in text, and its
+status) and the browsers signed in to YouTube as one-click buttons (the
+server's browsers when it is on the same machine, else the desktop app's
+own, whose youtube.com cookies it uploads). Then the account sync, whether
+yt-dlp runs, and "Advanced": the auth mode, a pasted or uploaded
+`cookies.txt`, a browser named by hand (only for a server on the same
+machine), the PO token, and where yt-dlp comes from. When the sign-in
+stops working, a banner across the app leads to it. Over HTTP the same
+settings are `PUT /youtube/auth/mode`, `POST /youtube/auth/cookies`,
+`PUT /youtube/auth/browser-cookies`, `POST /youtube/auth/device`,
 `GET /youtube/auth/detected-browsers`, `POST /youtube/auth/use-browser`,
 `PUT /youtube/auth/po-token`, `PUT /youtube/provisioning`, and the source's
 settings (`GET /media-api`, `POST /media-api/settings`); `GET /youtube/status`
