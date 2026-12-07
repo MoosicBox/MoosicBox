@@ -822,6 +822,11 @@ pub async fn run<T>(
                 "/menu",
             )));
 
+            #[cfg(feature = "video-api-api")]
+            let app = app.service(moosicbox_video_api_api::bind_services(
+                actix_web::web::scope("/video-api"),
+            ));
+
             #[cfg(feature = "music-api-api")]
             let app = app.service(moosicbox_music_api_api::api::bind_services(
                 actix_web::web::scope("/music-api"),

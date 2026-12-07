@@ -403,6 +403,23 @@ async fn signing_in_to_an_unknown_source_is_not_found() {
 }
 
 #[actix_web::test]
+async fn an_unregistered_source_is_a_bad_request() {
+    let fixture = register("media-api-api-unregistered", false);
+
+    let (status, body) = call(
+        &fixture,
+        post_form(
+            "/media-api/auth?apiSource=Nowhere",
+            form(&[("type", "poll")]),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("Invalid apiSource"), "{body}");
+}
+
+#[actix_web::test]
 async fn signing_out_forgets_the_credentials_where_the_source_can() {
     let fixture = register("media-api-api-logout", false);
     call(

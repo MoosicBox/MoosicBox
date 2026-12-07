@@ -10784,6 +10784,7 @@ dependencies = [
 name = "moosicbox"
 version = "0.5.0"
 dependencies = [
+ "moosicbox_api_auth",
  "moosicbox_app_models",
  "moosicbox_app_native_ui",
  "moosicbox_arb",
@@ -10806,6 +10807,7 @@ dependencies = [
  "moosicbox_library_models",
  "moosicbox_load_balancer",
  "moosicbox_logging",
+ "moosicbox_media_api",
  "moosicbox_menu",
  "moosicbox_middleware",
  "moosicbox_music_api",
@@ -10824,6 +10826,7 @@ dependencies = [
  "moosicbox_tidal",
  "moosicbox_tunnel",
  "moosicbox_tunnel_sender",
+ "moosicbox_video_api",
  "moosicbox_ws",
 ]
 
@@ -12356,6 +12359,7 @@ dependencies = [
  "moosicbox_tunnel",
  "moosicbox_tunnel_sender",
  "moosicbox_upnp",
+ "moosicbox_video_api_api",
  "moosicbox_ws",
  "openssl",
  "profiling",
@@ -12687,6 +12691,25 @@ dependencies = [
  "switchy_async",
  "test-log",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moosicbox_video_api_api"
+version = "0.5.0"
+dependencies = [
+ "actix-web",
+ "log 0.4.34",
+ "moosicbox_api_auth",
+ "moosicbox_media_api",
+ "moosicbox_music_models",
+ "moosicbox_paging",
+ "moosicbox_video_api",
+ "moosicbox_video_models",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "test-log",
+ "utoipa",
 ]
 
 [[package]]

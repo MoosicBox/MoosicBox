@@ -71,18 +71,24 @@ pub struct Api;
 /// `api_source`'s APIs and its music API.
 fn music_source(
     media_apis: &MediaApis,
-    api_source: &ApiSource,
+    api_source: &str,
 ) -> Result<(
     MediaSource,
     std::sync::Arc<Box<dyn moosicbox_music_api::MusicApi>>,
 )> {
+    let api_source = parse_source(api_source)?;
     media_apis
-        .source(api_source)
+        .source(&api_source)
         .and_then(|source| {
             let music_api = source.music()?.clone();
             Some((source, music_api))
         })
         .ok_or_else(|| ErrorNotFound(format!("MusicApi '{api_source}' not found")))
+}
+
+/// Parses a source named in a query; an unknown one is a bad request.
+fn parse_source(source: &str) -> Result<ApiSource> {
+    ApiSource::try_from(source).map_err(|e| ErrorBadRequest(format!("Invalid apiSource: {e:?}")))
 }
 
 /// What the HTTP API says about `source` (see `GET /media-api`).
@@ -101,7 +107,7 @@ async fn listed(source: &MediaSource) -> Result<Json<ApiMediaApi>> {
 #[serde(rename_all = "camelCase")]
 pub struct ScanMusicApi {
     /// The music API source to scan
-    api_source: ApiSource,
+    api_source: String,
 }
 
 #[cfg_attr(
@@ -157,7 +163,7 @@ pub async fn scan_music_api_endpoint(
 #[serde(rename_all = "camelCase")]
 pub struct EnableScanMusicApi {
     /// The music API source to enable for scanning
-    api_source: ApiSource,
+    api_source: String,
 }
 
 #[cfg_attr(
@@ -214,7 +220,7 @@ pub async fn enable_scan_origin_music_api_endpoint(
 #[serde(rename_all = "camelCase")]
 pub struct NewReleasesMusicApi {
     /// The music API to list the new releases of
-    api_source: ApiSource,
+    api_source: String,
     /// Starting offset for pagination (default: 0)
     offset: Option<u32>,
     /// Maximum number of albums to return (default: 50)
@@ -263,10 +269,11 @@ pub async fn new_releases_music_api_endpoint(
     query: web::Query<NewReleasesMusicApi>,
     media_apis: MediaApis,
 ) -> Result<Json<Page<ApiAlbum>>> {
+    let api_source = parse_source(&query.api_source)?;
     let music_api = media_apis
-        .music(&query.api_source)
-        .ok_or_else(|| ErrorNotFound(format!("MusicApi '{}' not found", query.api_source)))?;
-    let name = query.api_source.to_string_display();
+        .music(&api_source)
+        .ok_or_else(|| ErrorNotFound(format!("MusicApi '{api_source}' not found")))?;
+    let name = api_source.to_string_display();
 
     if !music_api.supports_new_releases() {
         return Err(ErrorBadRequest(format!("{name} doesn't list new releases")));

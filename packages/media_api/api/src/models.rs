@@ -211,6 +211,7 @@ pub async fn convert_to_api_media_api(
 /// Determines the API authentication method from an `Auth` enum variant.
 ///
 /// Returns `None` if the authentication type is not supported by the enabled features.
+#[cfg_attr(not(feature = "auth-secret"), allow(clippy::missing_const_for_fn))]
 fn auth_method(value: &Auth) -> Option<AuthMethod> {
     match value {
         #[cfg(feature = "auth-username-password")]

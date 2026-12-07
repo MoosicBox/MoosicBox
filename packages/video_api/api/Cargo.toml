@@ -1,0 +1,54 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools", "multimedia", "network-programming"]
+description = "MoosicBox video API HTTP API package"
+edition     = { workspace = true }
+keywords    = ["api", "channel", "playlist", "video"]
+license     = { workspace = true }
+name        = "moosicbox_video_api_api"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[dependencies]
+actix-web              = { workspace = true }
+moosicbox_api_auth     = { workspace = true }
+moosicbox_media_api    = { workspace = true, features = ["api"] }
+moosicbox_music_models = { workspace = true, features = ["api"] }
+moosicbox_paging       = { workspace = true }
+moosicbox_video_api    = { workspace = true }
+moosicbox_video_models = { workspace = true }
+utoipa                 = { workspace = true, optional = true }
+
+log   = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+moosicbox_media_api = { workspace = true, features = ["api", "test-utils"] }
+pretty_assertions   = { workspace = true }
+serde_json          = { workspace = true, features = ["std"] }
+test-log            = { workspace = true }
+
+[features]
+default = ["openapi"]
+
+fail-on-warnings = [
+    "moosicbox_api_auth/fail-on-warnings",
+    "moosicbox_media_api/fail-on-warnings",
+    "moosicbox_music_models/fail-on-warnings",
+    "moosicbox_paging/fail-on-warnings",
+    "moosicbox_video_api/fail-on-warnings",
+    "moosicbox_video_models/fail-on-warnings",
+]
+
+openapi = [
+    "dep:utoipa",
+    "moosicbox_media_api/openapi",
+    "moosicbox_music_models/openapi",
+    "moosicbox_paging/openapi",
+    "moosicbox_video_api/openapi",
+    "moosicbox_video_models/openapi",
+]

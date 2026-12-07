@@ -208,6 +208,7 @@ default-members = [
     "packages/upnp",
     "packages/video/models",
     "packages/video_api",
+    "packages/video_api/api",
     "packages/ws",
 ]
 members = [
@@ -424,6 +425,7 @@ members = [
     "packages/upnp",
     "packages/video/models",
     "packages/video_api",
+    "packages/video_api/api",
     "packages/ws",
 ]
 
@@ -563,6 +565,7 @@ moosicbox_tunnel                   = { version = "0.5.0", default-features = fal
 moosicbox_tunnel_sender            = { version = "0.5.0", default-features = false, path = "packages/tunnel_sender" }
 moosicbox_upnp                     = { version = "0.5.0", default-features = false, path = "packages/upnp" }
 moosicbox_video_api                = { version = "0.5.0", default-features = false, path = "packages/video_api" }
+moosicbox_video_api_api            = { version = "0.5.0", default-features = false, path = "packages/video_api/api" }
 moosicbox_video_models             = { version = "0.5.0", default-features = false, path = "packages/video/models" }
 moosicbox_ws                       = { version = "0.5.0", default-features = false, path = "packages/ws" }
 switchy_web_server                 = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server" }

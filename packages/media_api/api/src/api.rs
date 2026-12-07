@@ -61,10 +61,12 @@ pub fn bind_services<
 )]
 pub struct Api;
 
-/// Looks `api_source` up in `media_apis`.
-fn media_source(media_apis: &MediaApis, api_source: &ApiSource) -> Result<MediaSource> {
+/// Looks the source named `api_source` up in `media_apis`.
+fn media_source(media_apis: &MediaApis, api_source: &str) -> Result<MediaSource> {
+    let api_source = ApiSource::try_from(api_source)
+        .map_err(|e| ErrorBadRequest(format!("Invalid apiSource: {e:?}")))?;
     media_apis
-        .source(api_source)
+        .source(&api_source)
         .ok_or_else(|| ErrorNotFound(format!("Source '{api_source}' not found")))
 }
 
@@ -150,8 +152,8 @@ pub async fn media_apis_endpoint(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaApiQuery {
-    /// The source
-    api_source: ApiSource,
+    /// The source. Read as text so an unknown source is a bad request.
+    api_source: String,
 }
 
 #[cfg_attr(

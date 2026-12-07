@@ -14,6 +14,7 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
+moosicbox_api_auth          = { workspace = true, optional = true }
 moosicbox_app_models        = { workspace = true, optional = true }
 moosicbox_app_native_ui     = { workspace = true, optional = true }
 moosicbox_arb               = { workspace = true, optional = true }
@@ -36,6 +37,7 @@ moosicbox_library           = { workspace = true, optional = true }
 moosicbox_library_models    = { workspace = true, optional = true }
 moosicbox_load_balancer     = { workspace = true, optional = true }
 moosicbox_logging           = { workspace = true, optional = true }
+moosicbox_media_api         = { workspace = true, optional = true }
 moosicbox_menu              = { workspace = true, optional = true }
 moosicbox_middleware        = { workspace = true, optional = true }
 moosicbox_music_api         = { workspace = true, optional = true }
@@ -55,12 +57,14 @@ moosicbox_stream_utils      = { workspace = true, optional = true }
 moosicbox_tidal         = { workspace = true, optional = true }
 moosicbox_tunnel        = { workspace = true, optional = true }
 moosicbox_tunnel_sender = { workspace = true, optional = true }
+moosicbox_video_api         = { workspace = true, optional = true }
 moosicbox_ws            = { workspace = true, optional = true }
 
 [features]
 default = ["all-default"]
 
 fail-on-warnings = [
+    "moosicbox_api_auth?/fail-on-warnings",
     "moosicbox_app_models?/fail-on-warnings",
     "moosicbox_app_native_ui?/fail-on-warnings",
     "moosicbox_arb?/fail-on-warnings",
@@ -83,6 +87,7 @@ fail-on-warnings = [
     "moosicbox_library_models?/fail-on-warnings",
     "moosicbox_load_balancer?/fail-on-warnings",
     "moosicbox_logging?/fail-on-warnings",
+    "moosicbox_media_api?/fail-on-warnings",
     "moosicbox_menu?/fail-on-warnings",
     "moosicbox_middleware?/fail-on-warnings",
     "moosicbox_music_api?/fail-on-warnings",
@@ -101,10 +106,12 @@ fail-on-warnings = [
     "moosicbox_tidal?/fail-on-warnings",
     "moosicbox_tunnel?/fail-on-warnings",
     "moosicbox_tunnel_sender?/fail-on-warnings",
+    "moosicbox_video_api?/fail-on-warnings",
     "moosicbox_ws?/fail-on-warnings",
 ]
 
 all = [
+    "api-auth",
     "app-models",
     "app-native-ui",
     "arb",
@@ -127,6 +134,7 @@ all = [
     "library-models",
     "load-balancer",
     "logging",
+    "media-api",
     "menu",
     "middleware",
     "music-api",
@@ -143,10 +151,12 @@ all = [
     "stream-utils",
     "tunnel",
     "tunnel-sender",
+    "video-api",
     "ws",
 ]
 
 all-default = [
+    "api-auth-default",
     "app-models-default",
     "app-native-ui-default",
     "arb-default",
@@ -169,6 +179,7 @@ all-default = [
     "library-models-default",
     "load-balancer-default",
     "logging-default",
+    "media-api-default",
     "menu-default",
     "middleware-default",
     "music-api-default",
@@ -185,6 +196,7 @@ all-default = [
     "stream-utils-default",
     "tunnel-default",
     "tunnel-sender-default",
+    "video-api-default",
     "ws-default",
 ]
 
@@ -206,6 +218,7 @@ tidal = [
 tunnel-base64        = ["moosicbox_tunnel?/base64"]
 tunnel-sender-base64 = ["moosicbox_tunnel_sender?/base64"]
 
+api-auth = ["dep:moosicbox_api_auth"]
 app-models = ["dep:moosicbox_app_models"]
 app-native-ui = ["dep:moosicbox_app_native_ui"]
 arb = ["dep:moosicbox_arb"]
@@ -233,6 +246,7 @@ library = ["dep:moosicbox_library"]
 library-models = ["dep:moosicbox_library_models"]
 load-balancer = ["dep:moosicbox_load_balancer"]
 logging = ["dep:moosicbox_logging"]
+media-api = ["dep:moosicbox_media_api"]
 menu = ["dep:moosicbox_menu"]
 middleware = ["dep:moosicbox_middleware"]
 music-api = ["dep:moosicbox_music_api"]
@@ -253,8 +267,10 @@ session-models = ["dep:moosicbox_session_models"]
 stream-utils = ["dep:moosicbox_stream_utils"]
 tunnel = ["dep:moosicbox_tunnel", "moosicbox_middleware?/tunnel"]
 tunnel-sender = ["dep:moosicbox_tunnel_sender"]
+video-api = ["dep:moosicbox_video_api"]
 ws = ["dep:moosicbox_ws", "moosicbox_ws?/ws"]
 
+api-auth-default = ["api-auth", "moosicbox_api_auth/default"]
 app-models-default = ["app-models", "moosicbox_app_models/default"]
 app-native-ui-default = ["app-native-ui", "moosicbox_app_native_ui/default"]
 arb-default = ["arb", "moosicbox_arb/default"]
@@ -280,6 +296,7 @@ library-default = ["library", "moosicbox_library/default"]
 library-models-default = ["library-models", "moosicbox_library_models/default"]
 load-balancer-default = ["load-balancer", "moosicbox_load_balancer/default"]
 logging-default = ["logging", "moosicbox_logging/default"]
+media-api-default = ["media-api", "moosicbox_media_api/default"]
 menu-default = ["menu", "moosicbox_menu/default"]
 middleware-default = ["middleware", "moosicbox_middleware/default"]
 music-api-default = ["moosicbox_music_api/default", "music-api"]
@@ -296,4 +313,5 @@ session-models-default = ["moosicbox_session_models/default", "session-models"]
 stream-utils-default = ["moosicbox_stream_utils/default", "stream-utils"]
 tunnel-default = ["moosicbox_tunnel/default", "tunnel"]
 tunnel-sender-default = ["moosicbox_tunnel_sender/default", "tunnel-sender"]
+video-api-default = ["moosicbox_video_api/default", "video-api"]
 ws-default = ["moosicbox_ws/default", "ws"]

@@ -15,6 +15,9 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+/// Authentication for media sources, shared by music and video APIs.
+#[cfg(feature = "api-auth")]
+pub use moosicbox_api_auth as api_auth;
 /// Data models for application configuration including connections and music API integrations.
 #[cfg(feature = "app-models")]
 pub use moosicbox_app_models as app_models;
@@ -81,6 +84,9 @@ pub use moosicbox_load_balancer as load_balancer;
 /// Logging utilities with feature-gated modules.
 #[cfg(feature = "logging")]
 pub use moosicbox_logging as logging;
+/// Media API registry: every source's music and video APIs, by profile.
+#[cfg(feature = "media-api")]
+pub use moosicbox_media_api as media_api;
 /// Menu functionality for managing music library content.
 #[cfg(feature = "menu")]
 pub use moosicbox_menu as menu;
@@ -135,6 +141,9 @@ pub use moosicbox_tunnel as tunnel;
 /// Tunnel sender implementation for client-side tunnel connectivity.
 #[cfg(feature = "tunnel-sender")]
 pub use moosicbox_tunnel_sender as tunnel_sender;
+/// Video API abstraction layer for video sources.
+#[cfg(feature = "video-api")]
+pub use moosicbox_video_api as video_api;
 /// WebSocket message handling for real-time communication.
 #[cfg(feature = "ws")]
 pub use moosicbox_ws as ws;
