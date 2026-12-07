@@ -49,4 +49,10 @@ conformance_tests!(
     endpoint_close_ends_accept,
     routes_are_reported,
     datagrams,
+    dial_and_accept_are_observable,
+    refused_protocol_is_observable,
+    close_is_observable,
+    routes_are_observable,
+    history_outlives_the_connection,
+    subscribe_and_replay,
 );
