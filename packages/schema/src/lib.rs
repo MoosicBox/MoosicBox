@@ -2044,6 +2044,78 @@ mod sqlite_tests {
         fixtures::check(&*db).await;
     }
 
+    const VIDEO_DOWNLOADS_MIGRATION: &str = "2026-12-07-130000_add_video_downloads";
+    const VIDEO_DOWNLOAD_COLUMNS: [(&str, &str); 5] = [
+        ("videos", "file"),
+        ("download_tasks", "video_id"),
+        ("download_tasks", "video"),
+        ("download_tasks", "channel_id"),
+        ("download_tasks", "channel"),
+    ];
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn test_video_download_columns_are_added() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some("2026-12-07-120000_add_youtube_account_sync"))
+            .await
+            .unwrap();
+        for (table, column) in VIDEO_DOWNLOAD_COLUMNS {
+            assert!(
+                !db.column_exists(table, column).await.unwrap(),
+                "{table}.{column}"
+            );
+        }
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        for (table, column) in VIDEO_DOWNLOAD_COLUMNS {
+            assert!(
+                db.column_exists(table, column).await.unwrap(),
+                "{table}.{column}"
+            );
+        }
+        for (kind, path) in [("TRACK", "/m/1.flac"), ("VIDEO", "/v/1.opus")] {
+            db.insert("download_tasks")
+                .value("type", kind)
+                .value("file_path", path)
+                .execute(&*db)
+                .await
+                .unwrap();
+        }
+
+        // Rolling back drops the columns and the video tasks, which can't be read without them.
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == VIDEO_DOWNLOADS_MIGRATION)
+            .expect("video download migration is registered");
+        migration.down(&*db).await.unwrap();
+        for (table, column) in VIDEO_DOWNLOAD_COLUMNS {
+            assert!(
+                !db.column_exists(table, column).await.unwrap(),
+                "{table}.{column}"
+            );
+        }
+        let kinds = db
+            .select("download_tasks")
+            .columns(&["type"])
+            .execute(&*db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("type").unwrap().as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, vec!["TRACK".to_string()]);
+
+        migration.up(&*db).await.unwrap();
+        for (table, column) in VIDEO_DOWNLOAD_COLUMNS {
+            assert!(
+                db.column_exists(table, column).await.unwrap(),
+                "{table}.{column}"
+            );
+        }
+    }
+
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
     async fn test_legacy_track_rows_migrate_to_tagged_media_items() {
