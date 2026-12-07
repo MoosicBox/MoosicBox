@@ -232,6 +232,9 @@ pub struct WidgetPainter<F, R, C> {
     debug_logged: std::collections::BTreeMap<ElementKey, u64>,
     /// Document revision the tree-derived state above was reconciled with.
     reconciled: Option<u64>,
+    /// Whether a disclosure was toggled since the last layout: its content
+    /// shows or hides, so the document must be laid out again.
+    disclosure_toggled: bool,
 }
 
 impl<F: WidgetAdapter, R, C> WidgetPainter<F, R, C> {
@@ -298,6 +301,7 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             cursors: std::collections::BTreeMap::new(),
             debug_logged: std::collections::BTreeMap::new(),
             reconciled: None,
+            disclosure_toggled: false,
         }
     }
 }

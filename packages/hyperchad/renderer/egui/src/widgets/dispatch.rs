@@ -125,7 +125,8 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
     }
 
     fn take_layout_invalidation(&mut self) -> bool {
-        self.resources.take_layout_invalidation()
+        let resources = self.resources.take_layout_invalidation();
+        std::mem::take(&mut self.disclosure_toggled) || resources
     }
 
     fn allows_node(&self, key: ElementKey) -> bool {
@@ -696,6 +697,8 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             && let Some(state) = self.disclosure.get_mut(&owner)
         {
             state.open = !state.open;
+            // Its content shows or hides: lay the document out again
+            self.disclosure_toggled = true;
             response.mark_changed();
             ui.ctx().request_repaint();
         }

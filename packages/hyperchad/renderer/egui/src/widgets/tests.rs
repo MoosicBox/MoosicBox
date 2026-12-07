@@ -563,3 +563,61 @@ fn debug_elements_get_an_outline_over_their_border_box() {
     assert_eq!(outlines(None), []);
     assert_eq!(outlines(Some(false)), []);
 }
+
+#[test]
+fn toggling_a_disclosure_asks_for_a_new_layout() {
+    use egui::{Event, PointerButton};
+    let authored = Container {
+        element: Element::Details { open: None },
+        children: vec![Container::default()],
+        ..Default::default()
+    };
+    let (document, stamp) = document(authored.clone());
+    let body = document.children(stamp.key)[0];
+    let mut painter =
+        WidgetPainter::new(Adapter::default(), Adapter::default(), Adapter::default());
+    painter.reconcile(&document, &[]).unwrap();
+    let mut roots = document.roots().to_vec();
+    painter.prepare_layout(&document, &mut roots).unwrap();
+    assert!(!painter.allows_node(body));
+    assert!(!FramePainter::take_layout_invalidation(&mut painter));
+
+    let context = egui::Context::default();
+    let at = pos2(20.0, 30.0);
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+    ] {
+        let mut output = context.run_pass(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.root_ui(|ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        painter
+                            .paint_node(ui, stamp, &authored, &authored, &geometry(stamp))
+                            .unwrap();
+                    })
+                });
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    // Opened: laid out again (once), its body showing
+    assert!(FramePainter::take_layout_invalidation(&mut painter));
+    assert!(!FramePainter::take_layout_invalidation(&mut painter));
+    let mut roots = document.roots().to_vec();
+    painter.prepare_layout(&document, &mut roots).unwrap();
+    assert!(painter.allows_node(body));
+    assert_ne!(roots[0].children[0].hidden, Some(true));
+}
