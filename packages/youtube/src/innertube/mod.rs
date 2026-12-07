@@ -815,9 +815,12 @@ impl InnerTubeClient {
     /// With a bearer token, the client that worked last (or `WEB`) is tried
     /// first, then the other one when it rejects the token (an auth error
     /// status, a `404`, or a signed-out answer). The client that answers
-    /// signed in is remembered and its answer reported; when both reject the
-    /// token, the sign-in is reported signed out, and a `public` page is
-    /// fetched without the token.
+    /// signed in is remembered and its answer reported. When both reject it
+    /// and the TV client (the token's own) said so outright (`401` or a
+    /// signed-out answer), the sign-in is reported signed out; a `400` or
+    /// `404` from both is the page, not the token (a playlist that doesn't
+    /// exist answers that to everyone), and says nothing about the sign-in.
+    /// Either way a `public` page is then fetched without the token.
     async fn account_browse(
         &self,
         browse_id: &str,
@@ -855,6 +858,8 @@ impl InnerTubeClient {
             .account_client()
             .await
             .unwrap_or(AccountClient::Web);
+        // What the TV client answered, when it rejected the request
+        let mut tv_rejection = None;
         for client in [first, first.other()] {
             let exchange = self
                 .exchange("browse", &body(client), None, client, &credentials)
@@ -868,6 +873,9 @@ impl InnerTubeClient {
             };
             if rejected {
                 log::debug!("The {client} client rejected the OAuth token for {browse_id}");
+                if client == AccountClient::Tv {
+                    tv_rejection = Some(exchange.result);
+                }
                 continue;
             }
             let response = exchange.result?;
@@ -875,21 +883,32 @@ impl InnerTubeClient {
             self.report_signed_in(exchange.session).await;
             return Ok((response, client));
         }
-        log::warn!("YouTube rejected the OAuth token on both the web and the TV client");
-        self.inner
-            .credentials
-            .report(ResponseReport {
-                cookie_changes: vec![],
-                session: SessionSignal::SignedOut,
-            })
-            .await;
+        let token_rejected = matches!(
+            tv_rejection,
+            Some(Ok(_) | Err(InnerTubeError::NotSignedIn)) | None
+        );
+        if token_rejected {
+            log::warn!("YouTube rejected the OAuth token on both the web and the TV client");
+            self.inner
+                .credentials
+                .report(ResponseReport {
+                    cookie_changes: vec![],
+                    session: SessionSignal::SignedOut,
+                })
+                .await;
+        } else {
+            log::debug!("Neither client could browse {browse_id}: not a sign-in problem");
+        }
         if public {
             let response = self
                 .without_token("browse", &body(AccountClient::Web), None)
                 .await?;
             return Ok((response, AccountClient::Web));
         }
-        Err(InnerTubeError::NotSignedIn)
+        match tv_rejection {
+            Some(Err(error)) if !token_rejected => Err(error),
+            _ => Err(InnerTubeError::NotSignedIn),
+        }
     }
 
     // -- Search ---------------------------------------------------------------

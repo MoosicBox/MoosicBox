@@ -1066,8 +1066,14 @@ impl YoutubeAuth {
             }
             // Google refused (another OAuth error, or a client error status,
             // such as a blocked client): the tokens stay, in case it was
-            // passing, but requests go out without them until it renews
-            Err(error @ (OAuthError::Token(_) | OAuthError::Status { status: 400..=499 })) => {
+            // passing, but requests go out without them until it renews. A
+            // timeout or rate limit (`408`, `429`) refuses nothing.
+            Err(
+                error @ (OAuthError::Token(_)
+                | OAuthError::Status {
+                    status: 400..=407 | 409..=428 | 430..=499,
+                }),
+            ) => {
                 log::warn!("YouTube refused to renew the OAuth sign-in: {error}");
                 self.inner.poll.set_state(AuthState::Expired);
                 self.oauth_broken(ReconnectReason::TokenRefreshRejected)

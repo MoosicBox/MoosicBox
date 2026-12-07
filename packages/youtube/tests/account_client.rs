@@ -398,6 +398,53 @@ async fn a_token_both_clients_reject_is_reported_signed_out_once() {
     assert_eq!(source.reports().len(), 4);
 }
 
+/// A page both clients refuse with a `400`/`404` isn't the token's fault:
+/// a playlist that doesn't exist answers `400 INVALID_ARGUMENT` to both
+/// clients, signed in or not (live, 2026-12-07), so the sign-in isn't told.
+#[test_log::test(switchy_async::test)]
+async fn a_page_both_clients_refuse_without_a_401_leaves_the_sign_in_alone() {
+    let youtube = FakeYoutube::new(|sent| {
+        let error = |code: u16, status| json!({"error": {"code": code, "status": status}});
+        match (sent.client.as_str(), sent.target.as_str()) {
+            (_, "VLPLmissing") => answer(400, &error(400, "INVALID_ARGUMENT")),
+            ("WEB", "VLLL") => answer(403, &error(403, "PERMISSION_DENIED")),
+            ("TVHTML5", "VLLL") => answer(404, &fixture("tv/browse_liked_anonymous")),
+            other => panic!("unexpected {other:?}"),
+        }
+    });
+    let source = Source::bearer(None);
+    let client = client(&youtube, &source);
+
+    // A playlist that doesn't exist: the request's error, after trying it
+    // without the token too
+    let error = client.playlist("PLmissing").await.unwrap_err();
+    assert!(
+        matches!(error, InnerTubeError::Http { status: 400, .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        youtube.sent(),
+        [
+            web("VLPLmissing", true),
+            tv("VLPLmissing"),
+            web("VLPLmissing", false)
+        ]
+    );
+
+    // An account page neither client serves: the TV client's error
+    youtube.clear();
+    let error = client.liked_videos().await.unwrap_err();
+    assert!(
+        matches!(error, InnerTubeError::Http { status: 404, .. }),
+        "{error:?}"
+    );
+    assert_eq!(youtube.sent(), [web("VLLL", true), tv("VLLL")]);
+
+    assert_eq!(source.works(), vec![]);
+    assert_eq!(source.reports(), vec![], "the sign-in is fine");
+    assert!(!format!("{error:?}").contains("SECRET"));
+}
+
 #[test_log::test(switchy_async::test)]
 async fn other_failures_dont_fall_back_or_tell_anything() {
     let youtube = FakeYoutube::new(|_| {

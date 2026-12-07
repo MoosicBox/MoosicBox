@@ -1120,6 +1120,7 @@ async fn a_refused_refresh_needs_a_reconnect_and_a_failed_one_doesnt() {
             Some(ReconnectReason::TokenRefreshRejected),
         ),
         (503, "Service Unavailable", None),
+        (429, "Too Many Requests", None),
     ] {
         let setup = Setup::new().await;
         save_youtube_oauth_tokens(
