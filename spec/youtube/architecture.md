@@ -268,7 +268,7 @@ switches to OAuth; every method's logout clears the stored mode, cookies,
 and tokens. Access tokens are refreshed 60 s before they expire (one refresh
 at a time); a revoked refresh token (`invalid_grant`) is forgotten and the
 sign-in is `Expired` (`TOKEN_REVOKED`); any other refusal (another OAuth
-error, a `4xx`) keeps the tokens but expires the sign-in until a renewal
+error, a `4xx` other than a `408`/`429`) keeps the tokens but expires the sign-in until a renewal
 works (`TOKEN_REFRESH_REJECTED`); a server error or no connection is an
 error that changes nothing.
 
@@ -284,8 +284,12 @@ answer), the other one. The client that answers signed in is remembered
 (`CredentialSource::account_client_works`; `YoutubeAuth` stores it in
 `youtube_config.account_client`, forgets it on any new sign-in, and
 reports it as `AuthStatus.accountClient`), and only then is the answer
-reported (`SIGNED_IN`); when both reject the token, the sign-in is reported
-signed out once, and a playlist is fetched without the token. A TV page's
+reported (`SIGNED_IN`); when both reject the token and the TV client (the
+token's own) did so outright (`401`, or a signed-out answer), the sign-in is
+reported signed out once. A `400`/`404` from both is the page's fault (a
+playlist that doesn't exist answers `400 INVALID_ARGUMENT` to both clients,
+signed in or not) and tells the sign-in nothing; the request fails with that
+error. Either way a playlist is then fetched without the token. A TV page's
 continuations go to the TV client and are parsed by `parse::tv`; a TV page
 the parser doesn't know is an error, never an empty account. Requests
 that don't need an account (search, channels, watch pages, `player`) send

@@ -2293,7 +2293,9 @@ phases make signing in close to one click and keep the session alive.
       `DeviceCode::verification_url_complete`
       (`https://www.google.com/device?user_code=<code>`);
       `models/src/oauth.rs` `user_code_in` reads the code back out of it
-      for the UI's text. The device flow's `ApiAuth` is only `Authenticated`
+      (for Phase 17's code-in-text next to the QR code; today the app's
+      generic device-flow prompt links the `?user_code=` URL, which opens
+      with the code filled in). The device flow's `ApiAuth` is only `Authenticated`
       (and only validates) in OAuth mode, so stale tokens don't sign an
       anonymous profile in; a failed settings read fails both the device
       flow and the cookies form with the reason (`refresh`). Docs: crate
@@ -2327,7 +2329,12 @@ phases make signing in close to one click and keep the session alive.
       signed-out / sign-in-prompt answer; the client that answers is
       remembered (`CredentialSource::account_client_works`) and only then
       is its `SIGNED_IN` reported; both rejecting reports `SIGNED_OUT` once
-      (and a playlist, being `public`, is then fetched without the token).
+      when the TV client (the token's own) rejected it outright (`401` or a
+      signed-out answer), while a `400`/`404` from both is the page's
+      fault and reports nothing (live, 2026-12-07: a playlist that doesn't
+      exist answers `400 INVALID_ARGUMENT` to both clients, so a valid
+      token must not be broken by it); a playlist, being `public`, is
+      then fetched without the token.
       Browse ids: liked `VLLL`, Watch Later `VLWL`, subscriptions
       `FEchannels` (TV: `FEsubscriptions`), playlists
       `FEplaylist_aggregation`, playlists `VL<id>` (`account_playlist`).
@@ -2378,7 +2385,8 @@ phases make signing in close to one click and keep the session alive.
       `TOKEN_REVOKED` (tokens forgotten), no refresh token →
       `TOKEN_EXPIRED` (Phase 13), and now any other refusal (another OAuth
       error such as `invalid_client`, or a `4xx` status) →
-      `TOKEN_REFRESH_REJECTED` (new `ReconnectReason`,
+      `TOKEN_REFRESH_REJECTED` (a `408`/`429` is a passing failure, not a
+      refusal) (new `ReconnectReason`,
       `models/src/health.rs`), the device flow `Expired`, requests without
       the token, the tokens kept so a later renewal recovers (the device
       flow is `Authenticated` again and the next signed-in answer clears
@@ -2403,11 +2411,13 @@ phases make signing in close to one click and keep the session alive.
       playlist, its continuation, and the signed-out subscriptions prompt).
 - [x] Tests: client fallback decision, TV parser fixtures, refresh failure
       health
-    - PROOF: `tests/account_client.rs` (new, 11): fallback on `401`, on a
+    - PROOF: `tests/account_client.rs` (new, 12): fallback on `401`, on a
       signed-out answer, `404`, `403`, `400`; a `WEB` that takes the token;
       a remembered TV client tried first, then `WEB`; both rejecting
       (`SIGNED_OUT` once per account request, a public playlist without
-      the token); `500` not falling back nor telling; public requests
+      the token); both answering `400`/`404` (a missing playlist, a page
+      neither serves) leaving the sign-in alone with the request's error;
+      `500` not falling back nor telling; public requests
       without a rejected token; TV continuations; TV subscriptions and
       playlists, an unknown TV page an error; cookies and anonymous never
       on TV; a custom TV identity keeping the language. `tests/innertube_tv.rs`
@@ -2417,7 +2427,7 @@ phases make signing in close to one click and keep the session alive.
       after a restart, both rejecting breaks it, a new sign-in forgets
       it), a public signed-out bearer answer not breaking it, only OAuth
       remembering a client, and refusals (`invalid_client`, `403`) needing
-      a reconnect while a `503` doesn't. `db/mod.rs` (+1), models
+      a reconnect while a `503` or `429` doesn't. `db/mod.rs` (+1), models
       `auth.rs` (+1), `status.rs`, `oauth.rs`, `health.rs`;
       `tests/youtube_auth.rs`/`youtube_api.rs` updated for the anonymous
       `POLL`; app: `youtube.rs` UI tests (+1, OAuth note, paste form) and
@@ -2432,7 +2442,7 @@ phases make signing in close to one click and keep the session alive.
       `moosicbox_youtube` with `--no-default-features` and each of `db`,
       `ytdlp`, `db,ytdlp`, `api`, and `--all-features`.
 - [x] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
-      155 unit, 11 account client, 8 account sync, 24 auth session, 4
+      155 unit, 12 account client, 8 account sync, 24 auth session, 4
       download, 24 client, 15 parse, 7 TV parse, 6 playback, 13 cache, 14
       video API, 14 API, 16 auth, 14 extractor, 12 provision tests pass (19
       live tests ignored; `auth_live`'s
