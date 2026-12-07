@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # yt-dlp has to keep up with YouTube: an old one extracts stream URLs that
+    # googlevideo cuts off with 403 after about a minute (spec/youtube Phase 0).
+    # Pinned separately so it can move without moving everything else.
+    nixpkgs-ytdlp.url = "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
     flake-utils.url = "github:numtide/flake-utils";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -14,6 +18,7 @@
     {
       self,
       nixpkgs,
+      nixpkgs-ytdlp,
       flake-utils,
       rust-overlay,
     }:
@@ -54,6 +59,10 @@
         rustToolchainNightly = pkgs.rust-bin.nightly.latest.default.override {
           extensions = [ "llvm-tools-preview" ];
         };
+
+        # yt-dlp for the YouTube provider (wrapped by nixpkgs with Deno, the
+        # JavaScript runtime it needs for YouTube's challenges).
+        ytDlp = nixpkgs-ytdlp.legacyPackages.${system}.yt-dlp;
 
         # ===== BASE PACKAGE SETS =====
 
@@ -604,6 +613,7 @@
               postgresql
               vips
               yq-go # For YAML parsing in reproduce scripts
+              ytDlp # YouTube stream extraction
             ];
 
             shellHook = ''
@@ -715,6 +725,7 @@
               sqlite
               llvmPackages.libclang
               glibc.dev
+              ytDlp # YouTube stream extraction
             ];
           };
 
@@ -895,7 +906,16 @@
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           buildInputs = baseBuildTools ++ audioPackages;
+          nativeBuildInputs = [ pkgs.makeWrapper ];
           doCheck = false;
+          # The server finds yt-dlp on its PATH (the YouTube provider's default
+          # `SYSTEM` provisioning).
+          postInstall = ''
+            if [ -e "$out/bin/moosicbox_server" ]; then
+              wrapProgram "$out/bin/moosicbox_server" \
+                --prefix PATH : ${pkgs.lib.makeBinPath [ ytDlp ]}
+            fi
+          '';
         };
       }
     );
