@@ -5,8 +5,10 @@
 //! and video playlist pages, which are laid out like artist and album pages.
 
 use hyperchad::{renderer::View, router::RouteRequest};
-use moosicbox_app_native_ui::{channels, video_playlists};
-use moosicbox_media_models::ApiMediaItem;
+use moosicbox_app_native_ui::{
+    channels, formatting::format_stream_quality, media, video_playlists,
+};
+use moosicbox_media_models::{ApiMediaItem, StreamFormat};
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
 use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
@@ -260,6 +262,49 @@ pub async fn channel_playlists_route(req: RouteRequest) -> Result<View, RouteErr
     };
 
     Ok(channels::channel_playlists(&playlists).into())
+}
+
+/// Handles what a video plays as, like "YouTube Opus 160k": the format of
+/// the stream the video `videoId` from `source` plays from, named after the
+/// `origin` source its stream comes from (none for a local file). A video
+/// whose stream can't be told is just a video.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `videoId` or `source` is missing
+/// * [`RouteError::FromStringApiSource`] if `source` or `origin` is not a
+///   known source
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+pub async fn video_quality_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let source = source_param(&req)?;
+    let id = param(&req, "videoId")?;
+    let origin = req
+        .query
+        .get("origin")
+        .map(|origin| ApiSource::try_from(origin.as_str()))
+        .transpose()?;
+    let host = server_host().await?;
+
+    let format: Result<StreamFormat, _> = server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/video/stream-format"))
+            .query_param("videoId", id)
+            .query_param("apiSource", source.as_ref()),
+    )
+    .await;
+    let quality = match format {
+        Ok(format) => Some(format_stream_quality(origin.as_ref(), &format)),
+        Err(e) => {
+            log::debug!("video_quality_route: no stream format for {source} video {id}: {e:?}");
+            None
+        }
+    };
+
+    Ok(media::video_quality(quality.as_deref()).into())
 }
 
 /// Handles a video playlist's page: the playlist `playlistId` from `source`.

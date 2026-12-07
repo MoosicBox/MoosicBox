@@ -9,7 +9,10 @@ use actix_web::{HttpResponse, web};
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_models::Connection;
 use moosicbox_media_api::{MediaApis, test_utils::FakeVideoApi};
-use moosicbox_media_models::{ApiMediaItem, MediaKind};
+use moosicbox_media_models::{
+    ApiMediaItem, AudioCodec, AudioStreamInfo, ContainerFormat, MediaKind, MediaRef, StreamFormat,
+};
+use moosicbox_music_api_models::MediaStreamSource;
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_video_models::{Channel, ChannelRef, Thumbnail, Video, VideoPlaylist, VideoSource};
 use serde::Deserialize;
@@ -115,7 +118,26 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
             api_source: tube(),
             ..Channel::default()
         }])
-        .with_playlist(playlist, items);
+        .with_playlist(playlist, items)
+        // The first video plays from Opus at 160 kbps
+        .with_streams(
+            "v1",
+            vec![MediaStreamSource::RemoteUrl {
+                url: "https://example.com/v1".to_string(),
+                format: StreamFormat::audio(ContainerFormat::WebM, AudioCodec::Opus).with_audio(
+                    AudioStreamInfo {
+                        codec: AudioCodec::Opus,
+                        sample_rate: Some(48_000),
+                        channels: Some(2),
+                        bit_depth: None,
+                        bitrate: Some(160_000),
+                    },
+                ),
+                media: MediaRef::video(id("v1"), tube()),
+                headers: None,
+                expires_at: None,
+            }],
+        );
     moosicbox_profiles::PROFILES.add(PROFILE.to_string());
     moosicbox_media_api::profiles::PROFILES
         .upsert(PROFILE.to_string(), MediaApis::from_apis([], [api.boxed()]));
@@ -397,5 +419,41 @@ fn a_page_for_an_unknown_source_or_without_its_ids_fails() {
                 "{path} should fail"
             );
         }
+    });
+}
+
+#[test]
+fn a_video_plays_as_the_quality_of_its_stream() {
+    run(|router| async move {
+        let quality = get(
+            router,
+            &format!(
+                "/video-quality?videoId=v1&{}&origin={}",
+                source_query(),
+                tube()
+            ),
+        )
+        .await;
+        assert!(quality.contains("Video Pages Tube Opus 160k"), "{quality}");
+
+        // A stream whose format isn't known names only its source
+        let quality = get(
+            router,
+            &format!(
+                "/video-quality?videoId=v2&{}&origin={}",
+                source_query(),
+                tube()
+            ),
+        )
+        .await;
+        assert!(quality.contains("\"Video Pages Tube\""), "{quality}");
+
+        // A video with no stream is just a video
+        let quality = get(
+            router,
+            &format!("/video-quality?videoId=missing&{}", source_query()),
+        )
+        .await;
+        assert!(quality.contains("\"Video\""), "{quality}");
     });
 }

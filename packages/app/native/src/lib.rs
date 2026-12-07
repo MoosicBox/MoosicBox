@@ -281,6 +281,10 @@ impl AppRoutes for Router {
         .with_route_result("/video-playlists", |req| async move {
             routes::answer(req, videos::video_playlist_route).await
         })
+        .with_route_result(
+            moosicbox_app_native_ui::media::VIDEO_QUALITY_URL,
+            |req| async move { routes::answer(req, videos::video_quality_route).await },
+        )
         .with_route_result("/hidden", |req| async move {
             routes::answer(req, hidden::hidden_route).await
         })

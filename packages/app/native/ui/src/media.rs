@@ -11,7 +11,7 @@
 use hyperchad::template::{Containers, container};
 use moosicbox_media_models::{ApiMediaItem, ArtworkRef, MediaKind, MediaRef, Playable};
 use moosicbox_music_models::{ApiSource, id::Id};
-use moosicbox_video_models::{Thumbnail, api::ApiVideo};
+use moosicbox_video_models::{Thumbnail, VideoSource, api::ApiVideo};
 
 use crate::{Action, albums, artists, menus};
 
@@ -32,6 +32,55 @@ pub fn video_playlist_page_url(playlist_id: &Id, source: &ApiSource) -> String {
         "/video-playlists?playlistId={}&source={source}",
         albums::encode_query_value(&playlist_id.to_string()),
     )
+}
+
+/// The URL of the route that describes the quality of the stream a video
+/// plays from, like "YouTube Opus 160k".
+pub const VIDEO_QUALITY_URL: &str = "/video-quality";
+
+/// The URL of the route that describes the quality of the stream `video`
+/// plays from ([`VIDEO_QUALITY_URL`]): the video by its `videoId` and the
+/// `source` it plays from, with the `origin` source its stream comes from
+/// unless it's a local file.
+#[must_use]
+pub fn video_quality_url(video: &ApiVideo) -> String {
+    let origin = match &video.source {
+        VideoSource::Api(origin) => format!("&origin={origin}"),
+        VideoSource::Local => String::new(),
+    };
+    format!(
+        "{VIDEO_QUALITY_URL}?videoId={}&source={}{origin}",
+        albums::encode_query_value(&video.video_id.to_string()),
+        video.api_source,
+    )
+}
+
+/// Renders what a video plays as, `quality` (like "YouTube Opus 160k"), or
+/// just that it's a video when that isn't known.
+#[must_use]
+pub fn video_quality(quality: Option<&str>) -> Containers {
+    let quality = quality.filter(|quality| !quality.is_empty());
+    container! {
+        (quality.unwrap_or("Video"))
+    }
+}
+
+/// The source `video` comes from and its id there: its own for a video from
+/// a source, the one it was added from for a library video, and none for a
+/// video that is a local file (a downloaded one). That's where it's
+/// downloaded from.
+#[must_use]
+pub fn video_origin(video: &ApiVideo) -> Option<(ApiSource, Id)> {
+    if !video.api_source.is_library() {
+        return Some((video.api_source.clone(), video.video_id.clone()));
+    }
+    match &video.source {
+        VideoSource::Api(source) => video
+            .sources
+            .get(source)
+            .map(|id| (source.clone(), id.clone())),
+        VideoSource::Local => None,
+    }
 }
 
 /// The URL of `artwork` at `pixels` square: an album cover from the server,
@@ -257,6 +306,80 @@ mod tests {
 
     fn html(markup: &Containers) -> String {
         markup.iter().map(ToString::to_string).collect()
+    }
+
+    fn youtube() -> ApiSource {
+        ApiSource::register("Youtube", "YouTube")
+    }
+
+    #[test_log::test]
+    fn a_videos_quality_is_asked_of_the_source_it_plays_from() {
+        let from_youtube = ApiVideo {
+            api_source: youtube(),
+            source: VideoSource::Api(youtube()),
+            ..video(true)
+        };
+        assert_eq!(
+            video_quality_url(&from_youtube),
+            "/video-quality?videoId=v%201&source=Youtube&origin=Youtube"
+        );
+
+        // A downloaded video is a local file, from no source
+        let downloaded = ApiVideo {
+            source: VideoSource::Local,
+            ..video(true)
+        };
+        assert_eq!(
+            video_quality_url(&downloaded),
+            "/video-quality?videoId=v%201&source=Library"
+        );
+    }
+
+    #[test_log::test]
+    fn a_video_plays_as_its_quality_once_known() {
+        assert_eq!(
+            html(&video_quality(Some("YouTube Opus 160k"))),
+            "YouTube Opus 160k"
+        );
+        assert_eq!(html(&video_quality(Some(""))), "Video");
+        assert_eq!(html(&video_quality(None)), "Video");
+    }
+
+    #[test_log::test]
+    fn a_video_comes_from_its_source_or_the_one_it_was_added_from() {
+        let from_youtube = ApiVideo {
+            api_source: youtube(),
+            source: VideoSource::Api(youtube()),
+            ..video(true)
+        };
+        assert_eq!(
+            video_origin(&from_youtube),
+            Some((youtube(), Id::String("v 1".into())))
+        );
+
+        let added = ApiVideo {
+            video_id: Id::Number(4),
+            source: VideoSource::Api(youtube()),
+            sources: moosicbox_music_models::ApiSources::default()
+                .with_source(youtube(), Id::String("abc".into())),
+            ..video(true)
+        };
+        assert_eq!(
+            video_origin(&added),
+            Some((youtube(), Id::String("abc".into())))
+        );
+
+        // Without its id there, or as a local file, it comes from nowhere
+        let unknown = ApiVideo {
+            sources: moosicbox_music_models::ApiSources::default(),
+            ..added
+        };
+        assert_eq!(video_origin(&unknown), None);
+        let downloaded = ApiVideo {
+            source: VideoSource::Local,
+            ..video(true)
+        };
+        assert_eq!(video_origin(&downloaded), None);
     }
 
     #[test_log::test]

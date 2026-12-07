@@ -155,7 +155,16 @@ fn video_details(host: &str, video: &ApiVideo) -> Containers {
             @if let Some(channel) = video.channel_name() {
                 (media::optional_link(channel, channel_url.as_deref()))
             }
-            div color=#888 font-size=12 { "Video" }
+            // What it plays as is known once its stream is resolved
+            div
+                color=#888
+                font-size=12
+                hx-get=(media::video_quality_url(video))
+                hx-trigger="load"
+                hx-swap="children"
+            {
+                "Video"
+            }
         }
     }
 }
@@ -325,6 +334,12 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("Nothing is playing"));
+        // Its quality loads in place of "Video"
+        assert!(html.contains("Video"), "{html}");
+        assert!(
+            html.contains("/video-quality?videoId=v&amp;source=Library"),
+            "{html}"
+        );
     }
 
     #[test_log::test]

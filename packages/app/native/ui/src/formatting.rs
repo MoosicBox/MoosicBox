@@ -122,11 +122,12 @@ pub const fn audio_codec_name(codec: AudioCodec) -> Option<&'static str> {
 }
 
 /// Describes the quality of a stream `source` serves in `format`, like
-/// "YouTube Opus 160k": the source, then the audio codec, then a lossy
-/// stream's bitrate in kilobits per second, or a lossless one's sample rate
-/// and bit depth. What isn't known is left out.
+/// "YouTube Opus 160k": the source (none for a local file, like a
+/// downloaded video), then the audio codec, then a lossy stream's bitrate in
+/// kilobits per second, or a lossless one's sample rate and bit depth. What
+/// isn't known is left out.
 #[must_use]
-pub fn format_stream_quality(source: &ApiSource, format: &StreamFormat) -> String {
+pub fn format_stream_quality(source: Option<&ApiSource>, format: &StreamFormat) -> String {
     let audio = format.audio.as_ref();
     let codec = audio.and_then(|audio| audio_codec_name(audio.codec));
     let lossless = audio.is_some_and(|audio| {
@@ -156,7 +157,9 @@ pub fn format_stream_quality(source: &ApiSource, format: &StreamFormat) -> Strin
         })
         .unwrap_or_default();
 
-    std::iter::once(source.to_string_display())
+    source
+        .map(ApiSource::to_string_display)
+        .into_iter()
         .chain(codec.map(ToString::to_string))
         .chain(details)
         .collect::<Vec<_>>()
@@ -359,12 +362,12 @@ mod tests {
         #[test_log::test]
         fn a_lossy_stream_shows_its_source_codec_and_bitrate() {
             assert_eq!(
-                format_stream_quality(&youtube(), &audio(AudioCodec::Opus, Some(160_000))),
+                format_stream_quality(Some(&youtube()), &audio(AudioCodec::Opus, Some(160_000))),
                 "YouTube Opus 160k"
             );
             // Rounded to the nearest kilobit
             assert_eq!(
-                format_stream_quality(&youtube(), &audio(AudioCodec::Aac, Some(129_502))),
+                format_stream_quality(Some(&youtube()), &audio(AudioCodec::Aac, Some(129_502))),
                 "YouTube AAC 130k"
             );
         }
@@ -372,22 +375,25 @@ mod tests {
         #[test_log::test]
         fn what_isnt_known_is_left_out() {
             assert_eq!(
-                format_stream_quality(&youtube(), &audio(AudioCodec::Opus, None)),
+                format_stream_quality(Some(&youtube()), &audio(AudioCodec::Opus, None)),
                 "YouTube Opus"
             );
             assert_eq!(
-                format_stream_quality(&youtube(), &audio(AudioCodec::Opus, Some(0))),
+                format_stream_quality(Some(&youtube()), &audio(AudioCodec::Opus, Some(0))),
                 "YouTube Opus"
             );
             assert_eq!(
-                format_stream_quality(&youtube(), &StreamFormat::unknown_audio()),
+                format_stream_quality(Some(&youtube()), &StreamFormat::unknown_audio()),
                 "YouTube"
             );
             let no_audio = StreamFormat {
                 audio: None,
                 ..StreamFormat::unknown_audio()
             };
-            assert_eq!(format_stream_quality(&youtube(), &no_audio), "YouTube");
+            assert_eq!(
+                format_stream_quality(Some(&youtube()), &no_audio),
+                "YouTube"
+            );
         }
 
         #[test_log::test]
@@ -403,11 +409,23 @@ mod tests {
             );
 
             assert_eq!(
-                format_stream_quality(&ApiSource::library(), &flac),
+                format_stream_quality(Some(&ApiSource::library()), &flac),
                 format!(
                     "{} FLAC 96 kHz 24-bit",
                     ApiSource::library().to_string_display()
                 )
+            );
+        }
+
+        #[test_log::test]
+        fn a_local_file_has_no_source() {
+            assert_eq!(
+                format_stream_quality(None, &audio(AudioCodec::Opus, Some(160_000))),
+                "Opus 160k"
+            );
+            assert_eq!(
+                format_stream_quality(None, &StreamFormat::unknown_audio()),
+                ""
             );
         }
     }
