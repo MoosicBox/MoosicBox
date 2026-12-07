@@ -337,8 +337,10 @@ type Cache<T> = Arc<RwLock<BTreeMap<Id, Option<T>>>>;
 /// A caching wrapper for video API implementations.
 ///
 /// Remembers videos, channels, and video playlists by id (including ids the
-/// source doesn't have), from lookups and from the pages it lists. Removing
-/// one from the user's library forgets it. Streams are never cached: they
+/// source doesn't have), from lookups and from the pages it lists. Adding
+/// one to or removing one from the user's library forgets it, so a source
+/// whose lookups depend on the library (the library source itself) is asked
+/// again. Streams are never cached: they
 /// expire, and file serving keeps them only as long as they last.
 pub struct CachedVideoApi<T: VideoApi> {
     inner: T,
@@ -460,6 +462,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
     }
 
     async fn add_video(&self, video_id: &Id) -> Result<(), Error> {
+        Self::forget(&self.videos, video_id).await;
         self.inner.add_video(video_id).await
     }
 
@@ -485,6 +488,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
     }
 
     async fn add_channel(&self, channel_id: &Id) -> Result<(), Error> {
+        Self::forget(&self.channels, channel_id).await;
         self.inner.add_channel(channel_id).await
     }
 
@@ -546,6 +550,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
     }
 
     async fn add_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
+        Self::forget(&self.playlists, playlist_id).await;
         self.inner.add_video_playlist(playlist_id).await
     }
 

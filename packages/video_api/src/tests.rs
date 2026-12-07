@@ -90,6 +90,7 @@ struct FakeVideoApi {
     playlist_calls: Arc<AtomicU32>,
     source_calls: Arc<AtomicU32>,
     removed: Arc<std::sync::Mutex<Vec<Id>>>,
+    added: Arc<std::sync::Mutex<Vec<Id>>>,
 }
 
 #[async_trait]
@@ -120,6 +121,11 @@ impl VideoApi for FakeVideoApi {
         ))
     }
 
+    async fn add_video(&self, video_id: &Id) -> Result<(), Error> {
+        self.added.lock().unwrap().push(video_id.clone());
+        Ok(())
+    }
+
     async fn remove_video(&self, video_id: &Id) -> Result<(), Error> {
         self.removed.lock().unwrap().push(video_id.clone());
         Ok(())
@@ -128,6 +134,11 @@ impl VideoApi for FakeVideoApi {
     async fn channel(&self, channel_id: &Id) -> Result<Option<Channel>, Error> {
         self.channel_calls.fetch_add(1, Ordering::SeqCst);
         Ok((*channel_id == id("UC1")).then(|| channel("UC1")))
+    }
+
+    async fn add_channel(&self, channel_id: &Id) -> Result<(), Error> {
+        self.added.lock().unwrap().push(channel_id.clone());
+        Ok(())
     }
 
     async fn remove_channel(&self, channel_id: &Id) -> Result<(), Error> {
@@ -164,6 +175,11 @@ impl VideoApi for FakeVideoApi {
     async fn video_playlist(&self, playlist_id: &Id) -> Result<Option<VideoPlaylist>, Error> {
         self.playlist_calls.fetch_add(1, Ordering::SeqCst);
         Ok((*playlist_id == id("PL1")).then(|| playlist("PL1")))
+    }
+
+    async fn add_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
+        self.added.lock().unwrap().push(playlist_id.clone());
+        Ok(())
     }
 
     async fn remove_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
@@ -435,6 +451,35 @@ async fn removing_from_the_library_forgets_the_cached_item() {
         *removed.lock().unwrap(),
         vec![id("v1"), id("UC1"), id("PL1")]
     );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn adding_to_the_library_forgets_the_cached_item() {
+    let fake = FakeVideoApi::default();
+    let video_calls = fake.video_calls.clone();
+    let channel_calls = fake.channel_calls.clone();
+    let playlist_calls = fake.playlist_calls.clone();
+    let added = fake.added.clone();
+    let api = CachedVideoApi::new(fake);
+
+    // Remembered misses: the source didn't have them yet
+    assert_eq!(api.video(&id("v9")).await.unwrap(), None);
+    assert_eq!(api.channel(&id("UC9")).await.unwrap(), None);
+    assert_eq!(api.video_playlist(&id("PL9")).await.unwrap(), None);
+
+    api.add_video(&id("v9")).await.unwrap();
+    api.add_channel(&id("UC9")).await.unwrap();
+    api.add_video_playlist(&id("PL9")).await.unwrap();
+
+    // Asked again rather than answered with the remembered miss
+    api.video(&id("v9")).await.unwrap();
+    api.channel(&id("UC9")).await.unwrap();
+    api.video_playlist(&id("PL9")).await.unwrap();
+
+    assert_eq!(video_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(channel_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(playlist_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*added.lock().unwrap(), vec![id("v9"), id("UC9"), id("PL9")]);
 }
 
 #[test_log::test(switchy_async::test)]

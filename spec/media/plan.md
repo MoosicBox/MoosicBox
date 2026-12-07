@@ -417,8 +417,9 @@ Recorded in `architecture.md` ("Notes on the types"):
       `supports_library`, `supports_search`, `clear_cache`, `cached`.
       `CachedVideoApi` remembers videos, channels, and playlists by id
       (including misses) from lookups and from every listed page (pages
-      fetched later too), forgets an item removed from the library, and never
-      caches streams. Tests: `src/tests.rs` (11).
+      fetched later too), forgets an item added to or removed from the library
+      (so a remembered miss doesn't hide a newly added item), and never
+      caches streams. Tests: `src/tests.rs` (12).
 - [x] `MediaApis` registry and per-profile storage. `resolve_source` dispatch.
       Update `server/src/events/profiles_event.rs`.
       `packages/media_api/` (`moosicbox_media_api`): `MediaApis` (music APIs
@@ -528,7 +529,7 @@ Recorded in `architecture.md` ("Notes on the types"):
       (`moosicbox_api_auth`, `moosicbox_media_api_api`), and
       `moosicbox_media_api` with `test-utils`.
 - [x] `cargo test`
-      Per package, every crate this phase touches: api_auth 72, video_api 11,
+      Per package, every crate this phase touches: api_auth 72, video_api 12,
       video_api_api 12, media_api 19, media_api_api 32, music_api 65,
       music_api_api 5, music_api_models 8, video_models 14,
       music_api_helpers 1, menu 43, scan 108, library 98, downloader 123,
