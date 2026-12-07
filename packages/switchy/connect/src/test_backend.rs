@@ -189,6 +189,7 @@ impl Session for FakeSession {
                 bytes_received: self.route.received[self.side].load(Ordering::Acquire),
                 ..RouteStats::default()
             }),
+            details: switchy_p2p::Details::new(),
         }]
     }
 

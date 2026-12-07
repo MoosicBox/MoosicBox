@@ -27,6 +27,7 @@ use switchy_async::io::{AsyncRead, AsyncWrite};
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::error::{CloseReason, ConnectError, DatagramError};
 use crate::identity::{PeerId, SecretKey};
+use crate::observe::{ConnectionEvent, Details, EndpointEvent, Observer};
 use crate::route::{RelayStatus, RouteInfo};
 
 /// Limits for a connection. `None` keeps the backend's default.
@@ -35,6 +36,7 @@ use crate::route::{RelayStatus, RouteInfo};
 /// unidirectional ones from a peer (QUIC backends advertise a limit of
 /// zero), and a peer cannot make an endpoint buffer data nobody reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransportLimits {
     /// Close the connection after this long without hearing from the peer.
     pub max_idle_timeout: Option<Duration>,
@@ -107,6 +109,7 @@ impl EndpointConfig {
 
 /// An endpoint's view of its own reachability.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EndpointStatus {
     /// Its address, as peers should be told it.
     pub addr: PeerAddr,
@@ -132,6 +135,17 @@ pub trait Endpoint: Clone + Send + Sync + 'static {
 
     /// Its reachability: address, sockets, relays.
     fn status(&self) -> EndpointStatus;
+
+    /// What happens to it: relays, dials, incoming connections, address
+    /// changes, with a bounded history. Every backend records every
+    /// [`EndpointEvent`] that applies to it; see [`crate::observe`].
+    fn observer(&self) -> Observer<EndpointEvent>;
+
+    /// What the backend knows about the endpoint beyond [`Endpoint::status`]
+    /// (a NAT report, port mappings), by name. Backends document theirs.
+    fn details(&self) -> Details {
+        Details::new()
+    }
 
     /// Replace the protocols accepted from peers.
     ///
@@ -233,6 +247,18 @@ pub trait Connection: Clone + Send + Sync + 'static {
 
     /// How it reaches the peer now.
     fn routes(&self) -> Vec<RouteInfo>;
+
+    /// What happens to it: paths opening, closing and being selected (a hole
+    /// punch), with a bounded history. Every backend records every
+    /// [`ConnectionEvent`] that applies to it; see [`crate::observe`].
+    fn observer(&self) -> Observer<ConnectionEvent>;
+
+    /// What the backend knows about the connection beyond
+    /// [`Connection::routes`] (congestion controller, MTU, handshake
+    /// timings), by name. Backends document theirs.
+    fn details(&self) -> Details {
+        Details::new()
+    }
 
     /// Open a bidirectional stream. The peer sees it in
     /// [`Connection::accept_bi`] once this side writes to it.

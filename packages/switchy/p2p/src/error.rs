@@ -7,6 +7,7 @@ pub const NO_APPLICATION_PROTOCOL: u64 = 0x100 | 0x78;
 
 /// Why a connection closed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum CloseReason {
     /// The peer's application closed it.
@@ -76,6 +77,7 @@ impl CloseReason {
 
 /// Where a dial failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ConnectStage {
     /// Before the peer answered: no route, bad address, closed endpoint.
     Dial,
@@ -85,6 +87,7 @@ pub enum ConnectStage {
 
 /// A failed dial or accept.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConnectError {
     /// Where it failed.
     pub stage: ConnectStage,
@@ -140,6 +143,7 @@ impl std::error::Error for ConnectError {
 
 /// A datagram that could not be sent or received.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum DatagramError {
     /// The connection (or its peer) does not carry datagrams.
@@ -165,6 +169,7 @@ pub enum DatagramError {
 /// returns, so callers (and the conformance suite) can read the peer's codes
 /// whatever the backend. Read it back with [`StreamError::of`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum StreamError {
     /// The peer reset the stream it was sending, with this code.

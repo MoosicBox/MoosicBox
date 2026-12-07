@@ -88,6 +88,7 @@ pub mod error;
 pub mod identity;
 #[cfg(feature = "iroh")]
 pub mod iroh;
+pub mod observe;
 pub mod route;
 
 pub use addr::{AddrHint, IncomingAddr, PeerAddr};
@@ -99,4 +100,7 @@ pub use error::{
     CloseReason, ConnectError, ConnectStage, DatagramError, NO_APPLICATION_PROTOCOL, StreamError,
 };
 pub use identity::{KeyError, PeerId, SecretKey, Signature};
+pub use observe::{
+    ConnectionEvent, Detail, Details, EndpointEvent, Events, Missed, Observed, Observer, Recorder,
+};
 pub use route::{RelayStatus, RouteInfo, RouteKind, RouteStats};

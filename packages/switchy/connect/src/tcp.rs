@@ -91,6 +91,7 @@ impl TcpBackend {
                 rtt: None,
                 selected: true,
                 stats: None,
+                details: switchy_p2p::Details::new(),
             },
         }
     }

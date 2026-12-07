@@ -137,6 +137,9 @@ pub trait Session: Send + Sync + 'static {
 }
 
 /// What a backend produced for one dial or accept.
+// One per dial or accept, handed over at once: its size costs nothing worth
+// a box around the route its callers read.
+#[allow(clippy::large_enum_variant)]
 pub enum Channel {
     /// Streams and peer authentication are native.
     Session(Box<dyn Session>),

@@ -692,6 +692,9 @@ pub struct LinkRoute {
 /// Something that happened to a link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+// Events are queued a few at a time; boxing the routes they carry would cost
+// every reader a pointer chase for no saving worth having.
+#[allow(clippy::large_enum_variant)]
 pub enum LinkEvent {
     /// New streams now go over `to` (it was `from`, if any).
     Switched {

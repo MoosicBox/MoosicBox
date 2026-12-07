@@ -23,17 +23,18 @@ switchy_random = { workspace = true, features = ["rand"] }
 # Simulator
 switchy_network    = { workspace = true, optional = true }
 switchy_simulation = { workspace = true, optional = true }
-switchy_time       = { workspace = true, optional = true, features = ["simulator"] }
+switchy_time       = { workspace = true, features = ["std"] }
 
 async-trait   = { workspace = true }
 ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
 hex           = { workspace = true, features = ["std"] }
 log           = { workspace = true }
-serde         = { workspace = true, optional = true }
+serde         = { workspace = true, optional = true, features = ["std"] }
 thiserror     = { workspace = true, features = ["std"] }
 
 # The iroh backend (`iroh` feature).
 bytes = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
 iroh = { workspace = true, optional = true, features = [
     "fast-apple-datapath",
     "metrics",
@@ -56,14 +57,22 @@ fail-on-warnings = [
     "switchy_network?/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
-    "switchy_time?/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
 ]
 
 # The iroh peer-to-peer backend (`switchy_p2p::iroh`). Iroh runs on Tokio,
 # never in a simulation.
-iroh = ["dep:bytes", "dep:iroh", "dep:switchy_log"]
+# (`select!` over iroh's watchers needs switchy_async's macros.)
+iroh = [
+    "dep:bytes",
+    "dep:futures-core",
+    "dep:iroh",
+    "dep:switchy_log",
+    "switchy_async/macros",
+]
 
-# `Serialize`/`Deserialize` for `PeerId` and `SecretKey`, in iroh's formats.
+# `Serialize`/`Deserialize` for `PeerId` and `SecretKey` (in iroh's formats),
+# and for addresses, routes, errors and observed events.
 serde = ["dep:serde", "ed25519-dalek/serde"]
 
 # The simulated backend, over switchy_network. For tests and simulations
@@ -72,9 +81,9 @@ serde = ["dep:serde", "ed25519-dalek/serde"]
 simulator = [
     "dep:switchy_network",
     "dep:switchy_simulation",
-    "dep:switchy_time",
     "switchy_async/simulator",
     "switchy_random/simulator",
+    "switchy_time/simulator",
 ]
 
 # `switchy_p2p::conformance`, the test suite every backend passes, and (with
@@ -88,6 +97,5 @@ iroh-test-relay = ["dep:iroh-relay", "iroh", "test-utils"]
 pretty_assertions = { workspace = true }
 serde_json        = { workspace = true, features = ["std"] }
 switchy_async     = { workspace = true, features = ["macros", "tokio"] }
-switchy_time      = { workspace = true }
 test-log          = { workspace = true }
 tokio             = { workspace = true, features = ["macros", "rt-multi-thread"] }

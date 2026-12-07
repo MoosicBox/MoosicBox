@@ -11,6 +11,7 @@ use crate::identity::PeerId;
 /// find the peer, and a backend may find it without them (address lookup) or
 /// ignore hints it does not use.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PeerAddr {
     /// Who the peer is.
     pub id: PeerId,
@@ -56,6 +57,7 @@ impl PeerAddr {
 
 /// One hint for where a peer may be reached.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AddrHint {
     /// A socket address the peer may answer on directly.
@@ -84,6 +86,7 @@ impl fmt::Display for AddrHint {
 
 /// Where an incoming connection arrived from, before it is accepted.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum IncomingAddr {
     /// A direct socket address.

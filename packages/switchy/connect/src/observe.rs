@@ -1,0 +1,452 @@
+//! Seeing how a connector reaches its peers, and why.
+//!
+//! Three views, from the same records:
+//!
+//! * **Reports**: [`Connector::report`](crate::Connector::report) and
+//!   [`Link::report`](crate::Link::report) snapshot everything now: each
+//!   backend's reachability and details, each link's routes with every path
+//!   and its measurements, how each route was secured, the latest route
+//!   decision with every candidate's score by criterion, stream and byte
+//!   counts, and the recent history. With the `serde` feature, reports
+//!   serialize, so tools can print or ship them as they are.
+//! * **Events**: [`Connector::observer`](crate::Connector::observer) and
+//!   [`Link::observer`](crate::Link::observer) stream what happens as it
+//!   happens: [`ConnectorEvent`]s (dial attempts per backend and why a
+//!   backend was skipped, inbound channels, links opening and closing, and
+//!   every backend's own [`EndpointEvent`]s), and [`LinkEvent`]s (routes
+//!   joining, decisions, switches, throttling, the paths underneath each
+//!   route changing). Each keeps a bounded history, so a link can be
+//!   diagnosed after the fact; a reader that falls behind learns how many
+//!   events it missed and never slows the link.
+//! * **Counters**: [`ConnectorCounters`], per backend since the connector
+//!   started: dials and their outcomes, inbound channels, routes by kind
+//!   (direct, relayed: the hole-punching success rate), switches by reason,
+//!   throttling detected, bytes.
+//!
+//! Every event and log line names its link and route by id (`link=` and
+//! `route=` in logs), so the three views and the logs line up. Secrets never
+//! appear; peer ids and addresses do.
+//!
+//! [`LinkEvent`]: crate::LinkEvent
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use switchy_p2p::{
+    AddrHint, CloseReason, ConnectError, ConnectionEvent, Details, EndpointEvent, IncomingAddr,
+    Observed, PeerAddr, PeerId, RelayStatus, RouteInfo, RouteKind,
+};
+
+use crate::link::{LinkEvent, LinkRoute};
+
+/// Something that happened to a connector.
+///
+/// Dials carry an `attempt` number, unique within the connector, tying a
+/// [`Connector::connect`](crate::Connector::connect)'s per-backend events
+/// together.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "type", rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum ConnectorEvent {
+    /// A connect (or a link's redial) started.
+    ConnectStarted {
+        /// The connect's number.
+        attempt: u64,
+        /// The link it redials for, when it is a redial.
+        link: Option<u64>,
+        /// The peer and the hints given.
+        addr: PeerAddr,
+        /// The protocol.
+        protocol: Vec<u8>,
+    },
+    /// A backend was not tried for a connect.
+    BackendSkipped {
+        /// The connect's number.
+        attempt: u64,
+        /// The backend.
+        backend: String,
+        /// Why (no hint it can dial and no lookup, closed).
+        reason: String,
+    },
+    /// A backend started dialing.
+    DialStarted {
+        /// The connect's number.
+        attempt: u64,
+        /// The backend.
+        backend: String,
+        /// The hints it was given that it can use.
+        hints: Vec<AddrHint>,
+    },
+    /// A backend's dial produced a channel, before the link handshake.
+    DialConnected {
+        /// The connect's number.
+        attempt: u64,
+        /// The backend.
+        backend: String,
+        /// The route it connected over.
+        route: RouteInfo,
+        /// How the channel is secured.
+        security: Security,
+        /// How long the dial (and any pipe upgrade) took.
+        elapsed: Duration,
+    },
+    /// A backend's dial failed.
+    DialFailed {
+        /// The connect's number.
+        attempt: u64,
+        /// The backend.
+        backend: String,
+        /// Why.
+        error: ConnectError,
+        /// How long it took to fail.
+        elapsed: Duration,
+    },
+    /// A connect finished: the link it made or joined, or why it failed.
+    ConnectFinished {
+        /// The connect's number.
+        attempt: u64,
+        /// The link, when it succeeded.
+        link: Option<u64>,
+        /// The error returned, when it failed.
+        error: Option<ConnectError>,
+        /// How long it took.
+        elapsed: Duration,
+    },
+    /// A backend accepted a channel from a peer.
+    InboundAccepted {
+        /// The backend.
+        backend: String,
+        /// The peer.
+        peer: PeerId,
+        /// The route.
+        route: RouteInfo,
+        /// How the channel is secured.
+        security: Security,
+    },
+    /// A backend's inbound channel was refused or failed before joining a
+    /// link (a failed upgrade, a full backlog, an unknown protocol).
+    InboundFailed {
+        /// The backend.
+        backend: String,
+        /// Where it came from, when known.
+        from: Option<IncomingAddr>,
+        /// Why.
+        reason: String,
+    },
+    /// A link opened.
+    LinkOpened {
+        /// The link's id.
+        link: u64,
+        /// The peer.
+        peer: PeerId,
+        /// The protocol.
+        protocol: Vec<u8>,
+        /// Whether this side dialed it.
+        dialer: bool,
+    },
+    /// A link closed.
+    LinkClosed {
+        /// The link's id.
+        link: u64,
+        /// Why.
+        reason: CloseReason,
+    },
+    /// Something happened to a backend's endpoint (relays, its address).
+    Backend {
+        /// The backend.
+        backend: String,
+        /// What happened.
+        event: EndpointEvent,
+    },
+}
+
+/// How a channel is secured: who proved the peer's identity and what
+/// encrypts it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum Security {
+    /// The backend's own session (QUIC's TLS, say) proved and encrypts it.
+    Native {
+        /// The backend's description (`"quic tls1.3"`), when it gives one.
+        description: Option<String>,
+    },
+    /// The pipe was upgraded with a Noise handshake.
+    Noise {
+        /// The handshake pattern and suite (`"Noise_XX_25519_ChaChaPoly_BLAKE2s"`).
+        protocol: String,
+        /// How long the handshake took.
+        handshake: Duration,
+    },
+    /// The pipe was already encrypted to the peer; the identity proof was
+    /// bound to its channel binding instead of running Noise.
+    PipeBound {
+        /// How long the identity proof took.
+        handshake: Duration,
+    },
+}
+
+/// Why a link changed routes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum SwitchReason {
+    /// Its first route.
+    First,
+    /// Another route scored better by enough ([`RoutePolicy::min_improvement`](crate::RoutePolicy::min_improvement)).
+    Better,
+    /// The current route failed.
+    Failover,
+    /// The current route was throttled.
+    Throttled,
+    /// The peer, which leads the link, moved it (this side accepted the
+    /// link; the dialer's report says why).
+    Peer,
+}
+
+/// One criterion's part of a candidate's score.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CriterionScore {
+    /// The criterion, as [`Criterion`](crate::Criterion)'s `Display` names it.
+    pub criterion: String,
+    /// Its weight.
+    pub weight: f64,
+    /// Its score for the candidate, from 0 to 1.
+    pub score: f64,
+}
+
+/// A route as the policy scored it.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScoredRoute {
+    /// The route's id within the link.
+    pub route: u32,
+    /// Its backend.
+    pub backend: String,
+    /// How it reaches the peer.
+    pub kind: RouteKind,
+    /// Its round-trip time, when measured.
+    pub rtt: Option<Duration>,
+    /// Its measured throughput, in bytes per second.
+    pub throughput: Option<u64>,
+    /// Whether it is throttled.
+    pub throttled: bool,
+    /// The weighted total.
+    pub total: f64,
+    /// Each criterion's part.
+    pub breakdown: Vec<CriterionScore>,
+}
+
+/// What a route decision concluded.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "outcome", rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum DecisionOutcome {
+    /// The current route is the best.
+    Keep,
+    /// Switch to the best.
+    Switch {
+        /// Why.
+        reason: SwitchReason,
+    },
+    /// The best beats the current, but not by the policy's margin.
+    NotBetterEnough {
+        /// By how much (as a fraction of the current score) it beats it.
+        improvement: f64,
+    },
+    /// The best beats the current, but has not for the policy's settle time.
+    Settling {
+        /// How much longer it must keep winning.
+        remaining: Duration,
+    },
+}
+
+/// One evaluation of a link's routes.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RouteDecision {
+    /// When it was made.
+    pub at: SystemTime,
+    /// Every candidate, best first.
+    pub candidates: Vec<ScoredRoute>,
+    /// The route new streams went to before it.
+    pub current: Option<u32>,
+    /// The best candidate.
+    pub best: Option<u32>,
+    /// What it concluded.
+    pub outcome: DecisionOutcome,
+}
+
+/// Evidence that a route is throttled (see the meter's docs on
+/// [`LinkEvent::Throttled`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ThrottleEvidence {
+    /// The rates of the plateau, bytes per second, oldest first.
+    pub rates: Vec<u64>,
+    /// The round-trip time when detected.
+    pub rtt: Option<Duration>,
+    /// The lowest round-trip time seen on the route.
+    pub min_rtt: Option<Duration>,
+    /// How long the route counts as throttled.
+    pub hold: Duration,
+    /// How many times it has been caught.
+    pub strikes: u32,
+}
+
+/// Stream and datagram counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TrafficCounts {
+    /// Streams open now.
+    pub streams_open: u64,
+    /// Streams this side opened.
+    pub streams_opened: u64,
+    /// Streams the peer opened.
+    pub streams_accepted: u64,
+    /// Bytes written to streams.
+    pub bytes_sent: u64,
+    /// Bytes read from streams.
+    pub bytes_received: u64,
+    /// Datagrams sent.
+    pub datagrams_sent: u64,
+    /// Datagrams received.
+    pub datagrams_received: u64,
+}
+
+/// A route of a link, in a report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RouteReport {
+    /// The route, with every path and its measurements.
+    pub route: LinkRoute,
+    /// How it is secured.
+    pub security: Security,
+    /// When it joined the link.
+    pub joined_at: SystemTime,
+    /// What went over it.
+    pub traffic: TrafficCounts,
+    /// The latest throttling evidence, while it counts as throttled.
+    pub throttle: Option<ThrottleEvidence>,
+    /// What the backend knows about its session beyond the paths.
+    pub details: Details,
+    /// The session's own path events (hole punching, path changes), latest
+    /// last.
+    pub path_history: Vec<Observed<ConnectionEvent>>,
+}
+
+/// Everything about a link now.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LinkReport {
+    /// Its id ([`Link::stable_id`](crate::Link::stable_id)).
+    pub id: u64,
+    /// The peer.
+    pub peer: PeerId,
+    /// The protocol.
+    pub protocol: Vec<u8>,
+    /// Whether this side dialed it.
+    pub dialer: bool,
+    /// When it opened.
+    pub opened_at: SystemTime,
+    /// Its routes, current first.
+    pub routes: Vec<RouteReport>,
+    /// The latest route decision.
+    pub decision: Option<RouteDecision>,
+    /// What went over it, all routes together.
+    pub traffic: TrafficCounts,
+    /// Switches so far, by reason.
+    pub switches: BTreeMap<SwitchReason, u64>,
+    /// Why it closed, once it has.
+    pub closed: Option<CloseReason>,
+    /// Its recent events, oldest first.
+    pub history: Vec<Observed<LinkEvent>>,
+}
+
+/// A backend, in a report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BackendReport {
+    /// Its name.
+    pub name: String,
+    /// The hints it gives peers.
+    pub hints: Vec<AddrHint>,
+    /// Its relays, when it has any.
+    pub relays: Vec<RelayStatus>,
+    /// What it knows beyond that, by name.
+    pub details: Details,
+    /// Its endpoint's recent events, when it has an endpoint.
+    pub history: Vec<Observed<EndpointEvent>>,
+}
+
+/// One backend's counts since the connector started.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BackendCounters {
+    /// Dials started.
+    pub dials: u64,
+    /// Dials that produced a channel.
+    pub dials_connected: u64,
+    /// Dials that failed.
+    pub dials_failed: u64,
+    /// Connects it was skipped for.
+    pub skipped: u64,
+    /// Inbound channels accepted.
+    pub inbound: u64,
+    /// Inbound channels refused or failed.
+    pub inbound_failed: u64,
+    /// Routes that joined a link, by how they reached the peer when they
+    /// joined: `direct`, `relayed`, or the `Other` kind's name.
+    pub routes: BTreeMap<String, u64>,
+    /// Routes that started relayed and went direct (hole punches).
+    pub went_direct: u64,
+    /// Times a route of it was detected throttled.
+    pub throttled: u64,
+    /// Bytes sent over its routes.
+    pub bytes_sent: u64,
+    /// Bytes received over its routes.
+    pub bytes_received: u64,
+}
+
+/// A connector's counts since it started.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConnectorCounters {
+    /// Connects started.
+    pub connects: u64,
+    /// Connects that failed on every backend.
+    pub connects_failed: u64,
+    /// Links opened (dialed and accepted).
+    pub links_opened: u64,
+    /// Links closed.
+    pub links_closed: u64,
+    /// Route switches, by reason.
+    pub switches: BTreeMap<SwitchReason, u64>,
+    /// Per backend, by name.
+    pub backends: BTreeMap<String, BackendCounters>,
+}
+
+/// Everything about a connector now.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConnectorReport {
+    /// Its identity.
+    pub id: PeerId,
+    /// Its address, as peers should be told it.
+    pub addr: PeerAddr,
+    /// When it started.
+    pub started_at: SystemTime,
+    /// Its backends.
+    pub backends: Vec<BackendReport>,
+    /// Its open links.
+    pub links: Vec<LinkReport>,
+    /// Its counts.
+    pub counters: ConnectorCounters,
+    /// Its recent events, oldest first.
+    pub history: Vec<Observed<ConnectorEvent>>,
+}

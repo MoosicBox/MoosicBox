@@ -3,8 +3,11 @@
 
 use std::time::Duration;
 
+use crate::observe::Details;
+
 /// How a route reaches the peer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum RouteKind {
     /// Straight to the peer's address (including after hole punching).
@@ -32,6 +35,7 @@ impl RouteKind {
 /// Counters for a route, since it opened. Fields a backend cannot measure
 /// are `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RouteStats {
     /// Bytes sent on this route, including protocol overhead.
     pub bytes_sent: u64,
@@ -49,6 +53,7 @@ pub struct RouteStats {
 
 /// One route of a connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RouteInfo {
     /// How it reaches the peer.
     pub kind: RouteKind,
@@ -60,10 +65,14 @@ pub struct RouteInfo {
     pub selected: bool,
     /// Its counters, when the backend keeps them.
     pub stats: Option<RouteStats>,
+    /// What the backend knows about it beyond the above (local and remote
+    /// socket, MTU, path id), by name.
+    pub details: Details,
 }
 
 /// A relay an endpoint uses or may use.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RelayStatus {
     /// The relay's URL.
     pub url: String,

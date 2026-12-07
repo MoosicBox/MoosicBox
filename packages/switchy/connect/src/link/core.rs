@@ -229,6 +229,7 @@ fn route_info(backend: &str, session: &dyn Session) -> (RouteInfo, Vec<RouteInfo
         rtt: None,
         selected: true,
         stats: None,
+        details: switchy_p2p::Details::new(),
     });
     (info, routes)
 }

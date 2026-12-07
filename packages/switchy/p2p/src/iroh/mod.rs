@@ -15,11 +15,31 @@
 //!
 //! Iroh runs on Tokio: bind and drive endpoints inside a Tokio runtime. It
 //! never runs in a simulation.
+//!
+//! # Observing
+//!
+//! An endpoint records every [`EndpointEvent`] (see
+//! [`IrohEndpoint::observer`]): its sockets when bound, its address as it
+//! changes, its home relays connecting, disconnecting, refusing it and
+//! changing, the relays it adds and drops (the application's, and the
+//! fallback ones of [`RelayMode::Fallback`], with why), each dial and
+//! incoming connection with its attempt number, network reports and port
+//! mapping changes as [`EndpointEvent::Note`]s, and its close. A connection
+//! records every [`ConnectionEvent`] (see [`IrohConnection::observer`]): the
+//! paths it opens and closes, the one it sends on (relayed to direct is a
+//! hole punch, with how long after the connection was established it
+//! happened), and its close with the reason. Both name iroh's internals in
+//! their [`Details`] ([`IrohEndpoint::details`],
+//! [`IrohConnection::details`], and per path [`RouteInfo::details`], see
+//! [`convert::route_info`]).
 
 #[cfg(all(test, feature = "test-utils", not(feature = "simulator")))]
 mod conformance_tests;
 mod convert;
 mod fallback;
+mod observe;
+#[cfg(test)]
+mod observe_tests;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 #[cfg(test)]
@@ -44,7 +64,7 @@ use switchy_async::tokio::sync::watch;
 use switchy_async::tokio::task::AbortHandle;
 
 pub use self::convert::CUSTOM_SCHEME;
-use self::fallback::Refusals;
+use self::observe::{ConnectionLog, EndpointLog};
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::{
     Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
@@ -52,6 +72,7 @@ use crate::endpoint::{
 };
 use crate::error::{CloseReason, ConnectError, DatagramError};
 use crate::identity::PeerId;
+use crate::observe::{ConnectionEvent, Detail, Details, EndpointEvent, Observer};
 use crate::route::{RelayStatus, RouteInfo};
 
 /// How long an endpoint may go without a connected home relay before its
@@ -126,6 +147,24 @@ impl IrohConfig {
         self
     }
 
+    /// The relays it is configured to use, by URL.
+    ///
+    /// # Errors
+    ///
+    /// * [`io::ErrorKind::InvalidInput`] for a relay URL iroh does not accept
+    fn relay_map(&self) -> io::Result<Vec<String>> {
+        let urls = match &self.relay {
+            RelayMode::Default | RelayMode::Fallback { .. } => {
+                ::iroh::endpoint::default_relay_mode()
+                    .relay_map()
+                    .urls::<Vec<_>>()
+            }
+            RelayMode::Disabled => Vec::new(),
+            RelayMode::Custom { urls } => convert::relay_urls(urls)?,
+        };
+        Ok(urls.iter().map(ToString::to_string).collect())
+    }
+
     fn builder(&self) -> io::Result<::iroh::endpoint::Builder> {
         let mut builder = ::iroh::Endpoint::builder(::iroh::endpoint::presets::N0)
             .secret_key(convert::secret_key(&self.base.secret));
@@ -170,16 +209,20 @@ struct Shared {
     relays: bool,
     /// Whether it looks peers up by id (iroh's address lookup).
     lookup: bool,
-    refusals: Refusals,
-    /// The fallback watcher, stopped with the last clone.
-    watcher: Option<AbortHandle>,
+    /// Which relays it was bound with, for its details.
+    relay_mode: &'static str,
+    log: Arc<EndpointLog>,
+    /// The endpoint's watcher and, with fallback relays, the fallback
+    /// watcher: both end when the endpoint closes, or with the last clone.
+    watchers: Vec<AbortHandle>,
 }
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        if let Some(watcher) = &self.watcher {
+        for watcher in &self.watchers {
             watcher.abort();
         }
+        self.log.close();
     }
 }
 
@@ -220,33 +263,58 @@ impl IrohEndpoint {
         config: &IrohConfig,
         fallback: Vec<::iroh::RelayUrl>,
     ) -> io::Result<Self> {
+        let relay_map = config.relay_map()?;
         let endpoint = config
             .builder()?
             .bind()
             .await
             .map_err(|error| io::Error::other(format!("{error:#}")))?;
-        let refusals = Refusals::default();
-        let watcher = (!fallback.is_empty()).then(|| {
+        let id = convert::peer_id(&endpoint.id());
+        let log = Arc::new(EndpointLog::new(relay_map));
+        let addrs = endpoint.bound_sockets();
+        switchy_log::info!(endpoint = %id, ?addrs, "p2p.iroh.bound");
+        log.record(EndpointEvent::Bound { addrs });
+        let mut watchers = Vec::new();
+        {
             let watched = endpoint.clone();
-            switchy_async::tokio::task::spawn(endpoint.closed().run_until(fallback::fall_back(
-                watched,
-                fallback,
-                config.fallback_after,
-                refusals.clone(),
-            )))
-            .abort_handle()
-        });
+            let closed = endpoint.closed();
+            let log = Arc::clone(&log);
+            watchers.push(
+                switchy_async::tokio::task::spawn(async move {
+                    closed
+                        .run_until(observe::watch_endpoint(watched, Arc::clone(&log)))
+                        .await;
+                    log.close();
+                })
+                .abort_handle(),
+            );
+        }
+        if !fallback.is_empty() {
+            let watched = endpoint.clone();
+            watchers.push(
+                switchy_async::tokio::task::spawn(endpoint.closed().run_until(
+                    fallback::fall_back(watched, fallback, config.fallback_after, Arc::clone(&log)),
+                ))
+                .abort_handle(),
+            );
+        }
         Ok(Self {
             shared: Arc::new(Shared {
-                id: convert::peer_id(&endpoint.id()),
+                id,
                 relays: config.relay != RelayMode::Disabled,
                 lookup: matches!(
                     config.relay,
                     RelayMode::Default | RelayMode::Fallback { .. }
                 ),
+                relay_mode: match config.relay {
+                    RelayMode::Default => "default",
+                    RelayMode::Disabled => "disabled",
+                    RelayMode::Custom { .. } => "custom",
+                    RelayMode::Fallback { .. } => "fallback",
+                },
                 endpoint,
-                refusals,
-                watcher,
+                log,
+                watchers,
             }),
         })
     }
@@ -278,12 +346,18 @@ impl IrohEndpoint {
         let url = convert::relay_url(url)?;
         self.open()?;
         let config = fallback::fallback_config(&url);
-        Ok(self
+        let replaced = self
             .shared
             .endpoint
-            .insert_relay(url, config)
+            .insert_relay(url.clone(), config)
             .await
-            .is_some())
+            .is_some();
+        if !replaced {
+            self.shared
+                .log
+                .relays_added(vec![url.to_string()], "added by the application".to_owned());
+        }
+        Ok(replaced)
     }
 
     /// Drop the relay at `url` from the relays it may use.
@@ -297,7 +371,14 @@ impl IrohEndpoint {
     pub async fn remove_relay(&self, url: &str) -> io::Result<bool> {
         let url = convert::relay_url(url)?;
         self.open()?;
-        Ok(self.shared.endpoint.remove_relay(&url).await.is_some())
+        let removed = self.shared.endpoint.remove_relay(&url).await.is_some();
+        if removed {
+            self.shared.log.relays_removed(
+                vec![url.to_string()],
+                "removed by the application".to_owned(),
+            );
+        }
+        Ok(removed)
     }
 
     /// Its home relays now: the relays peers are told to reach it through.
@@ -315,9 +396,9 @@ impl IrohEndpoint {
     pub fn watch_home_relays(&self) -> HomeRelayWatch {
         let mut status = self.shared.endpoint.home_relay_status();
         let mut report = self.shared.endpoint.net_report();
-        let refusals = self.shared.refusals.clone();
+        let log = Arc::clone(&self.shared.log);
         let mut snapshot = move |status: &[::iroh::endpoint::RelayStatus]| {
-            relay_statuses(status, report.get().as_ref(), &fallback::refused(&refusals))
+            relay_statuses(status, report.get().as_ref(), &log.refusals())
                 .into_iter()
                 .filter(|relay| relay.home)
                 .collect::<Vec<_>>()
@@ -348,8 +429,119 @@ impl IrohEndpoint {
         relay_statuses(
             &self.shared.endpoint.home_relay_status().get(),
             self.shared.endpoint.net_report().get().as_ref(),
-            &fallback::refused(&self.shared.refusals),
+            &self.shared.log.refusals(),
         )
+    }
+
+    /// What happens to it: see [`Endpoint::observer`] and the module docs
+    /// (Observing).
+    #[must_use]
+    pub fn observer(&self) -> Observer<EndpointEvent> {
+        self.shared.log.observer()
+    }
+
+    /// What iroh knows about the endpoint, by name:
+    ///
+    /// * `relay_mode` (text): `default`, `disabled`, `custom` or `fallback`
+    /// * `relay_map` (list of text): the relays it may use now
+    /// * `home_relays` (list of text): the relays peers are told to reach it
+    ///   through
+    /// * `relays_refused` (map of relay URL to text): relays that refused
+    ///   it, and why
+    /// * `bound_sockets` (list of addresses)
+    /// * `attempts` (count): dials and incoming connections so far
+    /// * `net_report` (map), once a network report ran: `udp_v4`,
+    ///   `udp_v6`, `mapping_varies_by_dest_ipv4`,
+    ///   `mapping_varies_by_dest_ipv6`, `global_v4`, `global_v6`,
+    ///   `preferred_relay`, `captive_portal`, `relay_latency`
+    /// * `portmapper` (text): `enabled` (iroh maps a port with `UPnP`, PCP or
+    ///   NAT-PMP when the router offers one; iroh does not expose the
+    ///   mapping itself, only how often it changed: `portmap_changes` below)
+    /// * `metrics` (map of counts, since bind): `holepunch_attempts`,
+    ///   `relay_home_changes`, `relay_conns_success`, `relay_conns_failed`,
+    ///   `relay_conns_closed`, `conns_opened`, `conns_closed`,
+    ///   `conns_direct`, `paths_direct`, `paths_relay`, `send_ipv4`,
+    ///   `send_ipv6`, `send_relay`, `recv_data_ipv4`, `recv_data_ipv6`,
+    ///   `recv_data_relay`, `portmap_changes`
+    #[must_use]
+    pub fn details(&self) -> Details {
+        let endpoint = &self.shared.endpoint;
+        let mut details = Details::new();
+        let text_list =
+            |items: Vec<String>| Detail::List(items.into_iter().map(Detail::Text).collect());
+        details.insert(
+            "relay_mode".to_owned(),
+            Detail::from(self.shared.relay_mode),
+        );
+        details.insert(
+            "relay_map".to_owned(),
+            text_list(self.shared.log.relay_map()),
+        );
+        details.insert(
+            "home_relays".to_owned(),
+            text_list(
+                endpoint
+                    .home_relay_status()
+                    .get()
+                    .iter()
+                    .map(|relay| relay.url().to_string())
+                    .collect(),
+            ),
+        );
+        details.insert(
+            "relays_refused".to_owned(),
+            Detail::Map(
+                self.shared
+                    .log
+                    .refusals()
+                    .into_iter()
+                    .map(|(url, reason)| (url, Detail::Text(reason)))
+                    .collect(),
+            ),
+        );
+        details.insert(
+            "bound_sockets".to_owned(),
+            Detail::List(self.bound_sockets().into_iter().map(Detail::Addr).collect()),
+        );
+        details.insert(
+            "attempts".to_owned(),
+            Detail::Count(self.shared.log.attempts()),
+        );
+        if let Some(report) = endpoint.net_report().get() {
+            details.insert(
+                "net_report".to_owned(),
+                Detail::Map(observe::report_details(&report)),
+            );
+        }
+        details.insert("portmapper".to_owned(), Detail::from("enabled"));
+        details.insert(
+            "metrics".to_owned(),
+            observe::metrics_details(&endpoint.metrics().socket),
+        );
+        details
+    }
+
+    /// Dial, without recording.
+    async fn dial(
+        &self,
+        addr: &PeerAddr,
+        protocol: &[u8],
+        limits: &TransportLimits,
+        started: switchy_time::Instant,
+    ) -> Result<IrohConnection, ConnectError> {
+        let target = convert::endpoint_addr(addr)?;
+        let options = ::iroh::endpoint::ConnectOptions::new()
+            .with_transport_config(convert::transport_config(limits));
+        let connecting = self
+            .shared
+            .endpoint
+            .connect_with_opts(target, protocol, options)
+            .await
+            .map_err(|error| ConnectError::dial(format_args!("{error:#}")))?;
+        let connection = connecting
+            .await
+            .map_err(|error| convert::connecting_error(&error))?;
+        Ok(IrohConnection::new(connection, started.elapsed()))
     }
 
     fn open(&self) -> io::Result<()> {
@@ -449,6 +641,15 @@ impl Endpoint for IrohEndpoint {
         }
     }
 
+    fn observer(&self) -> Observer<EndpointEvent> {
+        Self::observer(self)
+    }
+
+    /// See [`IrohEndpoint::details`].
+    fn details(&self) -> Details {
+        Self::details(self)
+    }
+
     fn set_protocols(&self, protocols: Vec<Vec<u8>>) -> io::Result<()> {
         self.open()?;
         self.shared.endpoint.set_alpns(protocols);
@@ -480,31 +681,70 @@ impl Endpoint for IrohEndpoint {
         protocol: &[u8],
         limits: &TransportLimits,
     ) -> Result<IrohConnection, ConnectError> {
-        let target = convert::endpoint_addr(addr)?;
-        let options = ::iroh::endpoint::ConnectOptions::new()
-            .with_transport_config(convert::transport_config(limits));
-        let connecting = self
-            .shared
-            .endpoint
-            .connect_with_opts(target, protocol, options)
-            .await
-            .map_err(|error| ConnectError::dial(format_args!("{error:#}")))?;
-        let connection = connecting
-            .await
-            .map_err(|error| convert::connecting_error(&error))?;
-        Ok(IrohConnection::new(connection))
+        let log = &self.shared.log;
+        let attempt = log.next_attempt();
+        let started = observe::now();
+        switchy_log::info!(attempt, peer = %addr.id, hints = ?addr.hints, "p2p.iroh.dial.started");
+        log.record(EndpointEvent::DialStarted {
+            attempt,
+            peer: addr.id,
+            protocol: protocol.to_vec(),
+            hints: addr.hints.clone(),
+        });
+        let dialed = self.dial(addr, protocol, limits, started).await;
+        let elapsed = started.elapsed();
+        match &dialed {
+            Ok(connection) => {
+                let route = connection.routes().into_iter().find(|route| route.selected);
+                let id = connection.stable_id();
+                switchy_log::info!(
+                    attempt,
+                    connection = id,
+                    route = ?route.as_ref().map(|route| &route.kind),
+                    ?elapsed,
+                    "p2p.iroh.dial.succeeded"
+                );
+                log.record(EndpointEvent::DialSucceeded {
+                    attempt,
+                    connection: id,
+                    route,
+                    elapsed,
+                });
+            }
+            Err(error) => {
+                switchy_log::info!(attempt, error = %error, ?elapsed, "p2p.iroh.dial.failed");
+                log.record(EndpointEvent::DialFailed {
+                    attempt,
+                    error: error.clone(),
+                    elapsed,
+                });
+            }
+        }
+        dialed
     }
 
     async fn accept(&self) -> Option<IrohIncoming> {
         let incoming = self.shared.endpoint.accept().await?;
+        let log = Arc::clone(&self.shared.log);
+        let attempt = log.next_attempt();
+        let remote = convert::incoming_addr(&incoming);
+        switchy_log::info!(attempt, from = ?remote, "p2p.iroh.incoming.started");
+        log.record(EndpointEvent::IncomingStarted {
+            attempt,
+            from: remote.clone(),
+        });
         Some(IrohIncoming {
-            remote: convert::incoming_addr(&incoming),
-            inner: Box::new(incoming),
+            remote,
+            inner: Some(Box::new(incoming)),
+            log,
+            attempt,
+            started: observe::now(),
         })
     }
 
     async fn close(&self) {
         self.shared.endpoint.close().await;
+        self.shared.log.close();
     }
 
     fn is_closed(&self) -> bool {
@@ -512,10 +752,46 @@ impl Endpoint for IrohEndpoint {
     }
 }
 
-/// An incoming iroh connection, before its handshake.
+/// An incoming iroh connection, before its handshake. Dropping it ignores
+/// it (recorded as refused).
 pub struct IrohIncoming {
     remote: IncomingAddr,
-    inner: Box<::iroh::endpoint::Incoming>,
+    /// `None` once answered.
+    inner: Option<Box<::iroh::endpoint::Incoming>>,
+    log: Arc<EndpointLog>,
+    attempt: u64,
+    started: switchy_time::Instant,
+}
+
+impl IrohIncoming {
+    fn refused(&self, reason: &str) {
+        switchy_log::info!(attempt = self.attempt, reason, "p2p.iroh.incoming.refused");
+        self.log.record(EndpointEvent::IncomingRefused {
+            attempt: self.attempt,
+            reason: reason.to_owned(),
+        });
+    }
+
+    async fn handshake(
+        inner: Box<::iroh::endpoint::Incoming>,
+        started: switchy_time::Instant,
+    ) -> Result<IrohConnection, ConnectError> {
+        let accepting = inner.accept().map_err(|error| {
+            ConnectError::handshake(&error, Some(convert::close_reason(&error)))
+        })?;
+        let connection = accepting
+            .await
+            .map_err(|error| convert::connecting_error(&error))?;
+        Ok(IrohConnection::new(connection, started.elapsed()))
+    }
+}
+
+impl Drop for IrohIncoming {
+    fn drop(&mut self) {
+        if self.inner.is_some() {
+            self.refused("dropped without an answer (ignored)");
+        }
+    }
 }
 
 impl fmt::Debug for IrohIncoming {
@@ -535,22 +811,55 @@ impl Incoming for IrohIncoming {
         self.remote.clone()
     }
 
-    async fn accept(self) -> Result<IrohConnection, ConnectError> {
-        let accepting = self.inner.accept().map_err(|error| {
-            ConnectError::handshake(&error, Some(convert::close_reason(&error)))
-        })?;
-        let connection = accepting
-            .await
-            .map_err(|error| convert::connecting_error(&error))?;
-        Ok(IrohConnection::new(connection))
+    async fn accept(mut self) -> Result<IrohConnection, ConnectError> {
+        let Some(inner) = self.inner.take() else {
+            return Err(ConnectError::handshake("already answered", None));
+        };
+        let accepted = Self::handshake(inner, self.started).await;
+        let elapsed = self.started.elapsed();
+        let attempt = self.attempt;
+        match &accepted {
+            Ok(connection) => {
+                let id = connection.stable_id();
+                switchy_log::info!(
+                    attempt,
+                    connection = id,
+                    peer = %connection.remote,
+                    ?elapsed,
+                    "p2p.iroh.incoming.accepted"
+                );
+                self.log.record(EndpointEvent::IncomingAccepted {
+                    attempt,
+                    connection: id,
+                    peer: connection.remote,
+                    protocol: connection.protocol(),
+                    elapsed,
+                });
+            }
+            Err(error) => {
+                switchy_log::info!(attempt, error = %error, ?elapsed, "p2p.iroh.incoming.failed");
+                self.log.record(EndpointEvent::IncomingFailed {
+                    attempt,
+                    error: error.clone(),
+                    elapsed,
+                });
+            }
+        }
+        accepted
     }
 
-    fn refuse(self) {
-        self.inner.refuse();
+    fn refuse(mut self) {
+        if let Some(inner) = self.inner.take() {
+            inner.refuse();
+            self.refused("refused by the application");
+        }
     }
 
-    fn ignore(self) {
-        self.inner.ignore();
+    fn ignore(mut self) {
+        if let Some(inner) = self.inner.take() {
+            inner.ignore();
+            self.refused("ignored by the application");
+        }
     }
 }
 
@@ -559,6 +868,7 @@ impl Incoming for IrohIncoming {
 pub struct IrohConnection {
     remote: PeerId,
     inner: ::iroh::endpoint::Connection,
+    log: Arc<ConnectionLog>,
 }
 
 impl fmt::Debug for IrohConnection {
@@ -572,11 +882,108 @@ impl fmt::Debug for IrohConnection {
 }
 
 impl IrohConnection {
-    fn new(inner: ::iroh::endpoint::Connection) -> Self {
+    /// The connection `inner`, established now after a `handshake` that
+    /// long, recording its paths from now on.
+    fn new(inner: ::iroh::endpoint::Connection, handshake: Duration) -> Self {
+        let log = observe::watch_connection(&inner, observe::now(), handshake);
         Self {
             remote: convert::peer_id(&inner.remote_id()),
             inner,
+            log,
         }
+    }
+
+    /// What happens to it: see [`Connection::observer`] and the module
+    /// docs (Observing).
+    #[must_use]
+    pub fn observer(&self) -> Observer<ConnectionEvent> {
+        self.log.observer()
+    }
+
+    /// What iroh knows about the connection, by name (per path, see each
+    /// route's [`RouteInfo::details`]):
+    ///
+    /// * `handshake` (duration): from the dial, or the incoming connection
+    ///   arriving, to its establishment
+    /// * `age` (duration): since it was established
+    /// * `alpn` (text): the protocol agreed on
+    /// * `side` (text): `client` (it dialed) or `server`
+    /// * `stable_id` (count)
+    /// * `congestion_controller` (text): `cubic`, the controller this
+    ///   backend's transport configuration uses (iroh's default)
+    /// * `path_count` (count): open paths
+    /// * `selected_path` (count), `rtt` (duration), `current_mtu` (bytes),
+    ///   `congestion` (map: `window`, `ssthresh`, `pacing_rate` (rate),
+    ///   `send_quantum`, `bandwidth_estimate` (rate)): of the path it sends
+    ///   on, when it has one
+    /// * `max_datagram_size` (bytes), when it carries datagrams
+    /// * `sent_packets`, `lost_packets`, `udp_tx_datagrams`,
+    ///   `udp_rx_datagrams` (counts) and `sent_bytes`, `lost_bytes`,
+    ///   `udp_tx_bytes`, `udp_rx_bytes` (bytes): over all its paths
+    /// * `frames_sent`, `frames_received` (maps of frame type to count)
+    #[must_use]
+    pub fn details(&self) -> Details {
+        let mut details = Details::new();
+        details.insert("handshake".to_owned(), Detail::Duration(self.log.handshake));
+        details.insert(
+            "age".to_owned(),
+            Detail::Duration(self.log.established.elapsed()),
+        );
+        details.insert(
+            "alpn".to_owned(),
+            Detail::Text(String::from_utf8_lossy(self.inner.alpn()).into_owned()),
+        );
+        details.insert(
+            "side".to_owned(),
+            Detail::from(if self.inner.side().is_client() {
+                "client"
+            } else {
+                "server"
+            }),
+        );
+        details.insert("stable_id".to_owned(), Detail::Count(self.stable_id()));
+        details.insert("congestion_controller".to_owned(), Detail::from("cubic"));
+        let paths = self.inner.paths();
+        details.insert("path_count".to_owned(), Detail::Count(paths.len() as u64));
+        if let Some(path) = paths.iter().find(::iroh::endpoint::Path::is_selected) {
+            let stats = path.stats();
+            details.insert("selected_path".to_owned(), convert::path_id(path.id()));
+            details.insert("rtt".to_owned(), Detail::Duration(stats.rtt));
+            details.insert(
+                "current_mtu".to_owned(),
+                Detail::Bytes(u64::from(stats.current_mtu)),
+            );
+            if let Some(controller) = self.inner.congestion_state(path.id()) {
+                let metrics = controller.metrics();
+                let mut congestion = BTreeMap::new();
+                congestion.insert(
+                    "window".to_owned(),
+                    Detail::Bytes(metrics.congestion_window),
+                );
+                for (name, value) in [
+                    ("ssthresh", metrics.ssthresh.map(Detail::Bytes)),
+                    ("pacing_rate", metrics.pacing_rate.map(Detail::Rate)),
+                    ("send_quantum", metrics.send_quantum.map(Detail::Bytes)),
+                    (
+                        "bandwidth_estimate",
+                        metrics
+                            .bandwidth_estimate
+                            .map(|bits| Detail::Rate(bits / 8)),
+                    ),
+                ] {
+                    if let Some(value) = value {
+                        congestion.insert(name.to_owned(), value);
+                    }
+                }
+                details.insert("congestion".to_owned(), Detail::Map(congestion));
+            }
+        }
+        drop(paths);
+        if let Some(size) = self.inner.max_datagram_size() {
+            details.insert("max_datagram_size".to_owned(), Detail::Bytes(size as u64));
+        }
+        observe::connection_stats(&self.inner.stats(), &mut details);
+        details
     }
 
     /// The iroh connection, for what this API does not cover.
@@ -605,6 +1012,15 @@ impl Connection for IrohConnection {
 
     fn routes(&self) -> Vec<RouteInfo> {
         convert::routes(&self.inner)
+    }
+
+    fn observer(&self) -> Observer<ConnectionEvent> {
+        Self::observer(self)
+    }
+
+    /// See [`IrohConnection::details`].
+    fn details(&self) -> Details {
+        Self::details(self)
     }
 
     async fn open_bi(&self) -> Result<(IrohSendStream, IrohRecvStream), CloseReason> {

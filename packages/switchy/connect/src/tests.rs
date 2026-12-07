@@ -43,6 +43,7 @@ fn route() -> RouteInfo {
         rtt: None,
         selected: true,
         stats: None,
+        details: switchy_p2p::Details::new(),
     }
 }
 

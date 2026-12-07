@@ -3,8 +3,8 @@
 use std::io;
 
 use ::iroh::endpoint::{
-    ClosedStream, ConnectingError, ConnectionError, QuicTransportConfig, ReadError,
-    SendDatagramError, StoppedError, VarInt, WriteError,
+    ClosedStream, ConnectingError, ConnectionError, FrameStats, LocalTransportAddr, PathId,
+    PathStats, QuicTransportConfig, ReadError, SendDatagramError, StoppedError, VarInt, WriteError,
 };
 use ::iroh::{EndpointAddr, RelayUrl, TransportAddr};
 
@@ -12,6 +12,7 @@ use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::TransportLimits;
 use crate::error::{CloseReason, ConnectError, DatagramError, StreamError};
 use crate::identity::{PeerId, SecretKey};
+use crate::observe::{Detail, Details};
 use crate::route::{RouteInfo, RouteKind, RouteStats};
 
 /// The scheme of [`AddrHint::Other`] hints for iroh's custom transports.
@@ -238,37 +239,179 @@ pub fn routes(connection: &::iroh::endpoint::Connection) -> Vec<RouteInfo> {
         .paths()
         .iter()
         .map(|path| {
-            let (kind, remote) = match path.remote_addr() {
-                TransportAddr::Ip(addr) => (RouteKind::Direct, addr.to_string()),
-                TransportAddr::Relay(url) => (
-                    RouteKind::Relayed {
-                        relay: url.to_string(),
-                    },
-                    url.to_string(),
-                ),
-                other => (
-                    RouteKind::Other {
-                        kind: CUSTOM_SCHEME.to_owned(),
-                    },
-                    format!("{other:?}"),
-                ),
-            };
-            let stats = path.stats();
-            RouteInfo {
-                kind,
-                remote,
-                rtt: Some(stats.rtt),
-                selected: path.is_selected(),
-                stats: Some(RouteStats {
-                    bytes_sent: stats.udp_tx.bytes,
-                    bytes_received: stats.udp_rx.bytes,
-                    lost: Some(stats.lost_packets),
-                    congestion_events: Some(stats.congestion_events),
-                    congestion_window: Some(stats.cwnd),
-                    // iroh estimates bits per second.
-                    bandwidth_estimate: stats.bandwidth_estimate.map(|bits| bits / 8),
-                }),
-            }
+            route_info(
+                path.id(),
+                path.remote_addr(),
+                path.local_addr(),
+                Some(&path.stats()),
+                path.is_selected(),
+            )
         })
         .collect()
+}
+
+/// The kind of route and its remote end, for display.
+fn route_kind(remote: &TransportAddr) -> (RouteKind, String) {
+    match remote {
+        TransportAddr::Ip(addr) => (RouteKind::Direct, addr.to_string()),
+        TransportAddr::Relay(url) => (
+            RouteKind::Relayed {
+                relay: url.to_string(),
+            },
+            url.to_string(),
+        ),
+        other => (
+            RouteKind::Other {
+                kind: CUSTOM_SCHEME.to_owned(),
+            },
+            format!("{other:?}"),
+        ),
+    }
+}
+
+/// A path id as a detail: its number.
+pub fn path_id(id: PathId) -> Detail {
+    let text = id.to_string();
+    text.parse::<u64>()
+        .map_or(Detail::Text(text), Detail::Count)
+}
+
+/// The route of one iroh path; `stats` when the path still has them (a
+/// path known only from an event has none).
+///
+/// Its [`RouteInfo::details`] are:
+///
+/// * `path_id` (count): iroh's id for the path within the connection
+/// * `remote_addr` (text): the peer's socket address or relay URL
+/// * `local_addr` (text): the local IP the path leaves from, or the relay
+///   it goes through
+///
+/// and, with `stats`, iroh's measurements beyond [`RouteStats`]:
+///
+/// * `current_mtu` (bytes): the largest UDP payload the path carries now
+/// * `sent_packets`, `sent_bytes`, `lost_bytes` (QUIC packets and their
+///   payload bytes, not counting UDP/IP headers)
+/// * `udp_tx_datagrams`, `udp_rx_datagrams` (counts)
+/// * `spurious_congestion_events`, `black_holes_detected`,
+///   `sent_plpmtud_probes`, `lost_plpmtud_probes` (counts)
+/// * `frames_sent`, `frames_received` (maps of frame type to count)
+pub fn route_info(
+    id: PathId,
+    remote: &TransportAddr,
+    local: &LocalTransportAddr,
+    stats: Option<&PathStats>,
+    selected: bool,
+) -> RouteInfo {
+    let (kind, remote_text) = route_kind(remote);
+    let mut details = Details::new();
+    details.insert("path_id".to_owned(), path_id(id));
+    details.insert("remote_addr".to_owned(), Detail::Text(remote_text.clone()));
+    let local = match local {
+        LocalTransportAddr::Ip(Some(ip)) => Some(ip.to_string()),
+        LocalTransportAddr::Ip(None) => None,
+        LocalTransportAddr::Relay(url) => Some(url.to_string()),
+        other => Some(format!("{other:?}")),
+    };
+    if let Some(local) = local {
+        details.insert("local_addr".to_owned(), Detail::Text(local));
+    }
+    if let Some(stats) = stats {
+        path_details(stats, &mut details);
+    }
+    RouteInfo {
+        kind,
+        remote: remote_text,
+        rtt: stats.map(|stats| stats.rtt),
+        selected,
+        stats: stats.map(|stats| RouteStats {
+            bytes_sent: stats.udp_tx.bytes,
+            bytes_received: stats.udp_rx.bytes,
+            lost: Some(stats.lost_packets),
+            congestion_events: Some(stats.congestion_events),
+            congestion_window: Some(stats.cwnd),
+            // iroh estimates bits per second.
+            bandwidth_estimate: stats.bandwidth_estimate.map(|bits| bits / 8),
+        }),
+        details,
+    }
+}
+
+fn path_details(stats: &PathStats, details: &mut Details) {
+    let mut set = |name: &str, value: Detail| {
+        details.insert(name.to_owned(), value);
+    };
+    set("current_mtu", Detail::Bytes(u64::from(stats.current_mtu)));
+    set("sent_packets", Detail::Count(stats.sent_packets));
+    set("sent_bytes", Detail::Bytes(stats.sent_bytes));
+    set("lost_bytes", Detail::Bytes(stats.lost_bytes));
+    set("udp_tx_datagrams", Detail::Count(stats.udp_tx.datagrams));
+    set("udp_rx_datagrams", Detail::Count(stats.udp_rx.datagrams));
+    set(
+        "spurious_congestion_events",
+        Detail::Count(stats.spurious_congestion_events),
+    );
+    set(
+        "black_holes_detected",
+        Detail::Count(stats.black_holes_detected),
+    );
+    set(
+        "sent_plpmtud_probes",
+        Detail::Count(stats.sent_plpmtud_probes),
+    );
+    set(
+        "lost_plpmtud_probes",
+        Detail::Count(stats.lost_plpmtud_probes),
+    );
+    set("frames_sent", frames(&stats.frame_tx));
+    set("frames_received", frames(&stats.frame_rx));
+}
+
+/// Frame counts by frame type (those seen at least once).
+pub fn frames(stats: &FrameStats) -> Detail {
+    let counts = [
+        ("ack", stats.acks),
+        ("path_ack", stats.path_acks),
+        ("ack_frequency", stats.ack_frequency),
+        ("crypto", stats.crypto),
+        ("connection_close", stats.connection_close),
+        ("data_blocked", stats.data_blocked),
+        ("datagram", stats.datagram),
+        ("handshake_done", u64::from(stats.handshake_done)),
+        ("immediate_ack", stats.immediate_ack),
+        ("max_data", stats.max_data),
+        ("max_stream_data", stats.max_stream_data),
+        ("max_streams_bidi", stats.max_streams_bidi),
+        ("max_streams_uni", stats.max_streams_uni),
+        ("new_connection_id", stats.new_connection_id),
+        ("path_new_connection_id", stats.path_new_connection_id),
+        ("new_token", stats.new_token),
+        ("path_challenge", stats.path_challenge),
+        ("path_response", stats.path_response),
+        ("ping", stats.ping),
+        ("reset_stream", stats.reset_stream),
+        ("retire_connection_id", stats.retire_connection_id),
+        ("path_retire_connection_id", stats.path_retire_connection_id),
+        ("stream_data_blocked", stats.stream_data_blocked),
+        ("streams_blocked_bidi", stats.streams_blocked_bidi),
+        ("streams_blocked_uni", stats.streams_blocked_uni),
+        ("stop_sending", stats.stop_sending),
+        ("stream", stats.stream),
+        ("observed_addr", stats.observed_addr),
+        ("path_abandon", stats.path_abandon),
+        ("path_status_available", stats.path_status_available),
+        ("path_status_backup", stats.path_status_backup),
+        ("max_path_id", stats.max_path_id),
+        ("paths_blocked", stats.paths_blocked),
+        ("path_cids_blocked", stats.path_cids_blocked),
+        ("add_address", stats.add_address),
+        ("reach_out", stats.reach_out),
+        ("remove_address", stats.remove_address),
+    ];
+    Detail::Map(
+        counts
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(name, count)| (name.to_owned(), Detail::Count(count)))
+            .collect(),
+    )
 }

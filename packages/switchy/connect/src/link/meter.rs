@@ -168,6 +168,7 @@ mod tests {
             rtt: Some(Duration::from_millis(rtt_ms)),
             selected: true,
             stats: None,
+            details: switchy_p2p::Details::new(),
         }
     }
 

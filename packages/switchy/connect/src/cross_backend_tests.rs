@@ -291,6 +291,10 @@ impl switchy_p2p::Endpoint for StallFirst {
         self.inner.status()
     }
 
+    fn observer(&self) -> switchy_p2p::Observer<switchy_p2p::EndpointEvent> {
+        self.inner.observer()
+    }
+
     fn set_protocols(&self, protocols: Vec<Vec<u8>>) -> std::io::Result<()> {
         self.inner.set_protocols(protocols)
     }

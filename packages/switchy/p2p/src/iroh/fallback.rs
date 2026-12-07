@@ -2,36 +2,30 @@
 //! they join an endpoint's relays once its own fail it, and relays that
 //! refuse it are dropped.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ::iroh::endpoint::RelayStatus;
 use ::iroh::{RelayConfig, RelayUrl, Watcher as _};
 
-/// Relays that refused an endpoint, by URL, with their reasons. Kept after
-/// they are dropped, so the endpoint's status still names them.
-pub type Refusals = Arc<Mutex<BTreeMap<String, String>>>;
-
-/// Record a refusal.
-pub fn record(refusals: &Refusals, url: &RelayUrl, reason: &str) {
-    refusals
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(url.to_string(), reason.to_owned());
-}
-
-/// A snapshot of the refusals.
-pub fn refused(refusals: &Refusals) -> BTreeMap<String, String> {
-    refusals
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
+use super::observe::EndpointLog;
 
 /// Whether the home relays fail the endpoint: none is connected.
 fn unserved(relays: &[RelayStatus]) -> bool {
     !relays.iter().any(RelayStatus::is_connected)
+}
+
+/// Why the endpoint falls back when a home relay refuses it (recording the
+/// refusal first, so it precedes the fallback in the endpoint's events).
+fn refusal(log: &EndpointLog, relays: &[RelayStatus]) -> Option<String> {
+    relays.iter().find_map(|relay| {
+        let reason = relay.auth_denied_reason()?;
+        log.refused(relay.url(), reason);
+        Some(format!(
+            "relay {} refused the endpoint: {reason}",
+            relay.url()
+        ))
+    })
 }
 
 /// Whether a home relay refuses the endpoint.
@@ -62,43 +56,58 @@ pub async fn fall_back(
     endpoint: ::iroh::Endpoint,
     fallback: Vec<RelayUrl>,
     after: Duration,
-    refusals: Refusals,
+    log: Arc<EndpointLog>,
 ) {
     let mut status = endpoint.home_relay_status();
     let mut added = false;
-    // Relays that refused the endpoint, each reported once.
-    let mut refusing = BTreeSet::new();
     loop {
         let relays = status.get();
         for relay in &relays {
             let Some(reason) = relay.auth_denied_reason() else {
                 continue;
             };
-            if !refusing.insert(relay.url().clone()) {
-                continue;
-            }
-            record(&refusals, relay.url(), reason);
-            switchy_log::warn!(relay = %relay.url(), reason, "p2p.iroh.relay.refused");
-            if !fallback.contains(relay.url()) {
-                endpoint.remove_relay(relay.url()).await;
+            // Recorded once per relay and reason, whichever task sees it
+            // first (the endpoint's watcher records refusals too).
+            log.refused(relay.url(), reason);
+            if !fallback.contains(relay.url()) && endpoint.remove_relay(relay.url()).await.is_some()
+            {
+                log.relays_removed(
+                    vec![relay.url().to_string()],
+                    format!("the relay refused the endpoint: {reason}"),
+                );
             }
         }
         // Unreachable relays get a while to come back first.
-        if !added
-            && (any_refused(&relays)
-                || (unserved(&relays) && !served_within(&mut status, after).await))
-        {
-            if endpoint.is_closed() {
-                return;
+        if !added {
+            let why = if let Some(why) = refusal(&log, &relays) {
+                Some(why)
+            } else if unserved(&relays) && !served_within(&mut status, after).await {
+                Some(
+                    refusal(&log, &status.get())
+                        .unwrap_or_else(|| format!("no home relay connected within {after:?}")),
+                )
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                if endpoint.is_closed() {
+                    return;
+                }
+                let mut joined = Vec::new();
+                for url in &fallback {
+                    if endpoint
+                        .insert_relay(url.clone(), fallback_config(url))
+                        .await
+                        .is_none()
+                    {
+                        joined.push(url.to_string());
+                    }
+                }
+                added = true;
+                switchy_log::info!(relays = ?fallback, reason = %why, "p2p.iroh.relay.fallback");
+                log.relays_added(joined, format!("fallback relays joined: {why}"));
+                continue;
             }
-            for url in &fallback {
-                endpoint
-                    .insert_relay(url.clone(), fallback_config(url))
-                    .await;
-            }
-            added = true;
-            switchy_log::info!(relays = ?fallback, "p2p.iroh.relay.fallback");
-            continue;
         }
         if status.updated().await.is_err() {
             // The endpoint is gone.

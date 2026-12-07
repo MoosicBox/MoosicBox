@@ -271,6 +271,7 @@ mod tests {
                 rtt: rtt_ms.map(Duration::from_millis),
                 selected: true,
                 stats: None,
+                details: switchy_p2p::Details::new(),
             },
             throughput: None,
             throttled: false,

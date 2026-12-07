@@ -14,6 +14,11 @@
 //!
 //! Nothing here touches the network or the clock: methods take `now` and
 //! queue packets in [`Conn::out`] for the endpoint to send.
+//!
+//! A connection records what happens to it (paths opening, closing and being
+//! selected; its close) in its own [`Recorder`], and how its dial or
+//! incoming connection ends in its endpoint's, so every transition is
+//! observed where it happens, whoever is waiting on it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::task::{Poll, Waker};
@@ -26,6 +31,7 @@ use super::wire::{
 };
 use crate::error::{CloseReason, ConnectError, DatagramError, StreamError};
 use crate::identity::PeerId;
+use crate::observe::{ConnectionEvent, Detail, Details, EndpointEvent, Recorder};
 use crate::route::{RouteInfo, RouteKind, RouteStats};
 
 /// The most frame bytes in one reliable packet.
@@ -107,10 +113,19 @@ impl PathKey {
             Self::Relay(node) => super::relay_url(node),
         }
     }
+
+    fn node(&self) -> &str {
+        match self {
+            Self::Direct(node) | Self::Relay(node) => node,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct PathState {
+    /// Heard from within [`PATH_ALIVE`] (as last checked): a
+    /// [`ConnectionEvent::PathOpened`] was recorded and no `PathClosed` since.
+    open: bool,
     heard: Option<Instant>,
     probe: Option<(u64, Instant)>,
     last_probe: Option<Instant>,
@@ -232,6 +247,15 @@ pub struct LocalSide {
     pub hints: Hints,
 }
 
+/// Where a connection reports how its dial or incoming connection went.
+#[derive(Clone, Debug)]
+pub struct Attempt {
+    /// The endpoint's recorder.
+    pub events: Recorder<EndpointEvent>,
+    /// The dial's or incoming connection's number.
+    pub number: u64,
+}
+
 /// One connection's state.
 pub struct Conn {
     /// This side's connection id.
@@ -305,6 +329,12 @@ pub struct Conn {
     pub woken: Vec<Waker>,
     /// Packets to send.
     pub out: Vec<(PathKey, Vec<u8>)>,
+    // Observing.
+    /// What happens to the connection.
+    pub events: Recorder<ConnectionEvent>,
+    attempt: Attempt,
+    started: Instant,
+    established_at: Option<Instant>,
 }
 
 impl Conn {
@@ -319,9 +349,10 @@ impl Conn {
         nonce: [u8; 32],
         paths: Vec<PathKey>,
         hello: Vec<u8>,
+        attempt: Attempt,
         now: Instant,
     ) -> Self {
-        let mut conn = Self::new(cid, false, local, remote_id, protocol, nonce, now);
+        let mut conn = Self::new(cid, false, local, remote_id, protocol, nonce, attempt, now);
         conn.phase = Phase::Dialing;
         for path in paths {
             conn.paths.entry(path).or_default();
@@ -344,9 +375,10 @@ impl Conn {
         hello_params: Params,
         hello_hints: &Hints,
         arrived_on: &PathKey,
+        attempt: Attempt,
         now: Instant,
     ) -> Self {
-        let mut conn = Self::new(cid, true, local, remote_id, protocol, nonce, now);
+        let mut conn = Self::new(cid, true, local, remote_id, protocol, nonce, attempt, now);
         conn.phase = Phase::Incoming;
         conn.peer_nonce = hello_nonce;
         conn.peer_params = Some(hello_params);
@@ -359,6 +391,7 @@ impl Conn {
         conn
     }
 
+    #[allow(clippy::too_many_arguments)] // every input of both constructors
     fn new(
         cid: u64,
         is_server: bool,
@@ -366,6 +399,7 @@ impl Conn {
         remote_id: PeerId,
         protocol: Vec<u8>,
         nonce: [u8; 32],
+        attempt: Attempt,
         now: Instant,
     ) -> Self {
         let local_max_streams = u64::from(local.params.max_streams);
@@ -424,6 +458,10 @@ impl Conn {
             wakers: vec![],
             woken: vec![],
             out: vec![],
+            events: Recorder::default(),
+            attempt,
+            started: now,
+            established_at: None,
         }
     }
 
@@ -468,24 +506,109 @@ impl Conn {
         })
     }
 
-    /// Mark it closed for `reason`, sending nothing.
-    pub fn set_closed(&mut self, reason: CloseReason, error: Option<ConnectError>) {
+    /// Mark it closed for `reason`, sending nothing. `error` is what its
+    /// dial or accept reports when the handshake had not completed.
+    pub fn set_closed(&mut self, reason: CloseReason, error: Option<ConnectError>, now: Instant) {
         if self.phase == Phase::Closed {
             return;
         }
         log::debug!("connection {} closed: {reason}", self.cid);
+        let was = self.phase;
         self.phase = Phase::Closed;
         self.close_reason = Some(reason);
         self.connect_error = error;
         self.datagrams.clear();
         self.wake();
+        if matches!(was, Phase::Dialing | Phase::Incoming | Phase::Accepting) {
+            let error = self
+                .connect_error()
+                .unwrap_or_else(|| ConnectError::handshake("connection closed", None));
+            let attempt = self.attempt.number;
+            let elapsed = now.saturating_duration_since(self.started);
+            self.attempt.events.record(if was == Phase::Dialing {
+                EndpointEvent::DialFailed {
+                    attempt,
+                    error,
+                    elapsed,
+                }
+            } else {
+                EndpointEvent::IncomingFailed {
+                    attempt,
+                    error,
+                    elapsed,
+                }
+            });
+        }
+        self.record_closed(now);
     }
 
-    /// Close it, telling the peer.
-    pub fn close(&mut self, application: bool, code: u64, reason: &[u8], now: Instant) {
+    /// The application refused or ignored the incoming connection: it ends
+    /// here, unestablished, recorded as refused for `reason`.
+    pub fn abandon(&mut self, reason: &str, now: Instant) {
         if self.phase == Phase::Closed {
             return;
         }
+        self.attempt.events.record(EndpointEvent::IncomingRefused {
+            attempt: self.attempt.number,
+            reason: reason.to_owned(),
+        });
+        self.phase = Phase::Closed;
+        self.close_reason = Some(CloseReason::LocallyClosed);
+        self.wake();
+        self.record_closed(now);
+    }
+
+    /// Record the end of every open path and of the connection.
+    fn record_closed(&mut self, now: Instant) {
+        let open: Vec<PathKey> = self
+            .paths
+            .iter()
+            .filter(|(_, state)| state.open)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in open {
+            if let Some(state) = self.paths.get_mut(&key) {
+                state.open = false;
+            }
+            let path = self.route(&key, now);
+            self.events.record(ConnectionEvent::PathClosed {
+                path,
+                reason: Some(String::from("the connection closed")),
+            });
+        }
+        if let Some(reason) = self.close_reason.clone() {
+            self.events.record(ConnectionEvent::Closed { reason });
+        }
+        self.events.close();
+    }
+
+    /// Close it, telling the peer. `error` is what its dial or accept
+    /// reports when the handshake had not completed (by default, that the
+    /// dial was abandoned or the connection closed before its handshake).
+    pub fn close(
+        &mut self,
+        application: bool,
+        code: u64,
+        reason: &[u8],
+        error: Option<ConnectError>,
+        now: Instant,
+    ) {
+        if self.phase == Phase::Closed {
+            return;
+        }
+        self.send_close(application, code, reason, now);
+        let error = error.or_else(|| match self.phase {
+            Phase::Dialing => Some(ConnectError::dial("the dial was abandoned")),
+            Phase::Incoming | Phase::Accepting => Some(ConnectError::handshake(
+                "closed before the handshake completed",
+                Some(CloseReason::LocallyClosed),
+            )),
+            Phase::Established | Phase::Closed => None,
+        });
+        self.set_closed(CloseReason::LocallyClosed, error, now);
+    }
+
+    fn send_close(&mut self, application: bool, code: u64, reason: &[u8], now: Instant) {
         // A dialer that never heard back cannot address the acceptor.
         if let Some(cid) = self.peer_cid {
             let path = self
@@ -506,7 +629,6 @@ impl Conn {
                 self.last_close_sent = Some(now);
             }
         }
-        self.set_closed(CloseReason::LocallyClosed, None);
     }
 
     /// The packet to repeat to a peer still sending after the close, if due.
@@ -642,7 +764,37 @@ impl Conn {
         self.peer_max_streams = u64::from(params.max_streams);
         self.selected = Some(path.clone());
         self.last_heard = now;
+        self.established_at = Some(now);
         self.wake();
+        let route = self.route(path, now);
+        log::debug!(
+            "connection {} established with {} via {path:?}",
+            self.cid,
+            self.remote_id.fmt_short()
+        );
+        self.events.record(ConnectionEvent::PathSelected {
+            from: None,
+            to: route.clone(),
+            after: Duration::ZERO,
+        });
+        let attempt = self.attempt.number;
+        let elapsed = now.saturating_duration_since(self.started);
+        self.attempt.events.record(if self.is_server {
+            EndpointEvent::IncomingAccepted {
+                attempt,
+                connection: self.cid,
+                peer: self.remote_id,
+                protocol: self.protocol.clone(),
+                elapsed,
+            }
+        } else {
+            EndpointEvent::DialSucceeded {
+                attempt,
+                connection: self.cid,
+                route: Some(route),
+                elapsed,
+            }
+        });
     }
 
     fn effective_idle(&self) -> Duration {
@@ -652,7 +804,7 @@ impl Conn {
     }
 
     /// The hello was refused (dialer side).
-    pub fn on_refused(&mut self, code: u64, reason: Vec<u8>) {
+    pub fn on_refused(&mut self, code: u64, reason: Vec<u8>, now: Instant) {
         if self.phase != Phase::Dialing {
             return;
         }
@@ -661,12 +813,7 @@ impl Conn {
             format!("peer refused the connection: {closed}"),
             Some(closed.clone()),
         );
-        self.set_closed(closed, Some(error));
-    }
-
-    /// Report `error` from the dial or accept instead of the close reason.
-    pub fn set_connect_error(&mut self, error: ConnectError) {
-        self.connect_error = Some(error);
+        self.set_closed(closed, Some(error), now);
     }
 
     /// The handshake failed here (a bad proof): close, telling the peer.
@@ -675,9 +822,12 @@ impl Conn {
             code: BAD_IDENTITY,
             reason: message.to_owned(),
         };
-        self.close(false, BAD_IDENTITY, message.as_bytes(), now);
-        self.close_reason = Some(reason.clone());
-        self.connect_error = Some(ConnectError::handshake(message, Some(reason)));
+        if self.phase == Phase::Closed {
+            return;
+        }
+        self.send_close(false, BAD_IDENTITY, message.as_bytes(), now);
+        let error = ConnectError::handshake(message, Some(reason.clone()));
+        self.set_closed(reason, Some(error), now);
     }
 
     // --- Paths ------------------------------------------------------------
@@ -686,7 +836,40 @@ impl Conn {
         let state = self.paths.entry(path.clone()).or_default();
         state.heard = Some(now);
         state.bytes_received += size as u64;
+        let opened = !state.open;
+        state.open = true;
         self.last_heard = now;
+        if opened && self.phase != Phase::Closed {
+            log::debug!("connection {}: path {path:?} opened", self.cid);
+            let path = self.route(path, now);
+            self.events.record(ConnectionEvent::PathOpened { path });
+        }
+    }
+
+    /// Record paths not heard from within [`PATH_ALIVE`] as closed.
+    fn expire_paths(&mut self, now: Instant) {
+        let dead: Vec<PathKey> = self
+            .paths
+            .iter()
+            .filter(|(_, state)| {
+                state.open
+                    && state
+                        .heard
+                        .is_none_or(|heard| now.saturating_duration_since(heard) >= PATH_ALIVE)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in dead {
+            if let Some(state) = self.paths.get_mut(&key) {
+                state.open = false;
+            }
+            log::debug!("connection {}: path {key:?} went silent", self.cid);
+            let path = self.route(&key, now);
+            self.events.record(ConnectionEvent::PathClosed {
+                path,
+                reason: Some(format!("not heard from for {PATH_ALIVE:?}")),
+            });
+        }
     }
 
     /// Record that the peer was heard on `path`.
@@ -747,7 +930,14 @@ impl Conn {
                 self.cid,
                 self.selected
             );
-            self.selected = Some(next);
+            let from = self.selected.replace(next.clone());
+            let from = from.map(|key| self.route(&key, now));
+            let to = self.route(&next, now);
+            let after = self
+                .established_at
+                .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+            self.events
+                .record(ConnectionEvent::PathSelected { from, to, after });
             // What was in flight on the old path is likely gone: resend it
             // on the new one at once.
             self.rto_backoff = 1;
@@ -763,29 +953,133 @@ impl Conn {
 
     /// Its routes, the selected one marked.
     #[must_use]
-    pub fn routes(&self) -> Vec<RouteInfo> {
+    pub fn routes(&self, now: Instant) -> Vec<RouteInfo> {
         self.paths
             .iter()
             .filter(|(key, state)| state.heard.is_some() || self.selected.as_ref() == Some(key))
-            .map(|(key, state)| RouteInfo {
-                kind: key.route_kind(),
-                remote: key.remote(),
-                rtt: state.rtt.or_else(|| {
-                    (self.selected.as_ref() == Some(key))
-                        .then_some(self.srtt)
-                        .flatten()
-                }),
-                selected: self.selected.as_ref() == Some(key),
-                stats: Some(RouteStats {
-                    bytes_sent: state.bytes_sent,
-                    bytes_received: state.bytes_received,
-                    lost: Some(state.lost),
-                    congestion_events: Some(self.congestion_events),
-                    congestion_window: Some((self.window() * MAX_PACKET) as u64),
-                    bandwidth_estimate: None,
-                }),
-            })
+            .map(|(key, _)| self.route(key, now))
             .collect()
+    }
+
+    /// The route of `key`, as measured now. Its details:
+    ///
+    /// * `node` (the peer's node, or the relay's), `alive` (heard from
+    ///   within [`PATH_ALIVE`])
+    /// * `last_heard_ago` (when heard from at all)
+    /// * `probe_rtt` (the latest probe's round trip, when one came back),
+    ///   `probing` (a probe is unanswered)
+    /// * `lost` (packets sent on it and declared lost)
+    fn route(&self, key: &PathKey, now: Instant) -> RouteInfo {
+        let default = PathState::default();
+        let state = self.paths.get(key).unwrap_or(&default);
+        let selected = self.selected.as_ref() == Some(key);
+        let mut details = Details::new();
+        details.insert("node".into(), key.node().into());
+        details.insert("alive".into(), state.open.into());
+        if let Some(heard) = state.heard {
+            details.insert(
+                "last_heard_ago".into(),
+                now.saturating_duration_since(heard).into(),
+            );
+        }
+        if let Some(rtt) = state.rtt {
+            details.insert("probe_rtt".into(), rtt.into());
+        }
+        details.insert("probing".into(), state.probe.is_some().into());
+        details.insert("lost".into(), state.lost.into());
+        RouteInfo {
+            kind: key.route_kind(),
+            remote: key.remote(),
+            rtt: state
+                .rtt
+                .or_else(|| selected.then_some(self.srtt).flatten()),
+            selected,
+            stats: Some(RouteStats {
+                bytes_sent: state.bytes_sent,
+                bytes_received: state.bytes_received,
+                lost: Some(state.lost),
+                congestion_events: Some(self.congestion_events),
+                congestion_window: Some((self.window() * MAX_PACKET) as u64),
+                bandwidth_estimate: None,
+            }),
+            details,
+        }
+    }
+
+    /// What the transport knows about the connection now. See
+    /// [`SimConnection`](super::SimConnection) for the names.
+    #[must_use]
+    pub fn details(&self, now: Instant) -> Details {
+        let mut details = Details::new();
+        let count = |value: usize| Detail::Count(value as u64);
+        details.insert(
+            "role".into(),
+            if self.is_server { "acceptor" } else { "dialer" }.into(),
+        );
+        details.insert(
+            "phase".into(),
+            format!("{:?}", self.phase).to_lowercase().into(),
+        );
+        details.insert("attempt".into(), self.attempt.number.into());
+        if let Some(cid) = self.peer_cid {
+            details.insert("peer_connection".into(), cid.into());
+        }
+        if let Some((node, incarnation)) = &self.peer_node {
+            details.insert("peer_node".into(), node.as_str().into());
+            details.insert("peer_incarnation".into(), (*incarnation).into());
+        }
+        if let Some(path) = &self.selected {
+            details.insert("selected_path".into(), path.remote().into());
+        }
+        if let Some(at) = self.established_at {
+            details.insert(
+                "handshake".into(),
+                at.saturating_duration_since(self.started).into(),
+            );
+        }
+        if let Some(srtt) = self.srtt {
+            details.insert("srtt".into(), srtt.into());
+        }
+        details.insert("rttvar".into(), self.rttvar.into());
+        details.insert("rto".into(), self.rto().into());
+        details.insert("cwnd".into(), count(self.window()));
+        details.insert(
+            "cwnd_bytes".into(),
+            Detail::Bytes((self.window() * MAX_PACKET) as u64),
+        );
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // the threshold is between MIN_CWND and MAX_CWND packets
+        let ssthresh = self.ssthresh as u64;
+        details.insert("ssthresh".into(), ssthresh.into());
+        details.insert("in_flight".into(), count(self.in_flight));
+        details.insert("unacked".into(), count(self.unacked.len()));
+        details.insert("packets_sent".into(), self.next_seq.into());
+        details.insert("packets_received".into(), self.recv_next.into());
+        details.insert("out_of_order".into(), count(self.recv_buffer.len()));
+        details.insert("retransmissions".into(), self.lost.into());
+        details.insert("congestion_events".into(), self.congestion_events.into());
+        details.insert("streams".into(), count(self.streams.len()));
+        details.insert("streams_opened".into(), self.next_local_stream.into());
+        details.insert("streams_accepted".into(), count(self.peer_seen.len()));
+        details.insert(
+            "streams_pending_accept".into(),
+            count(self.accept_queue.len()),
+        );
+        details.insert("stream_limit_local".into(), self.local_max_streams.into());
+        details.insert("stream_limit_peer".into(), self.peer_max_streams.into());
+        details.insert(
+            "datagrams".into(),
+            self.max_datagram_size().is_some().into(),
+        );
+        details.insert("datagrams_queued".into(), count(self.datagrams.len()));
+        if self.idle_timeout != Duration::MAX {
+            details.insert("idle_timeout".into(), self.idle_timeout.into());
+        }
+        details.insert(
+            "last_heard_ago".into(),
+            now.saturating_duration_since(self.last_heard).into(),
+        );
+        details
     }
 
     // --- Timers -----------------------------------------------------------
@@ -806,7 +1100,7 @@ impl Conn {
                             Some(CloseReason::TimedOut),
                         )
                     };
-                    self.set_closed(CloseReason::TimedOut, Some(error));
+                    self.set_closed(CloseReason::TimedOut, Some(error), now);
                 } else if now >= self.handshake_next {
                     self.send_handshake(self.phase == Phase::Accepting, now);
                 }
@@ -818,7 +1112,7 @@ impl Conn {
 
     fn tick_established(&mut self, now: Instant) {
         if now.saturating_duration_since(self.last_heard) >= self.idle_timeout {
-            self.set_closed(CloseReason::TimedOut, None);
+            self.set_closed(CloseReason::TimedOut, None, now);
             return;
         }
         if !self.confirmed && now >= self.handshake_next {
@@ -831,6 +1125,7 @@ impl Conn {
             self.handshake_next = now + rto;
         }
         self.probe(now);
+        self.expire_paths(now);
         self.select_path(now);
         self.detect_losses(now);
         self.retransmit_expired(now);
@@ -1073,7 +1368,7 @@ impl Conn {
                 ..
             } = packet
             {
-                self.on_close(application, code, reason);
+                self.on_close(application, code, reason, now);
             }
             return;
         }
@@ -1111,7 +1406,7 @@ impl Conn {
                 code,
                 reason,
                 ..
-            } => self.on_close(application, code, reason),
+            } => self.on_close(application, code, reason, now),
             Packet::Hello(_)
             | Packet::HelloReply(_)
             | Packet::Confirm { .. }
@@ -1121,7 +1416,7 @@ impl Conn {
         self.flush(now);
     }
 
-    fn on_close(&mut self, application: bool, code: u64, reason: Vec<u8>) {
+    fn on_close(&mut self, application: bool, code: u64, reason: Vec<u8>, now: Instant) {
         let closed = if application {
             CloseReason::ApplicationClosed { code, reason }
         } else {
@@ -1134,7 +1429,7 @@ impl Conn {
             )),
             Phase::Established | Phase::Closed => None,
         };
-        self.set_closed(closed, error);
+        self.set_closed(closed, error, now);
     }
 
     fn on_reliable(&mut self, seq: u64, frames: Vec<u8>) {

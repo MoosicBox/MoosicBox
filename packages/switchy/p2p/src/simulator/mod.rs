@@ -29,6 +29,32 @@
 //! hole punching would. [`Connection::routes`] reports every route heard
 //! from, with its counters.
 //!
+//! # Observing
+//!
+//! Endpoints and connections record every [`EndpointEvent`] and
+//! [`ConnectionEvent`] that applies to them (see [`crate::observe`]):
+//!
+//! * an endpoint records `Bound` (with no socket addresses: a simulated
+//!   node has none) and its first `AddrChanged` when bound, then
+//!   `AddrChanged` whenever a relay starts or stops refusing it (refused
+//!   relays leave its address); `RelayConnected` when a relay acknowledges
+//!   its registration (with the round trip of that registration),
+//!   `RelayDisconnected` when a registration lapses (no answer for six
+//!   seconds), is refused, or the endpoint closes; `RelayRefused` when a
+//!   relay refuses it (see [`RelayAccess`]); `HomeRelayChanged` when its
+//!   home relay (the first configured relay it is registered with) changes;
+//!   `DialStarted`, then `DialSucceeded` or `DialFailed`, for each dial;
+//!   `IncomingStarted`, then `IncomingAccepted`, `IncomingRefused` (by the
+//!   application, an admission limit, a wrong identity or protocol) or
+//!   `IncomingFailed`, for each new dial heard from; and `Closed`
+//! * a connection records `PathOpened` when a path is first heard from (and
+//!   again after it went silent), `PathClosed` when a path is not heard
+//!   from for [`PATH_ALIVE`] or the connection closes, `PathSelected` when
+//!   established (`from: None`) and on every switch after, and `Closed`
+//!
+//! [`SimEndpoint`]'s and [`SimConnection`]'s `details` list what else they
+//! know, as do [`SimRelay::details`] and each route's `details`.
+//!
 //! # Faults
 //!
 //! A crashed node ([`switchy_network::node_down`]) closes its endpoint and
@@ -50,7 +76,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
@@ -66,7 +92,7 @@ pub use conn::{
     DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_STREAMS, DEFAULT_WINDOW, MAX_DATAGRAM, PATH_ALIVE,
     PROBE_INTERVAL,
 };
-pub use relay::{RelayStats, SimRelay};
+pub use relay::{RelayAccess, RelayStats, SimRelay, SimRelayConfig};
 
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::{
@@ -77,8 +103,9 @@ use crate::error::{
     CloseReason, ConnectError, DatagramError, NO_APPLICATION_PROTOCOL, StreamError,
 };
 use crate::identity::{PeerId, SecretKey, Signature};
+use crate::observe::{ConnectionEvent, Detail, Details, EndpointEvent, Observer, Recorder};
 use crate::route::{RelayStatus, RouteInfo};
-use conn::{Conn, LocalSide, PathKey, Phase};
+use conn::{Attempt, Conn, LocalSide, PathKey, Phase};
 use wire::{Hello, HelloReply, Hints, Message, Packet, Params};
 
 /// The [`AddrHint::Other`] scheme of a simulated node.
@@ -96,6 +123,9 @@ const REGISTER_RETRY: Duration = Duration::from_millis(250);
 const REGISTER_REFRESH: Duration = Duration::from_secs(2);
 /// How long a registration lasts without the relay answering.
 const REGISTER_EXPIRY: Duration = Duration::from_secs(6);
+/// How long an endpoint remembers a hello it refused or ignored, to answer
+/// (or ignore) the dialer's repeats alike: past any handshake.
+const HELLO_MEMORY: Duration = Duration::from_secs(20);
 
 /// The URL of the relay on `node`: `sim://<node>`.
 #[must_use]
@@ -170,12 +200,20 @@ pub enum BindError {
 struct RelayLink {
     node: String,
     registered: bool,
+    refused: Option<String>,
     last_sent: Option<Instant>,
     last_ack: Option<Instant>,
     latency: Option<Duration>,
 }
 
 type HelloKey = ([u8; 32], u64);
+
+/// A hello refused: what its repeats are told, and since when.
+struct Refusal {
+    code: u64,
+    reason: Vec<u8>,
+    at: Instant,
+}
 
 struct State {
     node: String,
@@ -189,9 +227,13 @@ struct State {
     conns: BTreeMap<u64, Conn>,
     draining: BTreeMap<u64, (Conn, Instant)>,
     by_hello: BTreeMap<HelloKey, u64>,
-    ignored: BTreeSet<HelloKey>,
-    refused: BTreeSet<HelloKey>,
+    ignored: BTreeMap<HelloKey, Instant>,
+    refused: BTreeMap<HelloKey, Refusal>,
     incoming: VecDeque<u64>,
+    events: Recorder<EndpointEvent>,
+    next_attempt: u64,
+    home: Option<String>,
+    addr: PeerAddr,
     wakers: Vec<Waker>,
     woken: Vec<Waker>,
     raw_out: Vec<(String, Vec<u8>)>,
@@ -273,6 +315,22 @@ fn register(wakers: &mut Vec<Waker>, waker: &Waker) {
     }
 }
 
+/// Where a hello arrived from, as [`Incoming::remote`] reports it.
+fn incoming_addr(path: Option<&PathKey>, peer: Option<PeerId>) -> IncomingAddr {
+    match (path, peer) {
+        (Some(PathKey::Relay(_)), Some(peer)) => IncomingAddr::Relayed { peer },
+        (Some(PathKey::Relay(node)), None) => IncomingAddr::Other {
+            description: relay_url(node),
+        },
+        (Some(PathKey::Direct(node)), _) => IncomingAddr::Other {
+            description: format!("{SCHEME}:{node}"),
+        },
+        (None, _) => IncomingAddr::Other {
+            description: String::from("unknown"),
+        },
+    }
+}
+
 fn random_bytes() -> [u8; 32] {
     let mut bytes = [0; 32];
     switchy_random::rng().fill(&mut bytes[..]);
@@ -303,6 +361,62 @@ impl State {
         self.woken.append(&mut self.wakers);
     }
 
+    /// Number a new dial or incoming connection.
+    fn attempt(&mut self) -> Attempt {
+        let number = self.next_attempt;
+        self.next_attempt += 1;
+        Attempt {
+            events: self.events.clone(),
+            number,
+        }
+    }
+
+    /// Its address: its node, and each relay that does not refuse it.
+    fn current_addr(&self) -> PeerAddr {
+        let mut addr = PeerAddr::new(self.id).with_hint(node_hint(&self.node));
+        for relay in self.relays.iter().filter(|x| x.refused.is_none()) {
+            addr = addr.with_hint(AddrHint::Relay(relay_url(&relay.node)));
+        }
+        addr
+    }
+
+    /// Recompute its address and home relay, recording what changed.
+    fn refresh(&mut self) {
+        let addr = self.current_addr();
+        if addr != self.addr {
+            log::debug!("{}: address now {:?}", self.node, addr.hints);
+            self.addr = addr.clone();
+            self.events.record(EndpointEvent::AddrChanged { addr });
+        }
+        let home = self
+            .relays
+            .iter()
+            .find(|x| x.registered)
+            .map(|x| x.node.clone());
+        if home != self.home {
+            log::debug!("{}: home relay {:?} -> {home:?}", self.node, self.home);
+            let from = std::mem::replace(&mut self.home, home.clone());
+            self.events.record(EndpointEvent::HomeRelayChanged {
+                from: from.as_deref().map(relay_url),
+                to: home.as_deref().map(relay_url),
+            });
+        }
+    }
+
+    /// Drop every relay registration, recording why.
+    fn disconnect_relays(&mut self, reason: &str) {
+        for relay in &mut self.relays {
+            if relay.registered {
+                relay.registered = false;
+                self.events.record(EndpointEvent::RelayDisconnected {
+                    url: relay_url(&relay.node),
+                    reason: Some(reason.to_owned()),
+                });
+            }
+        }
+        self.refresh();
+    }
+
     fn new_cid(&self) -> u64 {
         loop {
             let cid = switchy_random::rng().next_u64();
@@ -324,7 +438,12 @@ impl State {
             },
             hints: Hints {
                 node: self.node.clone(),
-                relays: self.relays.iter().map(|x| x.node.clone()).collect(),
+                relays: self
+                    .relays
+                    .iter()
+                    .filter(|x| x.refused.is_none())
+                    .map(|x| x.node.clone())
+                    .collect(),
             },
         }
     }
@@ -342,6 +461,7 @@ impl State {
             return;
         }
         let peer = *self.id.as_bytes();
+        let mut lapsed = false;
         for relay in &mut self.relays {
             if relay.registered
                 && relay
@@ -350,8 +470,15 @@ impl State {
             {
                 log::debug!("{}: relay {} stopped answering", self.node, relay.node);
                 relay.registered = false;
+                lapsed = true;
+                self.events.record(EndpointEvent::RelayDisconnected {
+                    url: relay_url(&relay.node),
+                    reason: Some(format!("no answer for {REGISTER_EXPIRY:?}")),
+                });
             }
-            let every = if relay.registered {
+            // A refused endpoint asks again now and then, in case the
+            // relay's policy changed.
+            let every = if relay.registered || relay.refused.is_some() {
                 REGISTER_REFRESH
             } else {
                 REGISTER_RETRY
@@ -365,6 +492,9 @@ impl State {
                     .push((relay.node.clone(), Message::RelayRegister { peer }.encode()));
             }
         }
+        if lapsed {
+            self.refresh();
+        }
         for conn in self.conns.values_mut() {
             if !conn.is_closed()
                 && let Some((node, incarnation)) = &conn.peer_node
@@ -374,10 +504,14 @@ impl State {
                 let error = (conn.phase != Phase::Established).then(|| {
                     ConnectError::handshake("the peer's node went down", Some(CloseReason::Reset))
                 });
-                conn.set_closed(CloseReason::Reset, error);
+                conn.set_closed(CloseReason::Reset, error, now);
             }
             conn.tick(now);
         }
+        self.refused
+            .retain(|_, refusal| now.saturating_duration_since(refusal.at) < HELLO_MEMORY);
+        self.ignored
+            .retain(|_, at| now.saturating_duration_since(*at) < HELLO_MEMORY);
         let before = self.draining.len();
         self.draining
             .retain(|_, (_, at)| now.saturating_duration_since(*at) < DRAIN_TIME);
@@ -398,12 +532,38 @@ impl State {
         match message {
             Message::RelayRegistered => {
                 if let Some(relay) = self.relays.iter_mut().find(|x| x.node == from) {
-                    if !relay.registered {
-                        log::debug!("{}: registered with relay {from}", self.node);
-                    }
-                    relay.registered = true;
                     relay.last_ack = Some(now);
                     relay.latency = relay.last_sent.map(|at| now.saturating_duration_since(at));
+                    relay.refused = None;
+                    if !relay.registered {
+                        log::debug!("{}: registered with relay {from}", self.node);
+                        relay.registered = true;
+                        self.events.record(EndpointEvent::RelayConnected {
+                            url: relay_url(&from),
+                            latency: relay.latency,
+                        });
+                    }
+                    self.refresh();
+                    self.wake_endpoint();
+                }
+            }
+            Message::RelayRefused { reason } => {
+                if let Some(relay) = self.relays.iter_mut().find(|x| x.node == from) {
+                    let url = relay_url(&from);
+                    if relay.registered {
+                        relay.registered = false;
+                        self.events.record(EndpointEvent::RelayDisconnected {
+                            url: url.clone(),
+                            reason: Some(format!("refused: {reason}")),
+                        });
+                    }
+                    if relay.refused.as_ref() != Some(&reason) {
+                        log::debug!("{}: relay {from} refuses it: {reason}", self.node);
+                        relay.refused = Some(reason.clone());
+                        self.events
+                            .record(EndpointEvent::RelayRefused { url, reason });
+                    }
+                    self.refresh();
                     self.wake_endpoint();
                 }
             }
@@ -451,7 +611,7 @@ impl State {
                 if let Some(conn) = self.conns.get_mut(&client_cid)
                     && !conn.is_server
                 {
-                    conn.on_refused(code, reason);
+                    conn.on_refused(code, reason, now);
                 }
             }
             packet => {
@@ -475,7 +635,7 @@ impl State {
 
     fn on_hello(&mut self, hello: Hello, path: &PathKey, size: usize, now: Instant) {
         let key = (hello.client, hello.client_cid);
-        if self.ignored.contains(&key) {
+        if self.ignored.contains_key(&key) {
             return;
         }
         let refuse = |state: &mut Self, code: u64, reason: &[u8]| {
@@ -487,8 +647,9 @@ impl State {
             .encode();
             state.send_raw(path, &hello.client, bytes);
         };
-        if self.refused.contains(&key) {
-            refuse(self, conn::CONNECTION_REFUSED, b"refused");
+        if let Some(refusal) = self.refused.get(&key) {
+            let (code, reason) = (refusal.code, refusal.reason.clone());
+            refuse(self, code, &reason);
             return;
         }
         if let Some(cid) = self.by_hello.get(&key) {
@@ -497,25 +658,46 @@ impl State {
             }
             return;
         }
-        if hello.target != *self.id.as_bytes() {
-            refuse(self, conn::BAD_IDENTITY, b"not the peer dialed");
-            return;
-        }
-        if !self.protocols.contains(&hello.protocol) {
-            refuse(self, NO_APPLICATION_PROTOCOL, b"no application protocol");
-            return;
-        }
-        if self.incoming.len() >= MAX_PENDING_INCOMING {
-            refuse(
-                self,
-                conn::CONNECTION_REFUSED,
-                b"too many pending connections",
-            );
-            return;
-        }
         let Ok(remote) = PeerId::from_bytes(&hello.client) else {
             return;
         };
+        let refusal: Option<(u64, &[u8])> = if hello.target != *self.id.as_bytes() {
+            Some((conn::BAD_IDENTITY, b"not the peer dialed"))
+        } else if !self.protocols.contains(&hello.protocol) {
+            Some((NO_APPLICATION_PROTOCOL, b"no application protocol"))
+        } else if self.incoming.len() >= MAX_PENDING_INCOMING {
+            Some((conn::CONNECTION_REFUSED, b"too many pending connections"))
+        } else {
+            None
+        };
+        let attempt = self.attempt();
+        self.events.record(EndpointEvent::IncomingStarted {
+            attempt: attempt.number,
+            from: incoming_addr(Some(path), Some(remote)),
+        });
+        if let Some((code, reason)) = refusal {
+            log::debug!(
+                "{}: refused incoming attempt {} from {} via {path:?}: {}",
+                self.node,
+                attempt.number,
+                remote.fmt_short(),
+                String::from_utf8_lossy(reason)
+            );
+            self.events.record(EndpointEvent::IncomingRefused {
+                attempt: attempt.number,
+                reason: String::from_utf8_lossy(reason).into_owned(),
+            });
+            self.refused.insert(
+                key,
+                Refusal {
+                    code,
+                    reason: reason.to_vec(),
+                    at: now,
+                },
+            );
+            refuse(self, code, reason);
+            return;
+        }
         let cid = self.new_cid();
         let local = self.local_side(&self.limits);
         let mut conn = Conn::incoming(
@@ -528,6 +710,7 @@ impl State {
             hello.params,
             &hello.hints,
             path,
+            attempt,
             now,
         );
         conn.set_peer_cid(hello.client_cid);
@@ -640,13 +823,20 @@ impl State {
         }
         self.closed = true;
         for conn in self.conns.values_mut() {
-            let dialing = conn.phase == Phase::Dialing;
-            conn.close(true, 0, b"endpoint closed", now);
-            if dialing {
-                conn.set_connect_error(ConnectError::dial("endpoint closed"));
-            }
+            let error = match conn.phase {
+                Phase::Dialing => Some(ConnectError::dial("endpoint closed")),
+                Phase::Incoming | Phase::Accepting => Some(ConnectError::handshake(
+                    "endpoint closed",
+                    Some(CloseReason::LocallyClosed),
+                )),
+                Phase::Established | Phase::Closed => None,
+            };
+            conn.close(true, 0, b"endpoint closed", error, now);
         }
         self.incoming.clear();
+        self.disconnect_relays("endpoint closed");
+        self.events.record(EndpointEvent::Closed);
+        self.events.close();
         self.wake_endpoint();
     }
 
@@ -657,6 +847,7 @@ impl State {
         }
         log::debug!("{}: endpoint lost its node: {error}", self.node);
         self.closed = true;
+        let now = Instant::now();
         for conn in self.conns.values_mut() {
             conn.set_closed(
                 CloseReason::TransportError {
@@ -664,9 +855,13 @@ impl State {
                     reason: error.to_string(),
                 },
                 Some(ConnectError::dial(error)),
+                now,
             );
         }
         self.incoming.clear();
+        self.disconnect_relays(&format!("the node went down: {error}"));
+        self.events.record(EndpointEvent::Closed);
+        self.events.close();
         self.wake_endpoint();
     }
 }
@@ -682,7 +877,7 @@ struct EndpointHandle {
     shared: Arc<Shared>,
     id: PeerId,
     node: String,
-    relays: Vec<String>,
+    observer: Observer<EndpointEvent>,
 }
 
 impl Drop for EndpointHandle {
@@ -714,7 +909,9 @@ impl SimEndpoint {
     pub fn bind(config: SimEndpointConfig) -> Result<Self, BindError> {
         let net = switchy_network::Endpoint::bind(config.node.clone())?;
         let id = config.endpoint.secret.public();
-        let state = State {
+        let events = Recorder::default();
+        let observer = events.observer();
+        let mut state = State {
             node: config.node.clone(),
             secret: config.endpoint.secret,
             id,
@@ -727,6 +924,7 @@ impl SimEndpoint {
                 .map(|node| RelayLink {
                     node: node.clone(),
                     registered: false,
+                    refused: None,
                     last_sent: None,
                     last_ack: None,
                     latency: None,
@@ -736,13 +934,19 @@ impl SimEndpoint {
             conns: BTreeMap::new(),
             draining: BTreeMap::new(),
             by_hello: BTreeMap::new(),
-            ignored: BTreeSet::new(),
-            refused: BTreeSet::new(),
+            ignored: BTreeMap::new(),
+            refused: BTreeMap::new(),
             incoming: VecDeque::new(),
+            events,
+            next_attempt: 0,
+            home: None,
+            addr: PeerAddr::new(id),
             wakers: vec![],
             woken: vec![],
             raw_out: vec![],
         };
+        state.events.record(EndpointEvent::Bound { addrs: vec![] });
+        state.refresh();
         let shared = Arc::new(Shared {
             net,
             state: Mutex::new(state),
@@ -754,7 +958,7 @@ impl SimEndpoint {
                 shared,
                 id,
                 node: config.node,
-                relays: config.relays,
+                observer,
             }),
         })
     }
@@ -828,7 +1032,7 @@ impl Drop for ConnGuard {
         self.shared.with(|state| {
             let now = Instant::now();
             if let Some(mut conn) = state.conns.remove(&cid) {
-                conn.close(true, 0, b"", now);
+                conn.close(true, 0, b"", None, now);
                 state.draining.insert(cid, (conn, now));
             }
         });
@@ -854,11 +1058,17 @@ fn wait_established(
         .unwrap_or_else(|| Poll::Ready(Err(ConnectError::dial("endpoint closed"))))
 }
 
-const fn connection(guard: Arc<ConnGuard>, remote: PeerId, protocol: Vec<u8>) -> SimConnection {
+const fn connection(
+    guard: Arc<ConnGuard>,
+    remote: PeerId,
+    protocol: Vec<u8>,
+    observer: Observer<ConnectionEvent>,
+) -> SimConnection {
     SimConnection {
         guard,
         remote,
         protocol,
+        observer,
     }
 }
 
@@ -872,34 +1082,94 @@ impl Endpoint for SimEndpoint {
     }
 
     fn addr(&self) -> PeerAddr {
-        let mut addr = PeerAddr::new(self.handle.id).with_hint(node_hint(&self.handle.node));
-        for relay in &self.handle.relays {
-            addr = addr.with_hint(AddrHint::Relay(relay_url(relay)));
-        }
-        addr
+        self.shared().with(|state| state.addr.clone())
     }
 
     fn status(&self) -> EndpointStatus {
-        let relays = self.shared().with(|state| {
-            state
+        self.shared().with(|state| EndpointStatus {
+            addr: state.addr.clone(),
+            bound: vec![],
+            relays: state
                 .relays
                 .iter()
                 .enumerate()
                 .map(|(index, relay)| RelayStatus {
                     url: relay_url(&relay.node),
-                    home: index == 0,
+                    home: state.home.as_ref() == Some(&relay.node),
                     connected: relay.registered,
                     latency: relay.latency,
                     preferred: index == 0,
-                    refused: None,
+                    refused: relay.refused.clone(),
                 })
-                .collect()
-        });
-        EndpointStatus {
-            addr: self.addr(),
-            bound: vec![],
-            relays,
-        }
+                .collect(),
+        })
+    }
+
+    fn observer(&self) -> Observer<EndpointEvent> {
+        self.handle.observer.clone()
+    }
+
+    /// * `node` (text), `incarnation` (the node's, a count)
+    /// * `connections`, `draining` (closed, still answering the peer),
+    ///   `pending_incoming` (waiting for [`Endpoint::accept`]), `attempts`
+    ///   (dials and incoming connections numbered so far)
+    /// * `protocols` (a list of text), `datagrams` (a flag)
+    /// * `home_relay` (a URL, when it has one)
+    /// * `relays`: by URL, `registered` (a flag), `latency` and
+    ///   `last_answer_ago` (durations, once it answered), `refused` (text,
+    ///   when it refuses)
+    fn details(&self) -> Details {
+        self.shared().with(|state| {
+            let now = Instant::now();
+            let count = |value: usize| Detail::Count(value as u64);
+            let mut details = Details::new();
+            details.insert("node".into(), state.node.as_str().into());
+            details.insert(
+                "incarnation".into(),
+                switchy_network::incarnation(&state.node).into(),
+            );
+            details.insert("connections".into(), count(state.conns.len()));
+            details.insert("draining".into(), count(state.draining.len()));
+            details.insert("pending_incoming".into(), count(state.incoming.len()));
+            details.insert("attempts".into(), state.next_attempt.into());
+            details.insert(
+                "protocols".into(),
+                Detail::List(
+                    state
+                        .protocols
+                        .iter()
+                        .map(|x| String::from_utf8_lossy(x).into_owned().into())
+                        .collect(),
+                ),
+            );
+            details.insert("datagrams".into(), state.datagrams.into());
+            if let Some(home) = &state.home {
+                details.insert("home_relay".into(), relay_url(home).into());
+            }
+            let relays = state
+                .relays
+                .iter()
+                .map(|relay| {
+                    let mut entry = BTreeMap::new();
+                    entry.insert("registered".to_owned(), relay.registered.into());
+                    if let Some(latency) = relay.latency {
+                        entry.insert("latency".to_owned(), latency.into());
+                    }
+                    if let Some(at) = relay.last_ack {
+                        entry.insert(
+                            "last_answer_ago".to_owned(),
+                            now.saturating_duration_since(at).into(),
+                        );
+                    }
+                    if let Some(reason) = &relay.refused {
+                        entry.insert("refused".to_owned(), reason.as_str().into());
+                    }
+                    (relay_url(&relay.node), Detail::Map(entry))
+                })
+                .collect();
+            details.insert("relays".into(), Detail::Map(relays));
+            details
+        })
     }
 
     fn set_protocols(&self, protocols: Vec<Vec<u8>>) -> io::Result<()> {
@@ -918,9 +1188,11 @@ impl Endpoint for SimEndpoint {
     async fn online(&self) {
         poll_fn(|cx| {
             self.shared().with(|state| {
+                // Relays that all refuse it will not make it reachable.
                 if state.closed
                     || state.relays.is_empty()
                     || state.relays.iter().any(|x| x.registered)
+                    || state.relays.iter().all(|x| x.refused.is_some())
                 {
                     Poll::Ready(())
                 } else {
@@ -940,12 +1212,27 @@ impl Endpoint for SimEndpoint {
     ) -> Result<Self::Connection, ConnectError> {
         let paths = hint_paths(addr);
         let shared = self.shared();
-        let cid = shared.with(|state| {
+        let (cid, observer) = shared.with(|state| {
+            let attempt = state.attempt();
+            state.events.record(EndpointEvent::DialStarted {
+                attempt: attempt.number,
+                peer: addr.id,
+                protocol: protocol.to_vec(),
+                hints: addr.hints.clone(),
+            });
+            let refuse = |error: ConnectError| {
+                attempt.events.record(EndpointEvent::DialFailed {
+                    attempt: attempt.number,
+                    error: error.clone(),
+                    elapsed: Duration::ZERO,
+                });
+                Err(error)
+            };
             if state.closed {
-                return Err(ConnectError::dial("endpoint closed"));
+                return refuse(ConnectError::dial("endpoint closed"));
             }
             if paths.is_empty() {
-                return Err(ConnectError::dial(format!(
+                return refuse(ConnectError::dial(format!(
                     "no route to {}: its address has no simulated node or relay",
                     addr.id.fmt_short()
                 )));
@@ -964,8 +1251,9 @@ impl Endpoint for SimEndpoint {
             })
             .encode();
             log::debug!(
-                "{}: dialing {} over {paths:?}",
+                "{}: dial attempt {} to {} over {paths:?}",
                 state.node,
+                attempt.number,
                 addr.id.fmt_short()
             );
             let conn = Conn::dialing(
@@ -976,17 +1264,19 @@ impl Endpoint for SimEndpoint {
                 nonce,
                 paths.clone(),
                 hello,
+                attempt,
                 Instant::now(),
             );
+            let observer = conn.events.observer();
             state.conns.insert(cid, conn);
-            Ok(cid)
+            Ok((cid, observer))
         })?;
         let guard = Arc::new(ConnGuard {
             shared: Arc::clone(shared),
             cid,
         });
         poll_fn(|cx| wait_established(shared, cid, cx)).await?;
-        Ok(connection(guard, addr.id, protocol.to_vec()))
+        Ok(connection(guard, addr.id, protocol.to_vec(), observer))
     }
 
     async fn accept(&self) -> Option<Self::Incoming> {
@@ -1038,19 +1328,29 @@ impl SimIncoming {
         self.done = true;
         let cid = self.cid;
         self.shared.with(|state| {
-            let Some(conn) = state.conns.remove(&cid) else {
+            let Some(mut conn) = state.conns.remove(&cid) else {
                 return;
             };
+            let now = Instant::now();
             let key = (*conn.remote_id.as_bytes(), conn.peer_cid.unwrap_or(0));
             state.by_hello.remove(&key);
             if refuse {
+                conn.abandon("refused by the application", now);
                 if let Some((path, bytes)) = conn.refusal(conn::CONNECTION_REFUSED, b"refused") {
                     let remote = *conn.remote_id.as_bytes();
                     state.send_raw(&path, &remote, bytes);
                 }
-                state.refused.insert(key);
+                state.refused.insert(
+                    key,
+                    Refusal {
+                        code: conn::CONNECTION_REFUSED,
+                        reason: b"refused".to_vec(),
+                        at: now,
+                    },
+                );
             } else {
-                state.ignored.insert(key);
+                conn.abandon("ignored by the application", now);
+                state.ignored.insert(key, now);
             }
         });
     }
@@ -1069,18 +1369,11 @@ impl Incoming for SimIncoming {
     type Connection = SimConnection;
 
     fn remote(&self) -> IncomingAddr {
-        let arrival = self
-            .shared
-            .conn(self.cid, |conn, _| (conn.arrival(), conn.remote_id));
-        match arrival {
-            Some((Some(PathKey::Relay(_)), peer)) => IncomingAddr::Relayed { peer },
-            Some((Some(PathKey::Direct(node)), _)) => IncomingAddr::Other {
-                description: format!("{SCHEME}:{node}"),
-            },
-            _ => IncomingAddr::Other {
-                description: String::from("unknown"),
-            },
-        }
+        self.shared
+            .conn(self.cid, |conn, _| {
+                incoming_addr(conn.arrival().as_ref(), Some(conn.remote_id))
+            })
+            .unwrap_or_else(|| incoming_addr(None, None))
     }
 
     async fn accept(mut self) -> Result<Self::Connection, ConnectError> {
@@ -1091,12 +1384,16 @@ impl Incoming for SimIncoming {
             shared: Arc::clone(&shared),
             cid,
         });
-        let (remote, protocol) = shared
+        let (remote, protocol, observer) = shared
             .with(|state| {
                 let id = state.id;
                 let secret = state.secret.clone();
                 let conn = state.conns.get_mut(&cid)?;
-                let identity = (conn.remote_id, conn.protocol.clone());
+                let identity = (
+                    conn.remote_id,
+                    conn.protocol.clone(),
+                    conn.events.observer(),
+                );
                 if conn.phase != Phase::Incoming {
                     return Some(identity);
                 }
@@ -1123,7 +1420,7 @@ impl Incoming for SimIncoming {
             })
             .ok_or_else(|| ConnectError::handshake("the connection is gone", None))?;
         poll_fn(|cx| wait_established(&shared, cid, cx)).await?;
-        Ok(connection(guard, remote, protocol))
+        Ok(connection(guard, remote, protocol, observer))
     }
 
     fn refuse(mut self) {
@@ -1137,11 +1434,26 @@ impl Incoming for SimIncoming {
 
 /// A connection between two simulated endpoints. Clones share it; dropping
 /// every clone and stream closes it (code 0).
+///
+/// Its [`Connection::details`]:
+///
+/// * `role` (`dialer` or `acceptor`), `phase`, `attempt` (its dial's or
+///   incoming connection's number on its endpoint), `peer_connection` (the
+///   peer's id for it), `peer_node` and `peer_incarnation`, `selected_path`
+/// * `handshake` (how long it took), `srtt`, `rttvar`, `rto` (durations)
+/// * `cwnd` (packets), `cwnd_bytes`, `ssthresh` (packets), `in_flight`,
+///   `unacked`, `packets_sent`, `packets_received`, `out_of_order` (packets
+///   held for a gap), `retransmissions`, `congestion_events`
+/// * `streams` (open now), `streams_opened`, `streams_accepted`,
+///   `streams_pending_accept`, `stream_limit_local`, `stream_limit_peer`
+/// * `datagrams` (a flag), `datagrams_queued`, `idle_timeout`,
+///   `last_heard_ago`
 #[derive(Clone)]
 pub struct SimConnection {
     guard: Arc<ConnGuard>,
     remote: PeerId,
     protocol: Vec<u8>,
+    observer: Observer<ConnectionEvent>,
 }
 
 impl std::fmt::Debug for SimConnection {
@@ -1195,7 +1507,15 @@ impl Connection for SimConnection {
     }
 
     fn routes(&self) -> Vec<RouteInfo> {
-        self.op(|conn, _| conn.routes()).unwrap_or_default()
+        self.op(|conn, now| conn.routes(now)).unwrap_or_default()
+    }
+
+    fn observer(&self) -> Observer<ConnectionEvent> {
+        self.observer.clone()
+    }
+
+    fn details(&self) -> Details {
+        self.op(|conn, now| conn.details(now)).unwrap_or_default()
     }
 
     async fn open_bi(&self) -> Result<(Self::SendStream, Self::RecvStream), CloseReason> {
@@ -1255,7 +1575,7 @@ impl Connection for SimConnection {
     }
 
     fn close(&self, code: u64, reason: &[u8]) {
-        self.op(|conn, now| conn.close(true, code, reason, now));
+        self.op(|conn, now| conn.close(true, code, reason, None, now));
     }
 
     fn close_reason(&self) -> Option<CloseReason> {

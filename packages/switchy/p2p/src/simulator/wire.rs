@@ -37,6 +37,11 @@ pub enum Message {
     },
     /// Endpoint to endpoint, directly: an encoded [`Packet`].
     Peer(Vec<u8>),
+    /// Relay to endpoint: it will not register or forward for the endpoint.
+    RelayRefused {
+        /// Why, for people.
+        reason: String,
+    },
 }
 
 const TAG_REGISTER: u8 = 1;
@@ -44,6 +49,7 @@ const TAG_FORWARD: u8 = 2;
 const TAG_REGISTERED: u8 = 3;
 const TAG_DELIVER: u8 = 4;
 const TAG_PEER: u8 = 5;
+const TAG_REFUSED: u8 = 6;
 
 impl Message {
     /// The message's bytes.
@@ -71,6 +77,10 @@ impl Message {
                 w.u8(TAG_PEER);
                 w.raw(payload);
             }
+            Self::RelayRefused { reason } => {
+                w.u8(TAG_REFUSED);
+                w.raw(reason.as_bytes());
+            }
         }
         w.0
     }
@@ -92,6 +102,9 @@ impl Message {
                 payload: r.rest().to_vec(),
             },
             TAG_PEER => Self::Peer(r.rest().to_vec()),
+            TAG_REFUSED => Self::RelayRefused {
+                reason: String::from_utf8_lossy(r.rest()).into_owned(),
+            },
             _ => return None,
         })
     }
@@ -759,6 +772,10 @@ mod tests {
             payload: b"p".to_vec(),
         };
         assert_eq!(Message::decode(&message.encode()), Some(message));
+        let refused = Message::RelayRefused {
+            reason: "not on the list".into(),
+        };
+        assert_eq!(Message::decode(&refused.encode()), Some(refused));
         assert_eq!(Packet::decode(&[P_HELLO, VERSION + 1]), None);
     }
 }

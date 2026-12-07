@@ -62,13 +62,24 @@ connections run a small transport of their own:
 An endpoint's address names its node (`AddrHint::Other { scheme: "sim", value:
 node }`) and its relays (`AddrHint::Relay("sim://<relay node>")`). `SimRelay`
 runs a relay on its own node, optionally rate limited (bytes per second) to
-model throttling. A dial tries every route at once; the connection uses the
+model throttling, and (with `SimRelayConfig` and `RelayAccess`) refusing
+endpoints it does not admit. A dial tries every route at once; the connection uses the
 direct route whenever the peer answers on it, falls back to a relay when the
 direct route goes quiet (a partition), and upgrades back to direct once the
 nodes reach each other again, as hole punching would.
 
 A crashed node (`switchy_network::node_down`) closes its endpoint; its peers'
 connections close with `CloseReason::Reset`.
+
+Simulated endpoints and connections record every event of `switchy_p2p::observe`
+that applies to them: relays connecting, lapsing and refusing, home relay and
+address changes, each dial and incoming connection from start to success,
+refusal or failure (with attempt numbers and durations), paths opening, going
+silent and being selected (a relayed connection going direct is a
+`PathSelected` from the relay to the direct path), and closes with their
+reasons. `details()` on endpoints, connections, routes and `SimRelay` show the
+rest: registrations, RTT estimates, congestion window, packets in flight,
+retransmissions, streams, relay counters.
 
 Everything runs on the simulated clock: in a simvar simulation, or with
 `simulator::simulate`, which runs a future in a fresh simulation context whose
@@ -111,7 +122,10 @@ endpoints that reach each other) and run `conformance::run_all`, or its test
 functions one by one: connect and accept by protocol, refusal of a wrong
 protocol and of a wrong identity, stream round trips, multi-megabyte transfers,
 many concurrent streams, reset and stop codes, close codes and reasons,
-endpoint close, routes and datagrams. The simulator runs the suite directly,
+endpoint close, routes and datagrams, and what each of those lets callers
+observe (dials and incoming connections from start to end, refusals, closes
+with their reasons, the selected path's opening and selection, history,
+subscriptions and replays). The simulator runs the suite directly,
 through a relay, and over a lossy, duplicating, reordering network, plus its
 own tests of loss, partitions, relay fallback and upgrade, throttling, crashes
 and determinism. The iroh backend runs it over local endpoint pairs (with
