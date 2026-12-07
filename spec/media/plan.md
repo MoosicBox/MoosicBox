@@ -1183,7 +1183,10 @@ Recorded in `architecture.md` ("Notes on the types"):
       it fails ("EOF while parsing a value") when one `cargo test` also
       builds `switchy_http` with its default `simulator` feature (for
       example `-p moosicbox_app_native -p switchy_http`), which unifies the
-      app's HTTP client into the no-op simulator.
+      app's HTTP client into the no-op simulator. The test now checks for
+      that first (`assert_server_is_reachable`: a probe route the server
+      answers with a known body) and fails saying so, with the command to
+      run it alone (checked with `--features switchy/http-simulator`).
 - [x] clippier feature matrix for app crates passes
       Every feature `clippier features` lists for the app crates
       (`moosicbox_app_native_ui`, `moosicbox_app_models`,

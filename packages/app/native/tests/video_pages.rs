@@ -57,6 +57,38 @@ struct UnlikeQuery {
     id: String,
 }
 
+/// A route the server answers with [`PROBE_BODY`], so the tests can tell
+/// that the app's HTTP client really reaches it.
+const PROBE_PATH: &str = "/video-pages-probe";
+const PROBE_BODY: &str = "video pages server";
+
+/// Fails with an explanation when the app's HTTP client doesn't reach
+/// `endpoint`.
+///
+/// `switchy_http`'s `simulator` feature (on by default) swaps the client for
+/// one that answers every request with an empty 200. A `cargo test` that
+/// also builds a package enabling it (`-p moosicbox_app_native -p
+/// switchy_http`, say) unifies the feature into this test's build, and every
+/// page would then fail on an empty body far from the cause.
+async fn assert_server_is_reachable(endpoint: &str) {
+    let body = switchy::http::Client::new()
+        .get(&format!("{endpoint}{PROBE_PATH}"))
+        .send()
+        .await
+        .expect("the probe request failed")
+        .text()
+        .await
+        .expect("the probe response has no text");
+    assert_eq!(
+        body, PROBE_BODY,
+        "the app's HTTP client didn't reach the test server at {endpoint}: \
+         `switchy_http` is probably built with its `simulator` feature, which \
+         happens when one `cargo test` also builds a package that enables it. \
+         Run this package's tests on their own: \
+         `cargo test -p moosicbox_app_native --test video_pages`"
+    );
+}
+
 /// The server: the video API routes for the profile, and a liked list.
 /// Started once for every test.
 static SERVER: LazyLock<String> = LazyLock::new(|| {
@@ -93,6 +125,10 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
         actix_web::rt::System::new().block_on(async move {
             let server = actix_web::HttpServer::new(|| {
                 actix_web::App::new()
+                    .route(
+                        PROBE_PATH,
+                        web::get().to(|| async { HttpResponse::Ok().body(PROBE_BODY) }),
+                    )
                     .service(moosicbox_video_api_api::bind_services(web::scope(
                         "/video-api",
                     )))
@@ -136,6 +172,7 @@ static ROUTER: LazyLock<hyperchad::router::Router> = LazyLock::new(|| {
     let _ = tube();
     let runtime = switchy::unsync::runtime::Builder::new().build().unwrap();
     runtime.block_on(async {
+        assert_server_is_reachable(&endpoint).await;
         let state = moosicbox_app_state::AppState::new()
             .with_persistence_in_memory()
             .await
