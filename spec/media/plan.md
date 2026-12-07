@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, and 3 complete
+**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, 3, and 4 complete
 
-**Completion Estimate:** ~40% complete
+**Completion Estimate:** ~50% complete
 
 ## Status Legend
 
@@ -546,22 +546,107 @@ Recorded in `architecture.md` ("Notes on the types"):
       dropped `actix-web`, `futures`, `log`, and `moosicbox_profiles`, which
       only its removed auth and profiles modules used.
 
-## Phase 4: Library Video Storage 🔴 **NOT STARTED**
+## Phase 4: Library Video Storage ✅ **COMPLETE**
 
-- [ ] Migrations: `videos`, `channels`, `video_playlists`,
+- [x] Migrations: `videos`, `channels`, `video_playlists`,
       `video_playlist_items`, and the `api_sources` entity types (sqlite +
       postgres)
-- [ ] `LibraryVideoApi` (Library source `VideoApi`): list, get, add, and remove
+      `packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-06-140000_create_video_library/`:
+      the four tables with the columns `moosicbox_video_models`' row
+      conversions read, plus `hidden`, `saved` (videos and channels),
+      `created`, `updated`; `channel_id`/`owner_channel_id` are library
+      channel ids; `video_playlist_items` is keyed by
+      `(playlist_id, position)` with a `video_id` index. The entity types are
+      the table names (`api_sources.entity_type` is free text, so no DDL);
+      `down.sql` drops the tables and their `api_sources` rows. Tests in
+      `packages/schema/src/lib.rs` (`video_library_fixtures`,
+      `test_video_library_tables_are_created`,
+      `video_library_tables_are_created`): rows written on each backend read
+      back through the video models' `ToValueType`, positions are unique,
+      re-running is a no-op, and rolling back keeps other entities'
+      `api_sources`. Both pass, the postgres one against a local
+      PostgreSQL 18 via `POSTGRES_TEST_URL`.
+- [x] `LibraryVideoApi` (Library source `VideoApi`): list, get, add, and remove
       videos, channels, and playlists. Favorites flow mirrors
       `add_album`/`add_track`.
-- [ ] Tests: add a remote video to the library, link it via `api_sources`,
+      `packages/library/src/db/video.rs` (`VideoItemKind`, lookups, listings
+      and counts, `get_video_item_id_from_source`, `add_video`/`add_channel`/
+      `add_video_playlist` with their `api_sources` rows and JSON copy in one
+      transaction, `set_video_playlist_items`, `set_video_item_hidden`,
+      `set_video_item_saved`, `delete_video_items`,
+      `delete_unreferenced_channels`). `packages/library/src/video.rs`:
+      `add_video`/`add_channel`/`add_video_playlist(api, db, id)` and the
+      `remove_*` counterparts (fetch from the source, ask it to keep or forget
+      the item, link it through `api_sources`; a playlist brings its videos in
+      order and a video its channel), `set_hidden`, `LibraryVideoError`, and
+      `LibraryVideoApi` (by library id; saved videos and channels, every
+      playlist, a channel's videos and playlists, a playlist's items, paged;
+      `add_*`/`remove_*` by library id). `db::clear_library` clears the video
+      tables too (`ClearedLibrary::{videos, channels, video_playlists}`).
+      HTTP (`packages/library/src/api.rs`): `POST`/`DELETE
+      /library/favorites/{videos,channels,video-playlists}` run the flows with
+      the source's `VideoApi`. `packages/server/src/events/profiles_event.rs`
+      registers each profile's `LibraryVideoApi`.
+- [x] Tests: add a remote video to the library, link it via `api_sources`,
       list it, remove it
+      `packages/library/tests/video_library.rs` (16, the scenarios on sqlite
+      and, with `POSTGRES_TEST_URL`, postgres): the spec scenario
+      (`a_remote_video_is_added_linked_listed_and_removed`), playlists with
+      their videos in order and removal keeping saved/shared videos, channel
+      subscriptions, hiding, paging and library-id lookups, clearing, and the
+      failure paths (unknown items, not in the library, a source without a
+      library, a source failing to keep or forget an item). HTTP:
+      `api::tests::video_favorites` (adds and removes each kind, clears the
+      library video API's cache, refuses invalid sources/ids/unknown items,
+      maps every error to its status) and the clear-library test.
+
+### Phase 4 deviations
+
+- **`saved` column** (not in the original column list): a playlist's videos
+  and a video's channel come into the library with it, the way an album's
+  tracks and artist do, but a YouTube library lists what the user saved.
+  `LibraryVideoApi::videos`/`channels` list the saved ones; removing a video
+  or channel that a playlist or video still has only unsaves it, removing a
+  playlist takes its unsaved videos that are in no other playlist, and
+  channels nothing references are dropped. Without it, removing a playlist
+  would delete a video the user saved separately.
+- **Channel references are library ids**: `channel_id`/`owner_channel_id`
+  point at library channels (the video models read them as the channel's
+  `Id`), so a library video's `ChannelRef` is a library item like every other
+  id on it.
+- **Where it lives**: `LibraryVideoApi` and the flows are in
+  `moosicbox_library` (`video` and `db::video` modules), not a
+  `library/video_api` crate: unlike `LibraryMusicApi` it needs no files or
+  scan crates, and the phase's checks run on `moosicbox_library`.
+- **No library streams**: the library keeps no video files, so
+  `LibraryVideoApi::video_source`/`video_size` are `None`. A library video
+  plays from the source it was added from (its `sources`); resolving it there
+  is Phase 6's origin-based opener.
+- **HTTP**: the remote→library flow is `POST`/`DELETE
+  /library/favorites/{videos,channels,video-playlists}` (the music
+  equivalent is `/menu/album`); browsing is the existing
+  `/video-api/*?apiSource=Library`. The server registers the library video API
+  uncached: its lookups are database reads.
+- Hiding has `video::set_hidden` but no HTTP route yet; the `/library/hidden`
+  routes take the music `HiddenKind`. The client work (Phase 7) adds one if it
+  shows hiding for videos.
 
 #### Phase 4 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test -p moosicbox_library -p moosicbox_schema`
+- [x] `cargo fmt`
+      `cargo fmt --all -- --check` is clean.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean workspace-wide (exit 0); `moosicbox_library` is also clean with
+      `--no-default-features`.
+- [x] `cargo test -p moosicbox_library -p moosicbox_schema`
+      library 79 unit + 7 + 5 + 7 + 16 integration + 3 doc, schema 36 + 7 doc,
+      all passing with `POSTGRES_TEST_URL` set (local PostgreSQL 18), and
+      server 28. Once in about seven runs of the two packages together,
+      `api::tests::clearing_the_library_needs_confirming_and_keeps_scan_paths_and_likes`
+      got a 500 from the endpoint's search-index rebuild (the test's shared
+      search index folder; it didn't recur in ten runs alone and nothing in
+      this phase touches the index). `clippier machete check` finds nothing
+      unused in `moosicbox_library`, `moosicbox_schema`, or `moosicbox_server`.
 
 ## Phase 5: Queue, Session, Playlists, History → `MediaItem` (hard break) 🔴 **NOT STARTED**
 
@@ -587,6 +672,9 @@ Recorded in `architecture.md` ("Notes on the types"):
 
 - [ ] Player: `Playback.items: Vec<MediaItem>`, local opener by origin,
       session quality request (remove the hard-coded `FlacHighestRes`)
+      Library videos have no stream of their own
+      (`LibraryVideoApi::video_source` is `None`, Phase 4): resolve them
+      through the source in their `sources`.
 - [ ] `/files/media`, `/files/media/info`, `/files/medias/info`,
       `/files/medias/url`, and the segmented routes renamed. Remove the
       `/files/track*` routes.

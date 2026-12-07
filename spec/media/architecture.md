@@ -259,6 +259,44 @@ New library tables, sqlite + postgres:
 - `api_sources.entity_type` adds `videos`, `channels`, `video_playlists`
 - The cached `api_sources` JSON column is added to the new tables
 
+As built in Phase 4:
+
+- Migration `2026-12-06-140000_create_video_library` (sqlite + postgres)
+  creates the four tables. A video's `channel_id` and a playlist's
+  `owner_channel_id` are **library** channel ids (with the title kept beside
+  them); `video_playlist_items` is keyed by `(playlist_id, position)`. Every
+  row has `hidden`, `created`, `updated`, and videos and channels a `saved`
+  flag. `api_sources.entity_type` is free text, so the new entity types
+  (`videos`, `channels`, `video_playlists`, the table names) need no DDL.
+- `moosicbox_library::db::video` holds the queries and
+  `moosicbox_library::video` the flows and `LibraryVideoApi` (in
+  `moosicbox_library` rather than a `library/video_api` crate: unlike the
+  music API it needs no files or scan crates).
+- `video::add_video`/`add_channel`/`add_video_playlist(api, db, id)` mirror
+  `menu::add_album`: fetch the item from its source, ask the source to keep it
+  (`UnsupportedAction` from a source without a library is fine), insert it with
+  its `api_sources`, and return the library item. A playlist brings its videos
+  in order, and a video its channel (fetched, or built from the
+  `ChannelRef`). An item already linked is reused.
+- **Saved vs. brought along**: what the user added is `saved`; a playlist's
+  videos and a video's channel are not. `LibraryVideoApi::videos`/`channels`
+  list the saved ones (playlists are always listed); a channel's videos and a
+  playlist's items are everything the library has. Removing a video or channel
+  that something still references just unsaves it; removing a playlist takes
+  its unsaved videos that are in no other playlist, and unreferenced unsaved
+  channels are dropped. Removal asks the source to forget the item but logs
+  rather than fails when it can't (as `remove_album` does).
+- `LibraryVideoApi` (source `Library`, `supports_library`) works by library
+  id; `add_*` by library id re-saves and unhides. It keeps no video files, so
+  `video_source`/`video_size` are `None`: a library video plays from the
+  source it was added from (its `sources`), which is Phase 6's
+  origin-based resolution. The server registers it uncached per profile.
+- HTTP: `POST`/`DELETE /library/favorites/{videos,channels,video-playlists}`
+  (`videoId`/`channelId`/`playlistId` + `apiSource`) run the flows with the
+  source's `VideoApi` from `MediaApis`; browsing the library is
+  `/video-api/*?apiSource=Library`. `DELETE /library/contents` clears the
+  video tables too.
+
 Queue and list tables are renamed and migrated:
 
 - `session_playlist_tracks` → `session_playlist_items(..., media_type, media_id, data)`

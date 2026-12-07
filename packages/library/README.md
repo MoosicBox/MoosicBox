@@ -12,6 +12,7 @@ Music library management package providing database operations for artists, albu
 - **Filtering & Sorting**: Filter albums by artist, name, source, and sort by various criteria
 - **Database Integration**: Async database operations with proper error handling
 - **Version Support**: Manage multiple album versions from different sources with varying quality levels
+- **Videos**: Keep videos, channels, and video playlists added from a video source, with a `VideoApi` for the library source
 
 ## Installation
 
@@ -351,6 +352,27 @@ be deleted is left out of scans. Items from music services have no files and
 are only removed from the library; a music service scan adds them again
 while they're in the service's favorites.
 
+### Videos
+
+The `video` module keeps the videos, channels, and video playlists added from a
+video source (a `moosicbox_video_api::VideoApi`), the way albums are added from
+a music source:
+
+- `video::add_video()`, `video::add_channel()`, `video::add_video_playlist()` -
+  Add an item of a source to the library, linked to its id there through
+  `api_sources`, and ask the source to keep it too. A playlist brings its
+  videos, and a video its channel.
+- `video::remove_video()`, `video::remove_channel()`,
+  `video::remove_video_playlist()` - Remove it again, and ask the source to
+  forget it. A video or channel a playlist or video still has stays for it;
+  a playlist takes its other videos with it.
+- `video::set_hidden()` - Hide an item from the listings, or show it again
+- `video::LibraryVideoApi` - The library source's `VideoApi`: the videos and
+  channels the user saved, every playlist, and a channel's or playlist's
+  videos, by library id. The library keeps no video files, so it has no
+  streams: a library video plays from the source it was added from.
+- `db::video` - The database operations underneath
+
 ### API Integration (`api` feature)
 
 - `api::bind_services()` - Register all library HTTP endpoints on an Actix-web scope
@@ -361,6 +383,9 @@ while they're in the service's favorites.
 - `DELETE /items?kind=ALBUM&id=1&confirm=true` - Remove an item from the library, keeping its files out of scans; add `deleteFiles=true` to delete its files too, which can't be done through the tunnel
 - `GET /excluded-files` - List the music files scans leave out
 - `DELETE /excluded-files?path=...` - Let one back into scans
+- `POST /favorites/videos?videoId=...&apiSource=...` - Add a video of a source to the library; `DELETE` removes it
+- `POST /favorites/channels?channelId=...&apiSource=...` - Add a channel of a source; `DELETE` removes it
+- `POST /favorites/video-playlists?playlistId=...&apiSource=...` - Add a video playlist with its videos; `DELETE` removes it
 
 ### Management Functions
 
