@@ -668,14 +668,14 @@
     "seeded-youtube-settings": {
       "captures": {
         "youtube-settings": {
-          "sha256": "b0ebc523e23c1a31da4d70b3f37287f2fc9381f3dfa06c5c4efa857111234456",
+          "sha256": "d28c0561a917da68652fdb320a1c807ac1b8e68e2d28c464fc141735791c175a",
           "size": [
             1000,
             600
           ]
         },
         "youtube-yt-dlp": {
-          "sha256": "3468f401b1aa079bbe3c50d5eb5a1706aa99946dcc250de1ecf15c160d61891b",
+          "sha256": "d552c5aae8015f5dacee852eb10f3dec580cd7ccaae213f49e5a416911a5ef12",
           "size": [
             1000,
             600

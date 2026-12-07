@@ -124,7 +124,7 @@ fn status() -> YoutubeStatus {
             oauth: None,
             po_token: PoTokenKind::None,
             sign_in: mode.sign_in_method(),
-            experimental: mode.is_experimental(),
+            account_client: None,
             credentials_encrypted: true,
             health: moosicbox_youtube_models::health::AuthHealth::Ok,
         },
@@ -418,7 +418,7 @@ fn changing_the_auth_mode_refreshes_every_music_service() {
         );
         assert!(answer.contains("settings-youtube-provider"), "{answer}");
         assert!(
-            answer.contains("Signed in with: Sign in with Google (experimental)"),
+            answer.contains("Signed in with: Sign in with your phone"),
             "{answer}"
         );
 
@@ -590,6 +590,50 @@ fn a_signed_in_account_syncs_now() {
             "{answer}"
         );
         assert_eq!(requests(), ["POST /youtube/sync "]);
+    });
+}
+
+#[test]
+fn a_pasted_cookies_txt_signs_in() {
+    run(|router| async move {
+        const COOKIES: &str =
+            "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc";
+
+        // Pasting works without a file picker
+        let section = send(router, Method::Get, "/settings/youtube", &[]).await;
+        assert!(section.contains("/settings/youtube/cookies\""), "{section}");
+
+        // Nothing pasted: refused without asking the server
+        let answer = post(router, "/settings/youtube/cookies", &[("cookies", " ")]).await;
+        assert!(answer.contains("a cookies.txt"), "{answer}");
+        assert!(requests().is_empty());
+
+        // The server refusing it says why, still anonymous
+        let answer = post(
+            router,
+            "/settings/youtube/cookies",
+            &[("cookies", "not cookies")],
+        )
+        .await;
+        assert_eq!(requests(), ["POST /youtube/auth/cookies not cookies"]);
+        assert!(answer.contains("That isn't a cookies.txt"), "{answer}");
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::Anonymous);
+
+        let answer = post(router, "/settings/youtube/cookies", &[("cookies", COOKIES)]).await;
+        assert_eq!(
+            requests(),
+            [format!("POST /youtube/auth/cookies {COOKIES}")]
+        );
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::Cookies);
+        assert!(
+            answer.contains("settings-music-api-settings-section"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("Signed in with: Cookies (a cookies.txt)"),
+            "{answer}"
+        );
+        *MODE.lock().unwrap() = AuthMode::Anonymous;
     });
 }
 

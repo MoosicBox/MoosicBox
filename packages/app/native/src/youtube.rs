@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_native_ui::youtube::{
     self as ui, FormError, YoutubeSettings, auth_mode_from_form, browser_cookies_from_form,
-    po_token_from_form, provisioning_from_form, sync_report_message, update_outcome_message,
+    cookies_from_form, po_token_from_form, provisioning_from_form, sync_report_message,
+    update_outcome_message,
 };
 use moosicbox_youtube_models::{
     status::{SetAuthModeRequest, SetBrowserCookiesRequest, SetPoTokenRequest, YoutubeStatus},
@@ -184,6 +185,41 @@ pub async fn auth_mode_route(req: RouteRequest) -> Result<Content, RouteError> {
     signed_in(result).await
 }
 
+/// Handles signing in with a pasted `cookies.txt`: the server checks that
+/// it signs in.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::ParseBody`] if the form is invalid
+/// * [`RouteError::BackendUnavailable`] or [`RouteError::MissingConnection`]
+///   without a server
+/// * [`RouteError::Reqwest`] if a request to the server fails
+pub async fn cookies_route(req: RouteRequest) -> Result<Content, RouteError> {
+    require(&req, Method::Post)?;
+    let form = form(&req)?;
+    let contents = match cookies_from_form(&form) {
+        Ok(contents) => contents,
+        Err(e) => return invalid(&e).await,
+    };
+    upload_cookies(contents.into_bytes()).await
+}
+
+/// Signs in with the `cookies.txt` `contents` (the server checks that it
+/// signs in), answering every music service's settings, or the section
+/// saying why it didn't.
+async fn upload_cookies(contents: Vec<u8>) -> Result<Content, RouteError> {
+    let host = server_host().await?;
+    let result = send(
+        CLIENT
+            .post(&format!("{host}/youtube/auth/cookies"))
+            .header("content-type", "text/plain")
+            .body(bytes::Bytes::from(contents)),
+    )
+    .await?;
+    signed_in(result).await
+}
+
 /// Handles signing in with a `cookies.txt` the user picks: the host's file
 /// picker chooses it, and the server checks that it signs in. Cancelling
 /// leaves the section as it is.
@@ -205,15 +241,7 @@ pub async fn cookies_file_route(req: RouteRequest) -> Result<Content, RouteError
             return section(Outcome::Failed(format!("Couldn't read {path}: {e}"))).await;
         }
     };
-    let host = server_host().await?;
-    let result = send(
-        CLIENT
-            .post(&format!("{host}/youtube/auth/cookies"))
-            .header("content-type", "text/plain")
-            .body(bytes::Bytes::from(contents)),
-    )
-    .await?;
-    signed_in(result).await
+    upload_cookies(contents).await
 }
 
 /// Handles signing in with the cookies of a browser on the server's

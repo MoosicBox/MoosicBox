@@ -1,13 +1,13 @@
 //! The `YouTube` settings section.
 //!
 //! `YouTube` signs in like any other source, in its section of the music
-//! services: the cookies form (a pasted `cookies.txt`) or the device sign-in
-//! (OAuth), whichever the auth mode calls for, and its preferred audio
-//! format and sync interval are its settings there. This section, shown
-//! under it, has what only `YouTube` has: how requests are authenticated
-//! (the auth mode, an uploaded `cookies.txt`, a browser's cookies, the PO
-//! token), where yt-dlp comes from and whether it runs, and the account
-//! sync.
+//! services: the device sign-in (sign in with your phone, the primary way)
+//! or, in cookies mode, the cookies form, whichever the auth mode calls
+//! for, and its preferred audio format and sync interval are its settings
+//! there. This section, shown under it, has what only `YouTube` has: how
+//! requests are authenticated (the auth mode, a pasted or uploaded
+//! `cookies.txt`, a browser's cookies, the PO token), where yt-dlp comes
+//! from and whether it runs, and the account sync.
 //!
 //! The forms post to the app's routes, which pass them to the server's
 //! `/youtube` endpoints. A change of sign-in answers with every music
@@ -22,7 +22,7 @@ use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
 use hyperchad::template::{Containers, container};
 use moosicbox_date_utils::chrono::DateTime;
 use moosicbox_youtube_models::{
-    auth::{AuthMode, BrowserCookies, PoTokenConfig, SignInMethod},
+    auth::{AuthMode, BrowserCookies, PoTokenConfig},
     extract::ExtractorStatus,
     status::{AuthStatus, PoTokenKind, ProvisioningStatus, YoutubeStatus},
     sync::{SyncReport, SyncStatus},
@@ -42,6 +42,9 @@ pub const YOUTUBE_SETTINGS_ID: &str = "settings-youtube-provider";
 pub const YOUTUBE_SETTINGS_URL: &str = "/settings/youtube";
 /// The URL of the route that sets the auth mode (form field `mode`).
 pub const YOUTUBE_AUTH_MODE_URL: &str = "/settings/youtube/auth-mode";
+/// The URL of the route that signs in with a pasted `cookies.txt` (form
+/// field `cookies`).
+pub const YOUTUBE_COOKIES_URL: &str = "/settings/youtube/cookies";
 /// The URL of the route that signs in with a `cookies.txt` the user picks.
 pub const YOUTUBE_COOKIES_FILE_URL: &str = "/settings/youtube/cookies-file";
 /// The URL of the route that signs in with a browser's cookies (form field
@@ -147,7 +150,7 @@ pub const fn auth_mode_label(mode: AuthMode) -> &'static str {
         AuthMode::Anonymous => "Anonymous",
         AuthMode::Cookies => "Cookies (a cookies.txt)",
         AuthMode::BrowserCookies => "A browser's cookies",
-        AuthMode::OAuth => "Sign in with Google (experimental)",
+        AuthMode::OAuth => "Sign in with your phone",
     }
 }
 
@@ -187,30 +190,44 @@ fn sign_in_section(auth: &AuthStatus, can_upload_cookies: bool) -> Containers {
                 (field(
                     "Auth mode",
                     &choice("mode", "", &modes),
-                    Some("Cookies needs a cookies.txt first: paste it above, or upload it."),
+                    Some("Cookies needs a cookies.txt first: paste it below, or upload it."),
                 ))
                 (settings_button("Save", None))
             }
-            @match auth.sign_in {
-                SignInMethod::Secret => {
-                    @if can_upload_cookies {
-                        div direction=row gap=10 align-items=center {
-                            (settings_button("Upload cookies.txt", Some(YOUTUBE_COOKIES_FILE_URL)))
-                            div color=#888 { "A cookies.txt exported from a signed-in youtube.com tab" }
-                        }
-                    }
+            @if auth.mode == AuthMode::OAuth {
+                div color=#888 {
+                    "Signed in with your phone: your liked videos, subscriptions and playlists sync. Age-restricted videos still need a browser's cookies."
                 }
-                SignInMethod::None => {
-                    (browser_cookies_form())
-                }
-                SignInMethod::Poll => {
-                    div color=#888 {
-                        "Google may block signing in this way. If it does, use cookies instead."
-                    }
-                }
+            }
+            @if auth.mode == AuthMode::BrowserCookies {
+                (browser_cookies_form())
+            } @else {
+                (cookies_form(can_upload_cookies))
             }
         },
     )
+}
+
+/// Renders the forms that sign in with a `cookies.txt`: pasted, or picked
+/// from the device when this app `can_upload` one.
+fn cookies_form(can_upload: bool) -> Containers {
+    container! {
+        form hx-post=(YOUTUBE_COOKIES_URL) gap=5 {
+            (field(
+                "cookies.txt",
+                &container! {
+                    textarea name="cookies" placeholder="# Netscape HTTP Cookie File" height=120 {}
+                },
+                Some("The Netscape cookies.txt of a youtube.com tab you are signed in on"),
+            ))
+            div direction=row gap=10 align-items=center {
+                (settings_button("Sign in with cookies", None))
+                @if can_upload {
+                    (settings_button("Upload cookies.txt", Some(YOUTUBE_COOKIES_FILE_URL)))
+                }
+            }
+        }
+    }
 }
 
 /// Renders the form that reads a browser's cookies on the server's machine.
@@ -317,7 +334,7 @@ fn sync_section(sync: &SyncStatus) -> Containers {
                 }
             } @else {
                 div color=#888 {
-                    "Sign in with cookies, a browser's cookies, or Google to sync your liked videos, subscriptions and playlists."
+                    "Sign in with your phone, cookies, or a browser's cookies to sync your liked videos, subscriptions and playlists."
                 }
             }
         },
@@ -561,6 +578,17 @@ pub fn browser_cookies_from_form(
         )
 }
 
+/// The `cookies.txt` the cookies form pasted.
+///
+/// # Errors
+///
+/// * [`FormError::Missing`] if `cookies` is empty
+pub fn cookies_from_form(form: &BTreeMap<String, String>) -> Result<String, FormError> {
+    form_value(form, "cookies")
+        .map(ToString::to_string)
+        .ok_or(FormError::Missing("a cookies.txt"))
+}
+
 /// The PO-token setting the PO-token form asks for: `None` (from
 /// "Default") clears the profile's own.
 ///
@@ -656,7 +684,7 @@ mod tests {
             oauth: None,
             po_token: PoTokenKind::None,
             sign_in: mode.sign_in_method(),
-            experimental: mode.is_experimental(),
+            account_client: None,
             credentials_encrypted: true,
             health: moosicbox_youtube_models::health::AuthHealth::Ok,
         }
@@ -711,10 +739,11 @@ mod tests {
         ] {
             assert!(html.contains(url), "{url}: {html}");
         }
-        // Not managed: nothing to update, no upload without a file picker,
-        // and no sync without a provider
+        // Not managed: nothing to update, no upload without a file picker
+        // (pasting works), and no sync without a provider
         assert!(!html.contains(YOUTUBE_UPDATE_URL), "{html}");
         assert!(!html.contains(YOUTUBE_COOKIES_FILE_URL), "{html}");
+        assert!(html.contains(YOUTUBE_COOKIES_URL), "{html}");
         assert!(!html.contains("Account sync"), "{html}");
     }
 
@@ -809,13 +838,21 @@ mod tests {
         );
         assert!(!html_browser.contains(YOUTUBE_COOKIES_FILE_URL));
 
+        assert!(!html_browser.contains(YOUTUBE_COOKIES_URL));
+
         let oauth = status(AuthMode::OAuth);
         let html_oauth = html(&youtube_settings(&settings(&oauth)));
-        assert!(html_oauth.contains("Google may block"), "{html_oauth}");
         assert!(
-            html_oauth.contains("Signed in with: Sign in with Google (experimental)"),
+            html_oauth.contains("Age-restricted videos still need a browser"),
             "{html_oauth}"
         );
+        assert!(
+            html_oauth.contains("Signed in with: Sign in with your phone"),
+            "{html_oauth}"
+        );
+        // Cookies can still replace the phone's sign-in
+        assert!(html_oauth.contains(YOUTUBE_COOKIES_URL), "{html_oauth}");
+        assert!(!html_oauth.contains("experimental"), "{html_oauth}");
     }
 
     #[test_log::test]
@@ -963,6 +1000,25 @@ mod tests {
             browser_cookies_from_form(&form(&[("browser", "+gnomekeyring")])),
             Err(FormError::Invalid(_))
         ));
+    }
+
+    #[test_log::test]
+    fn the_cookies_form_pastes_a_jar() {
+        assert_eq!(
+            cookies_from_form(&form(&[(
+                "cookies",
+                "# Netscape HTTP Cookie File\n.youtube.com\n"
+            )])),
+            Ok("# Netscape HTTP Cookie File\n.youtube.com".to_string())
+        );
+        assert_eq!(
+            cookies_from_form(&form(&[("cookies", "  \n")])),
+            Err(FormError::Missing("a cookies.txt"))
+        );
+        assert_eq!(
+            cookies_from_form(&form(&[])),
+            Err(FormError::Missing("a cookies.txt"))
+        );
     }
 
     #[test_log::test]

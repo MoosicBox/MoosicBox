@@ -545,6 +545,9 @@ impl AppRoutes for Router {
         .with_route_result(ui::YOUTUBE_AUTH_MODE_URL, |req| async move {
             routes::answer(req, youtube::auth_mode_route).await
         })
+        .with_route_result(ui::YOUTUBE_COOKIES_URL, |req| async move {
+            routes::answer(req, youtube::cookies_route).await
+        })
         .with_route_result(ui::YOUTUBE_COOKIES_FILE_URL, |req| async move {
             routes::answer(req, youtube::cookies_file_route).await
         })
