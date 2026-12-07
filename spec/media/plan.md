@@ -736,6 +736,11 @@ Recorded in `architecture.md` ("Notes on the types"):
       `test_a_video_keeps_its_position_without_a_row`, and
       `packages/player/src/lib.rs` (`a_queue_of_tracks_plays_and_round_trips`,
       `a_queue_with_a_video_is_refused`), and
+      (these three were Phase 5's interim tests: Phase 6 replaced the player's
+      two when the player took media items, with
+      `a_session_queue_of_tracks_and_videos_plays_as_its_items`, and Phase 7
+      the UI one when videos got rows, with
+      `test_a_video_has_a_row_like_a_track`)
       `packages/app/tauri/src-tauri/src/lib.rs` (`test_convert_item_*`: the OS
       media session's entry for a track, and for a video with and without a
       channel and thumbnail).
