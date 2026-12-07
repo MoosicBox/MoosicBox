@@ -1,7 +1,8 @@
 //! Account sync over a fake signed-in `InnerTube`: subscriptions, liked
 //! videos, and playlists brought into the library; a later sync adding only
 //! what is new, refreshing synced playlists, and removing what the account
-//! no longer has; failures counted; signing out; and the periodic sync.
+//! no longer has, but never what the user saved themselves; failures
+//! counted; signing out; and the periodic sync.
 
 #![allow(clippy::too_many_lines)]
 
@@ -276,6 +277,38 @@ async fn later_syncs_add_what_is_new_and_remove_what_the_account_dropped() {
     assert_eq!(setup.count("video_playlist_items").await, 0);
     // What failed to add isn't remembered, so the next sync tries again.
     assert!(synced(&setup, SyncKind::VideoPlaylist).await.is_empty());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn what_the_user_saved_before_a_sync_stays_when_the_account_drops_it() {
+    let setup = Setup::new().await;
+    setup.sign_in().await;
+
+    // The user subscribes in MoosicBox to a channel the account follows too.
+    setup.api.add_channel(&sid(CHANNEL)).await.unwrap();
+
+    let report = setup.api.sync_account().await.unwrap();
+    assert_eq!(report.channels.seen, 20);
+    assert_eq!(report.channels.added, 19, "the user's own isn't the sync's");
+    assert!(!synced(&setup, SyncKind::Channel).await.contains(CHANNEL));
+
+    // The account unsubscribes from everything.
+    {
+        let mut account = setup.innertube.account.lock().unwrap();
+        account.subscriptions = vec![];
+    }
+    let report = setup.api.sync_account().await.unwrap();
+    assert_eq!(
+        report.channels,
+        SyncCounts {
+            seen: 0,
+            added: 0,
+            removed: 19,
+            failed: 0,
+        }
+    );
+    let channels = titles(setup.api.channels(None, None).await, |x| x.id.to_string()).await;
+    assert_eq!(channels, vec![CHANNEL.to_string()]);
 }
 
 #[test_log::test(switchy_async::test)]

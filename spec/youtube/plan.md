@@ -1073,7 +1073,11 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       what is new, refreshes the playlists it synced
       (`refresh_video_playlist`), and removes what the account dropped; an
       item the user removed in MoosicBox isn't added again, a failed add is
-      retried next time, and failures are counted and logged
+      retried next time, an item the user had already saved before a sync
+      saw it (`library::db::video::is_video_item_saved`) is the user's, not
+      the sync's, so it isn't recorded and the account dropping it never
+      removes it (found in Phase 7 verification), and failures are counted
+      and logged
       (`SyncReport`/`SyncCounts` in `models/src/sync.rs`). The finish time
       is `youtube_config.last_synced_at` (`save_youtube_last_synced`).
       Signing out forgets what syncs brought in (it stays in the library,
@@ -1124,8 +1128,9 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       signing in changes the context), live/unknown/failing videos, sizes,
       settings, the shared sign-in signing requests, the library through
       the provider and through the library's own flows, and `cached()`.
-      `tests/account_sync.rs` (7): anonymous, a first sync, later syncs
-      adding and removing, playlist refresh and user removals, a failing
+      `tests/account_sync.rs` (8): anonymous, a first sync, later syncs
+      adding and removing, what the user saved before a sync staying when
+      the account drops it, playlist refresh and user removals, a failing
       list, signing out, and the periodic sync's schedule.
       `tests/youtube_api.rs` (+2): the sync endpoints, and
       `ProfileYtDlpExtractor` following the provisioning (stand-in yt-dlp
@@ -1135,7 +1140,8 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       (1), `db/mod.rs` (+1), `api.rs` (sync error statuses), models
       `sync.rs` (2) and `config.rs` (the sync interval).
       `packages/library/tests/video_library.rs` (+2, sqlite and postgres):
-      `refresh_video_playlist`.
+      `refresh_video_playlist`; the saved-state assertions of
+      `is_video_item_saved` in the channel and playlist tests.
     - Deviation: the fake InnerTube is a fake `Transport` (as in Phase 3's
       client tests) rather than an HTTP test server: it answers each request
       by endpoint and body, records them, and can fail an endpoint. The
@@ -1179,13 +1185,16 @@ the cached URL until it is stale).
       `moosicbox_youtube_models` (all features) and `moosicbox_library`
       too. `cargo doc -p moosicbox_youtube` is clean with `-D warnings`.
 - [x] `cargo test -p moosicbox_youtube`
-      128 unit, 7 account sync, 22 client, 15 parse, 11 cache, 13 provider,
+      128 unit, 8 account sync, 22 client, 15 parse, 11 cache, 13 provider,
       9 API, 15 auth, 13 extractor, 12 provision tests pass (9 live tests
       ignored); `moosicbox_youtube_models` 54; `moosicbox_library`
       `video_library` 18; `moosicbox_schema` 38. Also with
       `--no-default-features` and `video-api` alone. The postgres variants
-      (`*_on_postgres`, the new migration) need `POSTGRES_TEST_URL`, which
-      wasn't set here, so they returned early.
+      (`*_on_postgres`, and the schema tests that run every library
+      migration including the new one) were run in verification against a
+      local PostgreSQL 18 (`POSTGRES_TEST_URL`) and pass. The youtube
+      crate's own `db` functions have no postgres test harness and are
+      exercised on sqlite only.
     - Note: `ytdlp_extractor`'s
       `process::the_real_runner_kills_runs_that_time_out` (last changed in
       Phase 5) failed in 2 of 7 runs here with `ETXTBSY` ("Text file

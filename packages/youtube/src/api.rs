@@ -276,7 +276,12 @@ impl ResponseError for YoutubeApiError {
             Self::Read(_)
             | Self::Save(_)
             | Self::Auth(_)
-            | Self::Sync(SyncError::Auth(_) | SyncError::Read(_) | SyncError::Database(_))
+            | Self::Sync(
+                SyncError::Auth(_)
+                | SyncError::Read(_)
+                | SyncError::Database(_)
+                | SyncError::Library(_),
+            )
             | Self::Provision(ProvisionError::Io { .. }) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -584,7 +589,8 @@ pub async fn sync_status(
 ///
 /// * [`YoutubeApiError::NoProvider`] if the profile has no provider
 /// * [`YoutubeApiError::Sync`] if the profile isn't signed in, an account
-///   list can't be read, or what the sync saw can't be stored
+///   list can't be read, the library can't be read, or what the sync saw
+///   can't be stored
 pub async fn sync_account(
     state: &YoutubeApiState,
     profile: &str,
@@ -1115,6 +1121,13 @@ mod tests {
             ),
             (
                 SyncError::Database(switchy_database::DatabaseError::NoRow).into(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                SyncError::Library(
+                    moosicbox_json_utils::database::DatabaseFetchError::InvalidRequest,
+                )
+                .into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
             (

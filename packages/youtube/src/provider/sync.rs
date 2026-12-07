@@ -28,7 +28,11 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use moosicbox_library::video::{self as library, LibraryVideoError};
+use moosicbox_json_utils::database::DatabaseFetchError;
+use moosicbox_library::{
+    db::video::{self as library_db, VideoItemKind},
+    video::{self as library, LibraryVideoError},
+};
 use moosicbox_music_models::id::Id;
 use moosicbox_youtube_models::{
     innertube::{YtChannel, YtPlaylist, YtVideo},
@@ -39,6 +43,7 @@ use thiserror::Error;
 
 use super::{Inner, YoutubeVideoApi, library::Catalog};
 use crate::{
+    API_SOURCE,
     auth::YoutubeAuthError,
     db::{
         GetYoutubeConfigError, get_youtube_synced_ids, save_youtube_last_synced,
@@ -77,6 +82,9 @@ pub enum SyncError {
     /// Saving what this sync saw failed
     #[error(transparent)]
     Database(#[from] DatabaseError),
+    /// Reading the library failed
+    #[error(transparent)]
+    Library(DatabaseFetchError),
 }
 
 /// How long until a sync every `interval` is due at `now`.
@@ -206,7 +214,8 @@ impl YoutubeVideoApi {
     /// * If an account list can't be read (`YouTube` signing the request out
     ///   is [`SyncError::InnerTube`] with `NotSignedIn`); what was synced
     ///   before it stays
-    /// * If what the sync saw can't be read or saved
+    /// * If what the sync saw can't be read or saved, or the library can't be
+    ///   read
     pub async fn sync_account(&self) -> Result<SyncReport, SyncError> {
         let _running = self.inner.auth.sync_lock().lock().await;
         if !self.is_signed_in().await? {
@@ -293,6 +302,11 @@ impl YoutubeVideoApi {
                 }
                 continue;
             }
+            if self.saved_by_user(kind, &item_id).await? {
+                // The user added it themselves: it's theirs, not the sync's,
+                // so the account dropping it later won't remove it.
+                continue;
+            }
             let added = match kind {
                 SyncKind::Video => library::add_video(&catalog, db, &item_id).await.map(|_| ()),
                 SyncKind::Channel => library::add_channel(&catalog, db, &item_id)
@@ -341,6 +355,26 @@ impl YoutubeVideoApi {
 
         set_youtube_synced_ids(db, kind, &synced).await?;
         Ok(counts)
+    }
+
+    /// Whether the `YouTube` item `item_id` of `kind` is already saved in the
+    /// library (the user added it before a sync brought it in).
+    async fn saved_by_user(&self, kind: SyncKind, item_id: &Id) -> Result<bool, SyncError> {
+        let db = self.inner.auth.db();
+        let kind = match kind {
+            SyncKind::Video => VideoItemKind::Video,
+            SyncKind::Channel => VideoItemKind::Channel,
+            SyncKind::VideoPlaylist => VideoItemKind::VideoPlaylist,
+        };
+        let Some(id) = library_db::get_video_item_id_from_source(db, kind, &API_SOURCE, item_id)
+            .await
+            .map_err(SyncError::Library)?
+        else {
+            return Ok(false);
+        };
+        library_db::is_video_item_saved(db, kind, id)
+            .await
+            .map_err(SyncError::Library)
     }
 
     /// When the background sync should look next, and whether a sync is due
