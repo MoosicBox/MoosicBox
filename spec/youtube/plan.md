@@ -2652,11 +2652,14 @@ phases make signing in close to one click and keep the session alive.
       user agents), submit a non-existent email, and record whether Google
       answers "couldn't find your account" (accepted) or "This browser or app
       may not be secure" (rejected). Record the result here.
-    - PROOF: **not accepted.** Google answered neither way. The webview got
-      a CAPTCHA ("Type the text you hear or see") on every attempt, while
-      real browsers on the same machine, network, and minute got "Couldn't
-      find this account" straight away. Details and method in
-      "Phase 16 spike" below.
+    - PROOF: **rejected.** With a Chrome or Firefox user agent, Google
+      answered "Couldn't sign you in. This browser or app may not be
+      secure." With the WebKitGTK default or a Safari user agent, it showed
+      a CAPTCHA ("Type the text you hear or see"). Real browsers on the same
+      machine, network, and minute got "Couldn't find this account" straight
+      away. A custom user agent only reaches Google once WebKitGTK's
+      site-specific quirks are off (see the notes below). Details and method
+      in "Phase 16 spike" below.
 - [x] ~~If accepted: a Tauri "Sign in with Google" window that waits for the
       youtube.com session cookies, reads them from the webview cookie store,
       uploads them to the server, and closes. Use a separate data directory
@@ -2695,7 +2698,11 @@ lists the cookie names (never values) with `WebView::cookies()`. Everything
 ran under `Xvfb` (1280x900x24). The address was typed with real X key events
 (`xdotool type --delay 90`, then `Return`), and the result was screenshotted
 with ImageMagick `import`. The first attempt set the field from JavaScript
-and clicked Next. It got the same CAPTCHA, so typing wasn't the cause.
+and clicked Next. It got the same CAPTCHA, so typing wasn't the cause. For
+the custom user agent runs the harness also turns off WebKitGTK's
+site-specific quirks (`webkit2gtk` 3.1.0,
+`Settings::set_enable_site_specific_quirks(false)` on the `WebViewExtUnix`
+webview) before the first load.
 
 Notes on the harness:
 
@@ -2706,49 +2713,59 @@ Notes on the harness:
 - `WebViewBuilder::build(&window)` on X11 left the webview as a 1x1 child
   that never painted. `build_gtk(window.default_vbox())`, which is what
   Tauri does, rendered normally.
+- **WebKitGTK replaces a custom user agent on Google's sites.** With
+  site-specific quirks on (WebKitGTK's default, and what wry and Tauri
+  leave), `with_user_agent` works elsewhere (httpbin.org reported the Chrome
+  string) but `navigator.userAgent` and the requests on accounts.google.com
+  carry the default `… Version/60.5 Safari/605.1.15` string. The first
+  round of custom user agent runs below hit this, so they were really
+  default user agent runs. They were redone with quirks off and the user
+  agent checked in each report.
 
 **Results.** Each row is one run with a fresh webview or browser profile.
 
-| Client | User agent | Answer to the non-existent address |
+| Client | User agent Google received | Answer to the non-existent address |
 | --- | --- | --- |
 | wry webview | WebKitGTK default (`… AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15`) | CAPTCHA |
-| wry webview | Chrome 142 on Linux | CAPTCHA |
-| wry webview | Firefox 145 on Linux | CAPTCHA |
-| wry webview | Safari 18.6 on macOS | CAPTCHA |
+| wry webview, Chrome 142 user agent set, quirks on | WebKitGTK default (the quirk replaced it) | CAPTCHA |
+| wry webview, Firefox 145 user agent set, quirks on | WebKitGTK default (the quirk replaced it) | CAPTCHA |
+| wry webview, Safari 18.6 user agent set, quirks on | WebKitGTK default (the quirk replaced it) | CAPTCHA |
 | wry webview | default, rerun right after the Firefox control below | CAPTCHA |
 | wry webview | default, opened youtube.com first (picked up `VISITOR_INFO1_LIVE`, `YSC`, `PREF` and so on), then went to sign-in | CAPTCHA |
+| wry webview, quirks off | Chrome 142 on Linux | "Couldn't sign you in. This browser or app may not be secure." |
+| wry webview, quirks off | Firefox 145 on Linux | "Couldn't sign you in. This browser or app may not be secure." |
+| wry webview, quirks off | Safari 18.6 on macOS | CAPTCHA |
+| wry webview, quirks off | WebKitGTK default | CAPTCHA |
 | Chromium 152 (nixpkgs, fresh profile, same Xvfb setup) | its own | "Couldn't find this account" |
 | Firefox 155 (nixpkgs, fresh profile, same Xvfb setup) | its own | "Couldn't find this account" |
 
 - In every webview run, `navigator.webdriver` was `false` and WebGL was
-  present. The CAPTCHA isn't caused by an automation flag or a missing GPU
-  context, and changing the user agent doesn't change the answer.
-- Google's page for the webview also leaves out the line both real
-  browsers get ("Not your computer? Use Guest mode / a Private Window to
-  sign in"). Google classes the webview as a different kind of client before
-  any address is entered, and it does that from the engine, not the user
-  agent string.
-- The CAPTCHAs weren't solved. Getting past a bot check is the decision
-  this spike is meant to inform, not something to automate around. So
-  whether "This browser or app may not be secure" would follow the CAPTCHA
-  is unknown.
+  present. Neither an automation flag nor a missing GPU context explains
+  the answers.
+- The webview claiming to be Chrome or Firefox gets the same page the real
+  browser does at first (including "Not your computer? Use Guest mode / a
+  Private Window to sign in"), then the "may not be secure" block once the
+  address is submitted. Google checks more than the user agent string and
+  rejects the webview by name. Claiming to be Safari or sending WebKitGTK's
+  own string gets a page without that line and a CAPTCHA instead.
+- The CAPTCHAs weren't solved. Getting past a bot check isn't something to
+  automate around, and the Chrome and Firefox user agent runs already got
+  the explicit rejection.
 
 **Decision (S3): don't ship the window.** The spike's pass condition, Google
-treating the webview like a browser ("couldn't find your account"), failed.
-Every sign-in through the window would start with a CAPTCHA that real
-browsers never see from this network. The CAPTCHA could still be followed by
-the "may not be secure" block. Google has blocked sign-in from embedded
-browser frameworks since 2019, and the different page it serves the webview
-fits that. The phone sign-in (Phase 14) and the detected browser accounts
+treating the webview like a browser ("couldn't find your account"), failed
+for every user agent. With a Chrome or Firefox user agent Google answers
+"This browser or app may not be secure", the rejection S3 names. With the
+default or a Safari user agent every sign-in would start with a CAPTCHA that
+real browsers never see from this network. Google has blocked sign-in from
+embedded browser frameworks since 2019, and these answers fit that. The phone sign-in (Phase 14) and the detected browser accounts
 (Phase 15) cover the same need without Google's sign-in page in a webview.
 
-**Deviation from the spike's design.** S3 expected one of two answers. Google
-gave a third (a CAPTCHA), so the plan now counts anything other than "couldn't
-find your account" as not accepted. Revisiting this needs a person to solve
-the CAPTCHA by hand in the harness above with a throwaway address, then read
-the next screen. That is optional follow-up and not part of this plan, since
-the window isn't shipped either way unless the answer is a plain "couldn't
-find your account".
+**Deviation from the spike's design.** S3 expected one of two answers. The
+Chrome and Firefox user agents gave the rejection S3 names, but the default
+and Safari user agents gave a third answer (a CAPTCHA). The plan counts
+anything other than "couldn't find your account" as not accepted. What
+follows a solved CAPTCHA wasn't checked and doesn't change the decision.
 
 ## Phase 17: Sign-In UX 🔴 **NOT STARTED**
 
