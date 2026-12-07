@@ -371,6 +371,35 @@ Session, playlist, and history models (Phase 5):
 - Local scanner: unchanged (still audio files only). Scanning local video is a
   later spec.
 
+As built in Phase 6:
+
+- `Playback { items: Vec<MediaItem>, media_quality: MediaQualityRequest }`.
+  Players resolve sources at `Playback::source_quality()` (the session's
+  audio tier, `video: NONE`); a new `media_quality` restarts the playing item
+  and is reported back, and `UpdateSession::playback_updated()` counts it.
+  `media_opener` plays a local track's file (videos have none) and streams
+  anything else from `/files/media`; a passthrough stream is opened at its
+  length so MP4 indexes at the end read.
+- `MediaApis::resolve_source` fetches the item (`MediaApis::item`) and
+  resolves it where its bytes are: a library item added from a source
+  (`track_source`/`video.source` naming that source) is resolved by its id in
+  `sources` there, so a library video plays from YouTube. `media_size` sizes
+  a stream through the API that resolved it (`stream.media()`).
+- Files routes: `/files/media` (`type`, `id`, `source`, `quality`, `video`,
+  `format`, `bitrate`, `compressionLevel`, `seek`), `/files/media/info` and
+  `/files/medias/info` (`MediaInfo` from `Playable` plus the catalog
+  `StreamFormat`), `/files/medias/url`, `/files/media/visualization[/stream]`,
+  and `/files/media/{hls,dash}/*`. `source` is parsed from text, so an
+  unknown one is a 400.
+- `files::remote::RemoteLocation` renews a `RemoteUrl` through a
+  `SourceRefresher` (resolving the item again) when it is within 30 s of
+  `expires_at`, or refused with `401`/`403`/`410`, for passthrough reads,
+  their reconnects, and the pipeline's ranged reads; the renewed source must
+  have the same `StreamFormat`.
+- UPnP: DIDL built from `Playable` (`switchy_upnp::DidlItem`, with album art);
+  a source that may hold video is transcoded to FLAC for renderers. The
+  tunnel sender serves `files/media` and `files/media/info`.
+
 ### Presentation (audio-only)
 
 `Playable` drives every list row, the now-playing view, and media-session

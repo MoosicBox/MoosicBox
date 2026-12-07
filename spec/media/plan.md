@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, 3, 4, and 5 complete
+**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, 3, 4, 5, and 6 complete
 
-**Completion Estimate:** ~62% complete
+**Completion Estimate:** ~78% complete
 
 ## Status Legend
 
@@ -794,9 +794,9 @@ Recorded in `architecture.md` ("Notes on the types"):
       tunnel_sender 56, audio_zone 2. `clippier machete check --allow-incomplete`
       finds nothing unused in the changed crates.
 
-## Phase 6: Player, Files, Zones, UPnP, Tunnel 🔴 **NOT STARTED**
+## Phase 6: Player, Files, Zones, UPnP, Tunnel ✅ **COMPLETE**
 
-- [ ] Player: `Playback.items: Vec<MediaItem>`, local opener by origin,
+- [x] Player: `Playback.items: Vec<MediaItem>`, local opener by origin,
       session quality request (remove the hard-coded `FlacHighestRes`)
       Library videos have no stream of their own
       (`LibraryVideoApi::video_source` is `None`, Phase 4): resolve them
@@ -807,23 +807,236 @@ Recorded in `architecture.md` ("Notes on the types"):
       session's request is `Session.media_quality` /
       `UpdateSession.media_quality` (add it to `playback_updated()` once
       players use it).
-- [ ] `/files/media`, `/files/media/info`, `/files/medias/info`,
+      `packages/player/src/lib.rs`: `Playback { items: Vec<MediaItem>,
+      media_quality: MediaQualityRequest }` with `with_media_quality`,
+      `current_item`, and `source_quality` (the session's audio tier, no
+      video); `queue_tracks`/`queue_items` are gone (the session's
+      `ApiMediaItem`s convert with `Into`); `init_from_session`/
+      `init_from_api_session` take the queue and the session's
+      `media_quality`; `play_items`/`play_item` (was `play_tracks`/
+      `play_track`) and `play_album` take a `MediaQualityRequest`;
+      `update_playback(.., items, quality, media_quality, ..)` restarts the
+      playing item when either quality changes; `trigger_playback_event`
+      reports the queue as `ApiMediaItem`s and a new `media_quality`;
+      `same_active_track`/`same_queue` compare `MediaRef`s;
+      `ApiPlayback.items: Vec<MediaRef>`; `get_media_url(&MediaRef, ..)`
+      (was `get_track_url`) builds `/files/media?type=&id=&source=&quality=`
+      (`&video=` only when video is wanted).
+      `packages/player/src/session.rs`: `media_opener` (was `track_opener`)
+      plays a local track's file (`local_file`: a `TrackApiSource::Local`
+      track's `file`; videos never have one) and streams everything else
+      from the server at `TrackContext.media_quality`; a passthrough stream
+      is opened at its length (`TrackLocation::Stream { len }`, a `HEAD`), so
+      MP4's index at the end reads; `open_track` takes the catalog's
+      `StreamFormat` (`served_extension` probes Opus in `WebM` as `webm`, and
+      as Ogg once seeked); `playback_rate`/`sequenced` take `MediaItem`s
+      (only tracks of one album stay gapless). `local.rs` queues items by
+      `MediaRef` and re-queues on a new source quality; `signal_path.rs`
+      describes the item's origin (a library item's added-from source), its
+      catalog audio, and a video's title and channel. Library items resolve
+      through the source they were added from in
+      `packages/media_api/src/lib.rs`: `MediaApis::item`,
+      `resolve_source` (fetches the item) → `resolve_item_source` (redirects
+      to the source in `track_source`/`video.source`, by its id in
+      `sources`), and `media_size(stream, quality)` (sized by the API of
+      `stream.media()`). `UpdateSession::playback_updated()` counts
+      `media_quality` (`packages/session/models/src/lib.rs`). Callers:
+      `packages/server/src/players/{local,upnp}.rs` and
+      `packages/app/state/src/{ws,lib}.rs` pass the queue and
+      `update.media_quality`. HTTP: `/player/play/media?type=&ids=&source=
+      &quality=` replaces `/play/track` and `/play/tracks`;
+      `/update-playback` takes `type`, `ids`, and `quality`
+      (`packages/player/src/api.rs`, `get_media_items`).
+      Tests: `packages/media_api/src/tests.rs`
+      (`items_are_fetched_from_their_sources_api_for_their_kind`,
+      `a_library_video_resolves_through_the_source_it_was_added_from`,
+      `a_library_track_resolves_through_the_source_it_was_added_from`,
+      `a_library_item_its_source_no_longer_has_has_no_stream`,
+      `a_library_item_from_a_source_that_is_not_registered_fails_to_resolve`,
+      `a_fake_resolves_the_streams_it_is_given_in_turn`),
+      `packages/player/src/lib.rs`
+      (`a_session_queue_of_tracks_and_videos_plays_as_its_items`,
+      `a_new_media_quality_is_kept_and_reported`,
+      `a_changed_queue_is_reported_as_its_items`,
+      `a_video_and_a_track_with_its_id_are_different_entries`,
+      `a_video_is_streamed_from_the_servers_media_route`, and the
+      `test_get_media_url_*` URL tests), `packages/player/src/session.rs`
+      (`only_a_local_track_plays_from_its_file`,
+      `only_tracks_of_one_album_are_kept_gapless`,
+      `a_video_source_passed_through_is_probed_as_its_container`), and
+      `packages/session/src/lib.rs`
+      (`test_update_session_playback_updated_returns_true_when_media_quality_is_set`).
+- [x] `/files/media`, `/files/media/info`, `/files/medias/info`,
       `/files/medias/url`, and the segmented routes renamed. Remove the
       `/files/track*` routes.
-- [ ] Re-resolve on expired or 403 `RemoteUrl` (uses `expires_at`)
-- [ ] UPnP and tunnel sender: `MediaItem` metadata (DIDL from `Playable`)
-- [ ] Tests: play, seek, and transcode a video item through the server with a
+      `packages/files/src/api.rs`: `/files/media` (GET/HEAD; `type`, `id`,
+      `source`, `format`, `bitrate`, `compressionLevel`, `quality`, `video`,
+      `seek`), `/files/media/info` and `/files/medias/info` (`MediaInfo`:
+      the item's `MediaRef`, title, subtitle, duration, artwork, catalog
+      `StreamFormat`, and the `ApiMediaItem`), `/files/medias/url`, and
+      `/files/media/visualization[/stream]`; `packages/files/src/api/segmented.rs`:
+      `/files/media/{hls,dash}/*` with `SegmentedMediaQuery`. Every
+      `/files/track*` route is gone. `source` is read as text
+      (`parse_media_ref`/`parse_api_source` in
+      `packages/files/src/files/track.rs`), so an unknown source is a 400,
+      not a panic. Resolution: `get_media_source(&MediaApis, &MediaRef,
+      quality)` (cached by `MediaRef` and quality), `refresh_media_source`,
+      `forget_media_source`, `MediaSourceError` (replaces
+      `TrackSourceError`; 404 not found, 400 unknown source or kind),
+      `get_media_info`/`get_medias_info`, `get_or_init_media_size`.
+      `packages/files/src/track_http.rs`: `serve_media_request(&MediaApis,
+      MediaRequest)` (was `serve_track_request`), `MediaRequestError`.
+      Callers: the tunnel sender (`files/media`, `files/media/info`,
+      `GetMediaQuery`/`GetMediaInfoQuery`, traffic class), the tunnel
+      server's `/files/media` proxy route, `remote_library`'s source URL,
+      the native app's visualization, the downloader's error type, and
+      `aconverter`. Tests: `packages/files/tests/media_endpoint.rs`
+      (`what_isnt_there_is_not_found_and_what_cant_be_asked_is_a_bad_request`
+      checks the old routes 404, `the_info_routes_describe_tracks_and_videos_alike`),
+      `packages/files/tests/segmented_streaming.rs`
+      (`the_endpoints_are_routed_under_files_media`), the segmented player
+      harness (`tests/segmented_players*`), the source-cache tests in
+      `track.rs` (`the_cache_key_names_the_quality_request` keyed by
+      `MediaRef`), and `packages/tunnel_sender/src/sender.rs`
+      (`media_items_are_served_through_the_tunnel`) and `lib.rs`
+      (`test_get_media_query_deserialization`,
+      `test_get_media_info_query_deserialization`).
+- [x] Re-resolve on expired or 403 `RemoteUrl` (uses `expires_at`)
+      `packages/files/src/files/remote.rs`: `RemoteLocation` (a remote
+      source's URL and headers) renews itself through a `SourceRefresher`
+      (`media_source_refresher` → `refresh_media_source`) before a request
+      once the URL is within `RENEW_MARGIN` (30 s) of `expires_at`, and once
+      more when the upstream refuses it (`401`, `403`, `410`); a renewed
+      source must be a `RemoteUrl` in the same `StreamFormat` (a stream
+      resumed at an offset can't change encodings). Every remote read goes
+      through it: passthrough reads and their reconnects
+      (`request_track_bytes_from_url`, `ResumableUrlStreamState`, which now
+      also refuse an initial answer that isn't `200`/`206`) and the
+      pipeline's ranged reads (`RefreshingFetcher` in
+      `track_stream::decode_pipeline`, via `TranscodeOptions.refresh`, for
+      time seeks and shared runs). The source cache still drops a source
+      30 s before its `expires_at` (Phase 2). Tests: `remote.rs`
+      (`refused_answers_are_the_ones_a_fresh_url_may_fix`,
+      `a_url_is_expiring_within_the_margin_of_its_expiry`,
+      `renewing_takes_the_fresh_url_and_headers`,
+      `a_url_renews_only_as_the_same_bytes`) and
+      `packages/files/tests/media_endpoint.rs` against a local upstream
+      (`a_refused_url_is_resolved_again`: passthrough and a FLAC transcode
+      of a URL answered with `403` play from the URL resolved again, which
+      is then cached; `an_expired_url_is_resolved_again_before_it_is_fetched`:
+      an already expired URL is never requested).
+- [x] UPnP and tunnel sender: `MediaItem` metadata (DIDL from `Playable`)
+      `packages/upnp/src/player.rs`: `update_av_transport` plays
+      `Playback::current_item` through `get_media_url` at the session's
+      source quality; `didl_item` builds the `DIDL-Lite` item from
+      `Playable` (title; subtitle as creator and artist; album and number
+      for tracks only; duration; `upnp:albumArtURI` from `artwork_uri`: a
+      thumbnail's URL, or the album cover from the serving server with the
+      same profile); `served_format` takes the catalog `StreamFormat`
+      (a passed-through source is its container's type, e.g.
+      `audio/webm`); `renderer_quality` transcodes to FLAC a source that
+      may hold video (a video, whose format the source picks, or one with
+      a video stream) so a renderer is never handed a video container.
+      `packages/switchy/upnp/src/lib.rs`: `DidlItem` and `didl_metadata`
+      (`set_av_transport_uri` takes a `&DidlItem`). The tunnel sender serves
+      `files/media/info` as `MediaInfo`, built from `Playable`. Tests:
+      `served_format_tests` (`didl_describes_what_is_served`,
+      `a_renderer_is_never_handed_a_video_container`,
+      `a_videos_didl_has_its_channel_and_thumbnail`,
+      `a_tracks_didl_has_its_artist_album_and_cover`,
+      `an_album_cover_from_a_source_names_it`), switchy_upnp
+      `didl_metadata_describes_the_item_and_its_resource`, and the tunnel
+      test above.
+- [x] Tests: play, seek, and transcode a video item through the server with a
       fake `VideoApi`
+      Server: `packages/files/tests/media_endpoint.rs`
+      (`a_video_plays_seeks_and_transcodes_through_the_server`: the VP9+Opus
+      `WebM` and H.264+AAC MP4 fixtures from a `FakeVideoApi` pass through
+      as `video/webm`/`video/mp4` byte for byte, transcode to 2 s of FLAC,
+      and time-seek to the second second;
+      `a_library_video_plays_from_the_source_it_was_added_from`). Player:
+      `packages/player/tests/video_item.rs` (a `LocalPlayer` streaming from
+      a real actix server running the files routes for a `FakeVideoApi`
+      profile, played to a simulated device:
+      `a_video_plays_its_audio_through_the_server` (passthrough, its signal
+      path naming the video's source and channel),
+      `a_video_seeks_through_the_server` (time seek: 1 s heard),
+      `a_video_is_transcoded_by_the_server` (FLAC)), each for both
+      containers. `FakeMusicApi`/`FakeVideoApi` (`packages/media_api/src/test_utils.rs`)
+      gained tracks, `with_streams` (resolved in turn, the last repeating,
+      counted by `FakeStreams::resolutions`), and realistic sizes for given
+      streams.
+
+### Phase 6 deviations
+
+- **Resolution lives in `MediaApis`.** `resolve_source` fetches the item
+  and follows it to the source its bytes are in (`track_source`,
+  `video.source`), by its id in `sources`; files no longer carry their own
+  library-track redirect. `media_size` takes the resolved stream and asks
+  the API that resolved it (`stream.media()`), not the requested ref.
+- **Players ask for audio only.** `Playback.media_quality` keeps the
+  session's whole request (reported back when it changes), but players
+  resolve sources at `source_quality()`: its audio tier, `video: NONE`
+  (M5). The `video` HTTP parameter exists on `/files/media` and
+  `/files/medias/url` for later clients.
+- **Unknown sizes stream without a length.** A source whose API can't size
+  it (a signed URL's size is its upstream's) is served chunked instead of
+  answering `404` as an unsized track did.
+- **A passthrough stream's length is asked for.** The player `HEAD`s a
+  passthrough stream before opening it, so containers whose index is at the
+  end (MP4, YouTube's AAC) can be read; transcodes and time seeks stay
+  unsized.
+- **UPnP renderers get audio.** An item whose catalog doesn't describe an
+  audio-only source (any video) is transcoded to FLAC for renderers; a
+  track keeps the session's `PlaybackQuality`.
+- **The player API was renamed with the files routes**: `/player/play/media`
+  (`type`, `ids`, `source`, `quality`) replaces `/play/track` and
+  `/play/tracks` (no in-repo client used them); `/update-playback` takes
+  `type`/`ids`/`quality` instead of `trackIds`.
+- **Not renewed:** a `Segmented` source's segment URLs (its manifest is
+  resolved again only when the source cache drops it); no provider returns
+  short-lived segment URLs yet. The native app's visualization still asks
+  for `type=TRACK` (its current-track state is tracks only until Phase 7).
 
 #### Phase 6 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test`
+- [x] `cargo fmt`
+      `cargo fmt --all` leaves nothing to change.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean workspace-wide (exit 0), and per package for every crate this
+      phase touches; also clean: `moosicbox_player --no-default-features`
+      (and `--features local`), `moosicbox_upnp --no-default-features
+      --features player`, `moosicbox_files --no-default-features --features
+      api` (and `--features files`), `moosicbox_media_api
+      --no-default-features --features test-utils`. (Several packages in one
+      `cargo clippy -p a -p b` unify features so that `switchy_async`'s
+      simulator is on without `switchy_fs`'s, which breaks the
+      `real_fs` test macros; per package and workspace-wide are clean.)
+- [x] `cargo test`
+      Per package, every crate this phase touches and their dependents
+      pass: media_api 25, files 93 lib + every integration binary
+      (`media_endpoint` 6, `segmented_streaming`, `segmented_players`,
+      `video_containers`, ...), player 91 lib + 7 integration binaries
+      (`video_item` 3, `session` 10, ...; with the shell's
+      `LD_LIBRARY_PATH` unset, as in Phase 2), upnp 17, switchy_upnp 41 + 3
+      doc, session 49 + 6 + 4, session_models 14 + 2, app_state 61 + 5,
+      server 22 + 5 + 1, tunnel_sender 57 + 1, downloader 122,
+      remote_library 13, media_models 37, ws 68, app_native 60, library
+      117, video_api, video_api_api, media_api_api, and music_api_api.
+      `cargo machete` on the changed crates reports only what it reports on
+      the base commit (`files`' `moosicbox_assert`, `moosicbox_async_service`,
+      `strum`, `strum_macros`; `player`'s `bytes`; `switchy_upnp`'s
+      `tokio`); `files` dropped `moosicbox_parsing_utils`, which it no
+      longer uses.
 
 ## Phase 7: Clients (audio-only presentation) 🔴 **NOT STARTED**
 
 - [ ] `app/state` and `app/models`: `MediaItem` queue and now-playing
+      Phase 6 left: the player plays items (`Playback.items`,
+      `Playback::current_item`), so the app's players already play videos;
+      the native visualization asks `/files/media/visualization` for
+      `type=TRACK` from its track-only `CurrentTrack` (make it the current
+      item's kind); the player API is `/player/play/media?type=&ids=`.
       Phase 5 already moved the queue's data: `PlaybackState.items`
       (`current_item`/`current_track`), `queue.rs` over `ApiMediaItem`, and the
       `/playlist/*-items` and `ApiPlayedItem` calls. What's left is rendering
