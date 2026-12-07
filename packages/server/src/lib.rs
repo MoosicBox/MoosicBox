@@ -508,6 +508,11 @@ pub async fn run<T>(
     // Registers its source, finds its secret key, and roots managed yt-dlp
     #[cfg(feature = "youtube")]
     let youtube = youtube::init(app_type).expect("Failed to set YouTube up");
+    #[cfg(feature = "youtube")]
+    events::youtube_event::init(&youtube);
+    // Rotated cookies are saved when the server stops
+    #[cfg(feature = "youtube")]
+    let youtube_auths = youtube.auths().clone();
 
     #[cfg(feature = "sqlite")]
     let config_db_path = {
@@ -1117,6 +1122,12 @@ pub async fn run<T>(
                         }
                     }
                 }
+            }
+
+            #[cfg(feature = "youtube")]
+            {
+                log::debug!("Saving rotated YouTube cookies...");
+                youtube_auths.save_rotated_cookies().await;
             }
 
             log::debug!("Shutting down ws server...");
