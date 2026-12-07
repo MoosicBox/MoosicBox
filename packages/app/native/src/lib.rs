@@ -56,6 +56,8 @@ pub mod spectrum;
 pub mod videos;
 #[cfg(feature = "_canvas")]
 pub mod visualization;
+#[cfg(feature = "youtube")]
+mod youtube;
 
 /// Global router instance for handling application routes.
 pub static ROUTER: OnceLock<Router> = OnceLock::new();
@@ -246,6 +248,8 @@ trait AppRoutes {
     fn with_sign_in_routes(self) -> Self;
     /// Downloads and the download queue.
     fn with_downloads_routes(self) -> Self;
+    /// The `YouTube` settings section (with `youtube`; none without).
+    fn with_youtube_settings_routes(self) -> Self;
 }
 
 impl AppRoutes for Router {
@@ -521,6 +525,42 @@ impl AppRoutes for Router {
         .with_route_result("/media-api/settings", |req| async move {
             routes::answer(req, routes::music_api_settings_save_route).await
         })
+        .with_youtube_settings_routes()
+    }
+
+    #[cfg(feature = "youtube")]
+    fn with_youtube_settings_routes(self) -> Self {
+        use moosicbox_app_native_ui::youtube as ui;
+
+        self.with_route_result(ui::YOUTUBE_SETTINGS_URL, |req| async move {
+            routes::answer(req, youtube::settings_route).await
+        })
+        .with_route_result(ui::YOUTUBE_AUTH_MODE_URL, |req| async move {
+            routes::answer(req, youtube::auth_mode_route).await
+        })
+        .with_route_result(ui::YOUTUBE_COOKIES_FILE_URL, |req| async move {
+            routes::answer(req, youtube::cookies_file_route).await
+        })
+        .with_route_result(ui::YOUTUBE_BROWSER_COOKIES_URL, |req| async move {
+            routes::answer(req, youtube::browser_cookies_route).await
+        })
+        .with_route_result(ui::YOUTUBE_PO_TOKEN_URL, |req| async move {
+            routes::answer(req, youtube::po_token_route).await
+        })
+        .with_route_result(ui::YOUTUBE_PROVISIONING_URL, |req| async move {
+            routes::answer(req, youtube::provisioning_route).await
+        })
+        .with_route_result(ui::YOUTUBE_UPDATE_URL, |req| async move {
+            routes::answer(req, youtube::update_route).await
+        })
+        .with_route_result(ui::YOUTUBE_SYNC_URL, |req| async move {
+            routes::answer(req, youtube::sync_route).await
+        })
+    }
+
+    #[cfg(not(feature = "youtube"))]
+    fn with_youtube_settings_routes(self) -> Self {
+        self
     }
 
     fn with_downloads_routes(self) -> Self {

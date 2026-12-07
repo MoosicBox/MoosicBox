@@ -10937,6 +10937,7 @@ dependencies = [
  "actix-web",
  "bmux_tui",
  "bmux_tui_runtime",
+ "bytes",
  "flume",
  "futures-util",
  "hyperchad",
@@ -10972,6 +10973,7 @@ dependencies = [
  "moosicbox_video_api_api",
  "moosicbox_video_models",
  "moosicbox_ws",
+ "moosicbox_youtube_models",
  "open",
  "reqwest 0.13.5",
  "serde",
@@ -11033,12 +11035,15 @@ dependencies = [
  "moosicbox_scan_models",
  "moosicbox_session_models",
  "moosicbox_video_models",
+ "moosicbox_youtube_models",
+ "pretty_assertions",
  "rust_decimal",
  "rust_decimal_macros",
  "serde",
  "serde_json",
  "strum 0.28.0",
  "test-log",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -90,6 +90,7 @@ moosicbox_playlist_models = { workspace = true }
 moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 moosicbox_video_models = { workspace = true }
+moosicbox_youtube_models = { workspace = true, optional = true }
 
 moosicbox_ws = { workspace = true }
 switchy = { workspace = true, features = [
@@ -113,6 +114,7 @@ switchy_env = { workspace = true, features = ["std"] }
 # Bundled dependencies
 moosicbox_app_native_bundled = { workspace = true, optional = true }
 
+bytes             = { workspace = true, optional = true }
 flume             = { workspace = true }
 futures-util      = { workspace = true }
 log               = { workspace = true }
@@ -174,6 +176,7 @@ fail-on-warnings = [
     "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
     "moosicbox_video_models/fail-on-warnings",
+    "moosicbox_youtube_models?/fail-on-warnings",
     "moosicbox_ws/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_async/fail-on-warnings",
@@ -373,7 +376,10 @@ tidal = [
     "moosicbox_media_api_api/auth-poll",
 ]
 youtube = [
+    "dep:bytes",
+    "dep:moosicbox_youtube_models",
     "moosicbox_app_native_bundled?/youtube",
+    "moosicbox_app_native_ui/youtube",
     "moosicbox_app_state/youtube",
     "moosicbox_media_api_api/auth-poll",
     "moosicbox_media_api_api/auth-secret",

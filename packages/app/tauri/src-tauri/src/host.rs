@@ -1,5 +1,5 @@
 //! What the desktop and mobile shell can do for the `HyperChad` app: the
-//! system folder picker, the servers found on the local network, and the
+//! system folder and file pickers, the servers found on the local network, and the
 //! system tray.
 
 use moosicbox_app_native::host::{DiscoveredServer, Host, HostFuture};
@@ -51,6 +51,46 @@ impl Host for TauriHost {
             #[cfg(not(desktop))]
             {
                 let _ = title;
+                None
+            }
+        })
+    }
+
+    fn can_pick_files(&self) -> bool {
+        cfg!(desktop)
+    }
+
+    fn pick_file<'a>(
+        &'a self,
+        title: &'a str,
+        extensions: &'a [&'a str],
+    ) -> HostFuture<'a, Option<String>> {
+        Box::pin(async move {
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_dialog::DialogExt as _;
+
+                let (tx, rx) = flume::bounded(1);
+                let mut dialog = self.app.dialog().file().set_title(title);
+                if !extensions.is_empty() {
+                    dialog = dialog.add_filter(title, extensions);
+                }
+                dialog.pick_file(move |file| {
+                    let _ = tx.send(file);
+                });
+
+                rx.recv_async()
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|file| file.into_path().ok())
+                    .map(|path| path.to_string_lossy().into_owned())
+            }
+
+            // Mobile platforms have no file picker here
+            #[cfg(not(desktop))]
+            {
+                let _ = (title, extensions);
                 None
             }
         })

@@ -1,0 +1,530 @@
+//! The app's `YouTube` settings section against a server that answers the
+//! `/youtube` endpoints like `moosicbox_youtube`'s routes: the section loads
+//! the provider's state, and its forms reach the endpoints with what they
+//! ask for, answering with the section again (or, after a sign-in change,
+//! every music service's settings).
+#![cfg(feature = "youtube")]
+
+use std::sync::{LazyLock, Mutex};
+
+use actix_web::{HttpRequest, HttpResponse, web};
+use hyperchad::router::RouteRequest;
+use moosicbox_app_models::Connection;
+use moosicbox_youtube_models::{
+    auth::{AuthMode, PoTokenConfig},
+    extract::ExtractorStatus,
+    status::{
+        AuthStatus, PoTokenKind, ProvisioningStatus, SetAuthModeRequest, SetPoTokenRequest,
+        YoutubeStatus,
+    },
+    sync::{SyncCounts, SyncReport, SyncStatus},
+    ytdlp::{ManagedInstall, ReleaseChannel, UpdateOutcome, YtDlpProvisioning},
+};
+use switchy::http::models::Method;
+
+const PROFILE: &str = "master";
+
+/// What the server was asked, in order: `METHOD path body`.
+static REQUESTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
+
+/// The auth mode the server is in.
+static MODE: LazyLock<Mutex<AuthMode>> = LazyLock::new(|| Mutex::new(AuthMode::Anonymous));
+
+fn record(req: &HttpRequest, body: &[u8]) {
+    REQUESTS.lock().unwrap().push(format!(
+        "{} {} {}",
+        req.method(),
+        req.path(),
+        String::from_utf8_lossy(body)
+    ));
+}
+
+fn requests() -> Vec<String> {
+    std::mem::take(&mut *REQUESTS.lock().unwrap())
+}
+
+fn managed() -> YtDlpProvisioning {
+    YtDlpProvisioning::managed(ReleaseChannel::Stable)
+}
+
+fn install() -> ManagedInstall {
+    ManagedInstall {
+        channel: ReleaseChannel::Stable,
+        asset: "yt-dlp_linux".to_string(),
+        sha256: "00".to_string(),
+        version: Some("2026.12.01".to_string()),
+        installed_at: 1_796_000_000,
+        last_checked: 1_796_000_000,
+    }
+}
+
+fn status() -> YoutubeStatus {
+    let mode = *MODE.lock().unwrap();
+    YoutubeStatus {
+        extractor: ExtractorStatus {
+            name: "yt-dlp".to_string(),
+            available: true,
+            version: Some("2026.11.23".to_string()),
+            outdated: false,
+            js_runtimes: Some(vec!["deno-2.5.6".to_string()]),
+            error: None,
+        },
+        provisioning: ProvisioningStatus {
+            provisioning: managed(),
+            profile_setting: Some(managed()),
+            program: "/data/youtube/yt-dlp/stable/yt-dlp".to_string(),
+            managed: Some(install()),
+            auto_updating: true,
+        },
+        auth: AuthStatus {
+            mode,
+            cookies: None,
+            cookies_active: false,
+            oauth: None,
+            po_token: PoTokenKind::None,
+            sign_in: mode.sign_in_method(),
+            experimental: mode.is_experimental(),
+            credentials_encrypted: true,
+        },
+    }
+}
+
+/// A route the server answers with [`PROBE_BODY`], so the tests can tell
+/// that the app's HTTP client really reaches it (see `video_pages.rs`).
+const PROBE_PATH: &str = "/youtube-settings-probe";
+const PROBE_BODY: &str = "youtube settings server";
+
+/// The server's `/youtube` endpoints and its media sources.
+static SERVER: LazyLock<String> = LazyLock::new(|| {
+    let (address_tx, address_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        actix_web::rt::System::new().block_on(async move {
+            let server = actix_web::HttpServer::new(|| {
+                actix_web::App::new()
+                    .route(
+                        PROBE_PATH,
+                        web::get().to(|| async { HttpResponse::Ok().body(PROBE_BODY) }),
+                    )
+                    .route(
+                        "/media-api",
+                        web::get().to(|| async {
+                            HttpResponse::Ok().json(serde_json::json!({
+                                "items": [{
+                                    "id": "Youtube",
+                                    "name": "YouTube",
+                                    "kinds": ["VIDEO"],
+                                    "loggedIn": false,
+                                    "authState": {"type": "AUTHENTICATION_REQUIRED"},
+                                    "supportsScan": false,
+                                    "scanEnabled": false,
+                                    "authMethod": null,
+                                    "settings": [],
+                                }],
+                                "offset": 0,
+                                "limit": 100,
+                                "total": 1,
+                                "hasMore": false,
+                            }))
+                        }),
+                    )
+                    .route(
+                        "/youtube/status",
+                        web::get().to(|| async { HttpResponse::Ok().json(status()) }),
+                    )
+                    .route(
+                        "/youtube/sync",
+                        web::get().to(|| async {
+                            HttpResponse::Ok().json(SyncStatus {
+                                signed_in: *MODE.lock().unwrap() != AuthMode::Anonymous,
+                                interval_secs: Some(3600),
+                                last_synced_at: None,
+                            })
+                        }),
+                    )
+                    .route(
+                        "/youtube/auth/mode",
+                        web::put().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            let request: SetAuthModeRequest =
+                                serde_json::from_slice(&body).unwrap();
+                            if request.mode == Some(AuthMode::Cookies) {
+                                return HttpResponse::BadRequest()
+                                    .body("Cookies mode needs cookies: paste a cookies.txt first");
+                            }
+                            *MODE.lock().unwrap() = request.mode.unwrap_or_default();
+                            HttpResponse::Ok().json(status().auth)
+                        }),
+                    )
+                    .route(
+                        "/youtube/auth/po-token",
+                        web::put().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            HttpResponse::Ok().json(status().auth)
+                        }),
+                    )
+                    .route(
+                        "/youtube/auth/browser-cookies",
+                        web::put().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            HttpResponse::Forbidden()
+                                .body("Browser cookies can only be set from the server's machine")
+                        }),
+                    )
+                    .route(
+                        "/youtube/provisioning",
+                        web::put().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            HttpResponse::Ok().json(status().provisioning)
+                        }),
+                    )
+                    .route(
+                        "/youtube/provisioning",
+                        web::delete().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            HttpResponse::Ok().json(status().provisioning)
+                        }),
+                    )
+                    .route(
+                        "/youtube/provisioning/update",
+                        web::post().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            HttpResponse::Ok().json(UpdateOutcome::Updated {
+                                previous: Some("2026.11.23".to_string()),
+                                install: install(),
+                            })
+                        }),
+                    )
+                    .route(
+                        "/youtube/sync",
+                        web::post().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            let counts = |added| SyncCounts {
+                                seen: 5,
+                                added,
+                                removed: 0,
+                                failed: 0,
+                            };
+                            HttpResponse::Ok().json(SyncReport {
+                                videos: counts(2),
+                                channels: counts(1),
+                                playlists: counts(0),
+                                synced_at: 1_796_652_300,
+                            })
+                        }),
+                    )
+            })
+            .workers(2)
+            .bind(("127.0.0.1", 0))
+            .unwrap();
+            address_tx.send(server.addrs()[0]).unwrap();
+            server.run().await.unwrap();
+        });
+    });
+    format!("http://{}", address_rx.recv().unwrap())
+});
+
+/// The app, connected to the server. Set up once for every test.
+static ROUTER: LazyLock<hyperchad::router::Router> = LazyLock::new(|| {
+    let endpoint = SERVER.clone();
+    moosicbox_app_native::register_api_sources();
+    let runtime = switchy::unsync::runtime::Builder::new().build().unwrap();
+    runtime.block_on(async {
+        let body = switchy::http::Client::new()
+            .get(&format!("{endpoint}{PROBE_PATH}"))
+            .send()
+            .await
+            .expect("the probe request failed")
+            .text()
+            .await
+            .expect("the probe response has no text");
+        assert_eq!(
+            body, PROBE_BODY,
+            "the app's HTTP client didn't reach the test server: `switchy_http` is probably \
+             built with its `simulator` feature. Run this test on its own: \
+             `cargo test -p moosicbox_app_native --test youtube_settings`"
+        );
+        let state = moosicbox_app_state::AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .unwrap();
+        state
+            .set_current_connection(&Connection {
+                name: "YouTube settings".into(),
+                api_url: endpoint.clone(),
+                profile: None,
+                token: None,
+            })
+            .await
+            .unwrap();
+        *state.api_url.write().await = Some(endpoint.clone());
+        *state.connection_status.write().await = moosicbox_app_models::ConnectionStatus::Ready;
+        *state.profile.write().await = Some(PROFILE.into());
+        moosicbox_app_native::STATE_LOCK.set(state).unwrap();
+    });
+    moosicbox_app_native::init()
+});
+
+/// The runtime every test runs on, one at a time (the tests share the
+/// server's state).
+static RUNTIME: LazyLock<Mutex<switchy::unsync::runtime::Runtime>> =
+    LazyLock::new(|| Mutex::new(switchy::unsync::runtime::Builder::new().build().unwrap()));
+
+fn run<F: Future<Output = ()>>(test: impl FnOnce(&'static hyperchad::router::Router) -> F) {
+    let router = &*ROUTER;
+    let runtime = RUNTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *MODE.lock().unwrap() = AuthMode::Anonymous;
+    requests();
+    runtime.block_on(test(router));
+}
+
+/// Sends `method` `path` with the form `fields`, answering with what the
+/// app renders.
+async fn send(
+    router: &hyperchad::router::Router,
+    method: Method,
+    path: &str,
+    fields: &[(&str, &str)],
+) -> String {
+    let mut request = RouteRequest::from_path(path, Default::default());
+    request.method = method;
+    if !fields.is_empty() {
+        request.headers.insert(
+            "content-type".into(),
+            "application/x-www-form-urlencoded".into(),
+        );
+        let body = fields
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "{name}={}",
+                    moosicbox_app_native_ui::albums::encode_query_value(value)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        request.body = Some(std::sync::Arc::new(body.into()));
+    }
+    let content = router.navigate(request).await.unwrap().unwrap();
+    html(content)
+}
+
+/// What `content` renders, as HTML: its primary content, then its fragments.
+fn html(content: hyperchad::renderer::Content) -> String {
+    let hyperchad::renderer::Content::View(view) = content else {
+        panic!("expected a view, got {content:?}");
+    };
+    view.primary
+        .iter()
+        .chain(view.fragments.iter().map(|fragment| &fragment.container))
+        .map(ToString::to_string)
+        .collect()
+}
+
+async fn post(router: &hyperchad::router::Router, path: &str, fields: &[(&str, &str)]) -> String {
+    send(router, Method::Post, path, fields).await
+}
+
+#[test]
+fn the_section_shows_yt_dlp_the_sign_in_and_the_sync() {
+    run(|router| async move {
+        let section = send(router, Method::Get, "/settings/youtube", &[]).await;
+
+        assert!(section.contains("settings-youtube-provider"), "{section}");
+        assert!(section.contains("yt-dlp 2026.11.23"), "{section}");
+        assert!(section.contains("Downloaded by MoosicBox"), "{section}");
+        assert!(section.contains("Update now"), "{section}");
+        assert!(section.contains("Signed in with: Anonymous"), "{section}");
+        assert!(section.contains("Account sync"), "{section}");
+        // Anonymous has no account to sync
+        assert!(!section.contains("Sync now"), "{section}");
+        assert!(requests().is_empty(), "loading changes nothing");
+    });
+}
+
+#[test]
+fn changing_the_auth_mode_refreshes_every_music_service() {
+    run(|router| async move {
+        let answer = post(router, "/settings/youtube/auth-mode", &[("mode", "OAUTH")]).await;
+
+        assert_eq!(requests(), [r#"PUT /youtube/auth/mode {"mode":"OAUTH"}"#]);
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::OAuth);
+        // The music services, with YouTube's section loading under its own
+        assert!(
+            answer.contains("settings-music-api-settings-section"),
+            "{answer}"
+        );
+        assert!(answer.contains("/settings/youtube"), "{answer}");
+
+        // "Default" clears the profile's own mode
+        post(router, "/settings/youtube/auth-mode", &[("mode", "")]).await;
+        assert_eq!(requests(), [r#"PUT /youtube/auth/mode {"mode":null}"#]);
+    });
+}
+
+#[test]
+fn a_refused_sign_in_says_why_in_the_section() {
+    run(|router| async move {
+        let answer = post(
+            router,
+            "/settings/youtube/auth-mode",
+            &[("mode", "COOKIES")],
+        )
+        .await;
+        assert!(
+            answer.contains("Cookies mode needs cookies: paste a cookies.txt first"),
+            "{answer}"
+        );
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::Anonymous);
+
+        let answer = post(
+            router,
+            "/settings/youtube/browser-cookies",
+            &[("browser", "firefox")],
+        )
+        .await;
+        assert_eq!(
+            requests(),
+            [
+                r#"PUT /youtube/auth/mode {"mode":"COOKIES"}"#,
+                r#"PUT /youtube/auth/browser-cookies {"browser":"firefox"}"#,
+            ]
+        );
+        assert!(
+            answer.contains("only be set from the server's machine"),
+            "{answer}"
+        );
+    });
+}
+
+#[test]
+fn an_invalid_form_is_refused_without_asking_the_server() {
+    run(|router| async move {
+        let answer = post(
+            router,
+            "/settings/youtube/auth-mode",
+            &[("mode", "PASSWORD")],
+        )
+        .await;
+        assert!(answer.contains("Choose an auth mode"), "{answer}");
+
+        let answer = post(router, "/settings/youtube/po-token", &[("kind", "STATIC")]).await;
+        assert!(answer.contains("Enter a token"), "{answer}");
+
+        let answer = post(
+            router,
+            "/settings/youtube/provisioning",
+            &[("kind", "PATH"), ("path", " ")],
+        )
+        .await;
+        assert!(answer.contains("Enter a path"), "{answer}");
+
+        assert!(requests().is_empty());
+    });
+}
+
+#[test]
+fn the_po_token_is_set_and_cleared() {
+    run(|router| async move {
+        let answer = post(
+            router,
+            "/settings/youtube/po-token",
+            &[("kind", "PROVIDER_URL"), ("value", "http://127.0.0.1:4416")],
+        )
+        .await;
+        assert!(answer.contains("Saved the PO token setting"), "{answer}");
+
+        post(router, "/settings/youtube/po-token", &[("kind", "")]).await;
+
+        let sent = requests()
+            .into_iter()
+            .map(|request| {
+                let body = request.splitn(3, ' ').nth(2).unwrap().to_string();
+                serde_json::from_str::<SetPoTokenRequest>(&body)
+                    .unwrap()
+                    .po_token
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sent,
+            [
+                Some(PoTokenConfig::ProviderUrl(
+                    "http://127.0.0.1:4416".parse().unwrap()
+                )),
+                None,
+            ]
+        );
+    });
+}
+
+#[test]
+fn where_yt_dlp_comes_from_is_set_cleared_and_updated() {
+    run(|router| async move {
+        let answer = post(
+            router,
+            "/settings/youtube/provisioning",
+            &[
+                ("kind", "MANAGED"),
+                ("channel", "NIGHTLY"),
+                ("autoUpdate", "false"),
+                ("path", ""),
+            ],
+        )
+        .await;
+        assert!(answer.contains("Saved where yt-dlp comes from"), "{answer}");
+        post(router, "/settings/youtube/provisioning", &[("kind", "")]).await;
+        let answer = post(router, "/settings/youtube/provisioning/update", &[]).await;
+        assert!(
+            answer.contains("Updated yt-dlp from 2026.11.23 to 2026.12.01"),
+            "{answer}"
+        );
+
+        let requests = requests();
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        let set: YtDlpProvisioning = serde_json::from_str(
+            requests[0]
+                .strip_prefix("PUT /youtube/provisioning ")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            set,
+            YtDlpProvisioning::Managed {
+                channel: ReleaseChannel::Nightly,
+                auto_update: false,
+                update_interval: moosicbox_youtube_models::ytdlp::DEFAULT_UPDATE_INTERVAL,
+            }
+        );
+        assert_eq!(requests[1], "DELETE /youtube/provisioning ");
+        assert_eq!(requests[2], "POST /youtube/provisioning/update ");
+    });
+}
+
+#[test]
+fn a_signed_in_account_syncs_now() {
+    run(|router| async move {
+        *MODE.lock().unwrap() = AuthMode::Cookies;
+        let section = send(router, Method::Get, "/settings/youtube", &[]).await;
+        assert!(section.contains("Sync now"), "{section}");
+        assert!(section.contains("Syncs every hour"), "{section}");
+
+        let answer = post(router, "/settings/youtube/sync", &[]).await;
+        assert!(
+            answer.contains("Synced 2 new videos, 1 new channel and no new playlists"),
+            "{answer}"
+        );
+        assert_eq!(requests(), ["POST /youtube/sync "]);
+    });
+}
+
+#[test]
+fn without_a_file_picker_an_upload_changes_nothing() {
+    run(|router| async move {
+        // This app registers no host, so there's no file to pick
+        let answer = post(router, "/settings/youtube/cookies-file", &[]).await;
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(requests().is_empty());
+    });
+}

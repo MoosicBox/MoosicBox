@@ -1,7 +1,7 @@
 //! Capabilities of the program hosting the app.
 //!
 //! The desktop and mobile shell can do things the app's pages can't, like
-//! showing the system folder picker, finding servers on the local network, or
+//! showing the system folder and file pickers, finding servers on the local network, or
 //! keeping the app in the system tray.
 //! The shell registers a [`Host`] at startup with [`set_host`], and the app
 //! offers those features only when one is registered.
@@ -28,6 +28,22 @@ pub trait Host: Send + Sync {
     /// Asks the user to choose a folder, answering its path, or `None` if
     /// they cancel.
     fn pick_folder<'a>(&'a self, title: &'a str) -> HostFuture<'a, Option<String>>;
+
+    /// Whether [`Host::pick_file`] can show a file picker here.
+    fn can_pick_files(&self) -> bool {
+        false
+    }
+
+    /// Asks the user to choose a file with one of `extensions` (none: any
+    /// file), answering its path, or `None` if they cancel.
+    fn pick_file<'a>(
+        &'a self,
+        title: &'a str,
+        extensions: &'a [&'a str],
+    ) -> HostFuture<'a, Option<String>> {
+        let _ = (title, extensions);
+        Box::pin(async { None })
+    }
 
     /// The `MoosicBox` servers found on the local network so far.
     fn discovered_servers(&self) -> HostFuture<'_, Vec<DiscoveredServer>>;
@@ -58,6 +74,21 @@ pub fn host() -> Option<&'static dyn Host> {
 #[must_use]
 pub fn can_pick_folders() -> bool {
     host().is_some_and(Host::can_pick_folders)
+}
+
+/// Whether the host can show a file picker.
+#[must_use]
+pub fn can_pick_files() -> bool {
+    host().is_some_and(Host::can_pick_files)
+}
+
+/// Asks the host to show its file picker for a file with one of
+/// `extensions`, if it has one.
+pub async fn pick_file(title: &str, extensions: &[&str]) -> Option<String> {
+    match host() {
+        Some(host) if host.can_pick_files() => host.pick_file(title, extensions).await,
+        _ => None,
+    }
 }
 
 /// Whether the host can keep the app running in the system tray.

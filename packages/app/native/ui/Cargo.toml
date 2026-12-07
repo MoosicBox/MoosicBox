@@ -41,6 +41,7 @@ moosicbox_playlist_models = { workspace = true }
 moosicbox_scan_models = { workspace = true, features = ["api"] }
 moosicbox_session_models = { workspace = true }
 moosicbox_video_models = { workspace = true }
+moosicbox_youtube_models = { workspace = true, optional = true }
 
 bytesize            = { workspace = true }
 iana-time-zone      = { workspace = true }
@@ -50,9 +51,10 @@ rust_decimal_macros = { workspace = true }
 serde               = { workspace = true, features = ["std"] }
 serde_json          = { workspace = true, features = ["std"] }
 strum               = { workspace = true, features = ["std"] }
+thiserror           = { workspace = true, features = ["std"] }
 
 [features]
-default = ["all-formats"]
+default = ["all-formats", "youtube"]
 
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
@@ -73,6 +75,7 @@ fail-on-warnings = [
     "moosicbox_scan_models/fail-on-warnings",
     "moosicbox_session_models/fail-on-warnings",
     "moosicbox_video_models/fail-on-warnings",
+    "moosicbox_youtube_models?/fail-on-warnings",
 ]
 
 all-formats = [
@@ -125,7 +128,11 @@ opus = [
     "moosicbox_session_models/opus",
 ]
 
+# The YouTube settings section
+youtube = ["dep:moosicbox_youtube_models"]
+
 [dev-dependencies]
 # Headless egui layout snapshots of the real views (tests/egui_layout.rs).
 hyperchad_renderer_egui = { workspace = true, features = ["feedback", "x11"] }
+pretty_assertions       = { workspace = true }
 test-log                = { workspace = true }

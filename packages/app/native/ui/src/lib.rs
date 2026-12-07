@@ -37,6 +37,8 @@ pub mod signal_path;
 pub mod spectrum;
 pub mod state;
 pub mod video_playlists;
+#[cfg(feature = "youtube")]
+pub mod youtube;
 
 use formatting::TimeFormat;
 use hyperchad::{

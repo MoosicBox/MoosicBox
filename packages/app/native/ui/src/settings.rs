@@ -792,9 +792,20 @@ pub fn music_api_settings_section(
                 section {
                     h2 { (settings.name) }
                     (music_api_settings_content(settings, None))
+                    (source_extra_settings(settings))
                 }
             }
         }
+    }
+}
+
+/// Renders the settings only a music service has, under its common ones:
+/// `YouTube`'s auth modes, yt-dlp and account sync.
+fn source_extra_settings(settings: &MusicApiSettings) -> Containers {
+    match settings.id.as_str() {
+        #[cfg(feature = "youtube")]
+        crate::youtube::YOUTUBE_SOURCE_ID => crate::youtube::youtube_settings_loader(),
+        _ => container! {},
     }
 }
 
@@ -2115,6 +2126,36 @@ mod tests {
 
     fn settings_html(containers: &Containers) -> String {
         containers.iter().map(ToString::to_string).collect()
+    }
+
+    #[cfg(feature = "youtube")]
+    #[test]
+    fn youtube_loads_its_own_settings_under_its_sign_in() {
+        let service = |id: &str| MusicApiSettings {
+            id: id.to_string(),
+            name: id.to_string(),
+            logged_in: false,
+            account: None,
+            account_details: AccountDetails::default(),
+            auth_state: moosicbox_app_models::AuthState::NotConfigured,
+            supports_scan: false,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: None,
+            settings: vec![],
+        };
+
+        let youtube = settings_html(&music_api_settings_section(&[service("Youtube")], None));
+        assert!(
+            youtube.contains(crate::youtube::YOUTUBE_SETTINGS_URL),
+            "{youtube}"
+        );
+
+        let tidal = settings_html(&music_api_settings_section(&[service("Tidal")], None));
+        assert!(
+            !tidal.contains(crate::youtube::YOUTUBE_SETTINGS_URL),
+            "{tidal}"
+        );
     }
 
     #[test]

@@ -2781,6 +2781,19 @@ pub async fn settings_music_api_settings_route(req: RouteRequest) -> Result<Cont
     ))
 }
 
+/// Every music service's settings, as a response that replaces their section
+/// by its ID.
+///
+/// # Errors
+///
+/// * [`RouteError::Reqwest`] if the request to the server fails
+pub(crate) async fn music_api_settings_content() -> Result<Content, RouteError> {
+    let state = convert_state(&STATE).await;
+    Ok(music_api_settings_response(
+        settings_music_api_settings_markup(&state).await?,
+    ))
+}
+
 /// The music API settings section as a response that replaces the section by
 /// its ID, wherever its request came from: the page's section loading it, or
 /// a sign-in inside it checking back. The markup's own wrapper has no ID, and
