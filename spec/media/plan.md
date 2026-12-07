@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, 3, 4, 5, and 6 complete
+**Current Status:** 🟡 **In Progress** - Phases 0 through 6 complete; Phase 7 implemented and verified except its manual check, which needs a real video source (`spec/youtube/`)
 
-**Completion Estimate:** ~78% complete
+**Completion Estimate:** ~97% complete
 
 ## Status Legend
 
@@ -1037,9 +1037,9 @@ Recorded in `architecture.md` ("Notes on the types"):
       `tokio`); `files` dropped `moosicbox_parsing_utils`, which it no
       longer uses.
 
-## Phase 7: Clients (audio-only presentation) 🔴 **NOT STARTED**
+## Phase 7: Clients (audio-only presentation) 🟡 **IMPLEMENTED** (manual check pending a video source)
 
-- [ ] `app/state` and `app/models`: `MediaItem` queue and now-playing
+- [x] `app/state` and `app/models`: `MediaItem` queue and now-playing
       Phase 6 left: the player plays items (`Playback.items`,
       `Playback::current_item`), so the app's players already play videos;
       the native visualization asks `/files/media/visualization` for
@@ -1050,22 +1050,159 @@ Recorded in `architecture.md` ("Notes on the types"):
       `/playlist/*-items` and `ApiPlayedItem` calls. What's left is rendering
       videos (rows, now playing, play queue, playlist and liked lists, the
       session preview skip them today) and liking videos.
-- [ ] Native UI: list rows, the now-playing bar, and the queue render through
+      `app/state` and `app/models` hold no track-typed queue or now-playing
+      state any more (the session's `ApiMediaItem`s, `PlaybackState.items`);
+      no in-repo client calls the player's HTTP API. Now playing is the
+      current item: `PlaybackState::current_item` drives the player bar,
+      progress and now playing page (`packages/app/native/ui/src/state.rs`;
+      `current_track` stays for what only tracks have: an album table's
+      playing mark and lyrics). The visualization follows the current item
+      by its `MediaRef` and asks for `type=<kind>&id=&source=`
+      (`packages/app/native/src/visualization.rs`, `visualization_query`,
+      test `the_visualization_is_asked_for_by_the_items_kind`). Rendering
+      videos and liking them are the next checkbox.
+- [x] Native UI: list rows, the now-playing bar, and the queue render through
       `Playable`. Search result sections for videos, channels, and playlists.
       Channel page reuses the artist page layout and video playlist page reuses
       the album page layout.
-- [ ] Tauri: replace the `TrackId::{Tidal,Qobuz}(u64)` enum with `MediaRef`
+      `packages/app/native/ui/src/media.rs`: an item's artwork
+      (`artwork_url`/`artwork_img`: the album cover from the server, or the
+      thumbnail), its pages by kind (`item_page_url`, `subtitle_page_url`,
+      `playing_from`: a track's album and artist, a video's channel),
+      `details_line`, `show_item_menu`, `queue_item`, `item_query`, and
+      `channel_page_url`/`video_playlist_page_url`. Through it: the player
+      bar (`player_current_item` in `lib.rs`, also on `session_updated`, which
+      now clears the bar for an empty queue), the now playing page
+      (`now_playing.rs`, `video_details`), the play queue (`play_queue.rs`),
+      playlist and liked rows (`playlists.rs`, `item_row`), and the session
+      preview (`playback_sessions.rs`). A track renders exactly as before (the
+      egui layout snapshots only changed hrefs and the like button's id).
+      Likes: `LikedItems` keyed by `MediaRef`, `liked_item_url`/`like_button`
+      for any `Playable`, and the app's `/liked-items?type=&source=&id=`
+      route (was `/liked-tracks`; `packages/app/native/src/playlists.rs`,
+      `liked_items_route`); `/playlists/add` takes a `videoId`. A video menu
+      (`menus::video_menu`, `Action::ShowVideoMenu`): play, play next, add
+      to queue or a playlist, like, go to channel. Search
+      (`search.rs`): music results first, then "Videos" (play, play next,
+      queue, menu), "Channels" and "Playlists" sections. Pages: `channels.rs`
+      (`channel_page_content` through `artists::artist_layout`, which the
+      artist page now uses too; videos and playlists sections load from
+      `/channels/videos` and `/channels/playlists`) and `video_playlists.rs`
+      (`video_playlist_page_content` through `albums::album_layout` and
+      `albums::media_table`, which the album page now uses too). Actions:
+      `PlayVideos`, `QueueVideos`, `PlayChannel`, `QueueChannel`,
+      `PlayVideoPlaylist`, `QueueVideoPlaylist` (`packages/app/native/src/actions.rs`,
+      `play_items`/`queue_items`), fetching from `/video-api`
+      (`packages/app/native/src/videos.rs`, with the `/channels*` and
+      `/video-playlists` routes). Tests: `media.rs` (6), `play_queue.rs`
+      (`test_a_queued_video_shows_like_a_track`), `now_playing.rs`
+      (`shows_a_playing_video_with_its_thumbnail_and_channel`),
+      `playlists.rs` (`test_a_video_has_a_row_like_a_track`,
+      `test_videos_are_liked_apart_from_tracks_with_their_id`, ...),
+      `playback_sessions.rs` (`the_preview_shows_upcoming_tracks_and_videos`),
+      `menus.rs` (`test_video_menu_plays_queues_likes_and_links_to_the_channel`),
+      `search.rs` (`video_results_tests`, 6), `channels.rs` (6),
+      `video_playlists.rs` (2), the egui layout snapshots
+      (`tests/egui_layout.rs`), and the app against a server with a
+      `FakeVideoApi` (`packages/app/native/tests/video_pages.rs`: channel
+      page and sections, a 130-video playlist page fetched page by page,
+      the actions' fetches, liking and unliking a video, bad requests).
+- [x] Tauri: replace the `TrackId::{Tidal,Qobuz}(u64)` enum with `MediaRef`
       (string ids). Update the client and ws crates.
-- [ ] Media-session/OS metadata from `Playable`
-- [ ] Screenshot baselines re-blessed where row/now-playing visuals change
+      `packages/app/tauri/src-tauri/src/lib.rs`: `TrackId` is gone (and the
+      crate's `strum` dependencies with it); the player plugin's entry for an
+      item has its `MediaRef` key as its id (`TRACK:LOCAL:17`,
+      `VIDEO:API:YouTube:abc`; documented on
+      `tauri-plugin-player/src/models.rs` `Track.id`, which Android uses as
+      its media id). The client (`moosicbox_app_client`, an empty `init`)
+      and ws (`moosicbox_app_ws`, a transport-only WebSocket client) crates
+      name no tracks, so they needed no change. Tests:
+      `test_convert_item_ids_name_the_kind_and_source` and the
+      `convert_item` tests.
+- [x] Media-session/OS metadata from `Playable`
+      `convert_item` reads the item through `Playable`: title, subtitle as
+      the artist (a video's channel), artwork as the cover (`artwork_url`: the
+      album cover from the server, or the thumbnail), and duration; a track
+      adds its album and number. The desktop (souvlaki) and Android media
+      sessions show that entry. Tests: the `convert_item` tests in
+      `packages/app/tauri/src-tauri/src/lib.rs`.
+- [x] Screenshot baselines re-blessed where row/now-playing visuals change
       (inside the Nix shell, LFS)
+      No baseline changes: a track's row, the player bar, the now playing
+      page and the play queue render exactly as before (the egui layout
+      snapshots, `packages/app/native/ui/tests/snapshots/egui_layout/*.txt`,
+      changed only in hrefs and the like button's id, re-blessed with
+      `EGUI_LAYOUT_BLESS=1`), and the seeded library has no videos. The
+      whole visual suite (`run-visual-suite`, inside
+      `nix develop .#egui-visual-test`) matches every baseline: all 27
+      `seeded-*` scenarios, the Wayland ones, `settings-disconnected`, the
+      `acceptance-*`, `production-template*` and `feedback-example*` ones,
+      except `seeded-volume-drag` and `wayland-seeded-volume-drag`, whose
+      drag never lowers the volume. They fail the same way on the base
+      commit (`b4696fa9c`, run in a separate worktree), so they're not this
+      phase's: recorded, not re-blessed.
+
+### Phase 7 deviations
+
+- **"Liked Tracks" keeps its name.** The sidebar link, the page title and
+  summaries ("12 tracks") still say tracks: videos are presented as audio
+  (M5), and renaming would change every screenshot for no behavioural gain.
+  The app's route is `/liked-items?type=&source=&id=` though, since it likes
+  either kind.
+- **Videos are fetched one by one.** `PlayVideos`/`QueueVideos` ask
+  `/video-api/video` for each id: `/video-api/videos?videoIds=` is the
+  user's library on a source, which not every source keeps.
+- **A channel plays its latest page** (100 videos, newest first); a video
+  playlist is loaded whole, page by page, up to 2000 videos.
+- **Video menus have no hide, remove or download items**: hiding and the
+  library's removal are for music (`HiddenKind`), and downloading videos
+  is a later spec. The channel and video playlist pages link back home:
+  there is no channels list to go back to.
+- **What stays track-only**: an album table's playing mark (the
+  `play-track` event), lyrics, and the home page's recently played albums
+  (a video has no album).
+- **`switchy_http` fix.** Testing likes against a real server showed the
+  reqwest-backed request builder's `json` sent no `content-type`, so actix's
+  `Json` extractor refused the app's playlist and like requests; it now
+  sends `application/json` (`packages/switchy/http/src/lib.rs`, test
+  `test_json_body_is_sent_as_json`).
 
 #### Phase 7 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] clippier feature matrix for app crates passes
+- [x] `cargo fmt`
+      `cargo fmt --all` leaves nothing to change.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean workspace-wide (exit 0), and per package for
+      `moosicbox_app_native_ui`, `moosicbox_app_native`, `moosicbox_app`
+      (Tauri), `app-tauri-plugin-player` and `switchy_http`. Tests:
+      app_native_ui 232 + 4 (egui layout) + 2, app_native 61 + 6
+      (`video_pages`, also with `--features bmux`, with every bmux test
+      binary passing), moosicbox_app 10, app_state 61 + 5, switchy_http 31 +
+      2 (player-linked binaries with `LD_LIBRARY_PATH` unset, as before).
+- [x] clippier feature matrix for app crates passes
+      Every feature `clippier features` lists for the app crates
+      (`moosicbox_app_native_ui`, `moosicbox_app_models`,
+      `moosicbox_app_state`, `moosicbox_app_client`, `moosicbox_app_ws`,
+      `app-tauri-plugin-player`, `moosicbox_app_native`, `moosicbox_app`)
+      builds alone, as CI's run-matrix does: `cargo clippy --all-targets
+      --no-default-features --features fail-on-warnings[,<feature>]`, 100
+      runs (`asio` and `android` excluded: the CI transform filters `asio`,
+      and `android` needs the Android target). 41 failed at first, none from
+      this phase (`AudioFormat` matches in `playback_quality.rs` and
+      `formatting.rs` that couldn't cover formats another crate enables, an
+      unused `async` without a canvas in `events.rs`, and the Tauri app's
+      unused `LOG_LAYER` with `tauri-logger`); fixed, all 100 pass.
 - [ ] Manual: queue a track and a video, play, seek, skip, and restore the session after restart
+      Not done: no source in the server serves videos yet (`FakeVideoApi`
+      lives in test utilities; YouTube is `spec/youtube/`), so there is no
+      video to queue in a running app. What is covered automatically: the
+      player plays, seeks and transcodes a video through the server
+      (`packages/player/tests/video_item.rs`, Phase 6), a mixed queue plays
+      as its items (`a_session_queue_of_tracks_and_videos_plays_as_its_items`),
+      the session stores and restores mixed queues (Phase 5), and the app
+      renders, queues and likes videos against a `FakeVideoApi` server
+      (`packages/app/native/tests/video_pages.rs`). Do this check once the
+      first video source lands.
 
 ## Success Criteria
 

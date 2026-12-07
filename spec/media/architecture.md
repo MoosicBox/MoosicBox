@@ -407,6 +407,23 @@ metadata: title, then subtitle (artist or channel), then artwork (cover or
 thumbnail). Video-specific pages (channel, video playlist) reuse the artist and
 album page components with video-specific data adapters.
 
+As built in Phase 7:
+
+- `moosicbox_app_native_ui::media` presents any item through `Playable`
+  (artwork: an album cover from the server or a thumbnail; a track links to
+  its album and artist, a video to its channel). The player bar, now
+  playing page, play queue, playlist and liked rows, and session preview
+  use it; a track renders exactly as before.
+- A channel page uses the artist page's `artist_layout`, a video playlist
+  page the album page's `album_layout` and `media_table`. Search lists
+  music results, then sections for videos, channels and video playlists.
+  The app fetches videos, channels and playlists from `/video-api`.
+- Likes are by `MediaRef` (`LikedItems`, the app's
+  `/liked-items?type=&source=&id=`); videos have a menu (play, queue, add
+  to a playlist, like, go to channel).
+- Tauri's media session entry (`convert_item`) reads `Playable`, with the
+  item's `MediaRef` key as its id.
+
 ## Testing Strategy
 
 - Serde round-trip and snapshot tests for every wire type (`MediaItem`
