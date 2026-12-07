@@ -31,8 +31,11 @@ impl TransportRequest {
 pub struct TransportResponse {
     /// The HTTP status code.
     pub status: u16,
-    /// Response headers.
+    /// Response headers (one value per name).
     pub headers: BTreeMap<String, String>,
+    /// Every `Set-Cookie` header, in order (they repeat, so `headers` can't
+    /// hold them).
+    pub set_cookies: Vec<String>,
     /// The body as text.
     pub body: String,
 }
@@ -44,8 +47,16 @@ impl TransportResponse {
         Self {
             status,
             headers: BTreeMap::new(),
+            set_cookies: vec![],
             body: body.into(),
         }
+    }
+
+    /// This response with one more `Set-Cookie` header.
+    #[must_use]
+    pub fn with_set_cookie(mut self, value: impl Into<String>) -> Self {
+        self.set_cookies.push(value.into());
+        self
     }
 
     /// This response with header `name` set to `value`.
@@ -149,10 +160,12 @@ impl Transport for HttpTransport {
             .map_err(|e| http_error(&e))?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
+        let set_cookies = response.header_values("Set-Cookie");
         let body = response.text().await.map_err(|e| http_error(&e))?;
         Ok(TransportResponse {
             status,
             headers,
+            set_cookies,
             body,
         })
     }
@@ -213,7 +226,7 @@ mod tests {
     #[test_log::test(switchy_async::test(real_time))]
     async fn http_transport_posts_json_with_headers_and_reads_the_response() {
         let (url, server) = serve_once(
-            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nSet-Cookie: A=1; Path=/\r\nSet-Cookie: B=2; Path=/\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
         );
         let transport = HttpTransport::new(HttpTransport::DEFAULT_TIMEOUT).unwrap();
 
@@ -230,6 +243,7 @@ mod tests {
         assert_eq!(response.header("retry-after"), Some("7"));
         assert_eq!(response.header("RETRY-AFTER"), Some("7"));
         assert_eq!(response.body, "{\"ok\":true}");
+        assert_eq!(response.set_cookies, ["A=1; Path=/", "B=2; Path=/"]);
 
         let request = server.join().unwrap().to_ascii_lowercase();
         assert!(
@@ -277,8 +291,12 @@ mod tests {
         assert_eq!(request.header("x-goog-visitor-id"), Some("v"));
         assert_eq!(request.header("missing"), None);
 
-        let response = TransportResponse::new(200, "{}").with_header("Retry-After", "3");
+        let response = TransportResponse::new(200, "{}")
+            .with_header("Retry-After", "3")
+            .with_set_cookie("A=1")
+            .with_set_cookie("B=2");
         assert_eq!(response.header("retry-after"), Some("3"));
+        assert_eq!(response.set_cookies, ["A=1", "B=2"]);
         assert_eq!(TransportError::new("boom").to_string(), "boom");
     }
 }

@@ -538,7 +538,6 @@ async fn runs_carry_the_context_and_the_timeout() {
         [
             "-J",
             "--no-playlist",
-            "--no-warnings",
             "--ignore-config",
             "--cookies-from-browser",
             "firefox",
@@ -803,13 +802,10 @@ cat '{fixture}'"#,
 
         let args = std::fs::read_to_string(&args_file).unwrap();
         let args: Vec<&str> = args.lines().collect();
-        assert_eq!(
-            args[..4],
-            ["-J", "--no-playlist", "--no-warnings", "--ignore-config"]
-        );
-        assert_eq!(args[4], "--cookies");
+        assert_eq!(args[..3], ["-J", "--no-playlist", "--ignore-config"]);
+        assert_eq!(args[3], "--cookies");
         assert!(
-            !Path::new(args[5]).exists(),
+            !Path::new(args[4]).exists(),
             "the cookie file outlived the run"
         );
         assert_eq!(

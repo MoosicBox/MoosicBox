@@ -805,25 +805,45 @@ pub fn visitor_data(response: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Whether the response says the request was signed out
-/// (`mainAppWebResponseContext.loggedOut`, or a `logged_in` tracking
-/// parameter of `0`).
+/// Whether the response says the request was signed in (`Some(true)`),
+/// signed out (`Some(false)`), or neither (`None`):
+/// `mainAppWebResponseContext.loggedOut`, else the `logged_in` tracking
+/// parameter (`1` or `0`).
 #[must_use]
-pub fn is_signed_out(response: &Value) -> bool {
+pub fn session_state(response: &Value) -> Option<bool> {
     at(
         response,
         &["responseContext", "mainAppWebResponseContext", "loggedOut"],
     )
     .and_then(Value::as_bool)
-    .unwrap_or_else(|| {
+    .map(|logged_out| !logged_out)
+    .or_else(|| {
         array_at(response, &["responseContext", "serviceTrackingParams"])
             .iter()
             .flat_map(|service| array_at(service, &["params"]))
-            .any(|param| {
-                str_at(param, &["key"]) == Some("logged_in")
-                    && str_at(param, &["value"]) == Some("0")
+            .find(|param| str_at(param, &["key"]) == Some("logged_in"))
+            .and_then(|param| match str_at(param, &["value"]) {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
             })
     })
+}
+
+/// Whether the response says the request was signed out
+/// (`mainAppWebResponseContext.loggedOut`, or a `logged_in` tracking
+/// parameter of `0`).
+#[must_use]
+pub fn is_signed_out(response: &Value) -> bool {
+    session_state(response) == Some(false)
+}
+
+/// Whether the response is a `player` answer asking to sign in
+/// (`playabilityStatus.status` is `LOGIN_REQUIRED`: a bot check, an age
+/// gate, or a private video).
+#[must_use]
+pub fn is_login_required(response: &Value) -> bool {
+    str_at(response, &["playabilityStatus", "status"]) == Some("LOGIN_REQUIRED")
 }
 
 /// The text of the response's first `ERROR` alert.
@@ -1872,6 +1892,43 @@ mod tests {
             &json!({"responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_in", "value": "1"}]}]}})
         ));
         assert!(!is_signed_out(&json!({})));
+
+        assert_eq!(
+            session_state(
+                &json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}})
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            session_state(
+                &json!({"responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_in", "value": "1"}]}]}})
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            session_state(
+                &json!({"responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_in", "value": "0"}]}]}})
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            session_state(
+                &json!({"responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_in", "value": "?"}]}]}})
+            ),
+            None
+        );
+        assert_eq!(session_state(&json!({})), None);
+    }
+
+    #[test]
+    fn login_required_player_answers_are_recognized() {
+        assert!(is_login_required(&json!({
+            "playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"}
+        })));
+        assert!(!is_login_required(
+            &json!({"playabilityStatus": {"status": "OK"}})
+        ));
+        assert!(!is_login_required(&json!({})));
     }
 
     #[test]

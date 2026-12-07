@@ -95,6 +95,10 @@ name              = "youtube_auth"
 required-features = ["db"]
 
 [[test]]
+name              = "auth_session"
+required-features = ["db", "ytdlp"]
+
+[[test]]
 name              = "video_api"
 required-features = ["video-api", "ytdlp"]
 

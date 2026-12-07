@@ -283,6 +283,7 @@ async fn the_status_reports_the_extractor_provisioning_and_auth() {
                 "signIn": "SECRET",
                 "experimental": false,
                 "credentialsEncrypted": false,
+                "health": {"state": "OK"},
             },
         })
     );

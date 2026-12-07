@@ -36,7 +36,9 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use self::{
-    auth::{CookieJar, CredentialSource, Credentials, StaticCredentials},
+    auth::{
+        CookieJar, CredentialSource, Credentials, ResponseReport, SessionSignal, StaticCredentials,
+    },
     pacing::{Pacer, RetryPolicy, RuntimeSleeper, Sleeper},
     paging::{NextPage, paged},
     parse::ParseError,
@@ -46,6 +48,7 @@ use self::{
 
 pub mod auth;
 pub mod convert;
+pub mod cookies;
 pub mod pacing;
 pub mod paging;
 pub mod parse;
@@ -337,6 +340,18 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// What a successful response says about the session it was signed in
+/// with: signed in or out as its `responseContext` says, else whether it
+/// asks to sign in (`LOGIN_REQUIRED`).
+fn session_signal(response: &Value) -> SessionSignal {
+    match parse::session_state(response) {
+        Some(true) => SessionSignal::SignedIn,
+        Some(false) => SessionSignal::SignedOut,
+        None if parse::is_login_required(response) => SessionSignal::LoginRequired,
+        None => SessionSignal::Unknown,
+    }
+}
+
 /// `YouTube`'s error message from an error body
 /// (`{"error": {"message": …}}`).
 fn error_message(body: &str) -> Option<String> {
@@ -538,14 +553,23 @@ impl InnerTubeClient {
             let request = self.request(endpoint, body.clone(), hl, &credentials);
             log::trace!("InnerTube {endpoint} request");
             let response = self.inner.transport.post(request).await?;
-            match response.status {
-                200..=299 => {
-                    let json = serde_json::from_str::<Value>(&response.body)
-                        .map_err(|e| InnerTubeError::InvalidJson(e.to_string()))?;
+            let json = (200..=299)
+                .contains(&response.status)
+                .then(|| serde_json::from_str::<Value>(&response.body));
+            let session = match &json {
+                Some(Ok(json)) => session_signal(json),
+                _ if response.status == 401 => SessionSignal::SignedOut,
+                _ => SessionSignal::Unknown,
+            };
+            self.report(endpoint, &credentials, &response, session)
+                .await;
+            match (response.status, json) {
+                (_, Some(json)) => {
+                    let json = json.map_err(|e| InnerTubeError::InvalidJson(e.to_string()))?;
                     self.take_visitor_data(&json).await;
                     return Ok(json);
                 }
-                429 if attempt < retry.max_retries => {
+                (429, None) if attempt < retry.max_retries => {
                     let delay = retry.delay(attempt, response.header("Retry-After"));
                     attempt += 1;
                     log::debug!(
@@ -554,9 +578,9 @@ impl InnerTubeClient {
                     );
                     sleeper.sleep(delay).await;
                 }
-                429 => return Err(InnerTubeError::RateLimited { retries: attempt }),
-                401 => return Err(InnerTubeError::NotSignedIn),
-                status => {
+                (429, None) => return Err(InnerTubeError::RateLimited { retries: attempt }),
+                (401, None) => return Err(InnerTubeError::NotSignedIn),
+                (status, None) => {
                     return Err(InnerTubeError::Http {
                         status,
                         message: error_message(&response.body),
@@ -564,6 +588,47 @@ impl InnerTubeClient {
                 }
             }
         }
+    }
+
+    /// Tells the credential source what a response to a signed-in request
+    /// said: the cookies its `Set-Cookie` headers rotate (when it was sent
+    /// with cookies) and the session `signal`.
+    async fn report(
+        &self,
+        endpoint: &str,
+        credentials: &Credentials,
+        response: &transport::TransportResponse,
+        session: SessionSignal,
+    ) {
+        if !credentials.is_signed_in() {
+            return;
+        }
+        let cookie_changes = if matches!(credentials, Credentials::Cookies(_)) {
+            let path = format!("/youtubei/v1/{endpoint}");
+            let now = unix_now();
+            response
+                .set_cookies
+                .iter()
+                .filter_map(|header| {
+                    cookies::parse_set_cookie(header, CookieJar::YOUTUBE_HOST, &path, now)
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        if !cookie_changes.is_empty() {
+            log::debug!(
+                "InnerTube {endpoint}: YouTube changed {} cookie(s)",
+                cookie_changes.len()
+            );
+        }
+        self.inner
+            .credentials
+            .report(ResponseReport {
+                cookie_changes,
+                session,
+            })
+            .await;
     }
 
     /// A browse request for an account feed: signed-out answers are

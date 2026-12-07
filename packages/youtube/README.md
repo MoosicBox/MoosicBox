@@ -25,6 +25,20 @@ YouTube, played as audio.
   Signing out clears the profile's auth mode, cookies, and tokens. It is
   also the InnerTube client's `CredentialSource`: each request carries the
   jar's `SAPISIDHASH` or the OAuth bearer token, as the mode says.
+- **Session keep-alive and health** (`auth::session`): the cookies YouTube
+  rotates (InnerTube `Set-Cookie` headers, and the jar yt-dlp rewrites after
+  each run) are merged into the profile's live jar by name, domain, and
+  path (expired ones delete), used at once, and saved 10 s later
+  (`COOKIE_SAVE_DELAY`): a stored jar back into the profile database,
+  encrypted; a cookie file back into the file. Jars from the config file,
+  the environment, or a browser stay current in memory. A dead session (a
+  signed-in request answered signed out or `LOGIN_REQUIRED`, yt-dlp saying
+  the cookies are no longer valid, session cookies missing, expired, or
+  cleared, an OAuth sign-in revoked or expired) flips the profile's
+  `AuthHealth` to `NEEDS_RECONNECT` until a signed-in answer or a new
+  sign-in; it is stored, reported in `AuthStatus.health`, and told to
+  health listeners (the server broadcasts a `YOUTUBE_AUTH_HEALTH`
+  websocket event). Requests are never quietly anonymous.
 - **InnerTube client** (`innertube::InnerTubeClient`): YouTube's own JSON API
   as the web client calls it. Search (all, videos, channels, playlists,
   live), channel tabs, playlists, watch pages, player metadata, and a
@@ -60,7 +74,7 @@ YouTube, played as audio.
   the flake's yt-dlp there.
 
 - **HTTP endpoints** (`api`, feature `api`): `GET /status` (extractor,
-  provisioning, and auth state), `GET`/`PUT`/`DELETE /provisioning`,
+  provisioning, auth state, and sign-in health), `GET`/`PUT`/`DELETE /provisioning`,
   `POST /provisioning/update`, `GET`/`DELETE /auth`, `PUT /auth/mode`,
   `POST /auth/cookies` (upload a `cookies.txt`), `PUT /auth/browser-cookies`
   (only from the server's own machine), `PUT /auth/po-token`, and
@@ -316,10 +330,17 @@ outdated, and how requests sign in. Playback errors name the cause.
   an account that may watch it.
 - **"YouTube rate limited the extraction"**, or InnerTube `429`s: lower
   `maxConcurrentExtractions`, raise `minRequestIntervalMs`, and wait.
-- **Signed out unexpectedly** (liked videos and subscriptions stop syncing):
-  the exported cookies expired or YouTube rotated them because the browser
-  session kept being used. Export them again from a fresh private window
-  that you then close.
+- **"Needs reconnect"** (`auth.health` is `NEEDS_RECONNECT`; liked videos
+  and subscriptions stop syncing): the session died. Its `reason` says how:
+  `SIGNED_OUT` or `LOGIN_REQUIRED` (YouTube answered a signed-in request as
+  signed out), `EXTRACTOR_SIGNED_OUT` (yt-dlp said the cookies are no longer
+  valid), `SESSION_COOKIES_MISSING` or `SESSION_COOKIES_EXPIRED` (the jar
+  lost or outlived its session cookies), `TOKEN_REVOKED` or `TOKEN_EXPIRED`
+  (OAuth). The server keeps a signed-in jar's rotated cookies, but a browser
+  that keeps using the same session (or signs out of it) still ends it:
+  export the cookies again from a fresh private window that you then close,
+  or sign in again another way. The prompt clears on the next signed-in
+  answer or sign-in.
 - **OAuth sign-in fails**: the TV device flow is experimental; Google may
   refuse it. Use cookies.
 - **"youtube_config.… doesn't decrypt with the server's secret key"** (or
@@ -351,8 +372,10 @@ cargo test -p moosicbox_youtube --all-features \
   playlists, watch pages, and that account feeds need a sign-in
 - `ytdlp_live`: an extraction googlevideo serves, error classification, and a
   managed install from the real GitHub release
-- `auth_live`: the OAuth device flow's endpoints and yt-dlp exporting a
-  browser profile's cookies
+- `auth_live`: the OAuth device flow's endpoints, yt-dlp exporting a
+  browser profile's cookies, and a made-up session YouTube clears through
+  yt-dlp (its rewritten jar merged and saved, the profile needing a
+  reconnect)
 - `live_smoke`: the provider as the server builds it, searched, a channel
   browsed, and a video played through `/files/media` (the first 10 s decoded,
   a byte range from the middle, and a time seek to the last 10 s)

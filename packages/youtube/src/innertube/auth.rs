@@ -14,6 +14,8 @@ use async_trait::async_trait;
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
 
+use super::cookies::CookieChange;
+
 /// One cookie from a Netscape `cookies.txt` jar.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Cookie {
@@ -25,6 +27,8 @@ pub struct Cookie {
     pub path: String,
     /// Whether it is only sent over HTTPS.
     pub secure: bool,
+    /// Whether scripts can't read it (the jar's `#HttpOnly_` prefix).
+    pub http_only: bool,
     /// When it expires (Unix seconds); 0 for a session cookie.
     pub expires: u64,
     /// Its name.
@@ -57,6 +61,7 @@ impl fmt::Debug for Cookie {
             .field("domain", &self.domain)
             .field("path", &self.path)
             .field("secure", &self.secure)
+            .field("http_only", &self.http_only)
             .field("expires", &self.expires)
             .field("name", &self.name)
             .finish_non_exhaustive()
@@ -85,6 +90,9 @@ pub enum CookieJarError {
     Empty,
 }
 
+/// The prefix of a Netscape jar line holding an `HttpOnly` cookie.
+pub const HTTP_ONLY_PREFIX: &str = "#HttpOnly_";
+
 /// A parsed Netscape `cookies.txt` jar.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CookieJar {
@@ -109,10 +117,10 @@ impl CookieJar {
         for (index, line) in contents.lines().enumerate() {
             let line_number = index + 1;
             let line = line.trim_end_matches('\r');
-            let line = match line.strip_prefix("#HttpOnly_") {
-                Some(cookie) => cookie,
+            let (line, http_only) = match line.strip_prefix(HTTP_ONLY_PREFIX) {
+                Some(cookie) => (cookie, true),
                 None if line.trim().is_empty() || line.starts_with('#') => continue,
-                None => line,
+                None => (line, false),
             };
             let fields = line.split('\t').collect::<Vec<_>>();
             let [
@@ -138,6 +146,7 @@ impl CookieJar {
                 include_subdomains: include_subdomains.eq_ignore_ascii_case("TRUE"),
                 path: path.to_string(),
                 secure: secure.eq_ignore_ascii_case("TRUE"),
+                http_only,
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 expires: expires as u64,
                 name: name.to_string(),
@@ -150,10 +159,21 @@ impl CookieJar {
         Ok(Self { cookies })
     }
 
+    /// A jar of `cookies` (it may be empty).
+    #[must_use]
+    pub const fn from_cookies(cookies: Vec<Cookie>) -> Self {
+        Self { cookies }
+    }
+
     /// The jar's cookies.
     #[must_use]
     pub fn cookies(&self) -> &[Cookie] {
         &self.cookies
+    }
+
+    /// The jar's cookies, to change ([`super::cookies`]).
+    pub(super) const fn cookies_mut(&mut self) -> &mut Vec<Cookie> {
+        &mut self.cookies
     }
 
     /// The value of the cookie `name` sent to `host` at `path` at Unix time
@@ -277,8 +297,35 @@ impl Credentials {
 #[error("{0}")]
 pub struct CredentialsError(pub String);
 
+/// What a response said about the session its request was signed in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSignal {
+    /// The response was signed in (`responseContext` says logged in).
+    SignedIn,
+    /// The response was signed out (`responseContext` says logged out, or
+    /// HTTP 401).
+    SignedOut,
+    /// `YouTube` asked to sign in (`LOGIN_REQUIRED` playability) and the
+    /// response doesn't say it was signed in.
+    LoginRequired,
+    /// Nothing either way (an error status, a response without the
+    /// markers).
+    Unknown,
+}
+
+/// What one response to a signed-in request told about its credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseReport {
+    /// The changes its `Set-Cookie` headers make to the cookie jar it was
+    /// sent with (none unless it was sent with cookies).
+    pub cookie_changes: Vec<CookieChange>,
+    /// What it said about the session.
+    pub session: SessionSignal,
+}
+
 /// Gives the credentials for each request, so they can change (a refreshed
-/// OAuth token, a new cookie jar) without rebuilding the client.
+/// OAuth token, a new cookie jar) without rebuilding the client, and hears
+/// what the responses said about them.
 #[async_trait]
 pub trait CredentialSource: Send + Sync {
     /// The credentials to sign the next request in with.
@@ -287,6 +334,13 @@ pub trait CredentialSource: Send + Sync {
     ///
     /// * If the credentials can't be had
     async fn credentials(&self) -> Result<Credentials, CredentialsError>;
+
+    /// Hears what a response to a request signed in with this source's
+    /// credentials said: the cookies it rotated and whether it was signed
+    /// in. Anonymous requests aren't reported. The default ignores it.
+    async fn report(&self, report: ResponseReport) {
+        let _ = report;
+    }
 }
 
 /// A [`CredentialSource`] that always gives the same credentials.

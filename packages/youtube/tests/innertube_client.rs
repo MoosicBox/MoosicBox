@@ -16,7 +16,10 @@ use std::{
 use async_trait::async_trait;
 use moosicbox_youtube::innertube::{
     ClientContext, InnerTubeClient, InnerTubeError, ORIGIN,
-    auth::{CookieJar, CredentialSource, Credentials, CredentialsError},
+    auth::{
+        CookieJar, CredentialSource, Credentials, CredentialsError, ResponseReport, SessionSignal,
+    },
+    cookies::{CookieChange, CookieKey},
     pacing::{RetryPolicy, Sleeper},
     parse,
     transport::{Transport, TransportError, TransportRequest, TransportResponse},
@@ -551,6 +554,166 @@ async fn a_credential_source_signs_each_request_as_it_says_then() {
     );
     assert_eq!(transport.requests().len(), 3);
     assert!(!format!("{:?}", Credentials::Bearer("ya29.token".into())).contains("ya29"));
+}
+
+/// Gives fixed credentials and records what the responses reported.
+struct ReportingCredentials {
+    credentials: Credentials,
+    reports: Mutex<Vec<ResponseReport>>,
+}
+
+impl ReportingCredentials {
+    fn new(credentials: Credentials) -> Arc<Self> {
+        Arc::new(Self {
+            credentials,
+            reports: Mutex::new(vec![]),
+        })
+    }
+
+    fn reports(&self) -> Vec<ResponseReport> {
+        self.reports.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl CredentialSource for ReportingCredentials {
+    async fn credentials(&self) -> Result<Credentials, CredentialsError> {
+        Ok(self.credentials.clone())
+    }
+
+    async fn report(&self, report: ResponseReport) {
+        self.reports.lock().unwrap().push(report);
+    }
+}
+
+fn signed_in_body() -> String {
+    json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": false}}}).to_string()
+}
+
+fn signed_out_body() -> String {
+    json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}}).to_string()
+}
+
+#[test_log::test(switchy_async::test)]
+async fn responses_report_rotated_cookies_and_the_session_to_the_credential_source() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let jar =
+        CookieJar::parse(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tSECRET1").unwrap();
+    let source = ReportingCredentials::new(Credentials::Cookies(jar));
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .credentials(source.clone())
+        .build()
+        .unwrap();
+
+    // Signed in, rotating one cookie and deleting another
+    transport.queue(Ok(TransportResponse::new(200, signed_in_body())
+        .with_set_cookie(
+            "__Secure-1PSIDTS=SECRET2; Domain=.youtube.com; Path=/; Secure; HttpOnly; \
+             Expires=Thu, 07-Dec-2028 10:00:00 GMT",
+        )
+        .with_set_cookie("PREF=; Domain=.youtube.com; Path=/; Max-Age=0")
+        .with_set_cookie("FOREIGN=x; Domain=.google.com; Path=/")));
+    client.browse_continuation("token").await.unwrap();
+    // Signed out
+    transport.queue(Ok(TransportResponse::new(200, signed_out_body())));
+    client.browse_continuation("token").await.unwrap();
+    // A player answer asking to sign in, without the markers
+    transport.queue(Ok(TransportResponse::new(
+        200,
+        json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}}).to_string(),
+    )));
+    client.browse_continuation("token").await.unwrap();
+    // Neither
+    transport.queue(Ok(TransportResponse::new(200, "{}")));
+    client.browse_continuation("token").await.unwrap();
+    // 401: signed out
+    transport.queue(Ok(TransportResponse::new(401, "{}")));
+    assert!(matches!(
+        client.browse_continuation("token").await,
+        Err(InnerTubeError::NotSignedIn)
+    ));
+    // An error status still carries its cookies
+    transport.queue(Ok(TransportResponse::new(500, "{}")
+        .with_set_cookie("YSC=SECRET3; Domain=.youtube.com; Path=/")));
+    assert!(client.browse_continuation("token").await.is_err());
+    // A body that isn't JSON: nothing to say about the session
+    transport.queue(Ok(TransportResponse::new(200, "<html>")));
+    assert!(matches!(
+        client.browse_continuation("token").await,
+        Err(InnerTubeError::InvalidJson(_))
+    ));
+
+    let reports = source.reports();
+    let sessions = reports
+        .iter()
+        .map(|report| report.session)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sessions,
+        [
+            SessionSignal::SignedIn,
+            SessionSignal::SignedOut,
+            SessionSignal::LoginRequired,
+            SessionSignal::Unknown,
+            SessionSignal::SignedOut,
+            SessionSignal::Unknown,
+            SessionSignal::Unknown,
+        ]
+    );
+    let first = &reports[0].cookie_changes;
+    assert_eq!(first.len(), 2, "the foreign domain's cookie is ignored");
+    assert!(
+        matches!(&first[0], CookieChange::Set(cookie) if cookie.name == "__Secure-1PSIDTS" && cookie.value == "SECRET2")
+    );
+    assert_eq!(
+        first[1],
+        CookieChange::Remove(CookieKey {
+            domain: "youtube.com".into(),
+            path: "/".into(),
+            name: "PREF".into(),
+        })
+    );
+    assert_eq!(reports[5].cookie_changes.len(), 1);
+    assert!(!format!("{reports:?}").contains("SECRET"), "{reports:?}");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn tokens_report_the_session_and_anonymous_requests_report_nothing() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let bearer = ReportingCredentials::new(Credentials::Bearer("ya29.token".into()));
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .credentials(bearer.clone())
+        .build()
+        .unwrap();
+    transport.queue(Ok(TransportResponse::new(200, signed_in_body())
+        .with_set_cookie("YSC=x; Domain=.youtube.com; Path=/")));
+    client.browse_continuation("token").await.unwrap();
+    assert_eq!(
+        bearer.reports(),
+        [ResponseReport {
+            cookie_changes: vec![],
+            session: SessionSignal::SignedIn,
+        }],
+        "cookies only rotate a cookie jar"
+    );
+
+    let anonymous = ReportingCredentials::new(Credentials::Anonymous);
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .credentials(anonymous.clone())
+        .build()
+        .unwrap();
+    transport.queue(Ok(TransportResponse::new(200, signed_out_body())
+        .with_set_cookie("YSC=x; Domain=.youtube.com; Path=/")));
+    client.browse_continuation("token").await.unwrap();
+    assert_eq!(anonymous.reports(), vec![]);
 }
 
 #[test_log::test(switchy_async::test)]

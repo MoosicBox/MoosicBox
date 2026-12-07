@@ -1,16 +1,19 @@
 //! The yt-dlp [`StreamExtractor`] backend.
 //!
 //! [`YtDlpExtractor`] runs
-//! `yt-dlp -J --no-playlist --no-warnings --ignore-config [cookies]
+//! `yt-dlp -J --no-playlist [--no-warnings] --ignore-config [cookies]
 //! [--extractor-args …] -- https://www.youtube.com/watch?v=<id>` through a
 //! [`YtDlpRunner`] (the real process, or a fake in tests), with a timeout and
 //! a bound on concurrent runs, and reads the JSON it prints ([`json`]) or
 //! classifies the error it reports ([`classify`]).
 //!
 //! * Cookies: a pasted jar or a cookie file is copied into a private
-//!   temporary file for each run (yt-dlp rewrites its `--cookies` file), which
-//!   is removed when the run ends however it ends. A browser profile is
-//!   passed as `--cookies-from-browser`.
+//!   temporary file for each run, which is removed when the run ends however
+//!   it ends. yt-dlp rewrites it with the cookies `YouTube` rotated: the
+//!   rewritten jar is read back first ([`YtDlpExtractor::extract_reporting`]).
+//!   A browser profile is passed as `--cookies-from-browser`. Runs with
+//!   cookies keep yt-dlp's warnings, which say when the cookies no longer
+//!   sign in ([`classify::cookies_rejected`]).
 //! * PO token: a static token goes in `youtube:po_token` (a bare token is
 //!   applied to the `web.gvs` context), and a provider URL configures the
 //!   bgutil HTTP provider plugin (`youtubepot-bgutilhttp:base_url`).
@@ -34,7 +37,8 @@ use moosicbox_youtube_models::{
 use switchy_async::sync::Semaphore;
 use tempfile::NamedTempFile;
 
-use super::{ExtractContext, ExtractError, StreamExtractor, is_video_id};
+use super::{CookieReport, ExtractContext, ExtractError, StreamExtractor, is_video_id};
+use crate::innertube::auth::CookieJar;
 
 pub mod classify;
 pub mod json;
@@ -91,10 +95,12 @@ pub fn extract_args(
         return Err(ExtractError::InvalidVideoId(video_id.to_string()));
     }
 
-    let mut args: Vec<OsString> = ["-J", "--no-playlist", "--no-warnings", "--ignore-config"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+    let mut args: Vec<OsString> = vec!["-J".into(), "--no-playlist".into()];
+    // With cookies, yt-dlp warns when they no longer sign in.
+    if cookies == CookieArg::None {
+        args.push("--no-warnings".into());
+    }
+    args.push("--ignore-config".into());
 
     match cookies {
         CookieArg::None => {}
@@ -232,6 +238,20 @@ impl RunCookies {
             Self::Browser(browser) => CookieArg::Browser(browser),
         }
     }
+
+    /// The jar as yt-dlp left the file, if this run had one and it still
+    /// parses.
+    fn rewritten(&self) -> Option<CookieJar> {
+        let Self::File(file) = self else {
+            return None;
+        };
+        let contents = std::fs::read_to_string(file.path())
+            .map_err(|e| log::debug!("extract: couldn't read the rewritten cookie file: {e}"))
+            .ok()?;
+        CookieJar::parse(&contents)
+            .map_err(|e| log::debug!("extract: yt-dlp left an unreadable cookie file: {e}"))
+            .ok()
+    }
 }
 
 /// Extracts streams by running yt-dlp.
@@ -358,6 +378,31 @@ impl StreamExtractor for YtDlpExtractor {
         video_id: &str,
         context: &ExtractContext,
     ) -> Result<ExtractedVideo, ExtractError> {
+        self.extract_reporting(video_id, context).await.0
+    }
+}
+
+impl YtDlpExtractor {
+    /// Extracts `video_id` like [`StreamExtractor::extract`], and also
+    /// answers what the run did with its cookies: the jar yt-dlp rewrote
+    /// (for a pasted jar or a cookie file), and whether it warned that they
+    /// no longer sign in.
+    pub async fn extract_reporting(
+        &self,
+        video_id: &str,
+        context: &ExtractContext,
+    ) -> (Result<ExtractedVideo, ExtractError>, CookieReport) {
+        let mut report = CookieReport::default();
+        let result = self.run_extraction(video_id, context, &mut report).await;
+        (result, report)
+    }
+
+    async fn run_extraction(
+        &self,
+        video_id: &str,
+        context: &ExtractContext,
+        report: &mut CookieReport,
+    ) -> Result<ExtractedVideo, ExtractError> {
         if !is_video_id(video_id) {
             return Err(ExtractError::InvalidVideoId(video_id.to_string()));
         }
@@ -374,9 +419,14 @@ impl StreamExtractor for YtDlpExtractor {
             self.runner.program()
         );
         let output = self.runner.run(&args, self.timeout).await;
+        report.rewritten = cookies.rewritten();
         // The cookie file goes as soon as the run is over.
         drop(cookies);
         let output = output.map_err(Self::run_error)?;
+        if context.cookies.is_some() && classify::cookies_rejected(&output.stderr) {
+            log::debug!("extract: yt-dlp said the YouTube cookies are no longer valid");
+            report.cookies_rejected = true;
+        }
 
         if !output.success() {
             let error = classify::classify(&output.stderr, output.exit_code);
@@ -435,8 +485,14 @@ mod tests {
         };
         let path = PathBuf::from("/tmp/cookies.txt");
         let args = extract_args("SkVqJ1SGeL0", &context, CookieArg::File(&path)).unwrap();
+        // With cookies, yt-dlp's warnings stay on: one says they stopped
+        // signing in.
         assert_eq!(
-            strings(&args)[4..],
+            strings(&args)[..3],
+            ["-J", "--no-playlist", "--ignore-config"]
+        );
+        assert_eq!(
+            strings(&args)[3..],
             [
                 "--cookies",
                 "/tmp/cookies.txt",
@@ -454,7 +510,7 @@ mod tests {
         let args =
             extract_args("SkVqJ1SGeL0", &bare, CookieArg::Browser("firefox:default")).unwrap();
         assert_eq!(
-            strings(&args)[4..],
+            strings(&args)[3..],
             [
                 "--cookies-from-browser",
                 "firefox:default",

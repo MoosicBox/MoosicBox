@@ -26,11 +26,13 @@
 //!
 //! [`YoutubeAuth`] is also the `InnerTube` client's
 //! [`CredentialSource`]: each request is signed in as the mode says at the
-//! time.
+//! time, and what the responses say comes back to it. [`session`] keeps the
+//! session alive (the cookies `YouTube` and yt-dlp rotate are merged and
+//! saved) and notices when it dies ([`YoutubeAuth::health`]).
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak},
+    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak, atomic::AtomicU64},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -46,6 +48,7 @@ use moosicbox_youtube_models::{
         UnsupportedBrowserError,
     },
     config::{YoutubeConfig, YoutubeConfigError, YoutubeConfigLayer},
+    health::{AuthHealth, ReconnectReason},
     oauth::TokenErrorKind,
     status::AuthStatus,
     ytdlp::YtDlpProvisioning,
@@ -53,7 +56,10 @@ use moosicbox_youtube_models::{
 use switchy_database::{DatabaseError, profiles::LibraryDatabase};
 use thiserror::Error;
 
-use self::oauth::{OAuthClient, OAuthError};
+use self::{
+    oauth::{OAuthClient, OAuthError},
+    session::{HealthListener, HealthListeners, JarOrigin, LiveJar},
+};
 use crate::{
     config::{env_layer, resolve_config},
     db::{
@@ -62,13 +68,22 @@ use crate::{
         save_youtube_oauth_tokens, save_youtube_po_token, save_youtube_settings,
         seal_youtube_credentials,
     },
-    innertube::auth::{CookieJar, CookieJarError, CredentialSource, Credentials, CredentialsError},
+    innertube::{
+        auth::{
+            CookieJar, CookieJarError, CredentialSource, Credentials, CredentialsError,
+            ResponseReport,
+        },
+        cookies::LOGIN_INFO,
+    },
     secrets::SecretKey,
 };
 
 #[cfg(feature = "ytdlp")]
 pub mod browser;
 pub mod oauth;
+pub mod session;
+
+pub use session::{COOKIE_SAVE_DELAY, ExtractionCookies};
 
 /// The secret form's only field: a Netscape `cookies.txt` jar.
 pub const COOKIES_FIELD: &str = "cookies";
@@ -138,6 +153,14 @@ pub enum YoutubeAuthError {
     /// A cookie file couldn't be read
     #[error("Couldn't read the cookie file {path}: {source}")]
     CookieFile {
+        /// The file
+        path: String,
+        /// The error
+        source: std::io::Error,
+    },
+    /// A cookie file couldn't be written with the rotated cookies
+    #[error("Couldn't write the rotated cookies to the cookie file {path}: {source}")]
+    CookieFileWrite {
         /// The file
         path: String,
         /// The error
@@ -214,6 +237,9 @@ pub struct AuthOptions {
     file_layer: Option<YoutubeConfigLayer>,
     oauth: OAuthClient,
     exporter: Option<Arc<dyn BrowserCookieExporter>>,
+    profile: Option<String>,
+    listeners: HealthListeners,
+    cookie_save_delay: Duration,
 }
 
 impl std::fmt::Debug for AuthOptions {
@@ -223,21 +249,56 @@ impl std::fmt::Debug for AuthOptions {
             .field("file_layer", &self.file_layer)
             .field("oauth", &self.oauth)
             .field("exporter", &self.exporter.is_some())
+            .field("profile", &self.profile)
+            .field("listeners", &self.listeners)
+            .field("cookie_save_delay", &self.cookie_save_delay)
             .finish()
     }
 }
 
 impl AuthOptions {
     /// Options with `oauth` as the device flow's client, no secret key, no
-    /// config-file settings, and no way to read browser cookies.
+    /// config-file settings, no way to read browser cookies, no profile name,
+    /// and rotated cookies saved [`COOKIE_SAVE_DELAY`] after they change.
     #[must_use]
-    pub const fn new(oauth: OAuthClient) -> Self {
+    pub fn new(oauth: OAuthClient) -> Self {
         Self {
             key: None,
             file_layer: None,
             oauth,
             exporter: None,
+            profile: None,
+            listeners: HealthListeners::default(),
+            cookie_save_delay: COOKIE_SAVE_DELAY,
         }
+    }
+
+    /// The sign-in is `profile`'s (health events name it).
+    #[must_use]
+    pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
+        self
+    }
+
+    /// Saves rotated cookies `delay` after they change (changes meanwhile
+    /// are saved with them).
+    #[must_use]
+    pub const fn with_cookie_save_delay(mut self, delay: Duration) -> Self {
+        self.cookie_save_delay = delay;
+        self
+    }
+
+    /// Tells `listener` each change of a sign-in's health. Every sign-in made
+    /// with these options (or clones of them) tells it, including ones made
+    /// already.
+    pub fn add_health_listener(&self, listener: HealthListener) {
+        self.listeners.add(listener);
+    }
+
+    /// The profile the sign-in is for, when named.
+    #[must_use]
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
     }
 
     /// Encrypts stored credentials with `key`.
@@ -278,6 +339,7 @@ impl AuthOptions {
 struct ExportedJar {
     browser: BrowserCookies,
     jar: CookieJar,
+    had_login_info: bool,
     exported_at: u64,
 }
 
@@ -291,6 +353,11 @@ struct Inner {
     refresh_lock: switchy_async::sync::Mutex<()>,
     sync_lock: switchy_async::sync::Mutex<()>,
     browser_jar: Mutex<Option<ExportedJar>>,
+    live_jar: Mutex<Option<LiveJar>>,
+    save_lock: switchy_async::sync::Mutex<()>,
+    health: Mutex<AuthHealth>,
+    health_lock: switchy_async::sync::Mutex<()>,
+    session_epoch: AtomicU64,
 }
 
 /// One profile's `YouTube` sign-in. Cheap to clone: clones share the state.
@@ -470,6 +537,11 @@ impl YoutubeAuth {
             refresh_lock: switchy_async::sync::Mutex::new(()),
             sync_lock: switchy_async::sync::Mutex::new(()),
             browser_jar: Mutex::new(None),
+            live_jar: Mutex::new(None),
+            save_lock: switchy_async::sync::Mutex::new(()),
+            health: Mutex::new(AuthHealth::Ok),
+            health_lock: switchy_async::sync::Mutex::new(()),
+            session_epoch: AtomicU64::new(0),
         });
         let _ = cell.set(Arc::downgrade(&inner));
         let auth = Self { inner };
@@ -478,6 +550,14 @@ impl YoutubeAuth {
             && let Err(e) = seal_youtube_credentials(&auth.inner.db, key).await
         {
             log::warn!("Couldn't encrypt the stored YouTube credentials: {e}");
+        }
+        // A sign-in that needed reconnecting still does after a restart.
+        if let Ok(row) = auth.row().await {
+            *auth
+                .inner
+                .health
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = row.auth_health;
         }
         if let Err(e) = auth.refresh().await {
             log::warn!("Couldn't read the YouTube sign-in: {e}");
@@ -533,8 +613,15 @@ impl YoutubeAuth {
         &self,
         settings: YoutubeConfigLayer,
     ) -> Result<YoutubeConfig, YoutubeAuthError> {
-        self.resolve(settings.clone())?;
+        let before = self.config().await.ok();
+        let after = self.resolve(settings.clone())?;
         save_youtube_settings(&self.inner.db, self.key(), &settings).await?;
+        let signs_in_anew = before.is_none_or(|before| {
+            before.auth_mode != after.auth_mode || before.cookies != after.cookies
+        });
+        if signs_in_anew {
+            self.signed_in_anew().await;
+        }
         self.refresh().await?;
         self.config().await
     }
@@ -600,7 +687,8 @@ impl YoutubeAuth {
         self.resolve(row.settings)
     }
 
-    /// How requests are authenticated now, without secrets.
+    /// How requests are authenticated now, and whether the sign-in still
+    /// works ([`Self::health`]), without secrets.
     ///
     /// # Errors
     ///
@@ -610,12 +698,10 @@ impl YoutubeAuth {
         let row = self.row().await?;
         let oauth = row.oauth.clone();
         let config = self.resolve(row.settings)?;
-        Ok(AuthStatus::new(
-            &config,
-            oauth.as_ref(),
-            unix_now(),
-            self.key().is_some(),
-        ))
+        Ok(
+            AuthStatus::new(&config, oauth.as_ref(), unix_now(), self.key().is_some())
+                .with_health(self.health()),
+        )
     }
 
     /// Re-reads the profile's settings: the auth mode in effect and each
@@ -642,21 +728,28 @@ impl YoutubeAuth {
     async fn refresh_states(&self) -> Result<AuthMode, YoutubeAuthError> {
         let row = self.row().await?;
         let oauth = row.oauth.clone();
+        let stored_cookies = row.settings.cookies.clone();
         let config = self.resolve(row.settings)?;
         let mode = config.auth_mode;
         self.set_mode_cache(mode);
         let now = unix_now();
+        if mode == AuthMode::Anonymous {
+            // Nothing to reconnect
+            self.healthy().await;
+        }
 
         let secret_state = match (mode, config.active_cookies()) {
-            (AuthMode::Cookies, Some(source)) => match self.jar_of(source, &config).await {
-                Ok(jar) if jar.is_signed_in(now) => AuthState::Authenticated,
-                Ok(_) => AuthState::Failed {
-                    message: YoutubeAuthError::NotSignedIn.to_string(),
-                },
-                Err(e) => AuthState::Failed {
-                    message: e.to_string(),
-                },
-            },
+            (AuthMode::Cookies, Some(source)) => {
+                match self.jar_of(source, &config, stored_cookies.as_ref()).await {
+                    Ok(jar) if jar.is_signed_in(now) => AuthState::Authenticated,
+                    Ok(_) => AuthState::Failed {
+                        message: YoutubeAuthError::NotSignedIn.to_string(),
+                    },
+                    Err(e) => AuthState::Failed {
+                        message: e.to_string(),
+                    },
+                }
+            }
             _ => AuthState::NotConfigured,
         };
         self.inner.secret.set_state(secret_state);
@@ -683,12 +776,17 @@ impl YoutubeAuth {
     /// Whether the active cookies sign in (the cookies form's credential
     /// check).
     async fn cookies_signed_in(&self) -> Result<bool, YoutubeAuthError> {
-        let config = self.config().await?;
+        let row = self.row().await?;
+        let stored_cookies = row.settings.cookies.clone();
+        let config = self.resolve(row.settings)?;
         if config.auth_mode != AuthMode::Cookies {
             return Ok(false);
         }
         match config.active_cookies() {
-            Some(source) => Ok(self.jar_of(source, &config).await?.is_signed_in(unix_now())),
+            Some(source) => Ok(self
+                .jar_of(source, &config, stored_cookies.as_ref())
+                .await?
+                .is_signed_in(unix_now())),
             None => Ok(false),
         }
     }
@@ -715,6 +813,7 @@ impl YoutubeAuth {
         .await?;
         self.forget_browser_jar();
         self.set_mode_cache(AuthMode::Cookies);
+        self.signed_in_anew().await;
         log::info!("Signed in to YouTube with a cookie jar");
         Ok(())
     }
@@ -778,6 +877,8 @@ impl YoutubeAuth {
             Some(&source),
         )
         .await?;
+        // The jar just exported stays: it signs in
+        self.signed_in_anew().await;
         log::info!("Signed in to YouTube with cookies from {browser}");
         self.refresh().await?;
         self.status().await
@@ -785,7 +886,8 @@ impl YoutubeAuth {
 
     /// Sets (or, with `None`, clears) the profile's auth mode. Cookies modes
     /// need their cookies to be configured already; OAuth needs signing in
-    /// afterwards (its `ApiAuth` becomes the device flow).
+    /// afterwards (its `ApiAuth` becomes the device flow). The sign-in's
+    /// health starts over.
     ///
     /// # Errors
     ///
@@ -799,6 +901,7 @@ impl YoutubeAuth {
             ..row.settings
         })?;
         save_youtube_auth_mode(&self.inner.db, mode).await?;
+        self.signed_in_anew().await;
         let mode = self.refresh().await?;
         log::debug!("YouTube auth mode is now {mode}");
         self.status().await
@@ -835,6 +938,7 @@ impl YoutubeAuth {
         // sync must not take it out.
         clear_youtube_synced_ids(&self.inner.db).await?;
         self.forget_browser_jar();
+        self.signed_in_anew().await;
         log::info!("Signed out of YouTube");
         self.refresh().await?;
         Ok(())
@@ -863,6 +967,7 @@ impl YoutubeAuth {
                 save_youtube_oauth_tokens(&self.inner.db, self.key(), Some(&tokens)).await?;
                 save_youtube_auth_mode(&self.inner.db, Some(AuthMode::OAuth)).await?;
                 self.set_mode_cache(AuthMode::OAuth);
+                self.signed_in_anew().await;
                 log::info!("Signed in to YouTube with OAuth");
                 Ok(true)
             }
@@ -882,7 +987,8 @@ impl YoutubeAuth {
     /// The OAuth access token, refreshed when it is about to expire. `None`
     /// without tokens, or when they expired without a refresh token or the
     /// refresh token was revoked (the device flow's sign-in is then
-    /// [`AuthState::Expired`]; revoked tokens are forgotten).
+    /// [`AuthState::Expired`] and needs reconnecting; revoked tokens are
+    /// forgotten).
     ///
     /// # Errors
     ///
@@ -907,6 +1013,7 @@ impl YoutubeAuth {
         }
         let Some(refresh_token) = tokens.refresh_token else {
             self.inner.poll.set_state(AuthState::Expired);
+            self.oauth_broken(ReconnectReason::TokenExpired).await;
             return Ok(None);
         };
 
@@ -922,21 +1029,63 @@ impl YoutubeAuth {
                 log::warn!("YouTube revoked the OAuth sign-in: {error}");
                 save_youtube_oauth_tokens(&self.inner.db, self.key(), None).await?;
                 self.inner.poll.set_state(AuthState::Expired);
+                self.oauth_broken(ReconnectReason::TokenRevoked).await;
                 Ok(None)
             }
             Err(error) => Err(error.into()),
         }
     }
 
-    /// The jar a cookie source gives: a pasted jar, a file read now, or a
-    /// browser's (exported by yt-dlp, reused for [`BROWSER_JAR_LIFETIME`]).
+    /// Notes that the OAuth sign-in stopped working, when it is the one in
+    /// effect (stale tokens don't break a cookie sign-in).
+    async fn oauth_broken(&self, reason: ReconnectReason) {
+        if self.mode() == AuthMode::OAuth {
+            self.broken(reason).await;
+        }
+    }
+
+    /// The jar a cookie source gives: a browser's (exported by yt-dlp,
+    /// reused for [`BROWSER_JAR_LIFETIME`]), or a pasted jar's or a cookie
+    /// file's live jar ([`Self::source_jar`]). Its cookies rotated since are
+    /// merged in.
     async fn jar_of(
         &self,
         source: &CookieSource,
         config: &YoutubeConfig,
+        stored: Option<&CookieSource>,
     ) -> Result<CookieJar, YoutubeAuthError> {
         match source {
-            CookieSource::Netscape { contents } => Ok(CookieJar::parse(contents)?),
+            CookieSource::Browser { browser } => {
+                let jar = self.browser_jar(browser, &config.ytdlp).await?;
+                self.check_jar(&jar, jar.has_cookie(LOGIN_INFO, CookieJar::YOUTUBE_HOST))
+                    .await;
+                Ok(jar)
+            }
+            CookieSource::Netscape { .. } | CookieSource::File { .. } => {
+                self.source_jar(source, stored).await
+            }
+        }
+    }
+
+    /// The live jar of a pasted jar or a cookie file (a file is read now).
+    /// `stored` is the profile database's cookie source: a pasted jar that
+    /// is it is saved back there when its cookies rotate; one from the config
+    /// file or the environment is kept current in memory. A browser source
+    /// gives an empty jar here ([`Self::jar_of`] exports it).
+    async fn source_jar(
+        &self,
+        source: &CookieSource,
+        stored: Option<&CookieSource>,
+    ) -> Result<CookieJar, YoutubeAuthError> {
+        match source {
+            CookieSource::Netscape { contents } => {
+                let origin = if stored == Some(source) {
+                    JarOrigin::Stored
+                } else {
+                    JarOrigin::Config
+                };
+                self.live_jar(origin, contents.clone()).await
+            }
             CookieSource::File { path } => {
                 let contents = std::fs::read_to_string(path).map_err(|source| {
                     YoutubeAuthError::CookieFile {
@@ -944,9 +1093,9 @@ impl YoutubeAuth {
                         source,
                     }
                 })?;
-                Ok(CookieJar::parse(&contents)?)
+                self.live_jar(JarOrigin::File(path.clone()), contents).await
             }
-            CookieSource::Browser { browser } => self.browser_jar(browser, &config.ytdlp).await,
+            CookieSource::Browser { .. } => Ok(CookieJar::from_cookies(vec![])),
         }
     }
 
@@ -992,6 +1141,7 @@ impl YoutubeAuth {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(ExportedJar {
             browser: browser.clone(),
+            had_login_info: jar.has_cookie(LOGIN_INFO, CookieJar::YOUTUBE_HOST),
             jar: jar.clone(),
             exported_at: now,
         });
@@ -999,8 +1149,9 @@ impl YoutubeAuth {
     }
 
     /// The credentials `InnerTube` requests carry in the auth mode in effect:
-    /// none while anonymous, the cookie jar in the cookies modes, and the
-    /// (refreshed) access token for OAuth (none without a working token).
+    /// none while anonymous, the cookie jar in the cookies modes (with the
+    /// cookies rotated since it was read), and the (refreshed) access token
+    /// for OAuth (none without a working token, which needs reconnecting).
     ///
     /// # Errors
     ///
@@ -1008,11 +1159,16 @@ impl YoutubeAuth {
     /// * If the cookie jar can't be read or parsed
     /// * If the OAuth token can't be refreshed
     pub async fn innertube_credentials(&self) -> Result<Credentials, YoutubeAuthError> {
-        let config = self.config().await?;
+        let row = self.row().await?;
+        let stored_cookies = row.settings.cookies.clone();
+        let config = self.resolve(row.settings)?;
         Ok(match config.auth_mode {
             AuthMode::Anonymous => Credentials::Anonymous,
             AuthMode::Cookies | AuthMode::BrowserCookies => match config.active_cookies() {
-                Some(source) => Credentials::Cookies(self.jar_of(source, &config).await?),
+                Some(source) => Credentials::Cookies(
+                    self.jar_of(source, &config, stored_cookies.as_ref())
+                        .await?,
+                ),
                 None => Credentials::Anonymous,
             },
             AuthMode::OAuth => self
@@ -1029,6 +1185,10 @@ impl CredentialSource for YoutubeAuth {
         self.innertube_credentials()
             .await
             .map_err(|e| CredentialsError(e.to_string()))
+    }
+
+    async fn report(&self, report: ResponseReport) {
+        self.hear(report).await;
     }
 }
 
@@ -1071,10 +1231,15 @@ impl YoutubeAuths {
         if let Some(auth) = profiles.get(profile) {
             return Ok(auth.clone());
         }
-        let auth = YoutubeAuth::new(db.clone(), self.options.clone()).await?;
+        let auth = YoutubeAuth::new(db.clone(), self.options.clone().with_profile(profile)).await?;
         profiles.insert(profile.to_string(), auth.clone());
         drop(profiles);
         Ok(auth)
+    }
+
+    /// Tells `listener` each change of any profile's sign-in health.
+    pub fn add_health_listener(&self, listener: HealthListener) {
+        self.options.add_health_listener(listener);
     }
 
     /// Makes `profile`'s sign-in, whose database is `db`, replacing one made
@@ -1091,15 +1256,17 @@ impl YoutubeAuths {
         db: &LibraryDatabase,
         file_layer: Option<YoutubeConfigLayer>,
     ) -> Result<YoutubeAuth, YoutubeAuthError> {
-        let options = file_layer.map_or_else(
-            || self.options.clone(),
-            |layer| {
-                let shared = self.options.file_layer.clone().unwrap_or_default();
-                self.options
-                    .clone()
-                    .with_file_layer(Some(shared.merge(layer)))
-            },
-        );
+        let options = file_layer
+            .map_or_else(
+                || self.options.clone(),
+                |layer| {
+                    let shared = self.options.file_layer.clone().unwrap_or_default();
+                    self.options
+                        .clone()
+                        .with_file_layer(Some(shared.merge(layer)))
+                },
+            )
+            .with_profile(profile);
         let mut profiles = self.profiles.lock().await;
         let auth = YoutubeAuth::new(db.clone(), options).await?;
         profiles.insert(profile.to_string(), auth.clone());
@@ -1107,8 +1274,30 @@ impl YoutubeAuths {
         Ok(auth)
     }
 
-    /// Forgets `profile`'s sign-in (the profile was removed).
+    /// Forgets `profile`'s sign-in (the profile was removed), saving the
+    /// cookies it rotated first.
     pub async fn remove(&self, profile: &str) {
-        self.profiles.lock().await.remove(profile);
+        let auth = self.profiles.lock().await.remove(profile);
+        if let Some(auth) = auth
+            && let Err(e) = auth.save_rotated_cookies().await
+        {
+            log::warn!("Couldn't save the rotated YouTube cookies of '{profile}': {e}");
+        }
+    }
+
+    /// Saves every profile's rotated cookies now (the server is stopping).
+    pub async fn save_rotated_cookies(&self) {
+        let auths = self
+            .profiles
+            .lock()
+            .await
+            .iter()
+            .map(|(profile, auth)| (profile.clone(), auth.clone()))
+            .collect::<Vec<_>>();
+        for (profile, auth) in auths {
+            if let Err(e) = auth.save_rotated_cookies().await {
+                log::warn!("Couldn't save the rotated YouTube cookies of '{profile}': {e}");
+            }
+        }
     }
 }

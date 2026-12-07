@@ -17,6 +17,8 @@ use moosicbox_youtube_models::{
 };
 use thiserror::Error;
 
+use crate::innertube::auth::CookieJar;
+
 pub mod cache;
 pub mod select;
 #[cfg(feature = "ytdlp")]
@@ -73,6 +75,16 @@ impl ExtractContext {
             player_clients: config.extraction.player_clients.clone(),
         }
     }
+}
+
+/// What an extraction run did with the cookies it was given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CookieReport {
+    /// The jar as the extractor left it, when it was given one (yt-dlp
+    /// rewrites its `--cookies` file with the cookies `YouTube` rotated)
+    pub rewritten: Option<CookieJar>,
+    /// Whether the extractor said the cookies no longer sign in
+    pub cookies_rejected: bool,
 }
 
 /// Why a video isn't available to play.

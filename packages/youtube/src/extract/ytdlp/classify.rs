@@ -65,6 +65,20 @@ pub fn classify(stderr: &str, exit_code: Option<i32>) -> ExtractError {
     }
 }
 
+/// What yt-dlp warns when the cookies it was given stop signing in during
+/// the run (`YouTube` rotated or cleared them): its `_request_webpage` check
+/// in `yt_dlp/extractor/youtube/_base.py`.
+pub const COOKIES_NO_LONGER_VALID: &str = "account cookies are no longer valid";
+
+/// Whether a run's error output says its cookies no longer sign in (a
+/// warning, so only runs without `--no-warnings` print it).
+#[must_use]
+pub fn cookies_rejected(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .any(|line| line.starts_with("WARNING:") && line.contains(COOKIES_NO_LONGER_VALID))
+}
+
 const fn unavailable(reason: UnavailableReason, message: String) -> ExtractError {
     ExtractError::Unavailable { reason, message }
 }
@@ -128,6 +142,25 @@ mod tests {
         assert_eq!(reason("ERROR: plain failure"), "plain failure");
         assert_eq!(reason("  \nTraceback\n  boom \n"), "Traceback boom");
         assert_eq!(reason(""), "");
+    }
+
+    #[test]
+    fn rejected_cookies_are_recognized_from_the_warning() {
+        assert!(cookies_rejected(
+            "WARNING: [youtube] The provided YouTube account cookies are no longer valid. They \
+             have likely been rotated in the browser as a security measure. For tips on how to \
+             effectively export YouTube cookies, refer to  \
+             https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies .\n\
+             ERROR: [youtube] SkVqJ1SGeL0: Sign in to confirm your age\n"
+        ));
+        assert!(!cookies_rejected(
+            "ERROR: [youtube] SkVqJ1SGeL0: Sign in to confirm you\u{2019}re not a bot\n"
+        ));
+        assert!(!cookies_rejected(""));
+        // Only a warning line counts, not a reason quoting it.
+        assert!(!cookies_rejected(
+            "ERROR: [youtube] x: the account cookies are no longer valid?"
+        ));
     }
 
     #[test]

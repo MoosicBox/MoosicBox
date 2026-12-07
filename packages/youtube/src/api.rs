@@ -1,15 +1,16 @@
 //! The `/youtube` HTTP endpoints for the stream extractor and its binary.
 //!
 //! * `GET /status`: whether yt-dlp runs (version, JavaScript runtimes, the
-//!   outdated flag), where it comes from, and how requests are
-//!   authenticated ([`YoutubeStatus`])
+//!   outdated flag), where it comes from, how requests are authenticated,
+//!   and whether the sign-in still works ([`YoutubeStatus`])
 //! * `GET /provisioning`: where yt-dlp comes from ([`ProvisioningStatus`])
 //! * `PUT /provisioning`: sets the profile's provisioning (installing a
 //!   managed binary first, and saving only once it is in place)
 //! * `DELETE /provisioning`: clears the profile's provisioning, so the
 //!   config file, the environment, or the default decides
 //! * `POST /provisioning/update`: checks a managed install's release now
-//! * `GET /auth`: how requests are authenticated ([`AuthStatus`])
+//! * `GET /auth`: how requests are authenticated and whether the sign-in
+//!   still works ([`AuthStatus`])
 //! * `PUT /auth/mode`: sets (or clears) the profile's auth mode
 //! * `POST /auth/cookies`: signs in with an uploaded `cookies.txt` (the body)
 //! * `PUT /auth/browser-cookies`: reads cookies from a local browser profile
@@ -350,8 +351,9 @@ fn provisioning_status(
     }
 }
 
-/// Whether yt-dlp runs, where it comes from, and how requests are
-/// authenticated, for `profile`, whose database is `db`.
+/// Whether yt-dlp runs, where it comes from, how requests are
+/// authenticated, and whether the sign-in still works, for `profile`, whose
+/// database is `db`.
 ///
 /// The extractor is reported outdated when the state's or the profile
 /// provider's stream cache saw it refused.
@@ -382,6 +384,7 @@ pub async fn youtube_status(
         });
     }
 
+    let health = profile_auth(state, profile, db).await?.health();
     Ok(YoutubeStatus {
         extractor,
         auth: AuthStatus::new(
@@ -389,7 +392,8 @@ pub async fn youtube_status(
             row.oauth.as_ref(),
             unix_now(),
             state.secret_key().is_some(),
-        ),
+        )
+        .with_health(health),
         provisioning: provisioning_status(state, &config, row.settings.ytdlp),
     })
 }
@@ -748,6 +752,9 @@ pub fn bind_services<
         moosicbox_youtube_models::status::CookieKind,
         moosicbox_youtube_models::status::PoTokenKind,
         moosicbox_youtube_models::status::OAuthStatus,
+        moosicbox_youtube_models::health::AuthHealth,
+        moosicbox_youtube_models::health::ReconnectReason,
+        moosicbox_youtube_models::health::AuthHealthEvent,
         moosicbox_youtube_models::ytdlp::ManagedInstall,
         moosicbox_youtube_models::ytdlp::ReleaseChannel,
         SyncStatus,
@@ -1345,6 +1352,9 @@ mod tests {
             "SetBrowserCookiesRequest",
             "SetPoTokenRequest",
             "SignInMethod",
+            "AuthHealth",
+            "ReconnectReason",
+            "AuthHealthEvent",
         ] {
             assert!(
                 api["components"]["schemas"].get(schema).is_some(),

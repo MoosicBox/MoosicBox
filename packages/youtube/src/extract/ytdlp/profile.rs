@@ -1,5 +1,6 @@
 //! [`ProfileYtDlpExtractor`]: the yt-dlp extractor a profile's settings
-//! describe, kept in step with them.
+//! describe, kept in step with them, running with the profile's live cookie
+//! jar and handing back what yt-dlp rotated.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -30,6 +31,11 @@ struct Built {
 /// One [`YtDlpExtractor`] is kept while the settings stay the same, so its
 /// bound on concurrent runs holds; a change (another binary, timeout, or
 /// bound) builds a new one for later runs.
+///
+/// A pasted jar or a cookie file runs as the sign-in's live jar (with the
+/// cookies rotated since it was saved), and the jar yt-dlp rewrites is
+/// merged back ([`YoutubeAuth::extraction_finished`]), as is its warning
+/// that the cookies no longer sign in.
 pub struct ProfileYtDlpExtractor {
     auth: YoutubeAuth,
     provisioner: Arc<YtDlpProvisioner>,
@@ -109,6 +115,20 @@ impl StreamExtractor for ProfileYtDlpExtractor {
         let config = self.auth.config().await.map_err(|e| {
             ExtractError::InvalidSetting(format!("The YouTube settings can't be read: {e}"))
         })?;
-        self.extractor(&config).extract(video_id, context).await
+        let cookies = self
+            .auth
+            .extraction_cookies(context.cookies.as_ref())
+            .await
+            .map_err(|e| ExtractError::Cookies(e.to_string()))?;
+        let context = ExtractContext {
+            cookies: cookies.source.clone(),
+            ..context.clone()
+        };
+        let (result, report) = self
+            .extractor(&config)
+            .extract_reporting(video_id, &context)
+            .await;
+        self.auth.extraction_finished(cookies, report).await;
+        result
     }
 }

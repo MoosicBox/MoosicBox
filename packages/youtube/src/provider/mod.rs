@@ -36,6 +36,7 @@ use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::{Error, VideoApi};
 use moosicbox_video_models::{Channel, Video, VideoOrId, VideoPlaylist};
 use moosicbox_youtube_models::{
+    auth::CookieSource,
     config::{PreferredAudioFormat, YoutubeConfig, YoutubeConfigLayer},
     innertube::{ChannelTab, Playability, SearchFilter, SearchItem},
 };
@@ -205,8 +206,10 @@ pub(crate) struct Inner {
     client: InnerTubeClient,
     streams: Arc<StreamCache>,
     sizer: Arc<dyn StreamSizer>,
-    /// The extraction context the stream cache's entries were made with.
-    stream_context: Mutex<Option<ExtractContext>>,
+    /// The sign-in ([`YoutubeAuth::session_epoch`]) and extraction context
+    /// (without a pasted jar's contents, which rotate) the stream cache's
+    /// entries were made with.
+    stream_context: Mutex<Option<(u64, ExtractContext)>>,
     sync_sleeper: Arc<dyn Sleeper>,
     periodic_sync: Mutex<Option<sync::PeriodicSync>>,
 }
@@ -392,7 +395,9 @@ impl YoutubeVideoApi {
 
     /// The profile's effective settings and the extraction context they
     /// describe. The stream cache is cleared when the context changed since
-    /// the last extraction (other cookies or another PO token).
+    /// the last extraction (another sign-in, other cookies, another PO token,
+    /// other player clients). A pasted jar whose rotated cookies were saved
+    /// is the same session: its streams stay.
     ///
     /// # Errors
     ///
@@ -400,14 +405,20 @@ impl YoutubeVideoApi {
     pub async fn extract_context(&self) -> Result<(YoutubeConfig, ExtractContext), Error> {
         let config = self.inner.auth.config().await.map_err(auth_error)?;
         let context = ExtractContext::from_config(&config);
+        let mut session = context.clone();
+        if let Some(CookieSource::Netscape { contents }) = &mut session.cookies {
+            // Rotations change the stored jar; a new jar is a new sign-in.
+            contents.clear();
+        }
+        let session = (self.inner.auth.session_epoch(), session);
         let changed = {
             let mut last = self
                 .inner
                 .stream_context
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let changed = last.as_ref().is_some_and(|last| *last != context);
-            *last = Some(context.clone());
+            let changed = last.as_ref().is_some_and(|last| *last != session);
+            *last = Some(session);
             changed
         };
         if changed {

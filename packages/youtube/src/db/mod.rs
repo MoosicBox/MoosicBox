@@ -16,6 +16,7 @@ use moosicbox_json_utils::database::ToValue as _;
 use moosicbox_youtube_models::{
     auth::{AuthMode, CookieSource, OAuthTokens, PoTokenConfig},
     config::{PreferredAudioFormat, YoutubeConfigLayer},
+    health::AuthHealth,
     sync::SyncKind,
 };
 use switchy_database::{
@@ -251,6 +252,55 @@ pub async fn save_youtube_cookies(
         .value("id", ROW_ID)
         .value("auth_mode", auth_mode.map(AuthMode::as_str))
         .value("cookies", cookies_value(key, cookies)?)
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// Stores the profile's cookie source (sealed with `key`), leaving the auth
+/// mode and every other setting as it is: a jar whose cookies `YouTube`
+/// rotated.
+///
+/// # Errors
+///
+/// * If the database query fails
+/// * If the cookies can't be serialized or sealed
+pub async fn save_youtube_rotated_cookies(
+    db: &LibraryDatabase,
+    key: Option<&SecretKey>,
+    cookies: &CookieSource,
+) -> Result<(), SaveYoutubeConfigError> {
+    db.upsert(TABLE)
+        .value("id", ROW_ID)
+        .value("cookies", cookies_value(key, Some(cookies))?)
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// Stores whether the profile's sign-in works (`OK` is stored as `NULL`).
+///
+/// # Errors
+///
+/// * If the database query fails
+/// * If the health can't be serialized
+pub async fn save_youtube_auth_health(
+    db: &LibraryDatabase,
+    health: &AuthHealth,
+) -> Result<(), SaveYoutubeConfigError> {
+    let value = match health {
+        AuthHealth::Ok => None,
+        AuthHealth::NeedsReconnect { .. } => Some(serde_json::to_string(health)?),
+    };
+    db.upsert(TABLE)
+        .value("id", ROW_ID)
+        .value("auth_health", value)
         .value("updated", DatabaseValue::Now)
         .where_eq("id", ROW_ID)
         .execute(&**db)
@@ -501,8 +551,9 @@ pub async fn clear_youtube_synced_ids(db: &LibraryDatabase) -> Result<(), Databa
     Ok(())
 }
 
-/// Signs out: clears the stored auth mode, cookies, and OAuth tokens. Other
-/// settings and `visitorData` are kept. No key is needed: nothing is read.
+/// Signs out: clears the stored auth mode, cookies, OAuth tokens, and sign-in
+/// health. Other settings and `visitorData` are kept. No key is needed:
+/// nothing is read.
 ///
 /// # Errors
 ///
@@ -515,6 +566,7 @@ pub async fn clear_youtube_credentials(db: &LibraryDatabase) -> Result<(), Datab
         .value("oauth_refresh_token", DatabaseValue::Null)
         .value("oauth_token_type", DatabaseValue::Null)
         .value("oauth_expires_at", DatabaseValue::Null)
+        .value("auth_health", DatabaseValue::Null)
         .value("updated", DatabaseValue::Now)
         .where_eq("id", ROW_ID)
         .execute(&**db)
@@ -788,6 +840,77 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    async fn sign_in_health_is_stored_and_cleared_by_signing_out() {
+        let db = library_db().await;
+        save_youtube_settings(&db, None, &full_settings())
+            .await
+            .unwrap();
+        let row = get_youtube_config(&db, None).await.unwrap().unwrap();
+        assert_eq!(row.auth_health, AuthHealth::Ok);
+
+        let broken = AuthHealth::NeedsReconnect {
+            reason: moosicbox_youtube_models::health::ReconnectReason::SignedOut,
+            since: 1_700_000_000,
+        };
+        save_youtube_auth_health(&db, &broken).await.unwrap();
+        assert_eq!(
+            get_youtube_config(&db, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .auth_health,
+            broken
+        );
+        assert_eq!(
+            raw(&db, "auth_health").await.as_deref(),
+            Some(r#"{"state":"NEEDS_RECONNECT","reason":"SIGNED_OUT","since":1700000000}"#)
+        );
+
+        save_youtube_auth_health(&db, &AuthHealth::Ok)
+            .await
+            .unwrap();
+        assert_eq!(raw(&db, "auth_health").await, None, "OK is stored as NULL");
+
+        save_youtube_auth_health(&db, &broken).await.unwrap();
+        clear_youtube_credentials(&db).await.unwrap();
+        assert_eq!(
+            get_youtube_config(&db, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .auth_health,
+            AuthHealth::Ok
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn rotated_cookies_replace_the_jar_only_and_are_sealed() {
+        let db = library_db().await;
+        let key = key(3);
+        save_youtube_settings(&db, Some(&key), &full_settings())
+            .await
+            .unwrap();
+
+        let rotated = CookieSource::Netscape {
+            contents: ".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\trotated\n".to_string(),
+        };
+        save_youtube_rotated_cookies(&db, Some(&key), &rotated)
+            .await
+            .unwrap();
+
+        assert!(is_sealed(&raw(&db, "cookies").await.unwrap()));
+        assert!(!raw(&db, "cookies").await.unwrap().contains("rotated"));
+        assert_eq!(
+            get_youtube_settings(&db, Some(&key)).await.unwrap(),
+            YoutubeConfigLayer {
+                cookies: Some(rotated),
+                ..full_settings()
+            },
+            "the auth mode and other settings stay"
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
     async fn malformed_stored_values_are_errors() {
         for (column, value) in [
             ("auth_mode", "PASSWORD"),
@@ -797,6 +920,7 @@ mod tests {
             ("preferred_audio_format", "FLAC"),
             ("ytdlp_provisioning", "{\"type\":\"PATH\"}"),
             ("player_clients", "\"tv\""),
+            ("auth_health", "{\"state\":\"BROKEN\"}"),
         ] {
             let db = library_db().await;
             save_youtube_settings(&db, None, &YoutubeConfigLayer::default())
