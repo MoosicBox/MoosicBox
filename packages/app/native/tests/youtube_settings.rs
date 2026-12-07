@@ -30,6 +30,47 @@ static REQUESTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 /// The auth mode the server is in.
 static MODE: LazyLock<Mutex<AuthMode>> = LazyLock::new(|| Mutex::new(AuthMode::Anonymous));
 
+/// What the host's file picker does: `None` while there's no file picker,
+/// else the file the user picks (`None` when they cancel).
+static PICKER: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+/// The host the app runs in: its file picker does what [`PICKER`] says.
+struct TestHost;
+
+impl moosicbox_app_native::host::Host for TestHost {
+    fn can_pick_folders(&self) -> bool {
+        false
+    }
+
+    fn pick_folder<'a>(
+        &'a self,
+        _title: &'a str,
+    ) -> moosicbox_app_native::host::HostFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    fn can_pick_files(&self) -> bool {
+        PICKER.lock().unwrap().is_some()
+    }
+
+    fn pick_file<'a>(
+        &'a self,
+        _title: &'a str,
+        extensions: &'a [&'a str],
+    ) -> moosicbox_app_native::host::HostFuture<'a, Option<String>> {
+        assert_eq!(extensions, ["txt"]);
+        let picked = PICKER.lock().unwrap().clone().flatten();
+        Box::pin(async move { picked })
+    }
+
+    fn discovered_servers(
+        &self,
+    ) -> moosicbox_app_native::host::HostFuture<'_, Vec<moosicbox_app_native::host::DiscoveredServer>>
+    {
+        Box::pin(async { vec![] })
+    }
+}
+
 fn record(req: &HttpRequest, body: &[u8]) {
     REQUESTS.lock().unwrap().push(format!(
         "{} {} {}",
@@ -163,6 +204,23 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
                         }),
                     )
                     .route(
+                        "/youtube/auth/cookies",
+                        web::post().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            assert_eq!(
+                                req.headers()
+                                    .get("content-type")
+                                    .and_then(|x| x.to_str().ok()),
+                                Some("text/plain")
+                            );
+                            if !body.starts_with(b"# Netscape HTTP Cookie File") {
+                                return HttpResponse::BadRequest().body("That isn't a cookies.txt");
+                            }
+                            *MODE.lock().unwrap() = AuthMode::Cookies;
+                            HttpResponse::Ok().json(status().auth)
+                        }),
+                    )
+                    .route(
                         "/youtube/auth/browser-cookies",
                         web::put().to(|req: HttpRequest, body: web::Bytes| async move {
                             record(&req, &body);
@@ -261,6 +319,7 @@ static ROUTER: LazyLock<hyperchad::router::Router> = LazyLock::new(|| {
         *state.profile.write().await = Some(PROFILE.into());
         moosicbox_app_native::STATE_LOCK.set(state).unwrap();
     });
+    moosicbox_app_native::host::set_host(TestHost);
     moosicbox_app_native::init()
 });
 
@@ -275,6 +334,7 @@ fn run<F: Future<Output = ()>>(test: impl FnOnce(&'static hyperchad::router::Rou
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *MODE.lock().unwrap() = AuthMode::Anonymous;
+    *PICKER.lock().unwrap() = None;
     requests();
     runtime.block_on(test(router));
 }
@@ -535,9 +595,80 @@ fn a_signed_in_account_syncs_now() {
 #[test]
 fn without_a_file_picker_an_upload_changes_nothing() {
     run(|router| async move {
-        // This app registers no host, so there's no file to pick
+        // The host has no file picker, so there's no file to pick
+        let section = send(router, Method::Get, "/settings/youtube", &[]).await;
+        assert!(!section.contains("Upload cookies.txt"), "{section}");
         let answer = post(router, "/settings/youtube/cookies-file", &[]).await;
         assert!(answer.contains("settings-youtube-provider"), "{answer}");
         assert!(requests().is_empty());
+    });
+}
+
+/// A file named `name` in a directory of this test run's, holding
+/// `contents`, answering its path.
+fn cookies_file(name: &str, contents: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("youtube-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, contents).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+#[test]
+fn an_uploaded_cookies_txt_signs_in() {
+    run(|router| async move {
+        const COOKIES: &str =
+            "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n";
+        let path = cookies_file("cookies.txt", COOKIES);
+        *PICKER.lock().unwrap() = Some(Some(path));
+
+        let section = send(router, Method::Get, "/settings/youtube", &[]).await;
+        assert!(section.contains("Upload cookies.txt"), "{section}");
+
+        let answer = post(router, "/settings/youtube/cookies-file", &[]).await;
+        assert_eq!(
+            requests(),
+            [format!("POST /youtube/auth/cookies {COOKIES}")]
+        );
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::Cookies);
+        // Signed in: every music service, with YouTube's section in its mode
+        assert!(
+            answer.contains("settings-music-api-settings-section"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("Signed in with: Cookies (a cookies.txt)"),
+            "{answer}"
+        );
+    });
+}
+
+#[test]
+fn an_upload_that_fails_says_why_in_the_section() {
+    run(|router| async move {
+        // Cancelling the picker asks nothing
+        *PICKER.lock().unwrap() = Some(None);
+        let answer = post(router, "/settings/youtube/cookies-file", &[]).await;
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(requests().is_empty());
+
+        // A file that can't be read isn't sent
+        let missing = cookies_file("gone.txt", "");
+        std::fs::remove_file(&missing).unwrap();
+        *PICKER.lock().unwrap() = Some(Some(missing.clone()));
+        let answer = post(router, "/settings/youtube/cookies-file", &[]).await;
+        assert!(
+            answer.contains(&format!("Couldn't read {missing}")),
+            "{answer}"
+        );
+        assert!(requests().is_empty());
+
+        // The server refusing it says why, still anonymous
+        *PICKER.lock().unwrap() = Some(Some(cookies_file("notes.txt", "not cookies")));
+        let answer = post(router, "/settings/youtube/cookies-file", &[]).await;
+        assert_eq!(requests(), ["POST /youtube/auth/cookies not cookies"]);
+        assert!(answer.contains("That isn't a cookies.txt"), "{answer}");
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::Anonymous);
     });
 }
