@@ -231,9 +231,29 @@ impl PollAuth {
     ///
     /// * If a check fails
     pub async fn wait_for_authorization(&self, device_code: &str) -> Result<bool, BoxError> {
+        self.wait_for_authorization_while(device_code, || true)
+            .await
+    }
+
+    /// Checks for approval of the attempt with `device_code` like
+    /// [`Self::wait_for_authorization`], but only while `wanted` says the
+    /// attempt is still wanted (another attempt didn't replace it): once it
+    /// isn't, it stops without checking again, answering `false`.
+    ///
+    /// # Errors
+    ///
+    /// * If a check fails
+    pub async fn wait_for_authorization_while(
+        &self,
+        device_code: &str,
+        wanted: impl Fn() -> bool + Send,
+    ) -> Result<bool, BoxError> {
         let checks = self.timeout.as_millis() / self.interval.as_millis().max(1);
 
         for _ in 0..checks.max(1) {
+            if !wanted() {
+                return Ok(false);
+            }
             if self.check(device_code).await? {
                 return Ok(true);
             }
@@ -355,5 +375,42 @@ mod test {
             .with_check(|_| async { Ok(false) });
 
         assert!(!auth.wait_for_authorization("code").await.unwrap());
+    }
+
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn wait_for_authorization_while_stops_once_unwanted() {
+        let checks = Arc::new(AtomicU32::new(0));
+        let auth = PollAuth::new()
+            .with_timeout(Duration::from_secs(60))
+            .with_interval(Duration::from_millis(5))
+            .with_check({
+                let checks = checks.clone();
+                move |_| {
+                    let checks = checks.clone();
+                    async move {
+                        checks.fetch_add(1, Ordering::SeqCst);
+                        Ok(false)
+                    }
+                }
+            });
+
+        // Wanted for two checks, then replaced: no third check, not approved
+        let approved = auth
+            .wait_for_authorization_while("code", || checks.load(Ordering::SeqCst) < 2)
+            .await
+            .unwrap();
+        assert!(!approved);
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+
+        // Never wanted: never checked
+        let unchecked = PollAuth::new().with_check(|_| async {
+            panic!("an unwanted attempt was checked");
+        });
+        assert!(
+            !unchecked
+                .wait_for_authorization_while("code", || false)
+                .await
+                .unwrap()
+        );
     }
 }

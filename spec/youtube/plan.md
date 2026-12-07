@@ -2813,9 +2813,17 @@ follows a solved CAPTCHA wasn't checked and doesn't change the decision.
       (anonymous or OAuth), so a cookies profile that needs a reconnect
       couldn't sign in by phone. The new endpoint drives the same `Poll`
       `ApiAuth` whatever the mode. Fixed on the way: a replaced poll login
-      ending (timing out) reset the newer login's state
-      (`packages/api_auth/src/lib.rs` `begin_poll_login`, test
-      `a_replaced_poll_login_ending_changes_nothing`).
+      ending (timing out) reset the newer login's state; and (found in the
+      Phase 17 review) a replaced login kept asking Google for its old code
+      for up to 15 minutes, so a refusal of it, or a failed check, showed
+      "The phone sign-in didn't finish" under an account the new code had
+      signed in. A replaced login now stops checking
+      (`packages/api_auth/src/lib.rs` `begin_poll_login` with
+      `poll.rs` `PollAuth::wait_for_authorization_while`; tests
+      `a_replaced_poll_login_stops_and_changes_nothing`,
+      `wait_for_authorization_while_stops_once_unwanted`, and
+      `youtube_auth.rs`
+      `a_phone_sign_in_starts_in_any_mode_and_switches_to_oauth_once_approved`).
 - [x] Signed-in state shows the account (name or handle and avatar when
       known), the method, and "Sign out"
     - PROOF: `AuthStatus.account` (`YoutubeAccount`, `#[serde(default)]`):
@@ -2912,7 +2920,7 @@ follows a solved CAPTCHA wasn't checked and doesn't change the decision.
       sign-in and retried after a failure; `youtube_api` 17, +2: the
       account and the phone sign-in in the auth state over a local
       stand-in, `YOUTUBE_OAUTH_URL`; the rest as in Phase 15),
-      `moosicbox_youtube_models` 66 (+2), `moosicbox_api_auth` 73 (+1),
+      `moosicbox_youtube_models` 66 (+2), `moosicbox_api_auth` 74 (+2),
       `moosicbox_app_native_ui` 277 (+8 YouTube UI: layout order, Advanced,
       the account card, reconnect, waiting and failed phone sign-ins, QR
       codes, the banner; +1 settings: YouTube's sign-in left out of its

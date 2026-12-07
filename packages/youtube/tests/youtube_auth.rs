@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use moosicbox_api_auth::{AuthState, poll::AuthorizationRequest, secret::SecretFormError};
 use moosicbox_youtube::{
     auth::{
-        AuthOptions, BrowserCookieExporter, COOKIES_FIELD, YoutubeAuth, YoutubeAuthError,
-        YoutubeAuths,
+        AuthOptions, BrowserCookieExporter, COOKIES_FIELD, OAUTH_POLL_INTERVAL, YoutubeAuth,
+        YoutubeAuthError, YoutubeAuths,
         account::ACCOUNT_RETRY_AFTER,
         oauth::{OAuthClient, OAuthClientConfig, OAuthError},
     },
@@ -891,6 +891,14 @@ async fn a_phone_sign_in_starts_in_any_mode_and_switches_to_oauth_once_approved(
         auth.access_token().await.unwrap().as_deref(),
         Some("secret-access")
     );
+
+    // The replaced first code stopped being checked: nothing more asks
+    // Google (whose queue is empty: a check would fail), and no failure
+    // shows under the sign-in
+    let requests = setup.oauth.requests().len();
+    switchy_async::time::sleep(OAUTH_POLL_INTERVAL + Duration::from_secs(1)).await;
+    assert_eq!(setup.oauth.requests().len(), requests);
+    assert_eq!(auth.status().await.unwrap().device_sign_in, None);
 }
 
 #[test_log::test(switchy_async::test)]

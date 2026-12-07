@@ -599,8 +599,8 @@ impl ApiAuth {
     /// [`AuthState::AwaitingAuthorization`] while the login waits in the
     /// background for approval, then [`AuthState::Authenticated`], or back to
     /// [`AuthState::AuthenticationRequired`] if the user doesn't approve in
-    /// time. Starting another login replaces this one: how a replaced login
-    /// ends changes nothing.
+    /// time. Starting another login replaces this one: the replaced login
+    /// stops checking, and how it ends changes nothing.
     ///
     /// # Errors
     ///
@@ -631,7 +631,14 @@ impl ApiAuth {
         let auth = self.clone();
         let device_code = authorization.device_code.clone();
         switchy_async::task::spawn(async move {
-            let result = poll_auth.wait_for_authorization(&device_code).await;
+            // A newer login replacing this one stops it checking: an approval
+            // or a refusal of its code no longer counts
+            let result = poll_auth
+                .wait_for_authorization_while(&device_code, || {
+                    auth.pending_authorization.read().unwrap().as_deref()
+                        == Some(device_code.as_str())
+                })
+                .await;
             {
                 let mut pending = auth.pending_authorization.write().unwrap();
                 if pending.as_deref() != Some(device_code.as_str()) {
@@ -1379,8 +1386,9 @@ mod test {
 
     #[cfg(feature = "auth-poll")]
     #[test_log::test(switchy_async::test(no_simulator))]
-    async fn a_replaced_poll_login_ending_changes_nothing() {
+    async fn a_replaced_poll_login_stops_and_changes_nothing() {
         let starts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let late_checks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let poll = super::poll::PollAuth::new()
             .with_timeout(std::time::Duration::from_millis(50))
             .with_interval(std::time::Duration::from_millis(10))
@@ -1397,13 +1405,24 @@ mod test {
                     }
                 }
             })
-            // Only the first attempt is still being checked once the
-            // second starts: it times out unapproved, the second never ends
-            .with_check(|device_code| async move {
-                if device_code == "attempt-1" {
-                    switchy_async::time::sleep(std::time::Duration::from_secs(60)).await;
+            // The second attempt never ends. The first one stops checking
+            // once the second starts (but for a check under way then), and
+            // how it ends no longer counts
+            .with_check({
+                let starts = std::sync::Arc::clone(&starts);
+                let late_checks = std::sync::Arc::clone(&late_checks);
+                move |device_code| {
+                    let replaced = starts.load(std::sync::atomic::Ordering::SeqCst) > 1;
+                    let late_checks = std::sync::Arc::clone(&late_checks);
+                    async move {
+                        if device_code == "attempt-1" {
+                            switchy_async::time::sleep(std::time::Duration::from_secs(60)).await;
+                        } else if replaced {
+                            late_checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        Ok(false)
+                    }
                 }
-                Ok(false)
             });
         let auth = ApiAuth::builder().with_auth(poll).build();
 
@@ -1423,6 +1442,7 @@ mod test {
                 needs_pasted_url: false,
             }
         );
+        assert!(late_checks.load(std::sync::atomic::Ordering::SeqCst) <= 1);
     }
 
     #[cfg(feature = "auth-poll")]
