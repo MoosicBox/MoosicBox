@@ -2787,4 +2787,62 @@ mod tests {
         );
         std::fs::remove_file(file).unwrap();
     }
+
+    /// The player's `POST /files/media/prefetch` (resolving the next queue item ahead) is
+    /// relayed to the server like any route the tunnel doesn't answer itself.
+    #[test_log::test(tokio::test)]
+    async fn a_prefetch_is_relayed_to_the_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut request = vec![];
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                std::io::Read::read_exact(&mut socket, &mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            std::io::Write::write_all(
+                &mut socket,
+                b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let (sender, _handle) = TunnelSender::with_target(None, config_db().await);
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        sender.sender.write().unwrap().replace(tx);
+
+        sender
+            .tunnel_request(
+                port,
+                1,
+                Method::Post,
+                "files/media/prefetch".to_string(),
+                serde_json::json!({"type": "VIDEO", "id": "v1", "source": "Youtube"}),
+                None,
+                None,
+                Some(TUNNEL_MEDIA_PROFILE.to_string()),
+                TunnelEncoding::Binary,
+            )
+            .await
+            .unwrap();
+
+        let request = server.join().unwrap();
+        let line = request.lines().next().unwrap();
+        assert!(line.starts_with("POST /files/media/prefetch?"), "{line}");
+        for param in ["type=VIDEO", "id=v1", "source=Youtube"] {
+            assert!(line.contains(param), "{line}");
+        }
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("moosicbox-profile: {TUNNEL_MEDIA_PROFILE}")),
+            "{request}"
+        );
+        assert_eq!(response(&responses(&mut rx), 1).0, 204);
+    }
 }

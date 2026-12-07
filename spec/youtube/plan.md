@@ -1553,8 +1553,11 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
   tells `YouTube`'s cache that the fresh extraction was refused too
   (otherwise the stream failed without the cache ever seeing it).
 - **Prefetch is a server route** (`POST /files/media/prefetch`) the player
-  calls; the tunnel sender doesn't relay it (through a tunnel the
-  sequencer's background open resolves the next item instead).
+  calls. The tunnel sender relays it like any route it doesn't answer
+  itself (proxied to the server's own address; verification found the
+  earlier note that it isn't relayed was wrong):
+  `packages/tunnel_sender/src/sender.rs` test
+  `a_prefetch_is_relayed_to_the_server`.
 - **A seek past the end** lands at the end in the pipeline (a playing
   session carries on); over HTTP a time seek past a stated length is still
   `416`, and past the end of a `WebM` without one (`YouTube`'s Opus) is an
