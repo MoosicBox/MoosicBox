@@ -295,21 +295,57 @@ pub fn forget_media_source(media: &MediaRef, quality: Option<MediaQualityRequest
         .remove(&media_source_cache_key(media, quality));
 }
 
-/// What resolves a remote source again when its URL expired or was refused (see
-/// [`crate::files::remote`]): `media` at `quality`, through `media_apis`.
+/// Resolves `media` again after its upstream refused `refused` (what it was resolved as).
+///
+/// The cached source is dropped, and the API that resolved it hands out a fresh stream
+/// rather than the one refused (see [`MediaApis::refresh_refused_source`]).
+///
+/// # Errors
+///
+/// * [`MediaSourceError::NotFound`] if there is no playable stream for it anymore
+/// * [`MediaSourceError::MediaApi`] if its source isn't registered, has no API for its
+///   kind, or the API fails (`YouTube`'s refuses a stream refused again after a fresh
+///   extraction: its extractor is possibly outdated)
+pub async fn refresh_refused_media_source(
+    media_apis: &MediaApis,
+    media: &MediaRef,
+    refused: &MediaStreamSource,
+    quality: Option<MediaQualityRequest>,
+) -> Result<MediaStreamSource, MediaSourceError> {
+    forget_media_source(media, quality);
+    log::debug!("refresh_refused_media_source: media={media} quality={quality:?}");
+    let renewed = media_apis
+        .refresh_refused_source(refused, quality.unwrap_or_default())
+        .await?
+        .ok_or_else(|| MediaSourceError::NotFound(media.clone()))?;
+    store_cached_track_source(media_source_cache_key(media, quality), &renewed);
+    Ok(renewed)
+}
+
+/// What resolves `media` at `quality` again through `media_apis` (see
+/// [`crate::files::remote`]).
+///
+/// An expiring URL is resolved again ([`refresh_media_source`]); a refused one is
+/// reported to the API that resolved it ([`refresh_refused_media_source`]).
 #[must_use]
 pub fn media_source_refresher(
     media_apis: MediaApis,
     media: MediaRef,
     quality: Option<MediaQualityRequest>,
 ) -> super::remote::SourceRefresher {
-    super::remote::SourceRefresher::new(move || {
+    super::remote::SourceRefresher::new(move |reason| {
         let media_apis = media_apis.clone();
         let media = media.clone();
         Box::pin(async move {
-            refresh_media_source(&media_apis, &media, quality)
-                .await
-                .map_err(|error| std::io::Error::other(error.to_string()))
+            match reason {
+                super::remote::RenewReason::Expiring => {
+                    refresh_media_source(&media_apis, &media, quality).await
+                }
+                super::remote::RenewReason::Refused { source, .. } => {
+                    refresh_refused_media_source(&media_apis, &media, &source, quality).await
+                }
+            }
+            .map_err(|error| std::io::Error::other(error.to_string()))
         })
     })
 }
@@ -690,136 +726,8 @@ async fn request_audio_bytes_from_file(
     })
 }
 
-const MAX_REMOTE_RECONNECT_ATTEMPTS: usize = 3;
-
-type HttpBytesStream = Pin<Box<dyn Stream<Item = Result<Bytes, switchy_http::Error>> + Send>>;
-
-struct ResumableUrlStreamState {
-    location: RemoteLocation,
-    offset: u64,
-    end: Option<u64>,
-    stream: HttpBytesStream,
-    consecutive_failures: usize,
-    done: bool,
-}
-
-/// Requests bytes `offset..end` again, through `location` (renewed if its URL expired or
-/// is refused).
-async fn reconnect_track_url_stream(
-    location: &RemoteLocation,
-    offset: u64,
-    end: Option<u64>,
-) -> Result<HttpBytesStream, std::io::Error> {
-    let response = location.get_range(offset, end).await.map_err(|error| {
-        std::io::Error::other(format!(
-            "upstream reconnect for bytes from {offset} failed: {error}"
-        ))
-    })?;
-    Ok(Box::pin(response.bytes_stream()))
-}
-
-impl ResumableUrlStreamState {
-    async fn try_reconnect(&mut self, cause: std::io::Error) -> Result<(), std::io::Error> {
-        if self.consecutive_failures >= MAX_REMOTE_RECONNECT_ATTEMPTS {
-            return Err(cause);
-        }
-        self.consecutive_failures += 1;
-        log::warn!(
-            "request_track_bytes_from_url: upstream stream interrupted at byte {} (attempt {}/{}): {cause}",
-            self.offset,
-            self.consecutive_failures,
-            MAX_REMOTE_RECONNECT_ATTEMPTS,
-        );
-        match reconnect_track_url_stream(&self.location, self.offset, self.end).await {
-            Ok(new_stream) => {
-                self.stream = new_stream;
-                Ok(())
-            }
-            Err(reconnect_error) => {
-                log::warn!(
-                    "request_track_bytes_from_url: reconnect failed at byte {}: {reconnect_error}",
-                    self.offset,
-                );
-                Err(reconnect_error)
-            }
-        }
-    }
-}
-
-fn resumable_url_bytes_stream(
-    location: RemoteLocation,
-    start_offset: u64,
-    end: Option<u64>,
-    initial_stream: HttpBytesStream,
-) -> BytesStream {
-    let state = ResumableUrlStreamState {
-        location,
-        offset: start_offset,
-        end,
-        stream: initial_stream,
-        consecutive_failures: 0,
-        done: false,
-    };
-
-    futures::stream::unfold(state, |mut state| async move {
-        if state.done {
-            return None;
-        }
-
-        loop {
-            match state.stream.next().await {
-                Some(Ok(mut chunk)) => {
-                    if chunk.is_empty() {
-                        continue;
-                    }
-                    state.consecutive_failures = 0;
-                    if let Some(end) = state.end {
-                        let remaining = end.saturating_sub(state.offset);
-                        if remaining == 0 {
-                            return None;
-                        }
-                        if (chunk.len() as u64) > remaining {
-                            chunk.truncate(usize::try_from(remaining).unwrap_or(chunk.len()));
-                        }
-                    }
-                    state.offset += chunk.len() as u64;
-                    if state.end.is_some_and(|end| state.offset >= end) {
-                        state.done = true;
-                    }
-                    return Some((Ok(chunk), state));
-                }
-                Some(Err(error)) => {
-                    if let Err(error) = state.try_reconnect(std::io::Error::other(error)).await {
-                        state.done = true;
-                        return Some((Err(error), state));
-                    }
-                }
-                None => {
-                    if let Some(end) = state.end
-                        && state.offset < end
-                    {
-                        let eof = std::io::Error::new(
-                            std::io::ErrorKind::UnexpectedEof,
-                            format!(
-                                "upstream stream ended early at {} of {end} bytes",
-                                state.offset
-                            ),
-                        );
-                        if let Err(error) = state.try_reconnect(eof).await {
-                            state.done = true;
-                            return Some((Err(error), state));
-                        }
-                        continue;
-                    }
-                    return None;
-                }
-            }
-        }
-    })
-    .boxed()
-}
-
-/// A remote source's own bytes (`start..end`, end exclusive) through `location`: its URL
+/// A remote source's own bytes (`start..end`, end exclusive) through `location`, fetched
+/// in bounded ranges asked for back to back (see [`RemoteLocation::open_range`]): its URL
 /// is renewed when it's expiring or the upstream refuses it, and a stream cut short is
 /// resumed where it stopped.
 async fn request_track_bytes_from_url(
@@ -854,14 +762,9 @@ async fn request_track_bytes_from_url(
     }
 
     log::debug!("request_track_bytes_from_url: Sending request");
-    let response = location.get_range(start.unwrap_or(0), end).await?;
-    let initial_stream: HttpBytesStream = Box::pin(response.bytes_stream());
-    let stream = resumable_url_bytes_stream(
-        location,
-        start.unwrap_or(0),
-        end.or(original_size),
-        initial_stream,
-    );
+    let stream = location
+        .open_range(start.unwrap_or(0), end.or(original_size))
+        .await?;
 
     Ok(TrackBytes {
         id: new_byte_writer_id(),

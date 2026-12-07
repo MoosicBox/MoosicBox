@@ -108,6 +108,10 @@ struct Upstream {
 /// One upstream for every test (they share the profile, and the server's source cache).
 static UPSTREAM: LazyLock<Upstream> = LazyLock::new(Upstream::start);
 
+/// The `FilesTube` API's streams: what it resolved, and which were reported refused.
+static TUBE_STREAMS: std::sync::OnceLock<moosicbox_media_api::test_utils::FakeStreams> =
+    std::sync::OnceLock::new();
+
 impl Upstream {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -267,6 +271,7 @@ fn register_with(upstream: &Upstream) {
                 remote("signed-flac", upstream.url("/fresh"), None),
             ],
         );
+    TUBE_STREAMS.get_or_init(|| tube_api.streams.clone());
     let library_video = Video {
         id: Id::Number(1),
         title: "Kept video".to_string(),
@@ -558,6 +563,17 @@ async fn a_refused_url_is_resolved_again() {
     assert!(played.body == std::fs::read(fixture("vp9_opus.webm")).unwrap());
     assert!(!upstream.requests_for("/expired").is_empty());
     assert!(!upstream.requests_for("/fresh").is_empty());
+    // The API that resolved it heard which URL was refused (so a source caching its URLs
+    // hands out a fresh one)
+    assert!(
+        TUBE_STREAMS
+            .get()
+            .unwrap()
+            .refused_urls()
+            .contains(&upstream.url("/expired")),
+        "{:?}",
+        TUBE_STREAMS.get().unwrap().refused_urls()
+    );
 
     // Transcoded: the pipeline's ranged reads renew it too
     let flac = get!(
@@ -585,4 +601,12 @@ async fn an_expired_url_is_resolved_again_before_it_is_fetched() {
     assert!(played.body == std::fs::read(fixture("vp9_opus.webm")).unwrap());
     // Never asked for: it had expired
     assert_eq!(upstream.requests_for("/stale"), Vec::<String>::new());
+    // So it was resolved again, not reported refused
+    assert!(
+        !TUBE_STREAMS
+            .get()
+            .unwrap()
+            .refused_urls()
+            .contains(&upstream.url("/stale"))
+    );
 }
