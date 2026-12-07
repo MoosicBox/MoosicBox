@@ -50,11 +50,23 @@ utoipa           = { workspace = true, optional = true }
 [dev-dependencies]
 actix-web                   = { workspace = true }
 insta                       = { workspace = true, features = ["json"] }
+moosicbox_audio_decoder     = { workspace = true, features = ["aac", "flac", "opus"] }
+moosicbox_audio_pipeline    = { workspace = true }
+moosicbox_files             = { workspace = true, features = [
+    "api",
+    "decoder-aac",
+    "decoder-opus",
+    "encoder-flac",
+    "encoder-mp3",
+    "track-range",
+] }
 moosicbox_library           = { workspace = true }
+moosicbox_media_api         = { workspace = true, features = ["api"] }
 moosicbox_profiles          = { workspace = true, features = ["api"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
 pretty_assertions           = { workspace = true }
 serial_test                 = { workspace = true }
+symphonia                   = { workspace = true }
 switchy_async               = { workspace = true, features = ["macros", "sync", "time", "tokio"] }
 switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite"] }
 switchy_env                 = { workspace = true, features = ["simulator", "std"] }
@@ -84,6 +96,10 @@ required-features = ["video-api", "ytdlp"]
 
 [[test]]
 name              = "account_sync"
+required-features = ["video-api", "ytdlp"]
+
+[[test]]
+name              = "playback"
 required-features = ["video-api", "ytdlp"]
 
 [[test]]
