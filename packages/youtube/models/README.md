@@ -21,6 +21,10 @@ its InnerTube client reads.
   continuation token (`ItemsPage`), search filters and channel tabs with
   their request `params`, watch pages, and player metadata with its
   `Playability`
+- **`extract`**: what a stream extractor resolves a video into:
+  `ExtractedVideo` (metadata, formats, and when their URLs expire),
+  `ExtractedFormat` (itag, URL, `StreamProtocol`, headers, and a
+  `moosicbox_media_models::StreamFormat`), and `ExtractorStatus`
 
 ## Features
 

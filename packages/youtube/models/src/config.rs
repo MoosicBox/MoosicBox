@@ -5,7 +5,7 @@
 //!
 //! 1. the config file (`services.youtube` in a profile's `config.json5`)
 //! 2. the environment ([`YoutubeConfigLayer::from_vars`], variables listed in
-//!    [`env`])
+//!    [`mod@env`])
 //! 3. the profile database (`youtube_config`), written by the settings UI
 //!
 //! Later layers win field by field ([`YoutubeConfigLayer::merge`]), the same
@@ -278,7 +278,7 @@ impl YoutubeConfigLayer {
         *self == Self::default()
     }
 
-    /// Reads a layer from environment variables (see [`env`]), looking each
+    /// Reads a layer from environment variables (see [`mod@env`]), looking each
     /// one up with `var`. Empty or blank values count as unset.
     ///
     /// # Errors

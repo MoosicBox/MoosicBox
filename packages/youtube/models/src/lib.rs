@@ -14,6 +14,10 @@
 //! * [`innertube`] - Videos, channels, and playlists as the `InnerTube` client
 //!   reads them (search results, channel tabs, playlists, watch pages, and
 //!   player metadata)
+//! * [`extract`] - What a stream extractor resolves a video into: its
+//!   formats ([`extract::ExtractedFormat`], each a
+//!   `moosicbox_media_models::StreamFormat`), when their URLs expire, and
+//!   the extractor's status
 //!
 //! # Features
 //!
@@ -25,6 +29,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod extract;
 pub mod innertube;
 pub mod ytdlp;
 

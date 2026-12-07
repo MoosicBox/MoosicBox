@@ -12824,6 +12824,7 @@ name = "moosicbox_youtube_models"
 version = "0.5.0"
 dependencies = [
  "moosicbox_date_utils",
+ "moosicbox_media_models",
  "moosicbox_video_models",
  "pretty_assertions",
  "serde",

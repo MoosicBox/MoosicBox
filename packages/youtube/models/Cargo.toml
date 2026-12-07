@@ -16,6 +16,7 @@ tests    = false
 
 [dependencies]
 moosicbox_date_utils   = { workspace = true, features = ["chrono"] }
+moosicbox_media_models = { workspace = true }
 moosicbox_video_models = { workspace = true }
 
 # API Dependencies
@@ -34,7 +35,12 @@ default = ["openapi"]
 
 fail-on-warnings = [
     "moosicbox_date_utils/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_video_models/fail-on-warnings",
 ]
 
-openapi = ["dep:utoipa", "moosicbox_video_models/openapi"]
+openapi = [
+    "dep:utoipa",
+    "moosicbox_media_models/openapi",
+    "moosicbox_video_models/openapi",
+]
