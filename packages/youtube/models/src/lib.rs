@@ -36,6 +36,7 @@
 pub mod auth;
 pub mod config;
 pub mod extract;
+pub mod health;
 pub mod innertube;
 pub mod oauth;
 pub mod status;

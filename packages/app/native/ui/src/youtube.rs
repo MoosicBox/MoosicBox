@@ -658,6 +658,7 @@ mod tests {
             sign_in: mode.sign_in_method(),
             experimental: mode.is_experimental(),
             credentials_encrypted: true,
+            health: moosicbox_youtube_models::health::AuthHealth::Ok,
         }
     }
 

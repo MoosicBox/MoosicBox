@@ -11,6 +11,7 @@ use crate::{
     auth::{AuthMode, BrowserCookies, CookieSource, OAuthTokens, PoTokenConfig, SignInMethod},
     config::YoutubeConfig,
     extract::ExtractorStatus,
+    health::AuthHealth,
     ytdlp::{ManagedInstall, YtDlpProvisioning},
 };
 
@@ -132,6 +133,10 @@ pub struct AuthStatus {
     /// Whether stored cookies and tokens are encrypted at rest (the server
     /// has a secret key)
     pub credentials_encrypted: bool,
+    /// Whether the sign-in still works (`OK` from servers that don't report
+    /// it)
+    #[serde(default)]
+    pub health: AuthHealth,
 }
 
 impl AuthStatus {
@@ -154,7 +159,15 @@ impl AuthStatus {
             sign_in: config.auth_mode.sign_in_method(),
             experimental: config.auth_mode.is_experimental(),
             credentials_encrypted,
+            health: AuthHealth::Ok,
         }
+    }
+
+    /// This status with the sign-in's `health`.
+    #[must_use]
+    pub const fn with_health(mut self, health: AuthHealth) -> Self {
+        self.health = health;
+        self
     }
 }
 
@@ -261,6 +274,7 @@ mod tests {
                 sign_in: SignInMethod::Secret,
                 experimental: false,
                 credentials_encrypted: true,
+                health: AuthHealth::Ok,
             }
         );
         let json = serde_json::to_string(&status).unwrap();
@@ -276,9 +290,31 @@ mod tests {
                 "signIn": "SECRET",
                 "experimental": false,
                 "credentialsEncrypted": true,
+                "health": {"state": "OK"},
             })
         );
         assert_eq!(serde_json::from_str::<AuthStatus>(&json).unwrap(), status);
+    }
+
+    #[test]
+    fn auth_status_carries_health_and_reads_servers_without_it() {
+        let broken = AuthHealth::NeedsReconnect {
+            reason: crate::health::ReconnectReason::SignedOut,
+            since: 7,
+        };
+        let status = AuthStatus::new(&YoutubeConfig::default(), None, 0, true).with_health(broken);
+        assert_eq!(status.health, broken);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["health"],
+            serde_json::json!({"state": "NEEDS_RECONNECT", "reason": "SIGNED_OUT", "since": 7})
+        );
+
+        let mut older = serde_json::to_value(&status).unwrap();
+        older.as_object_mut().unwrap().remove("health");
+        assert_eq!(
+            serde_json::from_value::<AuthStatus>(older).unwrap().health,
+            AuthHealth::Ok
+        );
     }
 
     #[test]
