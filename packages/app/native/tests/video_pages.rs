@@ -157,10 +157,18 @@ static ROUTER: LazyLock<hyperchad::router::Router> = LazyLock::new(|| {
     moosicbox_app_native::init()
 });
 
-/// Runs `test` with the app's router on a runtime of its own.
+/// The runtime every test runs on, one at a time: the app's HTTP client
+/// keeps its connections, which only live as long as the runtime that opened
+/// them.
+static RUNTIME: LazyLock<Mutex<switchy::unsync::runtime::Runtime>> =
+    LazyLock::new(|| Mutex::new(switchy::unsync::runtime::Builder::new().build().unwrap()));
+
+/// Runs `test` with the app's router on the tests' runtime.
 fn run<F: Future<Output = ()>>(test: impl FnOnce(&'static hyperchad::router::Router) -> F) {
     let router = &*ROUTER;
-    let runtime = switchy::unsync::runtime::Builder::new().build().unwrap();
+    let runtime = RUNTIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     runtime.block_on(test(router));
 }
 
