@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 7 complete; Phase 8
+**Current Status:** 🟡 **In Progress** - Phases 0 through 8 complete; Phase 9
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~56% complete
+**Completion Estimate:** ~64% complete
 
 ## Status Legend
 
@@ -1203,14 +1203,117 @@ the cached URL until it is stale).
       holds the write descriptor. It passes on rerun; this phase doesn't
       touch it.
 
-## Phase 8: Server and App Wiring 🔴 **NOT STARTED**
+## Phase 8: Server and App Wiring ✅ **COMPLETE**
 
-- [ ] Features `youtube` and `youtube-api` in server, moosicbox,
+- [x] Features `youtube` and `youtube-api` in server, moosicbox,
       app/native(+bundled), app/state, and app/tauri. Add them to
       `all-sources`.
-- [ ] Registration, `MediaApis` insert in `profiles_event.rs`, the `/youtube`
+    - PROOF: `packages/server/Cargo.toml`: `moosicbox_youtube` (`video-api`,
+      `ytdlp`) and `moosicbox_video_api` optional deps, `youtube`
+      (`moosicbox_config/youtube`, the media API's `auth-poll` and
+      `auth-secret` forms) in `all-sources`, `youtube-api`
+      (`moosicbox_youtube?/api`) in `app-apis`, `moosicbox_youtube?/openapi`
+      in `openapi`, both in `fail-on-warnings`; `tempfile` dev-dependency.
+    - PROOF: `packages/moosicbox/Cargo.toml` (`youtube`, `youtube-api`,
+      `all-sources`; `pub use moosicbox_youtube as youtube` in
+      `src/lib.rs`), `packages/app/native/Cargo.toml` (`youtube`:
+      bundled, state, `auth-poll`, `auth-secret`),
+      `packages/app/native/bundled/Cargo.toml` (`youtube` →
+      `moosicbox_server/youtube`), `packages/app/state/Cargo.toml`,
+      `packages/app/tauri/src-tauri/Cargo.toml`, each with `youtube` in
+      `all-sources`. READMEs: `packages/server`, `packages/moosicbox`,
+      `packages/config`, `packages/app/native/bundled`, `packages/app/state`,
+      `packages/app/tauri/src-tauri`, `packages/README.md`.
+    - Deviation: `youtube-api` is in server and moosicbox only. The route
+      features of the other sources (`tidal-api`, `qobuz-api`, and the
+      removed `yt-api`) were server-only too: the bundled app serves the
+      server's `app-apis`, which includes `youtube-api`, and the app crates
+      have no routes of their own to gate.
+- [x] Registration, `MediaApis` insert in `profiles_event.rs`, the `/youtube`
       scope, OpenAPI
-- [ ] Config-file credentials support (`config/src/file.rs`)
+    - PROOF: `packages/youtube/src/profiles.rs` (new):
+      `YoutubeProfiles` holds the provisioner, one `YoutubeAuths`, and one
+      `YoutubeVideoApis`. `add`/`add_with` sign the profile in with its
+      config-file layer (`YoutubeAuths::open`, new in `auth/mod.rs`), build
+      its `StreamCache` over `ProfileYtDlpExtractor` and its
+      `YoutubeVideoApi`, register it (stopping a replaced one), and start
+      its periodic sync; `remove` stops and forgets it; `apply_provisioning`
+      applies every profile's provisioning, reports failures per profile,
+      and stops the updaters no profile auto-updates (none when a profile's
+      settings can't be read), one run at a time; `for_data_dir` finds the
+      secret key (`secret_key`: `YOUTUBE_SECRET_KEY`, else
+      `SECRET_KEY_FILE` = `youtube/secret.key`) and roots managed binaries
+      at `DATA_SUBDIR`; `default_options` (now also what
+      `YoutubeApiState::new` uses); `api_state()`. A provisioner update
+      listener clears every provider's outdated flag.
+      `YoutubeVideoApis::all` is new in `provider/mod.rs`.
+    - PROOF: `packages/server/src/youtube.rs` (new): `init` (source
+      registration, `for_data_dir` on the app's data directory; a simulated
+      server uses `YOUTUBE_SECRET_KEY` or a key made for the run),
+      `profile_file_layer`, and `apply_provisioning` (spawned, logging
+      failures). `packages/server/src/lib.rs`: `youtube::init` at startup,
+      passed to `profiles_event::init`; with `youtube-api` the `/youtube`
+      scope with `YoutubeProfiles::api_state()` as `web::Data`.
+      `packages/server/src/events/profiles_event.rs`: `add_profile` puts the
+      provider into `MediaApis` as a video API (`.cached()`),
+      `remove_profile` removes it, and each profile change applies the
+      provisioning; `AddProfileError::{ConfigFile, Youtube}`.
+      `packages/server/src/api/openapi.rs` nests `/youtube`.
+      `packages/app/native/src/lib.rs` `register_api_sources` registers
+      `Youtube` (with `youtube` or `bmux`).
+    - PROOF (routes): `packages/youtube/src/api.rs`: the status and
+      provisioning routes take the profile (`ProfileName`) and use its
+      sign-in's config-file layer, and report (and clear) the outdated flag
+      of the profile provider's stream cache besides the state's own.
+    - PROOF (tests): `packages/youtube/tests/youtube_api.rs`
+      `the_routes_share_each_profiles_settings_sign_in_and_provider` (the
+      profile's config file drives the status and provisioning, the
+      provider's outdated cache shows in the status and setting the
+      provisioning clears it, a route sign-in signs the provider in, the
+      sync routes find it, re-adding replaces and stops the old one,
+      removing stops it), `provisioning_is_applied_for_every_profile_and_unused_updaters_stop`
+      (a managed install per profile, an orphaned updater stopped, a new
+      binary clearing the outdated flag, a failing install reported, an
+      unreadable profile keeping every updater), and
+      `the_server_setup_finds_its_secret_key` (key file made and reused, the
+      variable winning, invalid keys refused, no key);
+      `packages/youtube/tests/youtube_auth.rs`
+      `a_profiles_config_file_settings_go_over_the_shared_ones`;
+      `packages/server/src/youtube.rs` (2 tests: the key file in the data
+      directory, a broken key file failing the setup).
+    - PROOF (live): a debug server (`HOME` in a scratch directory, a
+      profile config file with `services.youtube` naming a missing yt-dlp)
+      answered `GET /youtube/status` with that program (and
+      `credentialsEncrypted: true`), `GET /youtube/sync`, listed `Youtube`
+      in `GET /media-api` with its cookies form and settings, nested the 9
+      `/youtube` paths in `/openapi/api-docs/openapi.json`, and
+      `GET /media-api/search?apiSource=Youtube` returned live InnerTube
+      results.
+    - Deviation (with Phase 7's note): the server doesn't call
+      `with_stream_cache`. Each profile has its own stream cache, so the
+      routes find the profile's through `YoutubeVideoApis` instead;
+      `with_stream_cache` stays for a state without providers.
+    - Added (security): `LocalRequest` (`packages/youtube/src/api.rs`) also
+      refuses requests relayed by the tunnel (its `User-Agent` or the
+      internal auth header) or a reverse proxy (`Forwarded`,
+      `X-Forwarded-For`, `X-Real-IP`). Wired into the server, tunnel
+      requests reach it from `127.0.0.1`, which made a remote client look
+      local to `PUT /youtube/auth/browser-cookies`. Covered in
+      `browser_cookies_are_only_set_from_the_servers_machine`.
+- [x] Config-file credentials support (`config/src/file.rs`)
+    - PROOF: `packages/config/Cargo.toml` feature `youtube`
+      (`moosicbox_youtube_models`, implies `file`);
+      `packages/config/src/file.rs` `ServiceCredentials::youtube`
+      (`YoutubeConfigLayer`) and `ProfileConfig::youtube()`; tests
+      `test_load_profile_config_with_youtube_settings`,
+      `test_profile_config_youtube_settings_are_optional`,
+      `test_profile_config_invalid_youtube_settings_are_an_error`. The server
+      reads it per profile (`load_profile_config`) and passes it to
+      `YoutubeProfiles::add`.
+    - Deviation: the layer is per profile (`services` lives in the
+      profile's config file), not one server-wide layer in the shared
+      `AuthOptions`: `YoutubeAuths::open` merges it over the shared
+      options' layer, field by field, and the routes read each profile's.
 
 Note (from Phase 6): the server gives the `YouTube` provider its secret key
 (`SecretKey::from_env()`, else `SecretKey::load_or_create` on a key file in
@@ -1220,12 +1323,49 @@ its config directory) in the shared `AuthOptions`
 providers and to `YoutubeApiState::with_auths`. `YoutubeApiState`'s own
 `with_secret_key`/`with_file_layer` start a fresh registry, so calling them
 after `with_auths` would split the routes' sign-ins from the providers'.
+(Done through `YoutubeProfiles`, whose `api_state()` shares its registry.)
+
+Notes for Phase 9: a profile's provider is
+`YoutubeProfiles::video_apis().get(profile)` (the server's `YoutubeProfiles`
+is built in `moosicbox_server::run` and lives in `profiles_event`'s handler
+and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
 
 #### Phase 8 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] clippier feature matrix passes
+- [x] `cargo fmt`
+      `cargo fmt --all -- --check` is clean.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      The whole workspace (default features) finishes clean.
+- [x] clippier feature matrix passes
+      Each feature `clippier features` lists, alone, as CI's run-matrix runs
+      it (`cargo clippy --all-targets --no-default-features --features
+      fail-on-warnings,<feature>`; `default` with defaults):
+      `moosicbox_youtube` (7), `moosicbox_youtube_models` (3),
+      `moosicbox_config` (7), `moosicbox_app_state` (11) all pass;
+      `moosicbox_app_native_bundled` (`default`, `all-sources`, `qobuz`,
+      `tidal`, `youtube`, `tunnel`), `moosicbox_server` (`default`,
+      `fail-on-warnings`, `youtube`, `youtube-api`, `all-sources`,
+      `app-apis`, `all-apis`, `openapi`, `slim`, `simulator`, `qobuz`,
+      `tidal`, `media-api-api`, `library`, `scan`), `moosicbox_app_native`
+      and `moosicbox_app` (`youtube`, `all-sources`, `default`, and
+      `bundled` for the native app), and `moosicbox` (`default`, `youtube`,
+      `youtube-api`, `tidal`, `scan`) pass. Also the youtube crate's
+      combinations (`db`, `video-api`, `video-api,ytdlp`, `ytdlp,db`,
+      `api`, `api,openapi`), `moosicbox_config` `youtube,api`, server
+      `youtube,youtube-api,openapi`, `youtube,sqlite-sqlx`,
+      `youtube,media-api-api`, `slim,youtube`, and
+      `moosicbox_server_simulator`.
+    - Pre-existing, unrelated: `moosicbox` with `qobuz` (and so
+      `all-sources`) alone fails in `moosicbox_qobuz` without its `db`
+      feature (`sign_in_auth`'s `?` on `UsernamePasswordAuth::build`, from
+      the shared `api_auth` extraction); it fails the same way before this
+      phase. A short `moosicbox_server_simulator` run panics in its client
+      (`tokio::time` outside a tokio runtime in the health checker or fault
+      injector), before this phase too.
+    - Tests: `moosicbox_youtube` (129 unit; `youtube_api` 12,
+      `youtube_auth` 16, and the other suites unchanged and passing),
+      `moosicbox_config` (47 + 3 youtube), `moosicbox_server --lib` (24),
+      `moosicbox_app_native --lib` (61).
 
 ## Phase 9: Playback Through the Server 🔴 **NOT STARTED**
 

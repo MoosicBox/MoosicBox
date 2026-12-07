@@ -88,12 +88,18 @@ packages/youtube/          moosicbox_youtube
   src/auth/oauth.rs        OAuthClient: the TV device flow (device code, token poll, refresh) over Transport
   src/auth/browser.rs      (feature `ytdlp`) export_browser_cookies / YtDlpCookieExporter: yt-dlp
                            `--cookies-from-browser B --cookies FILE` without a URL
+  src/profiles.rs          (features `video-api` + `ytdlp`) YoutubeProfiles: a server's provisioner, YoutubeAuths,
+                           and YoutubeVideoApis; per profile add (sign-in with its config-file layer, StreamCache
+                           over ProfileYtDlpExtractor, provider, periodic sync) and remove; apply_provisioning
+                           (each profile's yt-dlp in place, unused updaters stopped); for_data_dir (secret key
+                           and managed root); api_state for the /youtube routes
   src/secrets.rs           (feature `db`) SecretKey (YOUTUBE_SECRET_KEY or a key file), seal/open
                            (XChaCha20-Poly1305, column name as associated data)
   src/db/                  youtube_config persistence (credentials sealed with the key)
   src/api.rs               /youtube/* actix routes: status, provisioning (get/set/clear/update) (Phase 5);
                            auth (get, mode, cookie upload, browser cookies, PO token, sign-out) (Phase 6);
-                           sync (get status, sync now) (Phase 7)
+                           sync (get status, sync now) (Phase 7); LocalRequest (Phase 8: loopback and not
+                           relayed by the tunnel or a reverse proxy)
 ```
 
 ### StreamExtractor
@@ -224,7 +230,10 @@ at a time); a revoked refresh token (`invalid_grant`) is forgotten and the
 sign-in is `Expired`. Browser cookies are checked against yt-dlp's
 `SUPPORTED_BROWSERS`/`SUPPORTED_KEYRINGS` and exported once before they are
 saved; the `/youtube/auth/browser-cookies` route only takes requests from a
-loopback peer unless the server allows remote ones. Cookie sources set by the
+loopback peer that weren't relayed (no tunnel `User-Agent`, internal auth
+header, or reverse-proxy `Forwarded`/`X-Forwarded-For`/`X-Real-IP` header:
+the tunnel reaches the server from `127.0.0.1`) unless the server allows
+remote ones. Cookie sources set by the
 config file or the environment are the operator's and always apply.
 
 PO token: `None | Static(String) | ProviderUrl(Url)` (a bgutil-style HTTP
@@ -271,8 +280,10 @@ youtube_id)` holds what the last account sync brought into the library, by kind
 `moosicbox_youtube_models::config` (built in Phase 2):
 
 - `YoutubeConfigLayer`: every setting optional. Three layers, later ones
-  winning field by field: the config file (`services.youtube`, camelCase JSON,
-  wired in Phase 8), the environment (`YOUTUBE_*`, listed in `config::env`),
+  winning field by field: the config file (`services.youtube` in the
+  profile's `config.json5`, camelCase JSON, read by `moosicbox_config` with
+  its `youtube` feature; `YoutubeAuths::open` puts it over the shared
+  options' layer), the environment (`YOUTUBE_*`, listed in `config::env`),
   and the profile database (the settings columns of `youtube_config`, `NULL` =
   unset). This is the Tidal provider's order for its playback client: the
   environment is a server-wide default, a profile's own setting wins.
@@ -318,11 +329,28 @@ youtube_id)` holds what the last account sync brought into the library, by kind
 
 ### Server and app wiring
 
-- Features: `youtube`, `youtube-api`, plus inclusion in `all-sources`, in
-  server, moosicbox, app/native(+bundled), app/state, and app/tauri.
-  The `yt*` features are removed.
-- Registration: server `lib.rs`, `profiles_event.rs` (into `MediaApis` as a
-  video API), the `/youtube` scope, OpenAPI, and native client registration
+- Features: `youtube` (in `all-sources`) in server, moosicbox,
+  app/native(+bundled), app/state, and app/tauri; `youtube-api` (the
+  `/youtube` routes) in server (in `app-apis`, which the bundled app uses)
+  and moosicbox, like `tidal-api`/`qobuz-api`. The `yt*` features are
+  removed.
+- Startup (server `src/youtube.rs`): `YoutubeProfiles::for_data_dir` on the
+  app's data directory (`~/.local/moosicbox/<app>`): the secret key is
+  `YOUTUBE_SECRET_KEY`, else `youtube/secret.key` there (made `0600`), and
+  managed yt-dlp goes under `youtube/yt-dlp`. A simulated server uses the
+  variable or a key made for the run, and writes nothing.
+- Per profile (`profiles_event.rs`): `YoutubeProfiles::add` with the
+  profile config file's `services.youtube` (a malformed file fails the
+  profile, as a malformed global config fails the server), the provider
+  (`.cached()`) into `MediaApis` as a video API, and its periodic sync;
+  removing a profile removes it (stopping the sync). After each profile
+  change, `apply_provisioning` runs in the background.
+- The `/youtube` scope gets `YoutubeProfiles::api_state()` (the same
+  sign-ins and providers); the status reports the profile provider's
+  stream cache's outdated flag, and a new binary clears every provider's.
+  OpenAPI nests `/youtube`.
+- The native app registers the `Youtube` source, and its `youtube` feature
+  turns on the secret and poll sign-in forms.
 
 ## Testing Strategy
 
