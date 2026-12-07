@@ -763,8 +763,14 @@ impl PlaybackHandler {
 
     /// Initializes the playback handler from a database session.
     ///
-    /// This updates the playback state to match the provided session from the database,
-    /// applying any initialization updates specified in the `UpdateSession` parameter.
+    /// This updates the playback state to match the provided session from the database
+    /// (its queue, position, progress, and volume), applying the position, seek, and
+    /// volume of the `UpdateSession` it's made for. It is left not playing, whatever the
+    /// session or the update say: a new handler plays nothing yet, and the update it's
+    /// made for, applied next, starts it. Seeded as playing, that update would find
+    /// nothing to start (a server's player made for a session restored after a restart,
+    /// or for its first play). The session's progress is kept only while the update
+    /// stays on the session's item.
     ///
     /// # Errors
     ///
@@ -792,9 +798,14 @@ impl PlaybackHandler {
                 false,
                 None,
                 None,
-                init.playing.or(Some(session.playing)),
+                Some(false),
                 init.position.or(session.position),
-                init.seek,
+                init.seek.or_else(|| {
+                    init.position
+                        .is_none_or(|position| Some(position) == session.position)
+                        .then_some(session.seek)
+                        .flatten()
+                }),
                 init.volume.or(session.volume),
                 Some(session.playlist.items.into_iter().map(Into::into).collect()),
                 None,
@@ -3559,6 +3570,166 @@ mod tests {
             assert_eq!(playback.position, 0);
             assert!(playback.playing);
         }
+    }
+
+    /// A player that records where each play starts.
+    #[derive(Debug)]
+    struct PlaysRecorder {
+        plays: Arc<std::sync::Mutex<Vec<Option<f64>>>>,
+    }
+
+    #[async_trait]
+    impl Player for PlaysRecorder {
+        async fn trigger_play(&self, seek: Option<f64>) -> Result<(), PlayerError> {
+            self.plays.lock().unwrap().push(seek);
+            std::future::pending().await
+        }
+        async fn trigger_stop(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_pause(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_resume(&self) -> Result<(), PlayerError> {
+            // Nothing was playing to resume
+            Err(PlayerError::NoPlayersPlaying)
+        }
+        fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError> {
+            Ok(ApiPlaybackStatus {
+                active_playbacks: None,
+            })
+        }
+        fn get_source(&self) -> &PlayerSource {
+            &PlayerSource::Local
+        }
+    }
+
+    /// A server's player made for `session` and `update` (as the server makes one for a
+    /// session it has no player for yet), with `update` applied after.
+    async fn server_player_for(
+        session: moosicbox_session::models::Session,
+        update: &UpdateSession,
+    ) -> (PlaybackHandler, Arc<std::sync::Mutex<Vec<Option<f64>>>>) {
+        let plays = Arc::new(std::sync::Mutex::new(vec![]));
+        let mut handler = PlaybackHandler::new(PlaysRecorder {
+            plays: Arc::clone(&plays),
+        });
+        handler
+            .init_from_session("master".to_string(), session, update)
+            .await
+            .unwrap();
+        handler
+            .update_playback(
+                true,
+                update.play,
+                update.stop,
+                update.playing,
+                update.position,
+                update.seek,
+                update.volume,
+                None,
+                None,
+                update.media_quality,
+                Some(update.session_id),
+                Some(update.profile.clone()),
+                Some(update.playback_target.clone()),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if !plays.lock().unwrap().is_empty() {
+                break;
+            }
+            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        (handler, plays)
+    }
+
+    fn stored_session(playing: bool) -> moosicbox_session::models::Session {
+        moosicbox_session::models::Session {
+            id: 6,
+            playing,
+            position: Some(1),
+            seek: Some(42.0),
+            playlist: moosicbox_session::models::SessionPlaylist {
+                id: 9,
+                items: vec![create_test_track(1), test_video("abc")]
+                    .into_iter()
+                    .map(ApiMediaItem::from)
+                    .collect(),
+            },
+            ..moosicbox_session::models::Session::default()
+        }
+    }
+
+    fn session_update() -> UpdateSession {
+        UpdateSession {
+            session_id: 6,
+            profile: "master".to_string(),
+            playback_target: PlaybackTarget::AudioZone { audio_zone_id: 1 },
+            ..UpdateSession::default()
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_server_player_made_for_playing_a_restored_session_plays_it_where_it_was() {
+        // The session was playing when the server stopped, and the stored session says
+        // so: playing it again resumes the video where it was
+        let update = UpdateSession {
+            playing: Some(true),
+            ..session_update()
+        };
+        let (handler, plays) = server_player_for(stored_session(true), &update).await;
+
+        assert_eq!(*plays.lock().unwrap(), vec![Some(42.0)]);
+        let playback = handler.playback.read().unwrap().clone().unwrap();
+        assert!(playback.playing);
+        assert_eq!(playback.current_item(), Some(&test_video("abc")));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_server_player_made_for_a_play_starts_playing() {
+        // Its first play (the client's update already stored as playing)
+        let update = UpdateSession {
+            play: Some(true),
+            playing: Some(true),
+            position: Some(0),
+            seek: Some(5.0),
+            ..session_update()
+        };
+        let (handler, plays) = server_player_for(stored_session(true), &update).await;
+
+        assert_eq!(*plays.lock().unwrap(), vec![Some(5.0)]);
+        let playback = handler.playback.read().unwrap().clone().unwrap();
+        assert!(playback.playing);
+        assert_eq!(playback.current_item(), Some(&create_test_track(1)));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_server_player_made_for_another_update_plays_nothing() {
+        // A volume change starts nothing, and a skip to another item doesn't carry the
+        // stored item's progress
+        let update = UpdateSession {
+            volume: Some(0.5),
+            position: Some(0),
+            ..session_update()
+        };
+        let (handler, plays) = server_player_for(stored_session(true), &update).await;
+
+        assert!(plays.lock().unwrap().is_empty());
+        let playback = handler.playback.read().unwrap().clone().unwrap();
+        assert!(!playback.playing);
+        assert_eq!(playback.position, 0);
+        assert!(
+            playback.progress.abs() < f64::EPSILON,
+            "{}",
+            playback.progress
+        );
     }
 
     fn tube() -> ApiSource {
