@@ -281,6 +281,16 @@ pub enum StrippedApiDownloadItem {
         /// Album identifier for locating artist
         album_id: Id,
     },
+    /// A video's audio download
+    #[serde(rename_all = "camelCase")]
+    Video {
+        /// Video identifier
+        video_id: Id,
+        /// Download source
+        source: DownloadApiSource,
+        /// Audio quality
+        quality: AudioQualityTier,
+    },
 }
 
 /// Download item for HTTP API responses.
@@ -342,6 +352,24 @@ pub enum ApiDownloadItem {
         /// Whether artwork is available
         contains_cover: bool,
     },
+    /// A video's audio download
+    #[serde(rename_all = "camelCase")]
+    Video {
+        /// Download source
+        source: DownloadApiSource,
+        /// Video identifier
+        video_id: Id,
+        /// Audio quality
+        quality: AudioQualityTier,
+        /// The video's channel's identifier
+        channel_id: Option<Id>,
+        /// The video's channel's name
+        channel: Option<String>,
+        /// The video's title
+        title: String,
+        /// Whether the video has a thumbnail
+        contains_cover: bool,
+    },
 }
 
 impl From<DownloadItem> for ApiDownloadItem {
@@ -398,6 +426,23 @@ impl From<DownloadItem> for ApiDownloadItem {
                 title,
                 contains_cover,
             },
+            DownloadItem::Video {
+                source,
+                video_id,
+                quality,
+                channel_id,
+                channel,
+                title,
+                contains_cover,
+            } => Self::Video {
+                source,
+                video_id,
+                quality,
+                channel_id,
+                channel,
+                title,
+                contains_cover,
+            },
         }
     }
 }
@@ -417,6 +462,16 @@ impl From<DownloadItem> for StrippedApiDownloadItem {
             },
             DownloadItem::AlbumCover { album_id, .. } => Self::AlbumCover { album_id },
             DownloadItem::ArtistCover { album_id, .. } => Self::ArtistCover { album_id },
+            DownloadItem::Video {
+                video_id,
+                source,
+                quality,
+                ..
+            } => Self::Video {
+                video_id,
+                source,
+                quality,
+            },
         }
     }
 }
@@ -436,6 +491,11 @@ impl ToValueType<StrippedApiDownloadItem> for &serde_json::Value {
             },
             "ARTIST_COVER" => StrippedApiDownloadItem::ArtistCover {
                 album_id: self.to_value("album_id")?,
+            },
+            "VIDEO" => StrippedApiDownloadItem::Video {
+                video_id: self.to_value("video_id")?,
+                source: self.to_value("source")?,
+                quality: self.to_value("quality")?,
             },
             _ => {
                 return Err(ParseError::ConvertType(format!(
@@ -474,6 +534,15 @@ impl ToValueType<ApiDownloadItem> for &serde_json::Value {
                 source: self.to_value("source")?,
                 artist_id: self.to_value("artist_id")?,
                 album_id: self.to_value("album_id")?,
+                title: self.to_value("title")?,
+                contains_cover: self.to_value("contains_cover")?,
+            },
+            "VIDEO" => ApiDownloadItem::Video {
+                source: self.to_value("source")?,
+                video_id: self.to_value("video_id")?,
+                quality: self.to_value("quality")?,
+                channel_id: self.to_value("channel_id")?,
+                channel: self.to_value("channel")?,
                 title: self.to_value("title")?,
                 contains_cover: self.to_value("contains_cover")?,
             },

@@ -16,6 +16,7 @@ use crate::{
     albums::{album_cover_url, album_page_url},
     artists::artist_cover_url,
     formatting::format_size,
+    media::{channel_page_url, thumbnail_img},
     page,
     state::State,
     tab_link,
@@ -123,7 +124,8 @@ fn artist_cover_img(
 
 /// Renders a download task card with cover art, title, and progress information.
 ///
-/// Displays different information based on the download item type (track, album cover, or artist cover).
+/// Displays different information based on the download item type (track, album cover,
+/// artist cover, or video).
 #[allow(clippy::too_many_lines)]
 fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
     let item = &task.item;
@@ -170,6 +172,35 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                     div gap=5 {
                         div {
                             "Album (" (album_id.to_string()) ") cover - " (title) " - " (task.state.to_string())
+                            (task_button(task))
+                        }
+                        div {
+                            (task.file_path)
+                        }
+                        div {
+                            @if task.state == ApiDownloadTaskState::Started {
+                                (download_task_progress(task))
+                            }
+                        }
+                    }
+                }
+                ApiDownloadItem::Video { source, video_id, channel_id, channel, title, .. } => {
+                    div {
+                        @if let Some(channel_id) = channel_id {
+                            anchor href=(channel_page_url(channel_id, &source.into())) {
+                                (thumbnail_img(None, cover_size))
+                            }
+                        } @else {
+                            (thumbnail_img(None, cover_size))
+                        }
+                    }
+                    div gap=5 {
+                        div {
+                            "Video (" (video_id.to_string()) ") - " (title)
+                            @if let Some(channel) = channel {
+                                " - " (channel)
+                            }
+                            " - " (task.state.to_string()) " - " (source.as_ref())
                             (task_button(task))
                         }
                         div {
@@ -313,4 +344,70 @@ pub fn downloads(
         state,
         &downloads_page_content(&connection.api_url, tasks, active_tab),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_downloader::{DownloadApiSource, api::models::ApiDownloadTask};
+    use moosicbox_music_models::{ApiSource, id::Id};
+
+    use super::*;
+
+    fn render(markup: &Containers) -> String {
+        markup.iter().map(ToString::to_string).collect()
+    }
+
+    fn video_task(channel: Option<(&str, &str)>) -> ApiDownloadTask {
+        ApiDownloadTask {
+            id: 4,
+            state: ApiDownloadTaskState::Started,
+            item: ApiDownloadItem::Video {
+                source: DownloadApiSource::Api(ApiSource::register(
+                    "DownloadsUiTube",
+                    "Downloads UI Tube",
+                )),
+                video_id: Id::from("dQw4w9WgXcQ"),
+                quality: moosicbox_downloader::AudioQualityTier::Highest,
+                channel_id: channel.map(|(id, _)| Id::from(id)),
+                channel: channel.map(|(_, name)| name.to_string()),
+                title: "Never Gonna Give You Up".to_string(),
+                contains_cover: true,
+            },
+            file_path: "/downloads/Rick_Astley/Never_Gonna_Give_You_Up_dQw4w9WgXcQ.opus"
+                .to_string(),
+            progress: 50.0,
+            bytes: 1024 * 1024,
+            total_bytes: Some(2 * 1024 * 1024),
+            speed: None,
+        }
+    }
+
+    #[test_log::test]
+    fn a_video_download_shows_its_title_channel_file_and_progress() {
+        let html = render(&download_task(
+            "http://host",
+            &video_task(Some(("UC1", "Rick Astley"))),
+        ));
+        assert!(
+            html.contains("Video (dQw4w9WgXcQ) - Never Gonna Give You Up - Rick Astley - started"),
+            "{html}"
+        );
+        assert!(
+            html.contains("/downloads/Rick_Astley/Never_Gonna_Give_You_Up_dQw4w9WgXcQ.opus"),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"href="/channels?channelId=UC1&amp;source=DownloadsUiTube""#),
+            "{html}"
+        );
+        assert!(html.contains(&download_progress_id(4)), "{html}");
+
+        // Without a channel, there's nothing to link to.
+        let html = render(&download_task("http://host", &video_task(None)));
+        assert!(
+            html.contains("Video (dQw4w9WgXcQ) - Never Gonna Give You Up - started"),
+            "{html}"
+        );
+        assert!(!html.contains("/channels?"), "{html}");
+    }
 }

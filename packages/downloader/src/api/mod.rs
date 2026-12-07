@@ -142,7 +142,11 @@ pub struct DownloadQuery {
     download_album_cover: Option<bool>,
     /// Whether to download artist cover
     download_artist_cover: Option<bool>,
-    /// Audio quality for tracks
+    /// Single video ID to download the audio of
+    video_id: Option<String>,
+    /// Multiple video IDs to download the audio of (comma-separated)
+    video_ids: Option<String>,
+    /// Audio quality for tracks and videos
     quality: Option<AudioQualityTier>,
     /// API source identifier
     source: String,
@@ -153,7 +157,15 @@ pub struct DownloadQuery {
 impl From<DownloadError> for actix_web::Error {
     fn from(err: DownloadError) -> Self {
         log::error!("{err:?}");
-        ErrorInternalServerError(err.to_string())
+        match err {
+            DownloadError::VideoApiNotFound(_) | DownloadError::InvalidVideoSource => {
+                ErrorBadRequest(err.to_string())
+            }
+            DownloadError::GetCreateDownloadTasks(GetCreateDownloadTasksError::NotFound) => {
+                ErrorNotFound(err.to_string())
+            }
+            _ => ErrorInternalServerError(err.to_string()),
+        }
     }
 }
 
@@ -162,7 +174,7 @@ impl From<DownloadError> for actix_web::Error {
         tags = ["Downloader"],
         post,
         path = "/download",
-        description = "Queue the specified tracks or albums to be downloaded",
+        description = "Queue the specified tracks, albums, or videos to be downloaded. A video's audio is downloaded (Opus as an `.opus` file, AAC as an `.m4a` file), tagged, and linked to the library's video",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("locationId" = Option<u64>, Query, description = "The download location to save the files to"),
@@ -172,7 +184,9 @@ impl From<DownloadError> for actix_web::Error {
             ("albumIds" = Option<String>, Query, description = "A comma-separated list of albumIds to download"),
             ("downloadAlbumCover" = Option<bool>, Query, description = "Whether or not to download the album cover, if available. Defaults to the downloader settings"),
             ("downloadArtistCover" = Option<bool>, Query, description = "Whether or not to download the artist cover, if available. Defaults to the downloader settings"),
-            ("quality" = Option<AudioQualityTier>, Query, description = "The track audio quality to download the tracks at"),
+            ("videoId" = Option<String>, Query, description = "A videoId to download the audio of"),
+            ("videoIds" = Option<String>, Query, description = "A comma-separated list of videoIds to download the audio of"),
+            ("quality" = Option<AudioQualityTier>, Query, description = "The audio quality to download the tracks and videos at"),
             ("source" = String, Query, description = "The API source to download the track from"),
             ("url" = Option<String>, Query, description = "The MoosicBox URL to download the audio from"),
         ),
@@ -181,27 +195,31 @@ impl From<DownloadError> for actix_web::Error {
                 status = 200,
                 description = "The download has successfully started",
                 body = Value,
-            )
+            ),
+            (status = 400, description = "Videos asked of a MoosicBox server or a source without videos"),
+            (status = 404, description = "An item to download was not found"),
         )
     )
 )]
 #[route("/download", method = "POST")]
 #[allow(clippy::future_not_send)]
-/// Queues track, album, and cover download tasks from request query parameters.
+/// Queues track, album, cover, and video download tasks from request query parameters.
 ///
 /// # Errors
 ///
 /// * If the download location cannot be resolved from the database
-/// * If any provided `trackId`, `trackIds`, `albumId`, or `albumIds` values cannot be parsed
+/// * If any provided `trackId`, `trackIds`, `albumId`, `albumIds`, `videoId`, or
+///   `videoIds` values cannot be parsed
 /// * If a `MOOSIC_BOX` source is selected without a `url` parameter
-/// * If the source cannot be resolved to a known API
+/// * If the source cannot be resolved to a known API, or videos are asked of a
+///   `MOOSIC_BOX` source or a source without videos
+/// * If an item to download isn't found
 /// * If creating and enqueueing download tasks fails
 pub async fn download_endpoint(
     query: web::Query<DownloadQuery>,
     db: LibraryDatabase,
     media_apis: MediaApis,
 ) -> Result<Json<Value>> {
-    let music_apis = media_apis.music_apis();
     let download_path = get_download_path(&db, query.location_id).await?;
 
     let api_source = match query.source.as_str() {
@@ -233,6 +251,28 @@ pub async fn download_endpoint(
         None
     };
 
+    // Video ids are opaque strings (a YouTube id may hold a `-`), so they're listed but
+    // never ranges.
+    let video_id = if let Some(video_id) = &query.video_id {
+        Some(Id::try_from_str(video_id, &api_source).map_err(ErrorBadRequest)?)
+    } else {
+        None
+    };
+
+    let video_ids = if let Some(video_ids) = &query.video_ids {
+        Some(
+            video_ids
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(|id| Id::try_from_str(id, &api_source))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ErrorBadRequest)?,
+        )
+    } else {
+        None
+    };
+
     let source = match query.source.as_str() {
         "MoosicBox" | "MOOSIC_BOX" => DownloadApiSource::MoosicBox(
             query
@@ -254,7 +294,9 @@ pub async fn download_endpoint(
         track_id={track_id:?} \
         track_ids={track_ids:?} \
         album_id={album_id:?} \
-        album_ids={album_ids:?}\
+        album_ids={album_ids:?} \
+        video_id={video_id:?} \
+        video_ids={video_ids:?}\
         ",
         download_path = download_path.display(),
     );
@@ -267,11 +309,13 @@ pub async fn download_endpoint(
         album_ids,
         download_album_cover: query.download_album_cover,
         download_artist_cover: query.download_artist_cover,
+        video_id,
+        video_ids,
         quality,
         source,
     };
 
-    download(request, db, music_apis).await?;
+    download(request, db, media_apis).await?;
 
     Ok(Json(serde_json::json!({"success": true})))
 }
@@ -315,7 +359,6 @@ pub async fn retry_download_endpoint(
     db: LibraryDatabase,
     media_apis: MediaApis,
 ) -> Result<Json<Value>> {
-    let music_apis = media_apis.music_apis();
     let tasks = get_download_tasks(&db)
         .await
         .map_err(ErrorInternalServerError)?;
@@ -326,7 +369,7 @@ pub async fn retry_download_endpoint(
 
     let mut download_queue = DownloadQueue::new()
         .with_database(db.clone())
-        .with_downloader(Box::new(MoosicboxDownloader::new(db, music_apis)));
+        .with_downloader(Box::new(MoosicboxDownloader::new(db, media_apis)));
     download_queue.add_tasks_to_queue(vec![task]).await;
     download_queue.process();
 
@@ -993,5 +1036,106 @@ mod tests {
         );
 
         PROFILES.remove(PROFILE);
+    }
+
+    #[actix_web::test]
+    async fn videos_are_queued_by_id_and_refused_from_where_they_cant_come() {
+        const PROFILE: &str = "queueing_videos";
+        let db = profile(PROFILE).await;
+        let tube = ApiSource::register("DownloaderApiTube", "Downloader API Tube");
+        let video = |id: &str| moosicbox_video_models::Video {
+            id: Id::from(id),
+            title: format!("Video {id}"),
+            channel: Some(moosicbox_video_models::ChannelRef {
+                id: Id::from("UC1"),
+                name: "A Channel".to_string(),
+            }),
+            api_source: tube.clone(),
+            ..Default::default()
+        };
+        moosicbox_media_api::profiles::PROFILES.upsert(
+            PROFILE.to_string(),
+            MediaApis::from_apis(
+                [],
+                [
+                    moosicbox_media_api::test_utils::FakeVideoApi::new(tube.clone())
+                        .with_videos(vec![video("a-1"), video("b_2"), video("c3")])
+                        .boxed(),
+                ],
+            ),
+        );
+        let downloads = tempfile::tempdir().unwrap();
+        let location = create_download_location(&db, downloads.path().to_str().unwrap())
+            .await
+            .unwrap();
+
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/downloader")))).await;
+        let download = |query: &str| {
+            test::TestRequest::post()
+                .uri(&format!(
+                    "/downloader/download?locationId={}&{query}",
+                    location.id
+                ))
+                .insert_header(("moosicbox-profile", PROFILE))
+                .to_request()
+        };
+
+        // A YouTube-style id holding a `-` is one id, not a range.
+        let response = test::call_service(
+            &app,
+            download("videoId=c3&videoIds=a-1,b_2&quality=LOW&source=DownloaderApiTube"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut tasks = get_download_tasks(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|task| (task.item, task.file_path))
+            .collect::<Vec<_>>();
+        tasks.sort_by(|a, b| a.1.cmp(&b.1));
+        let folder = downloads.path().join("A_Channel");
+        let expected = ["a-1", "b_2", "c3"]
+            .into_iter()
+            .map(|id| {
+                (
+                    DownloadItem::Video {
+                        source: DownloadApiSource::Api(tube.clone()),
+                        video_id: Id::from(id),
+                        quality: AudioQualityTier::Low,
+                        channel_id: Some(Id::from("UC1")),
+                        channel: Some("A Channel".to_string()),
+                        title: format!("Video {id}"),
+                        contains_cover: false,
+                    },
+                    folder
+                        .join(format!("Video_{0}_{0}.opus", id.replace('-', "_")))
+                        .to_str()
+                        .unwrap()
+                        .to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tasks, expected);
+
+        let response =
+            test::call_service(&app, download("videoId=missing&source=DownloaderApiTube")).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let response = test::call_service(
+            &app,
+            download("videoId=c3&source=MOOSIC_BOX&url=http://elsewhere"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        ApiSource::register("DownloaderApiMusic", "Downloader API Music");
+        let response =
+            test::call_service(&app, download("videoId=c3&source=DownloaderApiMusic")).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        PROFILES.remove(PROFILE);
+        moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
     }
 }

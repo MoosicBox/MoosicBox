@@ -39,6 +39,7 @@ use moosicbox_files::{
     get_content_length, sanitize_filename, save_bytes_stream_to_file_with_speed_listener,
 };
 use moosicbox_json_utils::database::DatabaseFetchError;
+use moosicbox_media_api::MediaApis;
 use moosicbox_music_api::{
     MusicApi, MusicApis, SourceToMusicApi as _,
     models::{
@@ -59,6 +60,7 @@ use switchy_async::sync::RwLock;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
 use tokio::select;
+use video::{DownloadVideoError, DownloadedVideo};
 
 pub use db::{
     create_download_location, delete_download_location, get_download_location,
@@ -72,6 +74,7 @@ pub mod api;
 pub(crate) mod db;
 pub mod queue;
 pub mod remux;
+pub mod video;
 
 static DOWNLOAD_QUEUE: LazyLock<Arc<RwLock<DownloadQueue>>> =
     LazyLock::new(|| Arc::new(RwLock::new(DownloadQueue::new())));
@@ -164,6 +167,12 @@ pub enum DownloadError {
     /// Music API operation failed
     #[error(transparent)]
     MusicApi(#[from] moosicbox_music_api::Error),
+    /// The source has no video API to download videos from
+    #[error("{0} has no video API")]
+    VideoApiNotFound(ApiSource),
+    /// Videos are only downloaded from a source of this server
+    #[error("Videos can't be downloaded from a MoosicBox server")]
+    InvalidVideoSource,
 }
 
 /// Request parameters for downloading music content.
@@ -185,7 +194,11 @@ pub struct DownloadRequest {
     /// Whether to download artist cover art, else what the saved
     /// [`DownloaderSettings`] say
     pub download_artist_cover: Option<bool>,
-    /// Audio quality for downloaded tracks
+    /// Single video ID to download the audio of
+    pub video_id: Option<Id>,
+    /// Multiple video IDs to download the audio of
+    pub video_ids: Option<Vec<Id>>,
+    /// Audio quality for downloaded tracks and videos
     pub quality: Option<AudioQualityTier>,
     /// API source to download from
     pub source: DownloadApiSource,
@@ -224,7 +237,8 @@ fn music_api_from_source(
 /// * If an IO error occurs
 /// * If there is an error saving the bytes stream to the file
 /// * If failed to get the content length of the audio data to download
-/// * If given an invalid `ApiSource`
+/// * If given an invalid `ApiSource`, or videos to download from a `MoosicBox` server
+///   or a source without a video API
 /// * If an item is not found
 ///
 /// # Examples
@@ -232,9 +246,9 @@ fn music_api_from_source(
 /// ```no_run
 /// # use std::path::PathBuf;
 /// # use moosicbox_downloader::{download, DownloadApiSource, DownloadRequest};
-/// # use moosicbox_music_api::MusicApis;
+/// # use moosicbox_media_api::MediaApis;
 /// # use switchy_database::profiles::LibraryDatabase;
-/// # async fn run(db: LibraryDatabase, music_apis: MusicApis) -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn run(db: LibraryDatabase, media_apis: MediaApis) -> Result<(), Box<dyn std::error::Error>> {
 /// let request = DownloadRequest {
 ///     directory: PathBuf::from("/music/downloads"),
 ///     track_id: None,
@@ -243,48 +257,83 @@ fn music_api_from_source(
 ///     album_ids: None,
 ///     download_album_cover: Some(true),
 ///     download_artist_cover: Some(true),
+///     video_id: None,
+///     video_ids: None,
 ///     quality: None,
 ///     source: DownloadApiSource::Api("Tidal".try_into()?),
 /// };
 ///
-/// download(request, db, music_apis).await?;
+/// download(request, db, media_apis).await?;
 /// # Ok(())
 /// # }
 /// ```
 pub async fn download(
     request: DownloadRequest,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Result<(), DownloadError> {
-    // Covers the request doesn't mention follow the saved settings
-    let settings =
-        if request.download_album_cover.is_none() || request.download_artist_cover.is_none() {
-            db::get_downloader_settings(&db).await?
-        } else {
-            DownloaderSettings::default()
-        };
+    let mut tasks = vec![];
 
-    let tasks = get_create_download_tasks(
-        &**music_api_from_source(&music_apis, request.source.clone())?,
-        &request.directory,
-        request.track_id,
-        request.track_ids,
-        request.album_id,
-        request.album_ids,
-        request
-            .download_album_cover
-            .unwrap_or(settings.download_album_cover),
-        request
-            .download_artist_cover
-            .unwrap_or(settings.download_artist_cover),
-        request.quality,
-        Some(request.source),
-    )
-    .await?;
+    let has_music = request.track_id.is_some()
+        || request.track_ids.is_some()
+        || request.album_id.is_some()
+        || request.album_ids.is_some();
+    if has_music {
+        // Covers the request doesn't mention follow the saved settings
+        let settings =
+            if request.download_album_cover.is_none() || request.download_artist_cover.is_none() {
+                db::get_downloader_settings(&db).await?
+            } else {
+                DownloaderSettings::default()
+            };
+
+        tasks.extend(
+            get_create_download_tasks(
+                &**music_api_from_source(&media_apis.music_apis(), request.source.clone())?,
+                &request.directory,
+                request.track_id,
+                request.track_ids,
+                request.album_id,
+                request.album_ids,
+                request
+                    .download_album_cover
+                    .unwrap_or(settings.download_album_cover),
+                request
+                    .download_artist_cover
+                    .unwrap_or(settings.download_artist_cover),
+                request.quality,
+                Some(request.source.clone()),
+            )
+            .await?,
+        );
+    }
+
+    let video_ids = request
+        .video_id
+        .into_iter()
+        .chain(request.video_ids.into_iter().flatten())
+        .collect::<Vec<_>>();
+    if !video_ids.is_empty() {
+        let DownloadApiSource::Api(source) = &request.source else {
+            return Err(DownloadError::InvalidVideoSource);
+        };
+        let api = media_apis
+            .video(source)
+            .ok_or_else(|| DownloadError::VideoApiNotFound(source.clone()))?;
+        tasks.extend(
+            video::get_create_download_tasks_for_video_ids(
+                &**api,
+                &video_ids,
+                &request.directory,
+                request.quality,
+            )
+            .await?,
+        );
+    }
 
     let tasks = create_download_tasks(&db, tasks).await?;
 
-    let queue = get_default_download_queue(db.clone(), music_apis).await;
+    let queue = get_default_download_queue(db.clone(), media_apis).await;
     let mut download_queue = queue.write().await;
 
     download_queue.add_tasks_to_queue(tasks).await;
@@ -301,7 +350,7 @@ pub async fn download(
 /// will initialize them with the provided parameters.
 async fn get_default_download_queue(
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 ) -> Arc<RwLock<DownloadQueue>> {
     let queue = { DOWNLOAD_QUEUE.read().await.clone() };
 
@@ -313,7 +362,7 @@ async fn get_default_download_queue(
         let mut queue = DOWNLOAD_QUEUE.write().await;
         *queue = queue
             .clone()
-            .with_downloader(Box::new(MoosicboxDownloader::new(db, music_apis)));
+            .with_downloader(Box::new(MoosicboxDownloader::new(db, media_apis)));
     }
 
     DOWNLOAD_QUEUE.clone()
@@ -383,10 +432,13 @@ pub enum GetCreateDownloadTasksError {
     /// Failed to parse IDs
     #[error(transparent)]
     ParseIds(#[from] ParseIdsError),
+    /// Video API operation failed
+    #[error(transparent)]
+    VideoApi(#[from] moosicbox_video_api::Error),
     /// Invalid API source
     #[error("Invalid source")]
     InvalidSource,
-    /// Track or album not found
+    /// Track, album, or video not found
     #[error("Not found")]
     NotFound,
 }
@@ -1581,25 +1633,43 @@ pub trait Downloader {
         source: DownloadApiSource,
         on_progress: ProgressListener,
     ) -> Result<Artist, DownloadAlbumError>;
+
+    /// Downloads a video's audio by video ID (see [`video::download_video_id`]).
+    ///
+    /// # Errors
+    ///
+    /// * If `source` isn't a source of this server with a video API
+    /// * If the video or a stream of it is not found, or the stream isn't audio only
+    /// * If fetching, saving, remuxing, or tagging the audio fails
+    /// * If the video can't be added to the library and linked to its file
+    async fn download_video_id(
+        &self,
+        path: &str,
+        video_id: &Id,
+        quality: AudioQualityTier,
+        source: DownloadApiSource,
+        on_progress: ProgressListener,
+        timeout_duration: Option<Duration>,
+    ) -> Result<DownloadedVideo, DownloadVideoError>;
 }
 
 /// `MoosicBox` implementation of the `Downloader` trait.
 ///
-/// Provides music downloading functionality using the `MoosicBox` music APIs.
+/// Provides music and video downloading functionality using the `MoosicBox` media APIs.
 pub struct MoosicboxDownloader {
     speed: Arc<AtomicF64>,
     db: LibraryDatabase,
-    music_apis: MusicApis,
+    media_apis: MediaApis,
 }
 
 impl MoosicboxDownloader {
     /// Creates a new `MoosicboxDownloader` instance.
     #[must_use]
-    pub fn new(db: LibraryDatabase, music_apis: MusicApis) -> Self {
+    pub fn new(db: LibraryDatabase, media_apis: MediaApis) -> Self {
         Self {
             speed: Arc::new(AtomicF64::new(0.0)),
             db,
-            music_apis,
+            media_apis,
         }
     }
 }
@@ -1620,7 +1690,7 @@ impl Downloader for MoosicboxDownloader {
         timeout_duration: Option<Duration>,
     ) -> Result<DownloadedTrack, DownloadTrackError> {
         download_track_id(
-            &**music_api_from_source(&self.music_apis, source.clone())?,
+            &**music_api_from_source(&self.media_apis.music_apis(), source.clone())?,
             path,
             track_id,
             quality,
@@ -1640,7 +1710,7 @@ impl Downloader for MoosicboxDownloader {
         on_progress: ProgressListener,
     ) -> Result<Album, DownloadAlbumError> {
         download_album_cover(
-            &**music_api_from_source(&self.music_apis, source.clone())?,
+            &**music_api_from_source(&self.media_apis.music_apis(), source.clone())?,
             &self.db,
             path,
             album_id,
@@ -1658,12 +1728,38 @@ impl Downloader for MoosicboxDownloader {
         on_progress: ProgressListener,
     ) -> Result<Artist, DownloadAlbumError> {
         download_artist_cover(
-            &**music_api_from_source(&self.music_apis, source.clone())?,
+            &**music_api_from_source(&self.media_apis.music_apis(), source.clone())?,
             &self.db,
             path,
             album_id,
             Arc::new(switchy_async::sync::Mutex::new(on_progress)),
             self.speed.clone(),
+        )
+        .await
+    }
+
+    async fn download_video_id(
+        &self,
+        path: &str,
+        video_id: &Id,
+        quality: AudioQualityTier,
+        source: DownloadApiSource,
+        on_progress: ProgressListener,
+        timeout_duration: Option<Duration>,
+    ) -> Result<DownloadedVideo, DownloadVideoError> {
+        let DownloadApiSource::Api(api_source) = &source else {
+            return Err(DownloadVideoError::InvalidSource(source));
+        };
+        video::download_video_id(
+            &self.media_apis,
+            &self.db,
+            path,
+            api_source,
+            video_id,
+            quality,
+            Arc::new(switchy_async::sync::Mutex::new(on_progress)),
+            self.speed.clone(),
+            timeout_duration,
         )
         .await
     }

@@ -17,6 +17,7 @@ examples = true
 moosicbox_config         = { workspace = true }
 moosicbox_files          = { workspace = true, features = ["files"] }
 moosicbox_json_utils     = { workspace = true, features = ["serde_json"] }
+moosicbox_library        = { workspace = true }
 moosicbox_media_api      = { workspace = true }
 moosicbox_music_api      = { workspace = true }
 moosicbox_music_models   = { workspace = true }
@@ -25,10 +26,13 @@ moosicbox_os_interop     = { workspace = true }
 moosicbox_paging         = { workspace = true }
 moosicbox_remote_library = { workspace = true }
 moosicbox_scan           = { workspace = true, features = ["local"] }
+moosicbox_video_api      = { workspace = true }
+moosicbox_video_models   = { workspace = true }
 
 switchy_async    = { workspace = true, features = ["tokio"] }
 switchy_database = { workspace = true }
 switchy_fs       = { workspace = true, features = ["tokio"] }
+switchy_http     = { workspace = true, features = ["reqwest", "stream"] }
 
 # API Dependencies
 actix-web      = { workspace = true, optional = true }
@@ -38,6 +42,7 @@ utoipa         = { workspace = true, optional = true }
 async-recursion     = { workspace = true }
 async-trait         = { workspace = true }
 atomic_float        = { workspace = true }
+base64              = { workspace = true }
 futures             = { workspace = true }
 hyper               = { version = "=1.6.0" }
 id3                 = { workspace = true }
@@ -55,7 +60,9 @@ actix-web = { workspace = true }
 # Keep the mock's trait surface aligned when workspace tests unify raw SQL support.
 moosicbox_audio_decoder   = { workspace = true, features = ["aac", "opus"] }
 moosicbox_audio_pipeline  = { workspace = true }
+moosicbox_date_utils      = { workspace = true, features = ["chrono"] }
 moosicbox_downloader      = { workspace = true, features = ["raw-sql"] }
+moosicbox_media_api       = { workspace = true, features = ["test-utils"] }
 moosicbox_menu_models     = { workspace = true }
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }
 pretty_assertions         = { workspace = true }
@@ -77,6 +84,7 @@ fail-on-warnings = [
     "moosicbox_config/fail-on-warnings",
     "moosicbox_files/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
+    "moosicbox_library/fail-on-warnings",
     "moosicbox_media_api/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
@@ -85,9 +93,12 @@ fail-on-warnings = [
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_remote_library/fail-on-warnings",
     "moosicbox_scan/fail-on-warnings",
+    "moosicbox_video_api/fail-on-warnings",
+    "moosicbox_video_models/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_fs/fail-on-warnings",
+    "switchy_http/fail-on-warnings",
 ]
 
 api = [

@@ -204,6 +204,23 @@ pub enum DownloadItem {
         /// Whether cover artwork is available
         contains_cover: bool,
     },
+    /// A video's audio
+    Video {
+        /// API source to download from
+        source: DownloadApiSource,
+        /// The video's id at the source
+        video_id: Id,
+        /// Audio quality to download
+        quality: AudioQualityTier,
+        /// The video's channel's id at the source
+        channel_id: Option<Id>,
+        /// The video's channel's name
+        channel: Option<String>,
+        /// The video's title
+        title: String,
+        /// Whether the video has a thumbnail (its cover)
+        contains_cover: bool,
+    },
 }
 
 #[allow(clippy::uninhabited_references)]
@@ -214,87 +231,130 @@ impl DownloadItem {
         match self {
             Self::Track { source, .. }
             | Self::AlbumCover { source, .. }
-            | Self::ArtistCover { source, .. } => source,
+            | Self::ArtistCover { source, .. }
+            | Self::Video { source, .. } => source,
         }
     }
 
-    /// Returns the audio quality if this is a track download.
+    /// Returns the audio quality if this is a track or video download.
     ///
     /// Returns `None` for album and artist cover downloads.
     #[must_use]
     pub const fn quality(&self) -> Option<&AudioQualityTier> {
         match self {
-            Self::Track { quality, .. } => Some(quality),
+            Self::Track { quality, .. } | Self::Video { quality, .. } => Some(quality),
             Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
         }
     }
 
     /// Returns the track title if this is a track download.
     ///
-    /// Returns `None` for album and artist cover downloads.
+    /// Returns `None` for other downloads.
     #[must_use]
     pub const fn track(&self) -> Option<&String> {
         match self {
             Self::Track { title, .. } => Some(title),
-            Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
+            Self::AlbumCover { .. } | Self::ArtistCover { .. } | Self::Video { .. } => None,
         }
     }
 
     /// Returns the track ID if this is a track download.
     ///
-    /// Returns `None` for album and artist cover downloads.
+    /// Returns `None` for other downloads.
     #[must_use]
     pub const fn track_id(&self) -> Option<&Id> {
         match self {
             Self::Track { track_id, .. } => Some(track_id),
-            Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
+            Self::AlbumCover { .. } | Self::ArtistCover { .. } | Self::Video { .. } => None,
         }
     }
 
     /// Returns the album title if this item is associated with an album.
     ///
-    /// Returns `None` for artist cover downloads.
+    /// Returns `None` for artist cover and video downloads.
     #[must_use]
     pub const fn album(&self) -> Option<&String> {
         match self {
             Self::Track { album, .. } => Some(album),
             Self::AlbumCover { title, .. } => Some(title),
-            Self::ArtistCover { .. } => None,
+            Self::ArtistCover { .. } | Self::Video { .. } => None,
         }
     }
 
     /// Returns the album ID for this item.
     ///
-    /// All download items are associated with an album.
+    /// Track and cover downloads are associated with an album; video downloads aren't.
     #[must_use]
-    pub const fn album_id(&self) -> &Id {
+    pub const fn album_id(&self) -> Option<&Id> {
         match self {
             Self::Track { album_id, .. }
             | Self::AlbumCover { album_id, .. }
-            | Self::ArtistCover { album_id, .. } => album_id,
+            | Self::ArtistCover { album_id, .. } => Some(album_id),
+            Self::Video { .. } => None,
         }
     }
 
     /// Returns the artist name for this item.
     ///
-    /// For artist covers, returns the artist's title field.
+    /// For artist covers, returns the artist's title field. Returns `None` for video
+    /// downloads (see [`Self::channel`]).
     #[must_use]
-    pub const fn artist(&self) -> &String {
+    pub const fn artist(&self) -> Option<&String> {
         match self {
-            Self::Track { artist, .. } | Self::AlbumCover { artist, .. } => artist,
-            Self::ArtistCover { title, .. } => title,
+            Self::Track { artist, .. } | Self::AlbumCover { artist, .. } => Some(artist),
+            Self::ArtistCover { title, .. } => Some(title),
+            Self::Video { .. } => None,
         }
     }
 
     /// Returns the artist ID for this item.
     ///
-    /// All download items are associated with an artist.
+    /// Track and cover downloads are associated with an artist; video downloads aren't.
     #[must_use]
-    pub const fn artist_id(&self) -> &Id {
+    pub const fn artist_id(&self) -> Option<&Id> {
         match self {
             Self::Track { artist_id, .. }
             | Self::AlbumCover { artist_id, .. }
-            | Self::ArtistCover { artist_id, .. } => artist_id,
+            | Self::ArtistCover { artist_id, .. } => Some(artist_id),
+            Self::Video { .. } => None,
+        }
+    }
+
+    /// Returns the video's ID if this is a video download.
+    #[must_use]
+    pub const fn video_id(&self) -> Option<&Id> {
+        match self {
+            Self::Video { video_id, .. } => Some(video_id),
+            Self::Track { .. } | Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
+        }
+    }
+
+    /// Returns the video's title if this is a video download.
+    #[must_use]
+    pub const fn video(&self) -> Option<&String> {
+        match self {
+            Self::Video { title, .. } => Some(title),
+            Self::Track { .. } | Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
+        }
+    }
+
+    /// Returns the video's channel's ID if this is a video download of a video with a
+    /// channel.
+    #[must_use]
+    pub const fn channel_id(&self) -> Option<&Id> {
+        match self {
+            Self::Video { channel_id, .. } => channel_id.as_ref(),
+            Self::Track { .. } | Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
+        }
+    }
+
+    /// Returns the video's channel's name if this is a video download of a video with a
+    /// channel.
+    #[must_use]
+    pub const fn channel(&self) -> Option<&String> {
+        match self {
+            Self::Video { channel, .. } => channel.as_ref(),
+            Self::Track { .. } | Self::AlbumCover { .. } | Self::ArtistCover { .. } => None,
         }
     }
 
@@ -304,7 +364,8 @@ impl DownloadItem {
         match self {
             Self::Track { contains_cover, .. }
             | Self::AlbumCover { contains_cover, .. }
-            | Self::ArtistCover { contains_cover, .. } => *contains_cover,
+            | Self::ArtistCover { contains_cover, .. }
+            | Self::Video { contains_cover, .. } => *contains_cover,
         }
     }
 }
@@ -338,6 +399,15 @@ impl ToValueType<DownloadItem> for &serde_json::Value {
                 artist_id: self.to_value("artistId")?,
                 album_id: self.to_value("albumId")?,
                 title: self.to_value("artist")?,
+                contains_cover: self.to_value("containsCover")?,
+            },
+            "VIDEO" => DownloadItem::Video {
+                source: self.to_value("source")?,
+                video_id: self.to_value("videoId")?,
+                quality: self.to_value("quality")?,
+                channel_id: self.to_value("channelId")?,
+                channel: self.to_value("channel")?,
+                title: self.to_value("video")?,
                 contains_cover: self.to_value("containsCover")?,
             },
             _ => {
@@ -379,6 +449,15 @@ impl ToValueType<DownloadItem> for &switchy_database::Row {
                 artist_id: self.to_value("artist_id")?,
                 album_id: self.to_value("album_id")?,
                 title: self.to_value("artist")?,
+                contains_cover: self.to_value("contains_cover")?,
+            },
+            "VIDEO" => DownloadItem::Video {
+                source: self.to_value("source")?,
+                video_id: self.to_value("video_id")?,
+                quality: self.to_value("quality")?,
+                channel_id: self.to_value("channel_id")?,
+                channel: self.to_value("channel")?,
+                title: self.to_value("video")?,
                 contains_cover: self.to_value("contains_cover")?,
             },
             _ => {
@@ -619,7 +698,7 @@ mod tests {
         let item = create_test_track_item();
         let album_id = item.album_id();
 
-        assert_eq!(album_id, &Id::from(789));
+        assert_eq!(album_id, Some(&Id::from(789)));
     }
 
     #[test_log::test]
@@ -627,7 +706,7 @@ mod tests {
         let item = create_test_track_item();
         let artist = item.artist();
 
-        assert_eq!(artist, &"Test Artist".to_string());
+        assert_eq!(artist, Some(&"Test Artist".to_string()));
     }
 
     #[test_log::test]
@@ -636,7 +715,7 @@ mod tests {
         let artist = item.artist();
 
         // For artist covers, the title field contains the artist name
-        assert_eq!(artist, &"Test Artist".to_string());
+        assert_eq!(artist, Some(&"Test Artist".to_string()));
     }
 
     #[test_log::test]
@@ -644,7 +723,7 @@ mod tests {
         let item = create_test_track_item();
         let artist_id = item.artist_id();
 
-        assert_eq!(artist_id, &Id::from(456));
+        assert_eq!(artist_id, Some(&Id::from(456)));
     }
 
     #[test_log::test]
@@ -728,6 +807,82 @@ mod tests {
     fn test_download_item_as_ref_artist_cover() {
         let item = create_test_artist_cover_item();
         assert_eq!(item.as_ref(), "ARTIST_COVER");
+    }
+
+    fn create_test_video_item() -> DownloadItem {
+        DownloadItem::Video {
+            source: crate::DownloadApiSource::Api(TEST_API_SOURCE.clone()),
+            video_id: "dQw4w9WgXcQ".into(),
+            quality: AudioQualityTier::Low,
+            channel_id: Some("UCuAXFkgsw1L7xaCfnd5JJOw".into()),
+            channel: Some("Rick Astley".to_string()),
+            title: "Never Gonna Give You Up".to_string(),
+            contains_cover: true,
+        }
+    }
+
+    #[test_log::test]
+    fn a_video_download_has_a_video_and_channel_but_no_track_album_or_artist() {
+        let item = create_test_video_item();
+        assert_eq!(item.as_ref(), "VIDEO");
+        assert_eq!(
+            item.source(),
+            &crate::DownloadApiSource::Api(TEST_API_SOURCE.clone())
+        );
+        assert_eq!(item.quality(), Some(&AudioQualityTier::Low));
+        assert_eq!(item.video_id(), Some(&Id::from("dQw4w9WgXcQ")));
+        assert_eq!(item.video(), Some(&"Never Gonna Give You Up".to_string()));
+        assert_eq!(
+            item.channel_id(),
+            Some(&Id::from("UCuAXFkgsw1L7xaCfnd5JJOw"))
+        );
+        assert_eq!(item.channel(), Some(&"Rick Astley".to_string()));
+        assert!(item.contains_cover());
+        assert_eq!(item.track(), None);
+        assert_eq!(item.track_id(), None);
+        assert_eq!(item.album(), None);
+        assert_eq!(item.album_id(), None);
+        assert_eq!(item.artist(), None);
+        assert_eq!(item.artist_id(), None);
+
+        let track = create_test_track_item();
+        assert_eq!(track.video_id(), None);
+        assert_eq!(track.video(), None);
+        assert_eq!(track.channel_id(), None);
+        assert_eq!(track.channel(), None);
+    }
+
+    #[test_log::test]
+    fn a_video_download_item_is_read_from_json() {
+        let expected = create_test_video_item();
+        let json = serde_json::json!({
+            "type": "VIDEO",
+            "source": {"source": "API", "url": "TestApi"},
+            "videoId": "dQw4w9WgXcQ",
+            "quality": "LOW",
+            "channelId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+            "channel": "Rick Astley",
+            "video": "Never Gonna Give You Up",
+            "containsCover": true
+        });
+        let item: DownloadItem = (&json).to_value_type().unwrap();
+        assert_eq!(item, expected);
+
+        // A video without a channel.
+        let json = serde_json::json!({
+            "type": "VIDEO",
+            "source": {"source": "API", "url": "TestApi"},
+            "videoId": "dQw4w9WgXcQ",
+            "quality": "LOW",
+            "channelId": null,
+            "channel": null,
+            "video": "Never Gonna Give You Up",
+            "containsCover": false
+        });
+        let item: DownloadItem = (&json).to_value_type().unwrap();
+        assert_eq!(item.channel(), None);
+        assert_eq!(item.channel_id(), None);
+        assert!(!item.contains_cover());
     }
 
     #[test_log::test]

@@ -122,7 +122,8 @@ pub async fn set_downloader_settings(
 
 /// Creates or updates a download task in the database.
 ///
-/// If a task already exists with the same file path, type, source, and IDs, it will be updated.
+/// If a task already exists with the same file path, type, source, IDs (its track, album,
+/// and artist, or its video), and quality, it will be updated.
 ///
 /// # Panics
 ///
@@ -143,6 +144,10 @@ pub async fn create_download_task(
     let album = task.item.album();
     let artist_id = task.item.artist_id();
     let artist = task.item.artist();
+    let video_id = task.item.video_id();
+    let video = task.item.video();
+    let channel_id = task.item.channel_id();
+    let channel = task.item.channel();
     let contains_cover = task.item.contains_cover();
 
     Ok(db
@@ -150,9 +155,10 @@ pub async fn create_download_task(
         .where_eq("file_path", task.file_path.clone())
         .where_eq("type", task.item.as_ref())
         .where_eq("source", &source)
-        .where_eq("album_id", album_id)
-        .where_eq("artist_id", artist_id)
+        .filter_if_some(album_id.map(|x| where_eq("album_id", x)))
+        .filter_if_some(artist_id.map(|x| where_eq("artist_id", x)))
         .filter_if_some(track_id.map(|x| where_eq("track_id", x)))
+        .filter_if_some(video_id.map(|x| where_eq("video_id", x)))
         .filter_if_some(quality.map(|x| where_eq("quality", x)))
         .value("file_path", task.file_path.clone())
         .value("type", task.item.as_ref())
@@ -164,6 +170,10 @@ pub async fn create_download_task(
         .value("album_id", album_id)
         .value("artist", artist)
         .value("artist_id", artist_id)
+        .value("video_id", video_id)
+        .value("video", video)
+        .value("channel_id", channel_id)
+        .value("channel", channel)
         .value("contains_cover", contains_cover)
         .execute_first(&**db)
         .await?
@@ -251,6 +261,12 @@ mod tests {
 
     use moosicbox_schema::get_sqlite_library_migrations;
     use switchy_schema_test_utils::MigrationTestBuilder;
+    #[cfg(feature = "api")]
+    use {
+        super::models::DownloadItem,
+        moosicbox_music_api::models::AudioQualityTier,
+        moosicbox_music_models::{ApiSource, id::Id},
+    };
 
     use super::*;
 
@@ -282,5 +298,59 @@ mod tests {
         set_downloader_settings(&db, settings).await.unwrap();
 
         assert_eq!(get_downloader_settings(&db).await.unwrap(), settings);
+    }
+
+    #[cfg(feature = "api")]
+    #[test_log::test(switchy_async::test)]
+    async fn a_video_task_is_stored_with_its_video_and_channel_once() {
+        let db = LibraryDatabase {
+            database: Arc::new(
+                switchy::database_connection::init_sqlite_sqlx(None)
+                    .await
+                    .unwrap(),
+            ),
+        };
+        MigrationTestBuilder::new(get_sqlite_library_migrations().await.unwrap())
+            .with_table_name("__moosicbox_schema_migrations")
+            .run(&*db)
+            .await
+            .unwrap();
+        let source = ApiSource::register("DownloaderDbTube", "Downloader DB Tube");
+        let video = |id: &str, channel: Option<(&str, &str)>| CreateDownloadTask {
+            item: DownloadItem::Video {
+                source: crate::DownloadApiSource::Api(source.clone()),
+                video_id: Id::from(id),
+                quality: AudioQualityTier::Highest,
+                channel_id: channel.map(|(id, _)| Id::from(id)),
+                channel: channel.map(|(_, name)| name.to_string()),
+                title: format!("Video {id}"),
+                contains_cover: channel.is_some(),
+            },
+            file_path: format!("/videos/{id}.opus"),
+        };
+
+        let first = create_download_task(&db, &video("v-1", Some(("UC1", "One"))))
+            .await
+            .unwrap();
+        assert_eq!(first.item, video("v-1", Some(("UC1", "One"))).item);
+        assert_eq!(first.file_path, "/videos/v-1.opus");
+        // The same task again is the same row.
+        let again = create_download_task(&db, &video("v-1", Some(("UC1", "One"))))
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        let second = create_download_task(&db, &video("v-2", None))
+            .await
+            .unwrap();
+        assert_ne!(second.id, first.id);
+
+        let tasks = get_download_tasks(&db).await.unwrap();
+        assert_eq!(
+            tasks.into_iter().map(|task| task.item).collect::<Vec<_>>(),
+            vec![
+                video("v-2", None).item,
+                video("v-1", Some(("UC1", "One"))).item
+            ]
+        );
     }
 }

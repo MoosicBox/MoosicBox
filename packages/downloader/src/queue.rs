@@ -29,6 +29,7 @@ use thiserror::Error;
 use crate::{
     DownloadAlbumError, DownloadTrackError, Downloader,
     db::models::{DownloadItem, DownloadTask, DownloadTaskState},
+    video::DownloadVideoError,
 };
 
 static TIMEOUT_DURATION: LazyLock<Duration> = LazyLock::new(|| Duration::from_secs(30));
@@ -68,6 +69,9 @@ pub enum ProcessDownloadQueueError {
     /// Failed to download album
     #[error(transparent)]
     DownloadAlbum(#[from] DownloadAlbumError),
+    /// Failed to download a video's audio
+    #[error(transparent)]
+    DownloadVideo(#[from] DownloadVideoError),
     /// Local scan operation failed
     #[error(transparent)]
     LocalScan(#[from] moosicbox_scan::local::ScanError),
@@ -648,25 +652,7 @@ impl DownloadQueue {
                     )
                     .await?;
 
-                // The file is named for the container it was downloaded in, which the
-                // task's path only guessed. The download usually said so as it started
-                // (a `Path` event); otherwise the task's stored path is updated now.
-                let known_path = self
-                    .state
-                    .read()
-                    .await
-                    .task_path(task_id)
-                    .map_or_else(|| task.file_path.clone(), str::to_string);
-                if saved.path != known_path {
-                    database
-                        .update("download_tasks")
-                        .where_eq("id", task_id)
-                        .value("file_path", saved.path.clone())
-                        .execute_first(&*database)
-                        .await?;
-                    self.state.write().await.set_task_path(task_id, &saved.path);
-                }
-                task.file_path.clone_from(&saved.path);
+                self.record_saved_path(&database, task, &saved.path).await?;
                 let path = PathBuf::from_str(&saved.path).unwrap();
 
                 if let Some(scanner) = scanner {
@@ -712,6 +698,25 @@ impl DownloadQueue {
                     scanner.on_scan_finished().await;
                 }
             }
+            DownloadItem::Video {
+                video_id,
+                quality,
+                source,
+                ..
+            } => {
+                let saved = downloader
+                    .download_video_id(
+                        &task.file_path,
+                        video_id,
+                        *quality,
+                        source.clone(),
+                        on_progress,
+                        Some(*TIMEOUT_DURATION),
+                    )
+                    .await?;
+                // Not scanned: the file is the library video's audio, not music.
+                self.record_saved_path(&database, task, &saved.path).await?;
+            }
             DownloadItem::ArtistCover {
                 album_id, source, ..
             } => {
@@ -747,6 +752,38 @@ impl DownloadQueue {
             .await?;
 
         Ok(ProcessDownloadTaskResponse { task_id: task.id })
+    }
+}
+
+impl DownloadQueue {
+    /// Records that `task` was saved at `saved_path`.
+    ///
+    /// A track or video is named for the container it was downloaded in, which the
+    /// task's path only guessed. The download usually said so as it went (a `Path`
+    /// event); otherwise the task's stored path is updated now.
+    async fn record_saved_path(
+        &self,
+        database: &LibraryDatabase,
+        task: &mut DownloadTask,
+        saved_path: &str,
+    ) -> Result<(), ProcessDownloadQueueError> {
+        let known_path = self
+            .state
+            .read()
+            .await
+            .task_path(task.id)
+            .map_or_else(|| task.file_path.clone(), str::to_string);
+        if saved_path != known_path {
+            database
+                .update("download_tasks")
+                .where_eq("id", task.id)
+                .value("file_path", saved_path)
+                .execute_first(&**database)
+                .await?;
+            self.state.write().await.set_task_path(task.id, saved_path);
+        }
+        saved_path.clone_into(&mut task.file_path);
+        Ok(())
     }
 }
 
@@ -868,6 +905,41 @@ mod tests {
             _on_size: ProgressListener,
         ) -> Result<Artist, DownloadAlbumError> {
             Ok(Artist::default())
+        }
+
+        async fn download_video_id(
+            &self,
+            path: &str,
+            video_id: &Id,
+            _quality: AudioQualityTier,
+            _source: DownloadApiSource,
+            mut on_progress: ProgressListener,
+            _timeout_duration: Option<Duration>,
+        ) -> Result<crate::video::DownloadedVideo, crate::video::DownloadVideoError> {
+            let path = self.extension.map_or_else(
+                || path.to_string(),
+                |extension| {
+                    PathBuf::from(path)
+                        .with_extension(extension)
+                        .to_str()
+                        .unwrap()
+                        .to_string()
+                },
+            );
+            if self.extension.is_some() {
+                on_progress(GenericProgressEvent::Path { path: path.clone() }).await;
+            }
+            if self.stall {
+                std::fs::write(&path, b"partial").unwrap();
+                std::future::pending::<()>().await;
+            }
+            Ok(crate::video::DownloadedVideo {
+                video: moosicbox_video_models::Video {
+                    id: video_id.to_owned(),
+                    ..Default::default()
+                },
+                path,
+            })
         }
     }
 
@@ -1105,6 +1177,74 @@ mod tests {
             assert_eq!(
                 file_path_updates,
                 usize::from(path_updated),
+                "{extension:?}"
+            );
+        }
+    }
+
+    fn video_task(id: u64, file_path: String) -> DownloadTask {
+        DownloadTask {
+            id,
+            state: DownloadTaskState::Pending,
+            item: DownloadItem::Video {
+                source: DownloadApiSource::Api(TIDAL_API_SOURCE.clone()),
+                video_id: "dQw4w9WgXcQ".into(),
+                quality: AudioQualityTier::Highest,
+                channel_id: None,
+                channel: Some("channel".into()),
+                title: "title".into(),
+                contains_cover: true,
+            },
+            file_path,
+            created: String::new(),
+            updated: String::new(),
+            total_bytes: None,
+        }
+    }
+
+    /// A video saved as another file than its task guessed (an `.m4a` rather than an
+    /// `.opus`) has its task's `file_path` updated, and finishes.
+    #[test_log::test(switchy_async::test)]
+    async fn a_video_saved_as_another_file_updates_its_task_path() {
+        for (extension, path_updated) in [(Some("m4a"), true), (None, false)] {
+            let database = TestDatabase::default();
+            let updates = database.updates.clone();
+            let mut queue = DownloadQueue::new()
+                .with_scan(false)
+                .with_database(LibraryDatabase {
+                    database: Arc::new(Box::new(database)),
+                })
+                .with_downloader(Box::new(TestDownloader {
+                    extension,
+                    stall: false,
+                }));
+            queue
+                .add_task_to_queue(video_task(9, "/videos/channel/title_id.opus".into()))
+                .await;
+            queue.process().await.unwrap().unwrap();
+            queue.shutdown().await.unwrap();
+
+            let state = queue.state.read().await;
+            assert_eq!(state.results.len(), 1, "{extension:?}");
+            assert!(state.results[0].is_ok(), "{:?}", state.results[0]);
+            drop(state);
+            let updates = updates.lock().unwrap().clone();
+            let file_path_updates = updates
+                .iter()
+                .filter(|(table, columns)| {
+                    table == "download_tasks" && columns.iter().any(|c| c == "file_path")
+                })
+                .count();
+            assert_eq!(
+                file_path_updates,
+                usize::from(path_updated),
+                "{extension:?}"
+            );
+            assert!(
+                updates
+                    .iter()
+                    .any(|(table, columns)| table == "download_tasks"
+                        && columns.iter().any(|c| c == "state")),
                 "{extension:?}"
             );
         }
