@@ -12790,6 +12790,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_youtube"
+version = "0.5.0"
+dependencies = [
+ "moosicbox_json_utils",
+ "moosicbox_music_models",
+ "moosicbox_schema",
+ "moosicbox_youtube_models",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "switchy_async",
+ "switchy_database",
+ "switchy_database_connection",
+ "switchy_env",
+ "test-log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moosicbox_youtube_models"
+version = "0.5.0"
+dependencies = [
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url 2.5.8",
+ "utoipa",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

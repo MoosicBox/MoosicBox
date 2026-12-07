@@ -210,6 +210,8 @@ default-members = [
     "packages/video_api",
     "packages/video_api/api",
     "packages/ws",
+    "packages/youtube",
+    "packages/youtube/models",
 ]
 members = [
     "packages/aconverter",
@@ -427,6 +429,8 @@ members = [
     "packages/video_api",
     "packages/video_api/api",
     "packages/ws",
+    "packages/youtube",
+    "packages/youtube/models",
 ]
 
 resolver = "2"
@@ -568,6 +572,8 @@ moosicbox_video_api                = { version = "0.5.0", default-features = fal
 moosicbox_video_api_api            = { version = "0.5.0", default-features = false, path = "packages/video_api/api" }
 moosicbox_video_models             = { version = "0.5.0", default-features = false, path = "packages/video/models" }
 moosicbox_ws                       = { version = "0.5.0", default-features = false, path = "packages/ws" }
+moosicbox_youtube                  = { version = "0.5.0", default-features = false, path = "packages/youtube" }
+moosicbox_youtube_models           = { version = "0.5.0", default-features = false, path = "packages/youtube/models" }
 switchy_web_server                 = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server" }
 switchy_web_server_actix           = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server/actix" }
 switchy_web_server_core            = { version = "0.5.0", default-features = false, path = "packages/switchy/web_server/core" }
