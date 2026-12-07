@@ -1398,6 +1398,7 @@ pub async fn clear_library_endpoint(
     if let Some(api) = music_apis.get(&ApiSource::library()) {
         api.clear_cache().await;
     }
+    library_videos_changed(&media_apis).await;
 
     Ok(Json(serde_json::json!({
         "artists": cleared.artists,

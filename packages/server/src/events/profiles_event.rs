@@ -2,7 +2,7 @@
 //!
 //! This module handles profile lifecycle events including creating and removing profiles,
 //! initializing profile-specific databases, and registering each profile's media APIs
-//! (Library, Tidal, Qobuz) in `moosicbox_media_api::profiles::PROFILES`.
+//! (Library music and video, Tidal, Qobuz) in `moosicbox_media_api::profiles::PROFILES`.
 
 use std::sync::Arc;
 
@@ -99,6 +99,13 @@ async fn add_profile(
     let mut media_apis = MediaApis::new();
     #[cfg(feature = "library")]
     media_apis.add_music(Arc::new(Box::new(library_music_api.cached())));
+    // Uncached: its lookups are database reads, and the library's video routes change
+    // what they find.
+    #[cfg(feature = "library")]
+    media_apis.add_video(Arc::new(Box::new(
+        #[allow(clippy::redundant_clone)]
+        moosicbox_library::video::LibraryVideoApi::new(library_database.clone()),
+    )));
     #[cfg(feature = "tidal")]
     media_apis.add_music(Arc::new(Box::new(
         #[allow(clippy::redundant_clone)]
