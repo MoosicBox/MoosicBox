@@ -460,6 +460,7 @@ impl UpnpPlayer {
         let (transport_uri, _) = get_media_url(
             &media,
             &self.source,
+            Some(&playback.profile),
             quality,
             playback.source_quality(),
             true,
@@ -478,6 +479,7 @@ impl UpnpPlayer {
         let (local_transport_uri, headers) = get_media_url(
             &media,
             &self.source,
+            Some(&playback.profile),
             quality,
             playback.source_quality(),
             false,

@@ -330,7 +330,7 @@ async fn the_next_item_is_resolved_ahead_through_the_server() {
     let id = Id::String("ahead".to_string());
     let before = STREAMS.get().map_or(0, |streams| streams.resolutions(&id));
 
-    moosicbox_player::prefetch_media(&ahead, &source, quality)
+    moosicbox_player::prefetch_media(&ahead, &source, None, quality)
         .await
         .unwrap();
 
@@ -338,7 +338,7 @@ async fn the_next_item_is_resolved_ahead_through_the_server() {
 
     // An item the server doesn't have can't be resolved ahead.
     let error =
-        moosicbox_player::prefetch_media(&MediaRef::video("gone", tube()), &source, quality)
+        moosicbox_player::prefetch_media(&MediaRef::video("gone", tube()), &source, None, quality)
             .await
             .unwrap_err();
     assert!(error.to_string().contains("404"), "{error}");

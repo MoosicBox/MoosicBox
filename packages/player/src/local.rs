@@ -571,6 +571,7 @@ impl LocalPlayer {
         let context = TrackContext {
             playback_type: self.playback_type,
             player_source: self.source.clone(),
+            profile: playback.profile.clone(),
             quality: playback.quality,
             media_quality: playback.source_quality(),
             decode: self.decode_options,

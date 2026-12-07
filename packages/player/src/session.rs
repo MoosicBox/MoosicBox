@@ -536,6 +536,8 @@ pub struct TrackContext {
     pub playback_type: crate::PlaybackType,
     /// The server, for streams.
     pub player_source: PlayerSource,
+    /// The profile the items play in, sent with the server's stream requests.
+    pub profile: String,
     /// The quality to play at (what the server transcodes to).
     pub quality: PlaybackQuality,
     /// The quality the server resolves each item's source at (see
@@ -613,6 +615,7 @@ pub fn media_opener(item: MediaItem, context: TrackContext) -> TrackOpener {
                 .block_on(crate::get_media_url(
                     &item.media_ref(),
                     &context.player_source,
+                    Some(&context.profile),
                     context.quality,
                     context.media_quality,
                     false,

@@ -329,7 +329,12 @@ pub struct PlaybackStatus {
 ///
 /// This function builds the complete URL for accessing an item's audio stream,
 /// including query parameters for its kind, id, and source, the format to transcode to,
-/// the quality to resolve its source at, and authentication.
+/// the quality to resolve its source at, and authentication. `profile` is the
+/// `MoosicBox` profile the item is played in: it is sent as the `moosicbox-profile`
+/// header (and the `moosicboxProfile` query parameter, for URLs handed to other devices)
+/// unless the player source's headers already name one. A
+/// [`PlayerSource::Local`] has no headers of its own, so playing on this process's own
+/// server needs it.
 ///
 /// # Panics
 ///
@@ -342,6 +347,7 @@ pub struct PlaybackStatus {
 pub async fn get_media_url(
     media: &MediaRef,
     player_source: &PlayerSource,
+    profile: Option<&str>,
     format: PlaybackQuality,
     quality: MediaQualityRequest,
     use_local_network_ip: bool,
@@ -350,6 +356,7 @@ pub async fn get_media_url(
         "/files/media",
         media,
         player_source,
+        profile,
         format,
         quality,
         use_local_network_ip,
@@ -360,7 +367,8 @@ pub async fn get_media_url(
 ///
 /// `POST /files/media/prefetch` resolves it into the server's source cache, so the
 /// request that plays it starts at once: a server resolving a `YouTube` video's stream
-/// runs yt-dlp, which takes a few seconds.
+/// runs yt-dlp, which takes a few seconds. `profile` is the profile it plays in (see
+/// [`get_media_url`]).
 ///
 /// # Panics
 ///
@@ -372,12 +380,14 @@ pub async fn get_media_url(
 pub async fn prefetch_media(
     media: &MediaRef,
     player_source: &PlayerSource,
+    profile: Option<&str>,
     quality: MediaQualityRequest,
 ) -> Result<(), PlayerError> {
     let (url, headers) = media_route_url(
         "/files/media/prefetch",
         media,
         player_source,
+        profile,
         PlaybackQuality::new(AudioFormat::Source),
         quality,
         false,
@@ -406,16 +416,33 @@ fn prefetch_next(playback: &Playback, repeat: RepeatMode, player_source: &Player
     };
     let media = next.media_ref();
     let source = player_source.clone();
+    let profile = playback.profile.clone();
     let quality = playback.source_quality();
     switchy_async::runtime::Handle::current().spawn_with_name(
         "player: prefetch the next item",
         async move {
-            match prefetch_media(&media, &source, quality).await {
+            match prefetch_media(&media, &source, Some(&profile), quality).await {
                 Ok(()) => log::debug!("prefetch_next: resolved {media} ahead"),
                 Err(error) => log::debug!("prefetch_next: {media}: {error}"),
             }
         },
     );
+}
+
+/// `headers` with the `moosicbox-profile` header set to `profile`, unless they name a
+/// profile already (a remote source's own headers win).
+fn with_profile_header(
+    headers: Option<BTreeMap<String, String>>,
+    profile: Option<&str>,
+) -> Option<BTreeMap<String, String>> {
+    let Some(profile) = profile else {
+        return headers;
+    };
+    let mut headers = headers.unwrap_or_default();
+    headers
+        .entry("moosicbox-profile".to_string())
+        .or_insert_with(|| profile.to_string());
+    Some(headers)
 }
 
 /// The item playback moves to after the one at its position, when it is another entry
@@ -434,6 +461,7 @@ fn media_route_url(
     route: &str,
     media: &MediaRef,
     player_source: &PlayerSource,
+    profile: Option<&str>,
     format: PlaybackQuality,
     quality: MediaQualityRequest,
     use_local_network_ip: bool,
@@ -493,6 +521,7 @@ fn media_route_url(
             )
         }
     };
+    let headers = with_profile_header(headers, profile);
 
     let query_params = {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -2908,6 +2937,7 @@ mod tests {
             let (url, headers) = get_media_url(
                 &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
+                None,
                 format,
                 quality,
                 false,
@@ -2946,6 +2976,7 @@ mod tests {
             let (url, _headers) = get_media_url(
                 &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
+                None,
                 format,
                 quality,
                 false,
@@ -2975,6 +3006,7 @@ mod tests {
             get_media_url(
                 &MediaRef::track(1, ApiSource::library()),
                 &player_source,
+                None,
                 PlaybackQuality::default(),
                 moosicbox_music_api::models::MediaQualityRequest::audio_only(
                     moosicbox_music_api::models::AudioQualityTier::Low,
@@ -3031,6 +3063,7 @@ mod tests {
             let (url, returned_headers) = get_media_url(
                 &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
+                None,
                 format,
                 quality,
                 false,
@@ -3070,6 +3103,7 @@ mod tests {
             let (url, _headers) = get_media_url(
                 &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
+                None,
                 format,
                 quality,
                 false,
@@ -3097,6 +3131,7 @@ mod tests {
             get_media_url(
                 &media,
                 &player_source,
+                None,
                 quality,
                 moosicbox_music_api::models::MediaQualityRequest::audio_only(
                     moosicbox_music_api::models::AudioQualityTier::Low,
@@ -3141,6 +3176,7 @@ mod tests {
             let (url, _headers) = get_media_url(
                 &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
+                None,
                 format,
                 quality,
                 false,
@@ -3171,6 +3207,7 @@ mod tests {
             let (url, _headers) = get_media_url(
                 &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
+                None,
                 format,
                 quality,
                 false,
@@ -3200,6 +3237,7 @@ mod tests {
             let (url, headers) = get_media_url(
                 &MediaRef::track(track_id.clone(), api_source.clone()),
                 &player_source,
+                None,
                 format,
                 quality,
                 false,
@@ -3748,6 +3786,7 @@ mod tests {
         let (url, _) = get_media_url(
             &MediaRef::video("abc", tube()),
             &player_source,
+            None,
             PlaybackQuality::default(),
             MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low),
             false,
@@ -3763,6 +3802,7 @@ mod tests {
         let (url, _) = get_media_url(
             &MediaRef::video("abc", tube()),
             &player_source,
+            None,
             PlaybackQuality::default(),
             MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low)
                 .with_video(moosicbox_music_api::models::VideoPreference::MaxHeight(720)),
@@ -3771,6 +3811,80 @@ mod tests {
         .await
         .unwrap();
         assert!(url.contains("&video=MAX_HEIGHT%3A720"), "{url}");
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_profile_played_in_is_sent_with_the_servers_media_requests() {
+        // This process's own server: its player source has no headers of its own
+        set_service_port(9876);
+        let (url, headers) = get_media_url(
+            &MediaRef::video("abc", tube()),
+            &PlayerSource::Local,
+            Some("master"),
+            PlaybackQuality::default(),
+            MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            headers
+                .as_ref()
+                .and_then(|headers| headers.get("moosicbox-profile"))
+                .map(String::as_str),
+            Some("master")
+        );
+        // In the URL too, for devices handed it (UPnP renderers send no headers)
+        assert!(url.contains("&moosicboxProfile=master"), "{url}");
+
+        // A remote source naming its own profile keeps it
+        let player_source = PlayerSource::Remote {
+            host: "http://profiles.example:8080".to_string(),
+            query: None,
+            headers: Some(BTreeMap::from([(
+                "moosicbox-profile".to_string(),
+                "theirs".to_string(),
+            )])),
+        };
+        let (url, headers) = get_media_url(
+            &MediaRef::video("abc", tube()),
+            &player_source,
+            Some("master"),
+            PlaybackQuality::default(),
+            MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            headers
+                .unwrap()
+                .get("moosicbox-profile")
+                .map(String::as_str),
+            Some("theirs")
+        );
+        assert!(url.contains("&moosicboxProfile=theirs"), "{url}");
+
+        // Without a profile, nothing is added
+        let (url, headers) = get_media_url(
+            &MediaRef::video("abc", tube()),
+            &PlayerSource::Remote {
+                host: "http://profiles.example:8080".to_string(),
+                query: None,
+                headers: None,
+            },
+            None,
+            PlaybackQuality::default(),
+            MediaQualityRequest::audio_only(moosicbox_music_api::models::AudioQualityTier::Low),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            headers.is_none_or(|headers| !headers.contains_key("moosicbox-profile")),
+            "{url}"
+        );
+        assert!(!url.contains("moosicboxProfile"), "{url}");
     }
 
     #[test_log::test]
