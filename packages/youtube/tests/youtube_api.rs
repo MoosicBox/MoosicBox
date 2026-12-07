@@ -34,10 +34,11 @@ use moosicbox_youtube::{
         },
     },
     innertube::auth::Credentials,
+    profiles::{ApplyProvisioningError, YoutubeProfiles},
     secrets::SecretKey,
 };
 use moosicbox_youtube_models::{
-    auth::{CookieSource, OAuthTokens},
+    auth::{AuthMode, CookieSource, OAuthTokens},
     config::YoutubeConfigLayer,
     extract::{ExtractedVideo, ExtractorStatus},
     ytdlp::{ReleaseChannel, YtDlpProvisioning},
@@ -1027,4 +1028,327 @@ async fn a_profiles_extractor_follows_its_provisioning() {
             .await,
         Err(ExtractError::NotInstalled { .. } | ExtractError::Spawn(_))
     ));
+}
+
+/// A stand-in yt-dlp that prints `version`, and fails every extraction the
+/// way an outdated yt-dlp does.
+fn outdated_script(version: &str) -> Vec<u8> {
+    format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo {version}; exit 0; fi\n\
+         echo 'ERROR: [youtube] SkVqJ1SGeL0: nsig extraction failed: You may experience \
+         throttling' >&2\nexit 1\n"
+    )
+    .into_bytes()
+}
+
+fn server_profiles(provisioner: &Arc<YtDlpProvisioner>) -> YoutubeProfiles {
+    YoutubeProfiles::new(
+        YoutubeProfiles::default_options(provisioner)
+            .with_secret_key(Some(SecretKey::from_bytes([7; 32]))),
+        provisioner.clone(),
+    )
+}
+
+#[actix_web::test]
+async fn the_routes_share_each_profiles_settings_sign_in_and_provider() {
+    let setup = Setup::new("youtube-api-profiles").await;
+    let path = write_script(
+        setup.dir.path(),
+        "profile-yt-dlp",
+        &outdated_script("2026.11.23"),
+    );
+    let file = YoutubeConfigLayer {
+        ytdlp: Some(YtDlpProvisioning::Path { path: path.clone() }),
+        ..YoutubeConfigLayer::default()
+    };
+    let profiles = server_profiles(&setup.provisioner);
+    let state = profiles.api_state();
+
+    let api = profiles
+        .add(&setup.profile, &setup.db, Some(file.clone()))
+        .await
+        .unwrap();
+    assert!(api.is_syncing_periodically());
+    assert!(profiles.video_apis().get(&setup.profile).is_some());
+    assert_eq!(profiles.video_apis().all().len(), 1);
+
+    // The status and provisioning come from the profile's config file
+    let (status, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/status"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["provisioning"]["program"], path.display().to_string());
+    assert_eq!(body["provisioning"]["profileSetting"], Value::Null);
+    assert_eq!(body["extractor"]["version"], "2026.11.23");
+    assert_eq!(body["extractor"]["outdated"], false);
+    assert_eq!(body["auth"]["credentialsEncrypted"], true);
+    let (_, body) = setup
+        .call(
+            &state,
+            test::TestRequest::get().uri("/youtube/provisioning"),
+        )
+        .await;
+    assert_eq!(body["provisioning"]["type"], "PATH");
+
+    // The provider's stream cache sees yt-dlp fall behind: the status says so
+    assert!(matches!(
+        api.streams()
+            .resolve("SkVqJ1SGeL0", &ExtractContext::default())
+            .await,
+        Err(ExtractError::Outdated { .. })
+    ));
+    let (_, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/status"))
+        .await;
+    assert_eq!(body["extractor"]["outdated"], true, "{body}");
+    assert!(
+        body["extractor"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("outdated"),
+        "{body}"
+    );
+
+    // Picking another yt-dlp forgets it
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::put()
+                .uri("/youtube/provisioning")
+                .set_json(json!({"type": "SYSTEM"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!api.streams().is_outdated());
+    // Clearing it brings the profile's config file back
+    let (_, body) = setup
+        .call(
+            &state,
+            test::TestRequest::delete().uri("/youtube/provisioning"),
+        )
+        .await;
+    assert_eq!(body["program"], path.display().to_string());
+
+    // Signing in through the routes signs the provider in
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::post()
+                .uri("/youtube/auth/cookies")
+                .insert_header(("Content-Type", "text/plain"))
+                .set_payload(SIGNED_IN_JAR),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(api.youtube_auth().mode(), AuthMode::Cookies);
+    assert_eq!(
+        api.youtube_auth().api_auth().state(),
+        AuthState::Authenticated
+    );
+    let (status, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["signedIn"], true);
+
+    // Setting the profile up again replaces its provider, stopping the old
+    // one's sync; the stored sign-in stays
+    let again = profiles
+        .add(&setup.profile, &setup.db, Some(file))
+        .await
+        .unwrap();
+    assert!(!api.is_syncing_periodically());
+    assert!(again.is_syncing_periodically());
+    assert_eq!(again.youtube_auth().mode(), AuthMode::Cookies);
+    assert_eq!(profiles.video_apis().all().len(), 1);
+
+    // Removing it stops its sync and forgets it
+    assert!(profiles.remove(&setup.profile).await);
+    assert!(!again.is_syncing_periodically());
+    let (status, _) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/sync"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!profiles.remove(&setup.profile).await);
+}
+
+#[actix_web::test]
+async fn provisioning_is_applied_for_every_profile_and_unused_updaters_stop() {
+    let setup = Setup::new("youtube-api-apply-a").await;
+    let other = Setup::new("youtube-api-apply-b").await;
+    let profiles = server_profiles(&setup.provisioner);
+    let provisioner = profiles.provisioner().clone();
+    let managed = |channel| YoutubeConfigLayer {
+        ytdlp: Some(YtDlpProvisioning::managed(channel)),
+        ..YoutubeConfigLayer::default()
+    };
+    let system = YoutubeConfigLayer {
+        ytdlp: Some(YtDlpProvisioning::System),
+        ..YoutubeConfigLayer::default()
+    };
+
+    setup.releases.publish(&outdated_script("2026.11.23"));
+    let api = profiles
+        .add(
+            "youtube-api-apply-a",
+            &setup.db,
+            Some(managed(ReleaseChannel::Stable)),
+        )
+        .await
+        .unwrap();
+    profiles
+        .add("youtube-api-apply-b", &other.db, Some(system))
+        .await
+        .unwrap();
+    // An updater left from a setting no profile has any more
+    provisioner.start_auto_update(
+        ReleaseChannel::Nightly,
+        std::time::Duration::from_secs(86_400),
+    );
+
+    let applied = profiles.apply_provisioning().await;
+    assert_eq!(
+        applied
+            .applied
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["youtube-api-apply-a", "youtube-api-apply-b"]
+    );
+    assert!(applied.failed.is_empty(), "{:?}", applied.failed);
+    assert_eq!(applied.stopped, [ReleaseChannel::Nightly]);
+    assert_eq!(
+        provisioner.auto_updating_channels(),
+        [ReleaseChannel::Stable]
+    );
+    let binary = provisioner.installer().binary_path(ReleaseChannel::Stable);
+    assert!(binary.is_file());
+
+    // A new binary forgets that the old one fell behind
+    assert!(matches!(
+        api.streams()
+            .resolve("SkVqJ1SGeL0", &ExtractContext::default())
+            .await,
+        Err(ExtractError::Outdated { .. })
+    ));
+    assert!(api.streams().is_outdated());
+    setup.releases.publish(&outdated_script("2026.12.01"));
+    assert!(
+        provisioner
+            .update(ReleaseChannel::Stable)
+            .await
+            .unwrap()
+            .changed()
+    );
+    assert!(!api.streams().is_outdated());
+
+    // A profile whose install fails is reported; the others still apply
+    let third = Setup::new("youtube-api-apply-c").await;
+    profiles
+        .add(
+            "youtube-api-apply-c",
+            &third.db,
+            Some(managed(ReleaseChannel::Nightly)),
+        )
+        .await
+        .unwrap();
+    let applied = profiles.apply_provisioning().await;
+    assert_eq!(applied.applied.len(), 2);
+    assert!(matches!(
+        applied.failed.get("youtube-api-apply-c"),
+        Some(ApplyProvisioningError::Provision(_))
+    ));
+    assert!(applied.stopped.is_empty());
+
+    // Settings that can't be read keep every updater: they may be that
+    // profile's
+    profiles.remove("youtube-api-apply-c").await;
+    let fourth = Setup::new("youtube-api-apply-d").await;
+    profiles
+        .add(
+            "youtube-api-apply-d",
+            &fourth.db,
+            Some(YoutubeConfigLayer {
+                extract_timeout_secs: Some(0),
+                ..YoutubeConfigLayer::default()
+            }),
+        )
+        .await
+        .unwrap();
+    provisioner.start_auto_update(
+        ReleaseChannel::Nightly,
+        std::time::Duration::from_secs(86_400),
+    );
+    let applied = profiles.apply_provisioning().await;
+    assert!(matches!(
+        applied.failed.get("youtube-api-apply-d"),
+        Some(ApplyProvisioningError::Config(_))
+    ));
+    assert!(applied.stopped.is_empty());
+    assert_eq!(
+        provisioner.auto_updating_channels(),
+        [ReleaseChannel::Stable, ReleaseChannel::Nightly]
+    );
+
+    // Once they can, the unused updater stops
+    profiles.remove("youtube-api-apply-d").await;
+    assert_eq!(
+        profiles.apply_provisioning().await.stopped,
+        [ReleaseChannel::Nightly]
+    );
+}
+
+#[test_log::test]
+#[serial_test::serial(youtube_env)]
+fn the_server_setup_finds_its_secret_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir
+        .path()
+        .join(moosicbox_youtube::profiles::SECRET_KEY_FILE);
+
+    // Without the variable, a key file is made and kept
+    switchy_env::simulator::remove_var(moosicbox_youtube::secrets::SECRET_KEY_ENV);
+    let made = YoutubeProfiles::secret_key(&key_file).unwrap();
+    assert!(key_file.is_file());
+    assert_eq!(
+        YoutubeProfiles::secret_key(&key_file).unwrap().to_hex(),
+        made.to_hex()
+    );
+    let profiles = YoutubeProfiles::for_data_dir(dir.path()).unwrap();
+    assert_eq!(
+        profiles
+            .auths()
+            .options()
+            .secret_key()
+            .map(SecretKey::to_hex),
+        Some(made.to_hex())
+    );
+    assert!(
+        profiles
+            .provisioner()
+            .installer()
+            .binary_path(ReleaseChannel::Stable)
+            .starts_with(dir.path().join("youtube/yt-dlp"))
+    );
+
+    // The variable wins over the file
+    let key = "2a".repeat(32);
+    switchy_env::simulator::set_var(moosicbox_youtube::secrets::SECRET_KEY_ENV, &key);
+    assert_eq!(
+        YoutubeProfiles::secret_key(&key_file).unwrap().to_hex(),
+        key
+    );
+    // ... and must be a key
+    switchy_env::simulator::set_var(moosicbox_youtube::secrets::SECRET_KEY_ENV, "nope");
+    assert!(YoutubeProfiles::secret_key(&key_file).is_err());
+    assert!(YoutubeProfiles::for_data_dir(dir.path()).is_err());
+    switchy_env::simulator::remove_var(moosicbox_youtube::secrets::SECRET_KEY_ENV);
+
+    // A file that doesn't hold a key is an error
+    std::fs::write(&key_file, "nope").unwrap();
+    assert!(YoutubeProfiles::secret_key(&key_file).is_err());
+
+    // Without a key, nothing is encrypted
+    let plain = YoutubeProfiles::for_data_dir_with_key(dir.path(), None).unwrap();
+    assert!(plain.auths().options().secret_key().is_none());
 }

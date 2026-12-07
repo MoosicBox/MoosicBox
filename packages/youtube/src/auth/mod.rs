@@ -1077,6 +1077,36 @@ impl YoutubeAuths {
         Ok(auth)
     }
 
+    /// Makes `profile`'s sign-in, whose database is `db`, replacing one made
+    /// earlier. `file_layer` is the profile's own config-file settings: they
+    /// go over the shared options' config-file settings, field by field
+    /// (the environment and the profile database still win over both).
+    ///
+    /// # Errors
+    ///
+    /// * If the sign-in can't be made (see [`YoutubeAuth::new`])
+    pub async fn open(
+        &self,
+        profile: &str,
+        db: &LibraryDatabase,
+        file_layer: Option<YoutubeConfigLayer>,
+    ) -> Result<YoutubeAuth, YoutubeAuthError> {
+        let options = file_layer.map_or_else(
+            || self.options.clone(),
+            |layer| {
+                let shared = self.options.file_layer.clone().unwrap_or_default();
+                self.options
+                    .clone()
+                    .with_file_layer(Some(shared.merge(layer)))
+            },
+        );
+        let mut profiles = self.profiles.lock().await;
+        let auth = YoutubeAuth::new(db.clone(), options).await?;
+        profiles.insert(profile.to_string(), auth.clone());
+        drop(profiles);
+        Ok(auth)
+    }
+
     /// Forgets `profile`'s sign-in (the profile was removed).
     pub async fn remove(&self, profile: &str) {
         self.profiles.lock().await.remove(profile);

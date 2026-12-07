@@ -824,6 +824,31 @@ impl YoutubeVideoApis {
             .cloned()
     }
 
+    /// Every registered profile and its provider, by profile name.
+    #[must_use]
+    pub fn all(&self) -> Vec<(String, YoutubeVideoApi)> {
+        self.profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(profile, api)| (profile.clone(), api.clone()))
+            .collect()
+    }
+
+    /// A handle on the registry that doesn't keep it alive.
+    #[cfg(feature = "ytdlp")]
+    pub(crate) fn downgrade(&self) -> std::sync::Weak<Mutex<BTreeMap<String, YoutubeVideoApi>>> {
+        Arc::downgrade(&self.profiles)
+    }
+
+    /// The registry `weak` is a handle on, if it is still alive.
+    #[cfg(feature = "ytdlp")]
+    pub(crate) fn upgrade(
+        weak: &std::sync::Weak<Mutex<BTreeMap<String, YoutubeVideoApi>>>,
+    ) -> Option<Self> {
+        weak.upgrade().map(|profiles| Self { profiles })
+    }
+
     /// Forgets `profile`'s provider (the profile was removed), stopping its
     /// periodic sync. Returns it.
     pub fn remove(&self, profile: &str) -> Option<YoutubeVideoApi> {

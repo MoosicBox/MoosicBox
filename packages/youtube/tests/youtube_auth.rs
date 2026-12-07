@@ -899,3 +899,86 @@ async fn profiles_share_one_sign_in_each() {
     );
     assert!(auths.options().secret_key().is_some());
 }
+
+#[test_log::test(switchy_async::test)]
+async fn a_profiles_config_file_settings_go_over_the_shared_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cookies.txt");
+    std::fs::write(&path, SIGNED_IN_JAR).unwrap();
+    let setup = Setup::with(
+        Some(key()),
+        Some(YoutubeConfigLayer {
+            extract_timeout_secs: Some(30),
+            max_retries: Some(7),
+            ..YoutubeConfigLayer::default()
+        }),
+        FakeExporter::new(Ok(SIGNED_IN_JAR)),
+    )
+    .await;
+    let other = library_db().await;
+    let auths = YoutubeAuths::new(setup.options.clone());
+
+    // A profile with its own config-file settings: they win over the shared
+    // ones field by field, and its cookie file signs it in
+    let opened = auths
+        .open(
+            "a",
+            &setup.db,
+            Some(YoutubeConfigLayer {
+                cookies: Some(CookieSource::File { path: path.clone() }),
+                extract_timeout_secs: Some(90),
+                ..YoutubeConfigLayer::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opened.mode(), AuthMode::Cookies);
+    assert_eq!(opened.api_auth().state(), AuthState::Authenticated);
+    let config = opened.config().await.unwrap();
+    assert_eq!(config.extraction.timeout, Duration::from_secs(90));
+    assert_eq!(config.pacing.max_retries, 7);
+    let file_layer = opened.options().file_layer().unwrap();
+    assert_eq!(file_layer.max_retries, Some(7));
+    assert_eq!(file_layer.extract_timeout_secs, Some(90));
+
+    // The registry hands out the opened sign-in from now on
+    let got = auths.get("a", &setup.db).await.unwrap();
+    assert_eq!(got.mode(), AuthMode::Cookies);
+    assert_eq!(
+        got.options().file_layer().unwrap().extract_timeout_secs,
+        Some(90)
+    );
+
+    // A profile without its own settings has the shared ones
+    let plain = auths.open("b", &other, None).await.unwrap();
+    assert_eq!(plain.mode(), AuthMode::Anonymous);
+    assert_eq!(
+        plain.config().await.unwrap().extraction.timeout,
+        Duration::from_secs(30)
+    );
+
+    // Opening again replaces the sign-in with the new settings
+    let reopened = auths.open("a", &setup.db, None).await.unwrap();
+    assert_eq!(reopened.mode(), AuthMode::Anonymous);
+    assert_eq!(
+        auths.get("a", &setup.db).await.unwrap().mode(),
+        AuthMode::Anonymous
+    );
+
+    // Invalid settings still give a sign-in, failing with the reason
+    let invalid = auths
+        .open(
+            "c",
+            &other,
+            Some(YoutubeConfigLayer {
+                extract_timeout_secs: Some(0),
+                ..YoutubeConfigLayer::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        invalid.config().await,
+        Err(YoutubeAuthError::InvalidConfig(_))
+    ));
+}

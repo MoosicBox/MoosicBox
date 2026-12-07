@@ -44,6 +44,13 @@
 //! library (linked by their `YouTube` ids through `api_sources`), and a
 //! signed-in account's library synced into it (`provider::sync`).
 //!
+//! # Server setup
+//!
+//! `profiles::YoutubeProfiles` (features `video-api` and `ytdlp`) is what a
+//! server keeps across its profiles: the yt-dlp provisioner, the shared
+//! sign-ins, and each profile's provider, set up with its config-file
+//! settings and its periodic account sync.
+//!
 //! # Configuration
 //!
 //! Settings ([`YoutubeConfig`]) layer the config file, the environment
@@ -91,6 +98,9 @@ pub mod innertube;
 
 #[cfg(feature = "video-api")]
 pub mod provider;
+
+#[cfg(all(feature = "video-api", feature = "ytdlp"))]
+pub mod profiles;
 
 #[cfg(feature = "db")]
 pub mod secrets;

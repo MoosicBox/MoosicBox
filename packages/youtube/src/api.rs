@@ -58,10 +58,7 @@ use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
 
 use crate::{
-    auth::{
-        AuthOptions, YoutubeAuth, YoutubeAuthError, YoutubeAuths, browser::YtDlpCookieExporter,
-        oauth::OAuthClient,
-    },
+    auth::{YoutubeAuth, YoutubeAuthError, YoutubeAuths},
     config::{LoadYoutubeConfigError, env_layer, resolve_config},
     db::{
         GetYoutubeConfigError, SaveYoutubeConfigError, get_youtube_config, save_youtube_settings,
@@ -73,7 +70,8 @@ use crate::{
             provision::{ProvisionError, YtDlpProvisioner, install::unix_now},
         },
     },
-    innertube::{InnerTubeError, transport::HttpTransport},
+    innertube::InnerTubeError,
+    profiles::YoutubeProfiles,
     provider::{YoutubeVideoApi, YoutubeVideoApis, sync::SyncError},
     secrets::SecretKey,
 };
@@ -98,8 +96,7 @@ impl YoutubeApiState {
     /// client for OAuth.
     #[must_use]
     pub fn new(provisioner: Arc<YtDlpProvisioner>) -> Self {
-        let options = AuthOptions::new(OAuthClient::http(HttpTransport::DEFAULT_TIMEOUT))
-            .with_browser_exporter(Arc::new(YtDlpCookieExporter::new(provisioner.clone())));
+        let options = YoutubeProfiles::default_options(&provisioner);
         Self {
             provisioner,
             auths: YoutubeAuths::new(options),
@@ -164,11 +161,8 @@ impl YoutubeApiState {
         self.auths.options().secret_key()
     }
 
-    fn file_layer(&self) -> Option<YoutubeConfigLayer> {
-        self.auths.options().file_layer().cloned()
-    }
-
-    /// This state reporting `cache`'s outdated flag in the status.
+    /// This state reporting `cache`'s outdated flag in the status (besides
+    /// the profile's provider's, from [`Self::with_video_apis`]).
     #[must_use]
     pub fn with_stream_cache(mut self, cache: Arc<StreamCache>) -> Self {
         self.stream_cache = Some(cache);
@@ -293,17 +287,49 @@ impl ResponseError for YoutubeApiError {
     }
 }
 
+/// The config-file settings of `profile`: its sign-in's (the server's,
+/// with the profile's own config file over them).
+async fn profile_file_layer(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+) -> Result<Option<YoutubeConfigLayer>, YoutubeApiError> {
+    Ok(profile_auth(state, profile, db)
+        .await?
+        .options()
+        .file_layer()
+        .cloned())
+}
+
 /// The profile's settings: the stored row's settings layer, and the
 /// effective settings with the file and environment layers under it.
 async fn profile_config(
     state: &YoutubeApiState,
+    profile: &str,
     db: &LibraryDatabase,
 ) -> Result<(YoutubeConfig, crate::db::YoutubeConfigRow), YoutubeApiError> {
+    let file_layer = profile_file_layer(state, profile, db).await?;
     let row = get_youtube_config(db, state.secret_key())
         .await?
         .unwrap_or_default();
-    let config = resolve_config(state.file_layer(), env_layer()?, Some(row.settings.clone()))?;
+    let config = resolve_config(file_layer, env_layer()?, Some(row.settings.clone()))?;
     Ok((config, row))
+}
+
+/// The stream caches whose outdated flag `profile`'s status reports: the
+/// state's own (if it has one) and the profile's provider's.
+fn stream_caches(state: &YoutubeApiState, profile: &str) -> Vec<Arc<StreamCache>> {
+    state
+        .stream_cache
+        .iter()
+        .cloned()
+        .chain(
+            state
+                .video_apis
+                .get(profile)
+                .map(|api| api.streams().clone()),
+        )
+        .collect()
 }
 
 fn provisioning_status(
@@ -325,22 +351,28 @@ fn provisioning_status(
 }
 
 /// Whether yt-dlp runs, where it comes from, and how requests are
-/// authenticated, for the profile in `db`.
+/// authenticated, for `profile`, whose database is `db`.
+///
+/// The extractor is reported outdated when the state's or the profile
+/// provider's stream cache saw it refused.
 ///
 /// # Errors
 ///
+/// * [`YoutubeApiError::Auth`] if the profile's sign-in can't be made
 /// * [`YoutubeApiError::Read`] if the stored settings can't be read
 /// * [`YoutubeApiError::InvalidConfig`] if the merged settings are invalid
 pub async fn youtube_status(
     state: &YoutubeApiState,
+    profile: &str,
     db: &LibraryDatabase,
 ) -> Result<YoutubeStatus, YoutubeApiError> {
-    let (config, row) = profile_config(state, db).await?;
+    let (config, row) = profile_config(state, profile, db).await?;
     let extractor =
         YtDlpExtractor::with_config(state.provisioner.runner(&config.ytdlp), &config.extraction);
     let mut extractor: ExtractorStatus = extractor.status().await;
-    if let Some(cache) = &state.stream_cache
-        && cache.is_outdated()
+    if stream_caches(state, profile)
+        .iter()
+        .any(|cache| cache.is_outdated())
     {
         extractor.outdated = true;
         extractor.error.get_or_insert_with(|| {
@@ -362,21 +394,24 @@ pub async fn youtube_status(
     })
 }
 
-/// Where yt-dlp comes from for the profile in `db`.
+/// Where yt-dlp comes from for `profile`, whose database is `db`.
 ///
 /// # Errors
 ///
+/// * [`YoutubeApiError::Auth`] if the profile's sign-in can't be made
 /// * [`YoutubeApiError::Read`] if the stored settings can't be read
 /// * [`YoutubeApiError::InvalidConfig`] if the merged settings are invalid
 pub async fn get_provisioning(
     state: &YoutubeApiState,
+    profile: &str,
     db: &LibraryDatabase,
 ) -> Result<ProvisioningStatus, YoutubeApiError> {
-    let (config, row) = profile_config(state, db).await?;
+    let (config, row) = profile_config(state, profile, db).await?;
     Ok(provisioning_status(state, &config, row.settings.ytdlp))
 }
 
-/// Sets (or, with `None`, clears) the profile's provisioning.
+/// Sets (or, with `None`, clears) the provisioning of `profile`, whose
+/// database is `db`.
 ///
 /// The merged settings are validated and the result is put in place first
 /// (installing a managed binary, starting or stopping its updater); the
@@ -384,15 +419,18 @@ pub async fn get_provisioning(
 ///
 /// # Errors
 ///
+/// * [`YoutubeApiError::Auth`] if the profile's sign-in can't be made
 /// * [`YoutubeApiError::Read`] if the stored settings can't be read
 /// * [`YoutubeApiError::InvalidConfig`] if the merged settings are invalid
 /// * [`YoutubeApiError::Provision`] if a managed binary can't be installed
 /// * [`YoutubeApiError::Save`] if the setting can't be saved
 pub async fn set_provisioning(
     state: &YoutubeApiState,
+    profile: &str,
     db: &LibraryDatabase,
     provisioning: Option<YtDlpProvisioning>,
 ) -> Result<ProvisioningStatus, YoutubeApiError> {
+    let file_layer = profile_file_layer(state, profile, db).await?;
     let row = get_youtube_config(db, state.secret_key())
         .await?
         .unwrap_or_default();
@@ -400,11 +438,11 @@ pub async fn set_provisioning(
         ytdlp: provisioning.clone(),
         ..row.settings
     };
-    let config = resolve_config(state.file_layer(), env_layer()?, Some(settings.clone()))?;
+    let config = resolve_config(file_layer, env_layer()?, Some(settings.clone()))?;
 
     state.provisioner.apply(&config.ytdlp).await?;
     save_youtube_settings(db, state.secret_key(), &settings).await?;
-    if let Some(cache) = &state.stream_cache {
+    for cache in stream_caches(state, profile) {
         cache.reset_outdated();
     }
     log::debug!("set_provisioning: yt-dlp is now {}", config.ytdlp.kind());
@@ -412,28 +450,30 @@ pub async fn set_provisioning(
     Ok(provisioning_status(state, &config, provisioning))
 }
 
-/// Checks the profile's managed yt-dlp release now, installing it if it is
-/// new.
+/// Checks the managed yt-dlp release of `profile` (whose database is `db`)
+/// now, installing it if it is new.
 ///
 /// # Errors
 ///
+/// * [`YoutubeApiError::Auth`] if the profile's sign-in can't be made
 /// * [`YoutubeApiError::Read`] if the stored settings can't be read
 /// * [`YoutubeApiError::InvalidConfig`] if the merged settings are invalid
 /// * [`YoutubeApiError::NotManaged`] if yt-dlp isn't a managed install
 /// * [`YoutubeApiError::Provision`] if the check or install fails
 pub async fn update_provisioning(
     state: &YoutubeApiState,
+    profile: &str,
     db: &LibraryDatabase,
 ) -> Result<UpdateOutcome, YoutubeApiError> {
-    let (config, _) = profile_config(state, db).await?;
+    let (config, _) = profile_config(state, profile, db).await?;
     let YtDlpProvisioning::Managed { channel, .. } = config.ytdlp else {
         return Err(YoutubeApiError::NotManaged(config.ytdlp.kind()));
     };
     let outcome = state.provisioner.update(channel).await?;
-    if outcome.changed()
-        && let Some(cache) = &state.stream_cache
-    {
-        cache.reset_outdated();
+    if outcome.changed() {
+        for cache in stream_caches(state, profile) {
+            cache.reset_outdated();
+        }
     }
     Ok(outcome)
 }
@@ -707,9 +747,10 @@ pub struct Api;
 /// * Whatever [`youtube_status`] fails with
 pub async fn status_endpoint(
     state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
     db: LibraryDatabase,
 ) -> Result<Json<YoutubeStatus>> {
-    Ok(Json(youtube_status(&state, &db).await?))
+    Ok(Json(youtube_status(&state, &profile.0, &db).await?))
 }
 
 #[cfg_attr(
@@ -734,9 +775,10 @@ pub async fn status_endpoint(
 /// * Whatever [`get_provisioning`] fails with
 pub async fn get_provisioning_endpoint(
     state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
     db: LibraryDatabase,
 ) -> Result<Json<ProvisioningStatus>> {
-    Ok(Json(get_provisioning(&state, &db).await?))
+    Ok(Json(get_provisioning(&state, &profile.0, &db).await?))
 }
 
 #[cfg_attr(
@@ -764,11 +806,12 @@ pub async fn get_provisioning_endpoint(
 /// * Whatever [`set_provisioning`] fails with
 pub async fn set_provisioning_endpoint(
     state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
     db: LibraryDatabase,
     provisioning: Json<YtDlpProvisioning>,
 ) -> Result<Json<ProvisioningStatus>> {
     Ok(Json(
-        set_provisioning(&state, &db, Some(provisioning.into_inner())).await?,
+        set_provisioning(&state, &profile.0, &db, Some(provisioning.into_inner())).await?,
     ))
 }
 
@@ -794,9 +837,10 @@ pub async fn set_provisioning_endpoint(
 /// * Whatever [`set_provisioning`] fails with
 pub async fn clear_provisioning_endpoint(
     state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
     db: LibraryDatabase,
 ) -> Result<Json<ProvisioningStatus>> {
-    Ok(Json(set_provisioning(&state, &db, None).await?))
+    Ok(Json(set_provisioning(&state, &profile.0, &db, None).await?))
 }
 
 #[cfg_attr(
@@ -823,9 +867,10 @@ pub async fn clear_provisioning_endpoint(
 /// * Whatever [`update_provisioning`] fails with
 pub async fn update_provisioning_endpoint(
     state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
     db: LibraryDatabase,
 ) -> Result<Json<UpdateOutcome>> {
-    Ok(Json(update_provisioning(&state, &db).await?))
+    Ok(Json(update_provisioning(&state, &profile.0, &db).await?))
 }
 
 #[cfg_attr(
