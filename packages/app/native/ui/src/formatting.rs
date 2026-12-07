@@ -4,6 +4,7 @@
 //! album types, and other music-related data for display in the UI.
 
 use moosicbox_date_utils::chrono::{NaiveDateTime, parse_date_time};
+use moosicbox_media_models::{AudioCodec, StreamFormat};
 use moosicbox_music_models::{
     AlbumType, AlbumVersionQuality, ApiSource, AudioFormat, TrackApiSource,
     api::ApiAlbumVersionQuality,
@@ -102,6 +103,64 @@ pub fn format_sample_rate(sample_rate: u32) -> String {
     let sample_rate = Decimal::from(sample_rate) / dec!(1000);
     let sample_rate = sample_rate.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
     format!("{} kHz", sample_rate.normalize())
+}
+
+/// The name an audio codec is shown by, like "Opus", or `None` when it isn't
+/// known.
+#[must_use]
+pub const fn audio_codec_name(codec: AudioCodec) -> Option<&'static str> {
+    Some(match codec {
+        AudioCodec::Aac => "AAC",
+        AudioCodec::Flac => "FLAC",
+        AudioCodec::Mp3 => "MP3",
+        AudioCodec::Opus => "Opus",
+        AudioCodec::Vorbis => "Vorbis",
+        AudioCodec::Alac => "ALAC",
+        AudioCodec::Pcm => "PCM",
+        AudioCodec::Unknown => return None,
+    })
+}
+
+/// Describes the quality of a stream `source` serves in `format`, like
+/// "YouTube Opus 160k": the source, then the audio codec, then a lossy
+/// stream's bitrate in kilobits per second, or a lossless one's sample rate
+/// and bit depth. What isn't known is left out.
+#[must_use]
+pub fn format_stream_quality(source: &ApiSource, format: &StreamFormat) -> String {
+    let audio = format.audio.as_ref();
+    let codec = audio.and_then(|audio| audio_codec_name(audio.codec));
+    let lossless = audio.is_some_and(|audio| {
+        matches!(
+            audio.codec,
+            AudioCodec::Flac | AudioCodec::Alac | AudioCodec::Pcm
+        )
+    });
+    let details = audio
+        .map(|audio| {
+            if lossless {
+                [
+                    audio.sample_rate.map(format_sample_rate),
+                    audio.bit_depth.map(|bit_depth| format!("{bit_depth}-bit")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+            } else {
+                audio
+                    .bitrate
+                    .filter(|bitrate| *bitrate > 0)
+                    .map(|bitrate| format!("{}k", (bitrate + 500) / 1000))
+                    .into_iter()
+                    .collect()
+            }
+        })
+        .unwrap_or_default();
+
+    std::iter::once(source.to_string_display())
+        .chain(codec.map(ToString::to_string))
+        .chain(details)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Formats album version quality information into display strings.
@@ -276,6 +335,81 @@ mod tests {
         };
 
         assert_eq!(quality.into_formatted(), "96 kHz 24-bit");
+    }
+
+    mod stream_quality {
+        use moosicbox_media_models::{AudioStreamInfo, ContainerFormat};
+
+        use super::*;
+
+        fn youtube() -> ApiSource {
+            ApiSource::register("Youtube", "YouTube")
+        }
+
+        fn audio(codec: AudioCodec, bitrate: Option<u32>) -> StreamFormat {
+            StreamFormat::audio(ContainerFormat::WebM, codec).with_audio(AudioStreamInfo {
+                codec,
+                sample_rate: Some(48_000),
+                channels: Some(2),
+                bit_depth: None,
+                bitrate,
+            })
+        }
+
+        #[test_log::test]
+        fn a_lossy_stream_shows_its_source_codec_and_bitrate() {
+            assert_eq!(
+                format_stream_quality(&youtube(), &audio(AudioCodec::Opus, Some(160_000))),
+                "YouTube Opus 160k"
+            );
+            // Rounded to the nearest kilobit
+            assert_eq!(
+                format_stream_quality(&youtube(), &audio(AudioCodec::Aac, Some(129_502))),
+                "YouTube AAC 130k"
+            );
+        }
+
+        #[test_log::test]
+        fn what_isnt_known_is_left_out() {
+            assert_eq!(
+                format_stream_quality(&youtube(), &audio(AudioCodec::Opus, None)),
+                "YouTube Opus"
+            );
+            assert_eq!(
+                format_stream_quality(&youtube(), &audio(AudioCodec::Opus, Some(0))),
+                "YouTube Opus"
+            );
+            assert_eq!(
+                format_stream_quality(&youtube(), &StreamFormat::unknown_audio()),
+                "YouTube"
+            );
+            let no_audio = StreamFormat {
+                audio: None,
+                ..StreamFormat::unknown_audio()
+            };
+            assert_eq!(format_stream_quality(&youtube(), &no_audio), "YouTube");
+        }
+
+        #[test_log::test]
+        fn a_lossless_stream_shows_its_sample_rate_and_bit_depth() {
+            let flac = StreamFormat::audio(ContainerFormat::Flac, AudioCodec::Flac).with_audio(
+                AudioStreamInfo {
+                    codec: AudioCodec::Flac,
+                    sample_rate: Some(96_000),
+                    channels: Some(2),
+                    bit_depth: Some(24),
+                    bitrate: Some(2_000_000),
+                },
+            );
+
+            assert_eq!(
+                format_stream_quality(&ApiSource::library(), &flac),
+                format!(
+                    "{} FLAC 96 kHz 24-bit",
+                    ApiSource::library().to_string_display()
+                )
+            );
+        }
     }
 
     mod time_format {
