@@ -157,3 +157,59 @@ pub enum DatagramError {
     #[error("connection closed: {0}")]
     Closed(CloseReason),
 }
+
+/// Why a stream operation failed.
+///
+/// Backends carry it inside the [`std::io::Error`] a
+/// [`SendStream`](crate::SendStream) or [`RecvStream`](crate::RecvStream)
+/// returns, so callers (and the conformance suite) can read the peer's codes
+/// whatever the backend. Read it back with [`StreamError::of`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum StreamError {
+    /// The peer reset the stream it was sending, with this code.
+    #[error("stream reset by peer: code {code}")]
+    Reset {
+        /// The peer's code.
+        code: u64,
+    },
+    /// The peer stopped reading the stream, with this code.
+    #[error("stream stopped by peer: code {code}")]
+    Stopped {
+        /// The peer's code.
+        code: u64,
+    },
+    /// This side already finished, reset or stopped the stream.
+    #[error("stream already closed")]
+    ClosedStream,
+    /// The connection closed.
+    #[error("connection lost: {0}")]
+    ConnectionLost(CloseReason),
+}
+
+impl StreamError {
+    /// The stream error inside `error`, when a backend put one there.
+    #[must_use]
+    pub fn of(error: &std::io::Error) -> Option<&Self> {
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Self>())
+    }
+
+    /// The [`std::io::ErrorKind`] backends report this error with.
+    #[must_use]
+    pub const fn kind(&self) -> std::io::ErrorKind {
+        match self {
+            Self::Reset { .. } => std::io::ErrorKind::ConnectionReset,
+            Self::Stopped { .. } => std::io::ErrorKind::BrokenPipe,
+            Self::ClosedStream => std::io::ErrorKind::NotConnected,
+            Self::ConnectionLost(_) => std::io::ErrorKind::ConnectionAborted,
+        }
+    }
+}
+
+impl From<StreamError> for std::io::Error {
+    fn from(error: StreamError) -> Self {
+        Self::new(error.kind(), error)
+    }
+}

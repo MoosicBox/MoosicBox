@@ -1,88 +1,113 @@
 # Switchy P2P
 
-P2P communication abstraction system - enables direct device-to-device connections.
+Peer-to-peer connections between identities, behind one contract that every
+backend implements.
 
-## Features
+A peer is its Ed25519 public key (`PeerId`); addresses (`PeerAddr`, a set of
+`AddrHint`s) only say where to look. An `Endpoint` dials a peer by identity for
+an application protocol (ALPN-style bytes) and accepts its peers' connections;
+the handshake proves both identities. A `Connection` carries any number of
+reliable, ordered bidirectional streams (`SendStream` / `RecvStream`, with
+finish, reset, stop and stopped) and optionally unreliable datagrams, and
+reports its routes (`RouteInfo`: direct or relayed, with counters and RTT) so
+callers can see and score how it reaches the peer.
 
-### Core Abstractions
-
-- **Trait-based P2P System**: Generic abstractions over different P2P implementations
-    - `P2PSystem` - Core system interface for connections and discovery
-    - `P2PConnection` - Reliable message streaming between peers
-    - `P2PNodeId` - 256-bit node identifiers with deterministic/random generation
-
-### Network Simulator
-
-The package includes a complete P2P network simulator with realistic network conditions:
-
-- **Topology Simulation**: Graph-based network with configurable links and nodes
-- **Network Conditions**: Configurable latency, packet loss, and bandwidth limits
-- **Discovery System**: DNS-like peer discovery with name registration
-- **Network Partitions**: Support for simulating and healing network splits
-- **Async Message Passing**: FIFO-ordered message delivery with realistic delays
-- **Environment Configuration**: Tunable parameters via environment variables:
-    - `SIMULATOR_DEFAULT_LATENCY_MS` (default: 50ms)
-    - `SIMULATOR_DEFAULT_PACKET_LOSS` (default: 1%)
-    - `SIMULATOR_DISCOVERY_DELAY_MS` (default: 100ms)
-    - `SIMULATOR_CONNECTION_TIMEOUT_SECS` (default: 30s)
-    - `SIMULATOR_MAX_MESSAGE_SIZE` (default: 1MB)
-
-### Usage Example
-
-```rust
-use switchy_p2p::simulator::SimulatorP2P;
-
-// Create a P2P node with deterministic ID for testing
-let node = SimulatorP2P::with_seed("alice");
-let node_id = node.local_node_id().clone();
-
-println!("Node ID: {}", node_id.fmt_short());
-```
-
-The simulator provides methods for peer discovery and connection:
-
-- `register_peer(name, node_id)` - Register a name for discovery
-- `discover(name)` - Look up a node ID by name
-- `connect(node_id)` - Connect to a peer by node ID
-- `connect_by_name(name)` - Discover and connect in one step
-
-Connections support `send()` and `recv()` for async message passing.
+Stream errors carry a `StreamError` inside the `std::io::Error` they return
+(read it back with `StreamError::of`), so a peer's reset or stop code reads the
+same on every backend.
 
 ## Cargo Features
 
-- `default` = `["simulator"]` - Enables the network simulator
-- `simulator` - Network simulation implementation
-- `fail-on-warnings` - Treat warnings as errors (CI use)
+- `default` = `["simulator"]`
+- `simulator`: `switchy_p2p::simulator`, a backend over `switchy_network`, the
+  deterministic simulated network of switchy simulations.
+- `test-utils`: `switchy_p2p::conformance`, the test suite every backend
+  passes, generic over any `Endpoint`.
+- `fail-on-warnings`: treat warnings as errors (CI use).
 
-**Planned:**
+## The simulator backend
 
-- `iroh` - Integration with Iroh for production P2P networking
-- `test-utils` - Testing utilities and property-based tests
+`SimEndpoint` binds an endpoint to a simulated network node. Since the network
+loses, duplicates, delays and reorders datagrams as its link policies say,
+connections run a small transport of their own:
 
-## Dependencies
+- a three-way handshake in which each side signs the other's challenge, so a
+  dial proves the `PeerId` it asked for (a wrong identity or an unaccepted
+  protocol is refused; the latter with `NO_APPLICATION_PROTOCOL`);
+- one reliable, ordered packet sequence per connection, with cumulative and
+  selective acknowledgements, loss detection, retransmission timers and a
+  congestion window;
+- streams as frames on that sequence, each with its own receive window
+  (`TransportLimits::receive_window`), and a limit on concurrent streams
+  (`TransportLimits::max_concurrent_bidi_streams`);
+- an idle timeout (`TransportLimits::max_idle_timeout`, closing with
+  `CloseReason::TimedOut`), kept from firing on quiet connections by path
+  probes;
+- datagrams of up to `MAX_DATAGRAM` bytes.
 
-- `switchy_random` - Deterministic and random number generation
-- `switchy_async` - Async runtime utilities (sync, time, tokio)
-- `async-trait` - Async trait support
-- `thiserror` - Error type definitions
+An endpoint's address names its node (`AddrHint::Other { scheme: "sim", value:
+node }`) and its relays (`AddrHint::Relay("sim://<relay node>")`). `SimRelay`
+runs a relay on its own node, optionally rate limited (bytes per second) to
+model throttling. A dial tries every route at once; the connection uses the
+direct route whenever the peer answers on it, falls back to a relay when the
+direct route goes quiet (a partition), and upgrades back to direct once the
+nodes reach each other again, as hole punching would.
 
-## Architecture
+A crashed node (`switchy_network::node_down`) closes its endpoint; its peers'
+connections close with `CloseReason::Reset`.
 
-### Module Structure
+Everything runs on the simulated clock: in a simvar simulation, or with
+`simulator::simulate`, which runs a future in a fresh simulation context whose
+clock moves a millisecond per runtime step. The same seed replays the same run.
 
-- `types` - Core error types (`P2PError`, `P2PResult`)
-- `traits` - Generic P2P abstractions (`P2PSystem`, `P2PConnection`, `P2PNodeId`)
-- `simulator` - Complete network simulation implementation
+```rust
+use switchy_p2p::simulator::{SimEndpoint, SimEndpointConfig, SimRelay, simulate};
+use switchy_p2p::{Connection as _, Endpoint as _, EndpointConfig, Incoming as _, SecretKey};
 
-### Future Roadmap
+simulate(1, || async {
+    let _relay = SimRelay::spawn("relay", Some(1_000_000)).unwrap();
+    let config = |node: &str| {
+        let endpoint =
+            EndpointConfig::new(SecretKey::generate()).with_protocols(vec![b"echo".to_vec()]);
+        SimEndpointConfig::new(node, endpoint).with_relay("relay")
+    };
+    let alice = SimEndpoint::bind(config("alice")).unwrap();
+    let bob = SimEndpoint::bind(config("bob")).unwrap();
+    bob.online().await;
 
-**Planned features:**
+    // No direct route: the connection goes through the relay.
+    switchy_network::partition(["alice"], ["bob"]);
+    let bob_addr = bob.addr();
+    switchy_async::task::spawn(async move {
+        let connection = bob.accept().await.unwrap().accept().await.unwrap();
+        connection.closed().await;
+    });
+    let connection = alice
+        .connect(&bob_addr, b"echo", &Default::default())
+        .await
+        .unwrap();
+    assert!(connection.routes().iter().any(|route| route.selected && route.kind.is_relayed()));
+});
+```
 
-- Iroh integration for production use with real NAT traversal
-- Connection listener support (`P2PListener` trait)
-- Property-based testing with proptest
-- Advanced routing algorithms beyond BFS
-- Bandwidth throttling simulation
+## Conformance
+
+With `test-utils`, a backend's tests implement `conformance::Harness` (two
+endpoints that reach each other) and run `conformance::run_all`, or its test
+functions one by one: connect and accept by protocol, refusal of a wrong
+protocol and of a wrong identity, stream round trips, multi-megabyte transfers,
+many concurrent streams, reset and stop codes, close codes and reasons,
+endpoint close, routes and datagrams. The simulator runs the suite directly,
+through a relay, and over a lossy, duplicating, reordering network, plus its
+own tests of loss, partitions, relay fallback and upgrade, throttling, crashes
+and determinism.
+
+## Installation
+
+```toml
+[dependencies]
+switchy_p2p = "0.5.0"
+```
 
 ## License
 

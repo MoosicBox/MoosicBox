@@ -1,50 +1,79 @@
-//! P2P communication abstraction system
+//! Peer-to-peer connections between identities.
 //!
-//! This crate provides a generic abstraction layer for peer-to-peer networking,
-//! supporting multiple underlying implementations through a trait-based design.
+//! A peer is its Ed25519 public key ([`PeerId`]); addresses ([`PeerAddr`])
+//! are only hints for finding it. Every backend implements the same
+//! contract ([`Endpoint`], [`Incoming`], [`Connection`], [`SendStream`],
+//! [`RecvStream`]): dial a peer by identity for an application protocol,
+//! prove both identities in the handshake, then carry any number of
+//! reliable, ordered bidirectional streams (and optionally unreliable
+//! datagrams) over whichever route reaches the peer, direct or relayed,
+//! reported as [`RouteInfo`]s.
 //!
 //! # Features
 //!
-//! * **Generic P2P traits** - [`P2PSystem`], [`P2PConnection`], and [`P2PNodeId`] traits
-//!   provide implementation-agnostic interfaces for P2P communication
-//! * **Network simulator** - A complete P2P network simulator with realistic network
-//!   conditions including latency, packet loss, and network partitions (enabled with
-//!   the `simulator` feature, on by default)
-//! * **Type-safe error handling** - Comprehensive error types via [`P2PError`]
+//! * `simulator` (default): [`simulator`], a backend over the deterministic
+//!   simulated network of switchy simulations (`switchy_network`), with
+//!   relays, partitions, loss and crashes, for testing code built on this
+//!   contract.
+//! * `test-utils`: [`conformance`], the test suite every backend passes,
+//!   generic over any [`Endpoint`].
 //!
-//! # Getting Started
+//! # Example
 //!
-//! ```rust,no_run
+//! ```rust
 //! # #[cfg(feature = "simulator")]
-//! # async fn example() {
-//! use switchy_p2p::simulator::SimulatorP2P;
+//! # {
+//! use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+//! use switchy_p2p::simulator::{SimEndpoint, SimEndpointConfig, simulate};
+//! use switchy_p2p::{
+//!     Connection as _, Endpoint as _, EndpointConfig, Incoming as _, SecretKey, SendStream as _,
+//!     TransportLimits,
+//! };
 //!
-//! // Create a new P2P node with deterministic ID for testing
-//! let node = SimulatorP2P::with_seed("alice");
-//! let node_id = node.local_node_id().clone();
+//! let echoed = simulate(1, || async {
+//!     let config = |node: &str| {
+//!         let endpoint =
+//!             EndpointConfig::new(SecretKey::generate()).with_protocols(vec![b"echo".to_vec()]);
+//!         SimEndpointConfig::new(node, endpoint)
+//!     };
+//!     let alice = SimEndpoint::bind(config("alice")).unwrap();
+//!     let bob = SimEndpoint::bind(config("bob")).unwrap();
+//!     let bob_addr = bob.addr();
 //!
-//! println!("Node ID: {}", node_id.fmt_short());
+//!     switchy_async::task::spawn(async move {
+//!         let connection = bob.accept().await.unwrap().accept().await.unwrap();
+//!         let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+//!         let mut message = vec![];
+//!         recv.read_to_end(&mut message).await.unwrap();
+//!         send.write_all(&message).await.unwrap();
+//!         send.finish().unwrap();
+//!         connection.closed().await;
+//!     });
+//!
+//!     let connection = alice
+//!         .connect(&bob_addr, b"echo", &TransportLimits::default())
+//!         .await
+//!         .unwrap();
+//!     let (mut send, mut recv) = connection.open_bi().await.unwrap();
+//!     send.write_all(b"hi").await.unwrap();
+//!     send.finish().unwrap();
+//!     let mut echoed = vec![];
+//!     recv.read_to_end(&mut echoed).await.unwrap();
+//!     echoed
+//! });
+//! assert_eq!(echoed, b"hi");
 //! # }
 //! ```
-//!
-//! # Main Entry Points
-//!
-//! * [`traits`] - Core P2P traits for implementing or using P2P systems
-//! * [`types`] - Error types and type aliases
-//! * [`simulator`] - Network simulator implementation (requires `simulator` feature)
-//!
-//! [`P2PSystem`]: traits::P2PSystem
-//! [`P2PConnection`]: traits::P2PConnection
-//! [`P2PNodeId`]: traits::P2PNodeId
-//! [`P2PError`]: types::P2PError
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-// Phase 2.1: First module added
 #[cfg(feature = "simulator")]
 pub mod simulator;
+
+#[cfg(any(test, feature = "test-utils"))]
+pub mod conformance;
 
 pub mod addr;
 pub mod endpoint;
@@ -57,15 +86,8 @@ pub use endpoint::{
     Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
     TransportLimits,
 };
-pub use error::{CloseReason, ConnectError, ConnectStage, DatagramError, NO_APPLICATION_PROTOCOL};
+pub use error::{
+    CloseReason, ConnectError, ConnectStage, DatagramError, NO_APPLICATION_PROTOCOL, StreamError,
+};
 pub use identity::{KeyError, PeerId, SecretKey, Signature};
 pub use route::{RelayStatus, RouteInfo, RouteKind, RouteStats};
-
-// Phase 3.1: Core types and traits (the message-based contract the
-// simulator was written against; replaced by `endpoint`).
-pub mod traits;
-pub mod types;
-
-// Modules will be added in later phases:
-// - Phase 4.1: (extend types with thiserror)
-// - Phase 5.1: mod router;

@@ -1,7 +1,7 @@
 [package]
 authors     = { workspace = true }
 categories  = ["network-programming"]
-description = "P2P communication abstraction system"
+description = "Peer-to-peer connections between identities, with a deterministic simulated backend"
 edition     = { workspace = true }
 keywords    = ["communication", "networking", "p2p", "peer-to-peer"]
 license     = { workspace = true }
@@ -17,32 +17,43 @@ examples = false
 group = "switchy"
 
 [dependencies]
-# Phase 2.1: First dependencies added to package
+switchy_async  = { workspace = true, features = ["io", "sync", "time", "tokio"] }
 switchy_random = { workspace = true, features = ["rand"] }
-# Phase 2.3: Added async support for connections
-switchy_async = { workspace = true, features = ["io", "sync", "time", "tokio"] }
-# Phase 3.1: Added async-trait for trait Future bounds
-async-trait = { workspace = true }
-# Phase 3.1: Added thiserror for clean error handling (no boilerplate)
-thiserror = { workspace = true, features = ["std"] }
 
+# Simulator
+switchy_network    = { workspace = true, optional = true }
+switchy_simulation = { workspace = true, optional = true }
+switchy_time       = { workspace = true, optional = true, features = ["simulator"] }
+
+async-trait   = { workspace = true }
 ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
 hex           = { workspace = true, features = ["std"] }
-# - Phase 7.1: iroh (optional)
-# - Phase 8.1: proptest (dev-dependency)
+log           = { workspace = true }
+thiserror     = { workspace = true, features = ["std"] }
 
 [features]
 default = ["simulator"]
+
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
+    "switchy_network?/fail-on-warnings",
     "switchy_random/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
+    "switchy_time?/fail-on-warnings",
 ]
-simulator = ["switchy_async/simulator", "switchy_random/simulator"]
-# NOTE: iroh feature will be added in Phase 7.1
-# NOTE: test-utils feature will be added in Phase 8.1
+
+# The simulated backend, over switchy_network.
+simulator = [
+    "dep:switchy_network",
+    "dep:switchy_simulation",
+    "dep:switchy_time",
+    "switchy_async/simulator",
+    "switchy_random/simulator",
+]
+
+# `switchy_p2p::conformance`: the test suite every backend passes.
+test-utils = []
 
 [dev-dependencies]
-switchy_async = { workspace = true, features = ["macros", "tokio"] }
-switchy_time  = { workspace = true }
-test-log      = { workspace = true }
-tokio         = { workspace = true }
+pretty_assertions = { workspace = true }
+test-log          = { workspace = true }

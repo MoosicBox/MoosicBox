@@ -1,2 +1,0 @@
-[machete]
-ignored = ["switchy_time", "tokio"]

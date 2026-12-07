@@ -19647,12 +19647,15 @@ dependencies = [
  "async-trait",
  "ed25519-dalek 3.0.0",
  "hex",
+ "log 0.4.34",
+ "pretty_assertions",
  "switchy_async",
+ "switchy_network",
  "switchy_random",
+ "switchy_simulation",
  "switchy_time",
  "test-log",
  "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

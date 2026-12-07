@@ -1,0 +1,508 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use pretty_assertions::assert_eq;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_network::{Instant, LinkPolicy};
+
+use super::*;
+use crate::conformance::{self, Harness, PROTOCOL};
+use crate::{CloseReason, EndpointConfig, RouteKind, SecretKey};
+
+fn config(node: &str) -> SimEndpointConfig {
+    SimEndpointConfig::new(
+        node,
+        EndpointConfig::new(SecretKey::generate()).with_protocols(vec![PROTOCOL.to_vec()]),
+    )
+}
+
+/// Two endpoints on nodes "a" and "b" that reach each other directly.
+#[derive(Default)]
+struct DirectPair;
+
+#[async_trait]
+impl Harness for DirectPair {
+    type Endpoint = SimEndpoint;
+
+    async fn pair(&self) -> (SimEndpoint, SimEndpoint) {
+        let a = SimEndpoint::bind(config("a").with_datagrams(true)).unwrap();
+        let b = SimEndpoint::bind(config("b")).unwrap();
+        b.set_protocols(vec![]).unwrap();
+        (a, b)
+    }
+}
+
+/// Two endpoints partitioned from each other, both registered with a relay
+/// (with some latency and loss on every link).
+#[derive(Default)]
+struct RelayedPair {
+    relays: Mutex<Vec<SimRelay>>,
+}
+
+#[async_trait]
+impl Harness for RelayedPair {
+    type Endpoint = SimEndpoint;
+
+    async fn pair(&self) -> (SimEndpoint, SimEndpoint) {
+        switchy_network::set_default_policy(
+            LinkPolicy::reliable()
+                .with_latency(Duration::from_millis(2), Duration::from_millis(10))
+                .with_loss(0.01),
+        );
+        self.relays
+            .lock()
+            .unwrap()
+            .push(SimRelay::spawn("relay", None).unwrap());
+        switchy_network::partition(["a"], ["b"]);
+        let a = SimEndpoint::bind(config("a").with_relay("relay")).unwrap();
+        let b = SimEndpoint::bind(config("b").with_relay("relay")).unwrap();
+        a.online().await;
+        b.online().await;
+        (a, b)
+    }
+}
+
+/// A lossy, duplicating, reordering network.
+#[derive(Default)]
+struct LossyPair;
+
+#[async_trait]
+impl Harness for LossyPair {
+    type Endpoint = SimEndpoint;
+
+    async fn pair(&self) -> (SimEndpoint, SimEndpoint) {
+        switchy_network::set_default_policy(lossy());
+        DirectPair.pair().await
+    }
+}
+
+fn lossy() -> LinkPolicy {
+    LinkPolicy::reliable()
+        .with_latency(Duration::from_millis(1), Duration::from_millis(30))
+        .with_loss(0.05)
+        .with_duplicate(0.05)
+        .with_reorder(true)
+}
+
+macro_rules! conformance_tests {
+    ($module:ident, $harness:ty, [$($test:ident),* $(,)?]) => {
+        mod $module {
+            use super::*;
+
+            $(
+                #[test_log::test]
+                fn $test() {
+                    simulate(11, || async {
+                        conformance::$test(&<$harness>::default()).await;
+                    });
+                }
+            )*
+        }
+    };
+}
+
+conformance_tests!(
+    direct,
+    DirectPair,
+    [
+        connect_and_accept,
+        wrong_protocol_is_refused,
+        wrong_peer_id_is_refused,
+        bidirectional_round_trip,
+        large_transfer,
+        many_concurrent_streams,
+        reset_and_stop_codes,
+        close_reaches_the_peer,
+        endpoint_close_ends_accept,
+        routes_are_reported,
+        datagrams,
+    ]
+);
+
+conformance_tests!(
+    relayed,
+    RelayedPair,
+    [
+        connect_and_accept,
+        wrong_protocol_is_refused,
+        wrong_peer_id_is_refused,
+        bidirectional_round_trip,
+        large_transfer,
+        many_concurrent_streams,
+        reset_and_stop_codes,
+        close_reaches_the_peer,
+        endpoint_close_ends_accept,
+        routes_are_reported,
+        datagrams,
+    ]
+);
+
+conformance_tests!(
+    lossy_network,
+    LossyPair,
+    [
+        connect_and_accept,
+        wrong_protocol_is_refused,
+        bidirectional_round_trip,
+        large_transfer,
+        many_concurrent_streams,
+        reset_and_stop_codes,
+        close_reaches_the_peer,
+        routes_are_reported,
+        datagrams,
+    ]
+);
+
+#[test_log::test]
+fn the_whole_suite_runs_in_one_simulation() {
+    simulate(3, || async {
+        conformance::run_all(&DirectPair).await;
+    });
+}
+
+fn selected(connection: &SimConnection) -> RouteKind {
+    connection
+        .routes()
+        .into_iter()
+        .find(|route| route.selected)
+        .expect("a selected route")
+        .kind
+}
+
+/// The `i`th byte of a transfer.
+fn byte(i: usize) -> u8 {
+    u8::try_from(i % 251).unwrap_or_default()
+}
+
+/// Send `size` bytes from `from` to `to` on a new stream, returning how
+/// long it took (simulated) once `to` read them all.
+async fn transfer(from: &SimConnection, to: &SimConnection, size: usize) -> Duration {
+    let start = Instant::now();
+    let (mut send, _recv) = from.open_bi().await.unwrap();
+    let writer = switchy_async::task::spawn(async move {
+        let data: Vec<u8> = (0..size).map(byte).collect();
+        send.write_all(&data).await.unwrap();
+        send.finish().unwrap();
+        send.stopped().await.unwrap();
+    });
+    let (_send, mut recv) = to.accept_bi().await.unwrap();
+    let mut received = vec![];
+    recv.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received.len(), size);
+    assert!(
+        received.iter().enumerate().all(|(i, x)| *x == byte(i)),
+        "corrupted transfer"
+    );
+    writer.await.unwrap();
+    start.elapsed()
+}
+
+#[test_log::test]
+fn a_lossy_link_still_delivers_everything() {
+    simulate(5, || async {
+        switchy_network::set_default_policy(
+            LinkPolicy::reliable()
+                .with_latency(Duration::from_millis(5), Duration::from_millis(20))
+                .with_loss(0.1)
+                .with_duplicate(0.05)
+                .with_reorder(true),
+        );
+        let (_a, _b, dialed, accepted) = conformance::connected(&DirectPair).await;
+        transfer(&dialed, &accepted, 1024 * 1024).await;
+        transfer(&accepted, &dialed, 1024 * 1024).await;
+        let stats = switchy_network::stats();
+        assert!(stats.dropped_loss > 0, "{stats:?}");
+        let lost: u64 = dialed
+            .routes()
+            .iter()
+            .chain(accepted.routes().iter())
+            .filter_map(|route| route.stats.and_then(|x| x.lost))
+            .sum();
+        assert!(lost > 0, "nothing was retransmitted");
+    });
+}
+
+#[test_log::test]
+fn a_partition_stalls_a_transfer_until_it_heals() {
+    simulate(6, || async {
+        let (_a, _b, dialed, accepted) = conformance::connected(&DirectPair).await;
+        let (mut send, _recv) = dialed.open_bi().await.unwrap();
+        send.write_all(b"before").await.unwrap();
+        let (_send, mut recv) = accepted.accept_bi().await.unwrap();
+        let mut buf = [0; 6];
+        recv.read_exact(&mut buf).await.unwrap();
+
+        switchy_network::partition(["a"], ["b"]);
+        send.write_all(b"during").await.unwrap();
+        let read = switchy_async::task::spawn(async move {
+            let mut buf = [0; 6];
+            recv.read_exact(&mut buf).await.map(|_| buf)
+        });
+        switchy_async::time::sleep(Duration::from_secs(3)).await;
+        assert!(!read.is_finished(), "data crossed a partition");
+        assert_eq!(dialed.close_reason(), None);
+
+        switchy_network::heal();
+        let start = Instant::now();
+        assert_eq!(&read.await.unwrap().unwrap(), b"during");
+        assert!(start.elapsed() <= Duration::from_secs(3), "slow recovery");
+        assert_eq!(dialed.close_reason(), None);
+        assert_eq!(accepted.close_reason(), None);
+    });
+}
+
+#[test_log::test]
+fn a_silent_peer_times_out() {
+    simulate(7, || async {
+        let a = SimEndpoint::bind(config("a")).unwrap();
+        let b = SimEndpoint::bind(config("b")).unwrap();
+        let acceptor = b.clone();
+        let accept = switchy_async::task::spawn(async move {
+            acceptor.accept().await.unwrap().accept().await.unwrap()
+        });
+        let limits = TransportLimits {
+            max_idle_timeout: Some(Duration::from_secs(2)),
+            ..TransportLimits::default()
+        };
+        let dialed = a.connect(&b.addr(), PROTOCOL, &limits).await.unwrap();
+        let accepted = accept.await.unwrap();
+        switchy_network::partition(["a"], ["b"]);
+        let start = Instant::now();
+        assert_eq!(dialed.closed().await, CloseReason::TimedOut);
+        assert_eq!(accepted.closed().await, CloseReason::TimedOut);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(1) && elapsed <= Duration::from_secs(3),
+            "timed out after {elapsed:?}"
+        );
+    });
+}
+
+async fn relayed_endpoints(rate_limit: Option<u64>) -> (SimRelay, SimEndpoint, SimEndpoint) {
+    let relay = SimRelay::spawn("relay", rate_limit).unwrap();
+    let a = SimEndpoint::bind(config("a").with_relay("relay")).unwrap();
+    let b = SimEndpoint::bind(config("b").with_relay("relay")).unwrap();
+    a.online().await;
+    b.online().await;
+    assert!(b.status().relays[0].connected);
+    (relay, a, b)
+}
+
+async fn connect(a: &SimEndpoint, b: &SimEndpoint) -> (SimConnection, SimConnection) {
+    let acceptor = b.clone();
+    let accept = switchy_async::task::spawn(async move {
+        acceptor.accept().await.unwrap().accept().await.unwrap()
+    });
+    let dialed = a
+        .connect(&b.addr(), PROTOCOL, &TransportLimits::default())
+        .await
+        .unwrap();
+    (dialed, accept.await.unwrap())
+}
+
+#[test_log::test]
+fn a_partitioned_direct_route_falls_back_to_the_relay() {
+    simulate(8, || async {
+        let (relay, a, b) = relayed_endpoints(None).await;
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        let relayed = RouteKind::Relayed { relay: relay.url() };
+        assert_eq!(selected(&dialed), relayed);
+        assert_eq!(selected(&accepted), relayed);
+        transfer(&dialed, &accepted, 256 * 1024).await;
+        assert!(relay.stats().forwarded_bytes > 256 * 1024);
+    });
+}
+
+#[test_log::test]
+fn a_relayed_connection_upgrades_to_direct_after_the_partition_heals() {
+    simulate(9, || async {
+        let (relay, a, b) = relayed_endpoints(None).await;
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        assert!(selected(&dialed).is_relayed());
+
+        switchy_network::heal();
+        switchy_async::time::sleep(PROBE_INTERVAL * 3).await;
+        assert_eq!(selected(&dialed), RouteKind::Direct);
+        assert_eq!(selected(&accepted), RouteKind::Direct);
+        let forwarded = relay.stats().forwarded_bytes;
+        transfer(&dialed, &accepted, 256 * 1024).await;
+        assert!(
+            relay.stats().forwarded_bytes < forwarded + 16 * 1024,
+            "the transfer went through the relay"
+        );
+        let routes = dialed.routes();
+        assert_eq!(routes.len(), 2, "{routes:?}");
+        assert_eq!(routes.iter().filter(|x| x.selected).count(), 1);
+    });
+}
+
+#[test_log::test]
+fn a_direct_connection_moves_to_the_relay_when_partitioned_mid_transfer() {
+    simulate(10, || async {
+        let (_relay, a, b) = relayed_endpoints(None).await;
+        let (dialed, accepted) = connect(&a, &b).await;
+        switchy_async::time::sleep(PROBE_INTERVAL * 3).await;
+        assert_eq!(selected(&dialed), RouteKind::Direct);
+
+        let from = dialed.clone();
+        let to = accepted.clone();
+        let transfer =
+            switchy_async::task::spawn(async move { transfer(&from, &to, 2 * 1024 * 1024).await });
+        switchy_async::time::sleep(Duration::from_millis(5)).await;
+        switchy_network::partition(["a"], ["b"]);
+        transfer.await.unwrap();
+        assert!(selected(&dialed).is_relayed());
+        assert!(selected(&accepted).is_relayed());
+        assert_eq!(dialed.close_reason(), None);
+    });
+}
+
+/// The throttled relay's rate, in bytes per second.
+const RATE: u64 = 100_000;
+/// The bytes a throttled transfer sends.
+const SIZE: usize = 500_000;
+
+#[test_log::test]
+fn a_throttled_relay_caps_throughput() {
+    let unthrottled = simulate(12, || async {
+        let (_relay, a, b) = relayed_endpoints(None).await;
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        transfer(&dialed, &accepted, SIZE).await
+    });
+    let throttled = simulate(12, || async {
+        let (relay, a, b) = relayed_endpoints(Some(RATE)).await;
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        let elapsed = transfer(&dialed, &accepted, SIZE).await;
+        log::info!("throttled relay: {:?}", relay.stats());
+        elapsed
+    });
+    log::info!("unthrottled {unthrottled:?}, throttled {throttled:?}");
+    #[allow(clippy::cast_precision_loss)] // small numbers
+    let floor = Duration::from_secs_f64(SIZE as f64 / RATE as f64 * 0.95);
+    assert!(throttled >= floor, "{throttled:?} beat the rate limit");
+    assert!(
+        throttled <= floor * 4,
+        "{throttled:?}: the throttled transfer barely progressed"
+    );
+    assert!(
+        unthrottled * 4 < throttled,
+        "{unthrottled:?} vs {throttled:?}"
+    );
+}
+
+#[test_log::test]
+fn a_node_crash_closes_its_connections() {
+    simulate(13, || async {
+        let (a, b, dialed, accepted) = conformance::connected(&DirectPair).await;
+        switchy_network::node_down("b");
+        assert_eq!(dialed.closed().await, CloseReason::Reset);
+        assert!(matches!(
+            accepted.closed().await,
+            CloseReason::TransportError { .. }
+        ));
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
+        assert!(b.is_closed());
+        assert!(!a.is_closed());
+
+        // Restarted, the node binds a new endpoint and is reachable again.
+        switchy_network::node_up("b");
+        let b = SimEndpoint::bind(config("b")).unwrap();
+        let (dialed, accepted) = connect(&a, &b).await;
+        transfer(&dialed, &accepted, 1024).await;
+    });
+}
+
+#[test_log::test]
+fn refusing_an_incoming_connection_fails_the_dial() {
+    simulate(14, || async {
+        let a = SimEndpoint::bind(config("a")).unwrap();
+        let b = SimEndpoint::bind(config("b")).unwrap();
+        let acceptor = b.clone();
+        let refuse = switchy_async::task::spawn(async move {
+            let incoming = acceptor.accept().await.unwrap();
+            assert!(matches!(incoming.remote(), IncomingAddr::Other { .. }));
+            incoming.refuse();
+        });
+        let error = a
+            .connect(&b.addr(), PROTOCOL, &TransportLimits::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.closed,
+            Some(CloseReason::ConnectionClosed {
+                code: conn::CONNECTION_REFUSED,
+                reason: b"refused".to_vec()
+            })
+        );
+        refuse.await.unwrap();
+    });
+}
+
+#[test_log::test]
+fn a_stream_limit_holds_extra_opens_until_streams_finish() {
+    simulate(15, || async {
+        let a = SimEndpoint::bind(config("a")).unwrap();
+        let mut b_config = config("b");
+        b_config.endpoint.limits.max_concurrent_bidi_streams = Some(2);
+        let b = SimEndpoint::bind(b_config).unwrap();
+        let (dialed, accepted) = connect(&a, &b).await;
+        let (mut first, _r1) = dialed.open_bi().await.unwrap();
+        let (_second, _r2) = dialed.open_bi().await.unwrap();
+        let third = {
+            let dialed = dialed.clone();
+            switchy_async::task::spawn(async move { dialed.open_bi().await.map(|_| ()) })
+        };
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
+        assert!(!third.is_finished(), "opened past the peer's stream limit");
+
+        first.write_all(b"x").await.unwrap();
+        first.finish().unwrap();
+        let (mut send, mut recv) = accepted.accept_bi().await.unwrap();
+        let mut data = vec![];
+        recv.read_to_end(&mut data).await.unwrap();
+        send.finish().unwrap();
+        drop((send, recv));
+        third.await.unwrap().unwrap();
+    });
+}
+
+/// What a scenario observed, for comparing runs.
+fn scenario_trace(seed: u64) -> Vec<String> {
+    simulate(seed, || async {
+        switchy_network::set_default_policy(lossy());
+        let (relay, a, b) = relayed_endpoints(Some(400_000)).await;
+        let mut trace = vec![];
+        let start = Instant::now();
+        switchy_network::partition(["a"], ["b"]);
+        let (dialed, accepted) = connect(&a, &b).await;
+        trace.push(format!(
+            "{:?} connected over {:?}",
+            start.elapsed(),
+            selected(&dialed)
+        ));
+        let elapsed = transfer(&dialed, &accepted, 200_000).await;
+        trace.push(format!("relayed transfer took {elapsed:?}"));
+        switchy_network::heal();
+        switchy_async::time::sleep(PROBE_INTERVAL * 3).await;
+        trace.push(format!("after heal: {:?}", selected(&dialed)));
+        let elapsed = transfer(&accepted, &dialed, 200_000).await;
+        trace.push(format!("direct transfer took {elapsed:?}"));
+        trace.push(format!("{:?}", dialed.routes()));
+        trace.push(format!("{:?}", accepted.routes()));
+        trace.push(format!("{:?}", relay.stats()));
+        trace.push(format!("{:?}", switchy_network::stats()));
+        trace
+    })
+}
+
+#[test_log::test]
+fn the_same_seed_replays_the_same_run() {
+    let first = scenario_trace(21);
+    assert_eq!(first, scenario_trace(21));
+    assert_ne!(first, scenario_trace(22));
+}
