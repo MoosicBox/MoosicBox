@@ -45,10 +45,12 @@ use crate::{
 /// directory (when `YOUTUBE_SECRET_KEY` doesn't give the key).
 pub const SECRET_KEY_FILE: &str = "youtube/secret.key";
 
-/// The environment variable naming another InnerTube endpoint for every
-/// profile's provider (`https://www.youtube.com/youtubei/v1` when it's
-/// unset): a proxy, or a stand-in serving recorded responses, like the
-/// screenshot tests' seeded server.
+/// The environment variable naming another `InnerTube` endpoint for every
+/// profile's provider.
+///
+/// Unset, it's `https://www.youtube.com/youtubei/v1`. It can be a proxy, or
+/// a stand-in serving recorded responses, like the screenshot tests' seeded
+/// server.
 pub const INNERTUBE_URL_ENV: &str = "YOUTUBE_INNERTUBE_URL";
 
 /// Why the server's `YouTube` setup couldn't be made.
@@ -186,7 +188,7 @@ impl YoutubeProfiles {
         }
     }
 
-    /// The same setup, with every profile's provider asking InnerTube at
+    /// The same setup, with every profile's provider asking `InnerTube` at
     /// `url` instead of `YouTube`'s own endpoint.
     #[must_use]
     pub fn with_innertube_url(mut self, url: impl Into<String>) -> Self {
@@ -194,7 +196,7 @@ impl YoutubeProfiles {
         self
     }
 
-    /// The setup with the InnerTube endpoint [`INNERTUBE_URL_ENV`] names,
+    /// The setup with the `InnerTube` endpoint [`INNERTUBE_URL_ENV`] names,
     /// when it's set and not empty.
     #[must_use]
     pub fn with_innertube_url_from_env(self) -> Self {
@@ -210,7 +212,7 @@ impl YoutubeProfiles {
         }
     }
 
-    /// The InnerTube endpoint the providers ask, when it isn't `YouTube`'s
+    /// The `InnerTube` endpoint the providers ask, when it isn't `YouTube`'s
     /// own.
     #[must_use]
     pub fn innertube_url(&self) -> Option<&str> {
