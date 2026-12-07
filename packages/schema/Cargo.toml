@@ -23,8 +23,10 @@ moosicbox_schema_migrations = { workspace = true, optional = true }
 thiserror                   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_json_utils = { workspace = true, features = ["database"] }
 moosicbox_music_models = { workspace = true, features = ["db"] }
+moosicbox_video_models = { workspace = true, features = ["db"] }
 pretty_assertions = { workspace = true }
 serial_test = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }

@@ -12263,9 +12263,11 @@ name = "moosicbox_schema"
 version = "0.5.0"
 dependencies = [
  "log 0.4.34",
+ "moosicbox_date_utils",
  "moosicbox_json_utils",
  "moosicbox_music_models",
  "moosicbox_schema_migrations",
+ "moosicbox_video_models",
  "pretty_assertions",
  "serial_test",
  "switchy_async",

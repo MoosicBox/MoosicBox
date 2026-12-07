@@ -999,9 +999,266 @@ mod download_task_fixtures {
     ";
 }
 
+/// Rows for the video library migration's tests, on sqlite and `PostgreSQL` alike: what
+/// is written is read back through `moosicbox_video_models`' row conversions, so the
+/// tables have the columns they read.
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod video_library_fixtures {
+    use moosicbox_date_utils::chrono::parse_date_time;
+    use moosicbox_json_utils::ToValueType as _;
+    use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
+    use moosicbox_video_models::{
+        Channel, ChannelRef, Thumbnail, Video, VideoPlaylist, VideoSource,
+    };
+    use pretty_assertions::assert_eq;
+    use switchy_database::{
+        Database, DatabaseValue,
+        query::{FilterableQuery as _, SortDirection},
+    };
+
+    pub const MIGRATION: &str = "2026-12-06-140000_create_video_library";
+    pub const PREVIOUS_MIGRATION: &str = "2026-12-06-130000_rename_download_task_qualities";
+    pub const TABLES: [&str; 4] = [
+        "channels",
+        "videos",
+        "video_playlists",
+        "video_playlist_items",
+    ];
+
+    pub fn youtube() -> ApiSource {
+        ApiSource::register("SchemaVideoYouTube", "YouTube")
+    }
+
+    /// Adds a channel, two videos of it, a playlist of both, and their `api_sources`.
+    pub async fn seed(db: &dyn Database) {
+        let channel: u64 = db
+            .insert("channels")
+            .value("title", "A Channel")
+            .value("handle", "@a")
+            .value("thumbnails", r#"[{"url":"c","width":88,"height":88}]"#)
+            .value("banner", r#"{"url":"b","width":2560,"height":424}"#)
+            .value("subscriber_count", 7_i64)
+            .value("source", "API:SchemaVideoYouTube")
+            .value(
+                "api_sources",
+                r#"[{"source":"SchemaVideoYouTube","id":"UC1"}]"#,
+            )
+            .execute(db)
+            .await
+            .unwrap()
+            .id()
+            .and_then(|x| x.as_u64())
+            .unwrap();
+        let mut videos = vec![];
+        for (title, live) in [("First", 0_i64), ("Second", 1)] {
+            videos.push(
+                db.insert("videos")
+                    .value("title", title)
+                    .value("duration", 212.5)
+                    .value("channel_id", channel)
+                    .value("channel_title", "A Channel")
+                    .value(
+                        "published_at",
+                        DatabaseValue::DateTime(parse_date_time("2009-10-25T06:57:33").unwrap()),
+                    )
+                    .value("view_count", 99_i64)
+                    .value("is_live", live)
+                    .value("source", "API:SchemaVideoYouTube")
+                    .execute(db)
+                    .await
+                    .unwrap()
+                    .id()
+                    .and_then(|x| x.as_u64())
+                    .unwrap(),
+            );
+        }
+        let playlist: u64 = db
+            .insert("video_playlists")
+            .value("title", "A Playlist")
+            .value("owner_channel_id", channel)
+            .value("owner_channel_title", "A Channel")
+            .value("item_count", 2_i64)
+            .value("source", "API:SchemaVideoYouTube")
+            .execute(db)
+            .await
+            .unwrap()
+            .id()
+            .and_then(|x| x.as_u64())
+            .unwrap();
+        for (position, video) in videos.iter().rev().enumerate() {
+            db.insert("video_playlist_items")
+                .value("playlist_id", playlist)
+                .value("video_id", *video)
+                .value("position", position as u64)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        for (entity_type, entity_id, source_id) in [
+            ("channels", channel, "UC1"),
+            ("videos", videos[0], "v1"),
+            ("videos", videos[1], "v2"),
+            ("video_playlists", playlist, "PL1"),
+            ("tracks", 1, "t1"),
+        ] {
+            db.insert("api_sources")
+                .value("entity_type", entity_type)
+                .value("entity_id", entity_id)
+                .value("source", "SchemaVideoYouTube")
+                .value("source_id", source_id)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Checks the seeded rows read back as the video models.
+    pub async fn check(db: &dyn Database) {
+        let source = youtube();
+        let rows = |table: &'static str| async move {
+            db.select(table)
+                .sort("id", SortDirection::Asc)
+                .execute(db)
+                .await
+                .unwrap()
+        };
+
+        let channels = rows("channels").await;
+        let channel: Channel = (&channels[0]).to_value_type().unwrap();
+        let channel_id = channel.id.clone();
+        assert_eq!(
+            channel,
+            Channel {
+                id: channel_id.clone(),
+                title: "A Channel".into(),
+                handle: Some("@a".into()),
+                description: None,
+                thumbnails: vec![Thumbnail::new("c").with_size(88, 88)],
+                banner: Some(Thumbnail::new("b").with_size(2560, 424)),
+                subscriber_count: Some(7),
+                source: VideoSource::Api(source.clone()),
+                api_source: ApiSource::library(),
+                sources: ApiSources::default()
+                    .with_source(source.clone(), Id::String("UC1".into())),
+            }
+        );
+
+        let videos = rows("videos")
+            .await
+            .iter()
+            .map(moosicbox_json_utils::ToValueType::to_value_type)
+            .collect::<Result<Vec<Video>, _>>()
+            .unwrap();
+        assert_eq!(videos.len(), 2);
+        assert_eq!(
+            videos[0],
+            Video {
+                id: videos[0].id.clone(),
+                title: "First".into(),
+                duration: 212.5,
+                channel: Some(ChannelRef {
+                    id: channel_id.clone(),
+                    name: "A Channel".into(),
+                }),
+                published_at: Some(parse_date_time("2009-10-25T06:57:33").unwrap()),
+                description: None,
+                thumbnails: vec![],
+                view_count: Some(99),
+                is_live: false,
+                source: VideoSource::Api(source.clone()),
+                api_source: ApiSource::library(),
+                sources: ApiSources::default(),
+            }
+        );
+        assert!(videos[1].is_live);
+
+        let playlist: VideoPlaylist = (&rows("video_playlists").await[0]).to_value_type().unwrap();
+        assert_eq!(playlist.title, "A Playlist");
+        assert_eq!(
+            playlist.owner,
+            Some(ChannelRef {
+                id: channel_id,
+                name: "A Channel".into(),
+            })
+        );
+        assert_eq!(playlist.item_count, Some(2));
+        assert_eq!(playlist.source, VideoSource::Api(source));
+
+        let items = db
+            .select("video_playlist_items")
+            .columns(&["video_id"])
+            .sort("position", SortDirection::Asc)
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("video_id").unwrap().as_u64().unwrap())
+            .collect::<Vec<_>>();
+        let video_ids = videos
+            .iter()
+            .map(|x| match x.id {
+                Id::Number(id) => id,
+                Id::String(_) => panic!("library ids are numbers"),
+            })
+            .rev()
+            .collect::<Vec<_>>();
+        assert_eq!(items, video_ids);
+    }
+
+    /// The `(entity_type, source_id)` of every `api_sources` row, sorted.
+    pub async fn api_source_rows(db: &dyn Database) -> Vec<(String, String)> {
+        let mut rows = db
+            .select("api_sources")
+            .columns(&["entity_type", "source_id"])
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row.get("entity_type")
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                    row.get("source_id").unwrap().as_str().unwrap().to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.sort();
+        rows
+    }
+
+    /// A playlist can't hold two videos at one position.
+    pub async fn check_positions_are_unique(db: &dyn Database) {
+        let result = db
+            .insert("video_playlist_items")
+            .value("playlist_id", 999_u64)
+            .value("video_id", 1_u64)
+            .value("position", 0_u64)
+            .execute(db)
+            .await;
+        assert!(result.is_ok());
+        let duplicate = db
+            .insert("video_playlist_items")
+            .value("playlist_id", 999_u64)
+            .value("video_id", 2_u64)
+            .value("position", 0_u64)
+            .execute(db)
+            .await;
+        assert!(duplicate.is_err(), "{duplicate:?}");
+        db.delete("video_playlist_items")
+            .where_eq("playlist_id", 999_u64)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod sqlite_tests {
+    use crate::video_library_fixtures as fixtures;
     use moosicbox_json_utils::ToValueType;
     use moosicbox_music_models::{
         ApiSource, ApiSources,
@@ -1430,6 +1687,49 @@ mod sqlite_tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn test_video_library_tables_are_created() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some(fixtures::PREVIOUS_MIGRATION))
+            .await
+            .unwrap();
+        for table in fixtures::TABLES {
+            assert!(!db.table_exists(table).await.unwrap(), "{table}");
+        }
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        for table in fixtures::TABLES {
+            assert!(db.table_exists(table).await.unwrap(), "{table}");
+        }
+        fixtures::seed(&*db).await;
+        fixtures::check(&*db).await;
+        fixtures::check_positions_are_unique(&*db).await;
+
+        // Re-running changes nothing.
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        fixtures::check(&*db).await;
+
+        // Rolling back drops the tables and the videos' api_sources, not the tracks'.
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == fixtures::MIGRATION)
+            .expect("video library migration is registered");
+        migration.down(&*db).await.unwrap();
+        for table in fixtures::TABLES {
+            assert!(!db.table_exists(table).await.unwrap(), "{table}");
+        }
+        assert_eq!(
+            fixtures::api_source_rows(&*db).await,
+            vec![("tracks".to_string(), "t1".to_string())]
+        );
+        migration.up(&*db).await.unwrap();
+        db.delete("api_sources").execute(&*db).await.unwrap();
+        fixtures::seed(&*db).await;
+        fixtures::check(&*db).await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_api_sources_column_migration() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
@@ -1676,6 +1976,7 @@ mod sqlite_tests {
 #[cfg(feature = "postgres")]
 #[cfg(test)]
 mod postgres_tests {
+    use crate::video_library_fixtures as fixtures;
     use moosicbox_json_utils::ToValueType;
     use moosicbox_music_models::{
         ApiSource, ApiSources,
@@ -1823,6 +2124,44 @@ mod postgres_tests {
             crate::download_task_fixtures::download_task_qualities(&*db).await,
             legacy
         );
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn video_library_tables_are_created() {
+        let Some(db) = fresh_database("moosicbox_schema_video_library").await else {
+            return;
+        };
+
+        migrate_library_postgres_until(&*db, Some(fixtures::PREVIOUS_MIGRATION))
+            .await
+            .unwrap();
+        for table in fixtures::TABLES {
+            assert!(!db.table_exists(table).await.unwrap(), "{table}");
+        }
+
+        migrate_library_postgres(&*db).await.unwrap();
+        fixtures::seed(&*db).await;
+        fixtures::check(&*db).await;
+        fixtures::check_positions_are_unique(&*db).await;
+
+        let migrations = get_postgres_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == fixtures::MIGRATION)
+            .expect("video library migration is registered");
+        migration.down(&*db).await.unwrap();
+        for table in fixtures::TABLES {
+            assert!(!db.table_exists(table).await.unwrap(), "{table}");
+        }
+        assert_eq!(
+            fixtures::api_source_rows(&*db).await,
+            vec![("tracks".to_string(), "t1".to_string())]
+        );
+        migration.up(&*db).await.unwrap();
+        db.delete("api_sources").execute(&*db).await.unwrap();
+        fixtures::seed(&*db).await;
+        fixtures::check(&*db).await;
     }
 
     #[test_log::test(tokio::test)]
