@@ -20,6 +20,9 @@
 //!   ([`DetectedBrowser`]; only from a request on that machine)
 //! * `POST /auth/use-browser`: signs in with one of them (what
 //!   `PUT /auth/browser-cookies` does; only from that machine)
+//! * `POST /auth/device`: starts a phone sign-in (the OAuth device flow),
+//!   whatever the auth mode; the auth state then carries the verification
+//!   URL and the code until it is approved
 //! * `PUT /auth/po-token`: sets (or clears) the PO-token setting
 //! * `DELETE /auth`: signs out (clears the auth mode, cookies, and OAuth
 //!   tokens)
@@ -27,6 +30,10 @@
 //!   ([`SyncStatus`])
 //! * `POST /sync`: syncs the signed-in account's liked videos,
 //!   subscriptions, and playlists into the library now ([`SyncReport`])
+//!
+//! The auth state names the signed-in account when `YouTube` does: it is
+//! asked of the account menu through the profile's provider, once per
+//! sign-in ([`YoutubeAuth::account`]).
 //!
 //! Signing in through the source's generic `ApiAuth` (`/media-api/auth`: the
 //! cookies form, or the OAuth device flow) goes through the same
@@ -75,7 +82,7 @@ use crate::{
         StreamCache, StreamExtractor as _,
         ytdlp::{
             YtDlpExtractor,
-            provision::{ProvisionError, YtDlpProvisioner, install::unix_now},
+            provision::{ProvisionError, YtDlpProvisioner},
         },
     },
     innertube::InnerTubeError,
@@ -402,16 +409,10 @@ pub async fn youtube_status(
         });
     }
 
-    let health = profile_auth(state, profile, db).await?.health();
+    let auth = profile_auth(state, profile, db).await?;
     Ok(YoutubeStatus {
         extractor,
-        auth: AuthStatus::new(
-            &config,
-            row.oauth.as_ref(),
-            unix_now(),
-            state.secret_key().is_some(),
-        )
-        .with_health(health),
+        auth: auth_status(state, profile, &auth).await?,
         provisioning: provisioning_status(state, &config, row.settings.ytdlp),
     })
 }
@@ -500,6 +501,26 @@ pub async fn update_provisioning(
     Ok(outcome)
 }
 
+/// How `auth` (`profile`'s sign-in) authenticates requests now, with the
+/// account it is signed in as when `YouTube` names it: asked of the account
+/// menu through the profile's provider, once per sign-in. The answer also
+/// says whether the session still works, so the health is read after it.
+async fn auth_status(
+    state: &YoutubeApiState,
+    profile: &str,
+    auth: &YoutubeAuth,
+) -> Result<AuthStatus, YoutubeApiError> {
+    let status = auth.status().await?;
+    if !status.is_signed_in() {
+        return Ok(status);
+    }
+    let Some(api) = state.video_apis.get(profile) else {
+        return Ok(status);
+    };
+    let account = auth.account(api.client().account()).await;
+    Ok(auth.status().await?.with_account(account))
+}
+
 /// The sign-in of `profile`.
 async fn profile_auth(
     state: &YoutubeApiState,
@@ -521,7 +542,7 @@ pub async fn get_auth(
 ) -> Result<AuthStatus, YoutubeApiError> {
     let auth = profile_auth(state, profile, db).await?;
     auth.refresh().await?;
-    Ok(auth.status().await?)
+    auth_status(state, profile, &auth).await
 }
 
 /// Sets (or, with `None`, clears) `profile`'s auth mode.
@@ -536,10 +557,9 @@ pub async fn set_auth_mode(
     db: &LibraryDatabase,
     mode: Option<moosicbox_youtube_models::auth::AuthMode>,
 ) -> Result<AuthStatus, YoutubeApiError> {
-    Ok(profile_auth(state, profile, db)
-        .await?
-        .set_mode(mode)
-        .await?)
+    let auth = profile_auth(state, profile, db).await?;
+    auth.set_mode(mode).await?;
+    auth_status(state, profile, &auth).await
 }
 
 /// Signs `profile` in with an uploaded Netscape `cookies.txt`.
@@ -559,10 +579,9 @@ pub async fn upload_cookies(
         return Err(YoutubeApiError::InvalidUpload);
     }
     let contents = std::str::from_utf8(file).map_err(|_| YoutubeApiError::InvalidUpload)?;
-    Ok(profile_auth(state, profile, db)
-        .await?
-        .submit_cookies(contents)
-        .await?)
+    let auth = profile_auth(state, profile, db).await?;
+    auth.submit_cookies(contents).await?;
+    auth_status(state, profile, &auth).await
 }
 
 /// Signs `profile` in with the cookies of a browser on the server's
@@ -584,10 +603,9 @@ pub async fn set_browser_cookies(
     if !local && !state.allow_remote_browser_cookies {
         return Err(YoutubeApiError::NotLocal);
     }
-    Ok(profile_auth(state, profile, db)
-        .await?
-        .set_browser_cookies(browser)
-        .await?)
+    let auth = profile_auth(state, profile, db).await?;
+    auth.set_browser_cookies(browser).await?;
+    auth_status(state, profile, &auth).await
 }
 
 /// The browser profiles on the server's machine and whether each is signed
@@ -625,10 +643,29 @@ pub async fn set_po_token(
     db: &LibraryDatabase,
     po_token: Option<moosicbox_youtube_models::auth::PoTokenConfig>,
 ) -> Result<AuthStatus, YoutubeApiError> {
-    Ok(profile_auth(state, profile, db)
-        .await?
-        .set_po_token(po_token)
-        .await?)
+    let auth = profile_auth(state, profile, db).await?;
+    auth.set_po_token(po_token).await?;
+    auth_status(state, profile, &auth).await
+}
+
+/// Starts a phone sign-in (the OAuth device flow) for `profile`, whatever
+/// its auth mode.
+///
+/// The auth state answered carries the verification URL and the code until
+/// the user approves it, and the approval switches the profile to OAuth.
+///
+/// # Errors
+///
+/// * [`YoutubeApiError::Auth`] if Google doesn't hand out a code, or the
+///   settings can't be read
+pub async fn start_device_sign_in(
+    state: &YoutubeApiState,
+    profile: &str,
+    db: &LibraryDatabase,
+) -> Result<AuthStatus, YoutubeApiError> {
+    let auth = profile_auth(state, profile, db).await?;
+    auth.start_device_sign_in().await?;
+    auth_status(state, profile, &auth).await
 }
 
 /// Signs `profile` out: clears its auth mode, cookies, and OAuth tokens.
@@ -756,6 +793,7 @@ pub fn bind_services<
         .service(set_browser_cookies_endpoint)
         .service(detected_browsers_endpoint)
         .service(use_browser_endpoint)
+        .service(device_sign_in_endpoint)
         .service(set_po_token_endpoint)
         .service(logout_endpoint)
         .service(sync_status_endpoint)
@@ -779,6 +817,7 @@ pub fn bind_services<
         set_browser_cookies_endpoint,
         detected_browsers_endpoint,
         use_browser_endpoint,
+        device_sign_in_endpoint,
         set_po_token_endpoint,
         logout_endpoint,
         sync_status_endpoint,
@@ -798,6 +837,7 @@ pub fn bind_services<
         moosicbox_youtube_models::status::CookieKind,
         moosicbox_youtube_models::status::PoTokenKind,
         moosicbox_youtube_models::status::OAuthStatus,
+        moosicbox_youtube_models::status::DeviceSignIn,
         moosicbox_youtube_models::health::AuthHealth,
         moosicbox_youtube_models::health::ReconnectReason,
         moosicbox_youtube_models::health::AuthHealthEvent,
@@ -1170,6 +1210,35 @@ pub async fn use_browser_endpoint(
         )
         .await?,
     ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["YouTube"],
+        post,
+        path = "/auth/device",
+        description = "Start a phone sign-in (the OAuth device flow) in any auth mode: the auth state's deviceSignIn carries the verification URL (with the code filled in, for a QR code) and the code until the user approves it, which switches the profile to OAUTH",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+        ),
+        responses(
+            (status = 200, description = "Waiting for approval", body = AuthStatus),
+            (status = 500, description = "Google didn't hand out a code"),
+        )
+    )
+)]
+#[route("/auth/device", method = "POST")]
+/// `POST /auth/device`: [`start_device_sign_in`].
+///
+/// # Errors
+///
+/// * Whatever [`start_device_sign_in`] fails with
+pub async fn device_sign_in_endpoint(
+    state: web::Data<YoutubeApiState>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+) -> Result<Json<AuthStatus>> {
+    Ok(Json(start_device_sign_in(&state, &profile.0, &db).await?))
 }
 
 #[cfg_attr(

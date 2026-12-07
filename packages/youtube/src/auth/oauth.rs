@@ -164,6 +164,14 @@ impl OAuthClient {
         )
     }
 
+    /// This client asking the endpoints at `base_url` (like
+    /// [`DEFAULT_BASE_URL`]).
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.config.base_url = base_url.into();
+        self
+    }
+
     /// The client's configuration.
     #[must_use]
     pub const fn config(&self) -> &OAuthClientConfig {

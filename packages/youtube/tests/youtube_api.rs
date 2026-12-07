@@ -285,6 +285,9 @@ async fn the_status_reports_the_extractor_provisioning_and_auth() {
                 "accountClient": null,
                 "credentialsEncrypted": false,
                 "health": {"state": "OK"},
+                // No provider to ask whose account it is
+                "account": null,
+                "deviceSignIn": null,
             },
         })
     );
@@ -1598,5 +1601,221 @@ fn the_innertube_endpoint_comes_from_the_environment() {
         profiles().innertube_url(),
         Some("http://127.0.0.1:9/youtubei/v1")
     );
+    switchy_env::simulator::remove_var(env);
+}
+
+/// A stand-in YouTube on a local port for the sign-in: the account menu
+/// answers signed in as the fixture's account to a jar whose `SAPISID` is
+/// `signed-in`, signed out to any other; the OAuth device flow hands out a
+/// code and keeps waiting for approval. Records each request's path.
+fn local_sign_in_youtube() -> (String, Arc<Mutex<Vec<String>>>) {
+    use std::io::{BufRead as _, BufReader, Read as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(vec![]));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            seen.lock().unwrap().push(path.clone());
+            let mut length = 0;
+            let mut signed_in = false;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if name.eq_ignore_ascii_case("cookie") {
+                        signed_in = value.contains("SAPISID=signed-in");
+                    }
+                }
+            }
+            let mut request_body = vec![0; length];
+            reader.read_exact(&mut request_body).unwrap();
+            let (status, body) = match path.split('?').next().unwrap_or_default() {
+                "/youtubei/v1/account/account_menu" if signed_in => {
+                    ("200 OK", common::innertube("account_menu_signed_in").to_string())
+                }
+                "/youtubei/v1/account/account_menu" => {
+                    ("200 OK", common::innertube("account_menu_anonymous").to_string())
+                }
+                "/o/oauth2/device/code" => (
+                    "200 OK",
+                    r#"{"device_code":"secret-device","user_code":"ABC-DEF-GHIJ","expires_in":1800,"interval":5,"verification_url":"https://www.google.com/device"}"#
+                        .to_string(),
+                ),
+                "/o/oauth2/token" => (
+                    "428 Precondition Required",
+                    r#"{"error":"authorization_pending"}"#.to_string(),
+                ),
+                _ => ("404 Not Found", "{}".to_string()),
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, requests)
+}
+
+/// A jar signed in to YouTube whose `SAPISID` is `sapisid`.
+fn jar_with_sapisid(sapisid: &str) -> String {
+    format!(
+        "# Netscape HTTP Cookie File\n\
+         .youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\t{sapisid}\n\
+         .youtube.com\tTRUE\t/\tTRUE\t1900000000\t__Secure-3PSID\tpsid\n"
+    )
+}
+
+#[actix_web::test]
+async fn the_auth_state_names_the_account_and_the_phone_sign_in() {
+    use moosicbox_youtube::auth::{AuthOptions, oauth::OAuthClient};
+
+    let setup = Setup::new("youtube-api-account").await;
+    let (url, requests) = local_sign_in_youtube();
+    let profiles = YoutubeProfiles::new(
+        AuthOptions::new(
+            OAuthClient::http(std::time::Duration::from_secs(5))
+                .with_base_url(format!("{url}/o/oauth2")),
+        ),
+        setup.provisioner.clone(),
+    )
+    .with_innertube_url(format!("{url}/youtubei/v1"));
+    let state = profiles.api_state();
+    profiles.add(&setup.profile, &setup.db, None).await.unwrap();
+    let account_menus = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.contains("account_menu"))
+            .count()
+    };
+
+    // Anonymous: nobody to look up
+    let (status, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/auth"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["account"], Value::Null);
+    assert_eq!(body["deviceSignIn"], Value::Null);
+    assert_eq!(account_menus(), 0);
+
+    // Signed in: the account menu names the account, asked once
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::post()
+                .uri("/youtube/auth/cookies")
+                .set_payload(jar_with_sapisid("signed-in")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["account"]["name"], "MoosicBox Test");
+    assert_eq!(body["account"]["handle"], "@moosicboxtest");
+    assert_eq!(
+        body["account"]["photoUrl"],
+        "https://yt3.ggpht.com/example-avatar=s88-c-k-c0x00ffffff-no-rj"
+    );
+    for uri in ["/youtube/auth", "/youtube/status"] {
+        let (status, body) = setup.call(&state, test::TestRequest::get().uri(uri)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let auth = if uri.ends_with("status") {
+            &body["auth"]
+        } else {
+            &body
+        };
+        assert_eq!(auth["account"]["name"], "MoosicBox Test", "{uri}");
+        assert_eq!(auth["health"]["state"], "OK", "{uri}");
+    }
+    assert_eq!(account_menus(), 1);
+
+    // A phone sign-in waits for approval with the code, the cookies still
+    // signed in meanwhile
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::post().uri("/youtube/auth/device"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["deviceSignIn"],
+        json!({
+            "state": "WAITING",
+            "url": "https://www.google.com/device?user_code=ABC-DEF-GHIJ",
+            "userCode": "ABC-DEF-GHIJ",
+        })
+    );
+    assert_eq!(body["mode"], "COOKIES");
+    let (_, body) = setup
+        .call(&state, test::TestRequest::get().uri("/youtube/auth"))
+        .await;
+    assert_eq!(body["deviceSignIn"]["state"], "WAITING");
+    assert!(!body.to_string().contains("secret-device"), "{body}");
+
+    // A session YouTube no longer accepts: no account, and it needs a
+    // reconnect
+    let (status, body) = setup
+        .call(
+            &state,
+            test::TestRequest::post()
+                .uri("/youtube/auth/cookies")
+                .set_payload(jar_with_sapisid("revoked")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["account"], Value::Null);
+    assert_eq!(
+        body["health"]["state"], "NEEDS_RECONNECT",
+        "the account menu answered signed out: {body}"
+    );
+    assert_eq!(body["health"]["reason"], "SIGNED_OUT");
+    assert_eq!(account_menus(), 2);
+
+    profiles.remove(&setup.profile).await;
+}
+
+#[::core::prelude::v1::test]
+fn the_oauth_endpoints_come_from_the_environment() {
+    let provisioner = Arc::new(YtDlpProvisioner::new(PathBuf::from("/nonexistent")).unwrap());
+    let env = moosicbox_youtube::profiles::OAUTH_URL_ENV;
+    let base_url = || {
+        YoutubeProfiles::default_options(&provisioner)
+            .oauth()
+            .config()
+            .base_url
+            .clone()
+    };
+
+    switchy_env::simulator::remove_var(env);
+    assert_eq!(base_url(), moosicbox_youtube::auth::oauth::DEFAULT_BASE_URL);
+
+    switchy_env::simulator::set_var(env, " ");
+    assert_eq!(
+        base_url(),
+        moosicbox_youtube::auth::oauth::DEFAULT_BASE_URL,
+        "a blank one is unset"
+    );
+
+    switchy_env::simulator::set_var(env, " http://127.0.0.1:9/o/oauth2 ");
+    assert_eq!(base_url(), "http://127.0.0.1:9/o/oauth2");
     switchy_env::simulator::remove_var(env);
 }

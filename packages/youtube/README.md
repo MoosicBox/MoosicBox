@@ -97,9 +97,14 @@ YouTube, played as audio.
   `POST /auth/cookies` (upload a `cookies.txt`), `PUT /auth/browser-cookies`,
   `GET /auth/detected-browsers` (the server's browsers and whether each is
   signed in), and `POST /auth/use-browser` (sign in with one; these three
-  only from the server's own machine), `PUT /auth/po-token`, and
+  only from the server's own machine), `POST /auth/device` (start a phone
+  sign-in, the OAuth device flow, in any mode: the auth state's
+  `deviceSignIn` carries the verification URL and the code until it is
+  approved), `PUT /auth/po-token`, and
   `GET`/`POST /sync` (the account sync's state, and syncing now), over a
-  `YoutubeApiState`.
+  `YoutubeApiState`. The auth state names the signed-in account (`account`:
+  name, handle, avatar) when `YouTube`'s account menu does, asked once per
+  sign-in through the profile's provider.
 
 - **`VideoApi` provider** (`YoutubeVideoApi`, feature `video-api`): YouTube
   as a `moosicbox_video_api::VideoApi` source. Videos, channels, playlists,
@@ -296,6 +301,7 @@ reports the merged result without cookies or tokens.
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `YOUTUBE_SECRET_KEY`    | The key that encrypts stored cookies and OAuth tokens: 64 hex digits or the base64 of 32 bytes. Unset, the server makes one in `<data dir>/youtube/secret.key` (readable by its owner only). Values stored before there was a key are encrypted when the profile loads. |
 | `YOUTUBE_INNERTUBE_URL` | Another InnerTube endpoint for every profile (default `https://www.youtube.com/youtubei/v1`): a proxy, or a stand-in serving recorded responses (the screenshot tests' `fake_youtube.py`).                                                                              |
+| `YOUTUBE_OAUTH_URL`     | Another base URL for the phone sign-in's OAuth device flow (default `https://www.youtube.com/o/oauth2`): a proxy, or a stand-in (the screenshot tests' `fake_youtube.py`).                                                                                              |
 
 ### yt-dlp
 

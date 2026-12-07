@@ -82,6 +82,7 @@ use crate::{
     secrets::SecretKey,
 };
 
+pub mod account;
 #[cfg(feature = "ytdlp")]
 pub mod browser;
 pub mod oauth;
@@ -185,6 +186,9 @@ pub enum YoutubeAuthError {
     /// The OAuth device flow failed
     #[error(transparent)]
     OAuth(#[from] OAuthError),
+    /// A phone sign-in couldn't be started
+    #[error("Couldn't start the phone sign-in: {0}")]
+    DeviceSignIn(String),
     /// The sign-in forms couldn't be built
     #[error(transparent)]
     Setup(#[from] moosicbox_api_auth::Error),
@@ -326,6 +330,12 @@ impl AuthOptions {
         self
     }
 
+    /// The device flow's client (the phone sign-in).
+    #[must_use]
+    pub const fn oauth(&self) -> &OAuthClient {
+        &self.oauth
+    }
+
     /// The secret key, if the server has one.
     #[must_use]
     pub const fn secret_key(&self) -> Option<&SecretKey> {
@@ -363,6 +373,8 @@ struct Inner {
     health_lock: switchy_async::sync::Mutex<()>,
     session_epoch: AtomicU64,
     account_client: Mutex<Option<AccountClient>>,
+    account: Mutex<Option<account::KnownAccount>>,
+    device_failure: Mutex<Option<String>>,
 }
 
 /// One profile's `YouTube` sign-in. Cheap to clone: clones share the state.
@@ -553,6 +565,8 @@ impl YoutubeAuth {
             health_lock: switchy_async::sync::Mutex::new(()),
             session_epoch: AtomicU64::new(0),
             account_client: Mutex::new(None),
+            account: Mutex::new(None),
+            device_failure: Mutex::new(None),
         });
         let _ = cell.set(Arc::downgrade(&inner));
         let auth = Self { inner };
@@ -704,8 +718,10 @@ impl YoutubeAuth {
         self.resolve(row.settings)
     }
 
-    /// How requests are authenticated now, and whether the sign-in still
-    /// works ([`Self::health`]), without secrets.
+    /// How requests are authenticated now, whether the sign-in still works
+    /// ([`Self::health`]), and the phone sign-in in progress
+    /// ([`Self::device_sign_in`]), without secrets. The account isn't
+    /// looked up here ([`Self::account`]).
     ///
     /// # Errors
     ///
@@ -721,7 +737,8 @@ impl YoutubeAuth {
         Ok(
             AuthStatus::new(&config, oauth.as_ref(), unix_now(), self.key().is_some())
                 .with_health(self.health())
-                .with_account_client(account_client),
+                .with_account_client(account_client)
+                .with_device_sign_in(self.device_sign_in()),
         )
     }
 
@@ -779,16 +796,22 @@ impl YoutubeAuth {
         };
         self.inner.secret.set_state(secret_state);
 
-        // The device flow is also how an anonymous profile signs in: only
-        // OAuth mode's tokens sign it in (stale ones from before don't)
-        self.inner.poll.set_state(match &oauth {
-            _ if mode != AuthMode::OAuth => AuthState::NotConfigured,
-            Some(tokens) if !tokens.is_expired(now, 0) || tokens.refresh_token.is_some() => {
-                AuthState::Authenticated
-            }
-            Some(_) => AuthState::Expired,
-            None => AuthState::NotConfigured,
-        });
+        // The device flow is also how any profile signs in by phone: only
+        // OAuth mode's tokens sign it in (stale ones from before don't). A
+        // phone sign-in waiting for approval keeps waiting.
+        if !matches!(
+            self.inner.poll.state(),
+            AuthState::AwaitingAuthorization { .. }
+        ) {
+            self.inner.poll.set_state(match &oauth {
+                _ if mode != AuthMode::OAuth => AuthState::NotConfigured,
+                Some(tokens) if !tokens.is_expired(now, 0) || tokens.refresh_token.is_some() => {
+                    AuthState::Authenticated
+                }
+                Some(_) => AuthState::Expired,
+                None => AuthState::NotConfigured,
+            });
+        }
 
         self.inner
             .none
@@ -1008,7 +1031,11 @@ impl YoutubeAuth {
                 log::trace!("YouTube OAuth sign-in pending: {error}");
                 Ok(false)
             }
-            Err(error) => Err(error.into()),
+            Err(error) => {
+                // Denied, expired, or refused: the phone sign-in says why
+                self.set_device_failure(Some(error.to_string()));
+                Err(error.into())
+            }
         }
     }
 

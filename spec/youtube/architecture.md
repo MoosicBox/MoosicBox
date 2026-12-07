@@ -125,7 +125,11 @@ packages/youtube/          moosicbox_youtube
                            auth (get, mode, cookie upload, browser cookies, PO token, sign-out) (Phase 6);
                            sync (get status, sync now) (Phase 7); LocalRequest (Phase 8: loopback and not
                            relayed by the tunnel or a reverse proxy); detected-browsers and use-browser
-                           (Phase 15, local only)
+                           (Phase 15, local only); auth/device, the phone sign-in in any mode, and the
+                           account in the auth state (Phase 17)
+  src/auth/account.rs      (feature `db`) YoutubeAuth::account (the account menu, once per sign-in, a
+                           failed lookup retried after a minute), start_device_sign_in / device_sign_in
+                           (waiting with the URL and code, or why it failed until the next sign-in)
 ```
 
 ### StreamExtractor
@@ -574,8 +578,11 @@ packages/downloader/src/remux/webm.rs   WebmOpusReader: the audio track's OpusHe
   managed yt-dlp goes under `youtube/yt-dlp`. A simulated server uses the
   variable or a key made for the run, and writes nothing.
   `YOUTUBE_INNERTUBE_URL` (`profiles::INNERTUBE_URL_ENV`, server-wide, not
-  a config layer) points every profile's provider at another InnerTube
-  endpoint: a proxy, or the screenshot suite's stand-in YouTube.
+  a config layer) points every profile's provider (and the server's browser
+  detection's account lookup) at another InnerTube endpoint: a proxy, or the
+  screenshot suite's stand-in YouTube. `YOUTUBE_OAUTH_URL`
+  (`profiles::OAUTH_URL_ENV`) does the same for the phone sign-in's OAuth
+  endpoints.
 - Per profile (`profiles_event.rs`): `YoutubeProfiles::add` with the
   profile config file's `services.youtube` (a malformed file fails the
   profile, as a malformed global config fails the server), the provider

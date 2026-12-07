@@ -15,6 +15,8 @@ use crate::{
     config::YoutubeConfig,
     extract::ExtractorStatus,
     health::AuthHealth,
+    innertube::YoutubeAccount,
+    oauth::user_code_in,
     ytdlp::{ManagedInstall, YtDlpProvisioning},
 };
 
@@ -144,6 +146,57 @@ pub struct AuthStatus {
     /// it)
     #[serde(default)]
     pub health: AuthHealth,
+    /// The account requests are signed in as, when `YouTube` named it
+    /// (`null` while anonymous, before it is known, and from servers that
+    /// don't report it)
+    #[serde(default)]
+    pub account: Option<YoutubeAccount>,
+    /// The phone (device) sign-in in progress, or why the last one failed
+    /// (`null` when none is)
+    #[serde(default)]
+    pub device_sign_in: Option<DeviceSignIn>,
+}
+
+/// A phone sign-in (the OAuth device flow): waiting for the user to approve
+/// it, or why it failed.
+///
+/// Serializes as
+/// `{"state": "WAITING", "url": "https://www.google.com/device?user_code=…", "userCode": "ABC-DEF-GHIJ"}`
+/// or `{"state": "FAILED", "message": "…"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum DeviceSignIn {
+    /// Waiting for the user to approve the code
+    Waiting {
+        /// The verification page with the code filled in (what a QR code
+        /// shows)
+        url: String,
+        /// The code to enter at the verification page, when the URL carries
+        /// it
+        user_code: Option<String>,
+    },
+    /// The sign-in stopped (the user denied it, or Google refused it)
+    Failed {
+        /// Why
+        message: String,
+    },
+}
+
+impl DeviceSignIn {
+    /// Waiting for approval at `url`, with the code it carries.
+    #[must_use]
+    pub fn waiting(url: impl Into<String>) -> Self {
+        let url = url.into();
+        Self::Waiting {
+            user_code: user_code_in(&url),
+            url,
+        }
+    }
 }
 
 impl AuthStatus {
@@ -167,7 +220,36 @@ impl AuthStatus {
             account_client: None,
             credentials_encrypted,
             health: AuthHealth::Ok,
+            account: None,
+            device_sign_in: None,
         }
+    }
+
+    /// Whether requests are signed in: the mode's credentials are there
+    /// (whether they still work is [`Self::health`]).
+    #[must_use]
+    pub fn is_signed_in(&self) -> bool {
+        match self.mode {
+            AuthMode::Anonymous => false,
+            AuthMode::Cookies | AuthMode::BrowserCookies => self.cookies_active,
+            AuthMode::OAuth => self
+                .oauth
+                .is_some_and(|oauth| !oauth.expired || oauth.refreshable),
+        }
+    }
+
+    /// This status with the `account` requests are signed in as.
+    #[must_use]
+    pub fn with_account(mut self, account: Option<YoutubeAccount>) -> Self {
+        self.account = account;
+        self
+    }
+
+    /// This status with the phone sign-in in progress.
+    #[must_use]
+    pub fn with_device_sign_in(mut self, device_sign_in: Option<DeviceSignIn>) -> Self {
+        self.device_sign_in = device_sign_in;
+        self
     }
 
     /// This status with the `InnerTube` client the account requests work
@@ -294,6 +376,8 @@ mod tests {
                 account_client: None,
                 credentials_encrypted: true,
                 health: AuthHealth::Ok,
+                account: None,
+                device_sign_in: None,
             }
         );
         let json = serde_json::to_string(&status).unwrap();
@@ -310,6 +394,8 @@ mod tests {
                 "accountClient": null,
                 "credentialsEncrypted": true,
                 "health": {"state": "OK"},
+                "account": null,
+                "deviceSignIn": null,
             })
         );
         assert_eq!(serde_json::from_str::<AuthStatus>(&json).unwrap(), status);
@@ -456,6 +542,81 @@ mod tests {
             None
         );
         assert!(serde_json::from_str::<SetPoTokenRequest>(r#"{"poToken":"bad"}"#).is_err());
+    }
+
+    #[test]
+    fn auth_status_names_the_account_and_the_phone_sign_in() {
+        let waiting = DeviceSignIn::waiting("https://www.google.com/device?user_code=ABC-DEF-GHIJ");
+        assert_eq!(
+            waiting,
+            DeviceSignIn::Waiting {
+                url: "https://www.google.com/device?user_code=ABC-DEF-GHIJ".into(),
+                user_code: Some("ABC-DEF-GHIJ".into()),
+            }
+        );
+        assert_eq!(
+            DeviceSignIn::waiting("https://www.google.com/device"),
+            DeviceSignIn::Waiting {
+                url: "https://www.google.com/device".into(),
+                user_code: None,
+            }
+        );
+        let account = YoutubeAccount {
+            name: Some("Me".into()),
+            handle: Some("@me".into()),
+            photo_url: Some("https://yt3.ggpht.com/me".into()),
+        };
+        let status = AuthStatus::new(&YoutubeConfig::default(), None, 0, true)
+            .with_account(Some(account))
+            .with_device_sign_in(Some(waiting));
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            json["deviceSignIn"],
+            serde_json::json!({
+                "state": "WAITING",
+                "url": "https://www.google.com/device?user_code=ABC-DEF-GHIJ",
+                "userCode": "ABC-DEF-GHIJ",
+            })
+        );
+        assert_eq!(json["account"]["handle"], "@me");
+        assert_eq!(
+            serde_json::to_value(DeviceSignIn::Failed {
+                message: "denied".into()
+            })
+            .unwrap(),
+            serde_json::json!({"state": "FAILED", "message": "denied"})
+        );
+
+        // Servers that don't report them
+        let mut older = json;
+        let fields = older.as_object_mut().unwrap();
+        fields.remove("account");
+        fields.remove("deviceSignIn");
+        let older = serde_json::from_value::<AuthStatus>(older).unwrap();
+        assert_eq!(older.account, None);
+        assert_eq!(older.device_sign_in, None);
+    }
+
+    #[test]
+    fn signed_in_means_the_modes_credentials_are_there() {
+        let mut status = AuthStatus::new(&YoutubeConfig::default(), None, 0, true);
+        assert!(!status.is_signed_in());
+
+        status.mode = AuthMode::Cookies;
+        assert!(!status.is_signed_in());
+        status.cookies_active = true;
+        assert!(status.is_signed_in());
+        status.mode = AuthMode::BrowserCookies;
+        assert!(status.is_signed_in());
+
+        status.mode = AuthMode::OAuth;
+        assert!(!status.is_signed_in());
+        status.oauth = Some(OAuthStatus::new(&tokens(Some(100), false), 50));
+        assert!(status.is_signed_in());
+        status.oauth = Some(OAuthStatus::new(&tokens(Some(100), false), 150));
+        assert!(!status.is_signed_in(), "expired without a refresh token");
+        status.oauth = Some(OAuthStatus::new(&tokens(Some(100), true), 150));
+        assert!(status.is_signed_in(), "expired but renewable");
     }
 
     #[test]

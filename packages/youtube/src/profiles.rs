@@ -53,6 +53,23 @@ pub const SECRET_KEY_FILE: &str = "youtube/secret.key";
 /// server.
 pub const INNERTUBE_URL_ENV: &str = "YOUTUBE_INNERTUBE_URL";
 
+/// The environment variable naming another base URL for the OAuth device
+/// flow's endpoints (the phone sign-in).
+///
+/// Unset, it's [`crate::auth::oauth::DEFAULT_BASE_URL`]. Like
+/// [`INNERTUBE_URL_ENV`], it is for a proxy or a stand-in, like the
+/// screenshot tests' seeded server.
+pub const OAUTH_URL_ENV: &str = "YOUTUBE_OAUTH_URL";
+
+/// The value of the environment variable `name`, trimmed, when it is set and
+/// not empty.
+fn env_url(name: &str) -> Option<String> {
+    switchy_env::var(name)
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+}
+
 /// Why the server's `YouTube` setup couldn't be made.
 #[derive(Debug, Error)]
 pub enum YoutubeSetupError {
@@ -111,11 +128,17 @@ pub struct YoutubeProfiles {
 
 impl YoutubeProfiles {
     /// The options a server signs profiles in with: the TV client over HTTP
-    /// for OAuth, browser cookies read by the yt-dlp `provisioner` provides,
-    /// no secret key, and no config-file settings.
+    /// for OAuth (at [`OAUTH_URL_ENV`]'s endpoints when it's set), browser
+    /// cookies read by the yt-dlp `provisioner` provides, no secret key, and
+    /// no config-file settings.
     #[must_use]
     pub fn default_options(provisioner: &Arc<YtDlpProvisioner>) -> AuthOptions {
-        AuthOptions::new(OAuthClient::http(HttpTransport::DEFAULT_TIMEOUT))
+        let mut oauth = OAuthClient::http(HttpTransport::DEFAULT_TIMEOUT);
+        if let Some(url) = env_url(OAUTH_URL_ENV) {
+            log::info!("YouTube's OAuth endpoints are at {url} ({OAUTH_URL_ENV})");
+            oauth = oauth.with_base_url(url);
+        }
+        AuthOptions::new(oauth)
             .with_browser_exporter(Arc::new(YtDlpCookieExporter::new(provisioner.clone())))
     }
 
@@ -200,13 +223,10 @@ impl YoutubeProfiles {
     /// when it's set and not empty.
     #[must_use]
     pub fn with_innertube_url_from_env(self) -> Self {
-        match switchy_env::var(INNERTUBE_URL_ENV)
-            .ok()
-            .filter(|url| !url.trim().is_empty())
-        {
+        match env_url(INNERTUBE_URL_ENV) {
             Some(url) => {
                 log::info!("YouTube's InnerTube endpoint is {url} ({INNERTUBE_URL_ENV})");
-                self.with_innertube_url(url.trim())
+                self.with_innertube_url(url)
             }
             None => self,
         }
@@ -238,12 +258,23 @@ impl YoutubeProfiles {
     }
 
     /// The `/youtube` routes' state, sharing these sign-ins and providers.
+    /// Detected browsers' accounts are asked of the same `InnerTube`
+    /// endpoint as the providers.
     #[cfg(feature = "api")]
     #[must_use]
     pub fn api_state(&self) -> crate::api::YoutubeApiState {
-        crate::api::YoutubeApiState::new(self.provisioner.clone())
+        let state = crate::api::YoutubeApiState::new(self.provisioner.clone())
             .with_auths(self.auths.clone())
-            .with_video_apis(self.apis.clone())
+            .with_video_apis(self.apis.clone());
+        match &self.innertube_url {
+            Some(url) => state.with_browser_detector(
+                crate::detect::BrowserDetector::with_provisioner(self.provisioner.clone())
+                    .with_account_lookup(Some(Arc::new(
+                        crate::detect::InnerTubeAccountLookup::new().with_base_url(url.clone()),
+                    ))),
+            ),
+            None => state,
+        }
     }
 
     /// Sets `profile` (whose database is `db`) up: signs it in with

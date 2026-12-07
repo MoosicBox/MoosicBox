@@ -18,6 +18,7 @@ use moosicbox_youtube::{
     auth::{
         AuthOptions, BrowserCookieExporter, COOKIES_FIELD, YoutubeAuth, YoutubeAuthError,
         YoutubeAuths,
+        account::ACCOUNT_RETRY_AFTER,
         oauth::{OAuthClient, OAuthClientConfig, OAuthError},
     },
     db::{get_youtube_config, save_youtube_settings},
@@ -34,7 +35,8 @@ use moosicbox_youtube_models::{
         UnsupportedBrowserError,
     },
     config::{YoutubeConfigError, YoutubeConfigLayer},
-    status::PoTokenKind,
+    innertube::YoutubeAccount,
+    status::{DeviceSignIn, PoTokenKind},
     ytdlp::YtDlpProvisioning,
 };
 use pretty_assertions::assert_eq;
@@ -826,6 +828,160 @@ async fn the_generic_poll_login_signs_in_in_the_background() {
         auth.access_token().await.unwrap().as_deref(),
         Some("secret-access")
     );
+}
+
+/// Waits (up to 2 s) until `done` holds of `auth`.
+async fn wait_until(auth: &YoutubeAuth, done: impl Fn(&YoutubeAuth) -> bool) {
+    for _ in 0..200 {
+        if done(auth) {
+            return;
+        }
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_phone_sign_in_starts_in_any_mode_and_switches_to_oauth_once_approved() {
+    let setup = Setup::new().await;
+    let auth = setup.auth().await;
+    auth.submit_cookies(SIGNED_IN_JAR).await.unwrap();
+
+    // Waiting: the status carries the URL (for the QR code) and the code,
+    // and the cookies still sign requests in meanwhile
+    setup.oauth.answer(200, DEVICE_CODE);
+    setup.oauth.answer(428, PENDING);
+    let status = auth.start_device_sign_in().await.unwrap();
+    assert_eq!(status.mode, AuthMode::Cookies);
+    assert_eq!(
+        status.device_sign_in,
+        Some(DeviceSignIn::Waiting {
+            url: "https://www.google.com/device?user_code=ABCD-EFGH".into(),
+            user_code: Some("ABCD-EFGH".into()),
+        })
+    );
+    let json = serde_json::to_string(&status).unwrap();
+    assert!(!json.contains("secret"), "{json}");
+    // Re-reading the settings doesn't end the wait
+    auth.refresh().await.unwrap();
+    assert!(matches!(
+        auth.status().await.unwrap().device_sign_in,
+        Some(DeviceSignIn::Waiting { .. })
+    ));
+    assert_eq!(auth.mode(), AuthMode::Cookies);
+
+    // Approved on a new code's first check (once the first code's check
+    // was answered): OAuth now
+    for _ in 0..200 {
+        if setup.oauth.requests().len() == 2 {
+            break;
+        }
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(setup.oauth.requests().len(), 2);
+    setup.oauth.answer(200, DEVICE_CODE);
+    setup.oauth.answer(200, TOKENS);
+    auth.start_device_sign_in().await.unwrap();
+    wait_until(&auth, |auth| auth.mode() == AuthMode::OAuth).await;
+    wait_until(&auth, |auth| auth.device_sign_in().is_none()).await;
+    let status = auth.status().await.unwrap();
+    assert_eq!(status.mode, AuthMode::OAuth);
+    assert_eq!(status.device_sign_in, None);
+    assert!(status.is_signed_in());
+    assert_eq!(
+        auth.access_token().await.unwrap().as_deref(),
+        Some("secret-access")
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_denied_phone_sign_in_says_why_until_the_next_sign_in() {
+    let setup = Setup::new().await;
+    let auth = setup.auth().await;
+
+    // Google hands out no code
+    let error = auth.start_device_sign_in().await.unwrap_err();
+    assert!(
+        matches!(&error, YoutubeAuthError::DeviceSignIn(message) if message.contains("no answer queued")),
+        "{error:?}"
+    );
+    assert_eq!(auth.device_sign_in(), None);
+
+    // The user denies it
+    setup.oauth.answer(200, DEVICE_CODE);
+    setup.oauth.answer(
+        403,
+        r#"{"error":"access_denied","error_description":"Forbidden"}"#,
+    );
+    auth.start_device_sign_in().await.unwrap();
+    wait_until(&auth, |auth| {
+        matches!(auth.device_sign_in(), Some(DeviceSignIn::Failed { .. }))
+    })
+    .await;
+    let Some(DeviceSignIn::Failed { message }) = auth.status().await.unwrap().device_sign_in else {
+        panic!("the sign-in failed");
+    };
+    assert!(message.contains("access_denied"), "{message}");
+    assert!(!message.contains("secret"), "{message}");
+    // Still said after the settings are read again
+    auth.refresh().await.unwrap();
+    assert!(matches!(
+        auth.device_sign_in(),
+        Some(DeviceSignIn::Failed { .. })
+    ));
+    assert_eq!(auth.mode(), AuthMode::Anonymous);
+
+    // Another sign-in clears it
+    auth.submit_cookies(SIGNED_IN_JAR).await.unwrap();
+    assert_eq!(auth.device_sign_in(), None);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_account_is_asked_once_per_sign_in() {
+    let setup = Setup::new().await;
+    let auth = setup.auth().await;
+    let me = YoutubeAccount {
+        name: Some("Me".into()),
+        handle: Some("@me".into()),
+        photo_url: None,
+    };
+    let asked = Arc::new(Mutex::new(0));
+    let lookup = |answer: Result<Option<YoutubeAccount>, &'static str>| {
+        let asked = asked.clone();
+        async move {
+            *asked.lock().unwrap() += 1;
+            answer
+        }
+    };
+
+    auth.submit_cookies(SIGNED_IN_JAR).await.unwrap();
+    assert_eq!(
+        auth.account(lookup(Ok(Some(me.clone())))).await,
+        Some(me.clone())
+    );
+    // Known: not asked again
+    assert_eq!(auth.account(lookup(Ok(None))).await, Some(me.clone()));
+    assert_eq!(*asked.lock().unwrap(), 1);
+
+    // A new sign-in asks again; an unnamed account is no account
+    auth.submit_cookies(SIGNED_IN_JAR).await.unwrap();
+    assert_eq!(
+        auth.account(lookup(Ok(Some(YoutubeAccount::default()))))
+            .await,
+        None
+    );
+    assert_eq!(auth.account(lookup(Ok(Some(me.clone())))).await, None);
+    assert_eq!(*asked.lock().unwrap(), 2);
+
+    // A lookup that fails is tried again a while later
+    auth.submit_cookies(SIGNED_IN_JAR).await.unwrap();
+    assert_eq!(auth.account(lookup(Err("offline"))).await, None);
+    assert_eq!(auth.account(lookup(Ok(Some(me.clone())))).await, None);
+    assert_eq!(*asked.lock().unwrap(), 3);
+    switchy_time::simulator::set_epoch_offset(
+        NOW_MS + u64::try_from(ACCOUNT_RETRY_AFTER.as_millis()).unwrap(),
+    );
+    assert_eq!(auth.account(lookup(Ok(Some(me.clone())))).await, Some(me));
+    assert_eq!(*asked.lock().unwrap(), 4);
 }
 
 #[test_log::test(switchy_async::test)]

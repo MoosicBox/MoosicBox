@@ -302,6 +302,7 @@ format and where else the file is looked for.
 | `MOOSICBOX_TRAY`        | Set to `0` to run without the tray icon (requires `tray` feature)                 | on when there is a desktop   |
 | `YOUTUBE_SECRET_KEY`    | Key encrypting stored YouTube cookies and tokens (requires `youtube`)             | a key file in the data dir   |
 | `YOUTUBE_INNERTUBE_URL` | Another InnerTube endpoint for YouTube browsing (requires `youtube`)              | YouTube's own                |
+| `YOUTUBE_OAUTH_URL`     | Another base URL for YouTube's phone sign-in (requires `youtube`)                 | YouTube's own                |
 | `YOUTUBE_*`             | Every profile's default YouTube settings ([list](../youtube/README.md#settings))  | -                            |
 
 ### Turning the Tunnel On and Off
