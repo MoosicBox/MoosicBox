@@ -319,8 +319,9 @@ pub struct GetSessionActivePlayers {
 pub async fn session_audio_zone_endpoint(
     query: web::Query<GetSessionActivePlayers>,
     db: LibraryDatabase,
+    config_db: ConfigDatabase,
 ) -> Result<Json<Option<ApiAudioZone>>> {
-    let zone = crate::get_session_audio_zone(&db, query.session_id)
+    let zone = crate::get_session_audio_zone(&db, &config_db, query.session_id)
         .await
         .map_err(ErrorInternalServerError)?
         .map(Into::into);

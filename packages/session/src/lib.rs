@@ -40,10 +40,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use moosicbox_audio_zone::{
-    db::audio_zone_try_from_db,
-    models::{AudioZone, Player},
-};
+use moosicbox_audio_zone::models::{AudioZone, Player};
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_media_models::ApiMediaItem;
 use moosicbox_session_models::{
@@ -106,22 +103,25 @@ pub async fn get_session_playlist(
     crate::db::get_session_playlist(db, session_id).await
 }
 
-/// Retrieves the audio zone configuration for a session.
+/// Retrieves the audio zone a session plays in, with its players.
+///
+/// Which zone a session plays in is kept with the session, in the profile's library
+/// database, while the zones and their players are server-wide, in the config database.
 ///
 /// # Errors
 ///
-/// * If a database error occurs
+/// * If a database error occurs reading either database
 pub async fn get_session_audio_zone(
-    db: &LibraryDatabase,
+    library_db: &LibraryDatabase,
+    config_db: &ConfigDatabase,
     session_id: u64,
 ) -> Result<Option<AudioZone>, DatabaseFetchError> {
-    Ok(
-        if let Some(zone) = crate::db::get_session_audio_zone(db, session_id).await? {
-            Some(audio_zone_try_from_db(zone, db.into()).await?)
-        } else {
-            None
-        },
-    )
+    let Some(audio_zone_id) = crate::db::get_session_audio_zone_id(library_db, session_id).await?
+    else {
+        return Ok(None);
+    };
+
+    moosicbox_audio_zone::get_zone(config_db, audio_zone_id).await
 }
 
 /// Sets the audio zone configuration for a session.

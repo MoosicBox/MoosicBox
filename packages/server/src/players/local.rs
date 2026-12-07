@@ -112,13 +112,23 @@ fn handle_server_playback_update(
 
         let updated = {
             {
-                let audio_zone =
-                    match moosicbox_session::get_session_audio_zone(&db, update.session_id).await {
-                        Ok(players) => players,
-                        Err(e) => moosicbox_assert::die_or_panic!(
-                            "Failed to get session active players: {e:?}"
-                        ),
-                    };
+                let Some(config_db) = crate::CONFIG_DB.read().unwrap().clone() else {
+                    log::error!("Can't update the server's playback: no config database");
+                    return;
+                };
+
+                let audio_zone = match moosicbox_session::get_session_audio_zone(
+                    &db,
+                    &config_db,
+                    update.session_id,
+                )
+                .await
+                {
+                    Ok(players) => players,
+                    Err(e) => moosicbox_assert::die_or_panic!(
+                        "Failed to get session active players: {e:?}"
+                    ),
+                };
 
                 let Some(audio_zone) = audio_zone else {
                     return;

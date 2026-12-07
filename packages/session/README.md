@@ -193,9 +193,14 @@ async fn manage_playlist(db: &LibraryDatabase, session_id: u64) -> Result<(), Bo
 use moosicbox_session::{get_session_audio_zone, set_session_audio_zone};
 use moosicbox_session::models::SetSessionAudioZone;
 
-async fn manage_audio_zone(db: &LibraryDatabase, session_id: u64) -> Result<(), Box<dyn std::error::Error>> {
-    // Get current audio zone
-    if let Some(audio_zone) = get_session_audio_zone(db, session_id).await? {
+async fn manage_audio_zone(
+    db: &LibraryDatabase,
+    config_db: &ConfigDatabase,
+    session_id: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Get current audio zone (the session's zone id is in the library database, the zone
+    // and its players in the config database)
+    if let Some(audio_zone) = get_session_audio_zone(db, config_db, session_id).await? {
         println!("Session audio zone: {}", audio_zone.id);
     }
 

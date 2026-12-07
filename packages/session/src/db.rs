@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use moosicbox_audio_zone::{db::models::AudioZoneModel, models::Player};
+use moosicbox_audio_zone::models::Player;
 use moosicbox_json_utils::{
     ParseError, ToValueType,
     database::{DatabaseFetchError, ToValue as _},
@@ -98,25 +98,22 @@ pub async fn get_session_playlist(
     }
 }
 
-pub async fn get_session_audio_zone(
+/// The id of the audio zone `session_id` plays in, if any. The zone itself lives in the
+/// config database: look it up there.
+pub async fn get_session_audio_zone_id(
     db: &LibraryDatabase,
     session_id: u64,
-) -> Result<Option<AudioZoneModel>, DatabaseFetchError> {
+) -> Result<Option<u64>, DatabaseFetchError> {
     Ok(db
-        .select("audio_zones")
-        .columns(&["audio_zones.*"])
-        .join(
-            "audio_zone_sessions",
-            (
-                qualified_column("audio_zones", "id"),
-                qualified_column("audio_zone_sessions", "audio_zone_id"),
-            ),
-        )
-        .where_eq("audio_zone_sessions.session_id", session_id)
+        .select("audio_zone_sessions")
+        .columns(&["audio_zone_id"])
+        .where_eq("session_id", session_id)
         .execute_first(&**db)
         .await?
-        .map(|x| x.to_value_type())
-        .transpose()?)
+        .and_then(|row| row.get("audio_zone_id"))
+        .map(|x| x.to_value_type() as Result<Option<u64>, _>)
+        .transpose()?
+        .flatten())
 }
 
 pub async fn get_session_playing(
