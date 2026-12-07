@@ -29,9 +29,9 @@
 //! # Auth
 //!
 //! [`auth::YoutubeAuth`] signs a profile in as its auth mode says: anonymous,
-//! a pasted or uploaded `cookies.txt` (the shared `Secret` form), cookies
-//! yt-dlp reads from a local browser, or the experimental OAuth device flow
-//! (`Poll`). It exposes the mode's `moosicbox_api_auth::ApiAuth`, gives
+//! the OAuth device flow (`Poll`, `YouTube`'s TV sign-in: the primary one,
+//! approved on a phone), a pasted or uploaded `cookies.txt` (the shared
+//! `Secret` form), or cookies yt-dlp reads from a local browser. It exposes the mode's `moosicbox_api_auth::ApiAuth`, gives
 //! `InnerTube` requests their credentials, and keeps cookies and tokens
 //! encrypted at rest with the server's secret key ([`secrets`]).
 //!

@@ -237,10 +237,12 @@ impl YoutubeAuth {
     }
 
     /// A new sign-in (or a sign-out): the old session's live jar, pending
-    /// rotations, and health no longer apply.
+    /// rotations, account client, and health no longer apply.
     pub(super) async fn signed_in_anew(&self) {
         self.inner.session_epoch.fetch_add(1, Ordering::SeqCst);
         self.with_live(Option::take);
+        // A new token may work through another client
+        self.remember_account_client(None).await;
         self.healthy().await;
     }
 

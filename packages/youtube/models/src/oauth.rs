@@ -55,6 +55,19 @@ impl DeviceCode {
     }
 }
 
+/// The user code a verification page URL carries (its `user_code` query
+/// parameter, as [`DeviceCode::verification_url_complete`] adds it), so a
+/// sign-in prompt can show the code next to the QR code of the URL.
+#[must_use]
+pub fn user_code_in(verification_url: &str) -> Option<String> {
+    url::Url::parse(verification_url)
+        .ok()?
+        .query_pairs()
+        .find(|(key, _)| key == "user_code")
+        .map(|(_, code)| code.trim().to_string())
+        .filter(|code| !code.is_empty())
+}
+
 impl fmt::Debug for DeviceCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeviceCode")
@@ -199,6 +212,10 @@ mod tests {
             code.verification_url_complete(),
             "https://www.google.com/device?user_code=GSXL-BRWX"
         );
+        assert_eq!(
+            user_code_in(&code.verification_url_complete()).as_deref(),
+            Some("GSXL-BRWX")
+        );
         let debug = format!("{code:?}");
         assert!(!debug.contains("secret-device-code"), "{debug}");
         assert!(debug.contains("GSXL-BRWX"), "{debug}");
@@ -211,6 +228,16 @@ mod tests {
             with_query.verification_url_complete(),
             "https://example.com/device?hl=en&user_code=GSXL-BRWX"
         );
+        assert_eq!(
+            user_code_in(&with_query.verification_url_complete()).as_deref(),
+            Some("GSXL-BRWX")
+        );
+        assert_eq!(user_code_in("https://www.google.com/device"), None);
+        assert_eq!(
+            user_code_in("https://www.google.com/device?user_code="),
+            None
+        );
+        assert_eq!(user_code_in("not a url"), None);
 
         // The interval defaults to 5 seconds
         let code: DeviceCode = serde_json::from_str(

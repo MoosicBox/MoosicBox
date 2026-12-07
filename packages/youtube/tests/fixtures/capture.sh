@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Recaptures the anonymous InnerTube (WEB client) and `yt-dlp -J` fixtures in this
-# directory. See README.md for what each fixture is and how it was trimmed.
+# Recaptures the anonymous InnerTube (WEB and TVHTML5 clients) and `yt-dlp -J`
+# fixtures in this directory. See README.md for what each fixture is and how it
+# was trimmed.
 #
-# usage: capture.sh [innertube|ytdlp|all] [OUT_DIR]
+# usage: capture.sh [innertube|tv|ytdlp|all] [OUT_DIR]
 #
 # Needs curl, jq, python3, and a current yt-dlp (2026.11.23 or newer; the flake
 # devShell gains yt-dlp in spec/youtube Phase 5, until then use
@@ -140,6 +141,58 @@ capture_innertube() {
     done
 }
 
+# The TV client (TVHTML5), which an OAuth sign-in's account requests fall back to
+# when the web client rejects the token. Anonymous: account pages answer sign-in
+# prompts and auth errors, and a made-up bearer token shows what a rejected
+# token gets from each client.
+capture_tv() {
+    local out=$OUT/innertube/tv
+    mkdir -p "$out" "$WORK/tv"
+    local TV_VER=7.20260707.07.00 WEB_VER=2.20261203.03.00
+    local TV_UA='Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)'
+    # tv <web|tv> <endpoint> <body json> <raw name> [authorization]
+    tv() {
+        local name=TVHTML5 ver=$TV_VER id=7 ua=$TV_UA
+        if [ "$1" = web ]; then name=WEB ver=$WEB_VER id=1 ua=$UA; fi
+        local auth=()
+        if [ -n "${5:-}" ]; then auth=(-H "Authorization: $5"); fi
+        curl -sS -X POST "https://www.youtube.com/youtubei/v1/$2?prettyPrint=false" \
+            -H 'Content-Type: application/json' \
+            -H "X-YouTube-Client-Name: $id" -H "X-YouTube-Client-Version: $ver" \
+            -H 'Origin: https://www.youtube.com' "${auth[@]}" \
+            -A "$ua" -o "$WORK/tv/$4.json" -w "$4: %{http_code} %{time_total}s\n" \
+            --data "$(jq -cn --arg n "$name" --arg v "$ver" --argjson body "$3" \
+                '$body + {context:{client:{clientName:$n,clientVersion:$v,hl:"en",gl:"US"}}}')" >&2
+    }
+    tv tv browse "{\"browseId\":\"VL$LONG_PLAYLIST\"}" browse_playlist
+    local token
+    token=$(jq -r '[.. | objects | .nextContinuationData? | objects | .continuation][0]' "$WORK/tv/browse_playlist.json")
+    tv tv browse "{\"continuation\":\"$token\"}" browse_playlist_continuation
+    tv tv browse "{\"browseId\":\"$CHANNEL\"}" browse_channel_home
+    tv tv search "$(jq -cn --arg q "$CHANNEL_QUERY" --arg p "$FILTER_CHANNELS" '{query:$q,params:$p}')" search_channels
+
+    # Account pages answered anonymously
+    tv tv browse '{"browseId":"FEsubscriptions"}' browse_subscriptions_anonymous
+    tv tv browse '{"browseId":"FEchannels"}' browse_channels_anonymous
+    tv tv browse '{"browseId":"FEmy_youtube"}' browse_library_anonymous
+    tv tv browse '{"browseId":"VLLL"}' browse_liked_anonymous
+    tv tv browse '{"browseId":"FEplaylist_aggregation"}' browse_playlist_aggregation_anonymous
+    # A token neither client takes
+    tv web browse '{"browseId":"VLLL"}' web_rejected_token 'Bearer ya29.not-a-token'
+    tv tv browse '{"browseId":"VLLL"}' tv_rejected_token 'Bearer ya29.not-a-token'
+
+    local keep
+    for raw in "$WORK"/tv/*.json; do
+        name=$(basename "$raw" .json)
+        case $name in
+            browse_channel_home | search_channels) keep=(--keep 4) ;;
+            browse_playlist | browse_playlist_continuation) keep=(--keep 10) ;;
+            *) keep=() ;;
+        esac
+        python3 -I "$HERE/scrub.py" "$raw" "$out/$name.json" "${keep[@]}"
+    done
+}
+
 capture_ytdlp() {
     local out=$OUT/ytdlp raw=$WORK/ytdlp
     mkdir -p "$out" "$raw"
@@ -175,13 +228,15 @@ capture_ytdlp() {
 
 case $WHAT in
     innertube) capture_innertube ;;
+    tv) capture_tv ;;
     ytdlp) capture_ytdlp ;;
     all)
         capture_innertube
+        capture_tv
         capture_ytdlp
         ;;
     *)
-        echo "usage: $0 [innertube|ytdlp|all] [OUT_DIR]" >&2
+        echo "usage: $0 [innertube|tv|ytdlp|all] [OUT_DIR]" >&2
         exit 2
         ;;
 esac

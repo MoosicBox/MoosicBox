@@ -1,11 +1,14 @@
-//! The OAuth device flow (experimental): `YouTube`'s TV sign-in.
+//! The OAuth device flow: `YouTube`'s TV sign-in, the primary way to sign in.
 //!
 //! [`OAuthClient`] asks `https://www.youtube.com/o/oauth2/device/code` for a
-//! code the user enters at `https://www.google.com/device`, polls
+//! code the user enters at `https://www.google.com/device` (or approves by
+//! opening `…/device?user_code=<code>`, which a QR code carries), polls
 //! `…/o/oauth2/token` until the user approves, and refreshes access tokens.
 //! It sends JSON through the `InnerTube` [`Transport`], so tests answer with a
-//! fake. Google may block this client at any time, which is why the mode is
-//! flagged experimental.
+//! fake. yt-dlp dropped OAuth, so extraction stays anonymous in this mode:
+//! age-restricted playback needs a browser's cookies. If Google refuses to
+//! renew the token, the sign-in needs reconnecting
+//! (`TOKEN_REFRESH_REJECTED`).
 //!
 //! Verified on 2026-12-07: the device-code request answers a code and
 //! `https://www.google.com/device`, an unapproved poll answers

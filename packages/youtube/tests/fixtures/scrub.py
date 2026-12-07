@@ -36,7 +36,7 @@ ITEMS = {
     "lockupViewModel", "richItemRenderer", "playlistVideoRenderer", "videoRenderer",
     "gridVideoRenderer", "gridPlaylistRenderer", "gridChannelRenderer", "channelRenderer",
     "compactVideoRenderer", "shortsLockupViewModel", "reelItemRenderer",
-    "backstagePostThreadRenderer", "postRenderer",
+    "backstagePostThreadRenderer", "postRenderer", "tileRenderer",
 } | set(CONT)
 # Shorts shelves (not parsed by the provider) always keep only their first few items.
 SHORTS_KEEP = 4

@@ -88,17 +88,12 @@ fn blender() -> YtChannelRef {
 
 #[test]
 fn every_fixture_is_covered() {
+    // The TV client's are in `tv/` (`tests/innertube_tv.rs`)
     let on_disk = std::fs::read_dir(fixtures_dir())
         .unwrap()
-        .map(|entry| {
-            entry
-                .unwrap()
-                .path()
-                .file_stem()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
         .collect::<BTreeSet<_>>();
     let parsed = PARSED
         .iter()

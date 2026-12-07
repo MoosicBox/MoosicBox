@@ -204,12 +204,16 @@ fn form(contents: &str) -> BTreeMap<String, String> {
 }
 
 #[test_log::test(switchy_async::test)]
-async fn an_anonymous_profile_offers_the_cookies_form() {
+async fn an_anonymous_profile_offers_the_device_flow_and_the_cookies_form() {
     let setup = Setup::new().await;
     let auth = setup.auth().await;
 
     assert_eq!(auth.mode(), AuthMode::Anonymous);
-    let api_auth = auth.api_auth();
+    // Signing in with the phone is the primary way
+    assert!(auth.api_auth().as_poll().is_some());
+    assert_eq!(auth.api_auth().state(), AuthState::NotConfigured);
+    assert!(!auth.api_auth().validate_credentials().await.unwrap());
+    let api_auth = auth.api_auth_for(SignInMethod::Secret);
     let secret = api_auth.as_secret().expect("the cookies form");
     assert_eq!(secret.fields().len(), 1);
     let field = &secret.fields()[0];
@@ -224,9 +228,9 @@ async fn an_anonymous_profile_offers_the_cookies_form() {
     assert!(headers(&credentials).is_empty());
 
     let status = auth.status().await.unwrap();
-    assert_eq!(status.sign_in, SignInMethod::Secret);
+    assert_eq!(status.sign_in, SignInMethod::Poll);
     assert!(status.credentials_encrypted);
-    assert!(!status.experimental);
+    assert_eq!(status.account_client, None);
 }
 
 #[test_log::test(switchy_async::test)]
@@ -235,7 +239,7 @@ async fn pasted_cookies_sign_in_persist_encrypted_and_sign_requests() {
     let auth = setup.auth().await;
 
     assert!(
-        auth.api_auth()
+        auth.api_auth_for(SignInMethod::Secret)
             .submit_secret(form(SIGNED_IN_JAR))
             .await
             .unwrap()
@@ -292,8 +296,8 @@ async fn cookies_that_dont_sign_in_are_refused() {
     let auth = setup.auth().await;
 
     // Not a jar: the form's sign-in fails with the reason
-    let error = auth
-        .api_auth()
+    let form_auth = auth.api_auth_for(SignInMethod::Secret);
+    let error = form_auth
         .submit_secret(form("not a cookie file"))
         .await
         .unwrap_err();
@@ -301,7 +305,7 @@ async fn cookies_that_dont_sign_in_are_refused() {
         error.to_string().contains("Netscape cookies.txt"),
         "{error}"
     );
-    assert!(matches!(auth.api_auth().state(), AuthState::Failed { .. }));
+    assert!(matches!(form_auth.state(), AuthState::Failed { .. }));
 
     // A jar without sign-in cookies
     let error = auth.submit_cookies(SIGNED_OUT_JAR).await.unwrap_err();
@@ -309,14 +313,9 @@ async fn cookies_that_dont_sign_in_are_refused() {
     assert!(error.is_invalid_request());
 
     // A form without the field never reaches the provider
-    let error = auth
-        .api_auth()
-        .submit_secret(BTreeMap::new())
-        .await
-        .unwrap_err();
+    let error = form_auth.submit_secret(BTreeMap::new()).await.unwrap_err();
     assert!(error.to_string().contains("is required"), "{error}");
-    let error = auth
-        .api_auth()
+    let error = form_auth
         .submit_secret(BTreeMap::from([("jar".to_string(), "x".to_string())]))
         .await
         .unwrap_err();
@@ -438,7 +437,7 @@ async fn credentials_sealed_with_a_lost_key_fail_until_replaced() {
     // Signing out (no key needed) and in again recovers
     auth.api_auth().logout().await.unwrap();
     assert!(
-        auth.api_auth()
+        auth.api_auth_for(SignInMethod::Secret)
             .submit_secret(form(SIGNED_IN_JAR))
             .await
             .unwrap()
@@ -634,7 +633,7 @@ async fn oauth_signs_in_with_the_device_flow_and_refreshes() {
 
     let status = auth.set_mode(Some(AuthMode::OAuth)).await.unwrap();
     assert_eq!(status.sign_in, SignInMethod::Poll);
-    assert!(status.experimental);
+    assert_eq!(status.account_client, None);
     let poll = auth.api_auth().as_poll().expect("the device flow").clone();
     assert_eq!(auth.api_auth().state(), AuthState::NotConfigured);
     // No token yet: requests go out anonymous

@@ -22,6 +22,8 @@ use moosicbox_youtube_models::innertube::{
 use serde_json::Value;
 use thiserror::Error;
 
+pub mod tv;
+
 /// A response that doesn't have the shape its endpoint returns.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ParseError {
@@ -255,11 +257,13 @@ fn byline_channel(value: &Value) -> Option<YtChannelRef> {
 // ---------------------------------------------------------------------------
 // Items
 
-/// Items and the first continuation token found while walking a list.
+/// Items and the first continuation token found while walking a list, and
+/// how many lists (containers) the walk met.
 #[derive(Debug, Default)]
 struct Collected {
     items: Vec<SearchItem>,
     continuation: Option<String>,
+    lists: usize,
 }
 
 impl Collected {
@@ -301,6 +305,10 @@ const WRAPPERS: &[(&str, &str)] = &[
     ("richItemRenderer", "content"),
     ("richSectionRenderer", "content"),
     ("shelfRenderer", "content"),
+    // The TV client's pages ([`tv`]); a playlist's right column lists it
+    ("tvBrowseRenderer", "content"),
+    ("tvSurfaceContentRenderer", "content"),
+    ("twoColumnRenderer", "rightColumn"),
 ];
 
 /// Walks `items` (a list's children), collecting the items and the first
@@ -326,7 +334,13 @@ fn collect_item(item: &Value, out: &mut Collected) {
 
 fn collect_renderer(key: &str, value: &Value, out: &mut Collected) {
     if let Some((_, children)) = CONTAINERS.iter().find(|(name, _)| *name == key) {
+        out.lists += 1;
         collect_items(array_at(value, &[children]), out);
+        // The TV client pages lists with `continuations` instead of a
+        // continuation item
+        if out.continuation.is_none() {
+            out.continuation = tv::next_continuation(value);
+        }
         return;
     }
     if let Some((_, child)) = WRAPPERS.iter().find(|(name, _)| *name == key) {
@@ -349,6 +363,7 @@ fn collect_renderer(key: &str, value: &Value, out: &mut Collected) {
             playlist_renderer(value).map(SearchItem::Playlist)
         }
         "lockupViewModel" => lockup(value),
+        "tileRenderer" => tv::tile(value),
         "continuationItemRenderer" | "continuationItemViewModel" => {
             if out.continuation.is_none() {
                 out.continuation = continuation_token(value);
@@ -613,6 +628,19 @@ fn lockup(value: &Value) -> Option<SearchItem> {
                 id,
             }))
         }
+        "LOCKUP_CONTENT_TYPE_CHANNEL" if id.starts_with("UC") => {
+            let texts = || rows.iter().flat_map(row_texts);
+            Some(SearchItem::Channel(YtChannel {
+                handle: texts().find(|text| text.starts_with('@') && text.len() > 1),
+                subscriber_count: texts()
+                    .find(|text| text.to_ascii_lowercase().contains("subscriber"))
+                    .and_then(|text| parse_count(&text)),
+                thumbnails,
+                title,
+                id,
+                ..YtChannel::default()
+            }))
+        }
         other => {
             log::debug!("Skipping InnerTube lockupViewModel of content type {other:?}");
             None
@@ -860,13 +888,20 @@ pub fn error_alert(response: &Value) -> Option<String> {
         .map(|alert| text_at(alert, &["text"]).unwrap_or_else(|| "Unknown error".to_string()))
 }
 
-/// Whether the response is a sign-in prompt instead of content (an account
-/// feed requested signed out).
+/// Whether the response is a sign-in prompt instead of content.
+///
+/// An account feed requested signed out answers no contents, the web
+/// client's `backgroundPromoRenderer`, or the TV client's
+/// `genericPromoRenderer` whose button signs in, without any item.
 #[must_use]
 pub fn is_sign_in_prompt(response: &Value) -> bool {
     response.get("contents").is_none_or(|contents| {
-        find_key(contents, "backgroundPromoRenderer").is_some()
+        let prompt = find_key(contents, "backgroundPromoRenderer").is_some()
+            || find_key(contents, "genericPromoRenderer")
+                .is_some_and(|promo| find_key(promo, "signInEndpoint").is_some());
+        prompt
             && find_key(contents, "lockupViewModel").is_none()
+            && find_key(contents, "tileRenderer").is_none()
     })
 }
 

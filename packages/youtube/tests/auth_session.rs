@@ -2,9 +2,11 @@
 //! profile: cookies `InnerTube` responses rotate are merged, used, and saved
 //! (sealed, debounced) back where the jar came from; the jar yt-dlp rewrites
 //! is merged back; and each health transition (signed out, `LOGIN_REQUIRED`,
-//! session cookies missing, expired, or cleared, yt-dlp's warning, a revoked
-//! or expired OAuth sign-in, and back) is stored, reported, and told to the
-//! listeners.
+//! session cookies missing, expired, or cleared, yt-dlp's warning, a revoked,
+//! expired, or refused OAuth sign-in, and back) is stored, reported, and told
+//! to the listeners. An OAuth sign-in's account requests report through the
+//! sign-in once the client that takes the token is known, which is
+//! remembered per profile.
 //!
 //! Every cookie value here contains `SECRET`: a logger captures every log
 //! line of the binary, and no line (nor any error) may contain one.
@@ -41,7 +43,7 @@ use moosicbox_youtube::{
     secrets::{SecretKey, is_sealed},
 };
 use moosicbox_youtube_models::{
-    auth::{AuthMode, BrowserCookies, CookieSource, OAuthTokens},
+    auth::{AccountClient, AuthMode, BrowserCookies, CookieSource, OAuthTokens},
     config::YoutubeConfigLayer,
     health::{AuthHealth, AuthHealthEvent, ReconnectReason},
     ytdlp::YtDlpProvisioning,
@@ -1102,6 +1104,220 @@ async fn a_revoked_or_expired_oauth_sign_in_needs_a_reconnect() {
         );
     }
     assert_no_secrets_logged();
+}
+
+#[switchy_async::test]
+async fn a_refused_refresh_needs_a_reconnect_and_a_failed_one_doesnt() {
+    for (status, body, reason) in [
+        (
+            401,
+            r#"{"error":"invalid_client","error_description":"The OAuth client was not found."}"#,
+            Some(ReconnectReason::TokenRefreshRejected),
+        ),
+        (
+            403,
+            "Forbidden",
+            Some(ReconnectReason::TokenRefreshRejected),
+        ),
+        (503, "Service Unavailable", None),
+    ] {
+        let setup = Setup::new().await;
+        save_youtube_oauth_tokens(
+            &setup.db,
+            setup.options.secret_key(),
+            Some(&OAuthTokens {
+                access_token: "SECRETaccess".into(),
+                refresh_token: Some("SECRETrefresh".into()),
+                token_type: "Bearer".into(),
+                expires_at: Some(NOW - 10),
+            }),
+        )
+        .await
+        .unwrap();
+        save_youtube_auth_mode(&setup.db, Some(AuthMode::OAuth))
+            .await
+            .unwrap();
+        setup
+            .oauth
+            .answers
+            .lock()
+            .unwrap()
+            .push_back((status, body));
+        let auth = setup.auth().await;
+
+        match reason {
+            Some(reason) => {
+                // Requests go out without the token, and the user is told
+                assert_eq!(auth.credentials().await.unwrap(), Credentials::Anonymous);
+                assert_eq!(
+                    auth.api_auth().state(),
+                    moosicbox_api_auth::AuthState::Expired
+                );
+                assert_eq!(at_now(auth.health()), broken(reason), "{status}");
+                assert_eq!(
+                    setup.events().into_iter().map(at_now).collect::<Vec<_>>(),
+                    [broken(reason)]
+                );
+                // The tokens stay: Google may renew them later
+                let stored = get_youtube_config(&setup.db, setup.options.secret_key())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .oauth
+                    .unwrap();
+                assert_eq!(stored.refresh_token.as_deref(), Some("SECRETrefresh"));
+
+                // A renewal that works again clears it once a request signs in
+                setup
+                    .oauth
+                    .answers
+                    .lock()
+                    .unwrap()
+                    .push_back((200, r#"{"access_token":"SECRETnew","expires_in":3600}"#));
+                let client = setup.client(&auth);
+                setup
+                    .request(&client, TransportResponse::new(200, signed_in()))
+                    .await;
+                assert_eq!(auth.health(), AuthHealth::Ok, "{status}");
+                assert_eq!(
+                    auth.api_auth().state(),
+                    moosicbox_api_auth::AuthState::Authenticated
+                );
+            }
+            None => {
+                // Couldn't ask: an error, nothing known about the sign-in
+                assert!(auth.credentials().await.is_err());
+                assert_eq!(auth.health(), AuthHealth::Ok);
+                assert_eq!(setup.events(), vec![]);
+            }
+        }
+    }
+    assert_no_secrets_logged();
+}
+
+/// An OAuth sign-in with a token good for an hour.
+async fn oauth_sign_in(setup: &Setup) -> YoutubeAuth {
+    save_youtube_oauth_tokens(
+        &setup.db,
+        setup.options.secret_key(),
+        Some(&OAuthTokens {
+            access_token: "SECRETaccess".into(),
+            refresh_token: Some("SECRETrefresh".into()),
+            token_type: "Bearer".into(),
+            expires_at: Some(NOW + 3600),
+        }),
+    )
+    .await
+    .unwrap();
+    save_youtube_auth_mode(&setup.db, Some(AuthMode::OAuth))
+        .await
+        .unwrap();
+    setup.auth().await
+}
+
+/// The TV client's Liked videos, signed in (the public playlist's page,
+/// marked signed in: the signed-in page isn't captured).
+fn tv_liked() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/innertube/tv/browse_playlist.json");
+    std::fs::read_to_string(path).unwrap().replace(
+        r#""key":"logged_in","value":"0""#,
+        r#""key":"logged_in","value":"1""#,
+    )
+}
+
+fn rejected() -> TransportResponse {
+    TransportResponse::new(
+        401,
+        json!({"error": {"code": 401, "status": "UNAUTHENTICATED"}}).to_string(),
+    )
+}
+
+#[switchy_async::test]
+async fn the_tv_fallback_reports_through_the_sign_in_and_is_remembered() {
+    let setup = Setup::new().await;
+    let auth = oauth_sign_in(&setup).await;
+    let client = setup.client(&auth);
+    assert_eq!(auth.status().await.unwrap().account_client, None);
+
+    // The web client rejects the token, the TV client takes it
+    setup.youtube.answer(rejected());
+    setup
+        .youtube
+        .answer(TransportResponse::new(200, tv_liked()));
+    let liked = client.liked_videos().await.unwrap();
+    assert_eq!(liked.page.items.len(), 10);
+    // The web client's rejection didn't break the sign-in
+    assert_eq!(auth.health(), AuthHealth::Ok);
+    assert_eq!(setup.events(), vec![]);
+    assert_eq!(
+        auth.status().await.unwrap().account_client,
+        Some(AccountClient::Tv)
+    );
+    assert_eq!(
+        setup.stored_raw("account_client").await.as_deref(),
+        Some("TV")
+    );
+
+    // Remembered across a restart: straight to the TV client
+    let restarted = setup.auth().await;
+    assert_eq!(
+        restarted.status().await.unwrap().account_client,
+        Some(AccountClient::Tv)
+    );
+    let requests_before = setup.youtube.requests.lock().unwrap().len();
+    setup
+        .youtube
+        .answer(TransportResponse::new(200, tv_liked()));
+    setup.client(&restarted).liked_videos().await.unwrap();
+    let requests = setup.youtube.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), requests_before + 1);
+    assert_eq!(
+        requests.last().unwrap().body["context"]["client"]["clientName"],
+        "TVHTML5"
+    );
+
+    // Both clients rejecting the token: the sign-in needs a reconnect
+    setup.youtube.answer(rejected());
+    setup.youtube.answer(rejected());
+    assert!(client.liked_videos().await.is_err());
+    assert_eq!(at_now(auth.health()), broken(ReconnectReason::SignedOut));
+
+    // A new sign-in forgets the client: its token may work elsewhere
+    auth.set_mode(Some(AuthMode::OAuth)).await.unwrap();
+    assert_eq!(auth.status().await.unwrap().account_client, None);
+    assert_eq!(setup.stored_raw("account_client").await, None);
+    assert_eq!(auth.health(), AuthHealth::Ok);
+    assert_no_secrets_logged();
+}
+
+#[switchy_async::test]
+async fn a_public_request_the_web_client_answers_signed_out_doesnt_break_an_oauth_sign_in() {
+    let setup = Setup::new().await;
+    let auth = oauth_sign_in(&setup).await;
+    let client = setup.client(&auth);
+
+    // The web client ignores the TV client's token on a public request
+    setup
+        .request(&client, TransportResponse::new(200, signed_out()))
+        .await;
+    setup.request(&client, rejected()).await;
+    assert_eq!(auth.health(), AuthHealth::Ok);
+    assert_eq!(setup.events(), vec![]);
+    // Nothing is remembered from requests that don't need an account
+    assert_eq!(auth.status().await.unwrap().account_client, None);
+}
+
+#[switchy_async::test]
+async fn only_an_oauth_sign_in_remembers_an_account_client() {
+    let setup = Setup::new().await;
+    let auth = setup.auth().await;
+    auth.submit_cookies(JAR).await.unwrap();
+
+    auth.account_client_works(AccountClient::Tv).await;
+    assert_eq!(auth.account_client().await, None);
+    assert_eq!(setup.stored_raw("account_client").await, None);
+    assert_eq!(auth.status().await.unwrap().account_client, None);
 }
 
 #[switchy_async::test]

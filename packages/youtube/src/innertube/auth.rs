@@ -11,6 +11,7 @@
 use std::{collections::BTreeMap, fmt};
 
 use async_trait::async_trait;
+use moosicbox_youtube_models::auth::AccountClient;
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
 
@@ -340,6 +341,20 @@ pub trait CredentialSource: Send + Sync {
     /// in. Anonymous requests aren't reported. The default ignores it.
     async fn report(&self, report: ResponseReport) {
         let _ = report;
+    }
+
+    /// The client a bearer token's account requests worked through last,
+    /// to try first (`WEB` when `None`). [`AccountClient::Tv`] also means
+    /// the web client rejects the token, so other requests go out without
+    /// it. The default remembers nothing.
+    async fn account_client(&self) -> Option<AccountClient> {
+        None
+    }
+
+    /// Hears that a bearer token's account request worked through `client`.
+    /// The default ignores it.
+    async fn account_client_works(&self, client: AccountClient) {
+        let _ = client;
     }
 }
 

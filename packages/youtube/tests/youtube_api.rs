@@ -281,7 +281,7 @@ async fn the_status_reports_the_extractor_provisioning_and_auth() {
                 "oauth": {"expiresAt": 1_700_000_100, "expired": false, "refreshable": false},
                 "poToken": "NONE",
                 "signIn": "SECRET",
-                "experimental": false,
+                "accountClient": null,
                 "credentialsEncrypted": false,
                 "health": {"state": "OK"},
             },
@@ -665,7 +665,9 @@ async fn the_auth_endpoints_sign_in_and_out() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["mode"], "ANONYMOUS");
-    assert_eq!(body["signIn"], "SECRET");
+    // Anonymous profiles sign in with the TV device flow; cookies are
+    // uploaded here
+    assert_eq!(body["signIn"], "POLL");
     assert_eq!(body["credentialsEncrypted"], true);
 
     // Upload a cookies.txt
@@ -755,7 +757,7 @@ async fn the_auth_endpoints_sign_in_and_out() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["poToken"], "NONE");
 
-    // OAuth: the device flow, experimental
+    // OAuth: the device flow
     let (status, body) = setup
         .call(
             &state,
@@ -766,7 +768,7 @@ async fn the_auth_endpoints_sign_in_and_out() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["signIn"], "POLL");
-    assert_eq!(body["experimental"], true);
+    assert_eq!(body["accountClient"], Value::Null);
     assert!(auth.api_auth().as_poll().is_some());
 
     // Back to the jar, which was kept

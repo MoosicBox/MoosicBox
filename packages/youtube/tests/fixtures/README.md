@@ -7,6 +7,9 @@ them; until it exists, `packages/audio_decoder/tests/youtube_formats.rs` uses
 the `media/` files.
 
 * `innertube/`: WEB client InnerTube responses (`youtubei/v1/{search,browse,next,player,guide}`)
+* `innertube/tv/`: TV client (`TVHTML5`) responses, captured on 2026-12-07
+  for spec/youtube Phase 14 (what an OAuth sign-in's account requests fall
+  back to)
 * `ytdlp/`: `yt-dlp -J` output (or its error) per case, indexed by `ytdlp/cases.json`
 * `media/`: unmodified googlevideo bytes of YouTube's audio-only formats
 
@@ -16,7 +19,7 @@ the `media/` files.
 bodies, scrubbing, and trimming are all in the script):
 
 ```sh
-nix shell github:NixOS/nixpkgs/nixos-unstable#yt-dlp -c ./capture.sh all  # or: innertube | ytdlp
+nix shell github:NixOS/nixpkgs/nixos-unstable#yt-dlp -c ./capture.sh all  # or: innertube | tv | ytdlp
 UPCOMING=<id of a scheduled stream or premiere> ./capture.sh innertube
 ```
 
@@ -107,6 +110,34 @@ channel id, and email, and add them here:
 
 The parsers treat these as the shapes above and tolerate unknown renderers,
 so a mismatch degrades to fewer items, never an error.
+
+## `innertube/tv/`
+
+The TV client as yt-dlp 2026.11.23's `tv` client calls it: `clientName`
+`TVHTML5`, `clientVersion` `7.20260707.07.00`, `X-YouTube-Client-Name: 7`,
+the Cobalt `User-Agent`, `hl=en`, `gl=US`, anonymous unless noted.
+Scrubbed by `scrub.py` like the rest (`tileRenderer` lists are cut too); the
+tiles' `initplayback` URLs carried the capturing machine's IP.
+
+| File | Request | Notes |
+| --- | --- | --- |
+| `browse_playlist.json` | `browse {browseId: VLPLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB}` | `tvBrowseRenderer` → `tvSurfaceContentRenderer` → `twoColumnRenderer`: the left column's `entityMetadataRenderer` (title, bylines with "320 videos", no thumbnail), the right column's `playlistVideoListRenderer` of `tileRenderer`s (`TILE_CONTENT_TYPE_VIDEO`: duration overlay, lines "Blender", play icon, "19K", "13d ago"; the channel only in the long-press menu's browse endpoint and `Name • @handle` subtitle) and `continuations[].nextContinuationData`. Cut to 10 |
+| `browse_playlist_continuation.json` | its continuation | `continuationContents.playlistVideoListContinuation`. Cut to 10 |
+| `browse_channel_home.json` | `browse {browseId: UCSMOQeBJ2RAnuFungnQOxLg}` | `sectionListRenderer` of `shelfRenderer` → `horizontalListRenderer` of tiles: videos, Shorts, playlists (`onSelectCommand.browseEndpoint.browseId` `VL…`), channels (`TILE_STYLE_YTLR_ROUND`, handle and subscriber lines) and the channel's tab shortcuts (channel tiles whose endpoint has `params`). Shelves cut to 4 |
+| `search_channels.json` | `search {query: "blender", params: EgIQAg%3D%3D}` | `lockupViewModel`s with `LOCKUP_CONTENT_TYPE_CHANNEL` (handle and subscriber rows). Cut to 4 |
+| `browse_subscriptions_anonymous.json` | `browse {browseId: FEsubscriptions}` | `genericPromoRenderer` whose button is a `signInEndpoint`; `logged_in` `0` |
+| `browse_library_anonymous.json` | `browse {browseId: FEmy_youtube}` | The same sign-in prompt |
+| `browse_channels_anonymous.json` | `browse {browseId: FEchannels}` | No `contents` |
+| `browse_liked_anonymous.json` | `browse {browseId: VLLL}` | HTTP **404** `NOT_FOUND` |
+| `browse_playlist_aggregation_anonymous.json` | `browse {browseId: FEplaylist_aggregation}` | HTTP **401** `UNAUTHENTICATED` |
+| `web_rejected_token.json`, `tv_rejected_token.json` | `browse {browseId: VLLL}` with `Authorization: Bearer ya29.not-a-token`, as WEB and as TV | Both HTTP **401** "Request had invalid authentication credentials" |
+
+The signed-in TV pages (Liked videos, `FEsubscriptions`'
+`tvSecondaryNavRenderer` of channel tabs, `FEplaylist_aggregation`) need an
+approved device code: the ignored
+`tests/auth_live.rs::live_device_flow_sign_in_syncs_the_account` walks it.
+Capture them from that run (scrub the account's name, handle, avatar URLs,
+and channel id) once one exists.
 
 ## `ytdlp/`
 

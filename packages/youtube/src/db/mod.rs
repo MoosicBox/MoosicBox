@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use moosicbox_json_utils::database::ToValue as _;
 use moosicbox_youtube_models::{
-    auth::{AuthMode, CookieSource, OAuthTokens, PoTokenConfig},
+    auth::{AccountClient, AuthMode, CookieSource, OAuthTokens, PoTokenConfig},
     config::{PreferredAudioFormat, YoutubeConfigLayer},
     health::AuthHealth,
     sync::SyncKind,
@@ -551,9 +551,30 @@ pub async fn clear_youtube_synced_ids(db: &LibraryDatabase) -> Result<(), Databa
     Ok(())
 }
 
-/// Signs out: clears the stored auth mode, cookies, OAuth tokens, and sign-in
-/// health. Other settings and `visitorData` are kept. No key is needed:
-/// nothing is read.
+/// Stores the `InnerTube` client an OAuth sign-in's account requests work
+/// through (or, with `None`, forgets it).
+///
+/// # Errors
+///
+/// * If the database query fails
+pub async fn save_youtube_account_client(
+    db: &LibraryDatabase,
+    client: Option<AccountClient>,
+) -> Result<(), DatabaseError> {
+    db.upsert(TABLE)
+        .value("id", ROW_ID)
+        .value("account_client", client.map(AccountClient::as_str))
+        .value("updated", DatabaseValue::Now)
+        .where_eq("id", ROW_ID)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
+/// Signs out: clears the stored auth mode, cookies, OAuth tokens, sign-in
+/// health, and account client. Other settings and `visitorData` are kept.
+/// No key is needed: nothing is read.
 ///
 /// # Errors
 ///
@@ -567,6 +588,7 @@ pub async fn clear_youtube_credentials(db: &LibraryDatabase) -> Result<(), Datab
         .value("oauth_token_type", DatabaseValue::Null)
         .value("oauth_expires_at", DatabaseValue::Null)
         .value("auth_health", DatabaseValue::Null)
+        .value("account_client", DatabaseValue::Null)
         .value("updated", DatabaseValue::Now)
         .where_eq("id", ROW_ID)
         .execute(&**db)
@@ -884,6 +906,37 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
+    async fn the_account_client_is_stored_and_cleared_by_signing_out() {
+        let db = library_db().await;
+        let stored = |db: LibraryDatabase| async move {
+            get_youtube_config(&db, None)
+                .await
+                .unwrap()
+                .unwrap_or_default()
+                .account_client
+        };
+        assert_eq!(stored(db.clone()).await, None);
+
+        save_youtube_account_client(&db, Some(AccountClient::Tv))
+            .await
+            .unwrap();
+        assert_eq!(stored(db.clone()).await, Some(AccountClient::Tv));
+        assert_eq!(raw(&db, "account_client").await.as_deref(), Some("TV"));
+        save_youtube_account_client(&db, Some(AccountClient::Web))
+            .await
+            .unwrap();
+        assert_eq!(stored(db.clone()).await, Some(AccountClient::Web));
+        save_youtube_account_client(&db, None).await.unwrap();
+        assert_eq!(raw(&db, "account_client").await, None);
+
+        save_youtube_account_client(&db, Some(AccountClient::Tv))
+            .await
+            .unwrap();
+        clear_youtube_credentials(&db).await.unwrap();
+        assert_eq!(stored(db.clone()).await, None);
+    }
+
+    #[test_log::test(switchy_async::test)]
     async fn rotated_cookies_replace_the_jar_only_and_are_sealed() {
         let db = library_db().await;
         let key = key(3);
@@ -921,6 +974,7 @@ mod tests {
             ("ytdlp_provisioning", "{\"type\":\"PATH\"}"),
             ("player_clients", "\"tv\""),
             ("auth_health", "{\"state\":\"BROKEN\"}"),
+            ("account_client", "TVHTML5"),
         ] {
             let db = library_db().await;
             save_youtube_settings(&db, None, &YoutubeConfigLayer::default())

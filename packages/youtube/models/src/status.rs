@@ -8,7 +8,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    auth::{AuthMode, BrowserCookies, CookieSource, OAuthTokens, PoTokenConfig, SignInMethod},
+    auth::{
+        AccountClient, AuthMode, BrowserCookies, CookieSource, OAuthTokens, PoTokenConfig,
+        SignInMethod,
+    },
     config::YoutubeConfig,
     extract::ExtractorStatus,
     health::AuthHealth,
@@ -128,8 +131,12 @@ pub struct AuthStatus {
     pub po_token: PoTokenKind,
     /// How the settings UI signs in for the mode
     pub sign_in: SignInMethod,
-    /// Whether the mode is experimental (OAuth, which Google may block)
-    pub experimental: bool,
+    /// The `InnerTube` client an OAuth sign-in's account requests work
+    /// through, once one has (`WEB`, or `TV` when the web client rejects the
+    /// token); `null` until then and for the other modes
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub account_client: Option<AccountClient>,
     /// Whether stored cookies and tokens are encrypted at rest (the server
     /// has a secret key)
     pub credentials_encrypted: bool,
@@ -157,10 +164,18 @@ impl AuthStatus {
             oauth: tokens.map(|tokens| OAuthStatus::new(tokens, now)),
             po_token: PoTokenKind::from(&config.po_token),
             sign_in: config.auth_mode.sign_in_method(),
-            experimental: config.auth_mode.is_experimental(),
+            account_client: None,
             credentials_encrypted,
             health: AuthHealth::Ok,
         }
+    }
+
+    /// This status with the `InnerTube` client the account requests work
+    /// through.
+    #[must_use]
+    pub const fn with_account_client(mut self, client: Option<AccountClient>) -> Self {
+        self.account_client = client;
+        self
     }
 
     /// This status with the sign-in's `health`.
@@ -272,7 +287,7 @@ mod tests {
                 }),
                 po_token: PoTokenKind::Static,
                 sign_in: SignInMethod::Secret,
-                experimental: false,
+                account_client: None,
                 credentials_encrypted: true,
                 health: AuthHealth::Ok,
             }
@@ -288,7 +303,7 @@ mod tests {
                 "oauth": {"expiresAt": 100, "expired": true, "refreshable": true},
                 "poToken": "STATIC",
                 "signIn": "SECRET",
-                "experimental": false,
+                "accountClient": null,
                 "credentialsEncrypted": true,
                 "health": {"state": "OK"},
             })
@@ -347,8 +362,9 @@ mod tests {
         assert!(!status.credentials_encrypted);
 
         let anonymous = AuthStatus::new(&YoutubeConfig::default(), None, 0, false);
-        assert_eq!(anonymous.sign_in, SignInMethod::Secret);
-        assert!(!anonymous.experimental);
+        // The device flow is how an anonymous profile signs in
+        assert_eq!(anonymous.sign_in, SignInMethod::Poll);
+        assert_eq!(anonymous.account_client, None);
         assert_eq!(anonymous.cookies, None);
         assert_eq!(anonymous.oauth, None);
         assert_eq!(anonymous.po_token, PoTokenKind::None);
@@ -361,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn oauth_is_signed_in_by_poll_and_flagged_experimental() {
+    fn oauth_is_signed_in_by_poll_and_names_its_account_client() {
         let config = YoutubeConfig::from_layer(crate::config::YoutubeConfigLayer {
             auth_mode: Some(AuthMode::OAuth),
             ..Default::default()
@@ -369,7 +385,24 @@ mod tests {
         .unwrap();
         let status = AuthStatus::new(&config, None, 0, true);
         assert_eq!(status.sign_in, SignInMethod::Poll);
-        assert!(status.experimental);
+        assert_eq!(status.account_client, None);
+        let status = status.with_account_client(Some(AccountClient::Tv));
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["accountClient"],
+            "TV"
+        );
+
+        // Servers from before account clients, and before OAuth stopped
+        // being experimental
+        let mut older = serde_json::to_value(&status).unwrap();
+        older.as_object_mut().unwrap().remove("accountClient");
+        older["experimental"] = serde_json::json!(true);
+        assert_eq!(
+            serde_json::from_value::<AuthStatus>(older)
+                .unwrap()
+                .account_client,
+            None
+        );
 
         let config = YoutubeConfig::from_layer(crate::config::YoutubeConfigLayer {
             cookies: Some(CookieSource::Browser {
@@ -381,7 +414,6 @@ mod tests {
         let status = AuthStatus::new(&config, None, 0, true);
         assert_eq!(status.mode, AuthMode::BrowserCookies);
         assert_eq!(status.sign_in, SignInMethod::None);
-        assert!(!status.experimental);
     }
 
     #[test]

@@ -18,6 +18,12 @@
 //!   retried with backoff ([`pacing`])
 //! * Paging: continuation tokens are mapped onto `moosicbox_paging`
 //!   ([`paging`])
+//! * OAuth: the bearer token comes from the TV client's device flow. Account
+//!   requests (liked videos, subscriptions, the account's playlists, and
+//!   playlists) try the `WEB` client and, when it rejects the token, the
+//!   `TVHTML5` client ([`parse::tv`]); the one that works is remembered
+//!   through the [`auth::CredentialSource`]. Other requests the web client
+//!   rejects the token for go out without it: they don't need an account.
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -26,6 +32,7 @@ use std::{
 
 use moosicbox_paging::PagingResult;
 use moosicbox_youtube_models::{
+    auth::AccountClient,
     config::PacingConfig,
     innertube::{
         ChannelPage, ChannelTab, Guide, ItemsPage, PlayerResponse, PlaylistPage, SearchFilter,
@@ -84,6 +91,8 @@ const PLAYER_HL: &str = "en";
 pub struct ClientContext {
     /// `clientName` (`WEB`).
     pub client_name: String,
+    /// The client's numeric id, sent as `X-YouTube-Client-Name` (`1`).
+    pub client_id: String,
     /// `clientVersion`.
     pub client_version: String,
     /// The interface language (`en`).
@@ -98,10 +107,26 @@ impl Default for ClientContext {
     fn default() -> Self {
         Self {
             client_name: WEB_CLIENT_NAME.to_string(),
+            client_id: WEB_CLIENT_ID.to_string(),
             client_version: DEFAULT_CLIENT_VERSION.to_string(),
             hl: "en".to_string(),
             gl: "US".to_string(),
             user_agent: DEFAULT_USER_AGENT.to_string(),
+        }
+    }
+}
+
+impl ClientContext {
+    /// The TV client (`TVHTML5`), in English for the US: what an OAuth
+    /// sign-in's account requests fall back to.
+    #[must_use]
+    pub fn tv() -> Self {
+        Self {
+            client_name: parse::tv::TV_CLIENT_NAME.to_string(),
+            client_id: parse::tv::TV_CLIENT_ID.to_string(),
+            client_version: parse::tv::DEFAULT_TV_CLIENT_VERSION.to_string(),
+            user_agent: parse::tv::TV_USER_AGENT.to_string(),
+            ..Self::default()
         }
     }
 }
@@ -147,6 +172,7 @@ pub struct InnerTubeClientBuilder {
     transport: Option<Arc<dyn Transport>>,
     sleeper: Arc<dyn Sleeper>,
     context: ClientContext,
+    tv_context: ClientContext,
     base_url: String,
     credentials: Arc<dyn CredentialSource>,
     has_cookies: bool,
@@ -163,6 +189,7 @@ impl Default for InnerTubeClientBuilder {
             transport: None,
             sleeper: Arc::new(RuntimeSleeper),
             context: ClientContext::default(),
+            tv_context: ClientContext::tv(),
             base_url: DEFAULT_BASE_URL.to_string(),
             credentials: Arc::new(StaticCredentials::default()),
             has_cookies: false,
@@ -195,6 +222,15 @@ impl InnerTubeClientBuilder {
     #[must_use]
     pub fn context(mut self, context: ClientContext) -> Self {
         self.context = context;
+        self
+    }
+
+    /// The TV client identity an OAuth sign-in's account requests fall back
+    /// to ([`ClientContext::tv`]); `hl` and `gl` come from
+    /// [`Self::context`].
+    #[must_use]
+    pub fn tv_context(mut self, context: ClientContext) -> Self {
+        self.tv_context = context;
         self
     }
 
@@ -276,11 +312,17 @@ impl InnerTubeClientBuilder {
             None => Arc::new(HttpTransport::new(self.timeout)?),
         };
         let loaded = self.visitor_data.is_some() || self.visitor_store.is_none();
+        let tv_context = ClientContext {
+            hl: self.context.hl.clone(),
+            gl: self.context.gl.clone(),
+            ..self.tv_context
+        };
         Ok(InnerTubeClient {
             inner: Arc::new(Inner {
                 transport,
                 sleeper: self.sleeper,
                 context: self.context,
+                tv_context,
                 base_url: self.base_url.trim_end_matches('/').to_string(),
                 credentials: self.credentials,
                 has_cookies: self.has_cookies,
@@ -307,6 +349,7 @@ struct Inner {
     transport: Arc<dyn Transport>,
     sleeper: Arc<dyn Sleeper>,
     context: ClientContext,
+    tv_context: ClientContext,
     base_url: String,
     credentials: Arc<dyn CredentialSource>,
     has_cookies: bool,
@@ -327,6 +370,7 @@ impl std::fmt::Debug for InnerTubeClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InnerTubeClient")
             .field("context", &self.inner.context)
+            .field("tv_context", &self.inner.tv_context)
             .field("base_url", &self.inner.base_url)
             .field("has_cookies", &self.inner.has_cookies)
             .finish_non_exhaustive()
@@ -349,6 +393,41 @@ fn session_signal(response: &Value) -> SessionSignal {
         Some(false) => SessionSignal::SignedOut,
         None if parse::is_login_required(response) => SessionSignal::LoginRequired,
         None => SessionSignal::Unknown,
+    }
+}
+
+/// Whether `error` is `YouTube` rejecting a request's credentials: `401`, or
+/// a `400` or `403` (what a client answers a token it doesn't take).
+const fn rejects_token(error: &InnerTubeError) -> bool {
+    matches!(
+        error,
+        InnerTubeError::NotSignedIn
+            | InnerTubeError::Http {
+                status: 400 | 403,
+                ..
+            }
+    )
+}
+
+/// Whether an account page answered signed out: the response says so, or
+/// it is a sign-in prompt instead of the page.
+fn is_signed_out_answer(response: &Value) -> bool {
+    parse::is_signed_out(response) || parse::is_sign_in_prompt(response)
+}
+
+/// What one request (with its `429` retries) came to.
+struct Exchange {
+    result: Result<Value, InnerTubeError>,
+    /// What the last response said about the session.
+    session: SessionSignal,
+}
+
+impl Exchange {
+    const fn failed(error: InnerTubeError) -> Self {
+        Self {
+            result: Err(error),
+            session: SessionSignal::Unknown,
+        }
     }
 }
 
@@ -476,15 +555,24 @@ impl InnerTubeClient {
         Ok(self.visitor_data())
     }
 
-    /// The request for `endpoint` with `body` plus the context.
+    /// The context of `client`.
+    fn context_of(&self, client: AccountClient) -> &ClientContext {
+        match client {
+            AccountClient::Web => &self.inner.context,
+            AccountClient::Tv => &self.inner.tv_context,
+        }
+    }
+
+    /// The request for `endpoint` with `body` plus `client`'s context.
     fn request(
         &self,
         endpoint: &str,
         mut body: Value,
         hl: Option<&str>,
+        client: AccountClient,
         credentials: &Credentials,
     ) -> TransportRequest {
-        let context = &self.inner.context;
+        let context = self.context_of(client);
         let visitor_data = self.visitor_data();
         let hl = hl.unwrap_or(&context.hl);
         let mut client = json!({
@@ -508,7 +596,7 @@ impl InnerTubeClient {
             ("Origin".to_string(), ORIGIN.to_string()),
             (
                 "X-YouTube-Client-Name".to_string(),
-                WEB_CLIENT_ID.to_string(),
+                context.client_id.clone(),
             ),
             (
                 "X-YouTube-Client-Version".to_string(),
@@ -537,6 +625,12 @@ impl InnerTubeClient {
         self.post_with(endpoint, body, None).await
     }
 
+    /// Posts a request that doesn't need an account, signed in as the
+    /// credential source says. A bearer token the web client rejects (or is
+    /// known to reject: the account requests went to the TV client) isn't
+    /// sent: the request goes out without it. Only a signed-in answer to a
+    /// bearer request is reported: one that ignores the token says nothing
+    /// about it.
     async fn post_with(
         &self,
         endpoint: &str,
@@ -545,14 +639,100 @@ impl InnerTubeClient {
     ) -> Result<Value, InnerTubeError> {
         self.load_visitor_data().await;
         let credentials = self.inner.credentials.credentials().await?;
+        if !matches!(credentials, Credentials::Bearer(_)) {
+            return self
+                .exchange(endpoint, &body, hl, AccountClient::Web, &credentials)
+                .await
+                .result;
+        }
+        if self.inner.credentials.account_client().await == Some(AccountClient::Tv) {
+            return self.without_token(endpoint, &body, hl).await;
+        }
+        let exchange = self
+            .exchange(endpoint, &body, hl, AccountClient::Web, &credentials)
+            .await;
+        if exchange.result.as_ref().is_err_and(rejects_token) {
+            log::debug!("The web client rejected the OAuth token for {endpoint}");
+            return self.without_token(endpoint, &body, hl).await;
+        }
+        self.report_signed_in(exchange.session).await;
+        exchange.result
+    }
+
+    /// Posts `body` to `endpoint` as the web client without credentials.
+    async fn without_token(
+        &self,
+        endpoint: &str,
+        body: &Value,
+        hl: Option<&str>,
+    ) -> Result<Value, InnerTubeError> {
+        self.exchange(
+            endpoint,
+            body,
+            hl,
+            AccountClient::Web,
+            &Credentials::Anonymous,
+        )
+        .await
+        .result
+    }
+
+    /// Posts `body` to `endpoint` as `client`, signed in as the credential
+    /// source says (a TV page's continuation goes to the TV client).
+    async fn post_as(
+        &self,
+        endpoint: &str,
+        body: Value,
+        client: AccountClient,
+    ) -> Result<Value, InnerTubeError> {
+        self.load_visitor_data().await;
+        let credentials = self.inner.credentials.credentials().await?;
+        let exchange = self
+            .exchange(endpoint, &body, None, client, &credentials)
+            .await;
+        if matches!(credentials, Credentials::Bearer(_)) {
+            self.report_signed_in(exchange.session).await;
+        }
+        exchange.result
+    }
+
+    /// Tells the credential source a bearer request was answered signed in.
+    async fn report_signed_in(&self, session: SessionSignal) {
+        if session == SessionSignal::SignedIn {
+            self.inner
+                .credentials
+                .report(ResponseReport {
+                    cookie_changes: vec![],
+                    session,
+                })
+                .await;
+        }
+    }
+
+    /// One request to `endpoint` as `client`, signed in with `credentials`,
+    /// paced, with `429`s retried. Every response to a cookie request is
+    /// reported (its rotated cookies and session) at once; a bearer
+    /// request's session is left to the caller, who knows whether the
+    /// client that answered is the one that counts.
+    async fn exchange(
+        &self,
+        endpoint: &str,
+        body: &Value,
+        hl: Option<&str>,
+        client: AccountClient,
+        credentials: &Credentials,
+    ) -> Exchange {
         let sleeper = &*self.inner.sleeper;
         let retry = self.inner.retry;
         let mut attempt = 0;
         loop {
             self.inner.pacer.wait(sleeper).await;
-            let request = self.request(endpoint, body.clone(), hl, &credentials);
-            log::trace!("InnerTube {endpoint} request");
-            let response = self.inner.transport.post(request).await?;
+            let request = self.request(endpoint, body.clone(), hl, client, credentials);
+            log::trace!("InnerTube {endpoint} request as {client}");
+            let response = match self.inner.transport.post(request).await {
+                Ok(response) => response,
+                Err(e) => return Exchange::failed(e.into()),
+            };
             let json = (200..=299)
                 .contains(&response.status)
                 .then(|| serde_json::from_str::<Value>(&response.body));
@@ -561,14 +741,17 @@ impl InnerTubeClient {
                 _ if response.status == 401 => SessionSignal::SignedOut,
                 _ => SessionSignal::Unknown,
             };
-            self.report(endpoint, &credentials, &response, session)
-                .await;
-            match (response.status, json) {
-                (_, Some(json)) => {
-                    let json = json.map_err(|e| InnerTubeError::InvalidJson(e.to_string()))?;
-                    self.take_visitor_data(&json).await;
-                    return Ok(json);
-                }
+            if let Credentials::Cookies(_) = credentials {
+                self.report_cookies(endpoint, &response, session).await;
+            }
+            let result = match (response.status, json) {
+                (_, Some(json)) => match json {
+                    Ok(json) => {
+                        self.take_visitor_data(&json).await;
+                        Ok(json)
+                    }
+                    Err(e) => Err(InnerTubeError::InvalidJson(e.to_string())),
+                },
                 (429, None) if attempt < retry.max_retries => {
                     let delay = retry.delay(attempt, response.header("Retry-After"));
                     attempt += 1;
@@ -577,45 +760,37 @@ impl InnerTubeClient {
                         retry.max_retries
                     );
                     sleeper.sleep(delay).await;
+                    continue;
                 }
-                (429, None) => return Err(InnerTubeError::RateLimited { retries: attempt }),
-                (401, None) => return Err(InnerTubeError::NotSignedIn),
-                (status, None) => {
-                    return Err(InnerTubeError::Http {
-                        status,
-                        message: error_message(&response.body),
-                    });
-                }
-            }
+                (429, None) => Err(InnerTubeError::RateLimited { retries: attempt }),
+                (401, None) => Err(InnerTubeError::NotSignedIn),
+                (status, None) => Err(InnerTubeError::Http {
+                    status,
+                    message: error_message(&response.body),
+                }),
+            };
+            return Exchange { result, session };
         }
     }
 
-    /// Tells the credential source what a response to a signed-in request
-    /// said: the cookies its `Set-Cookie` headers rotate (when it was sent
-    /// with cookies) and the session `signal`.
-    async fn report(
+    /// Tells the credential source what a response to a cookie request
+    /// said: the cookies its `Set-Cookie` headers rotate and the session
+    /// `signal`.
+    async fn report_cookies(
         &self,
         endpoint: &str,
-        credentials: &Credentials,
         response: &transport::TransportResponse,
         session: SessionSignal,
     ) {
-        if !credentials.is_signed_in() {
-            return;
-        }
-        let cookie_changes = if matches!(credentials, Credentials::Cookies(_)) {
-            let path = format!("/youtubei/v1/{endpoint}");
-            let now = unix_now();
-            response
-                .set_cookies
-                .iter()
-                .filter_map(|header| {
-                    cookies::parse_set_cookie(header, CookieJar::YOUTUBE_HOST, &path, now)
-                })
-                .collect()
-        } else {
-            vec![]
-        };
+        let path = format!("/youtubei/v1/{endpoint}");
+        let now = unix_now();
+        let cookie_changes = response
+            .set_cookies
+            .iter()
+            .filter_map(|header| {
+                cookies::parse_set_cookie(header, CookieJar::YOUTUBE_HOST, &path, now)
+            })
+            .collect::<Vec<_>>();
         if !cookie_changes.is_empty() {
             log::debug!(
                 "InnerTube {endpoint}: YouTube changed {} cookie(s)",
@@ -631,14 +806,90 @@ impl InnerTubeClient {
             .await;
     }
 
-    /// A browse request for an account feed: signed-out answers are
-    /// [`InnerTubeError::NotSignedIn`].
-    async fn account_browse(&self, browse_id: &str) -> Result<Value, InnerTubeError> {
-        let response = self.post("browse", json!({"browseId": browse_id})).await?;
-        if parse::is_signed_out(&response) || parse::is_sign_in_prompt(&response) {
-            return Err(InnerTubeError::NotSignedIn);
+    /// An account request: `browse` of `browse_id` (the web client's) or
+    /// `tv_browse_id` (the TV client's), answering the response and the
+    /// client that answered it. Signed-out answers are
+    /// [`InnerTubeError::NotSignedIn`], unless the page is `public` (a
+    /// playlist anyone may see, or one of the account's).
+    ///
+    /// With a bearer token, the client that worked last (or `WEB`) is tried
+    /// first, then the other one when it rejects the token (an auth error
+    /// status, a `404`, or a signed-out answer). The client that answers
+    /// signed in is remembered and its answer reported; when both reject the
+    /// token, the sign-in is reported signed out, and a `public` page is
+    /// fetched without the token.
+    async fn account_browse(
+        &self,
+        browse_id: &str,
+        tv_browse_id: &str,
+        public: bool,
+    ) -> Result<(Value, AccountClient), InnerTubeError> {
+        self.load_visitor_data().await;
+        let credentials = self.inner.credentials.credentials().await?;
+        let body = |client| {
+            json!({"browseId": match client {
+                AccountClient::Web => browse_id,
+                AccountClient::Tv => tv_browse_id,
+            }})
+        };
+        if !matches!(credentials, Credentials::Bearer(_)) {
+            let response = self
+                .exchange(
+                    "browse",
+                    &body(AccountClient::Web),
+                    None,
+                    AccountClient::Web,
+                    &credentials,
+                )
+                .await
+                .result?;
+            if !public && is_signed_out_answer(&response) {
+                return Err(InnerTubeError::NotSignedIn);
+            }
+            return Ok((response, AccountClient::Web));
         }
-        Ok(response)
+
+        let first = self
+            .inner
+            .credentials
+            .account_client()
+            .await
+            .unwrap_or(AccountClient::Web);
+        for client in [first, first.other()] {
+            let exchange = self
+                .exchange("browse", &body(client), None, client, &credentials)
+                .await;
+            let rejected = match &exchange.result {
+                Ok(response) => is_signed_out_answer(response),
+                Err(error) => {
+                    rejects_token(error)
+                        || matches!(error, InnerTubeError::Http { status: 404, .. })
+                }
+            };
+            if rejected {
+                log::debug!("The {client} client rejected the OAuth token for {browse_id}");
+                continue;
+            }
+            let response = exchange.result?;
+            self.inner.credentials.account_client_works(client).await;
+            self.report_signed_in(exchange.session).await;
+            return Ok((response, client));
+        }
+        log::warn!("YouTube rejected the OAuth token on both the web and the TV client");
+        self.inner
+            .credentials
+            .report(ResponseReport {
+                cookie_changes: vec![],
+                session: SessionSignal::SignedOut,
+            })
+            .await;
+        if public {
+            let response = self
+                .without_token("browse", &body(AccountClient::Web), None)
+                .await?;
+            return Ok((response, AccountClient::Web));
+        }
+        Err(InnerTubeError::NotSignedIn)
     }
 
     // -- Search ---------------------------------------------------------------
@@ -806,20 +1057,36 @@ impl InnerTubeClient {
         })
     }
 
-    fn browse_next_videos(&self) -> NextPage<YtVideo> {
-        let client = self.clone();
+    /// The next pages of an account list `client` answered: continuations go
+    /// to the same client, whose responses `parse` reads.
+    fn account_next<T: Send + 'static>(
+        &self,
+        client: AccountClient,
+        select: fn(ItemsPage<SearchItem>) -> ItemsPage<T>,
+    ) -> NextPage<T> {
+        let inner = self.clone();
         Arc::new(move |token| {
-            let client = client.clone();
-            Box::pin(async move { client.playlist_continuation(&token).await })
+            let inner = inner.clone();
+            Box::pin(async move { Ok(select(inner.account_continuation(&token, client).await?)) })
         })
     }
 
-    fn browse_next_playlists(&self) -> NextPage<YtPlaylist> {
-        self.channel_next(None, |page| Ok(only_playlists(page)))
-    }
-
-    fn browse_next_channels(&self) -> NextPage<YtChannel> {
-        self.channel_next(None, |page| Ok(only_channels(page)))
+    /// The page of an account list (or a playlist) a continuation token
+    /// `client` gave names.
+    async fn account_continuation(
+        &self,
+        token: &str,
+        client: AccountClient,
+    ) -> Result<ItemsPage<SearchItem>, InnerTubeError> {
+        let body = json!({"continuation": token});
+        let response = match client {
+            AccountClient::Web => self.post("browse", body).await?,
+            AccountClient::Tv => self.post_as("browse", body, client).await?,
+        };
+        Ok(match client {
+            AccountClient::Web => parse::continuation(&response),
+            AccountClient::Tv => parse::tv::continuation(&response),
+        })
     }
 
     // -- Playlists ------------------------------------------------------------
@@ -827,16 +1094,32 @@ impl InnerTubeClient {
     /// A playlist and its first page of videos. `playlist_id` is the
     /// playlist's id (`PL…`, `LL`, `WL`), without the browse id's `VL`.
     ///
+    /// With a bearer token, a playlist is an account request (it may be the
+    /// account's own, private one): the web client, else the TV client.
+    ///
     /// # Errors
     ///
     /// * If the request fails
     /// * If `YouTube` says the playlist doesn't exist
     ///   ([`ParseError::Alert`])
     pub async fn playlist(&self, playlist_id: &str) -> Result<PlaylistPage, InnerTubeError> {
-        let response = self
-            .post("browse", json!({"browseId": format!("VL{playlist_id}")}))
-            .await?;
-        Ok(parse::playlist(&response, playlist_id)?)
+        Ok(self.account_playlist(playlist_id, true).await?.0)
+    }
+
+    /// A playlist's first page and the client that answered it. Only a
+    /// `public` one may answer signed out.
+    async fn account_playlist(
+        &self,
+        playlist_id: &str,
+        public: bool,
+    ) -> Result<(PlaylistPage, AccountClient), InnerTubeError> {
+        let browse_id = format!("VL{playlist_id}");
+        let (response, client) = self.account_browse(&browse_id, &browse_id, public).await?;
+        let page = match client {
+            AccountClient::Web => parse::playlist(&response, playlist_id)?,
+            AccountClient::Tv => parse::tv::playlist(&response, playlist_id)?,
+        };
+        Ok((page, client))
     }
 
     /// The playlist (or related videos) page a continuation token names.
@@ -864,8 +1147,14 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<YtVideo, InnerTubeError> {
-        let first = self.playlist(playlist_id).await?.page;
-        paged(first, self.browse_next_videos(), offset, limit).await
+        let (first, client) = self.account_playlist(playlist_id, true).await?;
+        paged(
+            first.page,
+            self.account_next(client, only_videos),
+            offset,
+            limit,
+        )
+        .await
     }
 
     // -- Videos ---------------------------------------------------------------
@@ -938,7 +1227,7 @@ impl InnerTubeClient {
     /// * [`InnerTubeError::NotSignedIn`] when not signed in
     /// * If the request fails
     pub async fn liked_videos(&self) -> Result<PlaylistPage, InnerTubeError> {
-        Ok(parse::playlist(&self.account_browse("VLLL").await?, "LL")?)
+        Ok(self.account_playlist("LL", false).await?.0)
     }
 
     /// The account's Watch Later list (`WL`).
@@ -948,7 +1237,7 @@ impl InnerTubeClient {
     /// * [`InnerTubeError::NotSignedIn`] when not signed in
     /// * If the request fails
     pub async fn watch_later(&self) -> Result<PlaylistPage, InnerTubeError> {
-        Ok(parse::playlist(&self.account_browse("VLWL").await?, "WL")?)
+        Ok(self.account_playlist("WL", false).await?.0)
     }
 
     /// The `offset`/`limit` window of the account's liked videos.
@@ -962,20 +1251,42 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<YtVideo, InnerTubeError> {
-        let first = self.liked_videos().await?.page;
-        paged(first, self.browse_next_videos(), offset, limit).await
+        let (first, client) = self.account_playlist("LL", false).await?;
+        paged(
+            first.page,
+            self.account_next(client, only_videos),
+            offset,
+            limit,
+        )
+        .await
     }
 
-    /// The first page of the account's subscribed channels (`FEchannels`).
+    /// An account feed's first page (the web client's `browse_id`, or the
+    /// TV client's `tv_browse_id`) and the client that answered it.
+    async fn account_feed(
+        &self,
+        browse_id: &str,
+        tv_browse_id: &str,
+    ) -> Result<(ItemsPage<SearchItem>, AccountClient), InnerTubeError> {
+        let (response, client) = self.account_browse(browse_id, tv_browse_id, false).await?;
+        let page = match client {
+            AccountClient::Web => parse::feed(&response),
+            AccountClient::Tv => parse::tv::feed(&response)?,
+        };
+        Ok((page, client))
+    }
+
+    /// The first page of the account's subscribed channels (`FEchannels`, or
+    /// the TV client's `FEsubscriptions`).
     ///
     /// # Errors
     ///
     /// * [`InnerTubeError::NotSignedIn`] when not signed in
     /// * If the request fails
     pub async fn subscriptions(&self) -> Result<ItemsPage<YtChannel>, InnerTubeError> {
-        Ok(only_channels(parse::feed(
-            &self.account_browse("FEchannels").await?,
-        )))
+        Ok(only_channels(
+            self.account_feed("FEchannels", "FEsubscriptions").await?.0,
+        ))
     }
 
     /// The `offset`/`limit` window of the account's subscribed channels.
@@ -989,8 +1300,14 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<YtChannel, InnerTubeError> {
-        let first = self.subscriptions().await?;
-        paged(first, self.browse_next_channels(), offset, limit).await
+        let (first, client) = self.account_feed("FEchannels", "FEsubscriptions").await?;
+        paged(
+            only_channels(first),
+            self.account_next(client, only_channels),
+            offset,
+            limit,
+        )
+        .await
     }
 
     /// The first page of the account's playlists, made or saved
@@ -1001,9 +1318,11 @@ impl InnerTubeClient {
     /// * [`InnerTubeError::NotSignedIn`] when not signed in
     /// * If the request fails
     pub async fn user_playlists(&self) -> Result<ItemsPage<YtPlaylist>, InnerTubeError> {
-        Ok(only_playlists(parse::feed(
-            &self.account_browse("FEplaylist_aggregation").await?,
-        )))
+        Ok(only_playlists(
+            self.account_feed("FEplaylist_aggregation", "FEplaylist_aggregation")
+                .await?
+                .0,
+        ))
     }
 
     /// The `offset`/`limit` window of the account's playlists.
@@ -1017,8 +1336,16 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<YtPlaylist, InnerTubeError> {
-        let first = self.user_playlists().await?;
-        paged(first, self.browse_next_playlists(), offset, limit).await
+        let (first, client) = self
+            .account_feed("FEplaylist_aggregation", "FEplaylist_aggregation")
+            .await?;
+        paged(
+            only_playlists(first),
+            self.account_next(client, only_playlists),
+            offset,
+            limit,
+        )
+        .await
     }
 }
 

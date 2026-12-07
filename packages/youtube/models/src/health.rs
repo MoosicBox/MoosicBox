@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 /// Why a profile's sign-in stopped working.
 ///
 /// (De)serializes as `SIGNED_OUT`, `LOGIN_REQUIRED`, `EXTRACTOR_SIGNED_OUT`,
-/// `SESSION_COOKIES_MISSING`, `SESSION_COOKIES_EXPIRED`, `TOKEN_REVOKED`, or
-/// `TOKEN_EXPIRED`.
+/// `SESSION_COOKIES_MISSING`, `SESSION_COOKIES_EXPIRED`, `TOKEN_REVOKED`,
+/// `TOKEN_EXPIRED`, or `TOKEN_REFRESH_REJECTED`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -36,6 +36,10 @@ pub enum ReconnectReason {
     TokenRevoked,
     /// The OAuth access token expired and there is no refresh token
     TokenExpired,
+    /// Google refused to renew the OAuth access token for another reason
+    /// than a revoked refresh token (an OAuth error such as
+    /// `invalid_client`, or a client error status)
+    TokenRefreshRejected,
 }
 
 impl ReconnectReason {
@@ -50,6 +54,7 @@ impl ReconnectReason {
             Self::SessionCookiesExpired => "SESSION_COOKIES_EXPIRED",
             Self::TokenRevoked => "TOKEN_REVOKED",
             Self::TokenExpired => "TOKEN_EXPIRED",
+            Self::TokenRefreshRejected => "TOKEN_REFRESH_REJECTED",
         }
     }
 
@@ -66,6 +71,7 @@ impl ReconnectReason {
             Self::SessionCookiesExpired => "The YouTube session cookies expired",
             Self::TokenRevoked => "Google revoked the YouTube sign-in",
             Self::TokenExpired => "The YouTube sign-in expired and can't be renewed",
+            Self::TokenRefreshRejected => "Google refused to renew the YouTube sign-in",
         }
     }
 }
@@ -188,6 +194,7 @@ mod tests {
             ReconnectReason::SessionCookiesExpired,
             ReconnectReason::TokenRevoked,
             ReconnectReason::TokenExpired,
+            ReconnectReason::TokenRefreshRejected,
         ] {
             assert_eq!(
                 serde_json::to_value(reason).unwrap(),

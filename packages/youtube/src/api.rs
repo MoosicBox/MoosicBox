@@ -945,7 +945,7 @@ pub async fn get_auth_endpoint(
         tags = ["YouTube"],
         put,
         path = "/auth/mode",
-        description = "Set (or clear, with null) the profile's auth mode: ANONYMOUS, COOKIES, BROWSER_COOKIES, or OAUTH (experimental)",
+        description = "Set (or clear, with null) the profile's auth mode: ANONYMOUS, COOKIES, BROWSER_COOKIES, or OAUTH (the TV device flow)",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
         ),

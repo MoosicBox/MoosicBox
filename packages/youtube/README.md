@@ -17,14 +17,22 @@ YouTube, played as audio.
   key when it has one (`secrets`: `YOUTUBE_SECRET_KEY`, or a key file made
   on first use).
 - **Auth modes** (`auth`, feature `db`): `YoutubeAuth` exposes the auth
-  mode's shared `ApiAuth` (`moosicbox_api_auth`): a `Secret` form for a
-  pasted `cookies.txt` while anonymous or in cookies mode, the experimental
-  OAuth device flow (`Poll`, YouTube's TV sign-in, tokens refreshed as they
-  expire), and none for cookies yt-dlp reads from a local browser (checked
-  against yt-dlp's supported browsers and read once before it is saved).
-  Signing out clears the profile's auth mode, cookies, and tokens. It is
-  also the InnerTube client's `CredentialSource`: each request carries the
-  jar's `SAPISIDHASH` or the OAuth bearer token, as the mode says.
+  mode's shared `ApiAuth` (`moosicbox_api_auth`): the OAuth device flow
+  (`Poll`, YouTube's TV sign-in, the primary one: the user opens
+  `https://www.google.com/device?user_code=…` on their phone and approves;
+  tokens are refreshed as they expire) while anonymous and in OAuth mode, a
+  `Secret` form for a pasted `cookies.txt` in cookies mode (an uploaded one
+  signs in from any mode), and none for cookies yt-dlp reads from a local
+  browser (checked against yt-dlp's supported browsers and read once before
+  it is saved). Signing out clears the profile's auth mode, cookies, and
+  tokens. It is also the InnerTube client's `CredentialSource`: each request
+  carries the jar's `SAPISIDHASH` or the OAuth bearer token, as the mode
+  says. An OAuth token's account requests (liked videos, subscriptions,
+  playlists) go through the `WEB` client, else the `TVHTML5` one when the
+  web client rejects the token; the one that works is remembered per
+  profile (`AuthStatus.accountClient`). yt-dlp can't use OAuth, so
+  extraction stays anonymous in that mode: age-restricted videos need a
+  browser's cookies.
 - **Session keep-alive and health** (`auth::session`): the cookies YouTube
   rotates (InnerTube `Set-Cookie` headers, and the jar yt-dlp rewrites after
   each run) are merged into the profile's live jar by name, domain, and
@@ -233,7 +241,7 @@ win field by field, and fields no layer sets take the defaults):
 
 | Setting (config file)      | Environment                                | Values                                                                           | Default                 | App                                               |
 | -------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------- |
-| `authMode`                 | `YOUTUBE_AUTH_MODE`                        | `ANONYMOUS`, `COOKIES`, `BROWSER_COOKIES`, `OAUTH` (experimental)                | follows `cookies`       | YouTube: Sign-in                                  |
+| `authMode`                 | `YOUTUBE_AUTH_MODE`                        | `ANONYMOUS`, `COOKIES`, `BROWSER_COOKIES`, `OAUTH` (the TV device flow)          | follows `cookies`       | YouTube: Sign-in                                  |
 | `cookies`                  | `YOUTUBE_COOKIES` (a jar's text)           | `{type: 'NETSCAPE', contents}`                                                   | none                    | Music services (paste), YouTube: Sign-in (upload) |
 |                            | `YOUTUBE_COOKIES_FILE` (a path)            | `{type: 'FILE', path}`: a Netscape `cookies.txt` on the server                   |                         | -                                                 |
 |                            | `YOUTUBE_COOKIES_FROM_BROWSER`             | `{type: 'BROWSER', browser: 'BROWSER[+KEYRING][:PROFILE][::CONTAINER]'}`         |                         | YouTube: Sign-in                                  |
@@ -341,8 +349,9 @@ outdated, and how requests sign in. Playback errors name the cause.
   export the cookies again from a fresh private window that you then close,
   or sign in again another way. The prompt clears on the next signed-in
   answer or sign-in.
-- **OAuth sign-in fails**: the TV device flow is experimental; Google may
-  refuse it. Use cookies.
+- **OAuth sign-in fails, or "Google refused to renew the YouTube sign-in"**:
+  Google may refuse the TV client's device flow or its token renewal. Sign
+  in with your phone again, or use cookies.
 - **"youtube_config.… doesn't decrypt with the server's secret key"** (or
   "… is encrypted, but the server has no secret key") after moving the
   server: stored cookies and tokens were encrypted with another

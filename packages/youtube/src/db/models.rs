@@ -3,7 +3,11 @@
 use std::str::FromStr;
 
 use moosicbox_json_utils::{ParseError, database::ToValue as _};
-use moosicbox_youtube_models::{auth::OAuthTokens, config::YoutubeConfigLayer, health::AuthHealth};
+use moosicbox_youtube_models::{
+    auth::{AccountClient, OAuthTokens},
+    config::YoutubeConfigLayer,
+    health::AuthHealth,
+};
 use serde::de::DeserializeOwned;
 use switchy_database::Row;
 
@@ -24,6 +28,9 @@ pub struct YoutubeConfigRow {
     pub last_synced_at: Option<u64>,
     /// Whether the sign-in still works
     pub auth_health: AuthHealth,
+    /// The `InnerTube` client an OAuth sign-in's account requests work
+    /// through, once one has
+    pub account_client: Option<AccountClient>,
 }
 
 /// Parses an optional text column with `FromStr`. The error names the column,
@@ -107,6 +114,7 @@ impl YoutubeConfigRow {
             visitor_data: row.to_value("visitor_data")?,
             last_synced_at: row.to_value("last_synced_at")?,
             auth_health: json(row, "auth_health")?.unwrap_or_default(),
+            account_client: parsed(row, "account_client")?,
         })
     }
 }

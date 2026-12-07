@@ -5,13 +5,17 @@
 //! the profile's auth mode calls for ([`YoutubeAuth::api_auth`],
 //! [`AuthMode::sign_in_method`]):
 //!
-//! * Anonymous and cookies mode: a `Secret` form with one multiline field,
-//!   `cookies`, for a pasted `cookies.txt` jar ([`YoutubeAuth::submit_cookies`]
-//!   takes an uploaded one the same way). A jar that signs in switches the
-//!   profile to cookies mode.
-//! * OAuth (experimental): `Poll`, `YouTube`'s TV device flow ([`oauth`]).
-//!   The user enters a code at `google.com/device`; the tokens are stored and
-//!   refreshed when they expire.
+//! * Anonymous and OAuth: `Poll`, `YouTube`'s TV device flow ([`oauth`]),
+//!   the primary sign-in. Starting it answers the verification URL with the
+//!   user code filled in (`https://www.google.com/device?user_code=…`, for
+//!   a QR code); the user approves on their phone, and the tokens are stored
+//!   and refreshed when they expire. Account requests carry the token
+//!   through the `WEB` client, else the `TVHTML5` one
+//!   ([`crate::innertube`]); the one that works is remembered per profile.
+//! * Cookies mode: a `Secret` form with one multiline field, `cookies`, for
+//!   a pasted `cookies.txt` jar ([`YoutubeAuth::submit_cookies`] takes an
+//!   uploaded one the same way, in any mode). A jar that signs in switches
+//!   the profile to cookies mode.
 //! * Browser cookies: none. yt-dlp reads a local browser profile
 //!   ([`YoutubeAuth::set_browser_cookies`]: only for a server on the
 //!   browser's machine, checked against yt-dlp's supported browsers, and
@@ -44,8 +48,8 @@ use moosicbox_api_auth::{
 };
 use moosicbox_youtube_models::{
     auth::{
-        AuthMode, BrowserCookies, CookieSource, InvalidPoTokenError, PoTokenConfig, SignInMethod,
-        UnsupportedBrowserError,
+        AccountClient, AuthMode, BrowserCookies, CookieSource, InvalidPoTokenError, PoTokenConfig,
+        SignInMethod, UnsupportedBrowserError,
     },
     config::{YoutubeConfig, YoutubeConfigError, YoutubeConfigLayer},
     health::{AuthHealth, ReconnectReason},
@@ -64,9 +68,9 @@ use crate::{
     config::{env_layer, resolve_config},
     db::{
         GetYoutubeConfigError, SaveYoutubeConfigError, YoutubeConfigRow, clear_youtube_credentials,
-        clear_youtube_synced_ids, get_youtube_config, save_youtube_auth_mode, save_youtube_cookies,
-        save_youtube_oauth_tokens, save_youtube_po_token, save_youtube_settings,
-        seal_youtube_credentials,
+        clear_youtube_synced_ids, get_youtube_config, save_youtube_account_client,
+        save_youtube_auth_mode, save_youtube_cookies, save_youtube_oauth_tokens,
+        save_youtube_po_token, save_youtube_settings, seal_youtube_credentials,
     },
     innertube::{
         auth::{
@@ -358,6 +362,7 @@ struct Inner {
     health: Mutex<AuthHealth>,
     health_lock: switchy_async::sync::Mutex<()>,
     session_epoch: AtomicU64,
+    account_client: Mutex<Option<AccountClient>>,
 }
 
 /// One profile's `YouTube` sign-in. Cheap to clone: clones share the state.
@@ -452,10 +457,12 @@ fn poll_api_auth(cell: &InnerCell) -> ApiAuth {
                         .await
                         .map_err(boxed)?;
                     log::info!(
-                        "YouTube OAuth sign-in: enter {} at {}",
+                        "YouTube sign-in: enter {} at {}",
                         code.user_code,
                         code.verification_url
                     );
+                    // The URL carries the code (`?user_code=`): a QR code of
+                    // it opens the approval with the code filled in
                     Ok(DeviceAuthorization {
                         url: code.verification_url_complete(),
                         device_code: code.device_code,
@@ -485,6 +492,9 @@ fn poll_api_auth(cell: &InnerCell) -> ApiAuth {
                 let cell = cell.clone();
                 async move {
                     let auth = upgrade(&cell)?;
+                    if auth.mode() != AuthMode::OAuth {
+                        return Ok(false);
+                    }
                     Ok(auth.access_token().await.map_err(boxed)?.is_some())
                 }
             }
@@ -542,6 +552,7 @@ impl YoutubeAuth {
             health: Mutex::new(AuthHealth::Ok),
             health_lock: switchy_async::sync::Mutex::new(()),
             session_epoch: AtomicU64::new(0),
+            account_client: Mutex::new(None),
         });
         let _ = cell.set(Arc::downgrade(&inner));
         let auth = Self { inner };
@@ -551,13 +562,19 @@ impl YoutubeAuth {
         {
             log::warn!("Couldn't encrypt the stored YouTube credentials: {e}");
         }
-        // A sign-in that needed reconnecting still does after a restart.
+        // A sign-in that needed reconnecting still does after a restart, and
+        // the client that took its token still does.
         if let Ok(row) = auth.row().await {
             *auth
                 .inner
                 .health
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = row.auth_health;
+            *auth
+                .inner
+                .account_client
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = row.account_client;
         }
         if let Err(e) = auth.refresh().await {
             log::warn!("Couldn't read the YouTube sign-in: {e}");
@@ -698,17 +715,22 @@ impl YoutubeAuth {
         let row = self.row().await?;
         let oauth = row.oauth.clone();
         let config = self.resolve(row.settings)?;
+        let account_client = (config.auth_mode == AuthMode::OAuth)
+            .then(|| self.known_account_client())
+            .flatten();
         Ok(
             AuthStatus::new(&config, oauth.as_ref(), unix_now(), self.key().is_some())
-                .with_health(self.health()),
+                .with_health(self.health())
+                .with_account_client(account_client),
         )
     }
 
     /// Re-reads the profile's settings: the auth mode in effect and each
     /// sign-in method's state. Answers the mode.
     ///
-    /// A failure leaves the cookies form's sign-in failed with the reason
-    /// (cookies that can't be decrypted, a cookie file that can't be read).
+    /// A failure leaves the cookies form's and the device flow's sign-ins
+    /// failed with the reason (cookies that can't be decrypted, a cookie
+    /// file that can't be read).
     ///
     /// # Errors
     ///
@@ -718,9 +740,12 @@ impl YoutubeAuth {
         let result = self.refresh_states().await;
         if let Err(e) = &result {
             self.set_mode_cache(AuthMode::Anonymous);
-            self.inner.secret.set_state(AuthState::Failed {
-                message: e.to_string(),
-            });
+            // Whichever form the profile shows says why
+            for api_auth in [&self.inner.secret, &self.inner.poll] {
+                api_auth.set_state(AuthState::Failed {
+                    message: e.to_string(),
+                });
+            }
         }
         result
     }
@@ -754,7 +779,10 @@ impl YoutubeAuth {
         };
         self.inner.secret.set_state(secret_state);
 
+        // The device flow is also how an anonymous profile signs in: only
+        // OAuth mode's tokens sign it in (stale ones from before don't)
         self.inner.poll.set_state(match &oauth {
+            _ if mode != AuthMode::OAuth => AuthState::NotConfigured,
             Some(tokens) if !tokens.is_expired(now, 0) || tokens.refresh_token.is_some() => {
                 AuthState::Authenticated
             }
@@ -1022,6 +1050,10 @@ impl YoutubeAuth {
                 let tokens = response.into_tokens(now, Some(refresh_token));
                 save_youtube_oauth_tokens(&self.inner.db, self.key(), Some(&tokens)).await?;
                 log::debug!("Refreshed the YouTube OAuth access token");
+                // Renewed after a refusal: signed in again
+                if self.mode() == AuthMode::OAuth {
+                    self.inner.poll.set_state(AuthState::Authenticated);
+                }
                 Ok(Some(tokens.access_token))
             }
             Err(OAuthError::Token(error)) if error.kind() == TokenErrorKind::InvalidGrant => {
@@ -1032,7 +1064,52 @@ impl YoutubeAuth {
                 self.oauth_broken(ReconnectReason::TokenRevoked).await;
                 Ok(None)
             }
+            // Google refused (another OAuth error, or a client error status,
+            // such as a blocked client): the tokens stay, in case it was
+            // passing, but requests go out without them until it renews
+            Err(error @ (OAuthError::Token(_) | OAuthError::Status { status: 400..=499 })) => {
+                log::warn!("YouTube refused to renew the OAuth sign-in: {error}");
+                self.inner.poll.set_state(AuthState::Expired);
+                self.oauth_broken(ReconnectReason::TokenRefreshRejected)
+                    .await;
+                Ok(None)
+            }
+            // Couldn't ask (no connection, a server error): nothing is known
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The client the OAuth token's account requests worked through, once
+    /// one has.
+    fn known_account_client(&self) -> Option<AccountClient> {
+        *self
+            .inner
+            .account_client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers (and stores) the client the OAuth token's account requests
+    /// work through, or forgets it with `None`.
+    pub(super) async fn remember_account_client(&self, client: Option<AccountClient>) {
+        let changed = {
+            let mut known = self
+                .inner
+                .account_client
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let changed = *known != client;
+            *known = client;
+            changed
+        };
+        if !changed {
+            return;
+        }
+        if let Some(client) = client {
+            log::info!("YouTube account requests go through the {client} client");
+        }
+        if let Err(e) = save_youtube_account_client(&self.inner.db, client).await {
+            log::warn!("Couldn't store the YouTube account client: {e}");
         }
     }
 
@@ -1189,6 +1266,16 @@ impl CredentialSource for YoutubeAuth {
 
     async fn report(&self, report: ResponseReport) {
         self.hear(report).await;
+    }
+
+    async fn account_client(&self) -> Option<AccountClient> {
+        self.known_account_client()
+    }
+
+    async fn account_client_works(&self, client: AccountClient) {
+        if self.mode() == AuthMode::OAuth {
+            self.remember_account_client(Some(client)).await;
+        }
     }
 }
 

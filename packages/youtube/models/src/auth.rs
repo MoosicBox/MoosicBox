@@ -21,7 +21,9 @@ pub enum AuthMode {
     /// (`--cookies-from-browser`). Only for a server on the same machine as
     /// the browser.
     BrowserCookies,
-    /// The OAuth device flow (TV client). Experimental: Google may block it.
+    /// The OAuth device flow (`YouTube`'s TV sign-in): the user approves the
+    /// sign-in on their phone. The primary way to sign in; library requests
+    /// carry the bearer token (see [`AccountClient`]).
     OAuth,
 }
 
@@ -71,24 +73,86 @@ pub enum SignInMethod {
 }
 
 impl AuthMode {
-    /// How a source in this mode signs in: [`SignInMethod::Secret`] (paste
-    /// cookies) while anonymous or in cookies mode, [`SignInMethod::Poll`]
-    /// for OAuth, and [`SignInMethod::None`] for browser cookies, which are
-    /// a setting of the server's machine.
+    /// How a source in this mode signs in: [`SignInMethod::Poll`] (the TV
+    /// device flow, the primary sign-in) while anonymous and for OAuth,
+    /// [`SignInMethod::Secret`] (paste cookies) in cookies mode, and
+    /// [`SignInMethod::None`] for browser cookies, which are a setting of
+    /// the server's machine. Cookies can always be uploaded through the
+    /// `/youtube/auth/cookies` endpoint.
     #[must_use]
     pub const fn sign_in_method(self) -> SignInMethod {
         match self {
-            Self::Anonymous | Self::Cookies => SignInMethod::Secret,
-            Self::OAuth => SignInMethod::Poll,
+            Self::Anonymous | Self::OAuth => SignInMethod::Poll,
+            Self::Cookies => SignInMethod::Secret,
             Self::BrowserCookies => SignInMethod::None,
         }
     }
+}
 
-    /// Whether the mode is experimental: the OAuth device flow, which Google
-    /// may block.
+/// The `InnerTube` client an OAuth sign-in's account requests (liked videos,
+/// subscriptions, playlists) go through.
+///
+/// The bearer token comes from the TV client's device flow. The `WEB`
+/// client is tried first; when it rejects the token, the `TVHTML5` client
+/// is used instead, as `SmartTube` does, and the one that works is
+/// remembered per profile.
+///
+/// (De)serializes as `WEB` or `TV`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum AccountClient {
+    /// The web client (`WEB`)
+    Web,
+    /// The TV client (`TVHTML5`)
+    Tv,
+}
+
+impl AccountClient {
+    /// The client's string form: `WEB` or `TV`.
     #[must_use]
-    pub const fn is_experimental(self) -> bool {
-        matches!(self, Self::OAuth)
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "WEB",
+            Self::Tv => "TV",
+        }
+    }
+
+    /// The other client: the one to fall back to.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Web => Self::Tv,
+            Self::Tv => Self::Web,
+        }
+    }
+}
+
+impl fmt::Display for AccountClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A string that names no [`AccountClient`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("Invalid YouTube account client '{0}': expected WEB or TV")]
+pub struct ParseAccountClientError(pub String);
+
+impl FromStr for AccountClient {
+    type Err = ParseAccountClientError;
+
+    /// Parses `WEB` or `TV`, ignoring case and surrounding whitespace.
+    ///
+    /// # Errors
+    ///
+    /// * If the string is not `WEB` or `TV`
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "WEB" => Ok(Self::Web),
+            "TV" => Ok(Self::Tv),
+            _ => Err(ParseAccountClientError(value.to_string())),
+        }
     }
 }
 
@@ -800,16 +864,14 @@ mod tests {
 
     #[test]
     fn auth_modes_map_to_sign_in_methods() {
-        assert_eq!(AuthMode::Anonymous.sign_in_method(), SignInMethod::Secret);
+        // The device flow is the primary sign-in: anonymous profiles offer it
+        assert_eq!(AuthMode::Anonymous.sign_in_method(), SignInMethod::Poll);
         assert_eq!(AuthMode::Cookies.sign_in_method(), SignInMethod::Secret);
         assert_eq!(AuthMode::OAuth.sign_in_method(), SignInMethod::Poll);
         assert_eq!(
             AuthMode::BrowserCookies.sign_in_method(),
             SignInMethod::None
         );
-        for mode in AuthMode::ALL {
-            assert_eq!(mode.is_experimental(), mode == AuthMode::OAuth);
-        }
         assert_eq!(
             serde_json::to_string(&SignInMethod::Secret).unwrap(),
             "\"SECRET\""
@@ -919,5 +981,29 @@ mod tests {
             r#"{"accessToken":"a","refreshToken":null,"tokenType":"Bearer","expiresAt":null}"#
         );
         assert_eq!(serde_json::from_str::<OAuthTokens>(&json).unwrap(), forever);
+    }
+
+    #[test]
+    fn account_clients_round_trip_and_fall_back_to_each_other() {
+        for (client, text) in [(AccountClient::Web, "WEB"), (AccountClient::Tv, "TV")] {
+            assert_eq!(client.as_str(), text);
+            assert_eq!(client.to_string(), text);
+            assert_eq!(text.parse::<AccountClient>(), Ok(client));
+            assert_eq!(
+                serde_json::to_string(&client).unwrap(),
+                format!("\"{text}\"")
+            );
+            assert_eq!(
+                serde_json::from_str::<AccountClient>(&format!("\"{text}\"")).unwrap(),
+                client
+            );
+            assert_eq!(client.other().other(), client);
+            assert_ne!(client.other(), client);
+        }
+        assert_eq!(" tv ".parse::<AccountClient>(), Ok(AccountClient::Tv));
+        assert_eq!(
+            "TVHTML5".parse::<AccountClient>(),
+            Err(ParseAccountClientError("TVHTML5".to_string()))
+        );
     }
 }
