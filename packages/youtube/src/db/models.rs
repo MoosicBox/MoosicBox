@@ -7,8 +7,8 @@ use moosicbox_youtube_models::{auth::OAuthTokens, config::YoutubeConfigLayer};
 use serde::de::DeserializeOwned;
 use switchy_database::Row;
 
-/// A profile's stored `YouTube` config.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A profile's stored `YouTube` config (empty by default: nothing stored).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct YoutubeConfigRow {
     /// The profile's settings layer: `NULL` columns are unset fields
     pub settings: YoutubeConfigLayer,

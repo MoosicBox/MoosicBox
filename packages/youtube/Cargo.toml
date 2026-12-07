@@ -27,6 +27,7 @@ switchy_env              = { workspace = true, features = ["std"] }
 switchy_http             = { workspace = true, features = ["json", "reqwest"] }
 switchy_time             = { workspace = true, features = ["std"] }
 
+actix-web   = { workspace = true, optional = true }
 async-trait = { workspace = true }
 hex         = { workspace = true }
 log         = { workspace = true }
@@ -36,9 +37,12 @@ sha1        = { workspace = true }
 sha2        = { workspace = true, optional = true }
 tempfile    = { workspace = true, optional = true }
 thiserror   = { workspace = true, features = ["std"] }
+utoipa      = { workspace = true, optional = true }
 
 [dev-dependencies]
+actix-web                   = { workspace = true }
 insta                       = { workspace = true, features = ["json"] }
+moosicbox_profiles          = { workspace = true, features = ["api"] }
 moosicbox_schema            = { workspace = true, features = ["sqlite"] }
 pretty_assertions           = { workspace = true }
 serial_test                 = { workspace = true }
@@ -56,6 +60,10 @@ required-features = ["ytdlp"]
 [[test]]
 name              = "ytdlp_provision"
 required-features = ["ytdlp"]
+
+[[test]]
+name              = "youtube_api"
+required-features = ["api"]
 
 [[test]]
 name              = "ytdlp_live"
@@ -79,12 +87,12 @@ fail-on-warnings = [
     "switchy_time/fail-on-warnings",
 ]
 
-# The `/youtube` HTTP endpoints (spec/youtube Phase 5 adds the routes)
-api = []
+# The `/youtube` HTTP endpoints
+api = ["db", "dep:actix-web", "switchy_database/api", "ytdlp"]
 # Settings and credentials in the profile database (`youtube_config`)
 db = ["dep:moosicbox_json_utils", "dep:serde", "dep:switchy_database"]
 # `utoipa` schemas
-openapi = ["moosicbox_youtube_models/openapi"]
+openapi = ["dep:utoipa", "moosicbox_youtube_models/openapi"]
 # The yt-dlp stream extractor backend
 ytdlp = [
     "dep:serde",

@@ -22,6 +22,10 @@
 //! until their URLs expire and re-extracts once when googlevideo answers
 //! `403`.
 //!
+//! yt-dlp comes from the `PATH`, an explicit path, or a managed,
+//! checksum-verified download that updates itself
+//! (`extract::ytdlp::provision`).
+//!
 //! # Configuration
 //!
 //! Settings ([`YoutubeConfig`]) layer the config file, the environment
@@ -31,7 +35,8 @@
 //!
 //! # Features
 //!
-//! * `api` - The `/youtube` HTTP endpoints
+//! * `api` - The `/youtube` HTTP endpoints (`api::bind_services`: extractor
+//!   status and yt-dlp provisioning); needs `db` and `ytdlp`
 //! * `db` - Settings and credentials persisted in the profile database
 //! * `openapi` - `utoipa` schemas
 //! * `ytdlp` - The yt-dlp stream extractor backend
@@ -46,6 +51,9 @@ use moosicbox_music_models::ApiSource;
 
 pub use moosicbox_youtube_models as models;
 pub use moosicbox_youtube_models::config::{YoutubeConfig, YoutubeConfigLayer};
+
+#[cfg(feature = "api")]
+pub mod api;
 
 pub mod config;
 
