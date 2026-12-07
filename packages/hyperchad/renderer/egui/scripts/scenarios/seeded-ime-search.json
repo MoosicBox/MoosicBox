@@ -28,7 +28,7 @@
       {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
       {"op": "text", "text": "E'"},
       {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "É"}},
-      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "No results", "inside": {"id": "search-results"}}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "No results", "inside": {"id": "search-results-library"}}, "visible": true}},
       {"op": "capture", "name": "preedit"},
       {"op": "text", "text": "/"},
       {"op": "key", "key": "BackSpace"},

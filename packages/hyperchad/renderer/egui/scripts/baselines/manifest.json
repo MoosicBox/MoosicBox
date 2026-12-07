@@ -405,14 +405,14 @@
     "seeded-ime-search": {
       "captures": {
         "preedit": {
-          "sha256": "6e7827c7e75a070e9177ea73568fa6e0bb0a2a7dc675dcf9f656d722c1e3bb96",
+          "sha256": "c0a9b367eb4791008fb7818ec7b245482db912b85e95eabc66cc20f2473c7cb8",
           "size": [
             1000,
             600
           ]
         },
         "results": {
-          "sha256": "30029d3a38d0693497e7dcfd625203ba81f2bfbd5aeacb0136dddf2cc925102e",
+          "sha256": "ceeaba0a10a44da4b0dfaf6b6f3efbfdbbfa374942bb3feb28116de6155d0236",
           "size": [
             1000,
             600
@@ -522,7 +522,7 @@
     "seeded-search": {
       "captures": {
         "search-open": {
-          "sha256": "6c486d63bb82ebf3d897766299544e6160d6f66bb8d2f056c70b7259be6e0d84",
+          "sha256": "a851779bb32947b295962341060e5014c111acaa8017d9bb0cc829e165cdef59",
           "size": [
             1000,
             600
@@ -534,7 +534,7 @@
     "seeded-search-as-you-type": {
       "captures": {
         "results": {
-          "sha256": "e43eb6e5f1c661cef606190c52ffa4f1dbd7caac8f3cec93f8017bbb459f177d",
+          "sha256": "5f1602b508bf136e0cb759d44f5994875a098300c4c7b4306312e04667609613",
           "size": [
             1000,
             600
@@ -570,7 +570,7 @@
     "seeded-shortcuts": {
       "captures": {
         "search": {
-          "sha256": "1effa6ac1a78c33f2ec537e9ce1864a8ab59f5b1bcff5dd6a20816f732a9b882",
+          "sha256": "1667058d8b97751c8fd2b1cdf821881ac8cf94dad34e250ab9a7d50f09042e54",
           "size": [
             1000,
             600
@@ -621,6 +621,61 @@
       "captures": {
         "lowered": {
           "sha256": "7d0eb1d4382d3108def312939782d88876b8609f9862ee13cd3d247eb69b0423",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-channel": {
+      "captures": {
+        "youtube-channel": {
+          "sha256": "8281ceb51e3112d2b0eee51c54beefe45fe4e5ac25194e39aa13e2043c3c2ee3",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-playlist": {
+      "captures": {
+        "youtube-playlist": {
+          "sha256": "c95e3207019b6a3dbe49791cb8db4a2180fb3646741b84b103249b3ce1520db3",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-search": {
+      "captures": {
+        "youtube-search": {
+          "sha256": "bbea693d5c2bcad3d695b0150505b398720fa9a9dbefdeb916c5e1ce0229f43e",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-settings": {
+      "captures": {
+        "youtube-settings": {
+          "sha256": "b0ebc523e23c1a31da4d70b3f37287f2fc9381f3dfa06c5c4efa857111234456",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "youtube-yt-dlp": {
+          "sha256": "3468f401b1aa079bbe3c50d5eb5a1706aa99946dcc250de1ecf15c160d61891b",
           "size": [
             1000,
             600

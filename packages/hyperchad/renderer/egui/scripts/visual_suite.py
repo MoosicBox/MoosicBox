@@ -58,6 +58,9 @@ TARGETS = {
             "moosicbox_app_native/dev,moosicbox_app_native/egui-wgpu,"
             "moosicbox_app_native/x11,moosicbox_app_native/wayland,"
             "moosicbox_app_native/all-decoders,"
+            # The YouTube source and its settings section: the seeded
+            # server's YouTube is a stand-in (fake_youtube.py)
+            "moosicbox_app_native/youtube,"
             "moosicbox_app_native/cpal,hyperchad_renderer_egui/feedback",
             "--bin", "moosicbox_app_native",
         ],

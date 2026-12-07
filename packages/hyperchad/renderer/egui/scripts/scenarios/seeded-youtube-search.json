@@ -1,0 +1,21 @@
+{
+  "description": "Seeded server: YouTube's search results, in sections for videos, channels and playlists (from the stand-in YouTube's captured search)",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
+      {"op": "text", "text": "blender"},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "blender"}},
+      {"op": "click", "selector": {"id": "search-tab-youtube"}},
+      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos", "inside": {"id": "search-results-youtube"}}, "visible": true}},
+      {"op": "capture", "name": "youtube-search"}
+    ]
+  }
+}

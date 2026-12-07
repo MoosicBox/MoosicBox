@@ -7,6 +7,10 @@ album. The server runs with a fresh HOME, so its config and library SQLite
 databases are temporary. It is seeded through the server's own HTTP API: create
 the `master` profile, then scan the fixture directory with `/scan/run-scan-path`.
 
+Its YouTube provider asks a stand-in YouTube (`fake_youtube.py`) serving the
+captured InnerTube fixtures, and finds a stand-in yt-dlp on its `PATH`, so the
+YouTube pages and settings render the same on every run.
+
 Standalone use (prints the URL and keeps serving until interrupted):
 
     python3 seeded_server.py --server target/debug/moosicbox_server --root /tmp/seeded
@@ -27,6 +31,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import fake_youtube
 
 PROFILE = "master"
 SAMPLE_RATE = 8000
@@ -203,6 +209,7 @@ class SeededServer:
         self.port = port or free_port()
         self.timeout = timeout
         self.process = None
+        self.youtube = None
         self.url = f"http://127.0.0.1:{self.port}"
 
     def environment(self):
@@ -212,6 +219,13 @@ class SeededServer:
             for key in ("PATH", "LD_LIBRARY_PATH", "LANG")
             if key in os.environ
         }
+        # The stand-in yt-dlp comes first on the PATH
+        fake_bin = fake_youtube.write_fake_ytdlp(self.root / "bin").parent
+        env["PATH"] = os.pathsep.join(
+            part for part in (str(fake_bin), env.get("PATH")) if part
+        )
+        if self.youtube is not None:
+            env["YOUTUBE_INNERTUBE_URL"] = self.youtube.innertube_url
         env.update(
             HOME=str(home),
             XDG_CONFIG_HOME=str(home / "config"),
@@ -247,6 +261,7 @@ class SeededServer:
         if not self.executable.is_file():
             raise FileNotFoundError(f"missing server executable {self.executable}")
         self.root.mkdir(parents=True, exist_ok=True)
+        self.youtube = fake_youtube.FakeYoutube().start()
         log = (self.root / "server.log").open("ab")
         self.process = subprocess.Popen(
             [str(self.executable), str(self.port)],
@@ -279,7 +294,10 @@ class SeededServer:
         """
         library_root = Path(library_root or self.root / "library").resolve()
         expected = generate_library(library_root)
-        self.request("POST", "/config/profiles", {"name": PROFILE})
+        # Creating a profile migrates its databases, which can take a while
+        self.request(
+            "POST", "/config/profiles", {"name": PROFILE}, timeout=self.timeout
+        )
         for entry in LIBRARY:
             self.scan(library_root / entry["artist"] / entry["album"])
         albums = {album["title"]: album["albumId"] for album in self.albums()}
@@ -316,6 +334,9 @@ class SeededServer:
         return page["items"] if isinstance(page, dict) else page
 
     def stop(self):
+        if self.youtube is not None:
+            self.youtube.stop()
+            self.youtube = None
         if self.process is None:
             return
         try:

@@ -14,6 +14,7 @@
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-about"}}, "ticks": 20},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-about"}}, "ticks": 20},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-about"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-about"}}, "ticks": 20},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "https://moosicbox.com"}, "visible": true}},
       {"op": "click", "selector": {"tag": "anchor", "href": "https://moosicbox.com"}},
       {"op": "assert", "expect": {"opened": "https://moosicbox.com", "route": "/settings"}},

@@ -6,6 +6,7 @@ packages/hyperchad/renderer/egui/scripts -p 'test_*.py'
 """
 
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import sys
@@ -15,6 +16,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
+import fake_youtube  # noqa: E402
 import seeded_server  # noqa: E402
 import visual_compare  # noqa: E402
 import visual_suite  # noqa: E402
@@ -241,6 +243,120 @@ class SeededLibrary(unittest.TestCase):
             self.assertEqual(
                 len(list(Path(directory).rglob("*.flac"))), expected["tracks"]
             )
+
+
+class FakeYoutube(unittest.TestCase):
+    def test_requests_route_to_their_fixtures(self):
+        continuations = fake_youtube.continuation_fixtures()
+        route = lambda endpoint, body: fake_youtube.route(  # noqa: E731
+            endpoint, body, continuations
+        )
+        self.assertEqual(route("search", {"query": "blender"}), "search_all")
+        self.assertEqual(route("search", {"query": "Blender movies"}), "search_all")
+        self.assertEqual(route("search", {"query": "Equator"}), "search_empty")
+        self.assertIn("twoColumnSearchResultsRenderer", fake_youtube.fixture_text("search_empty"))
+        channel = fake_youtube.CHANNEL
+        self.assertEqual(
+            route("browse", {"browseId": channel}), "browse_channel_home"
+        )
+        self.assertEqual(
+            route(
+                "browse", {"browseId": channel, "params": fake_youtube.VIDEOS_TAB}
+            ),
+            "browse_channel_videos",
+        )
+        self.assertEqual(
+            route(
+                "browse",
+                {"browseId": channel, "params": fake_youtube.PLAYLISTS_TAB},
+            ),
+            "browse_channel_playlists",
+        )
+        self.assertEqual(
+            route("browse", {"browseId": f"VL{fake_youtube.PLAYLIST}"}),
+            "browse_playlist",
+        )
+        self.assertEqual(route("player", {"videoId": "x"}), "player")
+        self.assertEqual(route("next", {"videoId": "x"}), "next")
+        self.assertEqual(route("guide", {}), "guide_anonymous")
+        with self.assertRaises(KeyError):
+            route("browse", {"browseId": "FEwhat_to_watch"})
+        with self.assertRaises(KeyError):
+            route("reel", {})
+
+    def test_each_first_page_continues_once_then_ends(self):
+        continuations = fake_youtube.continuation_fixtures()
+        for first, following in fake_youtube.CONTINUED.items():
+            tokens = fake_youtube.continuation_tokens(
+                json.loads(fake_youtube.fixture_text(first))
+            )
+            self.assertTrue(tokens, first)
+            self.assertEqual(
+                fake_youtube.route("browse", {"continuation": tokens[0]}, continuations),
+                following,
+            )
+        # A page past the captured ones is empty, which ends the list
+        self.assertIsNone(
+            fake_youtube.route("search", {"continuation": "later"}, continuations)
+        )
+
+    def test_images_point_at_the_fake(self):
+        text = (
+            '{"a":"https://i.ytimg.com/vi/x/hq.jpg","b":"//yt3.googleusercontent.com/y",'
+            '"c":"https://yt3.ggpht.com/z","d":"https://www.youtube.com/watch"}'
+        )
+        self.assertEqual(
+            json.loads(fake_youtube.rewrite_images(text, "http://127.0.0.1:9")),
+            {
+                "a": "http://127.0.0.1:9/img/i.ytimg.com/vi/x/hq.jpg",
+                "b": "http://127.0.0.1:9/img/yt3.googleusercontent.com/y",
+                "c": "http://127.0.0.1:9/img/yt3.ggpht.com/z",
+                "d": "https://www.youtube.com/watch",
+            },
+        )
+
+    def test_images_are_pngs_that_never_change(self):
+        first = fake_youtube.image_png("/img/i.ytimg.com/vi/a/hq.jpg")
+        self.assertEqual(first[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(first, fake_youtube.image_png("/img/i.ytimg.com/vi/a/hq.jpg"))
+        self.assertNotEqual(first, fake_youtube.image_png("/img/i.ytimg.com/vi/b/hq.jpg"))
+
+    def test_the_fake_yt_dlp_reports_a_version_and_a_runtime(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory:
+            script = fake_youtube.write_fake_ytdlp(Path(directory) / "bin")
+            version = subprocess.run(
+                [str(script), "--version"], capture_output=True, text=True
+            )
+            self.assertEqual(version.returncode, 0)
+            self.assertEqual(version.stdout.strip(), fake_youtube.FAKE_YTDLP_VERSION)
+            probe = subprocess.run(
+                [str(script), "--ignore-config", "--verbose"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                f"[debug] JS runtimes: {fake_youtube.FAKE_JS_RUNTIME}", probe.stderr
+            )
+
+    def test_the_fake_serves_over_http(self):
+        import urllib.request
+
+        fake = fake_youtube.FakeYoutube().start()
+        try:
+            request = urllib.request.Request(
+                f"{fake.innertube_url}/search?prettyPrint=false",
+                data=b'{"query":"blender"}',
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                body = response.read().decode()
+            self.assertIn(f"{fake.url}/img/i.ytimg.com/", body)
+            self.assertNotIn('"https://i.ytimg.com/', body)
+            self.assertEqual(fake.requests, ["search:"])
+        finally:
+            fake.stop()
 
 
 if __name__ == "__main__":

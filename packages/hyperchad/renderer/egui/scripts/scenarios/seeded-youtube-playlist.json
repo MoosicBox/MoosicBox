@@ -1,0 +1,29 @@
+{
+  "description": "Seeded server: a YouTube playlist's page, opened from search: laid out like an album's, its rows with thumbnails, channels and publish dates",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
+      {"op": "text", "text": "blender"},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "blender"}},
+      {"op": "click", "selector": {"id": "search-tab-youtube"}},
+      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos", "inside": {"id": "search-results-youtube"}}, "visible": true}},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "search-results-youtube"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "search-results-youtube"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "search-results-youtube"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "search-results-youtube"}}, "ticks": 20},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/video-playlists?playlistId=PL6B3937A5D230E335&source=Youtube", "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/video-playlists?playlistId=PL6B3937A5D230E335&source=Youtube", "nth": 0}},
+      {"op": "assert", "expect": {"route": "/video-playlists"}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Add to Library"}, "visible": true}},
+      {"op": "capture", "name": "youtube-playlist"}
+    ]
+  }
+}
