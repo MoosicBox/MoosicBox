@@ -32,6 +32,44 @@ its InnerTube client reads.
   endpoints report (`YoutubeStatus`, `ProvisioningStatus`, `AuthStatus`),
   without cookies or tokens
 
+## Settings forms
+
+How each setting is written in a config file's `services.youtube` (camelCase
+fields, unset fields left out) and in the `YOUTUBE_*` environment variables
+(`config::env`, every name in `env::ALL`). The provider's README lists every
+setting with its default and where the app changes it.
+
+- `AuthMode`: `"ANONYMOUS"`, `"COOKIES"`, `"BROWSER_COOKIES"`, `"OAUTH"`
+- `CookieSource`: `{"type": "NETSCAPE", "contents": "..."}`,
+  `{"type": "FILE", "path": "..."}`, or
+  `{"type": "BROWSER", "browser": "firefox+GNOMEKEYRING:default"}`
+  (`BROWSER[+KEYRING][:PROFILE][::CONTAINER]`, checked against
+  `auth::SUPPORTED_BROWSERS` and `auth::SUPPORTED_KEYRINGS`). In the
+  environment: one of `YOUTUBE_COOKIES` (the jar), `YOUTUBE_COOKIES_FILE`, or
+  `YOUTUBE_COOKIES_FROM_BROWSER`.
+- `PoTokenConfig`: `"NONE"`, `"STATIC:<token>"`, or `"PROVIDER_URL:<url>"`
+- `PreferredAudioFormat`: `"AUTO"`, `"OPUS"`, or `"AAC"`
+- `YtDlpProvisioning`: `{"type": "SYSTEM"}`, `{"type": "PATH", "path": "..."}`,
+  or `{"type": "MANAGED", "channel": "STABLE", "autoUpdate": true,
+"updateIntervalSecs": 86400}` (the managed fields are optional). In the
+  environment: `YOUTUBE_YTDLP` (`SYSTEM`, `PATH`, `MANAGED`), with
+  `YOUTUBE_YTDLP_PATH`, `YOUTUBE_YTDLP_CHANNEL`, `YOUTUBE_YTDLP_AUTO_UPDATE`,
+  and `YOUTUBE_YTDLP_UPDATE_INTERVAL_SECS`; a variable the kind doesn't use is
+  an error.
+- Numbers: `extractTimeoutSecs`, `maxConcurrentExtractions`,
+  `minRequestIntervalMs`, `maxRetries`, `syncIntervalSecs` (at least
+  `MIN_SYNC_INTERVAL`, 300 s); `playerClients` is a list (a comma-separated
+  `YOUTUBE_PLAYER_CLIENTS`)
+
+`YoutubeConfig::from_layers` merges the layers and checks the result: the
+auth mode must have its cookie source, the extraction timeout and concurrency
+can't be 0, player clients are plain names (ASCII letters, digits, `_`, `-`),
+a managed yt-dlp can't check for updates more often than
+`MIN_UPDATE_INTERVAL` (60 s), nor the account sync run more often than
+`MIN_SYNC_INTERVAL`. Errors (`YoutubeConfigError`) name the setting but never
+repeat a jar or token. `PoTokenConfig::check` says whether yt-dlp's
+`--extractor-args` can carry a PO token (the provider checks it on save).
+
 ## Features
 
 - `openapi`: `utoipa` schemas

@@ -288,18 +288,21 @@ format and where else the file is looked for.
 
 ### Environment Variables
 
-| Variable              | Description                                                                       | Default                      |
-| --------------------- | --------------------------------------------------------------------------------- | ---------------------------- |
-| `BIND_ADDR`           | Network address to bind to                                                        | `0.0.0.0`                    |
-| `PORT`                | Service port (can also be passed as first argument)                               | `8000`                       |
-| `ACTIX_WORKERS`       | Number of Actix worker threads                                                    | Auto                         |
-| `MAX_THREADS`         | Maximum blocking threads                                                          | `64`                         |
-| `STATIC_TOKEN`        | Static authentication token (compile-time; requires `static-token-auth` feature)  | -                            |
-| `WS_HOST`             | WebSocket tunnel host (requires `tunnel` feature)                                 | -                            |
-| `TUNNEL_ACCESS_TOKEN` | Tunnel server access token (requires `tunnel` feature)                            | -                            |
-| `TUNNEL_ENABLED`      | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)    | `true`                       |
-| `TUNNEL_PRIORITY`     | Which tunnel messages go first, such as `audio,ws`, or `size` (requires `tunnel`) | `control,ws,api,image,audio` |
-| `MOOSICBOX_TRAY`      | Set to `0` to run without the tray icon (requires `tray` feature)                 | on when there is a desktop   |
+| Variable                | Description                                                                       | Default                      |
+| ----------------------- | --------------------------------------------------------------------------------- | ---------------------------- |
+| `BIND_ADDR`             | Network address to bind to                                                        | `0.0.0.0`                    |
+| `PORT`                  | Service port (can also be passed as first argument)                               | `8000`                       |
+| `ACTIX_WORKERS`         | Number of Actix worker threads                                                    | Auto                         |
+| `MAX_THREADS`           | Maximum blocking threads                                                          | `64`                         |
+| `STATIC_TOKEN`          | Static authentication token (compile-time; requires `static-token-auth` feature)  | -                            |
+| `WS_HOST`               | WebSocket tunnel host (requires `tunnel` feature)                                 | -                            |
+| `TUNNEL_ACCESS_TOKEN`   | Tunnel server access token (requires `tunnel` feature)                            | -                            |
+| `TUNNEL_ENABLED`        | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)    | `true`                       |
+| `TUNNEL_PRIORITY`       | Which tunnel messages go first, such as `audio,ws`, or `size` (requires `tunnel`) | `control,ws,api,image,audio` |
+| `MOOSICBOX_TRAY`        | Set to `0` to run without the tray icon (requires `tray` feature)                 | on when there is a desktop   |
+| `YOUTUBE_SECRET_KEY`    | Key encrypting stored YouTube cookies and tokens (requires `youtube`)             | a key file in the data dir   |
+| `YOUTUBE_INNERTUBE_URL` | Another InnerTube endpoint for YouTube browsing (requires `youtube`)              | YouTube's own                |
+| `YOUTUBE_*`             | Every profile's default YouTube settings ([list](../youtube/README.md#settings))  | -                            |
 
 ### Turning the Tunnel On and Off
 
@@ -478,6 +481,10 @@ curl "http://localhost:8001/audio-zone"
 2. **Permission denied**: Ensure user has access to music directories
 3. **Database connection failed**: Check database URL and credentials
 4. **Audio playback issues**: Verify audio output configuration
+5. **YouTube doesn't play** (a bot check, an outdated or missing yt-dlp, no
+   JavaScript runtime): see the
+   [YouTube troubleshooting](../youtube/README.md#troubleshooting); the app's
+   YouTube settings and `GET /youtube/status` show yt-dlp's state
 
 ### Logs
 

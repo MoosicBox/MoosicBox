@@ -99,16 +99,23 @@ YouTube, played as audio.
 ```toml
 [dependencies]
 moosicbox_youtube = { version = "0.5.0", features = ["db"] }
+# The settings, status, and InnerTube types alone
+moosicbox_youtube_models = { version = "0.5.0" }
 ```
+
+A MoosicBox server gets the provider with its `youtube` feature (and the
+`/youtube` endpoints with `youtube-api`, part of `app-apis`). The server needs
+yt-dlp, see [yt-dlp](#yt-dlp).
 
 ## Usage
 
 ```rust,ignore
-use moosicbox_youtube::config::load_config;
+use moosicbox_youtube::{config::load_config, secrets::SecretKey};
 
 // `db` is the profile's `LibraryDatabase`; `file` is the config file's
-// `services.youtube` object, if any
-let config = load_config(&db, file).await?;
+// `services.youtube` object, if any. The key opens stored cookies and tokens.
+let key = SecretKey::from_env()?;
+let config = load_config(&db, key.as_ref(), file).await?;
 println!("yt-dlp: {}", config.ytdlp.kind());
 ```
 
@@ -182,6 +189,174 @@ api.start_periodic_sync();
 let api = api.cached();
 ```
 
-The live tests run against YouTube (the yt-dlp ones need a current yt-dlp
-with a JavaScript runtime on the `PATH`):
-`cargo test -p moosicbox_youtube --test innertube_live --test ytdlp_live -- --ignored`.
+## Settings
+
+Each profile has its own settings, merged from three layers (later layers
+win field by field, and fields no layer sets take the defaults):
+
+1. **The profile's config file**: `services.youtube` in the profile's
+   `config.json5` (see `moosicbox_config`), in camelCase:
+
+    ```json5
+    {
+        services: {
+            youtube: {
+                authMode: 'COOKIES',
+                cookies: { type: 'FILE', path: '/secrets/youtube-cookies.txt' },
+                preferredAudioFormat: 'OPUS',
+                ytdlp: { type: 'MANAGED', channel: 'STABLE' },
+                syncIntervalSecs: 21600,
+            },
+        },
+    }
+    ```
+
+2. **The environment**: the server's `YOUTUBE_*` variables, a default for
+   every profile. An empty variable counts as unset.
+3. **The profile database**: what the app's settings and the `/youtube`
+   endpoints save. A malformed value in any layer is an error that names the
+   setting.
+
+| Setting (config file)      | Environment                                | Values                                                                           | Default                 | App                                               |
+| -------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------- |
+| `authMode`                 | `YOUTUBE_AUTH_MODE`                        | `ANONYMOUS`, `COOKIES`, `BROWSER_COOKIES`, `OAUTH` (experimental)                | follows `cookies`       | YouTube: Sign-in                                  |
+| `cookies`                  | `YOUTUBE_COOKIES` (a jar's text)           | `{type: 'NETSCAPE', contents}`                                                   | none                    | Music services (paste), YouTube: Sign-in (upload) |
+|                            | `YOUTUBE_COOKIES_FILE` (a path)            | `{type: 'FILE', path}`: a Netscape `cookies.txt` on the server                   |                         | -                                                 |
+|                            | `YOUTUBE_COOKIES_FROM_BROWSER`             | `{type: 'BROWSER', browser: 'BROWSER[+KEYRING][:PROFILE][::CONTAINER]'}`         |                         | YouTube: Sign-in                                  |
+| `poToken`                  | `YOUTUBE_PO_TOKEN`                         | `NONE`, `STATIC:<token>`, `PROVIDER_URL:<url>`                                   | `NONE`                  | YouTube: PO token                                 |
+| `preferredAudioFormat`     | `YOUTUBE_PREFERRED_AUDIO_FORMAT`           | `AUTO` (Opus), `OPUS` (itag 251, `WebM`), `AAC` (itag 140, MP4)                  | `AUTO`                  | Music services: YouTube                           |
+| `ytdlp`                    | `YOUTUBE_YTDLP`                            | `{type: 'SYSTEM'}`, `{type: 'PATH', path}`, `{type: 'MANAGED', ...}`             | `SYSTEM`                | YouTube: yt-dlp                                   |
+|                            | `YOUTUBE_YTDLP_PATH`                       | the binary, for `PATH` (setting it alone means `PATH`)                           |                         |                                                   |
+|                            | `YOUTUBE_YTDLP_CHANNEL`                    | `STABLE` or `NIGHTLY`, for `MANAGED` (`channel`)                                 | `STABLE`                |                                                   |
+|                            | `YOUTUBE_YTDLP_AUTO_UPDATE`                | `true`/`false`, `1`/`0`, `yes`/`no`, for `MANAGED` (`autoUpdate`)                | `true`                  |                                                   |
+|                            | `YOUTUBE_YTDLP_UPDATE_INTERVAL_SECS`       | seconds between update checks, at least 60, for `MANAGED` (`updateIntervalSecs`) | `86400`                 |                                                   |
+| `extractTimeoutSecs`       | `YOUTUBE_EXTRACT_TIMEOUT_SECS`             | seconds one yt-dlp extraction may run                                            | `60`                    | -                                                 |
+| `maxConcurrentExtractions` | `YOUTUBE_MAX_CONCURRENT_EXTRACTIONS`       | yt-dlp extractions at once                                                       | `2`                     | -                                                 |
+| `playerClients`            | `YOUTUBE_PLAYER_CLIENTS` (comma-separated) | yt-dlp `player_client`s to try, in order                                         | yt-dlp's own            | -                                                 |
+| `minRequestIntervalMs`     | `YOUTUBE_MIN_REQUEST_INTERVAL_MS`          | milliseconds between two InnerTube requests, at least                            | `100`                   | -                                                 |
+| `maxRetries`               | `YOUTUBE_MAX_RETRIES`                      | retries of a rate-limited (`429`) InnerTube request, with backoff                | `3`                     | -                                                 |
+| `syncIntervalSecs`         | `YOUTUBE_SYNC_INTERVAL_SECS`               | seconds between syncs of a signed-in account's library, at least 300             | unset (sync when asked) | Music services: YouTube                           |
+
+Only one of the three cookie variables can be set. With no `authMode`, a jar means
+`COOKIES`, a browser `BROWSER_COOKIES`, and none `ANONYMOUS`; `COOKIES` and
+`BROWSER_COOKIES` need a matching cookie source. In the native app, the
+**Music services** settings hold YouTube's sign-in form (a pasted
+`cookies.txt`, or OAuth's device code), preferred audio format, and sync
+interval; the **YouTube** section under them holds the auth mode, a
+`cookies.txt` upload, a browser's cookies (only for a server on the same
+machine), the PO token, where yt-dlp comes from, whether it runs, and the
+account sync. Over HTTP the same settings are `PUT /youtube/auth/mode`,
+`POST /youtube/auth/cookies`, `PUT /youtube/auth/browser-cookies`,
+`PUT /youtube/auth/po-token`, `PUT /youtube/provisioning`, and the source's
+settings (`GET /media-api`, `POST /media-api/settings`); `GET /youtube/status`
+reports the merged result without cookies or tokens.
+
+### Server-wide variables
+
+| Variable                | Meaning                                                                                                                                                                                                                                                                 |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `YOUTUBE_SECRET_KEY`    | The key that encrypts stored cookies and OAuth tokens: 64 hex digits or the base64 of 32 bytes. Unset, the server makes one in `<data dir>/youtube/secret.key` (readable by its owner only). Values stored before there was a key are encrypted when the profile loads. |
+| `YOUTUBE_INNERTUBE_URL` | Another InnerTube endpoint for every profile (default `https://www.youtube.com/youtubei/v1`): a proxy, or a stand-in serving recorded responses (the screenshot tests' `fake_youtube.py`).                                                                              |
+
+### yt-dlp
+
+Streams come from [yt-dlp](https://github.com/yt-dlp/yt-dlp), which needs a
+JavaScript runtime (normally [Deno](https://deno.com)) for YouTube's
+signature and `n` challenges, and has to be recent: YouTube changes, and an
+old yt-dlp extracts URLs that googlevideo cuts off.
+
+- **`SYSTEM`** (default): `yt-dlp` on the server's `PATH`. The Nix flake's
+  devShells and its server package (`nix build`) put the flake's pinned
+  yt-dlp, wrapped with Deno, there; elsewhere install it with
+  `pipx install 'yt-dlp[default]'` (or your package manager) and Deno.
+- **`PATH`**: a binary you name.
+- **`MANAGED`**: the server downloads the platform's standalone release into
+  `<data dir>/youtube/yt-dlp/<channel>/`, verifies it against the release's
+  `SHA2-256SUMS`, checks it runs, swaps it in atomically, and (with
+  `autoUpdate`) checks for a new release every `updateIntervalSecs`.
+  `POST /youtube/provisioning/update` (the app's "Update now") checks now.
+  The standalone binaries bundle Python but not Deno.
+
+## Troubleshooting
+
+The YouTube settings section (or `GET /youtube/status`) shows which yt-dlp
+runs, its version, the JavaScript runtimes it found, whether it looks
+outdated, and how requests sign in. Playback errors name the cause.
+
+- **"YouTube asked to confirm this isn't a bot"**: YouTube wants proof the
+  requests come from a person, which it asks often of data-center and VPN
+  addresses and of many requests from one address. Sign in with cookies
+  (`COOKIES`: export `cookies.txt` for youtube.com from a browser that is
+  signed in, with an extension such as "Get cookies.txt LOCALLY", then paste
+  or upload it; or `BROWSER_COOKIES` when the server shares the machine with
+  that browser), configure a PO token (below), or play from another address.
+  A throwaway account is safer: YouTube can restrict accounts used this way.
+- **PO tokens**: some clients' streams need a proof-of-origin token, without
+  which yt-dlp falls back to clients that don't or googlevideo refuses the
+  URLs. `PROVIDER_URL:<url>` points yt-dlp at a running
+  [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider)
+  HTTP server (its yt-dlp plugin has to be installed where yt-dlp is);
+  `STATIC:<token>` passes a token you got yourself (a bare token is used for
+  `web.gvs`, or give its context, e.g. `mweb.gvs+TOKEN`). Tokens are bound
+  to the session that made them: pair a static token with that session's
+  cookies. Tokens can't contain whitespace, `;`, `,`, or `:`.
+- **"The stream extractor is possibly outdated"** (the status shows
+  `outdated`): yt-dlp failed YouTube's challenges, or googlevideo refused
+  (`403`) a URL even after a fresh extraction. Update yt-dlp: with `MANAGED`
+  press "Update now" (or wait for the auto-update; the `NIGHTLY` channel
+  gets fixes first), with `SYSTEM` update the package (in the Nix flake, move
+  the `nixpkgs-ytdlp` input). The flag clears when a new binary is
+  provisioned.
+- **No JavaScript runtime** (the status lists none): install Deno where
+  yt-dlp can find it. Without one most videos have no playable format.
+- **"The stream extractor 'yt-dlp' is not installed"**: put yt-dlp on the
+  `PATH`, name it with `PATH`, or switch to `MANAGED`. On NixOS the generic
+  Linux release can't run (no FHS loader): use the flake's yt-dlp.
+- **"This YouTube video is age restricted"** or members-only: sign in with
+  an account that may watch it.
+- **"YouTube rate limited the extraction"**, or InnerTube `429`s: lower
+  `maxConcurrentExtractions`, raise `minRequestIntervalMs`, and wait.
+- **Signed out unexpectedly** (liked videos and subscriptions stop syncing):
+  the exported cookies expired or YouTube rotated them because the browser
+  session kept being used. Export them again from a fresh private window
+  that you then close.
+- **OAuth sign-in fails**: the TV device flow is experimental; Google may
+  refuse it. Use cookies.
+- **"youtube_config.… doesn't decrypt with the server's secret key"** (or
+  "… is encrypted, but the server has no secret key") after moving the
+  server: stored cookies and tokens were encrypted with another
+  `YOUTUBE_SECRET_KEY` or key file. Restore the key, or sign out and in
+  again.
+- **Extractions time out**: an extraction normally takes 2–4 s (it runs
+  YouTube's challenges in Deno); raise `extractTimeoutSecs` on slow machines
+  or networks.
+
+## Testing
+
+`cargo test -p moosicbox_youtube --all-features` runs everything against
+fakes: captured InnerTube and yt-dlp fixtures (`tests/fixtures/`, refreshed by
+their `capture.sh`), a fake googlevideo, and scripted extractors.
+
+The live tests are ignored by default; they need the network, YouTube, and a
+current yt-dlp with a JavaScript runtime on the `PATH` (`nix develop` has
+one):
+
+```sh
+cargo test -p moosicbox_youtube --all-features \
+    --test innertube_live --test ytdlp_live --test auth_live --test live_smoke \
+    -- --ignored
+```
+
+- `innertube_live`: search paging and `visitorData`, channel tabs and
+  playlists, watch pages, and that account feeds need a sign-in
+- `ytdlp_live`: an extraction googlevideo serves, error classification, and a
+  managed install from the real GitHub release
+- `auth_live`: the OAuth device flow's endpoints and yt-dlp exporting a
+  browser profile's cookies
+- `live_smoke`: the provider as the server builds it, searched, a channel
+  browsed, and a video played through `/files/media` (the first 10 s decoded,
+  a byte range from the middle, and a time seek to the last 10 s)
+
+The `YouTube live` workflow (`.github/workflows/youtube-live.yml`) runs them
+nightly with the flake's yt-dlp and with the latest release, and is allowed
+to fail: GitHub's runners are often bot-checked.
