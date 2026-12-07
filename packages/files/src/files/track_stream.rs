@@ -126,6 +126,38 @@ pub fn decode_pipeline(
     options: &TranscodeOptions,
     pipeline: PipelineOptions,
 ) -> Result<PipelineBuilder, PipelineError> {
+    let location = RemoteLocation::new(source, options.refresh.clone());
+    decode_pipeline_at(source, location, options, pipeline)
+}
+
+/// A remote source's location, and its length when `options` doesn't give it: asked for
+/// with a `HEAD` (through the location, so a refused URL is renewed), since some
+/// containers can't be read without it (MP4 reads its index from the end). `None` for a
+/// source that isn't a single remote URL.
+async fn sized_location(
+    source: &MediaStreamSource,
+    options: &TranscodeOptions,
+) -> (Option<RemoteLocation>, Option<u64>) {
+    let Some(location) = RemoteLocation::new(source, options.refresh.clone()) else {
+        return (None, options.source_size);
+    };
+    let size = match options.source_size {
+        Some(size) => Some(size),
+        None => location.len().await.unwrap_or_else(|error| {
+            log::debug!("No length for a remote source: {error}");
+            None
+        }),
+    };
+    (Some(location), size)
+}
+
+/// [`decode_pipeline`], reading a remote source through `location`.
+fn decode_pipeline_at(
+    source: &MediaStreamSource,
+    location: Option<RemoteLocation>,
+    options: &TranscodeOptions,
+    pipeline: PipelineOptions,
+) -> Result<PipelineBuilder, PipelineError> {
     let mut builder = match source {
         MediaStreamSource::LocalFilePath { path, .. } => {
             PipelineBuilder::new(SymphoniaDemuxer::open(path)?)
@@ -133,8 +165,8 @@ pub fn decode_pipeline(
         MediaStreamSource::RemoteUrl { url, .. } => {
             // The source's own request headers (authentication) go with every range, and
             // its URL is renewed when it expires or is refused.
-            let location = RemoteLocation::new(source, options.refresh.clone())
-                .ok_or_else(|| PipelineError::new(ErrorKind::Io, "not a remote URL"))?;
+            let location =
+                location.ok_or_else(|| PipelineError::new(ErrorKind::Io, "not a remote URL"))?;
             let mut builder = PipelineBuilder::new_async(
                 HttpRangeSource::with_fetcher(
                     url.clone(),
@@ -237,8 +269,15 @@ pub async fn transcode_to(
     format: AudioFormat,
     options: &TranscodeOptions,
 ) -> Result<TrackBytes, PipelineError> {
-    let mut builder = decode_pipeline(
+    // A remote source is read knowing its length.
+    let (location, source_size) = sized_location(source, options).await;
+    let options = &TranscodeOptions {
+        source_size,
+        ..options.clone()
+    };
+    let mut builder = decode_pipeline_at(
         source,
+        location,
         options,
         PipelineOptions {
             start_paused: options.seek.is_some(),

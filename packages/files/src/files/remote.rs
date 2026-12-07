@@ -43,6 +43,12 @@ pub const DEFAULT_CHUNK_SIZE: u64 = 10 * 1024 * 1024;
 /// How many times in a row a stream is resumed after its upstream cut it short.
 pub const MAX_RECONNECT_ATTEMPTS: usize = 3;
 
+/// How many times one request renews a URL its upstream refused.
+///
+/// A URL resolved again and refused too is reported once more, so the source can tell
+/// that resolving it again doesn't help (`YouTube`'s possibly outdated extractor).
+pub const MAX_RENEWALS: usize = 2;
+
 /// A future resolving a source again.
 pub type RefreshFuture =
     Pin<Box<dyn Future<Output = Result<MediaStreamSource, std::io::Error>> + Send>>;
@@ -300,8 +306,8 @@ impl RemoteLocation {
     }
 
     /// Sends a `GET` for bytes `start..end` (to the end when `None`), or a `HEAD` for the
-    /// whole resource, to the current URL: renewed first when it's expiring, and once more
-    /// when the upstream refuses it.
+    /// whole resource, to the current URL: renewed first when it's expiring, and when the
+    /// upstream refuses it (up to [`MAX_RENEWALS`] times).
     ///
     /// # Errors
     ///
@@ -314,18 +320,23 @@ impl RemoteLocation {
         end: Option<u64>,
     ) -> Result<switchy_http::Response, std::io::Error> {
         self.renew_if_expiring().await;
-        let response = self.send_once(head, start, end).await?;
-        let status = u16::from(response.status());
-        if !is_refused(status) || self.refresh.is_none() {
-            return Ok(response);
+        let mut response = self.send_once(head, start, end).await?;
+        for _ in 0..MAX_RENEWALS {
+            let status = u16::from(response.status());
+            if !is_refused(status) || self.refresh.is_none() {
+                break;
+            }
+            log::debug!(
+                "RemoteLocation: {} refused with {status}; resolving it again",
+                redacted(&self.url())
+            );
+            // A URL resolved again and refused too is reported as well: a source that
+            // caches its URLs (`YouTube`) then gives up on it rather than retrying forever.
+            let source = Box::new(self.current().source);
+            self.renew(RenewReason::Refused { source, status }).await?;
+            response = self.send_once(head, start, end).await?;
         }
-        log::debug!(
-            "RemoteLocation: {} refused with {status}; resolving it again",
-            redacted(&self.url())
-        );
-        let source = Box::new(self.current().source);
-        self.renew(RenewReason::Refused { source, status }).await?;
-        self.send_once(head, start, end).await
+        Ok(response)
     }
 
     /// Sends a `GET` for bytes `start..end` (see [`Self::send`]) and checks the answer:
@@ -385,7 +396,8 @@ impl RemoteLocation {
     /// fails here rather than mid stream. A range cut short is asked for again from where
     /// it stopped (up to [`MAX_RECONNECT_ATTEMPTS`] times in a row), and every request is
     /// renewed when its URL is expiring or refused (see [`Self::send`]), so a stream
-    /// resumes at its byte offset from a URL resolved again.
+    /// resumes at its byte offset from a URL resolved again. A request that fails even so
+    /// ends the stream with its error.
     ///
     /// # Errors
     ///
@@ -527,8 +539,8 @@ impl Chunked {
         }
     }
 
-    /// Gives up on the range being read, after `cause`: it's asked for again from where it
-    /// stopped, unless that failed too often in a row.
+    /// Gives up on the range being read, cut short by `cause`: it's asked for again from
+    /// where it stopped, unless that failed too often in a row.
     fn resume_after(&mut self, cause: std::io::Error) -> Result<(), std::io::Error> {
         self.response = None;
         if self.failures >= MAX_RECONNECT_ATTEMPTS {
@@ -559,12 +571,12 @@ impl Chunked {
                         self.done = true;
                         return None;
                     }
+                    // A request that fails (the upstream refuses it even from a URL
+                    // resolved again, or can't be reached) ends the stream: asking again
+                    // would only resolve the source again and again.
                     Err(error) => {
-                        if let Err(error) = self.resume_after(error) {
-                            self.done = true;
-                            return Some(Err(error));
-                        }
-                        continue;
+                        self.done = true;
+                        return Some(Err(error));
                     }
                 }
             };
@@ -1074,9 +1086,12 @@ mod tests {
             }
             ranged(FILE, range, true)
         });
+        let renewals = Arc::new(Mutex::new(0));
         let refresher = {
             let stale = remote(&format!("{address}/a"), webm(), None);
+            let renewals = Arc::clone(&renewals);
             SourceRefresher::new(move |_| {
+                *renewals.lock().unwrap() += 1;
                 let stale = stale.clone();
                 Box::pin(async move { Ok(stale) })
             })
@@ -1090,5 +1105,7 @@ mod tests {
         let error =
             block_on(async { collect(location.open_range(0, None).await?).await }).unwrap_err();
         assert!(error.to_string().contains("403"), "{error}");
+        // The URL resolved again and refused was reported too, then given up on.
+        assert_eq!(*renewals.lock().unwrap(), MAX_RENEWALS);
     }
 }
