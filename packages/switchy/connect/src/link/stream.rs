@@ -1,0 +1,156 @@
+//! Streams as a link hands them out: the backend's, counted per route, so
+//! the link knows how many are open on each route (to drain it) and how many
+//! bytes moved and how often writers waited (to measure it).
+
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+
+use async_trait::async_trait;
+use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
+use switchy_p2p::{CloseReason, RecvStream, SendStream};
+
+use crate::backend::{BoxRecvStream, BoxSendStream};
+
+/// A route's counters.
+#[derive(Debug, Default)]
+pub struct Counters {
+    /// Bytes written by the application on the route's streams.
+    pub sent: AtomicU64,
+    /// Bytes read by the application from the route's streams.
+    pub received: AtomicU64,
+    /// Writes that had to wait (the route did not take the bytes at once):
+    /// demand the route is not keeping up with.
+    pub blocked: AtomicU64,
+    /// Streams open on it (a stream is open until both its halves are dropped).
+    pub open: AtomicUsize,
+}
+
+/// Held by both halves of a stream; the stream is open while it lives.
+struct OpenGuard(Arc<Counters>);
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A reservation of a stream slot on a route, taken before the stream is
+/// opened, so a route being drained sees the stream before it exists.
+pub struct Reservation(Option<Arc<OpenGuard>>);
+
+impl Reservation {
+    /// Reserve a slot on the route of `counters`.
+    pub fn new(counters: &Arc<Counters>) -> Self {
+        counters.open.fetch_add(1, Ordering::AcqRel);
+        Self(Some(Arc::new(OpenGuard(counters.clone()))))
+    }
+
+    /// Wrap the stream opened with this reservation.
+    pub fn wrap(
+        mut self,
+        send: BoxSendStream,
+        recv: BoxRecvStream,
+    ) -> (BoxSendStream, BoxRecvStream) {
+        let guard = self
+            .0
+            .take()
+            .unwrap_or_else(|| unreachable!("a reservation wraps once"));
+        let counters = guard.0.clone();
+        (
+            Box::pin(CountedSend {
+                inner: send,
+                counters: counters.clone(),
+                _guard: guard.clone(),
+            }),
+            Box::pin(CountedRecv {
+                inner: recv,
+                counters,
+                _guard: guard,
+            }),
+        )
+    }
+}
+
+struct CountedSend {
+    inner: BoxSendStream,
+    counters: Arc<Counters>,
+    _guard: Arc<OpenGuard>,
+}
+
+impl AsyncWrite for CountedSend {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let poll = self.inner.as_mut().poll_write(cx, buf);
+        match &poll {
+            Poll::Ready(Ok(written)) => {
+                self.counters
+                    .sent
+                    .fetch_add(*written as u64, Ordering::Relaxed);
+            }
+            Poll::Pending => {
+                self.counters.blocked.fetch_add(1, Ordering::Relaxed);
+            }
+            Poll::Ready(Err(_)) => {}
+        }
+        poll
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.inner.as_mut().poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.inner.as_mut().poll_shutdown(cx)
+    }
+}
+
+#[async_trait]
+impl SendStream for CountedSend {
+    fn finish(&mut self) -> io::Result<()> {
+        self.inner.finish()
+    }
+
+    fn reset(&mut self, code: u64) -> io::Result<()> {
+        self.inner.reset(code)
+    }
+
+    async fn stopped(&mut self) -> Result<Option<u64>, CloseReason> {
+        self.inner.stopped().await
+    }
+}
+
+struct CountedRecv {
+    inner: BoxRecvStream,
+    counters: Arc<Counters>,
+    _guard: Arc<OpenGuard>,
+}
+
+impl AsyncRead for CountedRecv {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = self.inner.as_mut().poll_read(cx, buf);
+        if matches!(poll, Poll::Ready(Ok(()))) {
+            let read = buf.filled().len().saturating_sub(before);
+            self.counters
+                .received
+                .fetch_add(read as u64, Ordering::Relaxed);
+        }
+        poll
+    }
+}
+
+impl RecvStream for CountedRecv {
+    fn stop(&mut self, code: u64) -> io::Result<()> {
+        self.inner.stop(code)
+    }
+}

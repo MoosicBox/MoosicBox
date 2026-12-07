@@ -1,0 +1,678 @@
+//! Links over the in-memory backend of [`crate::test_backend`], on the
+//! simulator's clock.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
+use switchy_async::task::spawn;
+use switchy_async::time::{Instant, sleep, timeout};
+use switchy_p2p::{CloseReason, RouteKind, SecretKey};
+
+use crate::backend::Backend;
+use crate::link::{Connector, ConnectorConfig, Link, LinkEvent, RECONNECT_WINDOW};
+use crate::policy::{Criterion, RoutePolicy};
+use crate::test_backend::{Clock, FakeBackend, FakeNet, RouteSpec};
+
+const PROTOCOL: &[u8] = b"test/1";
+
+struct Host {
+    connector: Connector,
+    backends: BTreeMap<String, Arc<FakeBackend>>,
+}
+
+impl Host {
+    fn new(
+        net: &Arc<FakeNet>,
+        name: &str,
+        backends: &[(&str, RouteSpec)],
+        policy: RoutePolicy,
+    ) -> Self {
+        let secret = SecretKey::generate();
+        let fakes: BTreeMap<String, Arc<FakeBackend>> = backends
+            .iter()
+            .map(|(backend, spec)| {
+                (
+                    (*backend).to_string(),
+                    FakeBackend::new(net, backend, name, secret.public(), spec.clone()),
+                )
+            })
+            .collect();
+        let connector = Connector::new(
+            ConnectorConfig {
+                secret,
+                protocols: vec![PROTOCOL.to_vec()],
+                policy,
+            },
+            fakes
+                .values()
+                .map(|backend| backend.clone() as Arc<dyn Backend>)
+                .collect(),
+        );
+        Self {
+            connector,
+            backends: fakes,
+        }
+    }
+
+    fn backend(&self, name: &str) -> &Arc<FakeBackend> {
+        &self.backends[name]
+    }
+}
+
+/// Two hosts with the same backends; `dialer_delays` slows the dialer's.
+fn pair(
+    backends: &[(&str, RouteSpec)],
+    policy: &RoutePolicy,
+    dialer_delays: &[(&str, u64)],
+) -> (Host, Host) {
+    let net = FakeNet::new();
+    let a = Host::new(&net, "a", backends, policy.clone());
+    let b = Host::new(&net, "b", backends, policy.clone());
+    for (backend, delay) in dialer_delays {
+        a.backend(backend).set_delay(Duration::from_millis(*delay));
+    }
+    (a, b)
+}
+
+async fn connect(a: &Host, b: &Host) -> (Link, Link) {
+    let link = a
+        .connector
+        .connect(&b.connector.addr(), PROTOCOL)
+        .await
+        .expect("connect");
+    let accepted = timeout(Duration::from_secs(5), b.connector.accept())
+        .await
+        .expect("accept in time")
+        .expect("a link");
+    (link, accepted)
+}
+
+/// Open a stream on `from`, send `message`, and read it back echoed by `to`.
+async fn round_trip(from: &Link, to: &Link, message: &[u8]) {
+    let (mut send, mut recv) = from.open_bi().await.expect("open");
+    send.write_all(message).await.expect("write");
+    send.finish().expect("finish");
+    let (mut peer_send, mut peer_recv) = timeout(Duration::from_secs(5), to.accept_bi())
+        .await
+        .expect("accept in time")
+        .expect("accept");
+    let mut received = Vec::new();
+    peer_recv
+        .read_to_end(&mut received)
+        .await
+        .expect("peer read");
+    assert_eq!(received, message);
+    peer_send.write_all(&received).await.expect("echo");
+    peer_send.finish().expect("finish echo");
+    let mut echoed = Vec::new();
+    recv.read_to_end(&mut echoed).await.expect("read echo");
+    assert_eq!(echoed, message);
+}
+
+/// The next event on `link` within `within`.
+async fn event_within(link: &Link, within: Duration) -> Option<LinkEvent> {
+    timeout(within, link.next_event())
+        .await
+        .ok()
+        .and_then(Result::ok)
+}
+
+/// The next switch on `link` within `within`, skipping other events.
+async fn switch_within(link: &Link, within: Duration) -> Option<(Option<String>, String)> {
+    let deadline = Instant::now() + within;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let LinkEvent::Switched { from, to } = event_within(link, left).await? {
+            return Some((from.map(|route| route.backend), to.backend));
+        }
+    }
+}
+
+/// Wait until `check` holds, polling each 50ms, for at most `within`.
+async fn until(within: Duration, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + within;
+    while !check() {
+        assert!(
+            Instant::now() < deadline,
+            "condition not met within {within:?}"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn current_backend(link: &Link) -> Option<String> {
+    link.routes()
+        .into_iter()
+        .find(|route| route.current)
+        .map(|route| route.backend)
+}
+
+fn latency_only() -> RoutePolicy {
+    RoutePolicy {
+        criteria: vec![Criterion::Latency { weight: 1.0 }],
+        ..RoutePolicy::default()
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn connect_and_round_trip_both_ways() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("direct", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    assert_eq!(link.peer(), b.connector.id());
+    assert_eq!(accepted.peer(), a.connector.id());
+    assert_eq!(accepted.protocol(), PROTOCOL);
+    round_trip(&link, &accepted, b"hello").await;
+    round_trip(&accepted, &link, b"and back").await;
+    assert_eq!(link.routes().len(), 1);
+    assert!(link.routes()[0].current);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn connecting_with_no_reachable_backend_fails() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("direct", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    a.backend("direct").set_fail_dials(true);
+    let error = a
+        .connector
+        .connect(&b.connector.addr(), PROTOCOL)
+        .await
+        .expect_err("no route");
+    assert!(error.message.contains("unreachable"), "{error}");
+
+    let error = a
+        .connector
+        .connect(&b.connector.addr(), b"other/1")
+        .await
+        .expect_err("dials fail first");
+    assert!(error.message.contains("unreachable"), "{error}");
+    a.backend("direct").set_fail_dials(false);
+    let error = a
+        .connector
+        .connect(&b.connector.addr(), b"other/1")
+        .await
+        .expect_err("unknown protocol");
+    assert!(error.is_no_application_protocol(), "{error:?}");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_acceptor_gets_one_link_for_two_channels() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[
+            ("relay", RouteSpec::relayed(30)),
+            ("direct", RouteSpec::direct(20)),
+        ],
+        &RoutePolicy::default(),
+        &[("direct", 100)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    until(Duration::from_secs(5), || {
+        link.routes().len() == 2 && accepted.routes().len() == 2
+    })
+    .await;
+    assert!(
+        timeout(Duration::from_secs(5), b.connector.accept())
+            .await
+            .is_err(),
+        "the second channel joined the link instead of making a new one"
+    );
+    round_trip(&link, &accepted, b"still one link").await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_better_route_takes_over_after_settling() {
+    let _clock = Clock::drive();
+    let policy = RoutePolicy::default();
+    let (a, b) = pair(
+        &[
+            ("relay", RouteSpec::relayed(20)),
+            ("direct", RouteSpec::direct(20)),
+        ],
+        &policy,
+        &[("direct", 500)],
+    );
+    let start = Instant::now();
+    let (link, accepted) = connect(&a, &b).await;
+    assert_eq!(current_backend(&link).as_deref(), Some("relay"));
+    until(Duration::from_secs(2), || link.routes().len() == 2).await;
+
+    // Better from about 0.5s, so not before it has been better for `settle`.
+    assert!(
+        switch_within(&link, policy.settle).await.is_none(),
+        "switched before settling"
+    );
+    let switched = switch_within(&link, Duration::from_secs(5))
+        .await
+        .expect("a switch");
+    assert_eq!(switched, (Some("relay".to_string()), "direct".to_string()));
+    assert!(start.elapsed() >= policy.settle);
+    assert_eq!(current_backend(&link).as_deref(), Some("direct"));
+    let switched = switch_within(&accepted, Duration::from_secs(2))
+        .await
+        .expect("the acceptor follows");
+    assert_eq!(switched.1, "direct");
+
+    // Nothing was open on the relay, so it drains and closes at once.
+    until(Duration::from_secs(5), || {
+        a.backend("relay").live_routes().is_empty()
+    })
+    .await;
+    round_trip(&link, &accepted, b"over direct").await;
+    assert_eq!(
+        a.backend("direct").routes()[0].opened(0),
+        2,
+        "the control stream and ours"
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn short_blips_do_not_cause_a_switch() {
+    let _clock = Clock::drive();
+    let policy = latency_only();
+    let (a, b) = pair(
+        &[
+            ("one", RouteSpec::direct(50)),
+            ("two", RouteSpec::direct(50)),
+        ],
+        &policy,
+        &[("two", 100)],
+    );
+    let (link, _accepted) = connect(&a, &b).await;
+    assert_eq!(current_backend(&link).as_deref(), Some("one"));
+    until(Duration::from_secs(2), || link.routes().len() == 2).await;
+    let two = a.backend("two").routes()[0].clone();
+
+    for _ in 0..3 {
+        two.set_rtt(Duration::from_millis(10));
+        sleep(policy.settle / 2).await;
+        two.set_rtt(Duration::from_millis(50));
+        sleep(policy.settle).await;
+    }
+    assert!(
+        switch_within(&link, Duration::ZERO).await.is_none(),
+        "a blip shorter than settle switched routes"
+    );
+
+    two.set_rtt(Duration::from_millis(10));
+    let switched = switch_within(&link, policy.settle + policy.interval * 3)
+        .await
+        .expect("a lasting improvement switches");
+    assert_eq!(switched.1, "two");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn an_open_stream_finishes_on_its_route_across_a_switch() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[
+            ("relay", RouteSpec::relayed(20)),
+            ("direct", RouteSpec::direct(20)),
+        ],
+        &RoutePolicy::default(),
+        &[("direct", 500)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    let (mut send, mut recv) = link.open_bi().await.unwrap();
+    send.write_all(b"before").await.unwrap();
+    let (mut peer_send, mut peer_recv) = accepted.accept_bi().await.unwrap();
+    let mut buffer = [0; 6];
+    peer_recv.read_exact(&mut buffer).await.unwrap();
+    assert_eq!(&buffer, b"before");
+
+    let switched = switch_within(&link, Duration::from_secs(10))
+        .await
+        .expect("a switch");
+    assert_eq!(switched.1, "direct");
+    sleep(Duration::from_secs(2)).await;
+    let relay = a.backend("relay").routes()[0].clone();
+    assert!(
+        !relay.is_closed(),
+        "the relay drains while a stream is open"
+    );
+    let draining: Vec<_> = link
+        .routes()
+        .into_iter()
+        .filter(|route| route.draining)
+        .collect();
+    assert_eq!(draining.len(), 1);
+    assert_eq!(draining[0].backend, "relay");
+
+    // The old stream still works both ways, on the relay.
+    send.write_all(b"after!").await.unwrap();
+    peer_recv.read_exact(&mut buffer).await.unwrap();
+    assert_eq!(&buffer, b"after!");
+    peer_send.write_all(b"reply!").await.unwrap();
+    recv.read_exact(&mut buffer).await.unwrap();
+    assert_eq!(&buffer, b"reply!");
+
+    // New streams take the direct route.
+    round_trip(&link, &accepted, b"new").await;
+    assert_eq!(
+        relay.opened(0),
+        2,
+        "only the control stream and the old one"
+    );
+
+    send.finish().unwrap();
+    peer_send.finish().unwrap();
+    drop((send, recv, peer_send, peer_recv));
+    match event_within(&link, Duration::from_secs(5))
+        .await
+        .expect("the relay closes")
+    {
+        LinkEvent::RouteClosed { route, .. } => assert_eq!(route.backend, "relay"),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(relay.is_closed());
+    round_trip(&link, &accepted, b"after drain").await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_throttled_route_is_abandoned() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[
+            ("fast", RouteSpec::direct(20)),
+            ("spare", RouteSpec::direct(30)),
+        ],
+        &RoutePolicy::default(),
+        &[("spare", 100)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    assert_eq!(current_backend(&link).as_deref(), Some("fast"));
+    until(Duration::from_secs(2), || link.routes().len() == 2).await;
+    sleep(Duration::from_secs(5)).await;
+    assert!(
+        switch_within(&link, Duration::ZERO).await.is_none(),
+        "no reason to switch yet"
+    );
+
+    // The current route gets rate limited while queueing delay builds.
+    let fast = a.backend("fast").routes()[0].clone();
+    fast.set_cap(Some(100_000));
+    fast.set_rtt(Duration::from_millis(120));
+    let (mut send, _recv) = link.open_bi().await.unwrap();
+    let writer = spawn(async move {
+        let chunk = vec![7; 16 * 1024];
+        while send.write_all(&chunk).await.is_ok() {}
+    });
+    let (_peer_send, mut peer_recv) = accepted.accept_bi().await.unwrap();
+    let reader = spawn(async move {
+        let mut buffer = vec![0; 64 * 1024];
+        while peer_recv.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+    });
+
+    let switched = switch_within(&link, Duration::from_secs(15))
+        .await
+        .expect("leaves the throttled route");
+    assert_eq!(switched, (Some("fast".to_string()), "spare".to_string()));
+    let fast_report = link
+        .routes()
+        .into_iter()
+        .find(|route| route.backend == "fast")
+        .expect("still draining its stream");
+    assert!(fast_report.throttled);
+    assert!(
+        fast_report
+            .throughput
+            .is_some_and(|throughput| (80_000..=120_000).contains(&throughput)),
+        "{fast_report:?}"
+    );
+    writer.abort();
+    reader.abort();
+}
+
+#[test_log::test(switchy_async::test)]
+async fn losing_the_current_route_fails_over_at_once() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[
+            ("one", RouteSpec::direct(20)),
+            ("two", RouteSpec::relayed(40)),
+        ],
+        &RoutePolicy::default(),
+        &[("two", 100)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    until(Duration::from_secs(2), || {
+        link.routes().len() == 2 && accepted.routes().len() == 2
+    })
+    .await;
+    a.backend("one").routes()[0].fail();
+
+    let LinkEvent::RouteClosed { route, reason } = event_within(&link, Duration::from_millis(100))
+        .await
+        .expect("route closed")
+    else {
+        panic!("expected the route to close first");
+    };
+    assert_eq!(route.backend, "one");
+    assert_eq!(reason, CloseReason::TimedOut);
+    let switched = switch_within(&link, Duration::from_millis(100))
+        .await
+        .expect("fails over without settling");
+    assert_eq!(switched, (Some("one".to_string()), "two".to_string()));
+    round_trip(&link, &accepted, b"via two").await;
+    round_trip(&accepted, &link, b"and back via two").await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_lost_link_redials() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("one", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    a.backend("one").routes()[0].fail();
+    let switched = switch_within(&link, Duration::from_secs(5))
+        .await
+        .expect("a new route");
+    assert_eq!(switched, (None, "one".to_string()));
+    assert_eq!(a.backend("one").live_routes().len(), 1);
+    round_trip(&link, &accepted, b"back").await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_link_closes_when_nothing_comes_back() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("one", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    a.backend("one").set_fail_dials(true);
+    let start = Instant::now();
+    a.backend("one").routes()[0].fail();
+
+    let reason = timeout(RECONNECT_WINDOW * 2, link.closed())
+        .await
+        .expect("closes in bounded time");
+    assert_eq!(reason, CloseReason::TimedOut);
+    assert!(start.elapsed() >= RECONNECT_WINDOW);
+    let mut events = Vec::new();
+    while let Ok(event) = link.next_event().await {
+        events.push(event);
+    }
+    assert!(
+        matches!(events.first(), Some(LinkEvent::RouteClosed { .. })),
+        "{events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(LinkEvent::Closed { .. })),
+        "{events:?}"
+    );
+    assert!(link.open_bi().await.is_err());
+    timeout(RECONNECT_WINDOW * 2, accepted.closed())
+        .await
+        .expect("the acceptor gives up too");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn closing_a_link_closes_the_peer_side() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[("one", RouteSpec::direct(20))],
+        &RoutePolicy::default(),
+        &[],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    link.close(7, b"bye");
+    let reason = timeout(Duration::from_secs(1), accepted.closed())
+        .await
+        .expect("closes at once");
+    assert_eq!(
+        reason,
+        CloseReason::ApplicationClosed {
+            code: 7,
+            reason: b"bye".to_vec()
+        }
+    );
+    assert_eq!(link.closed().await, CloseReason::LocallyClosed);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn prefer_outranks_direct_when_weighted_so() {
+    let _clock = Clock::drive();
+    let policy = RoutePolicy {
+        criteria: vec![
+            Criterion::Prefer {
+                order: vec!["tunnel".to_string()],
+                weight: 2.0,
+            },
+            Criterion::Direct { weight: 1.0 },
+        ],
+        ..RoutePolicy::default()
+    };
+    let tunnel = RouteSpec {
+        kind: RouteKind::Relayed {
+            relay: "https://tunnel.test".to_string(),
+        },
+        ..RouteSpec::direct(20)
+    };
+    let (a, b) = pair(
+        &[("direct", RouteSpec::direct(20)), ("tunnel", tunnel)],
+        &policy,
+        &[("tunnel", 100)],
+    );
+    let (link, _accepted) = connect(&a, &b).await;
+    assert_eq!(current_backend(&link).as_deref(), Some("direct"));
+    let switched = switch_within(&link, Duration::from_secs(10))
+        .await
+        .expect("a switch");
+    assert_eq!(switched.1, "tunnel");
+
+    // And with Direct weighted above Prefer, the direct route stays.
+    let policy = RoutePolicy {
+        criteria: vec![
+            Criterion::Prefer {
+                order: vec!["tunnel".to_string()],
+                weight: 1.0,
+            },
+            Criterion::Direct { weight: 2.0 },
+        ],
+        ..RoutePolicy::default()
+    };
+    let tunnel = RouteSpec {
+        kind: RouteKind::Relayed {
+            relay: "https://tunnel.test".to_string(),
+        },
+        ..RouteSpec::direct(20)
+    };
+    let (a, b) = pair(
+        &[("direct", RouteSpec::direct(20)), ("tunnel", tunnel)],
+        &policy,
+        &[("tunnel", 100)],
+    );
+    let (link, _accepted) = connect(&a, &b).await;
+    assert!(
+        switch_within(&link, Duration::from_secs(10))
+            .await
+            .is_none()
+    );
+    assert_eq!(current_backend(&link).as_deref(), Some("direct"));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn datagrams_go_on_the_current_route() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[
+            ("one", RouteSpec::direct(20)),
+            ("two", RouteSpec::relayed(40)),
+        ],
+        &RoutePolicy::default(),
+        &[("two", 100)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    until(Duration::from_secs(2), || {
+        link.routes().len() == 2 && accepted.routes().len() == 2
+    })
+    .await;
+    assert_eq!(link.max_datagram_size(), Some(1200));
+    link.send_datagram(b"one".to_vec()).unwrap();
+    assert_eq!(accepted.read_datagram().await.unwrap(), b"one");
+    let one = a.backend("one").routes()[0].clone();
+    let two = a.backend("two").routes()[0].clone();
+    assert_eq!((one.datagrams_sent(0), two.datagrams_sent(0)), (1, 0));
+
+    one.fail();
+    switch_within(&link, Duration::from_secs(1))
+        .await
+        .expect("failover");
+    link.send_datagram(b"two".to_vec()).unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(1), accepted.read_datagram())
+            .await
+            .unwrap()
+            .unwrap(),
+        b"two"
+    );
+    assert_eq!(two.datagrams_sent(0), 1);
+
+    // The acceptor answers on its current route (it followed the failover).
+    accepted.send_datagram(b"back".to_vec()).unwrap();
+    let back = link.read_datagram().await;
+    assert_eq!(
+        back,
+        Ok(b"back".to_vec()),
+        "{:?} {:?}",
+        link.routes(),
+        accepted.routes()
+    );
+    assert_eq!(two.datagrams_sent(1), 1);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_connector_reports_every_backend_and_closes_everything() {
+    let _clock = Clock::drive();
+    let (a, b) = pair(
+        &[
+            ("one", RouteSpec::direct(20)),
+            ("two", RouteSpec::relayed(40)),
+        ],
+        &RoutePolicy::default(),
+        &[],
+    );
+    assert_eq!(a.connector.addr().hints.len(), 2);
+    let (link, accepted) = connect(&a, &b).await;
+    a.connector.close().await;
+    assert_eq!(link.closed().await, CloseReason::LocallyClosed);
+    timeout(Duration::from_secs(1), accepted.closed())
+        .await
+        .expect("the peer sees the close");
+    assert!(a.connector.accept().await.is_none());
+}

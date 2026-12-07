@@ -44,12 +44,21 @@ snow = { workspace = true, features = [
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
+# Tests run on the simulator: links measure and switch routes on a clock the
+# tests drive. Real-time tests (`#[switchy_async::test(real_time)]`) still wait
+# on the real clock.
 switchy_async = { workspace = true, features = [
+    "io",
     "macros",
-    "rt-multi-thread",
-    "tokio",
+    "simulator",
+    "sync",
+    "time",
 ] }
-switchy_time = { workspace = true }
+switchy_network = { workspace = true }
+switchy_p2p = { workspace = true, features = ["simulator", "test-utils"] }
+switchy_tcp = { workspace = true, features = ["simulator"] }
+switchy_time = { workspace = true, features = ["simulator"] }
+test-log = { workspace = true }
 
 [features]
 default = []
@@ -71,3 +80,4 @@ simulator = [
 tcp = ["dep:switchy_tcp", "switchy_tcp/tokio"]
 # In-memory pipes for tests (`switchy_connect::testing`).
 test-utils = []
+tokio      = ["switchy_async/tokio"]
