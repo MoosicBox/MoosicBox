@@ -48,9 +48,15 @@ fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
     );
     let upcoming = session
         .playlist
-        .tracks
+        .items
         .iter()
         .skip(usize::from(session.position.unwrap_or(0)))
+        .collect::<Vec<_>>();
+    // Videos render once the UI shows items through `Playable` (spec/media Phase 7)
+    let preview = upcoming
+        .iter()
+        .filter_map(|item| item.as_track())
+        .take(PREVIEW_TRACKS)
         .collect::<Vec<_>>();
 
     container! {
@@ -102,7 +108,7 @@ fn session_card(host: &str, session: &ApiSession, current: bool) -> Containers {
             }
             (session_schedules(session))
             div { (queued_tracks_label(upcoming.len())) }
-            @for track in upcoming.iter().take(PREVIEW_TRACKS) {
+            @for track in &preview {
                 div direction=row gap=10 align-items=center {
                     @let album_page_url = crate::albums::album_page_url(
                         &track.album_id.to_string(),

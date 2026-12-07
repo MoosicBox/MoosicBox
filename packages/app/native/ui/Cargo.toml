@@ -32,6 +32,7 @@ moosicbox_backup_models = { workspace = true }
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_downloader = { workspace = true, features = ["api"] }
 moosicbox_library_models = { workspace = true, features = ["api"] }
+moosicbox_media_models = { workspace = true }
 moosicbox_menu_models = { workspace = true, features = ["api"] }
 moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true, features = ["api"] }
@@ -62,6 +63,7 @@ fail-on-warnings = [
     "moosicbox_date_utils/fail-on-warnings",
     "moosicbox_downloader/fail-on-warnings",
     "moosicbox_library_models/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
     "moosicbox_menu_models/fail-on-warnings",
     "moosicbox_music_api_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
@@ -124,4 +126,5 @@ opus = [
 [dev-dependencies]
 # Headless egui layout snapshots of the real views (tests/egui_layout.rs).
 hyperchad_renderer_egui = { workspace = true, features = ["feedback", "x11"] }
+moosicbox_video_models  = { workspace = true }
 test-log                = { workspace = true }

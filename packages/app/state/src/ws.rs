@@ -432,6 +432,7 @@ impl AppState {
                                         volume: None,
                                         playlist: None,
                                         quality: None,
+                                        media_quality: None,
                                         repeat: None,
                                         shuffle: None,
                                         buffering: None,
@@ -514,6 +515,7 @@ impl AppState {
                                     volume: None,
                                     playlist: None,
                                     quality: None,
+                                    media_quality: None,
                                     repeat: None,
                                     shuffle: None,
                                     buffering: None,
@@ -673,7 +675,10 @@ impl AppState {
                 session.position.replace(position);
             }
             if let Some(playlist) = update.playlist.clone() {
-                session.playlist.tracks = playlist.tracks;
+                session.playlist.items = playlist.items;
+            }
+            if let Some(media_quality) = update.media_quality {
+                session.media_quality = media_quality;
             }
             if let Some(repeat) = update.repeat {
                 session.repeat = repeat;
@@ -855,7 +860,8 @@ impl AppState {
                     update.volume,
                     update
                         .playlist
-                        .map(|x| x.tracks.into_iter().map(Into::into).collect()),
+                        .map(|x| moosicbox_player::queue_tracks(update.session_id, x.items))
+                        .transpose()?,
                     update.quality,
                     Some(update.session_id),
                     Some(update.profile.clone()),
@@ -902,10 +908,11 @@ mod tests {
             playback_target: None,
             playlist: ApiSessionPlaylist {
                 session_playlist_id: 1,
-                tracks: vec![],
+                items: vec![],
             },
             repeat: moosicbox_session::models::RepeatMode::Off,
             shuffle: moosicbox_session::models::Shuffle::Off,
+            media_quality: moosicbox_music_api::models::MediaQualityRequest::default(),
             schedules: vec![],
             schedule_runs: vec![],
         }
@@ -926,6 +933,7 @@ mod tests {
             volume: None,
             playlist: None,
             quality: None,
+            media_quality: None,
             repeat: None,
             shuffle: None,
             buffering: None,
@@ -1279,12 +1287,12 @@ mod tests {
         let track = moosicbox_music_models::api::ApiTrack::default();
         update.playlist = Some(ApiUpdateSessionPlaylist {
             session_playlist_id: 1,
-            tracks: vec![track.clone()],
+            items: vec![track.clone().into()],
         });
         state.apply_session_update(&update).await;
 
         let sessions = state.current_sessions.read().await;
-        assert_eq!(sessions[0].playlist.tracks.len(), 1);
+        assert_eq!(sessions[0].playlist.items.len(), 1);
         drop(sessions);
     }
 

@@ -565,7 +565,7 @@ pub fn album_page_tracks_table_body_from_state(
     liked: &LikedTracks,
 ) -> Containers {
     if let Some(playback) = &state.player.playback {
-        let track: Option<&ApiTrack> = playback.tracks.get(playback.position as usize);
+        let track: Option<&ApiTrack> = playback.current_track();
 
         if let Some(track) = track {
             return album_page_tracks_table_body(version, Some(&track.track_id), liked);

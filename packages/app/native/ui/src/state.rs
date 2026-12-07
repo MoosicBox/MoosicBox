@@ -7,6 +7,7 @@
 
 use moosicbox_app_models::Connection;
 pub use moosicbox_app_models::ConnectionStatus;
+use moosicbox_media_models::ApiMediaItem;
 use moosicbox_music_models::api::ApiTrack;
 use moosicbox_session_models::RepeatMode;
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,8 @@ pub struct PlaybackState {
     pub seek: f64,
     /// The current volume level (0.0 to 1.0).
     pub volume: f64,
-    /// The list of tracks in the current playlist.
-    pub tracks: Vec<ApiTrack>,
+    /// The items (tracks and videos) in the session's queue.
+    pub items: Vec<ApiMediaItem>,
     /// How the session repeats.
     pub repeat: RepeatMode,
     /// Whether the session shuffles its upcoming tracks.
@@ -36,6 +37,21 @@ pub struct PlaybackState {
     /// loading, or playback ran out of audio.
     #[serde(default)]
     pub buffering: bool,
+}
+
+impl PlaybackState {
+    /// The item at the current position, if there is one.
+    #[must_use]
+    pub fn current_item(&self) -> Option<&ApiMediaItem> {
+        self.items.get(usize::from(self.position))
+    }
+
+    /// The current item if it is a track. Until the UI renders items through
+    /// `Playable` (spec/media Phase 7), a playing video shows as nothing playing.
+    #[must_use]
+    pub fn current_track(&self) -> Option<&ApiTrack> {
+        self.current_item().and_then(ApiMediaItem::as_track)
+    }
 }
 
 /// Represents the state of the music player.

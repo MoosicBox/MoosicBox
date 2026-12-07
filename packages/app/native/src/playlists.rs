@@ -9,8 +9,9 @@
 
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_native_ui::{TrackList, dialog_slot, playlists as ui, toast};
+use moosicbox_media_models::{ApiMediaItem, MediaKind};
 use moosicbox_music_models::{ApiSource, api::ApiTrack};
-use moosicbox_playlist_models::{AddPlaylistTracks, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
+use moosicbox_playlist_models::{AddPlaylistItems, ApiPlaylist, CreatePlaylist, UpdatePlaylist};
 use serde::Deserialize;
 use switchy::http::models::Method;
 
@@ -51,9 +52,9 @@ pub async fn playlists_route(req: RouteRequest) -> Result<Option<Content>, Route
             let state = convert_state(&STATE).await;
             if req.query.contains_key("playlistId") {
                 let id = playlist_id(&req)?;
-                let (playlist, tracks) = fetch_playlist(&host, id).await?;
+                let (playlist, items) = fetch_playlist(&host, id).await?;
                 titled(
-                    ui::playlist_page(&state, &host, &playlist, &tracks),
+                    ui::playlist_page(&state, &host, &playlist, &items),
                     &playlist.name,
                 )
                 .into()
@@ -67,12 +68,12 @@ pub async fn playlists_route(req: RouteRequest) -> Result<Option<Content>, Route
         }
         Method::Post => {
             let NameForm { name } = req.parse_form()?;
-            let tracks = selected_tracks(&req).await?;
-            let count = tracks.len();
+            let items = selected_items(&req).await?;
+            let count = items.len();
             let playlist: ApiPlaylist = server_json(
                 CLIENT
                     .post(&format!("{host}/playlist/playlists"))
-                    .json(&CreatePlaylist { name, tracks }),
+                    .json(&CreatePlaylist { name, items }),
             )
             .await?;
 
@@ -132,13 +133,13 @@ pub async fn playlist_tracks_route(req: RouteRequest) -> Result<Content, RouteEr
 
     match req.method {
         Method::Post => {
-            let tracks = selected_tracks(&req).await?;
-            let count = tracks.len();
+            let items = selected_items(&req).await?;
+            let count = items.len();
             let playlist: ApiPlaylist = server_json(
                 CLIENT
-                    .post(&format!("{host}/playlist/playlist-tracks"))
+                    .post(&format!("{host}/playlist/playlist-items"))
                     .query_param("playlistId", &id.to_string())
-                    .json(&AddPlaylistTracks { tracks }),
+                    .json(&AddPlaylistItems { items }),
             )
             .await?;
 
@@ -152,14 +153,14 @@ pub async fn playlist_tracks_route(req: RouteRequest) -> Result<Content, RouteEr
                 .parse::<usize>()?;
             server_ok(
                 CLIENT
-                    .delete(&format!("{host}/playlist/playlist-tracks"))
+                    .delete(&format!("{host}/playlist/playlist-items"))
                     .query_param("playlistId", &id.to_string())
                     .query_param("position", &position.to_string()),
             )
             .await?;
 
-            let (playlist, tracks) = fetch_playlist(&host, id).await?;
-            Ok(fragments(ui::playlist_content(&host, &playlist, &tracks)))
+            let (playlist, items) = fetch_playlist(&host, id).await?;
+            Ok(fragments(ui::playlist_content(&host, &playlist, &items)))
         }
         _ => Err(RouteError::UnsupportedMethod),
     }
@@ -181,15 +182,15 @@ pub async fn move_track(
     let host = server_host().await?;
     server_ok(
         CLIENT
-            .post(&format!("{host}/playlist/playlist-tracks/move"))
+            .post(&format!("{host}/playlist/playlist-items/move"))
             .query_param("playlistId", &id.to_string())
             .query_param("from", &from.to_string())
             .query_param("to", &to.to_string()),
     )
     .await?;
 
-    let (playlist, tracks) = fetch_playlist(&host, id).await?;
-    Ok(ui::playlist_content(&host, &playlist, &tracks))
+    let (playlist, items) = fetch_playlist(&host, id).await?;
+    Ok(ui::playlist_content(&host, &playlist, &items))
 }
 
 /// Handles opening the dialog that adds the tracks named by the query to a
@@ -249,23 +250,22 @@ pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError
     let track = match req.method {
         Method::Get => {
             let state = convert_state(&STATE).await;
-            let tracks = fetch_liked(&host).await?;
-            return Ok(titled(
-                ui::liked_tracks_page(&state, &host, &tracks),
-                "Liked Tracks",
-            )
-            .into());
+            let items = fetch_liked(&host).await?;
+            return Ok(titled(ui::liked_tracks_page(&state, &host, &items), "Liked Tracks").into());
         }
         Method::Post => {
-            let track = selected_tracks(&req)
+            let track = selected_items(&req)
                 .await?
                 .into_iter()
-                .next()
+                .find_map(|item| match item {
+                    ApiMediaItem::Track(track) => Some(track),
+                    ApiMediaItem::Video(_) => None,
+                })
                 .ok_or_else(|| RouteError::RouteFailed("No such track".into()))?;
             server_ok(
                 CLIENT
-                    .post(&format!("{host}/playlist/liked-tracks"))
-                    .json(&track),
+                    .post(&format!("{host}/playlist/liked-items"))
+                    .json(&ApiMediaItem::Track(track.clone())),
             )
             .await?;
             track
@@ -280,8 +280,9 @@ pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError
             let track_id = query("trackId")?;
             server_ok(
                 CLIENT
-                    .delete(&format!("{host}/playlist/liked-tracks"))
-                    .query_param("trackId", track_id)
+                    .delete(&format!("{host}/playlist/liked-items"))
+                    .query_param("type", MediaKind::Track.as_ref())
+                    .query_param("id", track_id)
                     .query_param("source", source.as_ref()),
             )
             .await?;
@@ -295,8 +296,8 @@ pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError
     };
 
     if req.query.get("from").is_some_and(|from| from == "liked") {
-        let tracks = fetch_liked(&host).await?;
-        return Ok(fragments(ui::liked_tracks_content(&host, &tracks)));
+        let items = fetch_liked(&host).await?;
+        return Ok(fragments(ui::liked_tracks_content(&host, &items)));
     }
 
     Ok(fragments(ui::like_button(
@@ -312,22 +313,22 @@ pub async fn liked_tracks_route(req: RouteRequest) -> Result<Content, RouteError
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn fetch_liked_tracks() -> Result<ui::LikedTracks, RouteError> {
+pub async fn fetch_liked_items() -> Result<ui::LikedTracks, RouteError> {
     let host = server_host().await?;
     Ok(ui::LikedTracks::new(&fetch_liked(&host).await?))
 }
 
-/// Fetches the tracks of `list`.
+/// Fetches the items of `list`.
 ///
 /// # Errors
 ///
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn fetch_track_list(list: TrackList) -> Result<Vec<ApiTrack>, RouteError> {
+pub async fn fetch_track_list(list: TrackList) -> Result<Vec<ApiMediaItem>, RouteError> {
     let host = server_host().await?;
     match list {
-        TrackList::Playlist { id } => fetch_tracks(&host, id).await,
+        TrackList::Playlist { id } => fetch_items(&host, id).await,
         TrackList::Liked => fetch_liked(&host).await,
     }
 }
@@ -354,13 +355,13 @@ fn has_selection(req: &RouteRequest) -> bool {
     req.query.contains_key("queue") || req.query.contains_key("source")
 }
 
-/// The tracks the query names, or none.
-async fn selected_tracks(req: &RouteRequest) -> Result<Vec<ApiTrack>, RouteError> {
+/// The items the query names, or none.
+async fn selected_items(req: &RouteRequest) -> Result<Vec<ApiMediaItem>, RouteError> {
     if req.query.get("queue").is_some_and(|queue| queue == "true") {
         return Ok(STATE
             .get_current_session()
             .await
-            .map(|session| session.playlist.tracks)
+            .map(|session| session.playlist.items)
             .unwrap_or_default());
     }
 
@@ -401,7 +402,10 @@ async fn fetch_playlists(host: &str) -> Result<Vec<ApiPlaylist>, RouteError> {
     server_json(CLIENT.get(&format!("{host}/playlist/playlists"))).await
 }
 
-async fn fetch_playlist(host: &str, id: u64) -> Result<(ApiPlaylist, Vec<ApiTrack>), RouteError> {
+async fn fetch_playlist(
+    host: &str,
+    id: u64,
+) -> Result<(ApiPlaylist, Vec<ApiMediaItem>), RouteError> {
     let playlist = server_json(
         CLIENT
             .get(&format!("{host}/playlist/playlist"))
@@ -409,17 +413,17 @@ async fn fetch_playlist(host: &str, id: u64) -> Result<(ApiPlaylist, Vec<ApiTrac
     )
     .await?;
 
-    Ok((playlist, fetch_tracks(host, id).await?))
+    Ok((playlist, fetch_items(host, id).await?))
 }
 
-async fn fetch_liked(host: &str) -> Result<Vec<ApiTrack>, RouteError> {
-    server_json(CLIENT.get(&format!("{host}/playlist/liked-tracks"))).await
+async fn fetch_liked(host: &str) -> Result<Vec<ApiMediaItem>, RouteError> {
+    server_json(CLIENT.get(&format!("{host}/playlist/liked-items"))).await
 }
 
-async fn fetch_tracks(host: &str, id: u64) -> Result<Vec<ApiTrack>, RouteError> {
+async fn fetch_items(host: &str, id: u64) -> Result<Vec<ApiMediaItem>, RouteError> {
     server_json(
         CLIENT
-            .get(&format!("{host}/playlist/playlist-tracks"))
+            .get(&format!("{host}/playlist/playlist-items"))
             .query_param("playlistId", &id.to_string()),
     )
     .await

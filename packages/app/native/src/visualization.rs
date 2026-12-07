@@ -588,7 +588,8 @@ pub async fn check_visualization_update() {
     let session = STATE.get_current_session_ref().await;
     if let Some(session) = session {
         if let Some(position) = session.position
-            && let Some(track) = session.playlist.tracks.get(position as usize)
+            && let Some(track) = session.playlist.items.get(position as usize)
+            && let Some(track) = track.as_track()
         {
             let track_id = track.track_id.clone();
             let duration = track.duration;

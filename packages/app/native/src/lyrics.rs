@@ -35,8 +35,7 @@ static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 
 /// The track playing in `state`.
 fn current_track(state: &State) -> Option<&ApiTrack> {
-    let playback = state.player.playback.as_ref()?;
-    playback.tracks.get(usize::from(playback.position))
+    state.player.playback.as_ref()?.current_track()
 }
 
 /// Identifies `track` across sources.
@@ -183,7 +182,7 @@ mod tests {
                     position: 0,
                     seek,
                     volume: 1.0,
-                    tracks: vec![track(track_id)],
+                    items: vec![track(track_id).into()],
                     repeat: RepeatMode::Off,
                     shuffle: false,
                     buffering: false,

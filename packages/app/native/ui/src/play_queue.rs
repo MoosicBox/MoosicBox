@@ -150,20 +150,29 @@ pub fn play_queue(state: &State) -> Containers {
 
 /// Renders the play queue panel's tracks: played history, the current
 /// track and the upcoming ones.
+///
+/// Only tracks have rows until the queue renders items through `Playable`
+/// (spec/media Phase 7); every item keeps its position.
 #[must_use]
 pub fn play_queue_content(state: &State) -> Containers {
     let (queue, current) = state
         .player
         .playback
         .as_ref()
-        .map_or((&[][..], 0), |x| (x.tracks.as_slice(), x.position));
+        .map_or((&[][..], 0), |x| (x.items.as_slice(), x.position));
 
-    let positioned = || (0..).zip(queue);
+    let positioned = || {
+        (0..)
+            .zip(queue)
+            .filter_map(|(position, item)| Some((position, item.as_track()?)))
+    };
     let history = positioned().take_while(|(position, _)| *position < current);
     let mut upcoming = positioned()
         .skip_while(|(position, _)| *position <= current)
         .peekable();
-    let current_track = queue.get(usize::from(current));
+    let current_track = queue
+        .get(usize::from(current))
+        .and_then(|item| item.as_track());
     let last = u16::try_from(queue.len().saturating_sub(1)).unwrap_or(u16::MAX);
 
     container! {
@@ -276,7 +285,7 @@ mod tests {
                     position: 1,
                     seek: 0.0,
                     volume: 1.0,
-                    tracks: vec![ApiTrack::default(); 4],
+                    items: vec![ApiTrack::default().into(); 4],
                     repeat: moosicbox_session_models::RepeatMode::default(),
                     shuffle: false,
                     buffering: false,

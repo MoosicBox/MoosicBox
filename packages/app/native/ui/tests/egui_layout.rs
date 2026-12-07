@@ -148,7 +148,12 @@ fn state(playing: bool) -> State {
                 position: 1,
                 seek: 1.25,
                 volume: 0.8,
-                tracks: library.versions[0].tracks.clone(),
+                items: library.versions[0]
+                    .tracks
+                    .iter()
+                    .cloned()
+                    .map(Into::into)
+                    .collect(),
                 repeat: RepeatMode::default(),
                 shuffle: false,
                 buffering: false,
@@ -221,7 +226,7 @@ fn views() -> Vec<(&'static str, Container)> {
             &library.album,
             &library.versions,
             library.versions.first(),
-            &LikedTracks::new(&library.versions[0].tracks[..1]),
+            &LikedTracks::new(&[library.versions[0].tracks[0].clone().into()]),
         ),
     ));
 

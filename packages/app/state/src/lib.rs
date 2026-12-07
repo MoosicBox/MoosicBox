@@ -2492,7 +2492,7 @@ impl AppState {
                 if update.playlist.is_none() {
                     update.playlist = Some(ApiUpdateSessionPlaylist {
                         session_playlist_id: session.playlist.session_playlist_id,
-                        tracks: session.playlist.tracks,
+                        items: session.playlist.items,
                     });
                 }
             }
@@ -3097,10 +3097,10 @@ impl AppState {
         let live = current_session.as_ref().is_some_and(|s| s.playing);
         let track_summary = current_session.as_ref().and_then(|s| {
             let pos = usize::from(s.position.unwrap_or(0));
-            s.playlist
-                .tracks
-                .get(pos)
-                .map(|t| format!("{} — {}", t.title, t.artist))
+            s.playlist.items.get(pos).map(|item| {
+                use moosicbox_music_api::models::Playable as _;
+                format!("{} — {}", item.title(), item.subtitle().unwrap_or_default())
+            })
         });
         moosicbox_audio_pipeline_models::SignalPath {
             live,
@@ -3184,10 +3184,11 @@ mod tests {
             playback_target: None,
             playlist: ApiSessionPlaylist {
                 session_playlist_id: 1,
-                tracks: vec![],
+                items: vec![],
             },
             repeat: moosicbox_session::models::RepeatMode::Off,
             shuffle: moosicbox_session::models::Shuffle::Off,
+            media_quality: moosicbox_music_api::models::MediaQualityRequest::default(),
             schedules: vec![],
             schedule_runs: vec![],
         }

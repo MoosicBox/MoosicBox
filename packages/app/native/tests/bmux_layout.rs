@@ -255,7 +255,7 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
                 repeat: moosicbox_session_models::RepeatMode::Off,
                 shuffle: false,
                 buffering: false,
-                tracks: (0_u64..40)
+                items: (0_u64..40)
                     .map(|index| moosicbox_music_models::api::ApiTrack {
                         track_id: index.into(),
                         album_id: index.into(),
@@ -266,6 +266,7 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
                         duration: 240.0,
                         ..Default::default()
                     })
+                    .map(moosicbox_media_models::ApiMediaItem::from)
                     .collect(),
             }),
         },
@@ -846,6 +847,7 @@ fn populated_session_partials_preserve_production_shell() {
             duration: 240.0,
             ..Default::default()
         })
+        .map(moosicbox_media_models::ApiMediaItem::from)
         .collect();
     let mut state = State {
         connection: Some(moosicbox_app_models::Connection {
@@ -866,7 +868,7 @@ fn populated_session_partials_preserve_production_shell() {
                 position,
                 seek: 42.0,
                 volume: 0.7,
-                tracks: tracks.clone(),
+                items: tracks.clone(),
                 repeat: moosicbox_session_models::RepeatMode::Off,
                 shuffle: false,
                 buffering: false,
@@ -883,10 +885,11 @@ fn populated_session_partials_preserve_production_shell() {
             playback_target: None,
             playlist: ApiSessionPlaylist {
                 session_playlist_id: 1,
-                tracks: tracks.clone(),
+                items: tracks.clone(),
             },
             repeat: moosicbox_session_models::RepeatMode::Off,
             shuffle: moosicbox_session_models::Shuffle::Off,
+            media_quality: moosicbox_media_models::MediaQualityRequest::default(),
             schedules: vec![],
             schedule_runs: vec![],
         };
@@ -1215,6 +1218,7 @@ fn now_playing_follows_session_updates_and_fits_the_terminal() {
             duration: 240.0,
             ..Default::default()
         })
+        .map(moosicbox_media_models::ApiMediaItem::from)
         .collect();
     let mut state = State {
         connection: Some(moosicbox_app_models::Connection {
@@ -1230,7 +1234,7 @@ fn now_playing_follows_session_updates_and_fits_the_terminal() {
                 position: 1,
                 seek: 10.0,
                 volume: 0.7,
-                tracks: tracks.clone(),
+                items: tracks.clone(),
                 repeat: moosicbox_session_models::RepeatMode::Off,
                 shuffle: false,
                 buffering: false,
@@ -1258,10 +1262,11 @@ fn now_playing_follows_session_updates_and_fits_the_terminal() {
         playback_target: None,
         playlist: ApiSessionPlaylist {
             session_playlist_id: 1,
-            tracks,
+            items: tracks,
         },
         repeat: moosicbox_session_models::RepeatMode::Off,
         shuffle: moosicbox_session_models::Shuffle::Off,
+        media_quality: moosicbox_media_models::MediaQualityRequest::default(),
         schedules: vec![],
         schedule_runs: vec![],
     };

@@ -154,9 +154,9 @@ async fn update_player_plugin_playlist(session: ApiSession) {
             playlist: Some(app_tauri_plugin_player::Playlist {
                 tracks: session
                     .playlist
-                    .tracks
+                    .items
                     .into_iter()
-                    .map(|x| convert_track(x, &url, &query))
+                    .map(|x| convert_item(x, &url, &query))
                     .collect::<Vec<_>>(),
             }),
         }) {
@@ -265,9 +265,9 @@ async fn propagate_state_to_plugin(update: ApiUpdateSession) {
                 .as_ref()
                 .map(|x| app_tauri_plugin_player::Playlist {
                     tracks: x
-                        .tracks
+                        .items
                         .iter()
-                        .map(|x| convert_track(x.clone(), &url, &query))
+                        .map(|x| convert_item(x.clone(), &url, &query))
                         .collect::<Vec<_>>(),
                 }),
         }) {
@@ -291,6 +291,29 @@ fn album_cover_url(album_id: &str, source: &ApiSource, url: &str, query: &str) -
 /// expected by the Tauri player plugin, including generating album cover URLs
 /// when available.
 #[must_use]
+/// The player plugin's (the OS media session's) entry for a queued item: a track
+/// with its album cover, or a video with its channel as the artist and its
+/// thumbnail as the cover.
+fn convert_item(
+    item: moosicbox_media_models::ApiMediaItem,
+    url: &str,
+    query: &str,
+) -> app_tauri_plugin_player::Track {
+    match item {
+        moosicbox_media_models::ApiMediaItem::Track(track) => convert_track(track, url, query),
+        moosicbox_media_models::ApiMediaItem::Video(video) => app_tauri_plugin_player::Track {
+            id: video.video_id.to_string(),
+            number: 0,
+            album_cover: video.thumbnail().map(|thumbnail| thumbnail.url.clone()),
+            artist: video.channel_name().unwrap_or_default().to_string(),
+            title: video.title,
+            album: String::new(),
+            artist_cover: None,
+            duration: video.duration,
+        },
+    }
+}
+
 fn convert_track(track: ApiTrack, url: &str, query: &str) -> app_tauri_plugin_player::Track {
     let api_source = track.api_source;
 
@@ -346,9 +369,9 @@ async fn handle_media_event(
         let duration = session.as_ref().and_then(|session| {
             session
                 .playlist
-                .tracks
+                .items
                 .get(usize::from(session.position.unwrap_or(0)))
-                .map(|track| track.duration)
+                .map(moosicbox_media_models::Playable::duration)
         });
         if let Some(duration) = duration.filter(|duration| *duration > 0.0) {
             #[allow(clippy::cast_possible_truncation)]

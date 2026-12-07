@@ -929,7 +929,7 @@ fn player_current_album_from_state(state: &State, size: u16) -> Containers {
     if let Some(connection) = &state.connection
         && let Some(playback) = &state.player.playback
     {
-        let track: Option<&ApiTrack> = playback.tracks.get(playback.position as usize);
+        let track: Option<&ApiTrack> = playback.current_track();
 
         if let Some(track) = track {
             return player_current_album(&connection.api_url, track, size);
@@ -962,7 +962,7 @@ fn player_current_progress(progress: f64, duration: f64, loading: bool) -> Conta
 #[must_use]
 pub fn player_current_progress_from_state(state: &State) -> Containers {
     if let Some(playback) = &state.player.playback {
-        let track: Option<&ApiTrack> = playback.tracks.get(playback.position as usize);
+        let track: Option<&ApiTrack> = playback.current_track();
 
         if let Some(track) = track {
             return player_current_progress(playback.seek, track.duration, is_loading(state));
@@ -990,8 +990,9 @@ pub fn session_updated(
         log::debug!("session_updated: position or playlist updated");
         let track: Option<&ApiTrack> = session
             .playlist
-            .tracks
-            .get(session.position.unwrap_or(0) as usize);
+            .items
+            .get(session.position.unwrap_or(0) as usize)
+            .and_then(|item| item.as_track());
 
         if let Some(connection) = &state.connection
             && let Some(track) = track
@@ -1013,8 +1014,9 @@ pub fn session_updated(
     if update.seek.is_some() || update.playing.is_some() || update.buffering.is_some() {
         let track: Option<&ApiTrack> = session
             .playlist
-            .tracks
-            .get(session.position.unwrap_or(0) as usize);
+            .items
+            .get(session.position.unwrap_or(0) as usize)
+            .and_then(|item| item.as_track());
 
         if let Some(track) = track {
             log::debug!("session_updated: rendering current progress");

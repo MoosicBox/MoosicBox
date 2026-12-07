@@ -77,7 +77,7 @@ pub fn now_playing_track(state: &State) -> Containers {
         .player
         .playback
         .as_ref()
-        .and_then(|playback| playback.tracks.get(usize::from(playback.position)));
+        .and_then(crate::state::PlaybackState::current_track);
     let host = state.connection.as_ref().map(|x| x.api_url.as_str());
 
     if let (Some(host), Some(track)) = (host, track) {
@@ -174,7 +174,11 @@ mod tests {
                     position,
                     seek: 12.0,
                     volume: 1.0,
-                    tracks: vec![track("First"), track("Second"), track("Third")],
+                    items: vec![
+                        track("First").into(),
+                        track("Second").into(),
+                        track("Third").into(),
+                    ],
                     repeat: RepeatMode::Off,
                     shuffle: false,
                     buffering,

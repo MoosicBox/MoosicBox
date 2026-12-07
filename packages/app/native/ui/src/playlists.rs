@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use hyperchad::template::{Containers, container};
+use moosicbox_media_models::{ApiMediaItem, Playable};
 use moosicbox_music_models::api::ApiTrack;
 use moosicbox_playlist_models::ApiPlaylist;
 
@@ -86,7 +87,7 @@ fn playlist_row(playlist: &ApiPlaylist) -> Containers {
             anchor href=(playlist_url(playlist.id)) flex=1 gap=3 {
                 div { (playlist.name) }
                 div color=#888 {
-                    (tracks_summary(playlist.track_count as usize, playlist.duration))
+                    (tracks_summary(playlist.item_count as usize, playlist.duration))
                 }
             }
         }
@@ -99,15 +100,15 @@ pub fn playlist_page(
     state: &State,
     host: &str,
     playlist: &ApiPlaylist,
-    tracks: &[ApiTrack],
+    items: &[ApiMediaItem],
 ) -> Containers {
-    page(state, &playlist_content(host, playlist, tracks))
+    page(state, &playlist_content(host, playlist, items))
 }
 
 /// Renders a playlist: its name, which edits in place, its actions, and its
 /// tracks.
 #[must_use]
-pub fn playlist_content(host: &str, playlist: &ApiPlaylist, tracks: &[ApiTrack]) -> Containers {
+pub fn playlist_content(host: &str, playlist: &ApiPlaylist, items: &[ApiMediaItem]) -> Containers {
     let url = playlist_url(playlist.id);
     let confirm_delete =
         confirm_delete_url(&format!("Delete the playlist \"{}\"?", playlist.name), &url);
@@ -115,7 +116,7 @@ pub fn playlist_content(host: &str, playlist: &ApiPlaylist, tracks: &[ApiTrack])
     track_list(
         host,
         TrackList::Playlist { id: playlist.id },
-        tracks,
+        items,
         &container! {
             (back_link("/playlists", "Playlists"))
             input
@@ -139,17 +140,17 @@ pub fn playlist_content(host: &str, playlist: &ApiPlaylist, tracks: &[ApiTrack])
 
 /// Renders the liked tracks page.
 #[must_use]
-pub fn liked_tracks_page(state: &State, host: &str, tracks: &[ApiTrack]) -> Containers {
-    page(state, &liked_tracks_content(host, tracks))
+pub fn liked_tracks_page(state: &State, host: &str, items: &[ApiMediaItem]) -> Containers {
+    page(state, &liked_tracks_content(host, items))
 }
 
 /// Renders the liked tracks, most recently liked first.
 #[must_use]
-pub fn liked_tracks_content(host: &str, tracks: &[ApiTrack]) -> Containers {
+pub fn liked_tracks_content(host: &str, items: &[ApiMediaItem]) -> Containers {
     track_list(
         host,
         TrackList::Liked,
-        tracks,
+        items,
         &container! { h1 { "Liked Tracks" } },
         &container! {},
         "Tracks you like show up here. Like one with its heart on an album's page.",
@@ -157,24 +158,32 @@ pub fn liked_tracks_content(host: &str, tracks: &[ApiTrack]) -> Containers {
     )
 }
 
-/// Renders a page of tracks from `list`: the `header`, a summary, buttons to
+/// Renders a page of items from `list`: the `header`, a summary, buttons to
 /// play and queue them followed by `button`, and the tracks, each removed
-/// by a `DELETE` to its `remove_url`.
+/// by a `DELETE` to its `remove_url` (by its position among all the items).
+///
+/// Only tracks have rows until the list renders items through `Playable`
+/// (spec/media Phase 7); videos count in the summary and keep their positions.
 fn track_list(
     host: &str,
     list: TrackList,
-    tracks: &[ApiTrack],
+    items: &[ApiMediaItem],
     header: &Containers,
     button: &Containers,
     empty: &str,
     remove_url: impl Fn(usize, &ApiTrack) -> String,
 ) -> Containers {
-    let duration = tracks.iter().map(|track| track.duration).sum();
+    let duration = items.iter().map(Playable::duration).sum();
+    let tracks = items
+        .iter()
+        .enumerate()
+        .filter_map(|(position, item)| Some((position, item.as_track()?)))
+        .collect::<Vec<_>>();
 
     container! {
         div id=(PLAYLISTS_ID) padding-x=30 padding-y=15 gap=15 {
             (header)
-            div color=#aaa { (tracks_summary(tracks.len(), duration)) }
+            div color=#aaa { (tracks_summary(items.len(), duration)) }
             div direction=row gap=8 {
                 (action_button(
                     "Play",
@@ -193,12 +202,12 @@ fn track_list(
                 ))
                 (button)
             }
-            @if tracks.is_empty() {
+            @if items.is_empty() {
                 div color=#888 { (empty) }
             }
             div gap=5 {
-                @for (position, track) in tracks.iter().enumerate() {
-                    @let row = track_row(host, list, position, tracks.len(), track, &remove_url(position, track));
+                @for (position, track) in tracks {
+                    @let row = track_row(host, list, position, items.len(), track, &remove_url(position, track));
                     @if let TrackList::Playlist { id } = list {
                         (draggable(
                             &playlist_track_id(position),
@@ -295,10 +304,16 @@ fn track_row(
 pub struct LikedTracks(BTreeSet<(String, String)>);
 
 impl LikedTracks {
-    /// The set of the liked `tracks`.
+    /// The set of the liked tracks among the liked `items`.
     #[must_use]
-    pub fn new(tracks: &[ApiTrack]) -> Self {
-        Self(tracks.iter().map(Self::key).collect())
+    pub fn new(items: &[ApiMediaItem]) -> Self {
+        Self(
+            items
+                .iter()
+                .filter_map(ApiMediaItem::as_track)
+                .map(Self::key)
+                .collect(),
+        )
     }
 
     /// Whether `track` is liked.
@@ -370,7 +385,7 @@ pub fn add_to_playlist_dialog(playlists: &[ApiPlaylist], tracks: &str) -> Contai
                 {
                     div flex=1 { (playlist.name) }
                     div color=#888 {
-                        (tracks_summary(playlist.track_count as usize, playlist.duration))
+                        (tracks_summary(playlist.item_count as usize, playlist.duration))
                     }
                 }
             }
@@ -424,17 +439,20 @@ mod tests {
         ApiPlaylist {
             id: 7,
             name: "Road trip".into(),
-            track_count: 2,
+            item_count: 2,
             duration: 150.0,
         }
     }
 
     #[test_log::test]
     fn test_playlist_tracks_remove_by_position() {
-        let tracks = [1, 2].map(|id| ApiTrack {
-            track_id: Id::Number(id),
-            title: format!("Track {id}"),
-            ..ApiTrack::default()
+        let tracks = [1, 2].map(|id| {
+            ApiTrack {
+                track_id: Id::Number(id),
+                title: format!("Track {id}"),
+                ..ApiTrack::default()
+            }
+            .into()
         });
         let html = render(&playlist_content("http://host", &playlist(), &tracks));
 
@@ -444,10 +462,41 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_playlist_tracks_drag_and_move_within_the_playlist() {
-        let tracks = [1, 2, 3].map(|id| ApiTrack {
-            track_id: Id::Number(id),
+    fn test_a_video_keeps_its_position_without_a_row() {
+        let video = moosicbox_video_models::api::ApiVideo {
+            video_id: Id::String("v".into()),
+            title: "A video".into(),
+            duration: 50.0,
+            ..Default::default()
+        };
+        let track = ApiTrack {
+            track_id: Id::Number(1),
+            title: "Track 1".into(),
+            duration: 100.0,
             ..ApiTrack::default()
+        };
+        let html = render(&playlist_content(
+            "http://host",
+            &playlist(),
+            &[video.into(), track.into()],
+        ));
+
+        // The track is the second item, and both count
+        assert!(html.contains("Track 1"));
+        assert!(!html.contains("A video"));
+        assert!(html.contains("/playlists/tracks?playlistId=7&amp;position=1"));
+        assert!(!html.contains("/playlists/tracks?playlistId=7&amp;position=0"));
+        assert!(html.contains("2 tracks"));
+    }
+
+    #[test_log::test]
+    fn test_playlist_tracks_drag_and_move_within_the_playlist() {
+        let tracks = [1, 2, 3].map(|id| {
+            ApiTrack {
+                track_id: Id::Number(id),
+                ..ApiTrack::default()
+            }
+            .into()
         });
         let html = render(&playlist_content("http://host", &playlist(), &tracks));
 
@@ -468,7 +517,7 @@ mod tests {
         };
         let html = render(&liked_tracks_content(
             "http://host",
-            &[track.clone(), track],
+            &[track.clone().into(), track.into()],
         ));
 
         assert!(!html.contains(&playlist_track_id(0)));
@@ -488,7 +537,14 @@ mod tests {
         assert!(liked.contains("hx-delete=\"/liked-tracks?source=Library&amp;trackId=5\""));
         assert!(liked.contains("heart-filled-white.svg"));
         assert!(unliked.contains("hx-post=\"/liked-tracks?source=Library&amp;trackId=5\""));
-        assert!(LikedTracks::new(std::slice::from_ref(&track)).contains(&track));
+        assert!(LikedTracks::new(&[track.clone().into()]).contains(&track));
+        // A liked video isn't a liked track
+        let video = moosicbox_video_models::api::ApiVideo {
+            video_id: Id::Number(5),
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..Default::default()
+        };
+        assert!(!LikedTracks::new(&[video.into()]).contains(&track));
         assert!(!LikedTracks::default().contains(&track));
     }
 
@@ -500,7 +556,7 @@ mod tests {
             api_source: moosicbox_music_models::ApiSource::library(),
             ..ApiTrack::default()
         };
-        let html = render(&liked_tracks_content("http://host", &[track]));
+        let html = render(&liked_tracks_content("http://host", &[track.into()]));
 
         assert!(html.contains("Liked Tracks") && html.contains("Liked"));
         assert!(html.contains("/liked-tracks?source=Library&amp;trackId=5&amp;from=liked"));

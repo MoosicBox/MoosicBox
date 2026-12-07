@@ -219,9 +219,10 @@ pub async fn set_current_session(session: ApiSession) {
         volume: session.volume,
         playlist: Some(ApiUpdateSessionPlaylist {
             session_playlist_id: session.playlist.session_playlist_id,
-            tracks: session.playlist.tracks.clone(),
+            items: session.playlist.items.clone(),
         }),
         quality: None,
+        media_quality: Some(session.media_quality),
         repeat: Some(session.repeat),
         shuffle: Some(session.shuffle.clone()),
         buffering: None,
@@ -286,8 +287,9 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
         log::debug!("handle_session_update: position or playlist updated");
         let track: Option<&ApiTrack> = session
             .playlist
-            .tracks
-            .get(session.position.unwrap_or(0) as usize);
+            .items
+            .get(session.position.unwrap_or(0) as usize)
+            .and_then(|item| item.as_track());
 
         if let Some(track) = track {
             if let Err(e) = renderer
@@ -418,10 +420,14 @@ mod tests {
             playback_target: Some(PlaybackTarget::AudioZone { audio_zone_id: 1 }),
             playlist: ApiSessionPlaylist {
                 session_playlist_id: 1,
-                tracks: vec![test_track(1, "First Song"), test_track(2, "Second Song")],
+                items: vec![
+                    test_track(1, "First Song").into(),
+                    test_track(2, "Second Song").into(),
+                ],
             },
             repeat: RepeatMode::Off,
             shuffle: Shuffle::Off,
+            media_quality: moosicbox_media_models::MediaQualityRequest::default(),
             schedules: vec![],
             schedule_runs: vec![],
         }];
@@ -440,6 +446,7 @@ mod tests {
             volume: None,
             playlist: None,
             quality: None,
+            media_quality: None,
             repeat: None,
             shuffle: None,
             buffering: None,
@@ -456,9 +463,9 @@ mod tests {
         assert_eq!(
             session
                 .playlist
-                .tracks
+                .items
                 .get(session.position.unwrap() as usize)
-                .map(|t| t.title.as_str()),
+                .map(moosicbox_media_models::Playable::title),
             Some("Second Song")
         );
     }

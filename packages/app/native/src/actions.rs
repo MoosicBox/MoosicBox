@@ -14,6 +14,7 @@ use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog, m
 use moosicbox_app_state::AppStateError;
 use moosicbox_app_state::REMOTE_MEDIA_APIS;
 use moosicbox_library_models::HiddenKind;
+use moosicbox_media_models::{ApiMediaItem, Playable};
 use moosicbox_music_models::api::{ApiAlbum, ApiArtist, ApiTrack};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
@@ -232,7 +233,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 .map_err(|e| AppStateError::unknown(e.to_string()))?
                 .ok_or_else(|| AppStateError::unknown("that track no longer exists"))?
                 .into();
-            let liked = crate::playlists::fetch_liked_tracks()
+            let liked = crate::playlists::fetch_liked_items()
                 .await
                 .is_ok_and(|liked| liked.contains(&track));
             let hidden = is_hidden(HiddenKind::Track, &track.track_id, &track.api_source).await;
@@ -329,6 +330,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 volume: None,
                 playlist: None,
                 quality: None,
+                media_quality: None,
                 repeat: None,
                 shuffle: None,
                 buffering: None,
@@ -402,7 +404,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 }
                 Action::NextTrack => {
                     if let Some(position) = session.position {
-                        if usize::from(position) + 1 >= session.playlist.tracks.len() {
+                        if usize::from(position) + 1 >= session.playlist.items.len() {
                             log::debug!("handle_action: already at last track");
                             return Ok(());
                         }
@@ -463,9 +465,9 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                             let position = session.position?;
                             let duration = session
                                 .playlist
-                                .tracks
+                                .items
                                 .get(position as usize)
-                                .map(|x| x.duration)?;
+                                .map(Playable::duration)?;
                             Some((duration, session.playing, session.seek))
                         })
                     };
@@ -570,7 +572,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     } else {
                         queue::add(
                             &session.shuffle,
-                            session.playlist.tracks,
+                            session.playlist.items,
                             session.position.unwrap_or(0),
                             tracks,
                             play_next,
@@ -599,7 +601,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 Action::ToggleShuffle => {
                     let edit = queue::toggle_shuffle(
                         &session.shuffle,
-                        session.playlist.tracks,
+                        session.playlist.items,
                         session.position.unwrap_or(0),
                         &mut switchy::random::rng(),
                     );
@@ -608,15 +610,15 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 }
                 Action::ShuffleQueue => {
                     let next = usize::from(session.position.unwrap_or(0)) + 1;
-                    let mut tracks = session.playlist.tracks;
-                    if let Some(upcoming) = tracks.get_mut(next..) {
+                    let mut items = session.playlist.items;
+                    if let Some(upcoming) = items.get_mut(next..) {
                         upcoming.shuffle(&mut switchy::random::rng());
                     }
 
                     send(UpdateSession {
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
-                            tracks,
+                            items,
                         }),
                         ..base
                     })
@@ -642,7 +644,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
                     let edit = queue::add(
                         &session.shuffle,
-                        session.playlist.tracks,
+                        session.playlist.items,
                         session.position.unwrap_or(0),
                         tracks,
                         *next,
@@ -673,7 +675,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
                     let edit = queue::add(
                         &session.shuffle,
-                        session.playlist.tracks,
+                        session.playlist.items,
                         session.position.unwrap_or(0),
                         tracks,
                         *next,
@@ -693,12 +695,12 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 }
                 Action::RemoveFromQueue { position } => {
                     let current = session.position.unwrap_or(0);
-                    let mut tracks = session.playlist.tracks;
-                    if *position == current || usize::from(*position) >= tracks.len() {
+                    let mut items = session.playlist.items;
+                    if *position == current || usize::from(*position) >= items.len() {
                         log::debug!("handle_action: can't remove queue position {position}");
                         return Ok(());
                     }
-                    tracks.remove(usize::from(*position));
+                    items.remove(usize::from(*position));
 
                     send(UpdateSession {
                         position: Some(if *position < current {
@@ -708,21 +710,21 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                         }),
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
-                            tracks,
+                            items,
                         }),
                         ..base
                     })
                     .await
                 }
                 Action::MoveInQueue { from, to } => {
-                    let mut tracks = session.playlist.tracks;
+                    let mut items = session.playlist.items;
                     let (from, to) = (usize::from(*from), usize::from(*to));
-                    if from >= tracks.len() || to >= tracks.len() || from == to {
-                        log::debug!("handle_action: can't move queue track {from} to {to}");
+                    if from >= items.len() || to >= items.len() || from == to {
+                        log::debug!("handle_action: can't move queue item {from} to {to}");
                         return Ok(());
                     }
-                    let track = tracks.remove(from);
-                    tracks.insert(to, track);
+                    let item = items.remove(from);
+                    items.insert(to, item);
 
                     send(UpdateSession {
                         position: session
@@ -730,7 +732,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                             .map(|current| moved_position(current, from, to)),
                         playlist: Some(UpdateSessionPlaylist {
                             session_playlist_id: session.playlist.session_playlist_id,
-                            tracks,
+                            items,
                         }),
                         ..base
                     })
@@ -739,7 +741,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                 Action::ClearQueue => {
                     let current = session
                         .playlist
-                        .tracks
+                        .items
                         .into_iter()
                         .nth(usize::from(session.position.unwrap_or(0)));
 
@@ -784,7 +786,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     let tracks = artist_tracks(artist_id, api_source).await?;
                     let edit = queue::add(
                         &session.shuffle,
-                        session.playlist.tracks,
+                        session.playlist.items,
                         session.position.unwrap_or(0),
                         tracks,
                         *next,
@@ -850,7 +852,7 @@ async fn is_hidden(
 async fn artist_tracks(
     artist_id: &moosicbox_music_models::id::Id,
     api_source: &moosicbox_music_models::ApiSource,
-) -> Result<Vec<moosicbox_music_models::api::ApiTrack>, AppStateError> {
+) -> Result<Vec<ApiMediaItem>, AppStateError> {
     use moosicbox_music_models::AlbumType;
 
     let api = REMOTE_MEDIA_APIS
@@ -895,10 +897,8 @@ fn moved_position(current: u16, from: usize, to: usize) -> u16 {
     u16::try_from(index).unwrap_or(current)
 }
 
-/// Fetches a saved track list's tracks from the server.
-async fn track_list(
-    list: TrackList,
-) -> Result<Vec<moosicbox_music_models::api::ApiTrack>, AppStateError> {
+/// Fetches a saved track list's items from the server.
+async fn track_list(list: TrackList) -> Result<Vec<ApiMediaItem>, AppStateError> {
     crate::playlists::fetch_track_list(list)
         .await
         .map_err(|e| AppStateError::unknown(format!("couldn't load the tracks: {e}")))
@@ -1074,7 +1074,7 @@ fn with_queue(update: UpdateSession, session_playlist_id: u64, edit: QueueEdit) 
     UpdateSession {
         playlist: Some(UpdateSessionPlaylist {
             session_playlist_id,
-            tracks: edit.tracks,
+            items: edit.items,
         }),
         shuffle: edit.shuffle,
         ..update
@@ -1121,6 +1121,7 @@ async fn current_or_new_session() -> Result<moosicbox_session_models::ApiSession
                         name: "New Session".to_string(),
                         audio_zone_id,
                         playlist: moosicbox_session_models::CreateSessionPlaylist::default(),
+                        media_quality: moosicbox_media_models::MediaQualityRequest::default(),
                     },
                 }),
                 false,

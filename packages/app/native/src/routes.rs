@@ -50,7 +50,7 @@ use moosicbox_music_models::{
 use moosicbox_paging::Page;
 use moosicbox_scan_models::api::{ApiScanPath, ApiScanPathEstimate, ApiScanSettings};
 use moosicbox_session_models::{
-    ApiConnection, ApiPlayedTrack, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
+    ApiConnection, ApiPlayedItem, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
     PlaybackTarget, UpdateSession,
 };
 use moosicbox_ws::models::{
@@ -469,11 +469,12 @@ pub async fn recently_played_route(req: RouteRequest) -> Result<View, RouteError
         return Err(RouteError::RouteFailed(message.into()));
     }
 
-    let history: Vec<ApiPlayedTrack> = response.json().await?;
+    let history: Vec<ApiPlayedItem> = response.json().await?;
 
+    // Only tracks have albums
     Ok(moosicbox_app_native_ui::albums::show_played_albums(
         host,
-        history.iter().map(|played| &played.track),
+        history.iter().filter_map(|played| played.item.as_track()),
         size,
         20,
     )
@@ -827,6 +828,7 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
                 volume: None,
                 playlist: None,
                 quality: None,
+                media_quality: None,
                 repeat: None,
                 shuffle: None,
                 buffering: None,
@@ -853,6 +855,7 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
             volume: None,
             playlist: None,
             quality: None,
+            media_quality: None,
             repeat: None,
             shuffle: None,
             buffering: None,
@@ -1597,6 +1600,7 @@ pub async fn playback_sessions_route(req: RouteRequest) -> Result<Option<Content
                     name: "New Session".to_string(),
                     audio_zone_id,
                     playlist: CreateSessionPlaylist::default(),
+                    media_quality: moosicbox_media_models::MediaQualityRequest::default(),
                 },
             })
         }
@@ -1638,6 +1642,7 @@ pub async fn playback_sessions_route(req: RouteRequest) -> Result<Option<Content
                     volume: None,
                     playlist: None,
                     quality: None,
+                    media_quality: None,
                     repeat: None,
                     shuffle: None,
                     buffering: None,
@@ -1877,7 +1882,7 @@ pub async fn albums_route(req: RouteRequest) -> Result<View, RouteError> {
 
             log::debug!("versions: {versions:?}");
 
-            let liked = crate::playlists::fetch_liked_tracks()
+            let liked = crate::playlists::fetch_liked_items()
                 .await
                 .unwrap_or_else(|e| {
                     log::warn!("Couldn't load the liked tracks: {e:?}");
