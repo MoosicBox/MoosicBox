@@ -860,7 +860,11 @@ Recorded in `architecture.md` ("Notes on the types"):
       `a_changed_queue_is_reported_as_its_items`,
       `a_video_and_a_track_with_its_id_are_different_entries`,
       `a_video_is_streamed_from_the_servers_media_route`, and the
-      `test_get_media_url_*` URL tests), `packages/player/src/session.rs`
+      `test_get_media_url_*` URL tests), `packages/player/src/api.rs`
+      (`media_items`: `get_media_items` in the order listed for tracks and
+      videos, 404 for an item the source lacks, 400 for unparsable ids, an
+      unmatched range, a source without an API for the kind, or an unknown
+      source), `packages/player/src/session.rs`
       (`only_a_local_track_plays_from_its_file`,
       `only_tracks_of_one_album_are_kept_gapless`,
       `a_video_source_passed_through_is_probed_as_its_container`), and
@@ -934,9 +938,11 @@ Recorded in `architecture.md` ("Notes on the types"):
       thumbnail's URL, or the album cover from the serving server with the
       same profile); `served_format` takes the catalog `StreamFormat`
       (a passed-through source is its container's type, e.g.
-      `audio/webm`); `renderer_quality` transcodes to FLAC a source that
-      may hold video (a video, whose format the source picks, or one with
-      a video stream) so a renderer is never handed a video container.
+      `audio/webm`); `renderer_quality` transcodes to FLAC an item that
+      may hold video (a video, whose format the source picks, unless its
+      catalog says it's audio only, or anything with a video stream) so a
+      renderer is never handed a video container; a track whose format its
+      catalog doesn't know (Tidal's, Qobuz's) passes through as before.
       `packages/switchy/upnp/src/lib.rs`: `DidlItem` and `didl_metadata`
       (`set_av_transport_uri` takes a `&DidlItem`). The tunnel sender serves
       `files/media/info` as `MediaInfo`, built from `Playable`. Tests:
@@ -986,9 +992,11 @@ Recorded in `architecture.md` ("Notes on the types"):
   passthrough stream before opening it, so containers whose index is at the
   end (MP4, YouTube's AAC) can be read; transcodes and time seeks stay
   unsized.
-- **UPnP renderers get audio.** An item whose catalog doesn't describe an
-  audio-only source (any video) is transcoded to FLAC for renderers; a
-  track keeps the session's `PlaybackQuality`.
+- **UPnP renderers get audio.** A video whose catalog doesn't describe an
+  audio-only source, or any item whose catalog lists a video stream, is
+  transcoded to FLAC for renderers; a track keeps the session's
+  `PlaybackQuality`, even when its catalog has no format (Tidal and Qobuz
+  tracks, which were briefly transcoded too until the Phase 6 review).
 - **The player API was renamed with the files routes**: `/player/play/media`
   (`type`, `ids`, `source`, `quality`) replaces `/play/track` and
   `/play/tracks` (no in-repo client used them); `/update-playback` takes
