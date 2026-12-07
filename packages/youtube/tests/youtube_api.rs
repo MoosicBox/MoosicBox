@@ -831,6 +831,23 @@ async fn browser_cookies_are_only_set_from_the_servers_machine() {
         let (status, body) = setup.call(&state, put("firefox", peer)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     }
+    // Relayed from another machine by the tunnel or a reverse proxy on the
+    // server's machine: refused too
+    for (name, value) in [
+        ("user-agent", "MOOSICBOX_TUNNEL"),
+        ("moosicbox-internal-auth", "secret"),
+        ("x-forwarded-for", "192.168.1.20"),
+        ("x-real-ip", "192.168.1.20"),
+        ("forwarded", "for=192.168.1.20"),
+    ] {
+        let (status, body) = setup
+            .call(
+                &state,
+                put("firefox", Some(local)).insert_header((name, value)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
+    }
 
     // Unsupported, or not readable
     let (status, body) = setup.call(&state, put("netscape", Some(local))).await;

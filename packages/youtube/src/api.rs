@@ -638,23 +638,55 @@ pub async fn sync_account(
     Ok(profile_video_api(state, profile)?.sync_account().await?)
 }
 
+/// The `User-Agent` the `MoosicBox` tunnel sends the requests it relays
+/// (from the server's own machine, so their peer is a loopback address).
+pub const TUNNEL_USER_AGENT: &str = "MOOSICBOX_TUNNEL";
+
+/// The header the `MoosicBox` tunnel and the server's own clients
+/// authenticate relayed requests with (`moosicbox_auth::INTERNAL_AUTH_HEADER`).
+pub const INTERNAL_AUTH_HEADER: &str = "moosicbox-internal-auth";
+
+/// The headers a reverse proxy puts on the requests it relays.
+const FORWARDED_HEADERS: [&str; 3] = ["forwarded", "x-forwarded-for", "x-real-ip"];
+
 /// Whether a request came from the server's own machine.
 ///
-/// It did when its peer is a loopback address. Behind a reverse proxy on the
-/// same machine every request looks local; such a server should not expose
-/// browser cookies.
+/// It did when its peer is a loopback address and it wasn't relayed: the
+/// `MoosicBox` tunnel (its `User-Agent`, or the internal auth header) and
+/// reverse proxies (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`) connect from
+/// the server's machine on behalf of others. A reverse proxy that adds none
+/// of those headers makes every request look local; such a server should
+/// not expose browser cookies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalRequest(pub bool);
+
+impl LocalRequest {
+    /// Whether `req` came from the server's own machine.
+    #[must_use]
+    pub fn of(req: &HttpRequest) -> Self {
+        let headers = req.headers();
+        let relayed = headers.contains_key(INTERNAL_AUTH_HEADER)
+            || FORWARDED_HEADERS
+                .iter()
+                .any(|name| headers.contains_key(*name))
+            || headers
+                .get_all(actix_web::http::header::USER_AGENT)
+                .any(|agent| agent.as_bytes() == TUNNEL_USER_AGENT.as_bytes());
+        Self(
+            !relayed
+                && req
+                    .peer_addr()
+                    .is_some_and(|address| address.ip().is_loopback()),
+        )
+    }
+}
 
 impl actix_web::FromRequest for LocalRequest {
     type Error = actix_web::Error;
     type Future = std::future::Ready<Result<Self, actix_web::Error>>;
 
     fn from_request(req: &HttpRequest, _: &mut actix_web::dev::Payload) -> Self::Future {
-        std::future::ready(Ok(Self(
-            req.peer_addr()
-                .is_some_and(|address| address.ip().is_loopback()),
-        )))
+        std::future::ready(Ok(Self::of(req)))
     }
 }
 
