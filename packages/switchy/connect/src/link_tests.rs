@@ -19,15 +19,15 @@ use crate::link::{
 use crate::policy::{Criterion, RoutePolicy};
 use crate::test_backend::{Clock, FakeBackend, FakeNet, RouteSpec};
 
-const PROTOCOL: &[u8] = b"test/1";
+pub const PROTOCOL: &[u8] = b"test/1";
 
-struct Host {
-    connector: Connector,
+pub struct Host {
+    pub connector: Connector,
     backends: BTreeMap<String, Arc<FakeBackend>>,
 }
 
 impl Host {
-    fn new(
+    pub fn new(
         net: &Arc<FakeNet>,
         name: &str,
         backends: &[(&str, RouteSpec)],
@@ -60,13 +60,13 @@ impl Host {
         }
     }
 
-    fn backend(&self, name: &str) -> &Arc<FakeBackend> {
+    pub fn backend(&self, name: &str) -> &Arc<FakeBackend> {
         &self.backends[name]
     }
 }
 
 /// Two hosts with the same backends; `dialer_delays` slows the dialer's.
-fn pair(
+pub fn pair(
     backends: &[(&str, RouteSpec)],
     policy: &RoutePolicy,
     dialer_delays: &[(&str, u64)],
@@ -80,7 +80,7 @@ fn pair(
     (a, b)
 }
 
-async fn connect(a: &Host, b: &Host) -> (Link, Link) {
+pub async fn connect(a: &Host, b: &Host) -> (Link, Link) {
     let link = a
         .connector
         .connect(&b.connector.addr(), PROTOCOL)
@@ -94,7 +94,7 @@ async fn connect(a: &Host, b: &Host) -> (Link, Link) {
 }
 
 /// Open a stream on `from`, send `message`, and read it back echoed by `to`.
-async fn round_trip(from: &Link, to: &Link, message: &[u8]) {
+pub async fn round_trip(from: &Link, to: &Link, message: &[u8]) {
     let (mut send, mut recv) = from.open_bi().await.expect("open");
     send.write_all(message).await.expect("write");
     send.finish().expect("finish");
@@ -135,7 +135,7 @@ async fn switch_within(link: &Link, within: Duration) -> Option<(Option<String>,
 }
 
 /// Wait until `check` holds, polling each 50ms, for at most `within`.
-async fn until(within: Duration, mut check: impl FnMut() -> bool) {
+pub async fn until(within: Duration, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + within;
     while !check() {
         assert!(
@@ -796,6 +796,16 @@ async fn new_links_beyond_the_backlog_are_refused_as_busy() {
         .await
         .unwrap_err();
     assert!(busy.to_string().contains("too many"), "{busy}");
+    // The acceptor recorded why.
+    until(Duration::from_secs(1), || {
+        b.connector.observer().history().iter().any(|record| {
+            matches!(
+                &record.event,
+                crate::ConnectorEvent::InboundFailed { reason, .. } if reason.starts_with("busy")
+            )
+        })
+    })
+    .await;
     // Taking one makes room.
     let _taken = b.connector.accept().await.expect("a waiting link");
     a.connector

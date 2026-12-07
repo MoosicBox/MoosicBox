@@ -547,6 +547,21 @@ impl Connector {
     }
 }
 
+/// Write a hello for an unknown link (generation 0) on `send`, as a peer's
+/// channel would.
+#[cfg(test)]
+pub(crate) async fn wire_hello_for_tests(send: &mut BoxSendStream, may_create: bool) {
+    Control::Hello {
+        version: VERSION,
+        link: [9; 16],
+        generation: 0,
+        may_create,
+    }
+    .write(send)
+    .await
+    .expect("write a hello");
+}
+
 /// What an accepted channel's hello said, with its control stream.
 struct Hello {
     send: BoxSendStream,

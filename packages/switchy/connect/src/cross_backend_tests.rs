@@ -16,10 +16,14 @@ use crate::link::{Connector, ConnectorConfig, Link, LinkRoute};
 use crate::p2p::P2pBackend;
 use crate::policy::RoutePolicy;
 
-const PROTOCOL: &[u8] = b"cross/1";
+pub const PROTOCOL: &[u8] = b"cross/1";
 
 /// A host's connector, made from `backends` sharing `secret`.
-fn connector(secret: SecretKey, policy: RoutePolicy, backends: Vec<Arc<dyn Backend>>) -> Connector {
+pub fn connector(
+    secret: SecretKey,
+    policy: RoutePolicy,
+    backends: Vec<Arc<dyn Backend>>,
+) -> Connector {
     Connector::new(
         ConnectorConfig {
             secret,
@@ -31,7 +35,7 @@ fn connector(secret: SecretKey, policy: RoutePolicy, backends: Vec<Arc<dyn Backe
 }
 
 /// A simulated `switchy_p2p` endpoint on `node`, registered with `relay`.
-async fn sim_endpoint(node: &str, secret: &SecretKey, relay: Option<&str>) -> SimEndpoint {
+pub async fn sim_endpoint(node: &str, secret: &SecretKey, relay: Option<&str>) -> SimEndpoint {
     let endpoint = EndpointConfig::new(secret.clone()).with_protocols(vec![PROTOCOL.to_vec()]);
     let mut config = SimEndpointConfig::new(node, endpoint).with_datagrams(true);
     if let Some(relay) = relay {
@@ -44,11 +48,11 @@ async fn sim_endpoint(node: &str, secret: &SecretKey, relay: Option<&str>) -> Si
     endpoint
 }
 
-fn p2p_backend(endpoint: SimEndpoint) -> Arc<dyn Backend> {
+pub fn p2p_backend(endpoint: SimEndpoint) -> Arc<dyn Backend> {
     Arc::new(P2pBackend::new(endpoint))
 }
 
-async fn connect(a: &Connector, b: &Connector) -> (Link, Link) {
+pub async fn connect(a: &Connector, b: &Connector) -> (Link, Link) {
     let link = timeout(Duration::from_secs(20), a.connect(&b.addr(), PROTOCOL))
         .await
         .expect("connect in time")
@@ -63,7 +67,7 @@ async fn connect(a: &Connector, b: &Connector) -> (Link, Link) {
 }
 
 /// Open a stream on `from`, send `message`, and read it back echoed by `to`.
-async fn round_trip(from: &Link, to: &Link, message: &[u8]) {
+pub async fn round_trip(from: &Link, to: &Link, message: &[u8]) {
     let (mut send, mut recv) = from.open_bi().await.expect("open");
     send.write_all(message).await.expect("write");
     send.finish().expect("finish");
@@ -84,7 +88,7 @@ async fn round_trip(from: &Link, to: &Link, message: &[u8]) {
     assert_eq!(echoed, message);
 }
 
-fn current(link: &Link) -> LinkRoute {
+pub fn current(link: &Link) -> LinkRoute {
     link.routes()
         .into_iter()
         .find(|route| route.current)
@@ -92,7 +96,7 @@ fn current(link: &Link) -> LinkRoute {
 }
 
 /// Wait until `check` holds, polling each 50ms, for at most `within`.
-async fn until(what: &str, within: Duration, mut check: impl FnMut() -> bool) {
+pub async fn until(what: &str, within: Duration, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + within;
     while !check() {
         assert!(Instant::now() < deadline, "{what}: not within {within:?}");
@@ -373,7 +377,7 @@ fn a_stalled_inbound_handshake_holds_up_nobody_else() {
 }
 
 #[cfg(feature = "tcp")]
-mod tcp {
+pub mod tcp {
     use std::net::SocketAddr;
 
     use async_trait::async_trait;
@@ -392,13 +396,13 @@ mod tcp {
     /// so its links can be slowed and partitioned apart from the other
     /// backends' (simulated TCP takes its node from the code that binds or
     /// connects).
-    struct NodeTcp {
+    pub struct NodeTcp {
         node: String,
         inner: TcpBackend,
     }
 
     impl NodeTcp {
-        async fn bind(node: &str) -> Arc<dyn Backend> {
+        pub async fn bind(node: &str) -> Arc<dyn Backend> {
             let addr: SocketAddr = "127.0.0.1:0".parse().expect("an address");
             let inner = switchy_network::in_node(node, TcpBackend::bind(addr))
                 .await
@@ -422,6 +426,18 @@ mod tcp {
 
         fn local_hints(&self) -> Vec<AddrHint> {
             self.inner.local_hints()
+        }
+
+        fn reachability(&self, addr: &PeerAddr) -> Result<Vec<AddrHint>, String> {
+            self.inner.reachability(addr)
+        }
+
+        fn observer(&self) -> Option<switchy_p2p::Observer<switchy_p2p::EndpointEvent>> {
+            self.inner.observer()
+        }
+
+        fn report(&self) -> crate::observe::BackendReport {
+            self.inner.report()
         }
 
         async fn dial(
