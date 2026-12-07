@@ -289,10 +289,33 @@ pub async fn transcode_to(
     let handle = builder.start(sink)?;
     if let Some(seek) = options.seek {
         // Paused, so nothing was decoded before the seek lands.
-        handle.seek(seek).await?;
+        let landed = handle.seek(seek).await?;
+        // A stream of known length lands at its end for a start past it (a playing
+        // pipeline carries on from there); a transcode that would start there is refused.
+        if landed.as_duration() + SEEK_TOLERANCE < seek {
+            handle.stop().await;
+            return Err(past_the_end(seek, landed.as_duration()));
+        }
         handle.resume();
     }
     Ok(track_bytes(stream, handle, source, format))
+}
+
+/// How far before a requested start a seek may land and still be there (a frame's
+/// rounding).
+const SEEK_TOLERANCE: Duration = Duration::from_millis(1);
+
+/// The error for a transcode asked to start at `seek`, past the end of a source `len`
+/// long.
+fn past_the_end(seek: Duration, len: Duration) -> PipelineError {
+    PipelineError::new(
+        ErrorKind::Seek,
+        format!(
+            "the start {:.3} s is past the end ({:.3} s)",
+            seek.as_secs_f64(),
+            len.as_secs_f64()
+        ),
+    )
 }
 
 /// Wraps a pipeline's byte stream as [`TrackBytes`] of unknown size.

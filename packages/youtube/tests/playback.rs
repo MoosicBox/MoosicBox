@@ -11,7 +11,9 @@
 //!   offset from the new URL; a `403` after that fresh extraction ends the
 //!   stream and reports a possibly outdated extractor.
 //! * A transcode is the requested format (as a UPnP renderer asks for it), and
-//!   a time seek starts on the exact frame, in Opus/WebM and AAC/MP4 alike.
+//!   a time seek starts on the exact frame, in Opus/WebM and AAC/MP4 alike. A
+//!   start past the end is refused when the container states its length, and
+//!   is the (empty) end of the stream when it doesn't.
 
 mod common;
 
@@ -738,9 +740,25 @@ async fn a_time_seek_starts_on_the_exact_frame() {
     let app = app!();
 
     // 4 s at 48 kHz (Opus) and 44.1 kHz (AAC).
-    for (id, format_id, file, frames_in_full, seek_frames) in [
-        ("opus251seek", "251", opus(), OPUS_FRAMES, 192_000),
-        ("aac140seeks", "140", aac(), AAC_FRAMES, 176_400),
+    for (id, format_id, file, frames_in_full, seek_frames, past_the_end) in [
+        // The WebM doesn't state its length: a start past it is the end.
+        (
+            "opus251seek",
+            "251",
+            opus(),
+            OPUS_FRAMES,
+            192_000,
+            StatusCode::OK,
+        ),
+        // The MP4 does: a transcode can't start past it.
+        (
+            "aac140seeks",
+            "140",
+            aac(),
+            AAC_FRAMES,
+            176_400,
+            StatusCode::RANGE_NOT_SATISFIABLE,
+        ),
     ] {
         profile.script(id, format_id, vec![(file, None)], true);
 
@@ -757,9 +775,9 @@ async fn a_time_seek_starts_on_the_exact_frame() {
             "{id}"
         );
 
-        // Past the end: the stream ends there, rather than failing.
+        // Past the end: never a broken stream.
         let past = get!(app, profile, uri(id, "&format=FLAC&seek=600"));
-        assert_eq!(past.status, StatusCode::OK, "{id}");
+        assert_eq!(past.status, past_the_end, "{id}");
         assert!(past.body.is_ok(), "{id}: {:?}", past.body);
 
         assert_bounded(&GOOGLEVIDEO.ranges(&path(id, 1)));
