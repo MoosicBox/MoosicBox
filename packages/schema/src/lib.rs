@@ -1255,9 +1255,323 @@ mod video_library_fixtures {
     }
 }
 
+/// The Phase 0 legacy rows (`packages/media/models/tests/fixtures/db`) for the media items
+/// migration's tests, on sqlite and `PostgreSQL` alike: queues, playlists, likes, and play
+/// history stored as untagged `ApiTrack` JSON become tagged `ApiMediaItem` rows.
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod media_items_fixtures {
+    use moosicbox_media_models::{ApiMediaItem, MediaRef};
+    use moosicbox_music_models::{ApiSource, api::ApiTrack};
+    use pretty_assertions::assert_eq;
+    use serde_json::{Map, Value, json};
+    use switchy_database::{Database, DatabaseValue, query::SortDirection};
+
+    pub const MIGRATION: &str = "2026-12-06-150000_store_media_items";
+    pub const QUALITY_MIGRATION: &str = "2026-12-06-150100_add_media_quality_to_sessions";
+    pub const PREVIOUS_MIGRATION: &str = "2026-12-06-140000_create_video_library";
+
+    /// The legacy tables, their fixture files, and the tables they become.
+    pub const TABLES: [(&str, &str); 4] = [
+        ("session_playlist_tracks", "session_playlist_items"),
+        ("playlist_tracks", "playlist_items"),
+        ("liked_tracks", "liked_items"),
+        ("play_history", "play_history"),
+    ];
+
+    pub const LEGACY_SHUFFLE: &str = r#"{"type":"ON","unshuffled":[{"trackId":17,"apiSource":"Library"},{"trackId":251380837,"apiSource":"Tidal"},{"trackId":"x1","apiSource":"Qobuz"}]}"#;
+    pub const SHUFFLE: &str = r#"{"type":"ON","unshuffled":[{"kind":"TRACK","id":17,"origin":"LOCAL"},{"kind":"TRACK","id":251380837,"origin":"API:Tidal"},{"kind":"TRACK","id":"x1","origin":"API:Qobuz"}]}"#;
+
+    /// The sources the fixtures' tracks are from: an `ApiSource` must be registered to be
+    /// read.
+    pub fn register_sources() {
+        let _ = ApiSource::library();
+        ApiSource::register("Tidal", "Tidal");
+        ApiSource::register("Qobuz", "Qobuz");
+    }
+
+    /// The fixture's rows: `{column: value}` objects.
+    pub fn fixture(table: &str) -> Vec<Map<String, Value>> {
+        let path = format!(
+            "{}/../media/models/tests/fixtures/db/{table}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(fixture["table"], table);
+        fixture["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_object().unwrap().clone())
+            .collect()
+    }
+
+    fn literal(value: &Value) -> String {
+        match value {
+            Value::Null => "NULL".to_string(),
+            Value::Number(number) => number.to_string(),
+            Value::String(string) => format!("'{}'", string.replace('\'', "''")),
+            other => panic!("unexpected fixture value {other}"),
+        }
+    }
+
+    async fn insert_rows(db: &dyn Database, table: &str, rows: &[Map<String, Value>]) {
+        for row in rows {
+            let columns = row.keys().cloned().collect::<Vec<_>>().join(", ");
+            let values = row.values().map(literal).collect::<Vec<_>>().join(", ");
+            db.exec_raw(&format!(
+                "INSERT INTO {table} ({columns}) VALUES ({values})"
+            ))
+            .await
+            .unwrap();
+        }
+    }
+
+    /// Writes the legacy rows (with the legacy `NULL`-`data` queue row), a session
+    /// shuffling three tracks, and its schedules, as they were before the migration.
+    pub async fn seed(db: &dyn Database) {
+        db.exec_raw("INSERT INTO session_playlists (id) VALUES (1), (2)")
+            .await
+            .unwrap();
+        db.exec_raw(&format!(
+            "INSERT INTO sessions (id, session_playlist_id, name, shuffle) VALUES
+                (1, 1, 'Legacy', '{LEGACY_SHUFFLE}'),
+                (2, 2, 'Unshuffled', NULL)"
+        ))
+        .await
+        .unwrap();
+        db.exec_raw(
+            "INSERT INTO session_schedules (session_id, action, run_at, track) VALUES
+                (1, 'STOP', NULL, 'Library:17'),
+                (2, 'STOP', NULL, 'Tidal:251380837'),
+                (1, 'START', 1800000000000, NULL)",
+        )
+        .await
+        .unwrap();
+        insert_rows(db, "playlists", &fixture("playlists")).await;
+        for (legacy, _) in TABLES {
+            insert_rows(db, legacy, &fixture(legacy)).await;
+        }
+    }
+
+    fn json_value(value: &DatabaseValue) -> Value {
+        value
+            .as_str()
+            .map(|string| json!(string))
+            .or_else(|| {
+                value
+                    .as_datetime()
+                    .map(|datetime| json!(datetime.format("%Y-%m-%dT%H:%M:%S%.3f").to_string()))
+            })
+            .or_else(|| value.as_i64().map(|integer| json!(integer)))
+            .or_else(|| value.as_f64().map(|real| json!(real)))
+            .unwrap_or(Value::Null)
+    }
+
+    /// `columns` of every row of `table`, by id.
+    pub async fn rows(db: &dyn Database, table: &str, columns: &[&str]) -> Vec<Map<String, Value>> {
+        db.select(table)
+            .columns(columns)
+            .sort("id", SortDirection::Asc)
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                columns
+                    .iter()
+                    .map(|column| ((*column).to_string(), json_value(&row.get(column).unwrap())))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// What a legacy row becomes: the same row with `media_type` `TRACK`, `track_id` as
+    /// `media_id`, `type` as `api_source`, and `data` tagged.
+    fn migrated(legacy: &Map<String, Value>) -> Map<String, Value> {
+        legacy
+            .iter()
+            .map(|(column, value)| match column.as_str() {
+                "track_id" => ("media_id".to_string(), value.clone()),
+                "type" => ("api_source".to_string(), value.clone()),
+                "data" => (
+                    "data".to_string(),
+                    json!(format!(
+                        r#"{{"type":"TRACK",{}"#,
+                        &value.as_str().unwrap()[1..]
+                    )),
+                ),
+                _ => (column.clone(), value.clone()),
+            })
+            .chain([("media_type".to_string(), json!("TRACK"))])
+            .collect()
+    }
+
+    fn columns(row: &Map<String, Value>) -> Vec<&str> {
+        row.keys().map(String::as_str).collect()
+    }
+
+    /// Every legacy row is in its new table, tagged and with its columns renamed, except
+    /// the queue row without `data`. Each item reads back as the track it was.
+    pub async fn check(db: &dyn Database, with_timestamps: bool) {
+        for (legacy, table) in TABLES {
+            assert!(
+                !db.table_exists(legacy).await.unwrap() || legacy == table,
+                "{legacy}"
+            );
+            let mut expected = fixture(legacy)
+                .iter()
+                .filter(|row| !row["data"].is_null())
+                .map(migrated)
+                .collect::<Vec<_>>();
+            if !with_timestamps {
+                for row in &mut expected {
+                    row.remove("played_at");
+                    row.remove("created");
+                }
+            }
+            let actual = rows(db, table, &columns(&expected[0])).await;
+            assert_eq!(actual, expected, "{table}");
+
+            for (row, legacy_row) in actual.iter().zip(fixture(legacy)) {
+                let item: ApiMediaItem =
+                    serde_json::from_str(row["data"].as_str().unwrap()).unwrap();
+                let track: ApiTrack =
+                    serde_json::from_str(legacy_row["data"].as_str().unwrap()).unwrap();
+                assert_eq!(item, ApiMediaItem::Track(track), "{table}");
+                assert_eq!(item.id().to_string(), row["media_id"], "{table}");
+                assert_eq!(item.api_source().to_string(), row["api_source"], "{table}");
+            }
+        }
+        assert_eq!(
+            rows(db, "session_playlist_items", &["id"]).await.len(),
+            3,
+            "the legacy row without data is dropped"
+        );
+
+        let shuffles = rows(db, "sessions", &["id", "shuffle"]).await;
+        assert_eq!(shuffles[0]["shuffle"], SHUFFLE);
+        assert_eq!(shuffles[1]["shuffle"], Value::Null);
+        let order: Vec<MediaRef> = serde_json::from_value(
+            serde_json::from_str::<Value>(SHUFFLE).unwrap()["unshuffled"].clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            order.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [
+                "TRACK:LOCAL:17",
+                "TRACK:API:Tidal:251380837",
+                "TRACK:API:Qobuz:x1"
+            ]
+        );
+
+        assert_eq!(
+            schedule_keys(db, "media").await,
+            [
+                json!("TRACK:LOCAL:17"),
+                json!("TRACK:API:Tidal:251380837"),
+                Value::Null
+            ]
+        );
+    }
+
+    pub async fn schedule_keys(db: &dyn Database, column: &str) -> Vec<Value> {
+        rows(db, "session_schedules", &["id", column])
+            .await
+            .into_iter()
+            .map(|row| row[column].clone())
+            .collect()
+    }
+
+    /// The sessions' `(audio_quality, video_quality)`.
+    pub async fn qualities(db: &dyn Database) -> Vec<(Value, Value)> {
+        rows(db, "sessions", &["id", "audio_quality", "video_quality"])
+            .await
+            .into_iter()
+            .map(|row| (row["audio_quality"].clone(), row["video_quality"].clone()))
+            .collect()
+    }
+
+    /// Adds a video to each table and a video to the shuffled order, which rolling back
+    /// can't keep.
+    pub async fn add_videos(db: &dyn Database) {
+        let video = r#"{"type":"VIDEO","videoId":"v1","title":"A video","duration":1.0}"#;
+        for (table, extra) in [
+            ("session_playlist_items", ("session_playlist_id", "1")),
+            ("playlist_items", ("playlist_id", "1")),
+            ("liked_items", ("api_source", "'YouTube'")),
+            ("play_history", ("session_id", "1")),
+        ] {
+            let (column, value) = extra;
+            let (columns, values) = if column == "api_source" {
+                (
+                    "id, media_type, media_id, api_source, data".to_string(),
+                    format!("100, 'VIDEO', 'v1', {value}, '{video}'"),
+                )
+            } else {
+                (
+                    format!("id, {column}, media_type, media_id, api_source, data"),
+                    format!("100, {value}, 'VIDEO', 'v1', 'YouTube', '{video}'"),
+                )
+            };
+            db.exec_raw(&format!(
+                "INSERT INTO {table} ({columns}) VALUES ({values})"
+            ))
+            .await
+            .unwrap();
+        }
+        db.exec_raw(
+            r#"UPDATE sessions SET shuffle = '{"type":"ON","unshuffled":[{"kind":"VIDEO","id":"v1","origin":"API:YouTube"}]}' WHERE id = 2"#,
+        )
+        .await
+        .unwrap();
+        db.exec_raw(
+            "UPDATE session_schedules SET media = 'VIDEO:API:YouTube:v1' WHERE session_id = 2",
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Rolled back, the tables are the legacy ones again with the legacy rows (but the
+    /// one without `data`), shuffles and schedule keys are track-keyed, and what was
+    /// about videos is gone.
+    pub async fn check_rolled_back(db: &dyn Database, with_timestamps: bool) {
+        for (legacy, table) in TABLES {
+            if legacy != table {
+                assert!(!db.table_exists(table).await.unwrap(), "{table}");
+            }
+            let mut expected = fixture(legacy)
+                .into_iter()
+                .filter(|row| !row["data"].is_null())
+                .collect::<Vec<_>>();
+            if !with_timestamps {
+                for row in &mut expected {
+                    row.remove("played_at");
+                    row.remove("created");
+                }
+            }
+            assert_eq!(
+                rows(db, legacy, &columns(&expected[0])).await,
+                expected,
+                "{legacy}"
+            );
+        }
+        let shuffles = rows(db, "sessions", &["id", "shuffle"]).await;
+        assert_eq!(shuffles[0]["shuffle"], LEGACY_SHUFFLE);
+        assert_eq!(shuffles[1]["shuffle"], Value::Null);
+        // The sleep timer waiting for the video is cancelled
+        assert_eq!(
+            schedule_keys(db, "track").await,
+            [json!("Library:17"), Value::Null]
+        );
+        assert!(!db.column_exists("sessions", "audio_quality").await.unwrap());
+        assert!(!db.column_exists("sessions", "video_quality").await.unwrap());
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod sqlite_tests {
+    use crate::media_items_fixtures as items;
     use crate::video_library_fixtures as fixtures;
     use moosicbox_json_utils::ToValueType;
     use moosicbox_music_models::{
@@ -1265,7 +1579,9 @@ mod sqlite_tests {
         id::{ApiId, Id},
     };
     use pretty_assertions::assert_eq;
+    use serde_json::json;
     use switchy_database::DatabaseValue;
+    use switchy_database::query::FilterableQuery as _;
 
     const API_SOURCES_COLUMN: &str = "
             (
@@ -1730,6 +2046,70 @@ mod sqlite_tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn test_legacy_track_rows_migrate_to_tagged_media_items() {
+        items::register_sources();
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some(items::PREVIOUS_MIGRATION))
+            .await
+            .unwrap();
+        items::seed(&*db).await;
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        items::check(&*db, true).await;
+        assert_eq!(
+            items::qualities(&*db).await,
+            vec![(json!("HIGHEST"), json!("NONE")); 2]
+        );
+        // Re-running changes nothing.
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        items::check(&*db, true).await;
+
+        // New rows take the next ids
+        let id = db
+            .insert("liked_items")
+            .value("media_type", "VIDEO")
+            .value("media_id", "v2")
+            .value("api_source", "YouTube")
+            .value("data", "{}")
+            .execute(&*db)
+            .await
+            .unwrap()
+            .id()
+            .and_then(|id| id.as_u64())
+            .unwrap();
+        assert_eq!(id, 4);
+        db.delete("liked_items")
+            .where_eq("id", id)
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        // Rolling back keeps the tracks and drops what's about videos
+        items::add_videos(&*db).await;
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = |id: &str| {
+            migrations
+                .iter()
+                .find(|migration| migration.id() == id)
+                .unwrap_or_else(|| panic!("{id} is registered"))
+                .clone()
+        };
+        migration(items::QUALITY_MIGRATION)
+            .down(&*db)
+            .await
+            .unwrap();
+        migration(items::MIGRATION).down(&*db).await.unwrap();
+        items::check_rolled_back(&*db, true).await;
+
+        migration(items::MIGRATION).up(&*db).await.unwrap();
+        migration(items::QUALITY_MIGRATION).up(&*db).await.unwrap();
+        let liked = items::rows(&*db, "liked_items", &["id", "media_type", "data"]).await;
+        assert_eq!(liked.len(), 3);
+        assert!(liked.iter().all(|row| row["media_type"] == "TRACK"));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_api_sources_column_migration() {
         let tidal = ApiSource::register("Tidal", "Tidal");
         let qobuz = ApiSource::register("Qobuz", "Qobuz");
@@ -1976,6 +2356,7 @@ mod sqlite_tests {
 #[cfg(feature = "postgres")]
 #[cfg(test)]
 mod postgres_tests {
+    use crate::media_items_fixtures as items;
     use crate::video_library_fixtures as fixtures;
     use moosicbox_json_utils::ToValueType;
     use moosicbox_music_models::{
@@ -1983,6 +2364,7 @@ mod postgres_tests {
         id::{ApiId, Id},
     };
     use pretty_assertions::assert_eq;
+    use serde_json::json;
     use switchy_database::{
         Database, DatabaseValue,
         query::{FilterableQuery as _, SortDirection},
@@ -2128,6 +2510,84 @@ mod postgres_tests {
 
     #[test_log::test(tokio::test)]
     #[serial_test::serial]
+    async fn legacy_track_rows_migrate_to_tagged_media_items() {
+        let Some(db) = fresh_database("moosicbox_schema_media_items").await else {
+            return;
+        };
+        items::register_sources();
+        migrate_library_postgres_until(&*db, Some(items::PREVIOUS_MIGRATION))
+            .await
+            .unwrap();
+        items::seed(&*db).await;
+        // The fixture rows came with their ids: move the sequences past them, as a
+        // database that wrote them would have
+        for table in [
+            "session_playlist_tracks",
+            "playlist_tracks",
+            "liked_tracks",
+            "play_history",
+        ] {
+            db.exec_raw(&format!(
+                "SELECT setval(pg_get_serial_sequence('{table}', 'id'), (SELECT MAX(id) FROM {table}))"
+            ))
+            .await
+            .unwrap();
+        }
+
+        migrate_library_postgres(&*db).await.unwrap();
+        items::check(&*db, true).await;
+        assert_eq!(
+            items::qualities(&*db).await,
+            vec![(json!("HIGHEST"), json!("NONE")); 2]
+        );
+        migrate_library_postgres(&*db).await.unwrap();
+        items::check(&*db, true).await;
+
+        // The renamed tables keep their id sequences
+        let id = db
+            .insert("liked_items")
+            .value("media_type", "VIDEO")
+            .value("media_id", "v2")
+            .value("api_source", "YouTube")
+            .value("data", "{}")
+            .execute(&*db)
+            .await
+            .unwrap()
+            .id()
+            .and_then(|id| id.as_u64())
+            .unwrap();
+        assert_eq!(id, 4);
+        db.delete("liked_items")
+            .where_eq("id", id)
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        items::add_videos(&*db).await;
+        let migrations = get_postgres_library_migrations().await.unwrap();
+        let migration = |id: &str| {
+            migrations
+                .iter()
+                .find(|migration| migration.id() == id)
+                .unwrap_or_else(|| panic!("{id} is registered"))
+                .clone()
+        };
+        migration(items::QUALITY_MIGRATION)
+            .down(&*db)
+            .await
+            .unwrap();
+        migration(items::MIGRATION).down(&*db).await.unwrap();
+        items::check_rolled_back(&*db, true).await;
+
+        migration(items::MIGRATION).up(&*db).await.unwrap();
+        migration(items::QUALITY_MIGRATION).up(&*db).await.unwrap();
+        let liked = items::rows(&*db, "liked_items", &["id", "media_type", "data"]).await;
+        assert_eq!(liked.len(), 3);
+        assert!(liked.iter().all(|row| row["media_type"] == "TRACK"));
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
     async fn video_library_tables_are_created() {
         let Some(db) = fresh_database("moosicbox_schema_video_library").await else {
             return;
@@ -2209,7 +2669,11 @@ mod postgres_tests {
         .await
         .unwrap();
 
-        migrate_library_postgres(&*db).await.unwrap();
+        // Up to the migration before the queue rows become media items (checked by
+        // `legacy_track_rows_migrate_to_tagged_media_items`)
+        migrate_library_postgres_until(&*db, Some(crate::media_items_fixtures::PREVIOUS_MIGRATION))
+            .await
+            .unwrap();
 
         assert_eq!(
             api_sources(&*db, "artists").await,

@@ -25,9 +25,11 @@ thiserror                   = { workspace = true, features = ["std"] }
 [dev-dependencies]
 moosicbox_date_utils = { workspace = true, features = ["chrono"] }
 moosicbox_json_utils = { workspace = true, features = ["database"] }
+moosicbox_media_models = { workspace = true, features = ["all-formats"] }
 moosicbox_music_models = { workspace = true, features = ["db"] }
 moosicbox_video_models = { workspace = true, features = ["db"] }
 pretty_assertions = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 serial_test = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 switchy_database_connection = { workspace = true, features = [
