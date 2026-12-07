@@ -38,7 +38,7 @@ async fn collect(response: TrackHttp) -> Vec<u8> {
 }
 
 /// HTTP `Range` semantics (RFC 9110 §14.1.2) applied through the
-/// `parse_range_header` → `serve_track` composition used by `track_endpoint`.
+/// `parse_range_header` → `serve_track` composition used by `media_endpoint`.
 async fn http_range(header_value: &str) -> Vec<u8> {
     let path = fixture("sine_s16_44100_stereo.flac");
     let len = std::fs::metadata(&path).unwrap().len();

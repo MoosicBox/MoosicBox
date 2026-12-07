@@ -1216,4 +1216,127 @@ mod tests {
         // Should be a 500 Internal Server Error
         assert_eq!(actix_error.as_response_error().status_code(), 500);
     }
+
+    mod media_items {
+        use moosicbox_media_api::test_utils::{FakeMusicApi, FakeVideoApi};
+        use moosicbox_media_models::Playable as _;
+        use moosicbox_music_models::Track;
+        use moosicbox_video_models::Video;
+
+        use super::*;
+
+        fn tube() -> ApiSource {
+            ApiSource::register("PlayerApiTube", "Player Api Tube")
+        }
+
+        fn track(id: u64) -> Track {
+            Track {
+                id: id.into(),
+                title: format!("Track {id}"),
+                api_source: ApiSource::library(),
+                ..Track::default()
+            }
+        }
+
+        fn video(id: &str) -> Video {
+            Video {
+                id: id.into(),
+                title: format!("Video {id}"),
+                api_source: tube(),
+                ..Video::default()
+            }
+        }
+
+        fn apis() -> MediaApis {
+            MediaApis::from_apis(
+                [FakeMusicApi::new(ApiSource::library())
+                    .with_tracks(vec![track(1), track(2), track(3)])
+                    .boxed()],
+                [FakeVideoApi::new(tube())
+                    .with_videos(vec![video("a"), video("b")])
+                    .boxed()],
+            )
+        }
+
+        fn refs(items: &[MediaItem]) -> Vec<MediaRef> {
+            items.iter().map(MediaItem::media_ref).collect()
+        }
+
+        fn status(error: &actix_web::Error) -> u16 {
+            error.as_response_error().status_code().as_u16()
+        }
+
+        #[test_log::test(switchy_async::test)]
+        async fn tracks_are_fetched_in_the_order_listed() {
+            let library = ApiSource::library();
+            let items = get_media_items(&apis(), MediaKind::Track, "3,1-2", &library)
+                .await
+                .unwrap();
+            assert_eq!(
+                refs(&items),
+                vec![
+                    MediaRef::track(3, library.clone()),
+                    MediaRef::track(1, library.clone()),
+                    MediaRef::track(2, library),
+                ]
+            );
+        }
+
+        #[test_log::test(switchy_async::test)]
+        async fn videos_are_fetched_from_their_source_in_the_order_listed() {
+            let items = get_media_items(&apis(), MediaKind::Video, "b,a", &tube())
+                .await
+                .unwrap();
+            assert_eq!(
+                refs(&items),
+                vec![MediaRef::video("b", tube()), MediaRef::video("a", tube())]
+            );
+        }
+
+        #[test_log::test(switchy_async::test)]
+        async fn an_item_the_source_does_not_have_is_not_found() {
+            let library = ApiSource::library();
+            let error = get_media_items(&apis(), MediaKind::Track, "1,9", &library)
+                .await
+                .unwrap_err();
+            assert_eq!(status(&error), 404, "{error}");
+
+            let error = get_media_items(&apis(), MediaKind::Video, "a,zz", &tube())
+                .await
+                .unwrap_err();
+            assert_eq!(status(&error), 404, "{error}");
+        }
+
+        #[test_log::test(switchy_async::test)]
+        async fn what_cant_be_asked_is_a_bad_request() {
+            let library = ApiSource::library();
+            // The library's ids are numbers
+            let error = get_media_items(&apis(), MediaKind::Track, "abc", &library)
+                .await
+                .unwrap_err();
+            assert_eq!(status(&error), 400, "{error}");
+            // An unmatched range
+            let error = get_media_items(&apis(), MediaKind::Track, "1-", &library)
+                .await
+                .unwrap_err();
+            assert_eq!(status(&error), 400, "{error}");
+            // The video source has no music API, and the library no video API
+            let error = get_media_items(&apis(), MediaKind::Track, "a", &tube())
+                .await
+                .unwrap_err();
+            assert_eq!(status(&error), 400, "{error}");
+            let error = get_media_items(&apis(), MediaKind::Video, "1", &library)
+                .await
+                .unwrap_err();
+            assert_eq!(status(&error), 400, "{error}");
+        }
+
+        #[test_log::test]
+        fn a_source_is_parsed_from_its_name() {
+            assert_eq!(api_source(None).unwrap(), ApiSource::library());
+            assert_eq!(api_source(Some(tube().as_ref())).unwrap(), tube());
+            let error = api_source(Some("NoSuchPlayerSource")).unwrap_err();
+            assert_eq!(status(&error), 400, "{error}");
+        }
+    }
 }
