@@ -59,11 +59,15 @@ packages/youtube/          moosicbox_youtube
   src/provider/library.rs  the library's YouTube items by YouTube id; Catalog (the provider as the library flows'
                            source, with prefetched items, no library of its own)
   src/provider/sync.rs     account sync (subscriptions, likes, playlists → library), periodic sync
-  src/innertube/mod.rs     InnerTubeClient + builder: WEB client context (hl/gl, visitorData), endpoints:
-                           search, browse (channel tabs, playlists, account feeds), next, player (metadata),
-                           guide; continuation-paged variants
+  src/innertube/mod.rs     InnerTubeClient + builder: WEB client context (hl/gl, visitorData) and the TV
+                           (TVHTML5) one, endpoints: search, browse (channel tabs, playlists, account feeds),
+                           next, player (metadata), guide; continuation-paged variants; (Phase 14) a bearer
+                           token's account requests fall back WEB → TVHTML5, remembered per profile
   src/innertube/parse.rs   renderer → model mapping (videoRenderer, channelRenderer, lockupViewModel for
-                           playlists/channel videos/related, rich and grid items, continuation items)
+                           playlists/channel videos/related/channels, rich and grid items, continuation items)
+  src/innertube/parse/tv.rs  (Phase 14) the TV client's pages: tileRenderer (video, Short, playlist,
+                           channel), tvBrowseRenderer/twoColumnRenderer playlists, tvSecondaryNavRenderer
+                           subscriptions, nextContinuationData/continuationContents paging
   src/innertube/auth.rs    Netscape CookieJar, Cookie header, SAPISIDHASH signing; Credentials (Anonymous |
                            Cookies | Bearer) and the per-request CredentialSource the client asks, which
                            hears each signed-in response's ResponseReport (rotated cookies, SessionSignal)
@@ -87,8 +91,9 @@ packages/youtube/          moosicbox_youtube
                            update_interval}; platform assets and release URLs (asset.rs), SHA2-256SUMS and
                            hashing (checksum.rs), ReleaseFetcher + HttpReleaseFetcher (fetch.rs),
                            ManagedInstaller: verify, probe, atomic swap (install.rs), AutoUpdater (update.rs)
-  src/auth/mod.rs          (feature `db`) YoutubeAuth: the mode's ApiAuth (Secret cookies form | Poll OAuth |
-                           none for browser cookies), sign-in/out, PO token, InnerTube CredentialSource;
+  src/auth/mod.rs          (feature `db`) YoutubeAuth: the mode's ApiAuth (Poll device flow while anonymous
+                           and for OAuth | Secret cookies form in cookies mode | none for browser cookies),
+                           sign-in/out, PO token, InnerTube CredentialSource (and the account client);
                            YoutubeAuths (one per profile, shared by the routes and the provider), AuthOptions
   src/auth/oauth.rs        OAuthClient: the TV device flow (device code, token poll, refresh) over Transport
   src/auth/browser.rs      (feature `ytdlp`) export_browser_cookies / YtDlpCookieExporter: yt-dlp
@@ -250,10 +255,10 @@ Format selection is a pure function:
 
 | Mode | Mechanism | Enables | `ApiAuth` (`SignInMethod`) |
 |---|---|---|---|
-| Anonymous | visitorData only | search, browse, play public videos | `Secret` (the cookies form, to sign in) |
+| Anonymous | visitorData only | search, browse, play public videos | `Poll` (the device flow, to sign in; cookies are uploaded through `/youtube/auth/cookies`) |
 | Cookies (pasted/uploaded) | Netscape cookies.txt stored in `youtube_config` (encrypted at rest with the server's secret key if available) | + age-restricted, account library, fewer bot checks; InnerTube uses SAPISIDHASH | `Secret` |
 | Cookies from browser | yt-dlp `--cookies-from-browser` (local server only) | same; InnerTube reads the jar yt-dlp exports (kept 30 min) | none (a server setting) |
-| OAuth device flow | `PollAuth` (TV client) - flagged experimental, may be blocked by Google | account library (InnerTube `Authorization: Bearer`) | `Poll` |
+| OAuth device flow (primary, Phase 14) | `PollAuth` (TV client): the user approves on their phone (`https://www.google.com/device?user_code=…`, a QR code) | account library (InnerTube `Authorization: Bearer`, `WEB` else `TVHTML5`); extraction stays anonymous (yt-dlp dropped OAuth) | `Poll` |
 
 `YoutubeAuth` builds one `ApiAuth` per sign-in method and `api_auth()`
 returns the one the effective mode calls for, so switching modes needs no
@@ -262,7 +267,43 @@ switches to cookies mode; an approved device code stores the tokens and
 switches to OAuth; every method's logout clears the stored mode, cookies,
 and tokens. Access tokens are refreshed 60 s before they expire (one refresh
 at a time); a revoked refresh token (`invalid_grant`) is forgotten and the
-sign-in is `Expired`. Browser cookies are checked against yt-dlp's
+sign-in is `Expired` (`TOKEN_REVOKED`); any other refusal (another OAuth
+error, a `4xx`) keeps the tokens but expires the sign-in until a renewal
+works (`TOKEN_REFRESH_REJECTED`); a server error or no connection is an
+error that changes nothing.
+
+### OAuth account requests: WEB, then TVHTML5 (Phase 14)
+
+The device flow's token is the TV client's. Account requests (liked
+videos `VLLL`, Watch Later `VLWL`, subscriptions `FEchannels` / the TV
+client's `FEsubscriptions`, the account's playlists
+`FEplaylist_aggregation`, and playlists, which may be the account's own)
+try the client that worked last (`WEB` at first) and, when it rejects the
+token (`401`, `400`, `403`, `404`, or a signed-out or sign-in-prompt
+answer), the other one. The client that answers signed in is remembered
+(`CredentialSource::account_client_works`; `YoutubeAuth` stores it in
+`youtube_config.account_client`, forgets it on any new sign-in, and
+reports it as `AuthStatus.accountClient`), and only then is the answer
+reported (`SIGNED_IN`); when both reject the token, the sign-in is reported
+signed out once, and a playlist is fetched without the token. A TV page's
+continuations go to the TV client and are parsed by `parse::tv`; a TV page
+the parser doesn't know is an error, never an empty account. Requests
+that don't need an account (search, channels, watch pages, `player`) send
+the token through `WEB` unless it is known to be rejected (the remembered
+client is TV), and go out without it when `WEB` rejects it; their answers
+only ever clear the health (a token the web client ignores says nothing).
+Cookie and anonymous requests always use `WEB`.
+
+Verified live on 2026-12-07 (anonymous, `tests/fixtures/innertube/tv/`):
+both clients answer a made-up token with `401 UNAUTHENTICATED`; the TV
+client answers public playlists as `twoColumnRenderer` pages of
+`tileRenderer`s, channels as shelves of tiles, search as `lockupViewModel`s,
+and, signed out, `FEsubscriptions`/`FEmy_youtube` with a sign-in
+`genericPromoRenderer`, `FEchannels` with no contents, `VLLL` with `404`,
+and `FEplaylist_aggregation` with `401`. `https://www.google.com/device?user_code=<code>`
+redirects to `accounts.google.com/o/oauth2/device/usercode?user_code=<code>`
+with the code filled in. The signed-in TV pages are the ignored
+`live_device_flow_sign_in_syncs_the_account` test's to check. Browser cookies are checked against yt-dlp's
 `SUPPORTED_BROWSERS`/`SUPPORTED_KEYRINGS` and exported once before they are
 saved; the `/youtube/auth/browser-cookies` route only takes requests from a
 loopback peer that weren't relayed (no tunnel `User-Agent`, internal auth
@@ -274,13 +315,14 @@ config file or the environment are the operator's and always apply.
 PO token: `None | Static(String) | ProviderUrl(Url)` (a bgutil-style HTTP
 provider), passed to yt-dlp as extractor args; `PoTokenConfig::check`
 refuses what `--extractor-args` can't carry before it is saved. The settings
-UI uses the `Secret`/form auth kind from `spec/media/` for cookies and the
-existing Poll UI for OAuth. Under that generic sign-in, the app's
-`YouTube` section (`moosicbox_app_native_ui::youtube`, routes under
-`/settings/youtube/*` passing to the server's `/youtube` endpoints) sets
-the auth mode, uploads a `cookies.txt` through the host's file picker
-(`Host::pick_file`), signs in with a browser's cookies, sets the PO token,
-runs the account sync, and shows and sets yt-dlp's provisioning (Phase 11).
+UI uses the existing Poll UI for the device flow (the primary sign-in) and
+the `Secret`/form auth kind from `spec/media/` for cookies mode. Under that
+generic sign-in, the app's `YouTube` section
+(`moosicbox_app_native_ui::youtube`, routes under `/settings/youtube/*`
+passing to the server's `/youtube` endpoints) sets the auth mode, pastes or
+uploads a `cookies.txt` (the host's file picker, `Host::pick_file`), signs
+in with a browser's cookies, sets the PO token, runs the account sync, and
+shows and sets yt-dlp's provisioning (Phase 11, Phase 14).
 
 ### Session keep-alive and health (Phase 13)
 
@@ -319,7 +361,7 @@ the session epoch, not the jar's contents).
 cleared `LOGIN_INFO`), `LOGIN_REQUIRED`, `EXTRACTOR_SIGNED_OUT` (yt-dlp's
 "account cookies are no longer valid" warning), `SESSION_COOKIES_MISSING`,
 `SESSION_COOKIES_EXPIRED` (checked whenever the jar is read or merged),
-`TOKEN_REVOKED`, `TOKEN_EXPIRED`. The first reason and time are kept until
+`TOKEN_REVOKED`, `TOKEN_EXPIRED`, `TOKEN_REFRESH_REJECTED`. The first reason and time are kept until
 a signed-in answer or a new sign-in (cookies, a browser, OAuth, a mode
 change, sign-out, or settings that change the mode or cookies) clears it;
 an anonymous profile is always `OK`. Each change is told to the
@@ -356,8 +398,10 @@ Ids stay as `Id::String`. The source id is `"Youtube"`.
 (a `CookieSource` as JSON, sealed with the secret key), po_token, preferred_audio_format,
 ytdlp_provisioning (JSON), extract_timeout_secs, max_concurrent_extractions,
 player_clients (JSON), min_request_interval_ms, max_retries, oauth_access_token,
-oauth_refresh_token, oauth_token_type, oauth_expires_at, visitor_data, updated, and
-(Phase 7) sync_interval_secs and last_synced_at. `youtube_synced_items(kind,
+oauth_refresh_token, oauth_token_type, oauth_expires_at, visitor_data, updated,
+(Phase 7) sync_interval_secs and last_synced_at, (Phase 13) auth_health, and
+(Phase 14) account_client (`WEB`/`TV`, `NULL` until an OAuth account request
+worked). `youtube_synced_items(kind,
 youtube_id)` holds what the last account sync brought into the library, by kind
 (`VIDEO`, `CHANNEL`, `VIDEO_PLAYLIST`). The `yt_config` table is dropped.
 Downloads (Phase 10, migration `2026-12-07-130000_add_video_downloads`) add

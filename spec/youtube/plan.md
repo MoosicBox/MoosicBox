@@ -2194,7 +2194,9 @@ phases make signing in close to one click and keep the session alive.
     - Deviation: OAuth sign-ins count too (`TOKEN_REVOKED`,
       `TOKEN_EXPIRED`), and a bearer request answered signed out breaks the
       session; Phase 14's `TVHTML5` fallback must report through the same
-      `CredentialSource::report` once the working client is known.
+      `CredentialSource::report` once the working client is known. (Done in
+      Phase 14: only account requests both clients reject report signed
+      out.)
 - [x] Expose health in `AuthStatus` and `/youtube/status`, and emit a WS
       event when it changes
     - PROOF: `models/src/status.rs` `AuthStatus::health` (`#[serde(default)]`
@@ -2276,30 +2278,178 @@ phases make signing in close to one click and keep the session alive.
       (70), `moosicbox_schema` (sqlite), `moosicbox_app_native`'s
       `youtube_settings` (11) and `moosicbox_app_native_ui`'s YouTube tests.
 
-## Phase 14: TV Sign-In as the Primary Path 🔴 **NOT STARTED**
+## Phase 14: TV Sign-In as the Primary Path 🟡 **IMPLEMENTED** (the device-flow manual check waits for the user)
 
-- [ ] Promote OAuth from experimental to the primary sign-in. Sign-in start
+- [x] Promote OAuth from experimental to the primary sign-in. Sign-in start
       returns the verification URL with the user code (`?user_code=` form)
       for the QR code.
-- [ ] Account browse with the bearer token: try `WEB`; on an auth rejection,
+    - PROOF: `models/src/auth.rs` `AuthMode::sign_in_method`: anonymous
+      profiles offer `Poll` (the device flow) like OAuth; `Secret` only in
+      cookies mode (uploads through `POST /youtube/auth/cookies` work from
+      any mode); `is_experimental` is gone, and `AuthStatus.experimental`
+      became `accountClient` (`models/src/status.rs`, `#[serde(default)]`;
+      an older server's `experimental` is ignored). `auth/mod.rs`
+      `poll_api_auth`: the start answers `DeviceAuthorization.url` =
+      `DeviceCode::verification_url_complete`
+      (`https://www.google.com/device?user_code=<code>`);
+      `models/src/oauth.rs` `user_code_in` reads the code back out of it
+      for the UI's text. The device flow's `ApiAuth` is only `Authenticated`
+      (and only validates) in OAuth mode, so stale tokens don't sign an
+      anonymous profile in; a failed settings read fails both the device
+      flow and the cookies form with the reason (`refresh`). Docs: crate
+      `lib.rs`, `auth/oauth.rs`, `README.md`, the `/auth/mode` OpenAPI text,
+      `architecture.md` "Auth modes".
+    - PROOF (live, 2026-12-07): a fresh device code's
+      `https://www.google.com/device?user_code=<code>` redirects (`302`) to
+      `https://accounts.google.com/o/oauth2/device/usercode?user_code=<code>`
+      with the code filled in (`200`). Codes now look like `XXX-XXX-XXXX`.
+    - App: `packages/app/native/ui/src/youtube.rs`: OAuth is "Sign in with
+      your phone", with the note that age-restricted videos still need a
+      browser's cookies; the anonymous profile's paste form moved from the
+      generic `Secret` form into the section (`cookies_form`,
+      `YOUTUBE_COOKIES_URL`, `cookies_from_form`; upload stays where the
+      host has a file picker), routed by `packages/app/native/src/youtube.rs`
+      `cookies_route` (shares `upload_cookies` with the file upload) and
+      `lib.rs`. The QR code and the rest of the layout are Phase 17.
+- [x] Account browse with the bearer token: try `WEB`; on an auth rejection,
       use the `TVHTML5` client (context, browse ids, and a parser for its
       renderer shapes: `tileRenderer` and the like). Capture anonymous
       TVHTML5 fixtures live, and add the authenticated shape as soon as a
       signed-in run exists. Remember the working client per profile.
-- [ ] Token refresh failure → `NeedsReconnect` (Phase 13)
-- [ ] An `#[ignore]`d live test that walks the whole device flow when a person
+    - PROOF (client): `packages/youtube/src/innertube/mod.rs`:
+      `ClientContext::tv()` (+ `client_id`, sent as
+      `X-YouTube-Client-Name`), `InnerTubeClientBuilder::tv_context` (`hl`/`gl`
+      follow the main context). `exchange` (one request with its `429`
+      retries as a given client; cookie answers reported at once as
+      before, a bearer answer's session left to the caller).
+      `account_browse`: with a bearer token the remembered client (else
+      `WEB`) then the other; a rejection is `401`/`400`/`403`/`404` or a
+      signed-out / sign-in-prompt answer; the client that answers is
+      remembered (`CredentialSource::account_client_works`) and only then
+      is its `SIGNED_IN` reported; both rejecting reports `SIGNED_OUT` once
+      (and a playlist, being `public`, is then fetched without the token).
+      Browse ids: liked `VLLL`, Watch Later `VLWL`, subscriptions
+      `FEchannels` (TV: `FEsubscriptions`), playlists
+      `FEplaylist_aggregation`, playlists `VL<id>` (`account_playlist`).
+      Continuations go to the client that answered the first page
+      (`account_next`/`account_continuation`). Public requests
+      (`post_with`): a token known rejected (remembered `TV`) isn't sent;
+      a `WEB` rejection retries without it; only `SIGNED_IN` answers are
+      reported, which resolves the Phase 13 deviation (a bearer request
+      answered signed out no longer breaks the sign-in). Cookie and
+      anonymous requests never use the TV client.
+    - PROOF (parser): `src/innertube/parse/tv.rs` (new): `tile`
+      (`TILE_CONTENT_TYPE_VIDEO`/`SHORTS`/`PLAYLIST`/`CHANNEL`; channel tab
+      shortcuts skipped; the channel from a linked byline or the long-press
+      menu and its `Name • @handle` subtitle; views after the play icon or
+      "… views"; published "… ago"/"Streamed …"), `feed` (an unknown page
+      is `ParseError::Missing`, never an empty account; the subscriptions
+      page's `tvSecondaryNavRenderer` channel tabs), `playlist`
+      (`twoColumnRenderer`: `entityMetadataRenderer` title, video count,
+      thumbnail or the first video's), `continuation`/`video_continuation`
+      (`continuationContents`). The shared walker (`parse.rs`) knows the TV
+      wrappers, `tileRenderer`, `continuations[].nextContinuationData`, and
+      `LOCKUP_CONTENT_TYPE_CHANNEL`; `is_sign_in_prompt` knows the TV
+      client's `genericPromoRenderer`.
+    - PROOF (remembered per profile): `youtube_config.account_client`
+      (`packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-07-210000_add_youtube_account_client`,
+      `db::save_youtube_account_client`, `YoutubeConfigRow::account_client`,
+      cleared by `clear_youtube_credentials`); `auth/mod.rs`
+      `remember_account_client` (memory + database, read back in
+      `YoutubeAuth::new`), the `CredentialSource` impl (only in OAuth
+      mode), `AuthStatus.accountClient` (OAuth mode); `auth/session.rs`
+      `signed_in_anew` forgets it.
+    - PROOF (fixtures, live 2026-12-07): `tests/fixtures/capture.sh tv`
+      (`capture_tv`; `scrub.py` cuts `tileRenderer` lists and replaced the
+      capturing IP the tiles' `initplayback` URLs carried) wrote
+      `tests/fixtures/innertube/tv/` (11 files, described in the fixtures
+      README): a public playlist and its continuation, a channel page,
+      channel search lockups, the signed-out account pages
+      (`FEsubscriptions`/`FEmy_youtube` sign-in prompts, `FEchannels`
+      empty, `VLLL` `404`, `FEplaylist_aggregation` `401`), and a made-up
+      token's `401` from both clients.
+    - Deviation (authenticated shape): no signed-in run exists yet, so the
+      signed-in TV pages aren't captured; the parsers take the public
+      pages' shapes (and SmartTube's `tvSecondaryNavRenderer` for the
+      subscriptions page). The manual test below prints what it reads;
+      the fixtures README says how to add the captures from it.
+- [x] Token refresh failure → `NeedsReconnect` (Phase 13)
+    - PROOF: `auth/mod.rs` `access_token`: `invalid_grant` →
+      `TOKEN_REVOKED` (tokens forgotten), no refresh token →
+      `TOKEN_EXPIRED` (Phase 13), and now any other refusal (another OAuth
+      error such as `invalid_client`, or a `4xx` status) →
+      `TOKEN_REFRESH_REJECTED` (new `ReconnectReason`,
+      `models/src/health.rs`), the device flow `Expired`, requests without
+      the token, the tokens kept so a later renewal recovers (the device
+      flow is `Authenticated` again and the next signed-in answer clears
+      the health); a `5xx` or no connection stays an error that changes
+      nothing. Only in OAuth mode (`oauth_broken`).
+- [x] An `#[ignore]`d live test that walks the whole device flow when a person
       approves it (prints the code, waits, then fetches liked videos). This is
       the manual check for this phase.
-- [ ] Tests: client fallback decision, TV parser fixtures, refresh failure
+    - PROOF: `tests/auth_live.rs` `live_device_flow_sign_in_syncs_the_account`
+      (`#[ignore = "manual: …"]`): a fresh sqlite profile's anonymous sign-in
+      starts the device flow, prints the `?user_code=` URL and the code,
+      waits up to 15 minutes, then reads liked videos, subscriptions, and
+      playlists (100 each) through `YoutubeAuth`'s credentials, prints the
+      counts and the client that took the token, checks the health and the
+      remembered client, and signs out. Run:
+      `nix develop -c cargo test -p moosicbox_youtube --test auth_live -- --ignored --nocapture live_device_flow`.
+      Also live and unattended (both pass, 2026-12-07):
+      `live_a_token_both_clients_reject_is_signed_out_and_public_pages_still_show`
+      (a made-up token: `NotSignedIn` and one `SIGNED_OUT` report; a public
+      playlist and search still answer) and
+      `live_the_tv_client_parses_a_public_playlist` (the TV client's live
+      playlist, its continuation, and the signed-out subscriptions prompt).
+- [x] Tests: client fallback decision, TV parser fixtures, refresh failure
       health
+    - PROOF: `tests/account_client.rs` (new, 11): fallback on `401`, on a
+      signed-out answer, `404`, `403`, `400`; a `WEB` that takes the token;
+      a remembered TV client tried first, then `WEB`; both rejecting
+      (`SIGNED_OUT` once per account request, a public playlist without
+      the token); `500` not falling back nor telling; public requests
+      without a rejected token; TV continuations; TV subscriptions and
+      playlists, an unknown TV page an error; cookies and anonymous never
+      on TV; a custom TV identity keeping the language. `tests/innertube_tv.rs`
+      (new, 7) over the TV fixtures; `parse/tv.rs` (5 unit tests);
+      `tests/auth_session.rs` (+4): the fallback reported through the
+      sign-in (no break from the `WEB` rejection, `TV` stored and read back
+      after a restart, both rejecting breaks it, a new sign-in forgets
+      it), a public signed-out bearer answer not breaking it, only OAuth
+      remembering a client, and refusals (`invalid_client`, `403`) needing
+      a reconnect while a `503` doesn't. `db/mod.rs` (+1), models
+      `auth.rs` (+1), `status.rs`, `oauth.rs`, `health.rs`;
+      `tests/youtube_auth.rs`/`youtube_api.rs` updated for the anonymous
+      `POLL`; app: `youtube.rs` UI tests (+1, OAuth note, paste form) and
+      `packages/app/native/tests/youtube_settings.rs`
+      `a_pasted_cookies_txt_signs_in`.
 
 #### Phase 14 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      The whole workspace, clean (inside the Nix shell); also
+      `moosicbox_youtube` with `--no-default-features` and each of `db`,
+      `ytdlp`, `db,ytdlp`, `api`, and `--all-features`.
+- [x] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+      155 unit, 11 account client, 8 account sync, 24 auth session, 4
+      download, 24 client, 15 parse, 7 TV parse, 6 playback, 13 cache, 14
+      video API, 14 API, 16 auth, 14 extractor, 12 provision tests pass (19
+      live tests ignored; `auth_live`'s
+      `live_oauth_device_flow_endpoints_answer`,
+      `live_a_token_both_clients_reject_…`, and
+      `live_the_tv_client_parses_a_public_playlist` pass live);
+      `moosicbox_youtube_models` 60. Also `moosicbox_schema` (sqlite),
+      `moosicbox_app_native_ui`'s YouTube tests (13),
+      `moosicbox_app_native`'s `youtube_settings` (12), and the egui visual
+      suite's `seeded-settings` and `seeded-youtube-*` scenarios
+      (`seeded-youtube-settings` re-blessed: the section's paste form and
+      wording; the blessed baselines then match on a rerun).
 - [ ] Manual (needs the user): approve a device code, then liked videos,
       subscriptions, and playlists sync
+      Run `nix develop -c cargo test -p moosicbox_youtube --test auth_live -- --ignored --nocapture live_device_flow`
+      and approve the printed code; it prints the counts and the client
+      that took the token.
 
 ## Phase 15: Browser Login Detection 🔴 **NOT STARTED**
 
