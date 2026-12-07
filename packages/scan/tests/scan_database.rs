@@ -365,6 +365,47 @@ async fn removed_items_stay_out_of_scans(db: &LibraryDatabase) {
     assert_eq!(track_count(db).await, 2);
 }
 
+/// A downloaded video's file is the library's video, not music: scans leave
+/// it out while a library video has it.
+async fn downloaded_videos_stay_out_of_scans(db: &LibraryDatabase) {
+    let config = tempfile::tempdir().unwrap();
+    moosicbox_config::set_root_dir(config.path().to_path_buf());
+
+    let folder = music_folder();
+    let file = folder.path().join("A_Channel/A_Video_v1.mp3");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::copy(folder.path().join("Artist Two/Album B/01 Third.mp3"), &file).unwrap();
+    let video = db
+        .insert("videos")
+        .value("title", "A Video")
+        .value("source", "LOCAL")
+        .execute(&**db)
+        .await
+        .unwrap()
+        .id()
+        .and_then(|x| x.as_u64())
+        .unwrap();
+    assert!(
+        db::video::set_video_file(db, video, file.to_str().unwrap())
+            .await
+            .unwrap()
+    );
+
+    add_scan_path(db, folder.path()).await;
+    scan(db, folder.path()).await;
+    assert_eq!(track_count(db).await, 3);
+
+    // Once no video has it, it's music like any other file.
+    db.update("videos")
+        .value("file", DatabaseValue::Null)
+        .where_eq("id", video)
+        .execute(&**db)
+        .await
+        .unwrap();
+    scan(db, folder.path()).await;
+    assert_eq!(track_count(db).await, 4);
+}
+
 async fn sqlite() -> LibraryDatabase {
     let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
     moosicbox_schema::migrate_library_sqlite(&*db)
@@ -393,6 +434,21 @@ async fn missing_files_on_sqlite() {
 #[serial_test::serial]
 async fn removed_items_on_sqlite() {
     removed_items_stay_out_of_scans(&sqlite().await).await;
+}
+
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn downloaded_videos_on_sqlite() {
+    downloaded_videos_stay_out_of_scans(&sqlite().await).await;
+}
+
+/// Skipped when `POSTGRES_TEST_URL` is unset.
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn downloaded_videos_on_postgres() {
+    if let Some(db) = postgres("moosicbox_scan_videos").await {
+        downloaded_videos_stay_out_of_scans(&db).await;
+    }
 }
 
 /// Skipped when `POSTGRES_TEST_URL` is unset.

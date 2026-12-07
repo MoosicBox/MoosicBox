@@ -68,7 +68,9 @@ pub enum ScanError {
 /// [`crate::missing::purge_after_days`] are then purged.
 ///
 /// Music files removed from the library (see
-/// [`moosicbox_library::db::get_excluded_files`]) are left out.
+/// [`moosicbox_library::db::get_excluded_files`]) are left out, and so are downloaded
+/// videos' files (see [`moosicbox_library::db::video::get_video_files`]): they're the
+/// library's videos, not music.
 ///
 /// # Errors
 ///
@@ -83,6 +85,7 @@ pub async fn scan(
     let excluded = moosicbox_library::db::get_excluded_files(db)
         .await?
         .into_iter()
+        .chain(moosicbox_library::db::video::get_video_files(db).await?)
         .map(PathBuf::from)
         .collect::<BTreeSet<_>>();
     let listing = scan_dir(

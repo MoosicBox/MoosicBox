@@ -16,12 +16,16 @@
 //! saved; removing a playlist takes its videos that are neither saved nor in another
 //! playlist, and channels nothing has any more go too.
 //!
-//! The library keeps no video files: a library video plays from the source it was
-//! added from, whose id is in its `sources`.
+//! A library video plays from the source it was added from, whose id is in its
+//! `sources`, until its audio is downloaded: the download links the file to the video
+//! ([`db::set_video_file`]), whose source becomes local, and the library plays the file
+//! from then on.
 
 use async_trait::async_trait;
 use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_music_api_models::{MediaQualityRequest, MediaStreamSource};
+use moosicbox_music_api_models::{
+    MediaOrigin, MediaQualityRequest, MediaRef, MediaStreamSource, StreamFormat,
+};
 use moosicbox_music_models::{ApiSource, LIBRARY_API_SOURCE, PlaybackQuality, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::VideoApi;
@@ -669,9 +673,10 @@ fn page_of<T: Clone + Send + Sync + 'static>(
 /// it the way [`remove_video`] and the other `remove_*` functions do. Use
 /// [`add_video`] and the other `add_*` functions to add an item of another source.
 ///
-/// The library keeps no video files, so [`VideoApi::video_source`] finds no stream: a
-/// library video plays from the source it was added from, whose id is in its
-/// `sources`.
+/// [`VideoApi::video_source`] is a downloaded video's file (see [`db::set_video_file`]),
+/// whatever the quality asked for: the files layer serves or transcodes it. A video
+/// without one has no library stream: it plays from the source it was added from,
+/// whose id is in its `sources`.
 #[derive(Clone)]
 pub struct LibraryVideoApi {
     db: LibraryDatabase,
@@ -915,23 +920,55 @@ impl VideoApi for LibraryVideoApi {
         Ok(())
     }
 
-    /// The library keeps no video files: a library video plays from the source it
-    /// was added from, so there is no library stream.
+    /// A downloaded video's file, in the format its extension names. A video without
+    /// one (or whose file is gone) has no library stream.
     async fn video_source(
         &self,
-        _video: VideoOrId,
+        video: VideoOrId,
         _quality: MediaQualityRequest,
     ) -> Result<Option<MediaStreamSource>, moosicbox_video_api::Error> {
-        Ok(None)
+        let Some(id) = library_id(video.id()) else {
+            return Ok(None);
+        };
+        let Some(path) = db::get_video_file(&self.db, id)
+            .await
+            .map_err(LibraryVideoError::from)?
+        else {
+            return Ok(None);
+        };
+        if !switchy_fs::unsync::is_file(&path).await {
+            log::warn!("The file of library video {id} is gone: {path}");
+            return Ok(None);
+        }
+        let Some(format) = std::path::Path::new(&path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .and_then(StreamFormat::from_extension)
+        else {
+            log::warn!("The file of library video {id} has no known format: {path}");
+            return Ok(None);
+        };
+        Ok(Some(MediaStreamSource::LocalFilePath {
+            path,
+            format,
+            media: MediaRef::video(id, MediaOrigin::Local),
+        }))
     }
 
+    /// The size of a downloaded video's file (the only library stream).
     async fn video_size(
         &self,
         _video: VideoOrId,
-        _source: &MediaStreamSource,
+        source: &MediaStreamSource,
         _quality: PlaybackQuality,
     ) -> Result<Option<u64>, moosicbox_video_api::Error> {
-        Ok(None)
+        let MediaStreamSource::LocalFilePath { path, .. } = source else {
+            return Ok(None);
+        };
+        Ok(switchy_fs::unsync::metadata(path)
+            .await
+            .ok()
+            .map(|metadata| metadata.len()))
     }
 
     fn supports_library(&self) -> bool {

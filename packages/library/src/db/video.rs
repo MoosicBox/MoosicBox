@@ -18,7 +18,7 @@ use std::{collections::BTreeSet, future::Future, pin::Pin};
 
 use moosicbox_json_utils::{ToValueType, database::DatabaseFetchError, database::ToValue as _};
 use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
-use moosicbox_video_models::{Channel, ChannelRef, Video, VideoPlaylist};
+use moosicbox_video_models::{Channel, ChannelRef, Video, VideoPlaylist, VideoSource};
 use switchy_database::{
     Database, DatabaseValue, boxed,
     profiles::LibraryDatabase,
@@ -838,6 +838,67 @@ pub async fn set_video_item_saved(
         .execute(&**db)
         .await?
         .is_empty())
+}
+
+/// Links the library video `id` to its downloaded file at `path`.
+///
+/// The library plays it from there, so its source becomes [`VideoSource::Local`] (its
+/// ids at the sources it was added from stay). Returns whether there is such a video.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn set_video_file(
+    db: &LibraryDatabase,
+    id: u64,
+    path: &str,
+) -> Result<bool, DatabaseFetchError> {
+    Ok(!db
+        .update("videos")
+        .value("file", path)
+        .value("source", DatabaseValue::from(&VideoSource::Local))
+        .where_eq("id", id)
+        .execute(&**db)
+        .await?
+        .is_empty())
+}
+
+/// The downloaded file of the library video `id`, if it has one (see
+/// [`set_video_file`]).
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_video_file(
+    db: &LibraryDatabase,
+    id: u64,
+) -> Result<Option<String>, DatabaseFetchError> {
+    Ok(select("videos")
+        .columns(&["file"])
+        .where_eq("id", id)
+        .execute_first(&**db)
+        .await?
+        .map(|row| row.to_value::<Option<String>>("file"))
+        .transpose()?
+        .flatten())
+}
+
+/// The downloaded files of every library video that has one, hidden or not: files that
+/// are videos' audio rather than music.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn get_video_files(db: &LibraryDatabase) -> Result<Vec<String>, DatabaseFetchError> {
+    select("videos")
+        .columns(&["file"])
+        .where_not_eq("file", DatabaseValue::Null)
+        .sort("id", SortDirection::Asc)
+        .execute(&**db)
+        .await?
+        .iter()
+        .map(|row| Ok(row.to_value("file")?))
+        .collect()
 }
 
 /// Whether the library `kind` item `id` is saved (added by the user themselves, hidden

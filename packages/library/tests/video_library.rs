@@ -13,8 +13,11 @@ use moosicbox_library::{
     },
     video::{self, LibraryVideoApi, LibraryVideoError},
 };
+use moosicbox_media_api::MediaApis;
 use moosicbox_media_api::test_utils::{FakeVideoApi, LibraryChanges};
-use moosicbox_music_api_models::{AudioQualityTier, MediaQualityRequest, MediaStreamSource};
+use moosicbox_music_api_models::{
+    AudioQualityTier, MediaOrigin, MediaQualityRequest, MediaRef, MediaStreamSource, StreamFormat,
+};
 use moosicbox_music_models::{ApiSource, ApiSources, PlaybackQuality, id::Id};
 use moosicbox_paging::PagingResult;
 use moosicbox_video_api::VideoApi;
@@ -1183,4 +1186,147 @@ async fn refreshing_a_playlist_follows_its_source_on(db: LibraryDatabase) {
         video::refresh_video_playlist(&library, &db, &playlist.id).await,
         Err(LibraryVideoError::NotInLibrary { .. })
     ));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_downloaded_video_plays_its_file() {
+    a_downloaded_video_plays_its_file_on(library().await).await;
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_downloaded_video_plays_its_file_on_postgres() {
+    let Some(db) = postgres_library("moosicbox_library_video_6").await else {
+        return;
+    };
+    a_downloaded_video_plays_its_file_on(db).await;
+}
+
+async fn a_downloaded_video_plays_its_file_on(db: LibraryDatabase) {
+    let remote = source();
+    let library = LibraryVideoApi::new(db.clone());
+    let one = video::add_video(&remote, &db, &sid("v1")).await.unwrap();
+    let two = video::add_video(&remote, &db, &sid("v2")).await.unwrap();
+    let Id::Number(one_id) = one.id else {
+        panic!("not a library id: {}", one.id);
+    };
+    let Id::Number(two_id) = two.id else {
+        panic!("not a library id: {}", two.id);
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("One_v1.opus");
+    std::fs::write(&file, b"OggS and the rest").unwrap();
+    let path = file.to_str().unwrap().to_string();
+    let quality = MediaQualityRequest::audio_only(AudioQualityTier::Highest);
+
+    // Before the download, the video plays from its source.
+    assert_eq!(video_db::get_video_file(&db, one_id).await.unwrap(), None);
+    assert!(
+        library
+            .video_source(VideoOrId::Id(one.id.clone()), quality)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    assert!(video_db::set_video_file(&db, one_id, &path).await.unwrap());
+    assert!(!video_db::set_video_file(&db, 999, &path).await.unwrap());
+    assert_eq!(
+        video_db::get_video_file(&db, one_id).await.unwrap(),
+        Some(path.clone())
+    );
+    assert_eq!(video_db::get_video_file(&db, two_id).await.unwrap(), None);
+    assert_eq!(
+        video_db::get_video_files(&db).await.unwrap(),
+        vec![path.clone()]
+    );
+
+    // The library video is local now, still linked to its id at the source.
+    let local = library.video(&one.id).await.unwrap().unwrap();
+    assert_eq!(local.source, VideoSource::Local);
+    assert_eq!(local.sources, one.sources);
+    assert_eq!(
+        video_db::get_video_item_id_from_source(&db, VideoItemKind::Video, &tube(), &sid("v1"))
+            .await
+            .unwrap(),
+        Some(one_id)
+    );
+
+    let MediaStreamSource::LocalFilePath {
+        path: served,
+        format,
+        media,
+    } = library
+        .video_source(VideoOrId::Video(Box::new(local.clone())), quality)
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("not a local file");
+    };
+    assert_eq!(served, path);
+    assert_eq!(format, StreamFormat::from_extension("opus").unwrap());
+    assert_eq!(media, MediaRef::video(one_id, MediaOrigin::Local));
+    let source = library
+        .video_source(VideoOrId::Id(one.id.clone()), quality)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        library
+            .video_size(
+                VideoOrId::Id(one.id.clone()),
+                &source,
+                PlaybackQuality::default()
+            )
+            .await
+            .unwrap(),
+        Some(17)
+    );
+
+    // Resolving the library video plays its file, not the source's stream.
+    let apis = MediaApis::from_apis(
+        [],
+        [Arc::new(Box::new(library.clone()) as Box<dyn VideoApi>)],
+    );
+    let resolved = apis
+        .resolve_source(&MediaRef::video(one_id, MediaOrigin::Local), quality)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&resolved, MediaStreamSource::LocalFilePath { path: x, .. } if *x == path),
+        "{resolved:?}"
+    );
+
+    // A file of no known format, or one that is gone, is no stream.
+    let unknown = directory.path().join("One_v1.part");
+    std::fs::write(&unknown, b"?").unwrap();
+    video_db::set_video_file(&db, one_id, unknown.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        library
+            .video_source(VideoOrId::Id(one.id.clone()), quality)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_file(&file).unwrap();
+    video_db::set_video_file(&db, one_id, &path).await.unwrap();
+    assert!(
+        library
+            .video_source(VideoOrId::Id(one.id.clone()), quality)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Neither is anything for an id that isn't a library id.
+    assert!(
+        library
+            .video_source(VideoOrId::Id(sid("v1")), quality)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
