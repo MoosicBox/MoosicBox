@@ -485,8 +485,16 @@ impl Connector {
                 attempt.clone(),
             );
             spawn(async move {
-                let result =
-                    dial_into(&weak, &dialer, &backend, &attempt, id, &protocol, true).await;
+                let result = dial_into(
+                    &weak,
+                    &dialer,
+                    &backend,
+                    &attempt,
+                    (id, stable_id),
+                    &protocol,
+                    true,
+                )
+                .await;
                 results.push(result);
             });
         }
@@ -551,15 +559,35 @@ impl Connector {
 /// channel would.
 #[cfg(test)]
 pub(crate) async fn wire_hello_for_tests(send: &mut BoxSendStream, may_create: bool) {
+    wire_hello_to_for_tests(send, [9; 16], 0, may_create).await;
+}
+
+/// Write a hello for `link`'s route `generation` on `send`, as a peer's
+/// channel would.
+#[cfg(test)]
+pub(crate) async fn wire_hello_to_for_tests(
+    send: &mut BoxSendStream,
+    link: LinkId,
+    generation: u32,
+    may_create: bool,
+) {
     Control::Hello {
         version: VERSION,
-        link: [9; 16],
-        generation: 0,
+        link,
+        generation,
         may_create,
     }
     .write(send)
     .await
     .expect("write a hello");
+}
+
+#[cfg(test)]
+impl Link {
+    /// The id both sides name the link by on the wire.
+    pub(crate) fn wire_id_for_tests(&self) -> LinkId {
+        self.inner.id
+    }
 }
 
 /// What an accepted channel's hello said, with its control stream.
@@ -937,6 +965,18 @@ pub enum LinkEvent {
     Closed {
         /// Why.
         reason: CloseReason,
+    },
+    /// A channel came up for the link but was closed instead of joining it
+    /// (diagnostic): the link already has a live route on that backend, or
+    /// has [`MAX_ROUTES`], or that route id. Also recorded as the
+    /// connector's [`ConnectorEvent::RouteRefused`].
+    RouteRefused {
+        /// The backend.
+        backend: String,
+        /// The channel's route id (its generation).
+        route: u32,
+        /// Why.
+        reason: String,
     },
     /// A channel joined the link as a route (diagnostic).
     RouteAdded {

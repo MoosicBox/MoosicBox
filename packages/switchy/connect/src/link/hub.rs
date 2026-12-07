@@ -109,6 +109,9 @@ impl Hub {
                 ConnectorEvent::InboundFailed { backend, .. } => {
                     Self::backend(&mut counters, backend).inbound_failed += 1;
                 }
+                ConnectorEvent::RouteRefused { backend, .. } => {
+                    Self::backend(&mut counters, backend).routes_refused += 1;
+                }
                 ConnectorEvent::LinkOpened { .. } => counters.links_opened += 1,
                 ConnectorEvent::LinkClosed { .. } => counters.links_closed += 1,
                 _ => {}

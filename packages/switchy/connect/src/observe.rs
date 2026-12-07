@@ -137,6 +137,20 @@ pub enum ConnectorEvent {
         /// Why.
         reason: String,
     },
+    /// A channel came up (dialed, or accepted: see [`Self::DialConnected`]
+    /// and [`Self::InboundAccepted`]) but did not join its link, and was
+    /// closed: the link already has a live route on that backend, has
+    /// [`MAX_ROUTES`](crate::link::MAX_ROUTES), or closed meanwhile.
+    RouteRefused {
+        /// The link it was for.
+        link: u64,
+        /// The backend.
+        backend: String,
+        /// The channel's route id (its generation) within the link.
+        route: u32,
+        /// Why.
+        reason: String,
+    },
     /// A link opened.
     LinkOpened {
         /// The link's id.
@@ -403,6 +417,9 @@ pub struct BackendCounters {
     pub inbound: u64,
     /// Inbound channels refused or failed.
     pub inbound_failed: u64,
+    /// Channels (dialed or accepted) that came up but were closed instead of
+    /// joining their link ([`ConnectorEvent::RouteRefused`]).
+    pub routes_refused: u64,
     /// Routes that joined a link, by how they reached the peer when they
     /// joined: `direct`, `relayed`, or the `Other` kind's name.
     pub routes: BTreeMap<String, u64>,

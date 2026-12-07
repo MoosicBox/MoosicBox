@@ -555,6 +555,93 @@ async fn refused_inbound_channels_are_recorded() {
     assert_eq!(b.connector.counters().backends["direct"].inbound_failed, 1);
 }
 
+/// A channel that comes up but does not join its link is recorded, on
+/// both sides: one for a route id the link already has, and one whose link
+/// closed while it was dialed.
+#[test_log::test(switchy_async::test)]
+async fn channels_that_do_not_join_their_link_are_recorded() {
+    let _clock = Clock::drive();
+    let (a, b) = crate::link_tests::pair(
+        &[
+            ("direct", RouteSpec::direct(20)),
+            ("slow", RouteSpec::direct(20)),
+        ],
+        &RoutePolicy::default(),
+        &[("slow", 30_000)],
+    );
+    let (link, accepted) = connect(&a, &b).await;
+    // A second channel naming the route id the link has.
+    let taken = accepted.routes()[0].id;
+    let crate::backend::Channel::Session(session) = crate::backend::Backend::dial(
+        a.backend("direct").as_ref(),
+        &b.connector.addr(),
+        &crate::link::link_protocol(PROTOCOL),
+        &TransportLimits::default(),
+    )
+    .await
+    .expect("a channel") else {
+        panic!("a fake backend dials sessions");
+    };
+    let (mut send, _recv) = session.open_bi().await.expect("a control stream");
+    crate::link::wire_hello_to_for_tests(&mut send, link.wire_id_for_tests(), taken, false).await;
+    let refused = |event: &ConnectorEvent| {
+        matches!(
+            event,
+            ConnectorEvent::RouteRefused { link: id, backend, route, reason }
+                if *id == accepted.stable_id()
+                    && backend == "direct"
+                    && *route == taken
+                    && *reason == format!("the link already has route {taken}")
+        )
+    };
+    crate::link_tests::until(Duration::from_secs(5), || {
+        events(&b.connector.observer().history())
+            .iter()
+            .any(refused)
+    })
+    .await;
+    assert!(
+        events(&accepted.observer().history())
+            .iter()
+            .any(|event| matches!(
+                event,
+                LinkEvent::RouteRefused { backend, route, .. }
+                    if backend == "direct" && *route == taken
+            )),
+        "{:#?}",
+        accepted.observer().history()
+    );
+    let counters = b.connector.counters();
+    assert_eq!(counters.backends["direct"].inbound, 2, "{counters:#?}");
+    assert_eq!(
+        counters.backends["direct"].routes_refused, 1,
+        "{counters:#?}"
+    );
+
+    // The dialer closes the link while "slow" is still dialing: its channel
+    // comes up for a closed link.
+    assert_eq!(a.connector.counters().backends["slow"].dials_connected, 0);
+    link.close(0, b"done");
+    crate::link_tests::until(Duration::from_secs(60), || {
+        events(&a.connector.observer().history())
+            .iter()
+            .any(|event| {
+                matches!(
+                    event,
+                    ConnectorEvent::RouteRefused { link: id, backend, reason, .. }
+                        if *id == link.stable_id() && backend == "slow" && reason == "the link closed"
+                )
+            })
+    })
+    .await;
+    let counters = a.connector.counters();
+    assert_eq!(
+        counters.backends["slow"].dials_connected, 1,
+        "{counters:#?}"
+    );
+    assert_eq!(counters.backends["slow"].routes_refused, 1, "{counters:#?}");
+}
+
 /// The links' events and reports over real backends, in a simulation.
 mod simulated {
     use pretty_assertions::assert_eq;

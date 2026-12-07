@@ -623,8 +623,31 @@ impl LinkInner {
         route
     }
 
+    /// Record that the channel of `backend` for route `generation` was
+    /// closed instead of joining the link, and why.
+    fn refused(&self, backend: &str, generation: u32, reason: String, link_open: bool) {
+        log::debug!(
+            "link={} route={generation}: closing a channel from {backend}: {reason}",
+            self.stable_id
+        );
+        if link_open {
+            self.record(LinkEvent::RouteRefused {
+                backend: backend.to_string(),
+                route: generation,
+                reason: reason.clone(),
+            });
+        }
+        self.hub.record(ConnectorEvent::RouteRefused {
+            link: self.stable_id,
+            backend: backend.to_string(),
+            route: generation,
+            reason,
+        });
+    }
+
     /// Add a joined channel as a route. `false` (and the channel closed)
-    /// when the link is closed.
+    /// when the link is closed. A channel the link does not need is closed
+    /// too; either way, it is recorded ([`LinkEvent::RouteRefused`]).
     pub fn add_route(self: &Arc<Self>, joined: Joined) -> bool {
         let Joined {
             backend,
@@ -639,6 +662,7 @@ impl LinkInner {
             if state.closed.is_some() {
                 drop(state);
                 session.close(ROUTE_RETIRED, b"link closed");
+                self.refused(&backend, generation, "the link closed".to_string(), false);
                 return false;
             }
             let duplicate = self.is_dialer()
@@ -646,16 +670,19 @@ impl LinkInner {
                     .routes
                     .values()
                     .any(|route| route.backend == backend && route.draining.is_none());
-            if duplicate
-                || state.routes.len() >= MAX_ROUTES
-                || state.routes.contains_key(&generation)
-            {
+            let refusal = if duplicate {
+                Some(format!("redundant: {backend} already has a live route"))
+            } else if state.routes.len() >= MAX_ROUTES {
+                Some(format!("the link has {MAX_ROUTES} routes already"))
+            } else if state.routes.contains_key(&generation) {
+                Some(format!("the link already has route {generation}"))
+            } else {
+                None
+            };
+            if let Some(reason) = refusal {
                 drop(state);
-                log::debug!(
-                    "link={} route={generation}: closing a redundant channel from {backend}",
-                    self.stable_id
-                );
                 session.close(ROUTE_RETIRED, b"redundant route");
+                self.refused(&backend, generation, reason, true);
                 return true;
             }
             let mut route = self.new_route(generation, backend, &session, control, now);
@@ -1457,9 +1484,18 @@ impl LinkInner {
         for (backend, _) in backends {
             let weak = Arc::downgrade(self);
             let (dialer, attempt) = (dialer.clone(), attempt.clone());
-            let (id, protocol) = (self.id, self.protocol.clone());
+            let (id, link, protocol) = (self.id, self.stable_id, self.protocol.clone());
             let task = spawn(async move {
-                let _ = dial_into(&weak, &dialer, &backend, &attempt, id, &protocol, false).await;
+                let _ = dial_into(
+                    &weak,
+                    &dialer,
+                    &backend,
+                    &attempt,
+                    (id, link),
+                    &protocol,
+                    false,
+                )
+                .await;
                 if let Some(inner) = weak.upgrade() {
                     lock(&inner.state).dialing.remove(backend.name());
                 }
@@ -1535,7 +1571,7 @@ impl LinkInner {
         let Some(inner) = weak.upgrade() else {
             return false;
         };
-        let (id, protocol) = (inner.id, inner.protocol.clone());
+        let (id, link, protocol) = (inner.id, inner.stable_id, inner.protocol.clone());
         let attempt = Arc::new(Attempt::start(
             &inner.hub,
             Some(inner.stable_id),
@@ -1574,7 +1610,16 @@ impl LinkInner {
             // Detached: a dial that finishes after the link is back still
             // hands its channel to the link.
             spawn(async move {
-                let _ = dial_into(&weak, &dialer, &backend, &attempt, id, &protocol, false).await;
+                let _ = dial_into(
+                    &weak,
+                    &dialer,
+                    &backend,
+                    &attempt,
+                    (id, link),
+                    &protocol,
+                    false,
+                )
+                .await;
                 done.push(());
             });
         }
@@ -1808,8 +1853,9 @@ impl Drop for LinkInner {
     }
 }
 
-/// Dial a channel for the link `weak` (whose id is `id`) through `backend`,
-/// add it to the link, and record how the dial ended under `attempt`.
+/// Dial a channel for the link `weak` (whose id is `id`, and stable id
+/// `link`) through `backend`, add it to the link, and record how the dial
+/// ended under `attempt`.
 ///
 /// # Errors
 ///
@@ -1820,7 +1866,7 @@ pub async fn dial_into(
     dialer: &Dialer,
     backend: &Arc<dyn Backend>,
     attempt: &Attempt,
-    id: LinkId,
+    (id, link): (LinkId, u64),
     protocol: &[u8],
     may_create: bool,
 ) -> Result<(), ConnectError> {
@@ -1835,6 +1881,17 @@ pub async fn dial_into(
         }
         (Ok(joined), None) => {
             joined.session.close(ROUTE_RETIRED, b"link closed");
+            log::debug!(
+                "link={link} route={}: closing a channel from {}: the link is gone",
+                joined.generation,
+                joined.backend
+            );
+            attempt.hub().record(ConnectorEvent::RouteRefused {
+                link,
+                backend: joined.backend,
+                route: joined.generation,
+                reason: "the link is gone".to_string(),
+            });
             Err(ConnectError::dial("the link closed"))
         }
         (Err(error), _) => Err(error),
