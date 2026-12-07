@@ -347,8 +347,12 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       the deserializable layer it will embed. Which browsers and keyrings the
       installed yt-dlp supports is Phase 6's check; this phase parses the form.
 - [x] `youtube_config` migrations and `db` module, with tests against sqlite
-    - PROOF: `packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-06-130000_create_youtube_config/`
+    - PROOF: `packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-06-160000_create_youtube_config/`
       (`up.sql` creates the one-row table, `down.sql` drops it).
+    - Deviation: it was `2026-12-06-130000_create_youtube_config` until this
+      branch was rebased onto the media lane, whose
+      `2026-12-06-130000_rename_download_task_qualities` shares that timestamp.
+      It now runs after the media migrations (latest `150100`).
     - PROOF: `packages/youtube/src/db/mod.rs` (`get_youtube_config`,
       `get_youtube_settings`, `save_youtube_settings`,
       `save_youtube_visitor_data`, `save_youtube_oauth_tokens`,
