@@ -16,7 +16,7 @@ use std::{
 use async_trait::async_trait;
 use moosicbox_youtube::innertube::{
     ClientContext, InnerTubeClient, InnerTubeError, ORIGIN,
-    auth::CookieJar,
+    auth::{CookieJar, CredentialSource, Credentials, CredentialsError},
     pacing::{RetryPolicy, Sleeper},
     parse,
     transport::{Transport, TransportError, TransportRequest, TransportResponse},
@@ -480,7 +480,77 @@ async fn cookies_sign_requests_with_sapisidhash() {
     );
     assert_eq!(request.header("X-Origin"), Some(ORIGIN));
     assert_eq!(request.header("X-Goog-AuthUser"), Some("0"));
-    assert!(format!("{client:?}").contains("signed_in: true"));
+    assert!(format!("{client:?}").contains("has_cookies: true"));
+}
+
+/// Hands out whatever credentials it holds at the time, or fails.
+#[derive(Default)]
+struct SwitchableCredentials(Mutex<Option<Credentials>>);
+
+#[async_trait]
+impl CredentialSource for SwitchableCredentials {
+    async fn credentials(&self) -> Result<Credentials, CredentialsError> {
+        self.0
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| CredentialsError("the cookie file is gone".into()))
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_credential_source_signs_each_request_as_it_says_then() {
+    simulated_clock();
+    let transport = FakeTransport::fixtures();
+    let source = Arc::new(SwitchableCredentials::default());
+    let client = InnerTubeClient::builder()
+        .transport(transport.clone())
+        .sleeper(Arc::new(SimulatedSleeper::default()))
+        .credentials(source.clone())
+        .build()
+        .unwrap();
+    assert!(!client.has_cookies());
+
+    // Anonymous: no auth headers
+    *source.0.lock().unwrap() = Some(Credentials::Anonymous);
+    client.guide().await.unwrap();
+    // An OAuth token: a bearer header, no cookies
+    *source.0.lock().unwrap() = Some(Credentials::Bearer("ya29.token".into()));
+    client.guide().await.unwrap();
+    // A cookie jar: Cookie and SAPISIDHASH
+    *source.0.lock().unwrap() = Some(Credentials::Cookies(
+        CookieJar::parse(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tSAPISIDvalue").unwrap(),
+    ));
+    client.guide().await.unwrap();
+
+    let requests = transport.requests();
+    assert_eq!(requests[0].header("Authorization"), None);
+    assert_eq!(requests[0].header("Cookie"), None);
+    assert_eq!(requests[0].header("X-Goog-AuthUser"), None);
+
+    assert_eq!(
+        requests[1].header("Authorization"),
+        Some("Bearer ya29.token")
+    );
+    assert_eq!(requests[1].header("Cookie"), None);
+    assert_eq!(requests[1].header("X-Origin"), Some(ORIGIN));
+    assert_eq!(requests[1].header("X-Goog-AuthUser"), Some("0"));
+
+    assert_eq!(requests[2].header("Cookie"), Some("SAPISID=SAPISIDvalue"));
+    assert_eq!(
+        requests[2].header("Authorization"),
+        Some("SAPISIDHASH 1700000000_0a4ca0ae5507d5981e6bb5ebe0f2ce2ab998ee51")
+    );
+
+    // A source that fails: the request isn't sent
+    *source.0.lock().unwrap() = None;
+    let error = client.guide().await.unwrap_err();
+    assert!(
+        matches!(&error, InnerTubeError::Credentials(e) if e.0 == "the cookie file is gone"),
+        "{error:?}"
+    );
+    assert_eq!(transport.requests().len(), 3);
+    assert!(!format!("{:?}", Credentials::Bearer("ya29.token".into())).contains("ya29"));
 }
 
 #[test_log::test(switchy_async::test)]

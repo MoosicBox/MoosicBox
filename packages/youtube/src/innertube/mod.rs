@@ -11,7 +11,9 @@
 //!   session's `visitorData` (bootstrapped from the first response and
 //!   persisted through a [`visitor::VisitorDataStore`])
 //! * Auth: with a cookie jar, every request carries the jar's `Cookie`
-//!   header and a `SAPISIDHASH` `Authorization` header ([`auth`])
+//!   header and a `SAPISIDHASH` `Authorization` header; with an OAuth token,
+//!   a `Bearer` `Authorization` header. A [`auth::CredentialSource`] gives
+//!   them per request ([`auth`])
 //! * Pacing: requests are spaced by the configured interval, and `429`s are
 //!   retried with backoff ([`pacing`])
 //! * Paging: continuation tokens are mapped onto `moosicbox_paging`
@@ -34,7 +36,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use self::{
-    auth::CookieJar,
+    auth::{CookieJar, CredentialSource, Credentials, StaticCredentials},
     pacing::{Pacer, RetryPolicy, RuntimeSleeper, Sleeper},
     paging::{NextPage, paged},
     parse::ParseError,
@@ -113,6 +115,10 @@ pub enum InnerTubeError {
         /// How many times the request was retried.
         retries: u32,
     },
+    /// The credentials couldn't be had (an unreadable cookie file, an OAuth
+    /// token that can't be refreshed).
+    #[error("YouTube credentials: {0}")]
+    Credentials(#[from] auth::CredentialsError),
     /// The request needs a signed-in account (no cookies, or cookies `YouTube`
     /// no longer accepts).
     #[error("This YouTube request needs a signed-in account")]
@@ -139,7 +145,8 @@ pub struct InnerTubeClientBuilder {
     sleeper: Arc<dyn Sleeper>,
     context: ClientContext,
     base_url: String,
-    cookies: Option<CookieJar>,
+    credentials: Arc<dyn CredentialSource>,
+    has_cookies: bool,
     visitor_data: Option<String>,
     visitor_store: Option<Arc<dyn VisitorDataStore>>,
     min_request_interval: Duration,
@@ -154,7 +161,8 @@ impl Default for InnerTubeClientBuilder {
             sleeper: Arc::new(RuntimeSleeper),
             context: ClientContext::default(),
             base_url: DEFAULT_BASE_URL.to_string(),
-            cookies: None,
+            credentials: Arc::new(StaticCredentials::default()),
+            has_cookies: false,
             visitor_data: None,
             visitor_store: None,
             min_request_interval: moosicbox_youtube_models::config::DEFAULT_MIN_REQUEST_INTERVAL,
@@ -197,7 +205,20 @@ impl InnerTubeClientBuilder {
     /// Signs requests in with `cookies` (or anonymous with `None`).
     #[must_use]
     pub fn cookies(mut self, cookies: Option<CookieJar>) -> Self {
-        self.cookies = cookies;
+        self.has_cookies = cookies.is_some();
+        self.credentials = Arc::new(StaticCredentials(
+            cookies.map_or(Credentials::Anonymous, Credentials::Cookies),
+        ));
+        self
+    }
+
+    /// Signs each request in with what `source` gives at the time (cookies,
+    /// an OAuth token, or nothing), such as the provider's configured auth
+    /// mode.
+    #[must_use]
+    pub fn credentials(mut self, source: Arc<dyn CredentialSource>) -> Self {
+        self.has_cookies = false;
+        self.credentials = source;
         self
     }
 
@@ -258,7 +279,8 @@ impl InnerTubeClientBuilder {
                 sleeper: self.sleeper,
                 context: self.context,
                 base_url: self.base_url.trim_end_matches('/').to_string(),
-                cookies: self.cookies,
+                credentials: self.credentials,
+                has_cookies: self.has_cookies,
                 visitor: Mutex::new(VisitorState {
                     value: self.visitor_data,
                     loaded,
@@ -283,7 +305,8 @@ struct Inner {
     sleeper: Arc<dyn Sleeper>,
     context: ClientContext,
     base_url: String,
-    cookies: Option<CookieJar>,
+    credentials: Arc<dyn CredentialSource>,
+    has_cookies: bool,
     visitor: Mutex<VisitorState>,
     visitor_store: Option<Arc<dyn VisitorDataStore>>,
     pacer: Pacer,
@@ -302,7 +325,7 @@ impl std::fmt::Debug for InnerTubeClient {
         f.debug_struct("InnerTubeClient")
             .field("context", &self.inner.context)
             .field("base_url", &self.inner.base_url)
-            .field("signed_in", &self.inner.cookies.is_some())
+            .field("has_cookies", &self.inner.has_cookies)
             .finish_non_exhaustive()
     }
 }
@@ -339,10 +362,11 @@ impl InnerTubeClient {
         &self.inner.context
     }
 
-    /// Whether requests carry a cookie jar.
+    /// Whether the client was built with a fixed cookie jar
+    /// ([`InnerTubeClientBuilder::cookies`]).
     #[must_use]
     pub fn has_cookies(&self) -> bool {
-        self.inner.cookies.is_some()
+        self.inner.has_cookies
     }
 
     /// The session's current `visitorData`.
@@ -438,7 +462,13 @@ impl InnerTubeClient {
     }
 
     /// The request for `endpoint` with `body` plus the context.
-    fn request(&self, endpoint: &str, mut body: Value, hl: Option<&str>) -> TransportRequest {
+    fn request(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+        hl: Option<&str>,
+        credentials: &Credentials,
+    ) -> TransportRequest {
         let context = &self.inner.context;
         let visitor_data = self.visitor_data();
         let hl = hl.unwrap_or(&context.hl);
@@ -473,20 +503,13 @@ impl InnerTubeClient {
         if let Some(visitor_data) = visitor_data {
             headers.insert("X-Goog-Visitor-Id".to_string(), visitor_data);
         }
-        if let Some(cookies) = &self.inner.cookies {
-            let now = unix_now();
-            let path = format!("/youtubei/v1/{endpoint}");
-            if let Some(cookie) = cookies.cookie_header(CookieJar::YOUTUBE_HOST, &path, now) {
-                headers.insert("Cookie".to_string(), cookie);
-            }
-            if let Some(authorization) =
-                cookies.sapisidhash(ORIGIN, CookieJar::YOUTUBE_HOST, &path, now)
-            {
-                headers.insert("Authorization".to_string(), authorization);
-            }
-            headers.insert("X-Origin".to_string(), ORIGIN.to_string());
-            headers.insert("X-Goog-AuthUser".to_string(), "0".to_string());
-        }
+        credentials.apply(
+            &mut headers,
+            ORIGIN,
+            CookieJar::YOUTUBE_HOST,
+            &format!("/youtubei/v1/{endpoint}"),
+            unix_now(),
+        );
         TransportRequest {
             url: format!("{}/{endpoint}?prettyPrint=false", self.inner.base_url),
             headers,
@@ -506,12 +529,13 @@ impl InnerTubeClient {
         hl: Option<&str>,
     ) -> Result<Value, InnerTubeError> {
         self.load_visitor_data().await;
+        let credentials = self.inner.credentials.credentials().await?;
         let sleeper = &*self.inner.sleeper;
         let retry = self.inner.retry;
         let mut attempt = 0;
         loop {
             self.inner.pacer.wait(sleeper).await;
-            let request = self.request(endpoint, body.clone(), hl);
+            let request = self.request(endpoint, body.clone(), hl, &credentials);
             log::trace!("InnerTube {endpoint} request");
             let response = self.inner.transport.post(request).await?;
             match response.status {

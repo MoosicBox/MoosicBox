@@ -1,5 +1,6 @@
 //! Signed-in `InnerTube` requests: a Netscape cookie jar's `Cookie` header and
-//! the `SAPISIDHASH` `Authorization` header the web client derives from it.
+//! the `SAPISIDHASH` `Authorization` header the web client derives from it,
+//! or an OAuth bearer token ([`Credentials`]).
 //!
 //! `YouTube`'s web client signs each request with
 //! `SAPISIDHASH <time>_<sha1("<time> <SAPISID> <origin>")>` (and the same for
@@ -7,8 +8,9 @@
 //! `SAPISID1PHASH` and `SAPISID3PHASH`). Without the header, `YouTube` treats
 //! the cookies as signed out.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
+use async_trait::async_trait;
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
 
@@ -196,6 +198,105 @@ impl CookieJar {
         .filter_map(|(scheme, sid)| Some(sid_hash(scheme, sid?, origin, now)))
         .collect::<Vec<_>>();
         (!parts.is_empty()).then(|| parts.join(" "))
+    }
+}
+
+impl CookieJar {
+    /// Whether the jar signs `YouTube` requests in at Unix time `now`: it has a
+    /// `SAPISID`-family cookie for `www.youtube.com`.
+    #[must_use]
+    pub fn is_signed_in(&self, now: u64) -> bool {
+        self.sapisidhash(super::ORIGIN, Self::YOUTUBE_HOST, "/", now)
+            .is_some()
+    }
+}
+
+/// How `InnerTube` requests are signed in.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub enum Credentials {
+    /// Signed out: `visitorData` only
+    #[default]
+    Anonymous,
+    /// A cookie jar: the `Cookie` header and a `SAPISIDHASH` signature
+    Cookies(CookieJar),
+    /// An OAuth access token: `Authorization: Bearer <token>`
+    Bearer(String),
+}
+
+impl fmt::Debug for Credentials {
+    /// Never prints a cookie value or the token.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Anonymous => f.write_str("Anonymous"),
+            Self::Cookies(jar) => f.debug_tuple("Cookies").field(jar).finish(),
+            Self::Bearer(_) => f.write_str("Bearer(<redacted>)"),
+        }
+    }
+}
+
+impl Credentials {
+    /// Whether requests carry an account (cookies or a token).
+    #[must_use]
+    pub const fn is_signed_in(&self) -> bool {
+        !matches!(self, Self::Anonymous)
+    }
+
+    /// Adds the headers that sign a request from `origin` to `host` at `path`
+    /// at Unix time `now` in: `Cookie`, `Authorization` (`SAPISIDHASH` or
+    /// `Bearer`), `X-Origin`, and `X-Goog-AuthUser`. Anonymous adds nothing.
+    pub fn apply(
+        &self,
+        headers: &mut BTreeMap<String, String>,
+        origin: &str,
+        host: &str,
+        path: &str,
+        now: u64,
+    ) {
+        match self {
+            Self::Anonymous => return,
+            Self::Cookies(cookies) => {
+                if let Some(cookie) = cookies.cookie_header(host, path, now) {
+                    headers.insert("Cookie".to_string(), cookie);
+                }
+                if let Some(authorization) = cookies.sapisidhash(origin, host, path, now) {
+                    headers.insert("Authorization".to_string(), authorization);
+                }
+            }
+            Self::Bearer(token) => {
+                headers.insert("Authorization".to_string(), format!("Bearer {token}"));
+            }
+        }
+        headers.insert("X-Origin".to_string(), origin.to_string());
+        headers.insert("X-Goog-AuthUser".to_string(), "0".to_string());
+    }
+}
+
+/// Why credentials couldn't be had (a cookie file that can't be read, a
+/// token that can't be refreshed). Never carries a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct CredentialsError(pub String);
+
+/// Gives the credentials for each request, so they can change (a refreshed
+/// OAuth token, a new cookie jar) without rebuilding the client.
+#[async_trait]
+pub trait CredentialSource: Send + Sync {
+    /// The credentials to sign the next request in with.
+    ///
+    /// # Errors
+    ///
+    /// * If the credentials can't be had
+    async fn credentials(&self) -> Result<Credentials, CredentialsError>;
+}
+
+/// A [`CredentialSource`] that always gives the same credentials.
+#[derive(Debug, Clone, Default)]
+pub struct StaticCredentials(pub Credentials);
+
+#[async_trait]
+impl CredentialSource for StaticCredentials {
+    async fn credentials(&self) -> Result<Credentials, CredentialsError> {
+        Ok(self.0.clone())
     }
 }
 
