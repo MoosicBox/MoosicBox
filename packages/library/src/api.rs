@@ -7,6 +7,8 @@
 #![allow(clippy::needless_for_each)]
 #![allow(clippy::module_name_repetitions)]
 
+use std::sync::Arc;
+
 use actix_web::{
     Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
@@ -20,9 +22,12 @@ use moosicbox_media_api::MediaApis;
 use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_api_models::{AlbumsRequest, search::api::ApiSearchResultsResponse};
 use moosicbox_music_models::{
-    AlbumSort, ApiSource, Track, api::ApiAlbum, id::parse_integer_ranges_to_ids,
+    AlbumSort, ApiSource, Track,
+    api::ApiAlbum,
+    id::{Id, parse_integer_ranges_to_ids},
 };
 use moosicbox_paging::{Page, PagingRequest};
+use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum_macros::{AsRefStr, EnumString};
@@ -83,6 +88,12 @@ pub fn bind_services<
         .service(remove_item_endpoint)
         .service(excluded_files_endpoint)
         .service(include_file_endpoint)
+        .service(add_favorite_video_endpoint)
+        .service(remove_favorite_video_endpoint)
+        .service(add_favorite_channel_endpoint)
+        .service(remove_favorite_channel_endpoint)
+        .service(add_favorite_video_playlist_endpoint)
+        .service(remove_favorite_video_playlist_endpoint)
 }
 
 #[cfg(feature = "openapi")]
@@ -115,6 +126,12 @@ pub fn bind_services<
         remove_item_endpoint,
         excluded_files_endpoint,
         include_file_endpoint,
+        add_favorite_video_endpoint,
+        remove_favorite_video_endpoint,
+        add_favorite_channel_endpoint,
+        remove_favorite_channel_endpoint,
+        add_favorite_video_playlist_endpoint,
+        remove_favorite_video_playlist_endpoint,
     ),
     components(schemas(
         LibraryTrackQuery,
@@ -126,6 +143,9 @@ pub fn bind_services<
         ApiLibraryAlbum,
         ApiLibraryTrack,
         ApiSearchResultsResponse,
+        ApiVideo,
+        ApiChannel,
+        ApiVideoPlaylist,
         moosicbox_music_api_models::search::api::ApiGlobalSearchResult,
         moosicbox_music_api_models::search::api::ApiGlobalArtistSearchResult,
         moosicbox_music_api_models::search::api::ApiGlobalAlbumSearchResult,
@@ -1339,7 +1359,7 @@ pub struct ClearLibraryQuery {
         responses(
             (
                 status = 200,
-                description = "How many artists, albums and tracks were deleted",
+                description = "How many artists, albums, tracks, videos, channels and video playlists were deleted",
                 body = Value,
             ),
             (status = 400, description = "Not confirmed"),
@@ -1348,7 +1368,8 @@ pub struct ClearLibraryQuery {
 )]
 #[route("/contents", method = "DELETE")]
 /// Deletes everything in the library: the artists, albums and tracks that
-/// were scanned or added from a music service. Scanning again brings back
+/// were scanned or added from a music service, and the videos, channels and
+/// video playlists added from a video service. Scanning again brings back
 /// what's in the scan paths. It can't be reached through the tunnel.
 ///
 /// # Errors
@@ -1382,6 +1403,9 @@ pub async fn clear_library_endpoint(
         "artists": cleared.artists,
         "albums": cleared.albums,
         "tracks": cleared.tracks,
+        "videos": cleared.videos,
+        "channels": cleared.channels,
+        "videoPlaylists": cleared.video_playlists,
     })))
 }
 
@@ -1762,6 +1786,334 @@ pub async fn include_file_endpoint(
     Ok(Json(serde_json::json!({"success": true})))
 }
 
+impl From<crate::video::LibraryVideoError> for actix_web::Error {
+    fn from(err: crate::video::LibraryVideoError) -> Self {
+        use crate::video::LibraryVideoError;
+        use moosicbox_video_api::Error as VideoApiError;
+
+        match err {
+            LibraryVideoError::NotFound { .. } | LibraryVideoError::NotInLibrary { .. } => {
+                ErrorNotFound(err.to_string())
+            }
+            LibraryVideoError::VideoApi(VideoApiError::UnsupportedAction(action)) => {
+                ErrorBadRequest(format!("Unsupported action: {action}"))
+            }
+            LibraryVideoError::VideoApi(
+                VideoApiError::Unauthorized
+                | VideoApiError::Auth(moosicbox_api_auth::Error::Unauthorized),
+            ) => ErrorUnauthorized("Sign in to this source first"),
+            LibraryVideoError::VideoApi(_) | LibraryVideoError::DatabaseFetch(_) => {
+                log::error!("{err:?}");
+                ErrorInternalServerError(err.to_string())
+            }
+        }
+    }
+}
+
+/// The video API of the source named `source`, and the id `id` there.
+fn video_source_and_id(
+    media_apis: &MediaApis,
+    source: &str,
+    id: &str,
+    name: &str,
+) -> Result<(Arc<Box<dyn moosicbox_video_api::VideoApi>>, Id)> {
+    let source = ApiSource::try_from(source)
+        .map_err(|e| ErrorBadRequest(format!("Invalid apiSource: {e:?}")))?;
+    let api = media_apis
+        .video(&source)
+        .ok_or_else(|| ErrorNotFound(format!("No video API for source '{source}'")))?;
+    let id = Id::try_from_str(id, &source)
+        .map_err(|e| ErrorBadRequest(format!("Invalid {name}: {e:?}")))?;
+    Ok((api, id))
+}
+
+/// Forgets what the library's video API remembers, after the library changed.
+async fn library_videos_changed(media_apis: &MediaApis) {
+    if let Some(api) = media_apis.video(&ApiSource::library()) {
+        api.clear_cache().await;
+    }
+}
+
+/// A video of a source, to add to or remove from the library.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryVideoQuery {
+    /// The video's id at its source
+    video_id: String,
+    /// Its source
+    api_source: String,
+}
+
+/// A channel of a source, to add to or remove from the library.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryChannelQuery {
+    /// The channel's id at its source
+    channel_id: String,
+    /// Its source
+    api_source: String,
+}
+
+/// A video playlist of a source, to add to or remove from the library.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryVideoPlaylistQuery {
+    /// The playlist's id at its source
+    playlist_id: String,
+    /// Its source
+    api_source: String,
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        post,
+        path = "/favorites/videos",
+        description = "Add a video of a source to the library, with its channel. The source keeps it too when it keeps a library.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("videoId" = String, Query, description = "The video's id at its source"),
+            ("apiSource" = String, Query, description = "The video's source"),
+        ),
+        responses(
+            (status = 200, description = "The library's video", body = ApiVideo),
+            (status = 400, description = "Invalid source or id"),
+            (status = 401, description = "The source needs signing in"),
+            (status = 404, description = "No video API for the source, or no such video"),
+        )
+    )
+)]
+#[route("/favorites/videos", method = "POST")]
+/// Adds a video of a source to the library.
+///
+/// # Errors
+///
+/// * 400 if the source or the id is invalid
+/// * 401 if the source needs signing in
+/// * 404 if the source has no video API or no such video
+/// * 500 if the source or the database fails
+pub async fn add_favorite_video_endpoint(
+    query: web::Query<LibraryVideoQuery>,
+    db: LibraryDatabase,
+    media_apis: MediaApis,
+) -> Result<Json<ApiVideo>> {
+    let (api, id) =
+        video_source_and_id(&media_apis, &query.api_source, &query.video_id, "videoId")?;
+    let video = crate::video::add_video(&**api, &db, &id).await?;
+    library_videos_changed(&media_apis).await;
+    Ok(Json(video.into()))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        delete,
+        path = "/favorites/videos",
+        description = "Remove a video of a source from the library. The source forgets it too.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("videoId" = String, Query, description = "The video's id at its source"),
+            ("apiSource" = String, Query, description = "The video's source"),
+        ),
+        responses(
+            (status = 200, description = "The removed video", body = ApiVideo),
+            (status = 400, description = "Invalid source or id"),
+            (status = 404, description = "No video API for the source, or the video isn't in the library"),
+        )
+    )
+)]
+#[route("/favorites/videos", method = "DELETE")]
+/// Removes a video of a source from the library.
+///
+/// # Errors
+///
+/// * 400 if the source or the id is invalid
+/// * 404 if the source has no video API or the video isn't in the library
+/// * 500 if the database fails
+pub async fn remove_favorite_video_endpoint(
+    query: web::Query<LibraryVideoQuery>,
+    db: LibraryDatabase,
+    media_apis: MediaApis,
+) -> Result<Json<ApiVideo>> {
+    let (api, id) =
+        video_source_and_id(&media_apis, &query.api_source, &query.video_id, "videoId")?;
+    let video = crate::video::remove_video(&**api, &db, &id).await?;
+    library_videos_changed(&media_apis).await;
+    Ok(Json(video.into()))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        post,
+        path = "/favorites/channels",
+        description = "Add a channel of a source to the library. The source keeps it too (a subscription) when it keeps a library.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id at its source"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+        ),
+        responses(
+            (status = 200, description = "The library's channel", body = ApiChannel),
+            (status = 400, description = "Invalid source or id"),
+            (status = 401, description = "The source needs signing in"),
+            (status = 404, description = "No video API for the source, or no such channel"),
+        )
+    )
+)]
+#[route("/favorites/channels", method = "POST")]
+/// Adds a channel of a source to the library.
+///
+/// # Errors
+///
+/// * 400 if the source or the id is invalid
+/// * 401 if the source needs signing in
+/// * 404 if the source has no video API or no such channel
+/// * 500 if the source or the database fails
+pub async fn add_favorite_channel_endpoint(
+    query: web::Query<LibraryChannelQuery>,
+    db: LibraryDatabase,
+    media_apis: MediaApis,
+) -> Result<Json<ApiChannel>> {
+    let (api, id) = video_source_and_id(
+        &media_apis,
+        &query.api_source,
+        &query.channel_id,
+        "channelId",
+    )?;
+    let channel = crate::video::add_channel(&**api, &db, &id).await?;
+    library_videos_changed(&media_apis).await;
+    Ok(Json(channel.into()))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        delete,
+        path = "/favorites/channels",
+        description = "Remove a channel of a source from the library. Its videos and playlists stay. The source forgets it too.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id at its source"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+        ),
+        responses(
+            (status = 200, description = "The removed channel", body = ApiChannel),
+            (status = 400, description = "Invalid source or id"),
+            (status = 404, description = "No video API for the source, or the channel isn't in the library"),
+        )
+    )
+)]
+#[route("/favorites/channels", method = "DELETE")]
+/// Removes a channel of a source from the library.
+///
+/// # Errors
+///
+/// * 400 if the source or the id is invalid
+/// * 404 if the source has no video API or the channel isn't in the library
+/// * 500 if the database fails
+pub async fn remove_favorite_channel_endpoint(
+    query: web::Query<LibraryChannelQuery>,
+    db: LibraryDatabase,
+    media_apis: MediaApis,
+) -> Result<Json<ApiChannel>> {
+    let (api, id) = video_source_and_id(
+        &media_apis,
+        &query.api_source,
+        &query.channel_id,
+        "channelId",
+    )?;
+    let channel = crate::video::remove_channel(&**api, &db, &id).await?;
+    library_videos_changed(&media_apis).await;
+    Ok(Json(channel.into()))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        post,
+        path = "/favorites/video-playlists",
+        description = "Add a video playlist of a source to the library with its videos. The source keeps it too when it keeps a library.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = String, Query, description = "The playlist's id at its source"),
+            ("apiSource" = String, Query, description = "The playlist's source"),
+        ),
+        responses(
+            (status = 200, description = "The library's playlist", body = ApiVideoPlaylist),
+            (status = 400, description = "Invalid source or id"),
+            (status = 401, description = "The source needs signing in"),
+            (status = 404, description = "No video API for the source, or no such playlist"),
+        )
+    )
+)]
+#[route("/favorites/video-playlists", method = "POST")]
+/// Adds a video playlist of a source to the library, with its videos.
+///
+/// # Errors
+///
+/// * 400 if the source or the id is invalid
+/// * 401 if the source needs signing in
+/// * 404 if the source has no video API or no such playlist
+/// * 500 if the source or the database fails
+pub async fn add_favorite_video_playlist_endpoint(
+    query: web::Query<LibraryVideoPlaylistQuery>,
+    db: LibraryDatabase,
+    media_apis: MediaApis,
+) -> Result<Json<ApiVideoPlaylist>> {
+    let (api, id) = video_source_and_id(
+        &media_apis,
+        &query.api_source,
+        &query.playlist_id,
+        "playlistId",
+    )?;
+    let playlist = crate::video::add_video_playlist(&**api, &db, &id).await?;
+    library_videos_changed(&media_apis).await;
+    Ok(Json(playlist.into()))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Library"],
+        delete,
+        path = "/favorites/video-playlists",
+        description = "Remove a video playlist of a source from the library, with its videos that are in no other library playlist. The source forgets it too.",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = String, Query, description = "The playlist's id at its source"),
+            ("apiSource" = String, Query, description = "The playlist's source"),
+        ),
+        responses(
+            (status = 200, description = "The removed playlist", body = ApiVideoPlaylist),
+            (status = 400, description = "Invalid source or id"),
+            (status = 404, description = "No video API for the source, or the playlist isn't in the library"),
+        )
+    )
+)]
+#[route("/favorites/video-playlists", method = "DELETE")]
+/// Removes a video playlist of a source from the library.
+///
+/// # Errors
+///
+/// * 400 if the source or the id is invalid
+/// * 404 if the source has no video API or the playlist isn't in the library
+/// * 500 if the database fails
+pub async fn remove_favorite_video_playlist_endpoint(
+    query: web::Query<LibraryVideoPlaylistQuery>,
+    db: LibraryDatabase,
+    media_apis: MediaApis,
+) -> Result<Json<ApiVideoPlaylist>> {
+    let (api, id) = video_source_and_id(
+        &media_apis,
+        &query.api_source,
+        &query.playlist_id,
+        "playlistId",
+    )?;
+    let playlist = crate::video::remove_video_playlist(&**api, &db, &id).await?;
+    library_videos_changed(&media_apis).await;
+    Ok(Json(playlist.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1858,6 +2210,12 @@ mod tests {
         const PROFILE: &str = "clearing_the_library";
         let db = profile(PROFILE).await;
         fill(&db).await;
+        db.insert("videos")
+            .value("title", "Video")
+            .value("source", "LOCAL")
+            .execute(&*db)
+            .await
+            .unwrap();
 
         let app =
             test::init_service(App::new().service(bind_services(web::scope("/library")))).await;
@@ -1889,9 +2247,23 @@ mod tests {
         let body: Value = test::read_body_json(response).await;
         assert_eq!(
             body,
-            serde_json::json!({ "artists": 1, "albums": 1, "tracks": 2 })
+            serde_json::json!({
+                "artists": 1,
+                "albums": 1,
+                "tracks": 2,
+                "videos": 1,
+                "channels": 0,
+                "videoPlaylists": 0,
+            })
         );
-        for table in ["artists", "albums", "tracks", "track_sizes", "api_sources"] {
+        for table in [
+            "artists",
+            "albums",
+            "tracks",
+            "track_sizes",
+            "api_sources",
+            "videos",
+        ] {
             assert_eq!(count(&db, table).await, 0, "{table}");
         }
         assert_eq!(count(&db, "scan_locations").await, 1);
@@ -2079,5 +2451,332 @@ mod tests {
 
         PROFILES.remove(PROFILE);
         moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
+    }
+
+    mod video_favorites {
+        use actix_web::{App, http::StatusCode, test};
+        use moosicbox_media_api::{MediaApis, test_utils::FakeVideoApi};
+        use moosicbox_music_models::{ApiSource, id::Id};
+        use moosicbox_video_api::VideoApi as _;
+        use moosicbox_video_models::{Channel, ChannelRef, Video, VideoPlaylist, VideoSource};
+        use pretty_assertions::assert_eq;
+        use serde_json::Value;
+        use switchy_database::profiles::PROFILES;
+
+        use super::{super::*, profile};
+        use crate::{
+            db::video::VideoItemKind,
+            video::{LibraryVideoApi, LibraryVideoError},
+        };
+
+        fn tube() -> ApiSource {
+            ApiSource::register("LibraryApiVideoTube", "Library Api Video Tube")
+        }
+
+        fn sid(id: &str) -> Id {
+            Id::String(id.to_string())
+        }
+
+        fn source() -> FakeVideoApi {
+            let channel = ChannelRef {
+                id: sid("UC1"),
+                name: "Channel".into(),
+            };
+            let video = |id: &str| Video {
+                id: sid(id),
+                title: format!("Video {id}"),
+                duration: 10.0,
+                channel: Some(channel.clone()),
+                source: VideoSource::Api(tube()),
+                api_source: tube(),
+                ..Video::default()
+            };
+            FakeVideoApi::new(tube())
+                .with_videos(vec![video("v1"), video("v2")])
+                .with_channels(vec![Channel {
+                    id: sid("UC1"),
+                    title: "Channel".into(),
+                    source: VideoSource::Api(tube()),
+                    api_source: tube(),
+                    ..Channel::default()
+                }])
+                .with_playlist(
+                    VideoPlaylist {
+                        id: sid("PL1"),
+                        title: "Playlist".into(),
+                        owner: Some(channel),
+                        source: VideoSource::Api(tube()),
+                        api_source: tube(),
+                        ..VideoPlaylist::default()
+                    },
+                    vec![sid("v2"), sid("v1")],
+                )
+                .with_library()
+        }
+
+        /// A profile whose sources are the fake video source and the library's
+        /// (cached) video API.
+        async fn video_profile(name: &str) -> LibraryDatabase {
+            let db = profile(name).await;
+            let mut apis = MediaApis::new();
+            apis.add_video(source().boxed());
+            apis.add_video(std::sync::Arc::new(Box::new(
+                LibraryVideoApi::new(db.clone()).cached(),
+            )));
+            moosicbox_media_api::profiles::PROFILES.add(name.to_string(), apis);
+            db
+        }
+
+        fn request(
+            method: actix_web::http::Method,
+            profile: &str,
+            path: &str,
+        ) -> actix_web::test::TestRequest {
+            test::TestRequest::default()
+                .method(method)
+                .uri(&format!("/library{path}"))
+                .insert_header(("moosicbox-profile", profile))
+        }
+
+        #[actix_web::test]
+        async fn videos_channels_and_playlists_are_added_and_removed() {
+            const PROFILE: &str = "library_video_favorites";
+            let db = video_profile(PROFILE).await;
+            let app =
+                test::init_service(App::new().service(bind_services(web::scope("/library")))).await;
+            let library = moosicbox_media_api::profiles::PROFILES
+                .get(PROFILE)
+                .unwrap()
+                .video(&ApiSource::library())
+                .unwrap();
+
+            // The library's cached API remembers the video isn't there yet.
+            assert!(library.video(&Id::Number(1)).await.unwrap().is_none());
+
+            let response = test::call_service(
+                &app,
+                request(
+                    actix_web::http::Method::POST,
+                    PROFILE,
+                    "/favorites/videos?videoId=v1&apiSource=LibraryApiVideoTube",
+                )
+                .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = test::read_body_json(response).await;
+            assert_eq!(body["videoId"], 1);
+            assert_eq!(body["title"], "Video v1");
+            assert_eq!(body["apiSource"], "Library");
+
+            // Adding cleared what it remembered.
+            assert_eq!(
+                library
+                    .video(&Id::Number(1))
+                    .await
+                    .unwrap()
+                    .map(|x| x.title),
+                Some("Video v1".to_string())
+            );
+
+            let response = test::call_service(
+                &app,
+                request(
+                    actix_web::http::Method::POST,
+                    PROFILE,
+                    "/favorites/channels?channelId=UC1&apiSource=LibraryApiVideoTube",
+                )
+                .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = test::read_body_json(response).await;
+            assert_eq!(body["title"], "Channel");
+
+            let response = test::call_service(
+                &app,
+                request(
+                    actix_web::http::Method::POST,
+                    PROFILE,
+                    "/favorites/video-playlists?playlistId=PL1&apiSource=LibraryApiVideoTube",
+                )
+                .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = test::read_body_json(response).await;
+            assert_eq!(body["title"], "Playlist");
+            assert_eq!(
+                library
+                    .video_playlist_items(&Id::Number(1), None, None)
+                    .await
+                    .unwrap()
+                    .page
+                    .into_items()
+                    .into_iter()
+                    .map(|x| x.title)
+                    .collect::<Vec<_>>(),
+                vec!["Video v2".to_string(), "Video v1".to_string()]
+            );
+
+            for (path, title) in [
+                (
+                    "/favorites/video-playlists?playlistId=PL1&apiSource=LibraryApiVideoTube",
+                    "Playlist",
+                ),
+                (
+                    "/favorites/videos?videoId=v1&apiSource=LibraryApiVideoTube",
+                    "Video v1",
+                ),
+                (
+                    "/favorites/channels?channelId=UC1&apiSource=LibraryApiVideoTube",
+                    "Channel",
+                ),
+            ] {
+                let response = test::call_service(
+                    &app,
+                    request(actix_web::http::Method::DELETE, PROFILE, path).to_request(),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                let body: Value = test::read_body_json(response).await;
+                assert_eq!(body["title"], title, "{path}");
+
+                // Gone, so removing it again finds nothing.
+                let response = test::call_service(
+                    &app,
+                    request(actix_web::http::Method::DELETE, PROFILE, path).to_request(),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            }
+            assert!(library.video(&Id::Number(1)).await.unwrap().is_none());
+            assert_eq!(
+                db.select("api_sources").execute(&*db).await.unwrap().len(),
+                0
+            );
+
+            PROFILES.remove(PROFILE);
+            moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
+        }
+
+        #[actix_web::test]
+        async fn invalid_requests_are_refused() {
+            const PROFILE: &str = "library_video_favorites_invalid";
+            let _db = video_profile(PROFILE).await;
+            ApiSource::register("LibraryApiNoVideos", "No Videos");
+            let app =
+                test::init_service(App::new().service(bind_services(web::scope("/library")))).await;
+
+            for (method, path, status) in [
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/videos?videoId=v1&apiSource=NotARegisteredSource",
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/videos?videoId=v1&apiSource=LibraryApiNoVideos",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/videos?videoId=nope&apiSource=LibraryApiVideoTube",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/videos?videoId=abc&apiSource=Library",
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/videos?videoId=5&apiSource=Library",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/channels?channelId=nope&apiSource=LibraryApiVideoTube",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/video-playlists?playlistId=nope&apiSource=LibraryApiVideoTube",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    actix_web::http::Method::DELETE,
+                    "/favorites/videos?videoId=v1&apiSource=LibraryApiVideoTube",
+                    StatusCode::NOT_FOUND,
+                ),
+                (
+                    actix_web::http::Method::POST,
+                    "/favorites/videos?apiSource=LibraryApiVideoTube",
+                    StatusCode::BAD_REQUEST,
+                ),
+            ] {
+                let response =
+                    test::call_service(&app, request(method, PROFILE, path).to_request()).await;
+                assert_eq!(response.status(), status, "{path}");
+            }
+
+            PROFILES.remove(PROFILE);
+            moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
+        }
+
+        #[test_log::test]
+        fn library_video_errors_map_to_statuses() {
+            let status = |error: LibraryVideoError| {
+                actix_web::Error::from(error)
+                    .as_response_error()
+                    .status_code()
+            };
+            assert_eq!(
+                status(LibraryVideoError::NotFound {
+                    kind: VideoItemKind::Video,
+                    id: sid("v"),
+                    api_source: tube(),
+                }),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                status(LibraryVideoError::NotInLibrary {
+                    kind: VideoItemKind::Channel,
+                    id: sid("c"),
+                    api_source: tube(),
+                }),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                status(LibraryVideoError::VideoApi(
+                    moosicbox_video_api::Error::UnsupportedAction("add_video")
+                )),
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                status(LibraryVideoError::VideoApi(
+                    moosicbox_video_api::Error::Unauthorized
+                )),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                status(LibraryVideoError::VideoApi(
+                    moosicbox_video_api::Error::Auth(moosicbox_api_auth::Error::Unauthorized)
+                )),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                status(LibraryVideoError::VideoApi(
+                    moosicbox_video_api::Error::Other(Box::new(std::io::Error::other("down")))
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+            assert_eq!(
+                status(LibraryVideoError::DatabaseFetch(
+                    moosicbox_json_utils::database::DatabaseFetchError::InvalidRequest
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
     }
 }

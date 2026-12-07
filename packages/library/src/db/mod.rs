@@ -30,6 +30,8 @@ use thiserror::Error;
 /// Database model types for library entities.
 pub mod models;
 
+pub mod video;
+
 use crate::{
     db::models::LibraryConfig,
     models::{HiddenKind, LibraryAlbum, LibraryArtist, LibraryItemKind, LibraryTrack},
@@ -1409,11 +1411,19 @@ pub struct ClearedLibrary {
     pub albums: usize,
     /// How many tracks were deleted.
     pub tracks: usize,
+    /// How many videos were deleted.
+    pub videos: usize,
+    /// How many channels were deleted.
+    pub channels: usize,
+    /// How many video playlists were deleted.
+    pub video_playlists: usize,
 }
 
-/// Deletes everything in the library: the artists, albums and tracks that
-/// were scanned or added from a music service, with what's known about them.
-/// It's all or nothing.
+/// Deletes everything in the library, all or nothing.
+///
+/// That's the artists, albums and tracks that were scanned or added from a
+/// music service, and the videos, channels and video playlists added from a
+/// video service, with what's known about them.
 ///
 /// Where the library is scanned from stays, as do playlists, liked tracks,
 /// play history, downloads and music service sign-ins.
@@ -1432,9 +1442,20 @@ pub async fn clear_library(db: &LibraryDatabase) -> Result<ClearedLibrary, Datab
 
     let tx = db.begin_transaction().await?;
     let mut cleared = ClearedLibrary::default();
-    let mut result = Ok(());
+    let mut result = match video::clear_video_library(&*tx).await {
+        Ok((videos, channels, video_playlists)) => {
+            cleared.videos = videos;
+            cleared.channels = channels;
+            cleared.video_playlists = video_playlists;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    };
     // Tracks before albums before artists, as each refers to the next
     for table in tables {
+        if result.is_err() {
+            break;
+        }
         match tx.delete(table).execute(&*tx).await {
             Ok(rows) => match table {
                 "tracks" => cleared.tracks = rows.len(),

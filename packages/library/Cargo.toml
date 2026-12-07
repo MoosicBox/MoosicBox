@@ -14,6 +14,7 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
+moosicbox_api_auth = { workspace = true, optional = true }
 moosicbox_auth = { workspace = true, optional = true }
 moosicbox_json_utils = { workspace = true, features = [
     "database",
@@ -27,6 +28,8 @@ moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true }
 moosicbox_paging = { workspace = true }
 moosicbox_search = { workspace = true, features = ["api", "db"] }
+moosicbox_video_api = { workspace = true }
+moosicbox_video_models = { workspace = true, features = ["db"] }
 switchy_async = { workspace = true, features = ["sync", "tokio"] }
 switchy_database = { workspace = true, features = ["schema"] }
 switchy_fs = { workspace = true, features = ["tokio"] }
@@ -37,6 +40,7 @@ actix-web = { workspace = true, optional = true }
 utoipa    = { workspace = true, optional = true }
 
 async-recursion = { workspace = true }
+async-trait     = { workspace = true }
 chrono          = { workspace = true }
 enum-as-inner   = { workspace = true }
 futures         = { workspace = true }
@@ -50,6 +54,8 @@ thiserror       = { workspace = true, features = ["std"] }
 [dev-dependencies]
 actix-web = { workspace = true }
 moosicbox_config = { workspace = true }
+moosicbox_date_utils = { workspace = true, features = ["chrono"] }
+moosicbox_media_api = { workspace = true, features = ["test-utils"] }
 moosicbox_schema = { workspace = true, features = ["postgres", "sqlite"] }
 pretty_assertions = { workspace = true }
 serial_test = { workspace = true }
@@ -67,6 +73,7 @@ test-log = { workspace = true }
 default = ["all-encoders", "api", "openapi"]
 
 fail-on-warnings = [
+    "moosicbox_api_auth?/fail-on-warnings",
     "moosicbox_auth?/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_library_models/fail-on-warnings",
@@ -77,6 +84,8 @@ fail-on-warnings = [
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
     "moosicbox_search/fail-on-warnings",
+    "moosicbox_video_api/fail-on-warnings",
+    "moosicbox_video_models/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database/fail-on-warnings",
     "switchy_fs/fail-on-warnings",
@@ -85,6 +94,7 @@ fail-on-warnings = [
 
 api = [
     "dep:actix-web",
+    "dep:moosicbox_api_auth",
     "dep:moosicbox_auth",
     "dep:moosicbox_media_api",
     "dep:moosicbox_music_api",
@@ -109,6 +119,8 @@ openapi = [
     "moosicbox_music_models/openapi",
     "moosicbox_paging/openapi",
     "moosicbox_search/openapi",
+    "moosicbox_video_api/openapi",
+    "moosicbox_video_models/openapi",
 ]
 
 all-encoders    = ["all-os-encoders", "encoder-mp3"]

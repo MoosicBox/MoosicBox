@@ -82,6 +82,8 @@ pub mod cache;
 /// Database operations for library metadata.
 pub mod db;
 
+pub mod video;
+
 /// Library data models re-exported from `moosicbox_library_models`.
 pub mod models {
     pub use moosicbox_library_models::*;
@@ -1496,9 +1498,12 @@ pub enum ClearLibraryError {
     Reindex(#[from] ReindexError),
 }
 
-/// Deletes everything in the library: the artists, albums and tracks that
-/// were scanned or added from a music service. Searching stops finding
-/// them. Scanning again brings back what's in the scan paths.
+/// Deletes everything in the library.
+///
+/// That's the artists, albums and tracks that were scanned or added from a
+/// music service, and the videos, channels and video playlists added from a
+/// video service. Searching stops finding them. Scanning again brings back
+/// what's in the scan paths.
 ///
 /// Where the library is scanned from stays, as do playlists, liked tracks,
 /// play history, downloads and music service sign-ins.
