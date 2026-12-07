@@ -3819,7 +3819,7 @@ mod pass_positioning {
                                 let count = visible_elements!().count();
                                 let size: f32 = sizes_on_axis!(direction).sum();
                                 #[allow(clippy::cast_precision_loss)]
-                                let gap_offset = (count - 1) as f32 * axis_gap;
+                                let gap_offset = count.saturating_sub(1) as f32 * axis_gap;
 
                                 match direction {
                                     LayoutDirection::Row => x += (container_width - size - gap_offset) / 2.0,
@@ -3830,7 +3830,7 @@ mod pass_positioning {
                                 let count = visible_elements!().count();
                                 let size: f32 = sizes_on_axis!(direction).sum();
                                 #[allow(clippy::cast_precision_loss)]
-                                let gap_offset = (count - 1) as f32 * axis_gap;
+                                let gap_offset = count.saturating_sub(1) as f32 * axis_gap;
 
                                 match direction {
                                     LayoutDirection::Row => x += container_width - size - gap_offset,
@@ -3841,13 +3841,17 @@ mod pass_positioning {
                                 let count = visible_elements!().count();
                                 let size: f32 = sizes_on_axis!(direction).sum();
 
+                                // With one element (or none: every child is
+                                // positioned out of the flow) there's no gap
                                 #[allow(clippy::cast_precision_loss)]
-                                match direction {
-                                    LayoutDirection::Row => {
-                                        col_gap = (container_width - size) / ((count - 1) as f32);
-                                    }
-                                    LayoutDirection::Column => {
-                                        col_gap = (container_height - size) / ((count - 1) as f32);
+                                if count > 1 {
+                                    match direction {
+                                        LayoutDirection::Row => {
+                                            col_gap = (container_width - size) / ((count - 1) as f32);
+                                        }
+                                        LayoutDirection::Column => {
+                                            col_gap = (container_height - size) / ((count - 1) as f32);
+                                        }
                                     }
                                 }
                             }
@@ -9685,6 +9689,37 @@ mod test {
                 ..container.clone()
             },
         );
+    }
+
+    #[test_log::test]
+    fn justify_content_with_only_out_of_flow_children_lays_out() {
+        for justify_content in [
+            JustifyContent::Center,
+            JustifyContent::End,
+            JustifyContent::SpaceBetween,
+        ] {
+            for direction in [LayoutDirection::Row, LayoutDirection::Column] {
+                let mut container = Container {
+                    children: vec![Container {
+                        width: Some(Number::Integer(30)),
+                        height: Some(Number::Integer(10)),
+                        position: Some(Position::Fixed),
+                        ..Default::default()
+                    }],
+                    calculated_width: Some(100.0),
+                    calculated_height: Some(50.0),
+                    direction,
+                    justify_content: Some(justify_content),
+                    ..Default::default()
+                };
+                CALCULATOR.calc(&mut container);
+                assert_eq!(
+                    container.children[0].calculated_width,
+                    Some(30.0),
+                    "{justify_content:?} {direction:?}"
+                );
+            }
+        }
     }
 
     #[test_log::test]
