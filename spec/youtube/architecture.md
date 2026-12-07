@@ -68,11 +68,15 @@ packages/youtube/          moosicbox_youtube
   src/extract/cache.rs     StreamCache: resolved-stream cache keyed by video id, honoring expiry, 403 re-resolve
   src/extract/ytdlp/       (feature `ytdlp`) YtDlpExtractor and its args (mod.rs), YtDlpRunner trait +
                            ProcessYtDlpRunner (runner.rs), `-J` JSON → ExtractedVideo (json.rs),
-                           stderr → ExtractError (classify.rs)
-  src/extract/provision.rs YtDlpProvisioning: System | Path | Managed{channel, auto_update}
+                           stderr → ExtractError (classify.rs), JS runtime probe (runtime.rs)
+  src/extract/ytdlp/provision/  YtDlpProvisioner (mod.rs): System | Path | Managed{channel, auto_update,
+                           update_interval}; platform assets and release URLs (asset.rs), SHA2-256SUMS and
+                           hashing (checksum.rs), ReleaseFetcher + HttpReleaseFetcher (fetch.rs),
+                           ManagedInstaller: verify, probe, atomic swap (install.rs), AutoUpdater (update.rs)
   src/auth.rs              Anonymous | Cookies | OAuth (PollAuth) | browser-cookies
   src/db/                  youtube_config persistence
-  src/api.rs               /youtube/* actix routes (status, provisioning, cookie upload, sync)
+  src/api.rs               /youtube/* actix routes: status, provisioning (get/set/clear/update) (Phase 5);
+                           cookie upload, sync (later phases)
 ```
 
 ### StreamExtractor
@@ -144,17 +148,31 @@ Format selection is a pure function:
     - `System`: PATH lookup (default)
     - `Path { path }`: an explicit binary
     - `Managed { channel: Stable | Nightly, auto_update: bool, update_interval }`:
-      downloads the standalone binary from GitHub releases into the MoosicBox
-      data dir, verifies the release `SHA2-256SUMS`, and atomically swaps it in
-    - The Nix flake ships `yt-dlp` in the devShell, and the server package
-      wraps it on PATH
+      downloads the platform's standalone binary (`yt-dlp_linux`,
+      `yt-dlp_macos`, `yt-dlp.exe`, ...; the zipapp on other Unix) from the
+      channel's GitHub `releases/latest` into
+      `<data dir>/youtube/yt-dlp/<channel>/`, verifies it against the
+      release's `SHA2-256SUMS`, runs `--version` on it, and renames it over
+      the old binary (`install.json` records the hash, version, and
+      install/check times). Any failure leaves the old binary. With
+      `auto_update`, a background task rechecks every `update_interval`
+      after the last check (backing off from 1 minute after failures), and
+      listeners hear about new binaries. The generic Linux builds don't run
+      on NixOS; the flake's yt-dlp does.
+    - The Nix flake ships `yt-dlp` (its own nixpkgs pin, kept current) in
+      the devShells, and the server package wraps it on PATH
+    - `/youtube/provisioning` gets, sets (installing before saving), clears,
+      and updates the profile's provisioning
 - `status()` (`ExtractorStatus`: available, version, outdated, error) runs
   `yt-dlp --version`; `StreamCache::status()` adds the outdated flag the
   cache raised. It surfaces missing or outdated binaries to the settings UI
   and the `/youtube/status` endpoint
 - yt-dlp needs a JavaScript runtime (Deno by default) for YouTube's signature
-  and `n` challenges. `status()` reports a missing runtime, and `Managed`
-  provisioning checks for one.
+  and `n` challenges. yt-dlp is asked which it finds (`--ignore-config
+  --verbose` prints `[debug] JS runtimes: …`), so a wrapper's Deno counts:
+  `status()` reports them (`ExtractorStatus::js_runtimes`) and explains a
+  missing one, and `Managed` provisioning warns after an install that finds
+  none (the release binaries don't bundle one).
 - An outdated yt-dlp can still extract: in Phase 0, version 2026.06.09
   returned URLs that googlevideo cut off with `403` after about a minute of
   audio. A `403` that survives one re-resolve is reported as a possibly

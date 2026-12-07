@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 4 complete; Phase 5
+**Current Status:** 🟡 **In Progress** - Phases 0 through 5 complete; Phase 6
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~33% complete
+**Completion Estimate:** ~40% complete
 
 ## Status Legend
 
@@ -669,27 +669,139 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       `--no-default-features`, 60 unit tests plus the InnerTube and cache
       integration tests.
 
-## Phase 5: yt-dlp Provisioning 🔴 **NOT STARTED**
+## Phase 5: yt-dlp Provisioning ✅ **COMPLETE**
 
-- [ ] `System`, `Path`, and `Managed{channel, auto_update, interval}`
-- [ ] Managed: platform asset selection, download via `switchy_http`,
+- [x] `System`, `Path`, and `Managed{channel, auto_update, interval}`
+    - PROOF: `packages/youtube/src/extract/ytdlp/provision/mod.rs`:
+      `YtDlpProvisioner::program` (`System` → `yt-dlp` on the `PATH`, `Path`
+      → the path, `Managed` → `<root>/<channel>/yt-dlp[.exe]`), `runner`
+      (a `ProcessYtDlpRunner` for it), `managed_install`, and `apply`, which
+      installs a managed binary when none is there and starts the channel's
+      background updater (or stops it without `auto_update`); `System` and
+      `Path` need nothing. `DATA_SUBDIR` (`youtube/yt-dlp`) is where Phase 8
+      roots it in the data directory. The models (`YtDlpProvisioning`,
+      `ReleaseChannel`) are Phase 2's; `ManagedInstall` and `UpdateOutcome`
+      are new in `packages/youtube/models/src/ytdlp.rs`.
+- [x] Managed: platform asset selection, download via `switchy_http`,
       `SHA2-256SUMS` verification, atomic swap, version probe
       (`--version`), and a background update task
       (Phase 0: also check for a JavaScript runtime yt-dlp can use, and keep
       the flake's yt-dlp current; an old one extracts URLs that `403` after
       about a minute)
-- [ ] Nix: add `yt-dlp` to the flake devShell and wrap the server package's PATH
-- [ ] `/youtube/status` (extractor availability, version, auth state) and
+    - PROOF (assets): `provision/asset.rs` `Platform::asset`:
+      `yt-dlp_linux`, `yt-dlp_musllinux`, `yt-dlp_linux_aarch64`,
+      `yt-dlp_musllinux_aarch64`, `yt-dlp_linux_armv7l`, `yt-dlp_macos`,
+      `yt-dlp.exe`, `yt-dlp_x86.exe`, `yt-dlp_arm64.exe`, the `yt-dlp`
+      zipapp on other Unix platforms, none elsewhere; `release_url` points
+      at `releases/latest/download` of `yt-dlp/yt-dlp` (stable) or
+      `yt-dlp/yt-dlp-nightly-builds` (nightly).
+    - PROOF (download): `provision/fetch.rs` `ReleaseFetcher` and
+      `HttpReleaseFetcher` (`switchy_http`, streamed with `bytes_stream`,
+      redirects followed, non-2xx is `FetchError::Status`, text capped at
+      1 MiB).
+    - PROOF (verify, swap, probe): `provision/install.rs`
+      `ManagedInstaller::update`: parses `SHA2-256SUMS`
+      (`provision/checksum.rs`), compares the installed binary's SHA-256
+      (equal: up to date, only `lastChecked` moves), else streams the asset
+      into a temporary file in the channel directory through a hashing,
+      size-capped (256 MiB) writer, rejects a hash mismatch, makes it 0755,
+      closes it, runs `--version` on it (retrying `ETXTBSY`), and renames it
+      over the binary; `install.json` (a `ManagedInstall`) is written the
+      same way. Leftover `.yt-dlp-*.part` files from a killed process are
+      removed on the next check. Each failure leaves the old binary.
+    - PROOF (background task): `provision/update.rs` `AutoUpdater`
+      (`next_wait`: `update_due_in` from the persisted `lastChecked`, or
+      `retry_delay` after failures: 1 min doubling to 1 h, capped by the
+      interval; `check`; `run`, which sleeps through the `Sleeper` seam or
+      wakes on `YtDlpProvisioner::check_now`), spawned per channel by
+      `YtDlpProvisioner::start_auto_update` and aborted on stop or drop.
+      `UpdateListeners` (`YtDlpProvisioner::on_update`) hear about new
+      binaries, for Phase 7 to call `StreamCache::reset_outdated`.
+    - PROOF (JavaScript runtime): `packages/youtube/src/extract/ytdlp/runtime.rs`
+      asks yt-dlp itself (`--ignore-config --verbose` with no URL prints
+      `[debug] JS runtimes: deno-2.9.8`, or `none`), so the Nix wrapper's
+      Deno counts. `YtDlpExtractor::status` fills the new
+      `ExtractorStatus::js_runtimes` and explains a missing runtime in
+      `error`; `YtDlpProvisioner::apply` warns after installing a managed
+      binary that finds none.
+    - Note: the release binaries don't bundle a JavaScript runtime, so a
+      managed install needs Deno on the server's `PATH` (the status says
+      so). Providing one is not done.
+    - Note: the generic Linux builds don't run on NixOS (no FHS loader); the
+      version probe rejects them there with NixOS's own message
+      (`BrokenBinary`), and NixOS users use the flake's yt-dlp (`System`).
+      Checked live: on NixOS the zipapp asset installed, verified, and
+      probed as 2026.12.06.
+- [x] Nix: add `yt-dlp` to the flake devShell and wrap the server package's PATH
+    - PROOF: `flake.nix`: a separate `nixpkgs-ytdlp` input pinned to
+      `c555305170f8bdcc9d420912c04cdf3d6d61d08c` (yt-dlp 2026.11.23,
+      wrapped with Deno; the main pin's is 2026.08.19), `ytDlp` added to the
+      `default` and `server` devShells, and `packages.default` wraps
+      `moosicbox_server` with `--prefix PATH` to it (`makeWrapper`).
+      `flake.lock` gained only that input.
+    - Note: `packages.default` didn't evaluate before this change either
+      (the `bmux_attach_image_protocol` git dependency has no
+      `cargoLock.outputHashes`); its `postInstall` evaluates.
+- [x] `/youtube/status` (extractor availability, version, auth state) and
       `/youtube/provisioning` (get and set)
-- [ ] Tests: checksum mismatch rejected, interrupted download leaves the old
+    - PROOF: `packages/youtube/src/api.rs` (feature `api`, which now enables
+      `db`, `ytdlp`, `actix-web`, and `switchy_database/api`):
+      `GET /status` → `YoutubeStatus` (the extractor's `ExtractorStatus`
+      with the `StreamCache` outdated flag, `ProvisioningStatus`, and
+      `AuthStatus`: mode, cookie kind and whether it is used, OAuth expiry,
+      PO-token kind, never a secret); `GET /provisioning`;
+      `PUT /provisioning` (validated against every layer, applied, i.e.
+      installed, before it is saved); `DELETE /provisioning` (clears the
+      profile's setting); `POST /provisioning/update` (checks a managed
+      release now). `YoutubeApiError` maps to 400 (invalid settings, not
+      managed, unsupported platform), 502 (release fetch or verification),
+      or 500. `YoutubeApiState` (provisioner, the config file's layer, an
+      optional `StreamCache`) is `web::Data`; `bind_services` and the
+      `openapi` `Api` are for Phase 8. Response models are in
+      `packages/youtube/models/src/status.rs`.
+    - Deviation: `DELETE /provisioning` and `POST /provisioning/update` are
+      extra: one falls back to the lower layers, the other is the settings
+      UI's "update now".
+- [x] Tests: checksum mismatch rejected, interrupted download leaves the old
       binary intact, update interval logic
+    - PROOF: `packages/youtube/tests/ytdlp_provision.rs` (12 tests, a fake
+      release server and shell-script binaries): install and record,
+      up-to-date rechecks, a new release replacing the binary,
+      `a_checksum_mismatch_is_rejected_and_the_old_binary_kept`,
+      `an_interrupted_download_leaves_the_old_binary_intact`, oversized and
+      broken binaries refused, bad or missing release files, leftovers and
+      lost records repaired, `checks_follow_the_interval_and_back_off_after_failures`
+      and `the_update_loop_checks_once_per_interval` (simulated
+      `switchy_time` clock and sleeper, including a restart), and the
+      provisioner applying, waking, updating, and stopping updaters.
+    - PROOF: `packages/youtube/tests/youtube_api.rs` (5 actix tests on a
+      sqlite profile): the status, a missing runtime, a missing binary, the
+      outdated flag, setting/updating/clearing a managed install, rejected
+      settings not saved, and unknown profiles. Unit tests in
+      `provision/{asset,checksum,fetch,update}.rs` (`HttpReleaseFetcher`
+      against a local TCP server: redirects, 404, oversized and non-UTF-8
+      text, a refused write, a body cut short), `runtime.rs`, `api.rs`, and
+      `models/src/{ytdlp,status}.rs`; `ytdlp_extractor.rs` covers the
+      runtime probe in `status()`.
+    - PROOF (live): `live_managed_install_verifies_the_github_release` in
+      `tests/ytdlp_live.rs` (`--ignored`) installed the real stable release
+      (2026.12.06) and rechecked it as up to date.
 
 #### Phase 5 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube`
-- [ ] `nix develop -c yt-dlp --version`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -p moosicbox_youtube -- -D warnings`
+      Clean, also with `--all-features`, `--no-default-features`, each of
+      `api`, `db`, `ytdlp`, `openapi,api`, and `fail-on-warnings` alone, and
+      for `moosicbox_youtube_models`.
+- [x] `cargo test -p moosicbox_youtube`
+      99 unit, 21 client, 15 parse, 10 cache, 13 extractor, 12 provision,
+      5 API tests pass (7 live tests ignored); `moosicbox_youtube_models` 43.
+      The live tests (`ytdlp_live`, under the pinned nixpkgs yt-dlp) pass,
+      and the extraction one now also checks `jsRuntimes`.
+- [x] `nix develop -c yt-dlp --version`
+      `2026.11.23` (and `nix develop .#server` reports `JS runtimes:
+      deno-2.9.8`).
 
 ## Phase 6: Auth Modes 🔴 **NOT STARTED**
 
