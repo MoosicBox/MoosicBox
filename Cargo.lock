@@ -12622,6 +12622,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_video_api"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "moosicbox_api_auth",
+ "moosicbox_music_api_models",
+ "moosicbox_music_models",
+ "moosicbox_paging",
+ "moosicbox_video_models",
+ "pretty_assertions",
+ "switchy_async",
+ "test-log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "moosicbox_video_models"
 version = "0.5.0"
 dependencies = [
