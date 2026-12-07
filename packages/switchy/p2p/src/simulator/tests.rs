@@ -157,6 +157,8 @@ conformance_tests!(
         routes_are_observable,
         history_outlives_the_connection,
         subscribe_and_replay,
+        abandoned_dial_and_accept_are_observable,
+        refusal_reason_is_observable,
     ]
 );
 
@@ -182,6 +184,8 @@ conformance_tests!(
         routes_are_observable,
         history_outlives_the_connection,
         subscribe_and_replay,
+        abandoned_dial_and_accept_are_observable,
+        refusal_reason_is_observable,
     ]
 );
 
@@ -205,6 +209,8 @@ conformance_tests!(
         routes_are_observable,
         history_outlives_the_connection,
         subscribe_and_replay,
+        abandoned_dial_and_accept_are_observable,
+        refusal_reason_is_observable,
     ]
 );
 

@@ -1095,6 +1095,134 @@ pub async fn subscribe_and_replay<H: Harness>(harness: &H) {
         .expect("accept task");
 }
 
+/// Poll `future` once, then drop it, as a caller giving up on it at once
+/// would: whether it had finished.
+async fn poll_once_then_drop<F: Future>(future: F) -> bool {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx).is_ready())).await
+}
+
+/// A dial, and an incoming connection's handshake, whose futures are
+/// dropped before they finish (a caller's timeout) are recorded as failed:
+/// every start has an end in the events.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn abandoned_dial_and_accept_are_observable<H: Harness>(harness: &H) {
+    // A dial the peer never answers (it does not accept), given up at once.
+    let (a, b) = harness.pair().await;
+    b.set_protocols(vec![PROTOCOL.to_vec()])
+        .expect("set protocols");
+    let b_id = b.id();
+    let finished =
+        poll_once_then_drop(a.connect(&b.addr(), PROTOCOL, &TransportLimits::default())).await;
+    assert!(!finished, "a dial finished in one poll");
+    let (started, attempt) = observed("DialStarted", &a.observer(), |event| match event {
+        EndpointEvent::DialStarted { attempt, peer, .. } if *peer == b_id => Some(*attempt),
+        _ => None,
+    })
+    .await;
+    let (failed, ()) = observed("DialFailed", &a.observer(), |event| match event {
+        EndpointEvent::DialFailed {
+            attempt: number, ..
+        } if *number == attempt => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(started < failed, "the dial failed before it started");
+    let history = a.observer().history();
+    assert_well_formed("the dialer", &history);
+    a.close().await;
+    b.close().await;
+
+    // An incoming connection whose handshake is given up at once.
+    let (a, b) = harness.pair().await;
+    b.set_protocols(vec![PROTOCOL.to_vec()])
+        .expect("set protocols");
+    let dialer = a.clone();
+    let b_addr = b.addr();
+    let dial = switchy_async::task::spawn(async move {
+        let _ = dialer
+            .connect(&b_addr, PROTOCOL, &TransportLimits::default())
+            .await;
+    });
+    let incoming = within("an incoming connection", b.accept())
+        .await
+        .expect("an incoming connection");
+    let finished = poll_once_then_drop(incoming.accept()).await;
+    assert!(!finished, "an incoming handshake finished in one poll");
+    // (A lossy network may have brought earlier incoming connections, which
+    // the endpoint refused on its own.)
+    let (failed, attempt) = observed("IncomingFailed", &b.observer(), |event| match event {
+        EndpointEvent::IncomingFailed { attempt, .. } => Some(*attempt),
+        _ => None,
+    })
+    .await;
+    let (started, ()) = observed("IncomingStarted", &b.observer(), |event| match event {
+        EndpointEvent::IncomingStarted {
+            attempt: number, ..
+        } if *number == attempt => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(started < failed, "the handshake failed before it started");
+    let history = b.observer().history();
+    assert!(
+        !history
+            .iter()
+            .any(|observed| matches!(observed.event, EndpointEvent::IncomingAccepted { .. })),
+        "an abandoned handshake was recorded as accepted: {history:#?}"
+    );
+    dial.abort();
+    a.close().await;
+    b.close().await;
+}
+
+/// An incoming connection refused with a reason is recorded as refused
+/// with that reason, and the dial fails.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn refusal_reason_is_observable<H: Harness>(harness: &H) {
+    let (a, b) = harness.pair().await;
+    b.set_protocols(vec![PROTOCOL.to_vec()])
+        .expect("set protocols");
+    let acceptor = b.clone();
+    let refuse = switchy_async::task::spawn(async move {
+        let incoming = acceptor.accept().await.expect("an incoming connection");
+        incoming.refuse_with("busy: a conformance test");
+    });
+    let result = within(
+        "a refused connect",
+        a.connect(&b.addr(), PROTOCOL, &TransportLimits::default()),
+    )
+    .await;
+    assert!(result.is_err(), "a refused dial connected");
+    within("the refusal", refuse).await.expect("refuse task");
+    let (refused, (attempt, reason)) =
+        observed("IncomingRefused", &b.observer(), |event| match event {
+            EndpointEvent::IncomingRefused { attempt, reason } => Some((*attempt, reason.clone())),
+            _ => None,
+        })
+        .await;
+    assert_eq!(reason, "busy: a conformance test");
+    let (started, ()) = observed("IncomingStarted", &b.observer(), |event| match event {
+        EndpointEvent::IncomingStarted {
+            attempt: number, ..
+        } if *number == attempt => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        started < refused,
+        "the refusal was recorded before its start"
+    );
+    a.close().await;
+    b.close().await;
+}
+
 /// Every test of the suite, in turn, each on a fresh pair.
 ///
 /// # Panics
@@ -1119,6 +1247,8 @@ pub async fn run_all<H: Harness>(harness: &H) {
     routes_are_observable(harness).await;
     history_outlives_the_connection(harness).await;
     subscribe_and_replay(harness).await;
+    abandoned_dial_and_accept_are_observable(harness).await;
+    refusal_reason_is_observable(harness).await;
 }
 
 #[cfg(test)]

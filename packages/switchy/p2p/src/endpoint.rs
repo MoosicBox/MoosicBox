@@ -224,6 +224,19 @@ pub trait Incoming: Send + 'static {
     /// Refuse it, telling the peer.
     fn refuse(self);
 
+    /// Refuse it, telling the peer, recording `reason` as why
+    /// ([`EndpointEvent::IncomingRefused`](crate::EndpointEvent::IncomingRefused))
+    /// instead of a refusal by the application (an admission limit, say).
+    /// Backends that record refusals implement it; by default it is
+    /// [`Incoming::refuse`].
+    fn refuse_with(self, reason: &str)
+    where
+        Self: Sized,
+    {
+        let _ = reason;
+        self.refuse();
+    }
+
     /// Drop it without answering.
     fn ignore(self);
 }

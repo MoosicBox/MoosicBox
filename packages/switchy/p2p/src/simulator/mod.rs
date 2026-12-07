@@ -1324,7 +1324,9 @@ impl SimIncoming {
         self.shared.conn(self.cid, |conn, _| conn.remote_id)
     }
 
-    fn forget(&mut self, refuse: bool) {
+    /// Answer it: refused (telling the peer) for `refused`, with why, or
+    /// ignored.
+    fn forget(&mut self, refused: Option<&str>) {
         self.done = true;
         let cid = self.cid;
         self.shared.with(|state| {
@@ -1334,8 +1336,8 @@ impl SimIncoming {
             let now = Instant::now();
             let key = (*conn.remote_id.as_bytes(), conn.peer_cid.unwrap_or(0));
             state.by_hello.remove(&key);
-            if refuse {
-                conn.abandon("refused by the application", now);
+            if let Some(reason) = refused {
+                conn.abandon(reason, now);
                 if let Some((path, bytes)) = conn.refusal(conn::CONNECTION_REFUSED, b"refused") {
                     let remote = *conn.remote_id.as_bytes();
                     state.send_raw(&path, &remote, bytes);
@@ -1359,7 +1361,7 @@ impl SimIncoming {
 impl Drop for SimIncoming {
     fn drop(&mut self) {
         if !self.done {
-            self.forget(false);
+            self.forget(None);
         }
     }
 }
@@ -1423,12 +1425,16 @@ impl Incoming for SimIncoming {
         Ok(connection(guard, remote, protocol, observer))
     }
 
-    fn refuse(mut self) {
-        self.forget(true);
+    fn refuse(self) {
+        self.refuse_with("refused by the application");
+    }
+
+    fn refuse_with(mut self, reason: &str) {
+        self.forget(Some(reason));
     }
 
     fn ignore(mut self) {
-        self.forget(false);
+        self.forget(None);
     }
 }
 

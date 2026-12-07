@@ -706,21 +706,29 @@ impl Endpoint for IrohEndpoint {
         let log = &self.shared.log;
         let attempt = log.next_attempt();
         let started = observe::now();
-        switchy_log::info!(attempt, peer = %addr.id, hints = ?addr.hints, "p2p.iroh.dial.started");
+        switchy_log::info!(endpoint_attempt = attempt, peer = %addr.id, hints = ?addr.hints, "p2p.iroh.dial.started");
         log.record(EndpointEvent::DialStarted {
             attempt,
             peer: addr.id,
             protocol: protocol.to_vec(),
             hints: addr.hints.clone(),
         });
+        let mut unfinished = Unfinished {
+            log,
+            attempt,
+            started,
+            incoming: false,
+            armed: true,
+        };
         let dialed = self.dial(addr, protocol, limits, started).await;
+        unfinished.armed = false;
         let elapsed = started.elapsed();
         match &dialed {
             Ok(connection) => {
                 let route = observe::first_route(&connection.inner);
                 let id = connection.stable_id();
                 switchy_log::info!(
-                    attempt,
+                    endpoint_attempt = attempt,
                     connection = id,
                     route = ?route.as_ref().map(|route| &route.kind),
                     ?elapsed,
@@ -734,7 +742,7 @@ impl Endpoint for IrohEndpoint {
                 });
             }
             Err(error) => {
-                switchy_log::info!(attempt, error = %error, ?elapsed, "p2p.iroh.dial.failed");
+                switchy_log::info!(endpoint_attempt = attempt, error = %error, ?elapsed, "p2p.iroh.dial.failed");
                 log.record(EndpointEvent::DialFailed {
                     attempt,
                     error: error.clone(),
@@ -750,7 +758,7 @@ impl Endpoint for IrohEndpoint {
         let log = Arc::clone(&self.shared.log);
         let attempt = log.next_attempt();
         let remote = convert::incoming_addr(&incoming);
-        switchy_log::info!(attempt, from = ?remote, "p2p.iroh.incoming.started");
+        switchy_log::info!(endpoint_attempt = attempt, from = ?remote, "p2p.iroh.incoming.started");
         log.record(EndpointEvent::IncomingStarted {
             attempt,
             from: remote.clone(),
@@ -774,8 +782,50 @@ impl Endpoint for IrohEndpoint {
     }
 }
 
+/// Records a dial or an incoming connection's handshake whose future was
+/// dropped before it finished (a caller's timeout, say) as failed, so every
+/// start has an end in the endpoint's events. Disarmed once it finished.
+struct Unfinished<'a> {
+    log: &'a EndpointLog,
+    attempt: u64,
+    started: switchy_time::Instant,
+    incoming: bool,
+    armed: bool,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let elapsed = self.started.elapsed();
+        let attempt = self.attempt;
+        if self.incoming {
+            let error = ConnectError::handshake(
+                "abandoned before the handshake finished",
+                Some(CloseReason::LocallyClosed),
+            );
+            switchy_log::info!(endpoint_attempt = attempt, error = %error, ?elapsed, "p2p.iroh.incoming.failed");
+            self.log.record(EndpointEvent::IncomingFailed {
+                attempt,
+                error,
+                elapsed,
+            });
+        } else {
+            let error = ConnectError::dial("the dial was abandoned");
+            switchy_log::info!(endpoint_attempt = attempt, error = %error, ?elapsed, "p2p.iroh.dial.failed");
+            self.log.record(EndpointEvent::DialFailed {
+                attempt,
+                error,
+                elapsed,
+            });
+        }
+    }
+}
+
 /// An incoming iroh connection, before its handshake. Dropping it ignores
-/// it (recorded as refused).
+/// it (recorded as refused); dropping its [`Incoming::accept`] before the
+/// handshake finished is recorded as failed.
 pub struct IrohIncoming {
     remote: IncomingAddr,
     /// `None` once answered.
@@ -787,7 +837,11 @@ pub struct IrohIncoming {
 
 impl IrohIncoming {
     fn refused(&self, reason: &str) {
-        switchy_log::info!(attempt = self.attempt, reason, "p2p.iroh.incoming.refused");
+        switchy_log::info!(
+            endpoint_attempt = self.attempt,
+            reason,
+            "p2p.iroh.incoming.refused"
+        );
         self.log.record(EndpointEvent::IncomingRefused {
             attempt: self.attempt,
             reason: reason.to_owned(),
@@ -837,14 +891,22 @@ impl Incoming for IrohIncoming {
         let Some(inner) = self.inner.take() else {
             return Err(ConnectError::handshake("already answered", None));
         };
+        let mut unfinished = Unfinished {
+            log: &self.log,
+            attempt: self.attempt,
+            started: self.started,
+            incoming: true,
+            armed: true,
+        };
         let accepted = Self::handshake(inner, self.started).await;
+        unfinished.armed = false;
         let elapsed = self.started.elapsed();
         let attempt = self.attempt;
         match &accepted {
             Ok(connection) => {
                 let id = connection.stable_id();
                 switchy_log::info!(
-                    attempt,
+                    endpoint_attempt = attempt,
                     connection = id,
                     peer = %connection.remote,
                     ?elapsed,
@@ -859,7 +921,7 @@ impl Incoming for IrohIncoming {
                 });
             }
             Err(error) => {
-                switchy_log::info!(attempt, error = %error, ?elapsed, "p2p.iroh.incoming.failed");
+                switchy_log::info!(endpoint_attempt = attempt, error = %error, ?elapsed, "p2p.iroh.incoming.failed");
                 self.log.record(EndpointEvent::IncomingFailed {
                     attempt,
                     error: error.clone(),
@@ -870,10 +932,14 @@ impl Incoming for IrohIncoming {
         accepted
     }
 
-    fn refuse(mut self) {
+    fn refuse(self) {
+        self.refuse_with("refused by the application");
+    }
+
+    fn refuse_with(mut self, reason: &str) {
         if let Some(inner) = self.inner.take() {
             inner.refuse();
-            self.refused("refused by the application");
+            self.refused(reason);
         }
     }
 
