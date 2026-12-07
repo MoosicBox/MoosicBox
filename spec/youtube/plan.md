@@ -762,6 +762,13 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
     - Deviation: `DELETE /provisioning` and `POST /provisioning/update` are
       extra: one falls back to the lower layers, the other is the settings
       UI's "update now".
+    - Note: the provisioner (and its per-channel updaters) is shared by every
+      profile, so a profile that moves off a managed channel (clearing it, or
+      switching to `System`, `Path`, or the other channel) leaves that
+      channel's updater running: another profile may still use it, and the
+      provisioner doesn't know which profiles do. Phase 8, which applies each
+      profile's provisioning at startup, should stop the updaters no profile
+      uses (until a restart they keep checking, harmlessly).
 - [x] Tests: checksum mismatch rejected, interrupted download leaves the old
       binary intact, update interval logic
     - PROOF: `packages/youtube/tests/ytdlp_provision.rs` (12 tests, a fake
