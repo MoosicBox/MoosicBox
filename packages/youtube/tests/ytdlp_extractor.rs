@@ -647,18 +647,71 @@ async fn concurrent_extractions_are_bounded() {
 
 #[test_log::test(switchy_async::test)]
 async fn status_reports_the_version_or_why_it_cant_run() {
-    let ok = FakeRunner::new([Ok(YtDlpOutput {
-        exit_code: Some(0),
-        stdout: b"2026.11.23\n".to_vec(),
-        stderr: String::new(),
-    })]);
+    let version = || {
+        Ok(YtDlpOutput {
+            exit_code: Some(0),
+            stdout: b"2026.11.23\n".to_vec(),
+            stderr: String::new(),
+        })
+    };
+    let verbose = |runtimes: &str| {
+        Ok(YtDlpOutput {
+            exit_code: Some(2),
+            stdout: vec![],
+            stderr: format!(
+                "[debug] yt-dlp version stable@2026.11.23\n[debug] JS runtimes: {runtimes}\n\
+                 yt-dlp: error: You must provide at least one URL.\n"
+            ),
+        })
+    };
+    let ok = FakeRunner::new([version(), verbose("deno-2.9.8")]);
     let status = YtDlpExtractor::new(ok.clone()).status().await;
     assert!(status.available);
     assert_eq!(status.name, "yt-dlp");
     assert_eq!(status.version.as_deref(), Some("2026.11.23"));
+    assert_eq!(status.js_runtimes, Some(vec!["deno-2.9.8".to_string()]));
     assert!(!status.outdated);
     assert_eq!(status.error, None);
     assert_eq!(ok.calls()[0].args, ["--version"]);
+    assert_eq!(ok.calls()[1].args, ["--ignore-config", "--verbose"]);
+
+    // Available, but without a JavaScript runtime.
+    let no_runtime = FakeRunner::new([version(), verbose("none")]);
+    let status = YtDlpExtractor::new(no_runtime).status().await;
+    assert!(status.available);
+    assert_eq!(status.js_runtimes, Some(vec![]));
+    assert!(
+        status
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("no JavaScript runtime"),
+        "{status:?}"
+    );
+
+    // An older yt-dlp doesn't say, and a failed probe can't tell.
+    let silent = FakeRunner::new([
+        version(),
+        Ok(YtDlpOutput {
+            exit_code: Some(2),
+            stdout: vec![],
+            stderr: "[debug] yt-dlp version stable@2024.01.01\n".into(),
+        }),
+    ]);
+    let status = YtDlpExtractor::new(silent).status().await;
+    assert!(status.available);
+    assert_eq!(status.js_runtimes, None);
+    assert_eq!(status.error, None);
+    let timed_out = FakeRunner::new([
+        version(),
+        Err(RunError::Timeout {
+            program: "yt-dlp".into(),
+            timeout: Duration::from_secs(15),
+        }),
+    ]);
+    let status = YtDlpExtractor::new(timed_out).status().await;
+    assert!(status.available);
+    assert_eq!(status.js_runtimes, None);
 
     let missing = FakeRunner::new([Err(RunError::NotInstalled {
         program: "yt-dlp".into(),
@@ -713,6 +766,7 @@ mod process {
             "yt-dlp",
             &format!(
                 r#"if [ "$1" = "--version" ]; then echo 2026.11.23; exit 0; fi
+if [ "$2" = "--verbose" ]; then echo '[debug] JS runtimes: deno-2.9.8' >&2; exit 2; fi
 for arg in "$@"; do echo "$arg" >> '{args}'; done
 while [ $# -gt 0 ]; do
   if [ "$1" = "--cookies" ]; then cp "$2" '{args}.cookies'; fi
@@ -730,6 +784,8 @@ cat '{fixture}'"#,
         let status = extractor.status().await;
         assert!(status.available, "{status:?}");
         assert_eq!(status.version.as_deref(), Some("2026.11.23"));
+        assert_eq!(status.js_runtimes, Some(vec!["deno-2.9.8".to_string()]));
+        assert_eq!(status.error, None);
 
         let jar = "# Netscape HTTP Cookie File\n";
         let context = ExtractContext {

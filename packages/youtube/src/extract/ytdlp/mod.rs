@@ -15,6 +15,11 @@
 //!   applied to the `web.gvs` context), and a provider URL configures the
 //!   bgutil HTTP provider plugin (`youtubepot-bgutilhttp:base_url`).
 //! * Player clients go in `youtube:player_client`.
+//!
+//! [`provision`] finds or installs the binary ([`provision::YtDlpProvisioner`]:
+//! the `PATH`, an explicit path, or a managed, checksum-verified, and
+//! auto-updated release download), and [`runtime`] asks it which
+//! JavaScript runtimes it can use.
 
 use std::{ffi::OsString, io::Write as _, path::Path, sync::Arc, time::Duration};
 
@@ -31,7 +36,9 @@ use super::{ExtractContext, ExtractError, StreamExtractor, is_video_id};
 
 pub mod classify;
 pub mod json;
+pub mod provision;
 pub mod runner;
+pub mod runtime;
 
 pub use runner::{ProcessYtDlpRunner, RunError, YtDlpOutput, YtDlpRunner};
 
@@ -325,6 +332,10 @@ impl StreamExtractor for YtDlpExtractor {
                 let version = stdout.lines().next().unwrap_or_default().trim();
                 status.available = true;
                 status.version = (!version.is_empty()).then(|| version.to_string());
+                status.js_runtimes = runtime::probe(self.runner.as_ref()).await;
+                if status.js_runtimes.as_ref().is_some_and(Vec::is_empty) {
+                    status.error = Some(runtime::MISSING_MESSAGE.to_string());
+                }
             }
             Ok(output) => {
                 let message = output.stderr.trim();

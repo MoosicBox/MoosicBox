@@ -72,3 +72,54 @@ async fn live_errors_are_classified() {
         .unwrap_err();
     assert!(matches!(error, ExtractError::NotFound { .. }), "{error:?}");
 }
+
+/// A managed install from the real GitHub release: the platform's asset,
+/// its `SHA2-256SUMS` entry, the version probe, and an up-to-date recheck.
+#[ignore = "live: downloads the yt-dlp release from GitHub"]
+#[test_log::test(switchy_async::test(real_time))]
+async fn live_managed_install_verifies_the_github_release() {
+    use moosicbox_youtube::extract::ytdlp::provision::{
+        HttpReleaseFetcher, ManagedInstaller, Platform, YtDlpProvisioner, checksum::file_sha256,
+    };
+    use moosicbox_youtube_models::ytdlp::{ReleaseChannel, UpdateOutcome, YtDlpProvisioning};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fetcher = HttpReleaseFetcher::new(HttpReleaseFetcher::DEFAULT_TIMEOUT).unwrap();
+    let mut installer = ManagedInstaller::new(dir.path(), Arc::new(fetcher));
+    if std::path::Path::new("/etc/NIXOS").exists() {
+        // NixOS can't run the generic Linux build (no FHS loader); the
+        // zipapp asset, which other Unix platforms get, runs on python3.
+        installer = installer.with_platform(Platform {
+            os: "freebsd",
+            ..Platform::current()
+        });
+    }
+    let provisioner = YtDlpProvisioner::with_installer(installer);
+    let managed = YtDlpProvisioning::Managed {
+        channel: ReleaseChannel::Stable,
+        auto_update: false,
+        update_interval: Duration::from_hours(24),
+    };
+
+    let outcome = provisioner.apply(&managed).await.unwrap().unwrap();
+    let UpdateOutcome::Installed { install } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    let binary = provisioner.program(&managed);
+    assert_eq!(file_sha256(&binary).unwrap(), install.sha256);
+    let version = install.version.clone().unwrap();
+    assert!(version.starts_with("20"), "{version}");
+
+    let output = provisioner
+        .runner(&managed)
+        .run(&["--version".into()], Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), version);
+
+    let recheck = provisioner.update(ReleaseChannel::Stable).await.unwrap();
+    assert!(
+        matches!(recheck, UpdateOutcome::UpToDate { .. }),
+        "{recheck:?}"
+    );
+}
