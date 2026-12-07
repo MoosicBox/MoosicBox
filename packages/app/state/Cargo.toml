@@ -108,7 +108,8 @@ opus = [
     "moosicbox_ws/opus",
 ]
 
-all-sources = ["qobuz", "tidal"]
+all-sources = ["qobuz", "tidal", "youtube"]
 
-qobuz = []
-tidal = []
+qobuz   = []
+tidal   = []
+youtube = []

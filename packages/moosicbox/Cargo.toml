@@ -59,6 +59,7 @@ moosicbox_tunnel        = { workspace = true, optional = true }
 moosicbox_tunnel_sender = { workspace = true, optional = true }
 moosicbox_video_api         = { workspace = true, optional = true }
 moosicbox_ws            = { workspace = true, optional = true }
+moosicbox_youtube       = { workspace = true, optional = true }
 
 [features]
 default = ["all-default"]
@@ -108,6 +109,7 @@ fail-on-warnings = [
     "moosicbox_tunnel_sender?/fail-on-warnings",
     "moosicbox_video_api?/fail-on-warnings",
     "moosicbox_ws?/fail-on-warnings",
+    "moosicbox_youtube?/fail-on-warnings",
 ]
 
 all = [
@@ -200,7 +202,7 @@ all-default = [
     "ws-default",
 ]
 
-all-sources = ["qobuz", "tidal"]
+all-sources = ["qobuz", "tidal", "youtube"]
 
 _flac = ["moosicbox_app_native_ui?/flac"]
 
@@ -214,6 +216,13 @@ tidal = [
     "dep:moosicbox_tidal",
     "moosicbox_app_models?/auth-poll",
 ]
+youtube = [
+    "dep:moosicbox_youtube",
+    "moosicbox_app_models?/auth-poll",
+    "moosicbox_app_models?/auth-secret",
+]
+# The `/youtube` HTTP endpoints (`moosicbox::youtube::api`)
+youtube-api = ["moosicbox_youtube?/api", "youtube"]
 
 tunnel-base64        = ["moosicbox_tunnel?/base64"]
 tunnel-sender-base64 = ["moosicbox_tunnel_sender?/base64"]

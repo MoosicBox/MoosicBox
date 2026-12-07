@@ -28,6 +28,7 @@ Selected package and example directories. This is a navigation aid, not a count 
 
 - **[moosicbox_tidal](tidal)** - Tidal music service integration with comprehensive API
 - **[moosicbox_qobuz](qobuz)** - Qobuz hi-fi music service integration
+- **[moosicbox_youtube](youtube)** - YouTube video source: InnerTube browsing, yt-dlp streams, sign-in modes, and account sync
 
 ### Library & Search
 

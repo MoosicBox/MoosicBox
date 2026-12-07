@@ -241,10 +241,12 @@ all-sources = [
     "moosicbox_app_state/all-sources",
     "qobuz",
     "tidal",
+    "youtube",
 ]
 
-qobuz = ["moosicbox_app_native/qobuz", "moosicbox_app_state/qobuz"]
-tidal = ["moosicbox_app_native/tidal", "moosicbox_app_state/tidal"]
+qobuz   = ["moosicbox_app_native/qobuz", "moosicbox_app_state/qobuz"]
+tidal   = ["moosicbox_app_native/tidal", "moosicbox_app_state/tidal"]
+youtube = ["moosicbox_app_native/youtube", "moosicbox_app_state/youtube"]
 
 tauri-logger = ["dep:tauri-plugin-log"]
 

@@ -57,8 +57,8 @@ moosicbox_app_native_bundled = { path = "../app/native/bundled" }
 - **all-os-formats**: Enables open-source bundled audio format support (`aac`, `flac`, `opus`)
 - **all-decoders**: Enables bundled audio decoder support (`aac`, `flac`, `mp3`, `opus`)
 - **all-os-decoders**: Enables open-source bundled audio decoder support (`aac`, `flac`, `opus`)
-- **all-sources**: Enables all supported music sources (`qobuz`, `tidal`)
-- **qobuz** / **tidal**: Enables individual source integrations and related auth features
+- **all-sources**: Enables all supported media sources (`qobuz`, `tidal`, `youtube`)
+- **qobuz** / **tidal** / **youtube**: Enables individual source integrations and related auth features
 
 ## Usage
 

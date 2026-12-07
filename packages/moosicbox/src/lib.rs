@@ -7,7 +7,8 @@
 //!
 //! * `all` - Enable all available components
 //! * `all-default` - Enable all components with their default features
-//! * `all-sources` - Enable all streaming sources (Qobuz, Tidal)
+//! * `all-sources` - Enable all streaming sources (Qobuz, Tidal, `YouTube`)
+//! * `youtube-api` - `YouTube` with its `/youtube` HTTP endpoints
 //!
 //! Individual components can be enabled through their respective feature flags (e.g., `player`, `auth`, `library`).
 
@@ -147,3 +148,7 @@ pub use moosicbox_video_api as video_api;
 /// WebSocket message handling for real-time communication.
 #[cfg(feature = "ws")]
 pub use moosicbox_ws as ws;
+/// `YouTube` videos, channels, and playlists as a video source: `InnerTube`
+/// browsing, yt-dlp streams, sign-in modes, and account sync.
+#[cfg(feature = "youtube")]
+pub use moosicbox_youtube as youtube;

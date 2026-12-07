@@ -357,6 +357,7 @@ all-sources = [
     "moosicbox_app_state/all-sources",
     "qobuz",
     "tidal",
+    "youtube",
 ]
 
 qobuz = [
@@ -370,6 +371,12 @@ tidal = [
     "moosicbox_app_native_bundled?/tidal",
     "moosicbox_app_state/tidal",
     "moosicbox_media_api_api/auth-poll",
+]
+youtube = [
+    "moosicbox_app_native_bundled?/youtube",
+    "moosicbox_app_state/youtube",
+    "moosicbox_media_api_api/auth-poll",
+    "moosicbox_media_api_api/auth-secret",
 ]
 
 assets        = ["hyperchad/renderer-assets"]

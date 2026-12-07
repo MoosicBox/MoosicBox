@@ -184,6 +184,7 @@ app_state.close_ws_connection().await?;
 - **`all-sources`**: Enable all music source integrations (enabled by default)
 - **`qobuz`**: Enable Qobuz music source
 - **`tidal`**: Enable Tidal music source
+- **`youtube`**: Enable YouTube video source
 
 ### Audio Format Features
 

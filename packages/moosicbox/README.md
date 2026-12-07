@@ -52,6 +52,7 @@ This package re-exports the following MoosicBox components as optional dependenc
 
 - **moosicbox_qobuz** - Qobuz streaming integration (optional)
 - **moosicbox_tidal** - Tidal streaming integration (optional)
+- **moosicbox_youtube** - YouTube video source (optional)
 - **moosicbox_remote_library** - Remote library access
 
 ### Utilities
@@ -139,7 +140,9 @@ This package provides feature flags that enable specific components and pass thr
 
 - `qobuz` - Enable Qobuz streaming support
 - `tidal` - Enable Tidal streaming support
-- `all-sources` - Enable all streaming sources (qobuz, tidal)
+- `youtube` - Enable YouTube video support
+- `youtube-api` - Enable YouTube with its `/youtube` HTTP endpoints
+- `all-sources` - Enable all streaming sources (qobuz, tidal, youtube)
 
 ### Component Enablement
 

@@ -174,6 +174,7 @@ cargo tauri build --bundles rpm  # Linux RPM
 
 - **`tidal`**: Tidal streaming integration
 - **`qobuz`**: Qobuz streaming integration
+- **`youtube`**: YouTube video source
 
 ### Development Features
 

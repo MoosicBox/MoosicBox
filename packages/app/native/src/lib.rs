@@ -555,6 +555,9 @@ pub fn register_api_sources() {
 
     #[cfg(any(feature = "qobuz", feature = "bmux"))]
     ApiSource::register("Qobuz", "Qobuz");
+
+    #[cfg(any(feature = "youtube", feature = "bmux"))]
+    ApiSource::register("Youtube", "YouTube");
 }
 
 /// Initializes the application state with persistence and event listeners.
