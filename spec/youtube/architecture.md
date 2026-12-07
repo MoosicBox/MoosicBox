@@ -65,10 +65,15 @@ packages/youtube/          moosicbox_youtube
   src/innertube/parse.rs   renderer → model mapping (videoRenderer, channelRenderer, lockupViewModel for
                            playlists/channel videos/related, rich and grid items, continuation items)
   src/innertube/auth.rs    Netscape CookieJar, Cookie header, SAPISIDHASH signing; Credentials (Anonymous |
-                           Cookies | Bearer) and the per-request CredentialSource the client asks
+                           Cookies | Bearer) and the per-request CredentialSource the client asks, which
+                           hears each signed-in response's ResponseReport (rotated cookies, SessionSignal)
+  src/innertube/cookies.rs Set-Cookie parsing (RFC 6265 dates, Domain/Path/Max-Age), CookieChange merging by
+                           name/domain/path (expired = delete), jar diffs (yt-dlp rewrites), to_netscape,
+                           session-cookie checks
   src/innertube/pacing.rs  min request interval, 429 retry/backoff, Sleeper (switchy_async; fake in tests)
   src/innertube/paging.rs  continuation tokens → moosicbox_paging windows
-  src/innertube/transport.rs  Transport trait (switchy_http impl; fixture-serving fake in tests)
+  src/innertube/transport.rs  Transport trait (switchy_http impl, every Set-Cookie kept; fixture-serving fake
+                           in tests)
   src/innertube/visitor.rs visitorData persistence (memory, youtube_config)
   src/innertube/convert.rs InnerTube models → moosicbox_video_models
   src/extract/mod.rs       StreamExtractor trait, ExtractContext, ExtractError
@@ -88,6 +93,11 @@ packages/youtube/          moosicbox_youtube
   src/auth/oauth.rs        OAuthClient: the TV device flow (device code, token poll, refresh) over Transport
   src/auth/browser.rs      (feature `ytdlp`) export_browser_cookies / YtDlpCookieExporter: yt-dlp
                            `--cookies-from-browser B --cookies FILE` without a URL
+  src/auth/session.rs      (Phase 13) the live jar: rotated cookies merged, used, and saved (debounced) where
+                           the jar came from; AuthHealth (Ok | NeedsReconnect{reason, since}) set by
+                           signed-out answers, LOGIN_REQUIRED, yt-dlp's warning, and missing/expired/cleared
+                           session cookies or OAuth tokens, stored, and told to HealthListeners; yt-dlp's
+                           cookies (extraction_cookies / extraction_finished); the session epoch
   src/profiles.rs          (features `video-api` + `ytdlp`) YoutubeProfiles: a server's provisioner, YoutubeAuths,
                            and YoutubeVideoApis; per profile add (sign-in with its config-file layer, StreamCache
                            over ProfileYtDlpExtractor, provider, periodic sync) and remove; apply_provisioning
@@ -148,7 +158,7 @@ Format selection is a pure function:
 
 ### yt-dlp backend
 
-- Runs `yt-dlp -J --no-playlist --no-warnings --ignore-config [--cookies FILE | --cookies-from-browser B]
+- Runs `yt-dlp -J --no-playlist [--no-warnings] --ignore-config [--cookies FILE | --cookies-from-browser B]
   [--extractor-args "youtube:player_client=…;po_token=…"]
   [--extractor-args "youtubepot-bgutilhttp:base_url=…"] -- https://www.youtube.com/watch?v=<id>`
   through a `YtDlpRunner` trait. The real impl (`ProcessYtDlpRunner`) runs
@@ -159,8 +169,11 @@ Format selection is a pure function:
   after `--`; player clients and static PO tokens that would break the
   `--extractor-args` syntax are rejected
 - Cookies: a pasted jar or a cookie file is copied into a private (0600)
-  temporary file per run, removed when the run ends (yt-dlp rewrites its
-  `--cookies` file)
+  temporary file per run, removed when the run ends. yt-dlp rewrites its
+  `--cookies` file with what `YouTube` rotated; `extract_reporting` reads it
+  back first, and the profile's extractor merges it into the live jar
+  (Phase 13). Runs with cookies keep yt-dlp's warnings (no `--no-warnings`):
+  one says the cookies no longer sign in
 - Failures are classified from yt-dlp's `ERROR: [youtube] <id>: <reason>`
   output: `NotFound`, `BotCheck`, `AgeRestricted`, `Unavailable{MembersOnly |
   RegionLocked | Private | Removed | Upcoming}`, `RateLimited`, `Outdated`
@@ -268,6 +281,52 @@ existing Poll UI for OAuth. Under that generic sign-in, the app's
 the auth mode, uploads a `cookies.txt` through the host's file picker
 (`Host::pick_file`), signs in with a browser's cookies, sets the PO token,
 runs the account sync, and shows and sets yt-dlp's provisioning (Phase 11).
+
+### Session keep-alive and health (Phase 13)
+
+A pasted jar dies when the browser it came from rotates its session, so
+the server keeps its own copy current. Every signed-in `InnerTube` response
+is reported to the `CredentialSource` (`ResponseReport`): its `Set-Cookie`
+headers as `CookieChange`s (parsed against `www.youtube.com` and the
+endpoint's path; a domain the host isn't in is ignored) and a
+`SessionSignal` (`responseContext` logged in or out, `LOGIN_REQUIRED`
+playability without a signed-in marker, `401`). `YoutubeAuth` merges the
+changes into the live jar (a cookie is its name, domain, and path; an
+expired one deletes it), which every later request and yt-dlp run uses.
+yt-dlp gets the live jar as its private `--cookies` copy; the jar it leaves
+behind is diffed against the one given and the difference merged in, so a
+rotation `InnerTube` saw during the run survives. A run started before a new
+sign-in (`session_epoch`) is ignored.
+
+Where a changed jar goes, `COOKIE_SAVE_DELAY` (10 s) after the first change
+(one save per burst; also when a profile is removed and the server stops):
+
+| Jar from | Saved to |
+|---|---|
+| the profile database (pasted or uploaded) | the database, sealed with the key (`save_youtube_rotated_cookies`), unless a new sign-in replaced it meanwhile |
+| a cookie file | the file, through a private (`0600`) temporary file renamed over it, unless the file changed meanwhile |
+| the config file or the environment (`NETSCAPE`) | memory only (the operator's settings aren't rewritten) |
+| a browser | memory only, until the next export (`BROWSER_JAR_LIFETIME`) |
+
+The stream cache keeps its entries across rotations (the provider compares
+the session epoch, not the jar's contents).
+
+`AuthHealth` (`Ok | NeedsReconnect { reason, since }`, in
+`moosicbox_youtube_models::health`) is per profile, stored in
+`youtube_config.auth_health` (`NULL` while `OK`), and reported in
+`AuthStatus.health` (`GET /youtube/auth`, `GET /youtube/status`). Reasons:
+`SIGNED_OUT` (a signed-in request answered signed out, `401`, or `YouTube`
+cleared `LOGIN_INFO`), `LOGIN_REQUIRED`, `EXTRACTOR_SIGNED_OUT` (yt-dlp's
+"account cookies are no longer valid" warning), `SESSION_COOKIES_MISSING`,
+`SESSION_COOKIES_EXPIRED` (checked whenever the jar is read or merged),
+`TOKEN_REVOKED`, `TOKEN_EXPIRED`. The first reason and time are kept until
+a signed-in answer or a new sign-in (cookies, a browser, OAuth, a mode
+change, sign-out, or settings that change the mode or cookies) clears it;
+an anonymous profile is always `OK`. Each change is told to the
+`HealthListener`s of `AuthOptions`/`YoutubeAuths`; the server's
+`events::youtube_event` broadcasts it as the `YOUTUBE_AUTH_HEALTH`
+websocket event (`AuthHealthEvent { profile, health }`). The UI's banner and
+reconnect prompt are Phase 17.
 
 Encryption at rest: with a `SecretKey` (32 bytes, `YOUTUBE_SECRET_KEY` as
 hex or base64, or a `0600` key file `SecretKey::load_or_create` makes), the

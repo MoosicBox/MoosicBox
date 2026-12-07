@@ -2091,28 +2091,186 @@ phases make signing in close to one click and keep the session alive.
 - Paste/upload cookies, pick a browser by hand, and PO-token settings move
   behind an "Advanced" disclosure.
 
-## Phase 13: Cookie Keep-Alive and Session Health 🔴 **NOT STARTED**
+## Phase 13: Cookie Keep-Alive and Session Health ✅ **COMPLETE**
 
-- [ ] Capture `Set-Cookie` from every InnerTube response made with a cookie
+- [x] Capture `Set-Cookie` from every InnerTube response made with a cookie
       jar. Merge it into the stored jar (by name, domain, and path, honoring
       expiry and deletion) and persist it encrypted, debounced.
-- [ ] yt-dlp runs with a writable per-run copy of the jar. Merge the
+    - PROOF (capture): `switchy_http`'s `GenericResponse::header_values`
+      (`packages/switchy/http/src/lib.rs`, the reqwest backend's
+      `HeaderMap::get_all` in `reqwest.rs`): the one-value-per-name
+      `headers()` map kept only the last `Set-Cookie`.
+      `packages/youtube/src/innertube/transport.rs`
+      `TransportResponse::set_cookies` (every header, in order;
+      `with_set_cookie` for fakes). `innertube/mod.rs` `post_with` reports
+      every response to a signed-in request (any status) through the new
+      `CredentialSource::report` (`innertube/auth.rs` `ResponseReport {
+      cookie_changes, session }`; the default ignores it); the changes are
+      the `Set-Cookie` headers parsed against `www.youtube.com` and the
+      endpoint's path, only for requests sent with cookies.
+    - PROOF (merge): `packages/youtube/src/innertube/cookies.rs`:
+      `parse_set_cookie` (RFC 6265: `Domain` must contain the host and a
+      dot, else ignored; host-only without one; default path; `Max-Age`
+      over `Expires`; the lenient cookie-date parser; a past expiry is a
+      `CookieChange::Remove`), `CookieKey` (name, domain without the `.`,
+      path), `CookieJar::apply`/`apply_all` (replace in place, add, delete;
+      an expired `Set` deletes; unchanged cookies aren't a change),
+      `to_netscape` (keeps `#HttpOnly_`; `Cookie::http_only` is new),
+      `session` (signed in, expired, missing) and `has_cookie`.
+    - PROOF (persist): `packages/youtube/src/auth/session.rs` (new): the
+      profile's `LiveJar` (origin, the text it was read or saved as, the
+      merged jar, dirty, save scheduled); `YoutubeAuth::merge_cookies`
+      schedules `save_rotated_cookies` `COOKIE_SAVE_DELAY` (10 s,
+      `AuthOptions::with_cookie_save_delay`) after the first change, one
+      save per burst. A stored jar is saved with the new
+      `db::save_youtube_rotated_cookies` (only the `cookies` column, sealed
+      with the key) unless a new sign-in replaced it meanwhile; a cookie
+      file is written back through a `0600` temporary file renamed over it
+      unless it changed meanwhile. Requests use the merged jar at once
+      (`jar_of`/`source_jar` in `auth/mod.rs`). `YoutubeAuths::remove` and
+      `save_rotated_cookies` (the server's shutdown, `packages/server/src/lib.rs`)
+      save what is pending. The provider's stream cache keeps its entries
+      across rotations (`provider/mod.rs` `extract_context` compares
+      `YoutubeAuth::session_epoch` and the context without a jar's text).
+    - Deviation (where jars go): only the profile database's jar is
+      "stored"; a cookie file is the operator's plaintext file and is
+      written back in place, as yt-dlp's own `--cookies FILE` does; a jar
+      from the config file or the environment, and a browser's export, are
+      kept current in memory only (the operator's settings aren't
+      rewritten; the browser owns its cookies and is re-exported every 30
+      minutes).
+    - Note: a response's session signal is applied before its cookies, so
+      a signed-in answer that clears `LOGIN_INFO` still breaks the session
+      for the requests after it.
+- [x] yt-dlp runs with a writable per-run copy of the jar. Merge the
       rewritten jar back after each run.
-- [ ] Session health: `AuthHealth { Ok, NeedsReconnect { reason, since } }`
+    - PROOF: `extract/ytdlp/mod.rs` `YtDlpExtractor::extract_reporting`
+      (what `extract` runs) reads the private temporary `--cookies` file
+      back before removing it (`RunCookies::rewritten`) into a
+      `CookieReport { rewritten, cookies_rejected }` (`extract/mod.rs`).
+      `extract/ytdlp/profile.rs` `ProfileYtDlpExtractor::extract` runs with
+      `YoutubeAuth::extraction_cookies` (a pasted jar's or cookie file's
+      live jar as the run's jar; a browser profile as it is) and hands the
+      report to `YoutubeAuth::extraction_finished`, which diffs the given
+      jar against the rewritten one (`CookieJar::changes_to`) and merges
+      the difference, so a rotation InnerTube saw during the run survives;
+      a run from before a new sign-in (another `session_epoch`) is ignored.
+    - Deviation: runs with cookies no longer pass `--no-warnings`, so
+      yt-dlp's "The provided YouTube account cookies are no longer valid"
+      warning reaches `classify::cookies_rejected`; anonymous runs keep it.
+- [x] Session health: `AuthHealth { Ok, NeedsReconnect { reason, since } }`
       per profile, set by signed-out detection (InnerTube `responseContext`
       logged-out markers, `LOGIN_REQUIRED` playability, yt-dlp sign-in errors,
       missing or expired SAPISID). Cleared by a successful signed-in request
       or a new sign-in.
-- [ ] Expose health in `AuthStatus` and `/youtube/status`, and emit a WS
+    - PROOF: `packages/youtube/models/src/health.rs` (new): `AuthHealth`
+      (`{"state": "OK"}` / `{"state": "NEEDS_RECONNECT", "reason", "since"}`,
+      `broken` keeps the first reason and time), `ReconnectReason`
+      (`SIGNED_OUT`, `LOGIN_REQUIRED`, `EXTRACTOR_SIGNED_OUT`,
+      `SESSION_COOKIES_MISSING`, `SESSION_COOKIES_EXPIRED`,
+      `TOKEN_REVOKED`, `TOKEN_EXPIRED`, with a user `message`),
+      `AuthHealthEvent { profile, health }`. Signals:
+      `innertube/parse.rs` `session_state` (logged in, out, or unknown) and
+      `is_login_required`, mapped by `innertube/mod.rs` `session_signal`
+      (`SessionSignal`; a `401` is signed out); `auth/session.rs` `hear`
+      (signed in clears, signed out and `LOGIN_REQUIRED` break),
+      `check_jar`/`jar_trouble` whenever a jar is read or merged (session
+      cookies missing or all expired, or `LOGIN_INFO` cleared after the jar
+      had it, the way yt-dlp checks), `extraction_finished` (yt-dlp's
+      warning); `auth/mod.rs` `access_token` (a revoked refresh token, or an
+      expired token without one). `signed_in_anew` (new cookies, a browser,
+      an approved device code, `set_mode`, sign-out, and `save_settings`
+      when the mode or cookies change) clears it; an anonymous profile is
+      always `OK`. Stored in the new `youtube_config.auth_health` column
+      (`packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-07-200000_add_youtube_auth_health`,
+      `NULL` while `OK`; `db::save_youtube_auth_health`,
+      `YoutubeConfigRow::auth_health`, cleared by
+      `clear_youtube_credentials`) and read back when the sign-in is made,
+      so the prompt survives a restart.
+    - Deviation: OAuth sign-ins count too (`TOKEN_REVOKED`,
+      `TOKEN_EXPIRED`), and a bearer request answered signed out breaks the
+      session; Phase 14's `TVHTML5` fallback must report through the same
+      `CredentialSource::report` once the working client is known.
+- [x] Expose health in `AuthStatus` and `/youtube/status`, and emit a WS
       event when it changes
-- [ ] Tests: merge semantics (update, delete, expiry), yt-dlp write-back,
+    - PROOF: `models/src/status.rs` `AuthStatus::health` (`#[serde(default)]`
+      for older servers; `with_health`), filled by `YoutubeAuth::status`
+      (`GET /youtube/auth` and every auth route) and `api.rs`
+      `youtube_status` (`GET /youtube/status`); the OpenAPI `Api` lists
+      `AuthHealth`, `ReconnectReason`, and `AuthHealthEvent`. Events:
+      `auth/session.rs` `HealthListeners` (shared by `AuthOptions` clones;
+      `AuthOptions::add_health_listener`, `YoutubeAuths::add_health_listener`;
+      `AuthOptions::with_profile` names the profile, set by
+      `YoutubeAuths::get`/`open`), told once per change.
+      `packages/ws/src/models.rs` `OutboundPayload::YoutubeAuthHealth`
+      (`YOUTUBE_AUTH_HEALTH`, `YoutubeAuthHealthPayload`) and
+      `packages/ws/src/ws.rs` `send_youtube_auth_health_event` (to every
+      client); `packages/server/src/events/youtube_event.rs` registers the
+      listener at startup. The app's existing `AuthStatus` literals gained
+      `health` (`packages/app/native/ui/src/youtube.rs`,
+      `packages/app/native/tests/youtube_settings.rs`); showing it is
+      Phase 17.
+- [x] Tests: merge semantics (update, delete, expiry), yt-dlp write-back,
       each health transition, no cookie values in logs or errors
+    - PROOF (merge): `innertube/cookies.rs` (11 tests: attributes, YouTube's
+      own header shapes captured live on 2026-12-07 with values replaced,
+      deletions by `Max-Age`/past `Expires`, foreign and malformed headers,
+      cookie dates, update/add/delete by name, domain, and path, no-op sets,
+      rewritten-jar diffs merged into a jar that changed meanwhile, expired
+      rewrites, Netscape round trip, session states);
+      `transport.rs` (repeated `Set-Cookie` over a real socket);
+      `switchy_http` `reqwest.rs`/`simulator.rs` (`header_values`);
+      `tests/innertube_client.rs` (+2: reports carry rotated cookies and
+      each `SessionSignal`, foreign domains ignored, bearer requests report
+      no cookies, anonymous ones nothing).
+    - PROOF (persistence, write-back, health): `tests/auth_session.rs`
+      (new, 20 tests): rotations used at once, saved sealed only when saved,
+      read back after a restart; the debounced save (both changes of a burst
+      in one save); deletions and `Max-Age`; a new sign-in dropping pending
+      rotations; cookie files written back `0600`, skipped when replaced, a
+      write failure naming the file; config-file and browser jars in memory
+      only; the jar a scripted yt-dlp rewrites merged and saved through
+      `ProfileYtDlpExtractor`; a rotation during a run surviving the
+      rewrite; a run from before a new sign-in ignored; and each transition
+      (signed out and back with one event per change and the reconnect
+      surviving a restart, `401`, `LOGIN_REQUIRED` with and without a
+      signed-in marker, `LOGIN_INFO` cleared (a later signed-in answer
+      doesn't clear it), session cookies deleted,
+      expired session cookies, yt-dlp's warning, a revoked and an expired
+      OAuth token, stale tokens not breaking a cookie sign-in, anonymous
+      profiles, and new sign-ins, modes, and unrelated settings). A logger captures every log line of the binary:
+      no line, error, or `Debug` output contains a cookie value (every
+      value there contains `SECRET`).
+    - PROOF (also): `auth/session.rs` (2), `extract/ytdlp/classify.rs`
+      (the warning), `extract/ytdlp/mod.rs` (args with cookies keep
+      warnings), `db/mod.rs` (+2: health stored and cleared, rotated jar
+      saved alone and sealed), `parse.rs` (+1), models `health.rs` (4) and
+      `status.rs` (+1), `packages/ws/src/ws.rs` (+2),
+      `tests/youtube_api.rs` (`/youtube/status` reports the health).
+    - PROOF (live): `tests/auth_live.rs`
+      `live_yt_dlp_rotations_are_merged_and_a_dead_session_needs_a_reconnect`
+      (inside the Nix shell, 2026-12-07): the real yt-dlp 2026.11.23 run with
+      a made-up signed-in jar; YouTube cleared `SAPISID`, `SID`, and
+      `LOGIN_INFO` (keeping `__Secure-3PAPISID`) and set `YSC`,
+      `VISITOR_INFO1_LIVE`, and others; yt-dlp warned the cookies are no
+      longer valid; the merged jar was saved and the profile needs a
+      reconnect.
 
 #### Phase 13 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      The whole workspace, clean (inside the Nix shell); also
+      `moosicbox_youtube` with `--no-default-features` and each of `db`,
+      `ytdlp`, `db,ytdlp`, `api`, `fail-on-warnings`, and `--all-features`.
+- [x] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+      146 unit, 8 account sync, 4 download, 24 client, 15 parse, 6 playback,
+      13 cache, 14 video API, 14 API, 16 auth, 20 auth session, 14 extractor,
+      12 provision tests pass (12 live tests ignored; with `--ignored` in
+      the Nix shell, `auth_live` 3 and `ytdlp_live` 3 pass);
+      `moosicbox_youtube_models` 59. Also `switchy_http` (33), `moosicbox_ws`
+      (70), `moosicbox_schema` (sqlite), `moosicbox_app_native`'s
+      `youtube_settings` (11) and `moosicbox_app_native_ui`'s YouTube tests.
 
 ## Phase 14: TV Sign-In as the Primary Path 🔴 **NOT STARTED**
 
