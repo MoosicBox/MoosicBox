@@ -46,7 +46,23 @@
 #[cfg(feature = "simulator")]
 pub mod simulator;
 
-// Phase 3.1: Core types and traits
+pub mod addr;
+pub mod endpoint;
+pub mod error;
+pub mod identity;
+pub mod route;
+
+pub use addr::{AddrHint, IncomingAddr, PeerAddr};
+pub use endpoint::{
+    Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
+    TransportLimits,
+};
+pub use error::{CloseReason, ConnectError, ConnectStage, DatagramError, NO_APPLICATION_PROTOCOL};
+pub use identity::{KeyError, PeerId, SecretKey, Signature};
+pub use route::{RelayStatus, RouteInfo, RouteKind, RouteStats};
+
+// Phase 3.1: Core types and traits (the message-based contract the
+// simulator was written against; replaced by `endpoint`).
 pub mod traits;
 pub mod types;
 

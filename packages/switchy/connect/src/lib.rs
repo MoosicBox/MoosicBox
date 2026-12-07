@@ -1,0 +1,27 @@
+//! Connect to hosts by identity, over whatever reaches them.
+//!
+//! `switchy_connect` gives one interface for reaching another host, whether
+//! the way there is a hole-punched peer-to-peer path, a relay, a LAN socket,
+//! or a networking stack that does not exist yet:
+//!
+//! * A host is its public key ([`switchy_p2p::PeerId`]); addresses are hints.
+//! * [`backend::Backend`]s are the ways of reaching hosts. The least a backend
+//!   provides is an ordered byte pipe; this crate supplies identity proof,
+//!   encryption and stream multiplexing over it. Backends with their own
+//!   (QUIC-like ones, any `switchy_p2p` endpoint) pass them through.
+//! * A [`link::Link`] is one logical connection to a peer. It carries
+//!   independent streams (and datagrams when the route does), scores the
+//!   routes it could use by a [`policy::RoutePolicy`], and moves to a better
+//!   one make-before-break, without breaking the streams already open.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+pub mod backend;
+pub mod link;
+pub mod policy;
+
+pub use backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Pipe, PipeSecurity, Session};
+pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
+pub use policy::{Candidate, Criterion, RoutePolicy};

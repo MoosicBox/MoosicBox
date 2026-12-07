@@ -20,11 +20,14 @@ group = "switchy"
 # Phase 2.1: First dependencies added to package
 switchy_random = { workspace = true, features = ["rand"] }
 # Phase 2.3: Added async support for connections
-switchy_async = { workspace = true, features = ["sync", "time", "tokio"] }
+switchy_async = { workspace = true, features = ["io", "sync", "time", "tokio"] }
 # Phase 3.1: Added async-trait for trait Future bounds
 async-trait = { workspace = true }
 # Phase 3.1: Added thiserror for clean error handling (no boilerplate)
 thiserror = { workspace = true, features = ["std"] }
+
+ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
+hex           = { workspace = true, features = ["std"] }
 # - Phase 7.1: iroh (optional)
 # - Phase 8.1: proptest (dev-dependency)
 

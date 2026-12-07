@@ -1,0 +1,31 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming"]
+description = "Connect to hosts by identity over any transport, switching routes without breaking streams"
+edition     = { workspace = true }
+keywords    = ["connection", "networking", "p2p", "relay", "transport"]
+license     = { workspace = true }
+name        = "switchy_connect"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_async = { workspace = true, features = ["io", "sync", "time"] }
+switchy_p2p   = { workspace = true }
+
+async-trait = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "switchy_async/fail-on-warnings",
+    "switchy_p2p/fail-on-warnings",
+]
