@@ -624,16 +624,9 @@ pub async fn download_tasks_endpoint(
             #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
             task.speed.replace(queue.speed().unwrap_or(0.0) as u64);
             if let Some(current_task) = queue.current_task().await {
-                let file = switchy_fs::unsync::OpenOptions::new()
-                    .read(true)
-                    .open(current_task.file_path)
+                let bytes = downloaded_len(&current_task.file_path)
                     .await
                     .map_err(ErrorInternalServerError)?;
-                let bytes = file
-                    .metadata()
-                    .await
-                    .map_err(ErrorInternalServerError)?
-                    .len();
                 task.bytes = bytes;
 
                 #[allow(clippy::cast_precision_loss)]
@@ -650,6 +643,26 @@ pub async fn download_tasks_endpoint(
         limit,
         total,
     }))
+}
+
+/// How many bytes of the file at `path` are downloaded: none while it
+/// doesn't exist yet (a video's audio is fetched to a file of its own before
+/// it's saved as the task's file).
+///
+/// # Errors
+///
+/// * If the file exists but can't be opened or its metadata read
+async fn downloaded_len(path: &str) -> std::io::Result<u64> {
+    let file = match switchy_fs::unsync::OpenOptions::new()
+        .read(true)
+        .open(path)
+        .await
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    Ok(file.metadata().await?.len())
 }
 
 /// Query parameters for the get download locations endpoint.
@@ -1137,5 +1150,20 @@ mod tests {
 
         PROFILES.remove(PROFILE);
         moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
+    }
+
+    #[actix_web::test]
+    async fn a_file_not_made_yet_has_nothing_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("video.opus");
+        let path = path.to_str().unwrap();
+
+        assert_eq!(downloaded_len(path).await.unwrap(), 0);
+
+        std::fs::write(path, [0_u8; 1234]).unwrap();
+        assert_eq!(downloaded_len(path).await.unwrap(), 1234);
+
+        // A path through a file is an error, not a file still to come
+        assert!(downloaded_len(&format!("{path}/child")).await.is_err());
     }
 }
