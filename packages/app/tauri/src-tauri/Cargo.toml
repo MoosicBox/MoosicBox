@@ -18,7 +18,8 @@ examples = false
 independent = true
 
 [dev-dependencies]
-test-log = { workspace = true }
+moosicbox_video_models = { workspace = true }
+test-log               = { workspace = true }
 
 [lib]
 crate-type = ["cdylib", "rlib", "staticlib"]

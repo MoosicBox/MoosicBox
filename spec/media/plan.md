@@ -735,7 +735,10 @@ Recorded in `architecture.md` ("Notes on the types"):
       `packages/app/native/ui/src/playlists.rs`
       `test_a_video_keeps_its_position_without_a_row`, and
       `packages/player/src/lib.rs` (`a_queue_of_tracks_plays_and_round_trips`,
-      `a_queue_with_a_video_is_refused`).
+      `a_queue_with_a_video_is_refused`), and
+      `packages/app/tauri/src-tauri/src/lib.rs` (`test_convert_item_*`: the OS
+      media session's entry for a track, and for a video with and without a
+      channel and thumbnail).
 
 ### Phase 5 deviations
 

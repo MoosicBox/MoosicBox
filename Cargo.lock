@@ -10886,6 +10886,7 @@ dependencies = [
  "moosicbox_player",
  "moosicbox_session",
  "moosicbox_upnp",
+ "moosicbox_video_models",
  "moosicbox_ws",
  "qstring",
  "serde",

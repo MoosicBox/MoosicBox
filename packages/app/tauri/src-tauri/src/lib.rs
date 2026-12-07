@@ -285,15 +285,10 @@ fn album_cover_url(album_id: &str, source: &ApiSource, url: &str, query: &str) -
     format!("{url}/files/albums/{album_id}/300x300?source={source}{query}")
 }
 
-/// Converts an `ApiTrack` to a plugin `Track` structure.
-///
-/// This function transforms track metadata from the API format into the format
-/// expected by the Tauri player plugin, including generating album cover URLs
-/// when available.
-#[must_use]
 /// The player plugin's (the OS media session's) entry for a queued item: a track
 /// with its album cover, or a video with its channel as the artist and its
 /// thumbnail as the cover.
+#[must_use]
 fn convert_item(
     item: moosicbox_media_models::ApiMediaItem,
     url: &str,
@@ -314,6 +309,12 @@ fn convert_item(
     }
 }
 
+/// Converts an `ApiTrack` to a plugin `Track` structure.
+///
+/// This function transforms track metadata from the API format into the format
+/// expected by the Tauri player plugin, including generating album cover URLs
+/// when available.
+#[must_use]
 fn convert_track(track: ApiTrack, url: &str, query: &str) -> app_tauri_plugin_player::Track {
     let api_source = track.api_source;
 
@@ -1315,6 +1316,7 @@ mod tests {
     use super::*;
     use hyperchad::template::container;
     use moosicbox_music_models::api::ApiTrack;
+    use moosicbox_video_models::{ChannelRef, Thumbnail, api::ApiVideo};
 
     #[test_log::test]
     fn fragments_keep_the_element_they_replace() {
@@ -1439,5 +1441,74 @@ mod tests {
         assert_eq!(result.album, "Great Album");
         assert_eq!(result.artist, "Famous Artist");
         assert!(result.artist_cover.is_none());
+    }
+
+    #[test_log::test]
+    fn test_convert_item_keeps_a_track_as_its_track_entry() {
+        let track = ApiTrack {
+            track_id: 7.into(),
+            number: 2,
+            title: "Queued Track".to_string(),
+            album_id: 3.into(),
+            contains_cover: true,
+            ..Default::default()
+        };
+
+        let result = convert_item(track.into(), "http://localhost", "");
+
+        assert_eq!(result.id, "7");
+        assert_eq!(result.number, 2);
+        assert_eq!(result.title, "Queued Track");
+        assert_eq!(
+            result.album_cover.as_deref(),
+            Some("http://localhost/files/albums/3/300x300?source=Library")
+        );
+    }
+
+    #[test_log::test]
+    fn test_convert_item_lists_a_video_with_its_channel_and_thumbnail() {
+        let video = ApiVideo {
+            video_id: moosicbox_music_models::id::Id::String("dQw4w9WgXcQ".into()),
+            title: "A Video".to_string(),
+            duration: 212.5,
+            channel: Some(ChannelRef {
+                id: moosicbox_music_models::id::Id::String("UC1".into()),
+                name: "The Channel".into(),
+            }),
+            thumbnails: vec![Thumbnail {
+                url: "https://img.example/v.jpg".into(),
+                width: Some(480),
+                height: Some(360),
+            }],
+            ..ApiVideo::default()
+        };
+
+        let result = convert_item(video.into(), "http://localhost", "");
+
+        assert_eq!(result.id, "dQw4w9WgXcQ");
+        assert_eq!(result.number, 0);
+        assert_eq!(result.title, "A Video");
+        assert_eq!(result.artist, "The Channel");
+        assert_eq!(result.album, "");
+        assert_eq!(
+            result.album_cover.as_deref(),
+            Some("https://img.example/v.jpg")
+        );
+        assert!(result.artist_cover.is_none());
+        assert!((result.duration - 212.5).abs() < f64::EPSILON);
+    }
+
+    #[test_log::test]
+    fn test_convert_item_lists_a_video_without_a_channel_or_thumbnail() {
+        let video = ApiVideo {
+            video_id: moosicbox_music_models::id::Id::String("v2".into()),
+            title: "Bare".to_string(),
+            ..Default::default()
+        };
+
+        let result = convert_item(video.into(), "http://localhost", "");
+
+        assert_eq!(result.artist, "");
+        assert!(result.album_cover.is_none());
     }
 }
