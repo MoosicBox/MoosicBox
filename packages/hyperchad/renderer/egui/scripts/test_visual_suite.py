@@ -361,5 +361,99 @@ class FakeYoutube(unittest.TestCase):
             fake.stop()
 
 
+    def test_the_fake_yt_dlp_exports_the_fake_browsers_cookies(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory:
+            script = fake_youtube.write_fake_ytdlp(Path(directory) / "bin")
+            home = Path(directory) / "home"
+            fake_youtube.write_fake_browsers(home)
+            firefox = home / ".mozilla" / "firefox"
+            self.assertIn("Name=default", (firefox / "profiles.ini").read_text())
+            self.assertTrue((firefox / "fixture.work" / "cookies.sqlite").is_file())
+            self.assertTrue(
+                (home / "config" / "chromium" / "Default" / "Cookies").is_file()
+            )
+
+            def export(browser):
+                jar = Path(directory) / f"{browser.replace('/', '_')}.txt"
+                run = subprocess.run(
+                    [
+                        str(script),
+                        "--ignore-config",
+                        "--no-update",
+                        "--cookies-from-browser",
+                        browser,
+                        "--cookies",
+                        str(jar),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                return run, jar.read_text() if jar.exists() else None
+
+            run, jar = export(f"firefox:{firefox / 'fixture.default'}")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn(
+                f"SAPISID\t{fake_youtube.SIGNED_IN_SAPISID}", jar
+            )
+            self.assertIn("__Secure-3PSID", jar)
+            run, jar = export(f"firefox:{firefox / 'fixture.work'}")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn("SAPISID", jar)
+            run, jar = export("chromium:Default")
+            self.assertIn("(12 could not be decrypted)", run.stdout)
+            self.assertIn("no key found", run.stderr)
+            self.assertEqual(jar.strip(), "# Netscape HTTP Cookie File")
+            run, jar = export("opera")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIsNone(jar)
+
+    def test_the_fakes_account_menu_and_phone_sign_in(self):
+        import urllib.error
+        import urllib.request
+
+        fake = fake_youtube.FakeYoutube().start()
+        try:
+
+            def post(url, cookie=None):
+                headers = {"cookie": cookie} if cookie else {}
+                request = urllib.request.Request(
+                    url, data=b"{}", method="POST", headers=headers
+                )
+                try:
+                    with urllib.request.urlopen(request, timeout=10) as response:
+                        return response.status, json.loads(response.read())
+                except urllib.error.HTTPError as error:
+                    return error.code, json.loads(error.read())
+
+            menu = f"{fake.innertube_url}/account/account_menu"
+            _, signed_in = post(menu, f"SAPISID={fake_youtube.SIGNED_IN_SAPISID}; SID=x")
+            self.assertIn("MoosicBox Test", json.dumps(signed_in))
+            self.assertIn(f"{fake.url}/img/yt3.ggpht.com/", json.dumps(signed_in))
+            _, revoked = post(menu, "SAPISID=revoked")
+            self.assertTrue(
+                revoked["responseContext"]["mainAppWebResponseContext"]["loggedOut"]
+            )
+
+            status, code = post(f"{fake.oauth_url}/device/code")
+            self.assertEqual(status, 200)
+            self.assertEqual(code["user_code"], fake_youtube.OAUTH_USER_CODE)
+            status, pending = post(f"{fake.oauth_url}/token")
+            self.assertEqual(status, 428)
+            self.assertEqual(pending["error"], "authorization_pending")
+            self.assertIn("oauth:device", fake.requests)
+        finally:
+            fake.stop()
+
+    def test_a_cookie_jar_signs_in_only_with_a_sapisid(self):
+        self.assertIn("SAPISID\tx", fake_youtube.cookie_jar("x"))
+        self.assertNotIn("SAPISID", fake_youtube.cookie_jar(None))
+        with self.assertRaises(ValueError):
+            seeded_server.SeededServer("/nonexistent", "/tmp/x").sign_in_to_youtube(
+                "magic"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,26 @@
+{
+  "description": "Seeded server: the browsers on the server's computer signed in to YouTube (the stand-in yt-dlp's Firefox profiles, one signed in as the stand-in account, and an unreadable Chromium), then signed in with one in a click: the account with its avatar, how it signed in, and Sign out (the connection's URL has the run's random port, hence the pixel budget)",
+  "target": "app",
+  "server": "seeded",
+  "tolerance": {"pixels": 1200},
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/settings"}},
+      {"op": "assert", "expect": {"route": "/settings"}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "yt-dlp 2026.11.23", "inside": {"id": "settings-youtube-provider"}}}},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
+      {"op": "click", "selector": {"tag": "button", "text": "Find signed-in browsers"}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Use @moosicboxtest from Firefox (default)"}, "visible": true}},
+      {"op": "capture", "name": "detected-browsers"},
+      {"op": "click", "selector": {"tag": "button", "text": "Use @moosicboxtest from Firefox (default)"}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "MoosicBox Test", "inside": {"id": "settings-youtube-provider"}}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Sign out", "inside": {"id": "settings-youtube-provider"}}, "visible": true}},
+      {"op": "capture", "name": "signed-in"}
+    ]
+  }
+}

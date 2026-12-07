@@ -629,6 +629,25 @@
       },
       "scale": 1.0
     },
+    "seeded-youtube-browsers": {
+      "captures": {
+        "detected-browsers": {
+          "sha256": "6ad88e8cba46e974c601871392c73362d0df8bedb6a0fa569155250743fd8909",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "signed-in": {
+          "sha256": "2e0681e33182dd3c44dfce9bde5feb7f10cd7aa00ffdfa93821f5f998641796b",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
     "seeded-youtube-channel": {
       "captures": {
         "youtube-channel": {
@@ -641,10 +660,41 @@
       },
       "scale": 1.0
     },
+    "seeded-youtube-phone-sign-in": {
+      "captures": {
+        "waiting-for-phone": {
+          "sha256": "c36e25fab58a221b8f62c51a142649c514e461485d3e1df3a0afec7b8512db39",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
     "seeded-youtube-playlist": {
       "captures": {
         "youtube-playlist": {
           "sha256": "c95e3207019b6a3dbe49791cb8db4a2180fb3646741b84b103249b3ce1520db3",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-reconnect": {
+      "captures": {
+        "banner": {
+          "sha256": "a92e6ace31f7f4b62d71f59fc2fb0f042711e29d9dd96bb3047e3ef775789e9e",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "needs-reconnect": {
+          "sha256": "9d217ddddc3fc7405fbe36ad42a9020710a6cba90002be77d4642536e2e16518",
           "size": [
             1000,
             600
@@ -667,15 +717,22 @@
     },
     "seeded-youtube-settings": {
       "captures": {
-        "youtube-settings": {
-          "sha256": "84bb6f870ee2bdac352be00cd7d326183fbe2d3735ddb795b51dc70a144de933",
+        "advanced": {
+          "sha256": "b2df72cda840f3c4b77d5dad5ddeae92a7e70cef254bba52af2211a47e979511",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "signed-out": {
+          "sha256": "fac31846f3b04c3c6dccfe23e7e6d995641fa1e94824b5c69e810de1c5a68811",
           "size": [
             1000,
             600
           ]
         },
         "youtube-yt-dlp": {
-          "sha256": "e8442d345f56ac7392df236f2e24ce5ed82c36f0582d68a2fefc0d312c4c673a",
+          "sha256": "b1e9ed328037a307dfb5fa3d1eb2aedcda80006c6eba4353b08337f4eb27377e",
           "size": [
             1000,
             600

@@ -17,6 +17,17 @@ YouTube pages render the same on every run:
   `GET /img/<host>/<path>` here, which answers with a PNG whose color and
   stripes are made from the URL, so each image differs from the next but
   never between runs.
+* The account menu answers signed in as the fixtures' account ("MoosicBox
+  Test", `@moosicboxtest`) to a request whose `SAPISID` cookie is
+  `signed-in`, and signed out to any other (a session YouTube no longer
+  accepts).
+* The phone sign-in's OAuth device flow (`POST /o/oauth2/device/code` and
+  `/o/oauth2/token`, the server's `YOUTUBE_OAUTH_URL`) hands out the code
+  `OAUTH_USER_CODE` and waits for an approval that never comes.
+
+`write_fake_ytdlp` writes the stand-in yt-dlp, and `write_fake_browsers` the
+browser profiles of a home that the server finds signed in to YouTube (see
+each).
 
 Standalone use (prints the InnerTube URL and serves until interrupted):
 
@@ -63,6 +74,24 @@ IMAGE_SIZE = (320, 180)
 
 # The query the captured search answers; others find nothing.
 SEARCH_QUERY = "blender"
+
+# The phone sign-in's code, and where it is entered.
+OAUTH_USER_CODE = "MBX-QRS-TUVW"
+OAUTH_DEVICE_CODE = json.dumps(
+    {
+        "device_code": "fake-device-code",
+        "user_code": OAUTH_USER_CODE,
+        "verification_url": "https://www.google.com/device",
+        "expires_in": 1800,
+        "interval": 5,
+    }
+)
+OAUTH_PENDING = json.dumps(
+    {"error": "authorization_pending", "error_description": "Precondition Required"}
+)
+
+# The SAPISID cookie value the account menu answers signed in to.
+SIGNED_IN_SAPISID = "signed-in"
 
 # Responses that aren't captures: a search that finds nothing.
 INLINE = {
@@ -192,11 +221,32 @@ class FakeYoutube:
                 path = self.path.split("?", 1)[0]
                 length = int(self.headers.get("content-length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
+                if path == "/o/oauth2/device/code":
+                    fake.requests.append("oauth:device")
+                    self.respond(200, "application/json", OAUTH_DEVICE_CODE.encode())
+                    return
+                if path == "/o/oauth2/token":
+                    self.respond(428, "application/json", OAUTH_PENDING.encode())
+                    return
                 if not path.startswith("/youtubei/v1/"):
                     self.respond(404, "text/plain", b"not found")
                     return
                 endpoint = path.rsplit("/", 1)[-1]
                 fake.requests.append(f"{endpoint}:{body.get('browseId') or ''}")
+                if endpoint == "account_menu":
+                    cookies = self.headers.get("cookie") or ""
+                    signed_in = f"SAPISID={SIGNED_IN_SAPISID}" in cookies
+                    name = (
+                        "account_menu_signed_in"
+                        if signed_in
+                        else "account_menu_anonymous"
+                    )
+                    self.respond(
+                        200,
+                        "application/json",
+                        rewrite_images(fixture_text(name), fake.url).encode(),
+                    )
+                    return
                 try:
                     name = route(endpoint, body, continuations)
                 except KeyError:
@@ -224,6 +274,7 @@ class FakeYoutube:
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.innertube_url = f"{self.url}/youtubei/v1"
+        self.oauth_url = f"{self.url}/o/oauth2"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
@@ -239,21 +290,98 @@ FAKE_YTDLP_VERSION = "2026.11.23"
 FAKE_JS_RUNTIME = "deno-2.5.6"
 
 
+def cookie_jar(sapisid):
+    """A Netscape cookies.txt of youtube.com cookies; signed in (with the
+    session cookies) when `sapisid` is given."""
+    lines = ["# Netscape HTTP Cookie File"]
+    cookies = [("PREF", "f6=40000000"), ("VISITOR_INFO1_LIVE", "fake-visitor")]
+    if sapisid is not None:
+        cookies += [
+            ("SAPISID", sapisid),
+            ("__Secure-3PAPISID", sapisid),
+            ("__Secure-3PSID", "fake-psid"),
+            ("LOGIN_INFO", "fake-login-info"),
+        ]
+    for name, value in cookies:
+        lines.append(f".youtube.com\tTRUE\t/\tTRUE\t2000000000\t{name}\t{value}")
+    return "\n".join(lines) + "\n"
+
+
 def write_fake_ytdlp(directory):
     """Writes a `yt-dlp` that reports a fixed version and JavaScript runtime
     (what the settings show) into `directory`, and returns its path.
-    Extractions fail: the YouTube pages never play."""
+    Extractions fail: the YouTube pages never play.
+
+    Asked for a browser's cookies (`--cookies-from-browser B --cookies
+    FILE`), it writes them as the browsers of `write_fake_browsers` have
+    them: the Firefox profile named "default" signed in (its `SAPISID` is
+    the one the account menu answers signed in to), the other Firefox
+    profiles signed out, and Chromium's cookies undecryptable without the
+    keyring's key."""
     directory.mkdir(parents=True, exist_ok=True)
+    signed_in = directory / "signed-in-cookies.txt"
+    signed_in.write_text(cookie_jar(SIGNED_IN_SAPISID))
+    signed_out = directory / "signed-out-cookies.txt"
+    signed_out.write_text(cookie_jar(None))
     script = directory / "yt-dlp"
     script.write_text(
         "#!/bin/sh\n"
         f'if [ "$1" = "--version" ]; then echo {FAKE_YTDLP_VERSION}; exit 0; fi\n'
+        'browser=""\n'
+        'jar=""\n'
+        'while [ $# -gt 0 ]; do\n'
+        '    case "$1" in\n'
+        '        --cookies-from-browser) browser="$2"; shift 2 ;;\n'
+        '        --cookies) jar="$2"; shift 2 ;;\n'
+        "        *) shift ;;\n"
+        "    esac\n"
+        "done\n"
+        'if [ -n "$browser" ] && [ -n "$jar" ]; then\n'
+        '    case "$browser" in\n'
+        "        firefox:*.default)\n"
+        f'            cp "{signed_in}" "$jar"\n'
+        '            echo "Extracted 6 cookies from firefox"\n'
+        "            exit 0 ;;\n"
+        "        firefox:*)\n"
+        f'            cp "{signed_out}" "$jar"\n'
+        '            echo "Extracted 2 cookies from firefox"\n'
+        "            exit 0 ;;\n"
+        "        chromium*)\n"
+        "            printf '# Netscape HTTP Cookie File\\n' > \"$jar\"\n"
+        '            echo "Extracted 12 cookies from chromium (12 could not be decrypted)"\n'
+        '            echo "WARNING: cannot decrypt v11 cookies: no key found" >&2\n'
+        "            exit 0 ;;\n"
+        "    esac\n"
+        '    echo "ERROR: no such browser profile: $browser" >&2\n'
+        "    exit 1\n"
+        "fi\n"
         f'echo "[debug] JS runtimes: {FAKE_JS_RUNTIME}" >&2\n'
         'echo "ERROR: the seeded server\'s yt-dlp extracts nothing" >&2\n'
         "exit 1\n"
     )
     script.chmod(0o755)
     return script
+
+
+def write_fake_browsers(home):
+    """Writes browser profiles under `home` (a Linux home whose config
+    directory is `home/config`) for the server to find: Firefox's
+    "default" profile (signed in) and "work" profile (signed out), and a
+    Chromium profile whose cookies can't be decrypted. Only their names
+    and cookie databases' places matter: the stand-in yt-dlp answers
+    their cookies."""
+    firefox = home / ".mozilla" / "firefox"
+    firefox.mkdir(parents=True, exist_ok=True)
+    (firefox / "profiles.ini").write_text(
+        "[Profile0]\nName=default\nIsRelative=1\nPath=fixture.default\nDefault=1\n\n"
+        "[Profile1]\nName=work\nIsRelative=1\nPath=fixture.work\n"
+    )
+    for profile in ("fixture.default", "fixture.work"):
+        (firefox / profile).mkdir(exist_ok=True)
+        (firefox / profile / "cookies.sqlite").write_bytes(b"")
+    chromium = home / "config" / "chromium" / "Default"
+    chromium.mkdir(parents=True, exist_ok=True)
+    (chromium / "Cookies").write_bytes(b"")
 
 
 def main():

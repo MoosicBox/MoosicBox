@@ -1,0 +1,23 @@
+{
+  "description": "Seeded server: signing in to YouTube with your phone: the QR code of the verification page with the stand-in's code filled in, the code in text, and the wait for approval (the connection's URL has the run's random port, hence the pixel budget)",
+  "target": "app",
+  "server": "seeded",
+  "tolerance": {"pixels": 1200},
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/settings"}},
+      {"op": "assert", "expect": {"route": "/settings"}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "yt-dlp 2026.11.23", "inside": {"id": "settings-youtube-provider"}}}},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
+      {"op": "click", "selector": {"tag": "button", "text": "Sign in with your phone"}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "MBX-QRS-TUVW", "inside": {"id": "settings-youtube-phone-sign-in"}}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "image", "inside": {"id": "settings-youtube-phone-sign-in"}}, "visible": true}},
+      {"op": "capture", "name": "waiting-for-phone"}
+    ]
+  }
+}

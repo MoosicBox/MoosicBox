@@ -119,6 +119,7 @@ SCENARIO_FIELDS = {
     "display",
     "same_as",
     "ime",
+    "youtube_sign_in",
 }
 # What a `same_as` scenario takes from the scenario it repeats.
 INHERITED_FIELDS = (
@@ -132,6 +133,7 @@ INHERITED_FIELDS = (
     "tolerate_diagnostics",
     "tolerance",
     "plan",
+    "youtube_sign_in",
 )
 
 
@@ -370,7 +372,9 @@ def run_scenario(name, scenario, run_directory, template, options):
         if scenario.get("server") == "seeded":
             root = seeded_server.clone(template, directory / "server")
             server = seeded_server.SeededServer(
-                REPOSITORY / TARGETS["server"]["path"], root
+                REPOSITORY / TARGETS["server"]["path"],
+                root,
+                youtube_sign_in=scenario.get("youtube_sign_in"),
             ).start()
             connection = server.url
         if scenario["display"] == "wayland":

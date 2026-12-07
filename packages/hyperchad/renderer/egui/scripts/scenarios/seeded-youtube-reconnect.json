@@ -1,0 +1,21 @@
+{
+  "description": "Seeded server signed in to YouTube with cookies YouTube no longer accepts: the banner asking to sign in again, and the YouTube page it leads to, saying why, with the ways to sign in again",
+  "target": "app",
+  "server": "seeded",
+  "youtube_sign_in": "revoked-cookies",
+  "tolerance": {"pixels": 1200},
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/settings/youtube/sign-in", "inside": {"id": "youtube-reconnect-banner"}}, "visible": true}},
+      {"op": "capture", "name": "banner"},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/settings/youtube/sign-in"}},
+      {"op": "assert", "expect": {"route": "/settings/youtube/sign-in"}},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Sign in with your phone"}, "visible": true}},
+      {"op": "capture", "name": "needs-reconnect"}
+    ]
+  }
+}

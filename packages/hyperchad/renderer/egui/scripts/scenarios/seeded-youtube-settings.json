@@ -1,5 +1,5 @@
 {
-  "description": "Seeded server: Settings' YouTube section (the stand-in yt-dlp reports its version and JavaScript runtime; the connection's URL has the run's random port, hence the pixel budget)",
+  "description": "Seeded server: Settings' YouTube section signed out: that signing in is optional, the phone and browser sign-ins, whether yt-dlp runs (the stand-in reports its version and JavaScript runtime), and the Advanced disclosure opened (the connection's URL has the run's random port, hence the pixel budget)",
   "target": "app",
   "server": "seeded",
   "tolerance": {"pixels": 1200},
@@ -14,10 +14,16 @@
       {"op": "assert", "expect": {"selector": {"tag": "text", "text": "yt-dlp 2026.11.23", "inside": {"id": "settings-youtube-provider"}}}},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
-      {"op": "capture", "name": "youtube-settings"},
-      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 12},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Sign in with your phone"}, "visible": true}},
+      {"op": "capture", "name": "signed-out"},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 5},
       {"op": "assert", "expect": {"selector": {"tag": "text", "text": "yt-dlp 2026.11.23", "inside": {"id": "settings-youtube-provider"}}, "visible": true}},
-      {"op": "capture", "name": "youtube-yt-dlp"}
+      {"op": "capture", "name": "youtube-yt-dlp"},
+      {"op": "click", "selector": {"tag": "summary", "inside": {"id": "settings-youtube-advanced"}}},
+      {"op": "assert", "expect": {"selector": {"tag": "text", "text": "Auth mode", "inside": {"id": "settings-youtube-advanced"}, "nth": 0}, "visible": true}},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 7},
+      {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Sign in with cookies"}, "visible": true}},
+      {"op": "capture", "name": "advanced"}
     ]
   }
 }

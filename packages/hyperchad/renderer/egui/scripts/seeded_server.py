@@ -8,8 +8,14 @@ databases are temporary. It is seeded through the server's own HTTP API: create
 the `master` profile, then scan the fixture directory with `/scan/run-scan-path`.
 
 Its YouTube provider asks a stand-in YouTube (`fake_youtube.py`) serving the
-captured InnerTube fixtures, and finds a stand-in yt-dlp on its `PATH`, so the
-YouTube pages and settings render the same on every run.
+captured InnerTube fixtures (and the phone sign-in's OAuth endpoints), and
+finds a stand-in yt-dlp on its `PATH`, so the YouTube pages and settings
+render the same on every run. Its HOME has browser profiles the stand-in
+yt-dlp reads as signed in to YouTube, signed out, and unreadable.
+
+A scenario can start it signed in to YouTube (`youtube_sign_in`):
+`revoked-cookies` signs in with a cookies.txt YouTube no longer accepts, so
+the sign-in needs a reconnect from the start.
 
 Standalone use (prints the URL and keeps serving until interrupted):
 
@@ -203,11 +209,12 @@ def free_port():
 class SeededServer:
     """Owns one server process, its temp HOME and its fixture library."""
 
-    def __init__(self, executable, root, port=None, timeout=60):
+    def __init__(self, executable, root, port=None, timeout=60, youtube_sign_in=None):
         self.executable = Path(executable).absolute()
         self.root = Path(root).absolute()
         self.port = port or free_port()
         self.timeout = timeout
+        self.youtube_sign_in = youtube_sign_in
         self.process = None
         self.youtube = None
         self.url = f"http://127.0.0.1:{self.port}"
@@ -226,6 +233,7 @@ class SeededServer:
         )
         if self.youtube is not None:
             env["YOUTUBE_INNERTUBE_URL"] = self.youtube.innertube_url
+            env["YOUTUBE_OAUTH_URL"] = self.youtube.oauth_url
         env.update(
             HOME=str(home),
             XDG_CONFIG_HOME=str(home / "config"),
@@ -243,15 +251,16 @@ class SeededServer:
         )
         for name in ("config", "data", "state", "cache"):
             (home / name).mkdir(parents=True, exist_ok=True)
+        fake_youtube.write_fake_browsers(home)
         (self.root / "logs").mkdir(parents=True, exist_ok=True)
         return env
 
-    def request(self, method, path, query=None, timeout=10):
+    def request(self, method, path, query=None, timeout=10, body=None):
         url = self.url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
         request = urllib.request.Request(
-            url, method=method, headers={"moosicbox-profile": PROFILE}
+            url, method=method, headers={"moosicbox-profile": PROFILE}, data=body
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()
@@ -280,10 +289,40 @@ class SeededServer:
                 )
             try:
                 self.request("GET", "/config/profiles", timeout=2)
-                return self
+                break
             except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
                 time.sleep(0.2)
-        raise TimeoutError("moosicbox_server did not become ready")
+        else:
+            raise TimeoutError("moosicbox_server did not become ready")
+        if self.youtube_sign_in is not None:
+            self.sign_in_to_youtube(self.youtube_sign_in)
+        return self
+
+    def sign_in_to_youtube(self, sign_in):
+        """Signs the seeded profile in to YouTube as `sign_in` says:
+        `revoked-cookies` uploads a cookies.txt YouTube's account menu
+        answers signed out, so the sign-in needs a reconnect."""
+        if sign_in != "revoked-cookies":
+            raise ValueError(f"unknown YouTube sign-in {sign_in!r}")
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                auth = self.request(
+                    "POST",
+                    "/youtube/auth/cookies",
+                    timeout=self.timeout,
+                    body=fake_youtube.cookie_jar("revoked").encode(),
+                )
+                break
+            except urllib.error.HTTPError as error:
+                # The profile's YouTube provider is set up asynchronously
+                if time.monotonic() > deadline:
+                    raise RuntimeError(
+                        f"YouTube sign-in failed: {error.read()!r}"
+                    ) from error
+                time.sleep(0.25)
+        if auth["health"]["state"] != "NEEDS_RECONNECT":
+            raise RuntimeError(f"the revoked sign-in still works: {auth}")
 
     def seed(self, library_root=None):
         """Create the profile and scan the generated library with the real scanner.

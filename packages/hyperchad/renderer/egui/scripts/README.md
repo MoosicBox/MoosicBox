@@ -222,8 +222,19 @@ for "blender" finds the Blender open movies, any other search nothing; any
 `UC…` channel is the Blender channel, any `VL…` playlist its playlist), every
 thumbnail rewritten to a PNG made from its URL, and a stand-in `yt-dlp` first
 on the server's `PATH` reports version 2026.11.23 with a Deno runtime and
-extracts nothing. The `seeded-youtube-*` scenarios screenshot YouTube's
-search, a channel, a playlist and the settings section.
+extracts nothing. The account menu answers signed in as the fixtures'
+account to a jar whose `SAPISID` is `signed-in` and signed out to any other,
+and the phone sign-in's OAuth endpoints (`YOUTUBE_OAUTH_URL`) hand out the
+code `MBX-QRS-TUVW` and wait forever. The server's HOME has a signed-in
+Firefox profile ("default"), a signed-out one ("work") and an unreadable
+Chromium, whose cookies the stand-in `yt-dlp` exports. A scenario's
+`"youtube_sign_in": "revoked-cookies"` signs the server in with cookies the
+account menu answers signed out, so the sign-in needs a reconnect from the
+start. The `seeded-youtube-*` scenarios screenshot YouTube's search, a
+channel, a playlist, and the settings section's sign-in states: signed out
+(and the Advanced disclosure), waiting for the phone, detected browsers,
+signed in, and needing a reconnect (the sidebar's banner and the page it
+leads to).
 
 The launcher's `--connection http://127.0.0.1:<port>` writes that connection
 into the isolated config root exactly as the app persists it
