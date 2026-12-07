@@ -266,6 +266,20 @@ pub trait GenericResponse: Send + Sync {
     /// Get the response headers.
     #[must_use]
     fn headers(&mut self) -> &BTreeMap<String, String>;
+    /// Every value of the header `name` (matched case-insensitively), in the
+    /// order received.
+    ///
+    /// [`Self::headers`] keeps one value per name; headers that repeat, such
+    /// as `Set-Cookie`, need this. The default answers the value
+    /// [`Self::headers`] kept, if any.
+    #[must_use]
+    fn header_values(&mut self, name: &str) -> Vec<String> {
+        self.headers()
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
     /// Get the response body as text.
     ///
     /// # Errors
@@ -492,6 +506,10 @@ macro_rules! impl_http {
                     self.0.headers()
                 }
 
+                fn header_values(&mut self, name: &str) -> Vec<String> {
+                    self.0.header_values(name)
+                }
+
                 async fn text(&mut self) -> Result<String, Error> {
                     self.0.text().await
                 }
@@ -520,6 +538,13 @@ macro_rules! impl_http {
                 #[must_use]
                 pub fn headers(&mut self) -> &BTreeMap<String, String> {
                     <Self as GenericResponse>::headers(self)
+                }
+
+                /// Every value of the header `name` (case-insensitive), in the
+                /// order received: repeated headers such as `Set-Cookie`.
+                #[must_use]
+                pub fn header_values(&mut self, name: &str) -> Vec<String> {
+                    <Self as GenericResponse>::header_values(self, name)
                 }
 
                 /// Get the response body as text.

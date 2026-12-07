@@ -179,6 +179,10 @@ impl GenericResponse for Response {
         self.headers.as_ref().unwrap()
     }
 
+    fn header_values(&mut self, name: &str) -> Vec<String> {
+        header_values(self.inner.as_ref().unwrap().headers(), name)
+    }
+
     async fn text(&mut self) -> Result<String, Error> {
         let response = self.inner.take().unwrap();
         Ok(response.text().await?)
@@ -198,6 +202,16 @@ impl GenericResponse for Response {
         let response = self.inner.take().unwrap();
         Box::pin(response.bytes_stream().map_err(Into::into))
     }
+}
+
+/// Every UTF-8 value of the header `name` (case-insensitive), in order.
+fn header_values(headers: &reqwest::header::HeaderMap, name: &str) -> Vec<String> {
+    headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn headers_to_btree(value: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
@@ -284,6 +298,30 @@ mod tests {
         assert_eq!(result.get("also-valid"), Some(&"another-value".to_string()));
         // The invalid header should be skipped
         assert!(!result.contains_key("invalid"));
+    }
+
+    #[test_log::test]
+    fn test_header_values_keeps_every_repeated_value_in_order() {
+        let mut header_map = reqwest::header::HeaderMap::new();
+        header_map.append("set-cookie", "a=1; Path=/".parse().unwrap());
+        header_map.append("set-cookie", "b=2; Path=/".parse().unwrap());
+        header_map.append(
+            "set-cookie",
+            HeaderValue::from_bytes(&[0x80, 0x81]).unwrap(),
+        );
+        header_map.insert("content-type", "text/plain".parse().unwrap());
+
+        assert_eq!(
+            header_values(&header_map, "Set-Cookie"),
+            vec!["a=1; Path=/".to_string(), "b=2; Path=/".to_string()]
+        );
+        assert_eq!(
+            header_values(&header_map, "content-type"),
+            vec!["text/plain".to_string()]
+        );
+        assert_eq!(header_values(&header_map, "missing"), Vec::<String>::new());
+        // The map keeps one value per name.
+        assert_eq!(headers_to_btree(&header_map).len(), 2);
     }
 
     #[test_log::test]

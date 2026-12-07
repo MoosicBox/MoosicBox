@@ -167,6 +167,18 @@ mod tests {
     }
 
     #[test_log::test]
+    fn test_default_header_values_answer_the_kept_value_case_insensitively() {
+        let mut response = Response {
+            headers: BTreeMap::from([("set-cookie".to_string(), "a=1".to_string())]),
+        };
+        assert_eq!(
+            response.header_values("Set-Cookie"),
+            vec!["a=1".to_string()]
+        );
+        assert_eq!(response.header_values("content-type"), Vec::<String>::new());
+    }
+
+    #[test_log::test]
     fn test_simulator_client_creates_request_builder() {
         let client = Client::new();
         let _builder = client.request(Method::Get, "http://example.com");
