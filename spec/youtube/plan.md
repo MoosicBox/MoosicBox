@@ -1914,7 +1914,11 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       (recorded failing on the base in spec/media Phase 7).
       `settings-disconnected` matches every capture but can fail its final
       handshake ("stale request revision/frame") when the machine is busy
-      building; it passed 3 of 3 runs on an idle machine. The Python tests
+      building; it passed 3 of 3 runs on an idle machine. Re-verified:
+      the full suite again matched every capture with the same three
+      exceptions, and `settings-disconnected` fails its handshake under
+      load just as often with an app built without `youtube`, so the flake
+      isn't this phase's. The Python tests
       pass (61).
 - [ ] Manual end to end: anonymous search → play → seek → add to favorites →
       download; cookies mode → liked sync
