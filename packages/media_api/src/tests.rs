@@ -425,6 +425,74 @@ async fn a_fake_resolves_the_streams_it_is_given_in_turn() {
     );
 }
 
+#[test_log::test(switchy_async::test)]
+async fn a_refused_stream_is_reported_to_the_api_that_resolved_it() {
+    let stream = |url: &str| MediaStreamSource::RemoteUrl {
+        url: url.to_string(),
+        format: moosicbox_music_api::models::StreamFormat::unknown_audio(),
+        media: MediaRef::video(Id::String("v1".into()), video_source()),
+        headers: None,
+        expires_at: None,
+    };
+    let api = FakeVideoApi::new(video_source())
+        .with_videos(vec![video("v1", &video_source())])
+        .with_streams("v1", vec![stream("https://a"), stream("https://b")]);
+    let streams = api.streams.clone();
+    let apis = MediaApis::from_apis(
+        [FakeMusicApi::new(music_source())
+            .with_tracks(vec![track(1, &music_source())])
+            .boxed()],
+        [api.boxed()],
+    );
+    let media = MediaRef::video(Id::String("v1".into()), video_source());
+    let first = apis
+        .resolve_source(&media, MediaQualityRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The video's API hears which stream was refused, and resolves it again
+    let renewed = apis
+        .refresh_refused_source(&first, MediaQualityRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(url(renewed), "https://b");
+    assert_eq!(streams.refused_urls(), vec!["https://a"]);
+
+    // A track is resolved again by its music API
+    let track_stream = apis
+        .resolve_source(
+            &MediaRef::track(1, music_source()),
+            MediaQualityRequest::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let renewed = apis
+        .refresh_refused_source(&track_stream, MediaQualityRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(renewed.media(), &MediaRef::track(1, music_source()));
+
+    // A source without an API for the stream's kind can't
+    let orphan = MediaStreamSource::RemoteUrl {
+        url: "https://c".to_string(),
+        format: moosicbox_music_api::models::StreamFormat::unknown_audio(),
+        media: MediaRef::video(Id::String("v1".into()), music_source()),
+        headers: None,
+        expires_at: None,
+    };
+    assert!(matches!(
+        apis.refresh_refused_source(&orphan, MediaQualityRequest::default())
+            .await,
+        Err(Error::ApiNotFound {
+            kind: MediaKind::Video,
+            ..
+        })
+    ));
+}
+
 #[test_log::test]
 fn the_registry_lists_every_source_and_its_kinds() {
     let apis = MediaApis::from_apis(

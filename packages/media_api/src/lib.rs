@@ -477,6 +477,46 @@ impl MediaApis {
         }
     }
 
+    /// Resolves `refused` (a stream an API resolved, whose upstream refused it with
+    /// `401`, `403`, or `410`) again at `quality`, asking the API that resolved it (the
+    /// one for its [`MediaStreamSource::media`]): a video's
+    /// `VideoApi::refresh_video_source`, which hands out a fresh stream rather than a
+    /// cached one, or a track's `MusicApi::media_source`. Returns `None` when there is no
+    /// playable stream for it anymore.
+    ///
+    /// # Errors
+    ///
+    /// * [`Error::ApiNotFound`] if the stream's source has no API for its kind
+    /// * If the API fails to resolve it, or gives up on it
+    pub async fn refresh_refused_source(
+        &self,
+        refused: &MediaStreamSource,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        let media = refused.media();
+        let source = media.api_source();
+        match media.kind {
+            MediaKind::Track => {
+                let api = self.music(&source).ok_or(Error::ApiNotFound {
+                    kind: MediaKind::Track,
+                    api_source: source,
+                })?;
+                Ok(api
+                    .media_source(TrackOrId::Id(media.id.clone()), quality)
+                    .await?)
+            }
+            MediaKind::Video => {
+                let api = self.video(&source).ok_or(Error::ApiNotFound {
+                    kind: MediaKind::Video,
+                    api_source: source,
+                })?;
+                Ok(api
+                    .refresh_video_source(VideoOrId::Id(media.id.clone()), refused, quality)
+                    .await?)
+            }
+        }
+    }
+
     /// The size in bytes of `stream` served at `quality`, asking the API that
     /// resolved it (the one for its [`MediaStreamSource::media`]).
     ///

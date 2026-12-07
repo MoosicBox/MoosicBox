@@ -529,6 +529,28 @@ async fn streams_are_never_cached() {
 }
 
 #[test_log::test(switchy_async::test)]
+async fn a_refused_stream_is_resolved_again_by_default_and_never_cached() {
+    let fake = FakeVideoApi::default();
+    let calls = fake.source_calls.clone();
+    let api = fake.cached();
+    let refused = api
+        .video_source(id("v1").into(), MediaQualityRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The default resolves the video again, through the cache to the source
+    let renewed = api
+        .refresh_video_source(id("v1").into(), &refused, MediaQualityRequest::default())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(renewed.media(), &MediaRef::video(id("v1"), source()));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test_log::test(switchy_async::test)]
 async fn a_cached_api_passes_the_rest_through() {
     let api = CachedVideoApi::new(MinimalVideoApi);
 

@@ -71,6 +71,9 @@ pub struct FakeStreams {
     streams: Arc<Mutex<BTreeMap<Id, VecDeque<MediaStreamSource>>>>,
     /// Every item id a stream was resolved for, in order.
     pub resolved: Arc<Mutex<Vec<Id>>>,
+    /// Every stream reported refused by its upstream (a video's
+    /// `refresh_video_source`), by URL, in order.
+    pub refused: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeStreams {
@@ -106,6 +109,15 @@ impl FakeStreams {
             }
             MediaStreamSource::RemoteUrl { .. } | MediaStreamSource::Segmented { .. } => None,
         }
+    }
+
+    /// The URLs of the streams reported refused by their upstream, in order.
+    #[must_use]
+    pub fn refused_urls(&self) -> Vec<String> {
+        self.refused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// How many times a stream was resolved for `id`.
@@ -712,6 +724,25 @@ impl VideoApi for FakeVideoApi {
                 expires_at: None,
             }
         })))
+    }
+
+    async fn refresh_video_source(
+        &self,
+        video: VideoOrId,
+        refused: &MediaStreamSource,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, moosicbox_video_api::Error> {
+        let url = match refused {
+            MediaStreamSource::LocalFilePath { path, .. } => path.clone(),
+            MediaStreamSource::RemoteUrl { url, .. } => url.clone(),
+            MediaStreamSource::Segmented { stream, .. } => stream
+                .segments
+                .first()
+                .map(|segment| segment.url.clone())
+                .unwrap_or_default(),
+        };
+        self.streams.refused.lock().unwrap().push(url);
+        self.video_source(video, quality).await
     }
 
     async fn video_size(

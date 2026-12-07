@@ -252,6 +252,27 @@ pub trait VideoApi: Send + Sync {
         quality: MediaQualityRequest,
     ) -> Result<Option<MediaStreamSource>, Error>;
 
+    /// Resolves a video's stream again after its upstream refused `refused` (a stream
+    /// this API resolved, answered with `401`, `403`, or `410`).
+    ///
+    /// A source that caches its stream URLs must not hand the refused one out again: it
+    /// drops it and resolves the video afresh (`YouTube` extracts it again, once). By
+    /// default the video is resolved again with [`Self::video_source`].
+    ///
+    /// # Errors
+    ///
+    /// * If the video or its stream could not be retrieved, or the source gave up on it
+    ///   (a stream refused even after a fresh resolution)
+    async fn refresh_video_source(
+        &self,
+        video: VideoOrId,
+        refused: &MediaStreamSource,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        let _ = refused;
+        self.video_source(video, quality).await
+    }
+
     /// Retrieves the size in bytes of a video's `source` served at `quality`.
     ///
     /// # Errors
@@ -565,6 +586,17 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
         quality: MediaQualityRequest,
     ) -> Result<Option<MediaStreamSource>, Error> {
         self.inner.video_source(video, quality).await
+    }
+
+    async fn refresh_video_source(
+        &self,
+        video: VideoOrId,
+        refused: &MediaStreamSource,
+        quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        self.inner
+            .refresh_video_source(video, refused, quality)
+            .await
     }
 
     async fn video_size(
