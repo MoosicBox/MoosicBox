@@ -305,6 +305,54 @@ Queue and list tables are renamed and migrated:
   (`{"type":"TRACK", ...}`), written as `switchy_schema` code migrations with
   sqlite and postgres tests
 
+As built in Phase 5:
+
+- Migration `2026-12-06-150000_store_media_items` (sqlite + postgres):
+  `session_playlist_items(id, session_playlist_id, media_type, media_id,
+  api_source, data)`, `playlist_items(id, playlist_id, media_type, media_id,
+  api_source, duration, data)`, `liked_items(id, media_type, media_id,
+  api_source, data, created)` (unique on source, kind, and id), and
+  `play_history(id, session_id, media_type, media_id, api_source, data,
+  played_at)`. The old `track_id` is `media_id` and the old `type` (the
+  `ApiSource` id) is `api_source`; `data` is `ApiMediaItem` JSON. Ids are kept
+  (postgres renames the tables in place, so their sequences carry on).
+- The rewrite is **SQL, not a code migration**: an `ApiTrack` re-serializes
+  byte for byte and its item form is the same JSON with `"type":"TRACK"` first
+  (Phase 1), so `'{"type":"TRACK",' || substr(data, 2)` is lossless and parses
+  nothing, so no `ApiSource` has to be registered. The fixture tests parse
+  every migrated row (with the sources registered) and compare it with the
+  legacy track.
+- `create_session`'s legacy rows (`data` NULL, `type` `'LIBRARY'`) were never
+  read back; they are dropped. `create_session` now stores full items.
+- A shuffled session's order (`sessions.shuffle`) is a list of `MediaRef`s
+  (`{"kind":"TRACK","id":17,"origin":"LOCAL"}`), rewritten from
+  `{"trackId":17,"apiSource":"Library"}`. An end-of-track sleep timer's
+  `session_schedules.track` is `media`, a `MediaRef` key (`TRACK:LOCAL:17`,
+  `VIDEO:API:YouTube:abc`), rewritten from `Library:17`.
+- `2026-12-06-150100_add_media_quality_to_sessions`: `sessions.audio_quality`
+  (`HIGHEST` by default) and `video_quality` (`NONE`), the session's
+  `MediaQualityRequest`.
+- Rolling back keeps the tracks (untagged again) and drops what's about videos.
+
+Session, playlist, and history models (Phase 5):
+
+- `SessionPlaylist`/`ApiSessionPlaylist`/`UpdateSessionPlaylist`/
+  `ApiUpdateSessionPlaylist`/`CreateSessionPlaylist` have `items:
+  Vec<ApiMediaItem>`; `Shuffle::On { unshuffled: Vec<MediaRef> }`
+  (`QueuedTrackId` is gone; `Shuffle::on(items)` builds it).
+- `Session`/`ApiSession`/`CreateSession` have `media_quality:
+  MediaQualityRequest` and `UpdateSession`/`ApiUpdateSession`
+  `media_quality: Option<MediaQualityRequest>` (`mediaQuality` on the wire).
+  `quality` stays the `PlaybackQuality` players transcode to.
+- `ApiPlayedItem { played_at, item }` replaces `ApiPlayedTrack`.
+- HTTP: `GET /session/session-playlist-items` (`Page<ApiMediaItem>`),
+  `GET /session/play-history` (`ApiPlayedItem[]`), `/playlist/playlist-items`
+  (GET, POST `AddPlaylistItems { items }`, DELETE by position),
+  `POST /playlist/playlist-items/move`, `/playlist/liked-items` (GET, POST an
+  `ApiMediaItem`, DELETE `?type=TRACK|VIDEO&id=&source=`). `ApiPlaylist` has
+  `itemCount`. WS `UPDATE_SESSION`, `SESSION_UPDATED`, and `SESSIONS` carry the
+  same session models.
+
 ### Playback path
 
 - The player's `Playback.tracks: Vec<Track>` becomes `items: Vec<MediaItem>`.

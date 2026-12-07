@@ -8,9 +8,9 @@ model so that MoosicBox can play non-music media, starting with YouTube videos
 video-capable. This is a hard break on the wire and in the DB, with every
 in-repo client updated in lockstep. Presentation stays audio-only.
 
-**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, 3, and 4 complete
+**Current Status:** 🟡 **In Progress** - Phases 0, 1, 2, 3, 4, and 5 complete
 
-**Completion Estimate:** ~50% complete
+**Completion Estimate:** ~62% complete
 
 ## Status Legend
 
@@ -650,25 +650,146 @@ Recorded in `architecture.md` ("Notes on the types"):
       pass. `clippier machete check` finds nothing
       unused in `moosicbox_library`, `moosicbox_schema`, or `moosicbox_server`.
 
-## Phase 5: Queue, Session, Playlists, History → `MediaItem` (hard break) 🔴 **NOT STARTED**
+## Phase 5: Queue, Session, Playlists, History → `MediaItem` (hard break) ✅ **COMPLETE**
 
-- [ ] Session models: `tracks` → `items: Vec<ApiMediaItem>` and
+- [x] Session models: `tracks` → `items: Vec<ApiMediaItem>` and
       `quality: MediaQualityRequest`. Update WS message types.
-- [ ] DB migrations: rename tables and columns, and rewrite `data` JSON into
+      `packages/session/models/src/lib.rs`: `SessionPlaylist`,
+      `ApiSessionPlaylist`, `UpdateSessionPlaylist`, `ApiUpdateSessionPlaylist`,
+      and `CreateSessionPlaylist` have `items: Vec<ApiMediaItem>`;
+      `SessionPlaylistItems`; `Shuffle::On { unshuffled: Vec<MediaRef> }`
+      (`QueuedTrackId` removed, `Shuffle::on(items)`, `unshuffle` over items);
+      `ApiPlayedItem { played_at, item }` replaces `ApiPlayedTrack`;
+      `Session`/`ApiSession`/`CreateSession` gain `media_quality:
+      MediaQualityRequest` and `UpdateSession`/`ApiUpdateSession`
+      `media_quality: Option<MediaQualityRequest>`, stored through
+      `media_quality_from_row`/`media_quality_to_database_values`. WS
+      `UPDATE_SESSION`/`SESSION_UPDATED`/`SESSIONS` carry these models
+      (`packages/ws/src/ws.rs` echoes `items` and `media_quality`). Tests: 8 in
+      the models crate (tagged queues, old `tracks` refused, shuffle stored by
+      `MediaRef`, unregistered/old shuffle forms read as off, quality on the
+      wire and in rows, played items) and
+      `packages/ws/src/models.rs` `session_updates_carry_tagged_items`.
+- [x] DB migrations: rename tables and columns, and rewrite `data` JSON into
       tagged form (code migrations, sqlite + postgres, fixture-driven tests
       from Phase 0)
       Handle `create_session`'s legacy rows (NULL `data`, `type` `'LIBRARY'`,
       the column default the 2025-05-31 rename missed) and register sources
       before parsing stored JSON (`ApiSource` panics on unknown ones).
-- [ ] `playlist`, liked, and history APIs accept and return `ApiMediaItem`
-- [ ] Tests: migrated legacy fixtures load. A mixed track+video queue
+      `packages/schema/migrations/server/library/{sqlite,postgres}/2026-12-06-150000_store_media_items/`
+      (`session_playlist_items`, `playlist_items`, `liked_items`, and
+      `play_history` with `media_type`, `media_id`, `api_source`, tagged
+      `data`; NULL-`data` queue rows dropped, `'LIBRARY'` read as `Library`;
+      `sessions.shuffle` rewritten to `MediaRef`s and
+      `session_schedules.track` → `media` keyed by `MediaRef`) and
+      `2026-12-06-150100_add_media_quality_to_sessions` (`audio_quality`,
+      `video_quality`), each with a `down.sql` that keeps the tracks. Tests in
+      `packages/schema/src/lib.rs` (`media_items_fixtures`,
+      `test_legacy_track_rows_migrate_to_tagged_media_items`,
+      `legacy_track_rows_migrate_to_tagged_media_items`): the Phase 0 DB
+      fixtures (`packages/media/models/tests/fixtures/db/*.json`, the legacy
+      row included) seeded before the migration, every migrated row compared
+      column by column and parsed as the `ApiMediaItem::Track` of its legacy
+      `ApiTrack` (sources registered first), shuffle and sleep-timer keys,
+      default qualities, ids carrying on, re-running, and rolling back (videos
+      dropped, tracks restored byte for byte) and forward again. Both pass, the
+      postgres one against a local PostgreSQL 18 via `POSTGRES_TEST_URL`.
+      `postgres_tests::tidal_and_qobuz_ids_move_to_api_sources` now stops at
+      the migration before this one (it checks the 2025-05-31 rewrite of
+      `session_playlist_tracks`).
+- [x] `playlist`, liked, and history APIs accept and return `ApiMediaItem`
+      `packages/playlist/models/src/lib.rs` (`CreatePlaylist.items`,
+      `AddPlaylistItems`, `ApiPlaylist.item_count`),
+      `packages/playlist/src/lib.rs` (`get_playlist_items`,
+      `add_playlist_items`, `remove_playlist_item`, `move_playlist_item`,
+      `get_liked_items`, `like_item`, `unlike_item(kind, id, source)`),
+      `packages/playlist/src/api.rs` (`/playlist-items`,
+      `/playlist-items/move`, `/liked-items` with `DELETE
+      ?type=&id=&source=`). `packages/session/src/{db,lib}.rs`
+      (`get_session_playlist_items`, `create_session` storing its items,
+      `record_play`/`get_play_history` of items,
+      `delete_library_track(s)_from_session_playlists`),
+      `packages/session/src/api/mod.rs` (`/session-playlist-items`,
+      `/play-history` of `ApiPlayedItem`), `packages/session/src/schedule.rs`
+      (end-of-track timers keyed by the item's `MediaRef`). Consumers: player
+      (`queue_tracks`/`queue_items`), server and UPnP players, app state, menu,
+      native app and UI, Tauri.
+- [x] Tests: migrated legacy fixtures load. A mixed track+video queue
       round-trips.
+      Migrated fixtures: the schema tests above. Mixed queues:
+      `packages/session/tests/media_items.rs` (6: a track/video queue
+      round-trips through create, update, and read, stored tagged with its
+      columns; shuffle keeps videos by ref; play history of videos and a
+      track with a video's id; media quality stored, updated, and kept;
+      removing library tracks keeps the rest; unreadable rows are errors),
+      `packages/session/src/api/mod.rs`
+      `the_queue_and_history_are_tagged_items` (HTTP, old route 404s),
+      `packages/session/src/schedule.rs`
+      `an_end_of_track_sleep_timer_waits_for_a_video_by_its_ref`,
+      `packages/playlist` (`test_playlist_lifecycle` and the moving tests with
+      videos, `test_items_are_stored_tagged_with_their_kind_id_and_source`,
+      `test_liked_items`, `test_an_unreadable_stored_item_is_an_error`, and the
+      HTTP test `playlists_and_likes_take_and_give_tagged_items`),
+      `packages/app/native/src/queue.rs`
+      `tracks_and_videos_are_restored_as_themselves`,
+      `packages/app/native/ui/src/playlists.rs`
+      `test_a_video_keeps_its_position_without_a_row`, and
+      `packages/player/src/lib.rs` (`a_queue_of_tracks_plays_and_round_trips`,
+      `a_queue_with_a_video_is_refused`).
+
+### Phase 5 deviations
+
+- **SQL, not code, migrations.** Tagging an `ApiTrack` is a textual prefix
+  (`'{"type":"TRACK",' || substr(data, 2)`, lossless per Phase 1's fixture
+  checks), so the migration parses no JSON and needs no registered sources; a
+  code migration would have pulled the music models into
+  `moosicbox_schema_migrations` and panicked on a removed source. The tests do
+  the parsing, with sources registered.
+- **`media_quality`, not `quality`.** `UpdateSession.quality` already is the
+  `PlaybackQuality` players transcode to; the source request is
+  `media_quality` (`mediaQuality`) on every session model, stored as
+  `sessions.audio_quality`/`video_quality`. It isn't part of
+  `playback_updated()`: players don't use it until Phase 6.
+- **Column names.** The source column is `api_source` (it was `type`, which
+  read badly next to `media_type`), and `play_history` keeps its name. The
+  sleep-timer column is `media`.
+- **Legacy queue rows are dropped**, not kept: they were never read back.
+  `CreateSession` takes `items` (full `ApiMediaItem`s), so the library-id path
+  that wrote them is gone.
+- **Players still play tracks** (Phase 6 makes them play items):
+  `moosicbox_player::queue_tracks` turns a queue into the player's tracks and
+  refuses a queue with a video (`PlayerError::InvalidSession`); the server
+  and UPnP players log and skip such an update, app state returns the error.
+  Phase 6 removes `queue_tracks`/`queue_items`.
+- **Clients changed with the wire.** The native app edits the queue, saves
+  playlists, likes, and reads history as items (`queue.rs` keyed by
+  `MediaRef`); the UI's `PlaybackState.items` keeps every item's position, but
+  rows, the now-playing bar, and the play queue render tracks only, and
+  liking stays per track, until Phase 7. Tauri's media-session list shows a
+  video with its channel and thumbnail. The client's own routes (such as
+  `/liked-tracks`) are UI routes and keep their names.
+- **Bug fixes found on the way:** `delete_session_playlist_tracks_by_track_id`
+  filtered on `type = "'Library'"` (quotes included), so it never removed
+  anything; `delete_library_tracks_from_session_playlists` matches.
+- `moosicbox_session` no longer depends on `moosicbox_library`.
 
 #### Phase 5 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test`
+- [x] `cargo fmt`
+      `cargo fmt --all` leaves nothing to change.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean workspace-wide (exit 0); `moosicbox_session`,
+      `moosicbox_session_models`, `moosicbox_playlist`, and
+      `moosicbox_playlist_models` also clean with `--no-default-features`.
+- [x] `cargo test`
+      Per package, every crate this phase touches and their dependents pass:
+      session_models 16, session 58, playlist 9, schema 45 (with
+      `POSTGRES_TEST_URL`, local PostgreSQL 18), media_models 37, ws 67, menu
+      43, library 117, upnp 13, app_state 66, server 28, player 118 (with the
+      shell's `LD_LIBRARY_PATH` unset, as in Phase 2), app_native_ui 215
+      (egui layout snapshots unchanged), app_native 60, app (Tauri) 7,
+      tunnel_sender 56, audio_zone 2. `clippier machete check --allow-incomplete`
+      finds nothing unused in the changed crates.
 
 ## Phase 6: Player, Files, Zones, UPnP, Tunnel 🔴 **NOT STARTED**
 
@@ -677,6 +798,12 @@ Recorded in `architecture.md` ("Notes on the types"):
       Library videos have no stream of their own
       (`LibraryVideoApi::video_source` is `None`, Phase 4): resolve them
       through the source in their `sources`.
+      Phase 5 left a bridge to remove: `moosicbox_player::{queue_tracks,
+      queue_items}` (a queue with a video is refused) used by the player,
+      `server/src/players/{local,upnp}.rs`, and `app/state/src/ws.rs`. The
+      session's request is `Session.media_quality` /
+      `UpdateSession.media_quality` (add it to `playback_updated()` once
+      players use it).
 - [ ] `/files/media`, `/files/media/info`, `/files/medias/info`,
       `/files/medias/url`, and the segmented routes renamed. Remove the
       `/files/track*` routes.
@@ -694,6 +821,11 @@ Recorded in `architecture.md` ("Notes on the types"):
 ## Phase 7: Clients (audio-only presentation) 🔴 **NOT STARTED**
 
 - [ ] `app/state` and `app/models`: `MediaItem` queue and now-playing
+      Phase 5 already moved the queue's data: `PlaybackState.items`
+      (`current_item`/`current_track`), `queue.rs` over `ApiMediaItem`, and the
+      `/playlist/*-items` and `ApiPlayedItem` calls. What's left is rendering
+      videos (rows, now playing, play queue, playlist and liked lists, the
+      session preview skip them today) and liking videos.
 - [ ] Native UI: list rows, the now-playing bar, and the queue render through
       `Playable`. Search result sections for videos, channels, and playlists.
       Channel page reuses the artist page layout and video playlist page reuses
