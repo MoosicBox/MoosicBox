@@ -33,6 +33,16 @@ YouTube, played as audio.
   profile (`AuthStatus.accountClient`). yt-dlp can't use OAuth, so
   extraction stays anonymous in that mode: age-restricted videos need a
   browser's cookies.
+- **Browser login detection** (`detect`, feature `detect`):
+  `BrowserDetector` lists the browser profiles yt-dlp can read (Firefox's
+  `profiles.ini` and profile directories, the Chromium browsers' `Local
+  State`, Safari), has yt-dlp export each one's cookies, and classifies it
+  signed in (an unexpired `SAPISID` and `__Secure-*PSID` session; YouTube's
+  account menu names the account), signed out (no session, an expired one,
+  or one YouTube rejects), or unreadable with the reason (Chrome's app-bound
+  encryption on Windows, a keyring without the key, a locked database, no
+  yt-dlp). `youtube_cookies` reads a signed-in profile's youtube.com
+  cookies only, for a desktop app to upload to a remote server.
 - **Session keep-alive and health** (`auth::session`): the cookies YouTube
   rotates (InnerTube `Set-Cookie` headers, and the jar yt-dlp rewrites after
   each run) are merged into the profile's live jar by name, domain, and
@@ -84,8 +94,10 @@ YouTube, played as audio.
 - **HTTP endpoints** (`api`, feature `api`): `GET /status` (extractor,
   provisioning, auth state, and sign-in health), `GET`/`PUT`/`DELETE /provisioning`,
   `POST /provisioning/update`, `GET`/`DELETE /auth`, `PUT /auth/mode`,
-  `POST /auth/cookies` (upload a `cookies.txt`), `PUT /auth/browser-cookies`
-  (only from the server's own machine), `PUT /auth/po-token`, and
+  `POST /auth/cookies` (upload a `cookies.txt`), `PUT /auth/browser-cookies`,
+  `GET /auth/detected-browsers` (the server's browsers and whether each is
+  signed in), and `POST /auth/use-browser` (sign in with one; these three
+  only from the server's own machine), `PUT /auth/po-token`, and
   `GET`/`POST /sync` (the account sync's state, and syncing now), over a
   `YoutubeApiState`.
 
@@ -107,7 +119,9 @@ YouTube, played as audio.
 
 ## Features
 
-- `api`: the `/youtube` HTTP endpoints (enables `db`, `video-api`, and
+- `api`: the `/youtube` HTTP endpoints (enables `db`, `detect`,
+  `video-api`, and `ytdlp`)
+- `detect`: finding the local browsers signed in to YouTube (enables
   `ytdlp`)
 - `db`: settings and credentials (encrypted at rest) in the profile
   database, and the auth modes
@@ -266,9 +280,12 @@ Only one of the three cookie variables can be set. With no `authMode`, a jar mea
 `cookies.txt`, or OAuth's device code), preferred audio format, and sync
 interval; the **YouTube** section under them holds the auth mode, a
 `cookies.txt` upload, a browser's cookies (only for a server on the same
-machine), the PO token, where yt-dlp comes from, whether it runs, and the
+machine), "Find signed-in browsers" (the server's browsers when it is on the
+same machine, else the desktop app's own, whose youtube.com cookies it
+uploads), the PO token, where yt-dlp comes from, whether it runs, and the
 account sync. Over HTTP the same settings are `PUT /youtube/auth/mode`,
 `POST /youtube/auth/cookies`, `PUT /youtube/auth/browser-cookies`,
+`GET /youtube/auth/detected-browsers`, `POST /youtube/auth/use-browser`,
 `PUT /youtube/auth/po-token`, `PUT /youtube/provisioning`, and the source's
 settings (`GET /media-api`, `POST /media-api/settings`); `GET /youtube/status`
 reports the merged result without cookies or tokens.
@@ -373,8 +390,8 @@ one):
 
 ```sh
 cargo test -p moosicbox_youtube --all-features \
-    --test innertube_live --test ytdlp_live --test auth_live --test live_smoke \
-    -- --ignored
+    --test innertube_live --test ytdlp_live --test auth_live --test detect_live \
+    --test live_smoke -- --ignored
 ```
 
 - `innertube_live`: search paging and `visitorData`, channel tabs and
@@ -385,6 +402,10 @@ cargo test -p moosicbox_youtube --all-features \
   browser profile's cookies, and a made-up session YouTube clears through
   yt-dlp (its rewritten jar merged and saved, the profile needing a
   reconnect)
+- `detect_live`: the real yt-dlp reading throwaway Firefox profiles (signed
+  out, never signed in, and a made-up session YouTube's account menu
+  rejects), and this machine's own browsers (printed, read only; never a
+  cookie)
 - `live_smoke`: the provider as the server builds it, searched, a channel
   browsed, and a video played through `/files/media` (the first 10 s decoded,
   a byte range from the middle, and a time seek to the last 10 s)

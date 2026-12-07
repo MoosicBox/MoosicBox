@@ -96,8 +96,18 @@ packages/youtube/          moosicbox_youtube
                            sign-in/out, PO token, InnerTube CredentialSource (and the account client);
                            YoutubeAuths (one per profile, shared by the routes and the provider), AuthOptions
   src/auth/oauth.rs        OAuthClient: the TV device flow (device code, token poll, refresh) over Transport
-  src/auth/browser.rs      (feature `ytdlp`) export_browser_cookies / YtDlpCookieExporter: yt-dlp
-                           `--cookies-from-browser B --cookies FILE` without a URL
+  src/auth/browser.rs      (feature `ytdlp`) YtDlpCookieExporter: a browser's jar for the browser-cookies mode
+  src/extract/ytdlp/cookies.rs  (Phase 15) export_browser_cookies(_report): yt-dlp
+                           `--cookies-from-browser B --cookies FILE` without a URL; the report adds the
+                           "(N could not be decrypted)" count (stdout) and the warnings (stderr)
+  src/detect/              (Phase 15, feature `detect`) BrowserDetector: profiles.rs (BrowserDirs per
+                           platform; Firefox profiles.ini + cookies.sqlite dirs, Chromium Local State
+                           info_cache + Default/Profile N with Cookies, Opera, Safari; app-bound key flag),
+                           classify.rs (signed in = unexpired SAPISID-family + __Secure-*PSID youtube.com
+                           cookies; signed out NO_SESSION/SESSION_EXPIRED; unreadable with the reason),
+                           mod.rs (ProfileExporter/YtDlpProfileExporter, AccountLookup/InnerTubeAccountLookup:
+                           account/account_menu; detect, youtube_cookies: the youtube.com cookies to upload;
+                           local_provisioning: PATH yt-dlp else a managed one)
   src/auth/session.rs      (Phase 13) the live jar: rotated cookies merged, used, and saved (debounced) where
                            the jar came from; AuthHealth (Ok | NeedsReconnect{reason, since}) set by
                            signed-out answers, LOGIN_REQUIRED, yt-dlp's warning, and missing/expired/cleared
@@ -114,7 +124,8 @@ packages/youtube/          moosicbox_youtube
   src/api.rs               /youtube/* actix routes: status, provisioning (get/set/clear/update) (Phase 5);
                            auth (get, mode, cookie upload, browser cookies, PO token, sign-out) (Phase 6);
                            sync (get status, sync now) (Phase 7); LocalRequest (Phase 8: loopback and not
-                           relayed by the tunnel or a reverse proxy)
+                           relayed by the tunnel or a reverse proxy); detected-browsers and use-browser
+                           (Phase 15, local only)
 ```
 
 ### StreamExtractor
@@ -315,6 +326,44 @@ header, or reverse-proxy `Forwarded`/`X-Forwarded-For`/`X-Real-IP` header:
 the tunnel reaches the server from `127.0.0.1`) unless the server allows
 remote ones. Cookie sources set by the
 config file or the environment are the operator's and always apply.
+
+### Browser login detection (Phase 15)
+
+`moosicbox_youtube::detect` (feature `detect`) finds the browsers signed in
+to `YouTube`. yt-dlp reads a profile it is told about but can't list them,
+so `profiles` looks where yt-dlp looks (yt-dlp 2026.11.23's
+`_firefox_browser_dirs` and `_get_chromium_based_browser_settings`) and
+lists each profile with a cookie database: Firefox by its absolute path
+(`profiles.ini` names, plus stray `cookies.sqlite` directories), the
+Chromium browsers by their directory name (`Local State`'s
+`profile.info_cache` names them, plus `Default`/`Profile N` directories),
+Opera and Safari without profiles. yt-dlp exports each (`--no-update`, a
+private temporary jar); a profile is signed in when its youtube.com cookies
+have an unexpired `SAPISID`-family cookie and `__Secure-1PSID` or
+`__Secure-3PSID`, and `YouTube`'s account menu (`account/account_menu`,
+`activeAccountHeaderRenderer`) then names the account, or answers signed out
+(`REJECTED`). Otherwise it is signed out (`NO_SESSION`, `SESSION_EXPIRED`) or
+unreadable: cookies yt-dlp couldn't decrypt with no youtube.com session left
+are `APP_BOUND_ENCRYPTION` when the browser's `Local State` has an
+`os_crypt.app_bound_encrypted_key` on Windows, `NO_KEY` when nothing at all
+decrypted or yt-dlp says the key is missing (a keyring, `KWallet`, the
+Keychain), else `UNDECRYPTABLE`; yt-dlp failing is `DATABASE_LOCKED`
+(Windows can't copy a running Chrome's database), `NO_KEY`,
+`EXTRACTOR_MISSING`, `TIMED_OUT`, or `FAILED`. Unreadable profiles are listed
+with the reason, never hidden. yt-dlp writes Chromium expiries as they are
+(microseconds since 1601); `CookieJar::parse` converts them.
+
+The server lists its own machine's browsers (`GET
+/youtube/auth/detected-browsers`) and signs in with one (`POST
+/youtube/auth/use-browser`, the browser-cookies mode), for local requests
+only, like `PUT /youtube/auth/browser-cookies`. The app's "Find signed-in
+browsers" asks the server first; a `403` (the server is elsewhere) or `404`
+(an older server) lists this computer's browsers instead when the app was
+built with `youtube-detect` (the desktop apps: native and Tauri), read with
+`yt-dlp` on the `PATH` or a managed one downloaded under the app's data
+directory (`youtube`). Signing in with one of those uploads its youtube.com
+cookies only (`BrowserDetector::youtube_cookies`) to `POST
+/youtube/auth/cookies`, so a remote server works too.
 
 PO token: `None | Static(String) | ProviderUrl(Url)` (a bgutil-style HTTP
 provider), passed to yt-dlp as extractor args; `PoTokenConfig::check`
