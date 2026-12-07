@@ -34,6 +34,13 @@ async fn live_extraction_selects_a_stream_googlevideo_serves() {
     let status = extractor.status().await;
     assert!(status.available, "{status:?}");
     assert!(status.version.is_some());
+    assert!(
+        status
+            .js_runtimes
+            .as_ref()
+            .is_some_and(|runtimes| !runtimes.is_empty()),
+        "{status:?}"
+    );
 
     let video = extractor
         .extract(VIDEO, &ExtractContext::default())

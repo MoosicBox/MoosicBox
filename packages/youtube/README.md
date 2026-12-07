@@ -34,13 +34,28 @@ YouTube, played as audio.
   picks the format to play for a `MediaQualityRequest` and the preferred
   audio format, and `extract::StreamCache` keeps extractions until shortly
   before their URLs expire, re-extracting once on a googlevideo `403` before
-  reporting the extractor outdated.
+  reporting the extractor outdated. The extractor's status reports yt-dlp's
+  version and the JavaScript runtimes it finds (it needs one, normally Deno,
+  for YouTube's challenges).
+
+- **yt-dlp provisioning** (`extract::ytdlp::provision`): `YtDlpProvisioner`
+  runs yt-dlp from the `PATH` (the Nix flake's devShells and server package
+  put a current one there), an explicit path, or a managed install: the
+  platform's standalone release binary downloaded into the data directory,
+  verified against the release's `SHA2-256SUMS`, probed with `--version`,
+  and swapped in atomically, with a background task checking for updates
+  every update interval. The generic Linux builds don't run on NixOS; use
+  the flake's yt-dlp there.
+
+- **HTTP endpoints** (`api`, feature `api`): `GET /status` (extractor,
+  provisioning, and auth state), `GET`/`PUT`/`DELETE /provisioning`, and
+  `POST /provisioning/update`, over a `YoutubeApiState`.
 
 The `VideoApi` implementation follows; see `spec/youtube/plan.md`.
 
 ## Features
 
-- `api`: the `/youtube` HTTP endpoints
+- `api`: the `/youtube` HTTP endpoints (enables `db` and `ytdlp`)
 - `db`: settings and credentials in the profile database
 - `openapi`: `utoipa` schemas
 - `ytdlp`: the yt-dlp stream extractor backend
@@ -104,6 +119,18 @@ let format = select_format(
     MediaQualityRequest::audio_only(AudioQualityTier::Highest),
     config.preferred_audio_format,
 );
+```
+
+```rust,ignore
+use std::sync::Arc;
+
+use moosicbox_youtube::extract::ytdlp::{YtDlpExtractor, provision::YtDlpProvisioner};
+
+// Managed binaries live under `<data dir>/youtube/yt-dlp/<channel>/`
+let provisioner = YtDlpProvisioner::new(data_dir.join("youtube/yt-dlp"))?;
+// Installs a managed binary if needed and starts its updater
+provisioner.apply(&config.ytdlp).await?;
+let extractor = YtDlpExtractor::with_config(provisioner.runner(&config.ytdlp), &config.extraction);
 ```
 
 The live tests run against YouTube (the yt-dlp ones need a current yt-dlp

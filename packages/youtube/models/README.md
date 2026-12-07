@@ -25,6 +25,12 @@ its InnerTube client reads.
   `ExtractedVideo` (metadata, formats, and when their URLs expire),
   `ExtractedFormat` (itag, URL, `StreamProtocol`, headers, and a
   `moosicbox_media_models::StreamFormat`), and `ExtractorStatus`
+- **`ManagedInstall`**, **`UpdateOutcome`**: a managed yt-dlp install
+  (channel, asset, SHA-256, version, install and check times) and what an
+  update check did
+- **`status`**: what the `/youtube/status` and `/youtube/provisioning`
+  endpoints report (`YoutubeStatus`, `ProvisioningStatus`, `AuthStatus`),
+  without cookies or tokens
 
 ## Features
 
