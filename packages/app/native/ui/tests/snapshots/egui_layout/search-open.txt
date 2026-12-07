@@ -98,6 +98,7 @@ div [0 0 1000x600]
     div#signal-path-modal hidden
     div#dialog hidden
     div#scan-status hidden
+    div#youtube-reconnect-banner hidden
     div#toast hidden
     div#search [0 0 1000x600]
       section [20 20 960x560]

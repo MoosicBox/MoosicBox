@@ -31,7 +31,7 @@ use moosicbox_app_native_ui::{
     downloads::DownloadTab,
     playlists::LikedItems,
     settings,
-    state::{PlaybackState, PlayerState, State},
+    state::{PlaybackState, State},
 };
 use moosicbox_downloader::{
     DownloadApiSource,
@@ -138,28 +138,28 @@ fn connection() -> Connection {
 
 fn state(playing: bool) -> State {
     let library = library();
-    State {
+    let mut state = State {
         connection: Some(connection()),
         connection_status: ConnectionStatus::Ready,
-        player: PlayerState {
-            playback: playing.then(|| PlaybackState {
-                session_id: 1,
-                playing: false,
-                position: 1,
-                seek: 1.25,
-                volume: 0.8,
-                items: library.versions[0]
-                    .tracks
-                    .iter()
-                    .cloned()
-                    .map(Into::into)
-                    .collect(),
-                repeat: RepeatMode::default(),
-                shuffle: false,
-                buffering: false,
-            }),
-        },
-    }
+        ..State::default()
+    };
+    state.player.playback = playing.then(|| PlaybackState {
+        session_id: 1,
+        playing: false,
+        position: 1,
+        seek: 1.25,
+        volume: 0.8,
+        items: library.versions[0]
+            .tracks
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .collect(),
+        repeat: RepeatMode::default(),
+        shuffle: false,
+        buffering: false,
+    });
+    state
 }
 
 /// Roots a view the way the renderer receives it.

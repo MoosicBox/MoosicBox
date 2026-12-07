@@ -1,21 +1,34 @@
-//! The `YouTube` settings section's routes.
+//! The `YouTube` settings section's routes, and the banner asking to sign
+//! in again.
 //!
-//! They pass the section's forms to the server's `/youtube` endpoints and
-//! answer with the section again (or, when the sign-in changed, with every
-//! music service's settings, whose `YouTube` sign-in form follows the auth
-//! mode). Answers are fragments that replace the sections by their IDs.
+//! The routes pass the section's forms to the server's `/youtube` endpoints
+//! and answer with the section again, and the banner: fragments that replace
+//! them by their IDs. While a phone sign-in waits, its checks answer with
+//! its part alone.
+//!
+//! The banner follows the sign-in's health: the server's
+//! `YOUTUBE_AUTH_HEALTH` websocket events for the profile in use, its auth
+//! state when the connection is ready, and every section the routes load.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::RwLock};
 
-use hyperchad::{renderer::Content, router::RouteRequest};
+use hyperchad::{
+    renderer::{Content, View},
+    router::RouteRequest,
+};
 use moosicbox_app_native_ui::youtube::{
     self as ui, BrowserLocation, DetectedBrowsers, FormError, YoutubeSettings, auth_mode_from_form,
     browser_cookies_from_form, cookies_from_form, po_token_from_form, provisioning_from_form,
     sync_report_message, update_outcome_message, use_browser_from_form,
 };
 use moosicbox_youtube_models::{
+    auth::AuthMode,
     detect::DetectedBrowser,
-    status::{SetAuthModeRequest, SetBrowserCookiesRequest, SetPoTokenRequest, YoutubeStatus},
+    health::{AuthHealth, AuthHealthEvent, ReconnectReason},
+    status::{
+        AuthStatus, DeviceSignIn, SetAuthModeRequest, SetBrowserCookiesRequest, SetPoTokenRequest,
+        YoutubeStatus,
+    },
     sync::{SyncReport, SyncStatus},
     ytdlp::UpdateOutcome,
 };
@@ -24,7 +37,100 @@ use switchy::http::{
     models::{Method, StatusCode},
 };
 
-use crate::routes::{CLIENT, ForServer as _, RouteError, server_host};
+use crate::{
+    RENDERER, STATE, convert_state,
+    routes::{CLIENT, ForServer as _, RouteError, server_host, titled},
+};
+
+/// Why the profile in use's `YouTube` sign-in stopped working, when it did.
+static RECONNECT: RwLock<Option<ReconnectReason>> = RwLock::new(None);
+
+/// Why the `YouTube` sign-in stopped working, when it did (what the banner
+/// shows).
+pub fn reconnect_reason() -> Option<ReconnectReason> {
+    *RECONNECT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Notes the sign-in's `health`, answering whether what the banner shows
+/// changed.
+fn note_health(health: AuthHealth) -> bool {
+    let reason = health.reason();
+    let mut known = RECONNECT
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = *known != reason;
+    *known = reason;
+    changed
+}
+
+/// Notes the sign-in's `health`, and shows the banner (or takes it away)
+/// when that changed.
+async fn show_health(health: AuthHealth) {
+    if !note_health(health) {
+        return;
+    }
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    let view = View::builder()
+        .with_fragments(ui::youtube_reconnect_banner(reconnect_reason()))
+        .build();
+    if let Err(e) = renderer.render(view).await {
+        log::error!("youtube: failed to render the reconnect banner: {e:?}");
+    }
+}
+
+/// Reads the sign-in's health from the server (when the connection becomes
+/// ready, or the profile changes) and shows it. A server without `YouTube`
+/// has nothing to reconnect.
+pub async fn refresh_health() {
+    let Ok(host) = server_host().await else {
+        return;
+    };
+    let Some(health) = read_health(&host).await else {
+        return;
+    };
+    show_health(health).await;
+}
+
+/// The sign-in's health as the server at `host` says, `None` when it can't
+/// be asked.
+async fn read_health(host: &str) -> Option<AuthHealth> {
+    match exchange(CLIENT.get(&format!("{host}/youtube/auth"))).await {
+        Ok(Ok(body)) => Some(
+            serde_json::from_str::<AuthStatus>(&body)
+                .map(|status| status.health)
+                .unwrap_or_default(),
+        ),
+        // A server without YouTube has nothing to reconnect
+        Ok(Err(_)) => Some(AuthHealth::Ok),
+        Err(e) => {
+            log::debug!("youtube: couldn't read the sign-in's health: {e:?}");
+            None
+        }
+    }
+}
+
+/// Handles a message from the server: a change of the profile in use's
+/// sign-in health shows (or takes away) the banner.
+pub async fn handle_ws_message(message: moosicbox_ws::models::OutboundPayload) {
+    let moosicbox_ws::models::OutboundPayload::YoutubeAuthHealth(event) = message else {
+        return;
+    };
+    let event: AuthHealthEvent = match serde_json::from_value(event.payload) {
+        Ok(event) => event,
+        Err(e) => {
+            log::warn!("youtube: unreadable sign-in health event: {e:?}");
+            return;
+        }
+    };
+    if event.profile != crate::profile().await {
+        return;
+    }
+    show_health(event.health).await;
+}
 
 /// What a change in the section did: a note on success, or why it failed.
 enum Outcome {
@@ -102,7 +208,7 @@ pub async fn settings_extras(
     if !settings.iter().any(|x| x.id == ui::YOUTUBE_SOURCE_ID) {
         return Ok(BTreeMap::new());
     }
-    let section = match markup(&Outcome::Quiet).await {
+    let section = match section_markup(&Outcome::Quiet).await {
         Err(RouteError::RouteFailed(e)) => {
             ui::youtube_settings_unavailable(&format!("Couldn't load YouTube's settings: {e}"))
         }
@@ -114,8 +220,16 @@ pub async fn settings_extras(
     )]))
 }
 
-/// The section, freshly loaded from the server, with what a change did.
+/// The section, freshly loaded from the server, with what a change did, and
+/// the banner.
 async fn markup(outcome: &Outcome) -> Result<hyperchad::template::Containers, RouteError> {
+    let mut markup = section_markup(outcome).await?;
+    markup.extend(ui::youtube_reconnect_banner(reconnect_reason()));
+    Ok(markup)
+}
+
+/// The section, freshly loaded from the server, with what a change did.
+async fn section_markup(outcome: &Outcome) -> Result<hyperchad::template::Containers, RouteError> {
     let host = server_host().await?;
     let status = match send(CLIENT.get(&format!("{host}/youtube/status"))).await? {
         Ok(body) => serde_json::from_str::<YoutubeStatus>(&body)
@@ -144,6 +258,7 @@ async fn markup(outcome: &Outcome) -> Result<hyperchad::template::Containers, Ro
         Outcome::Quiet | Outcome::Done(_) | Outcome::Failed(_) => None,
     };
 
+    note_health(status.auth.health);
     Ok(ui::youtube_settings(&YoutubeSettings {
         status: &status,
         sync: sync.as_ref(),
@@ -159,14 +274,14 @@ fn fragments(markup: hyperchad::template::Containers) -> Content {
     Content::builder().with_fragments(markup).build()
 }
 
-/// The answer to a sign-in change: every music service's settings when it
-/// worked (the source's sign-in form follows the auth mode), else the
-/// section saying why it didn't.
+/// The answer to a sign-in change: the section, showing the sign-in when it
+/// worked, else saying why it didn't.
 async fn signed_in(result: Result<String, String>) -> Result<Content, RouteError> {
-    match result {
-        Ok(_) => crate::routes::music_api_settings_content().await,
-        Err(error) => section(Outcome::Failed(error)).await,
-    }
+    section(match result {
+        Ok(_) => Outcome::Quiet,
+        Err(error) => Outcome::Failed(error),
+    })
+    .await
 }
 
 /// The form a section form posted, by field name.
@@ -431,6 +546,122 @@ pub async fn use_browser_route(req: RouteRequest) -> Result<Content, RouteError>
             Err(error) => section(Outcome::Failed(error)).await,
         },
     }
+}
+
+/// Handles the phone sign-in: `POST` starts it (or gets a new code), and
+/// `GET` checks on it.
+///
+/// While it waits, a check answers with its part alone (so what's typed
+/// elsewhere in the section stays); once it ends, with the section: signed
+/// in, why it failed, or that the code expired.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET or
+///   POST
+/// * [`RouteError::BackendUnavailable`] or [`RouteError::MissingConnection`]
+///   without a server
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server's auth state isn't what's
+///   expected
+pub async fn phone_sign_in_route(req: RouteRequest) -> Result<Content, RouteError> {
+    let host = server_host().await?;
+    match req.method {
+        Method::Post => {
+            let result = send(CLIENT.post(&format!("{host}/youtube/auth/device"))).await?;
+            signed_in(result).await
+        }
+        Method::Get => {
+            let result = send(CLIENT.get(&format!("{host}/youtube/auth"))).await?;
+            let body = match result {
+                Ok(body) => body,
+                Err(error) => return section(Outcome::Failed(error)).await,
+            };
+            let auth = parse_auth(&body)?;
+            section(match phone_outcome(&auth) {
+                Some(outcome) => outcome,
+                // Still waiting: its part alone
+                None => return Ok(fragments(ui::phone_sign_in(&auth))),
+            })
+            .await
+        }
+        _ => Err(RouteError::UnsupportedMethod),
+    }
+}
+
+/// The server's auth state in `body`.
+fn parse_auth(body: &str) -> Result<AuthStatus, RouteError> {
+    serde_json::from_str(body).map_err(|e| RouteError::RouteFailed(e.into()))
+}
+
+/// What a phone sign-in that was waiting came to, by the auth state `auth`:
+/// `None` while it still waits.
+fn phone_outcome(auth: &AuthStatus) -> Option<Outcome> {
+    match &auth.device_sign_in {
+        Some(DeviceSignIn::Waiting { .. }) => None,
+        // The section says why
+        Some(DeviceSignIn::Failed { .. }) => Some(Outcome::Quiet),
+        None if auth.mode == AuthMode::OAuth && auth.is_signed_in() => {
+            Some(Outcome::Done("Signed in with your phone".to_string()))
+        }
+        None => Some(Outcome::Failed(
+            "The code expired before it was approved: get a new one".to_string(),
+        )),
+    }
+}
+
+/// Handles drawing a QR code of the query's `text` as an SVG image.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] without `text`
+/// * [`RouteError::RouteFailed`] if `text` is too long for a QR code
+pub fn qr_code_route(req: &RouteRequest) -> Result<Content, RouteError> {
+    require(req, Method::Get)?;
+    let text = req
+        .query
+        .get("text")
+        .filter(|text| !text.is_empty())
+        .ok_or(RouteError::MissingQueryParam("text"))?;
+    let svg = ui::qr_code_svg(text)
+        .ok_or_else(|| RouteError::RouteFailed("The text is too long for a QR code".into()))?;
+    Ok(Content::Raw {
+        data: svg.into_bytes().into(),
+        content_type: "image/svg+xml".to_string(),
+    })
+}
+
+/// Handles signing out of `YouTube`: the profile's auth mode, cookies, and
+/// tokens are cleared (what the account synced stays in the library).
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::BackendUnavailable`] or [`RouteError::MissingConnection`]
+///   without a server
+/// * [`RouteError::Reqwest`] if a request to the server fails
+pub async fn sign_out_route(req: RouteRequest) -> Result<Content, RouteError> {
+    require(&req, Method::Post)?;
+    let host = server_host().await?;
+    let result = send(CLIENT.delete(&format!("{host}/youtube/auth"))).await?;
+    changed(result, "Signed out of YouTube").await
+}
+
+/// Handles the page with the `YouTube` section alone, where the banner
+/// asking to sign in again leads.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+pub async fn sign_in_page_route(req: RouteRequest) -> Result<Content, RouteError> {
+    require(&req, Method::Get)?;
+    let state = convert_state(&STATE).await;
+    Ok(titled(
+        moosicbox_app_native_ui::page(&state, &ui::youtube_sign_in_page_content()),
+        "YouTube",
+    )
+    .into())
 }
 
 /// The section after a change `result`, saying `done` when it worked.

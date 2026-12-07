@@ -57,7 +57,7 @@ pub mod videos;
 #[cfg(feature = "_canvas")]
 pub mod visualization;
 #[cfg(feature = "youtube")]
-mod youtube;
+pub mod youtube;
 #[cfg(feature = "youtube-detect")]
 pub mod youtube_browsers;
 
@@ -188,6 +188,10 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
 
     state.connection = STATE.get_active_connection().await.unwrap();
     state.connection_status = app_state.connection_status().await;
+    #[cfg(feature = "youtube")]
+    {
+        state.youtube_reconnect = youtube::reconnect_reason();
+    }
 
     state
 }
@@ -574,6 +578,18 @@ impl AppRoutes for Router {
         .with_route_result(ui::YOUTUBE_SYNC_URL, |req| async move {
             routes::answer(req, youtube::sync_route).await
         })
+        .with_route_result(ui::YOUTUBE_PHONE_SIGN_IN_URL, |req| async move {
+            routes::answer(req, youtube::phone_sign_in_route).await
+        })
+        .with_route_result(ui::YOUTUBE_QR_CODE_URL, |req| async move {
+            routes::handle_route_result(youtube::qr_code_route(&req))
+        })
+        .with_route_result(ui::YOUTUBE_SIGN_OUT_URL, |req| async move {
+            routes::answer(req, youtube::sign_out_route).await
+        })
+        .with_route_result(ui::YOUTUBE_SIGN_IN_PAGE_URL, |req| async move {
+            routes::answer(req, youtube::sign_in_page_route).await
+        })
     }
 
     #[cfg(not(feature = "youtube"))]
@@ -642,6 +658,9 @@ pub async fn init_app_state(
     switchy::fs::unsync::create_dir_all(persistence_db.parent().unwrap())
         .await
         .unwrap();
+
+    #[cfg(feature = "youtube")]
+    let state = state.with_on_after_handle_ws_message_listener(youtube::handle_ws_message);
 
     state
         .with_on_current_sessions_updated_listener(events::current_sessions_updated)

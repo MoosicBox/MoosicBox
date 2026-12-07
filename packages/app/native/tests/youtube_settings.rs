@@ -1,8 +1,9 @@
 //! The app's `YouTube` settings section against a server that answers the
 //! `/youtube` endpoints like `moosicbox_youtube`'s routes: the section loads
 //! the provider's state, and its forms reach the endpoints with what they
-//! ask for, answering with the section again (or, after a sign-in change,
-//! every music service's settings).
+//! ask for, answering with the section again (and the banner asking to sign
+//! in again). The phone sign-in starts, waits with its QR code, and ends
+//! signed in, expired, or failed; the banner follows the server's health.
 #![cfg(feature = "youtube")]
 
 use std::sync::{LazyLock, Mutex};
@@ -14,9 +15,11 @@ use moosicbox_youtube_models::{
     auth::{AuthMode, PoTokenConfig},
     detect::{BrowserLogin, DetectedBrowser, UnreadableReason},
     extract::ExtractorStatus,
+    health::{AuthHealth, AuthHealthEvent, ReconnectReason},
+    innertube::YoutubeAccount,
     status::{
-        AuthStatus, PoTokenKind, ProvisioningStatus, SetAuthModeRequest, SetBrowserCookiesRequest,
-        SetPoTokenRequest, YoutubeStatus,
+        AuthStatus, DeviceSignIn, OAuthStatus, PoTokenKind, ProvisioningStatus, SetAuthModeRequest,
+        SetBrowserCookiesRequest, SetPoTokenRequest, YoutubeStatus,
     },
     sync::{SyncCounts, SyncReport, SyncStatus},
     ytdlp::{ManagedInstall, ReleaseChannel, UpdateOutcome, YtDlpProvisioning},
@@ -27,6 +30,15 @@ const PROFILE: &str = "master";
 
 /// What the server was asked, in order: `METHOD path body`.
 static REQUESTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
+
+/// The phone sign-in the server reports.
+static DEVICE: Mutex<Option<DeviceSignIn>> = Mutex::new(None);
+
+/// The sign-in's health the server reports.
+static HEALTH: Mutex<AuthHealth> = Mutex::new(AuthHealth::Ok);
+
+/// The verification URL the server's phone sign-in hands out.
+const DEVICE_URL: &str = "https://www.google.com/device?user_code=ABC-DEF-GHIJ";
 
 /// The auth mode the server is in.
 static MODE: LazyLock<Mutex<AuthMode>> = LazyLock::new(|| Mutex::new(AuthMode::Anonymous));
@@ -130,13 +142,23 @@ fn status() -> YoutubeStatus {
         auth: AuthStatus {
             mode,
             cookies: None,
-            cookies_active: false,
-            oauth: None,
+            cookies_active: mode.uses_cookies(),
+            oauth: (mode == AuthMode::OAuth).then_some(OAuthStatus {
+                expires_at: None,
+                expired: false,
+                refreshable: true,
+            }),
             po_token: PoTokenKind::None,
             sign_in: mode.sign_in_method(),
             account_client: None,
             credentials_encrypted: true,
-            health: moosicbox_youtube_models::health::AuthHealth::Ok,
+            health: *HEALTH.lock().unwrap(),
+            account: (mode != AuthMode::Anonymous).then(|| YoutubeAccount {
+                name: Some("Me Myself".to_string()),
+                handle: Some("@me".to_string()),
+                photo_url: None,
+            }),
+            device_sign_in: DEVICE.lock().unwrap().clone(),
         },
     }
 }
@@ -204,6 +226,26 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
                                     .body("Cookies mode needs cookies: paste a cookies.txt first");
                             }
                             *MODE.lock().unwrap() = request.mode.unwrap_or_default();
+                            HttpResponse::Ok().json(status().auth)
+                        }),
+                    )
+                    .route(
+                        "/youtube/auth",
+                        web::get().to(|| async { HttpResponse::Ok().json(status().auth) }),
+                    )
+                    .route(
+                        "/youtube/auth",
+                        web::delete().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            *MODE.lock().unwrap() = AuthMode::Anonymous;
+                            HttpResponse::Ok().json(status().auth)
+                        }),
+                    )
+                    .route(
+                        "/youtube/auth/device",
+                        web::post().to(|req: HttpRequest, body: web::Bytes| async move {
+                            record(&req, &body);
+                            *DEVICE.lock().unwrap() = Some(DeviceSignIn::waiting(DEVICE_URL));
                             HttpResponse::Ok().json(status().auth)
                         }),
                     )
@@ -384,6 +426,8 @@ fn run<F: Future<Output = ()>>(test: impl FnOnce(&'static hyperchad::router::Rou
     *PICKER.lock().unwrap() = None;
     *SERVER_BROWSERS.lock().unwrap() = None;
     *SERVER_BROWSERS_STATUS.lock().unwrap() = None;
+    *DEVICE.lock().unwrap() = None;
+    *HEALTH.lock().unwrap() = AuthHealth::Ok;
     requests();
     runtime.block_on(test(router));
 }
@@ -453,18 +497,19 @@ fn the_section_shows_yt_dlp_the_sign_in_and_the_sync() {
 }
 
 #[test]
-fn changing_the_auth_mode_refreshes_every_music_service() {
+fn changing_the_auth_mode_answers_with_the_section() {
     run(|router| async move {
         let answer = post(router, "/settings/youtube/auth-mode", &[("mode", "OAUTH")]).await;
 
         assert_eq!(requests(), [r#"PUT /youtube/auth/mode {"mode":"OAUTH"}"#]);
         assert_eq!(*MODE.lock().unwrap(), AuthMode::OAuth);
-        // The music services, with YouTube's section under its own
+        // YouTube's section (its sign-in is there), and the banner's slot
         assert!(
-            answer.contains("settings-music-api-settings-section"),
+            !answer.contains("settings-music-api-settings-section"),
             "{answer}"
         );
         assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(answer.contains("youtube-reconnect-banner"), "{answer}");
         assert!(
             answer.contains("Signed in with: Sign in with your phone"),
             "{answer}"
@@ -673,14 +718,9 @@ fn a_pasted_cookies_txt_signs_in() {
             [format!("POST /youtube/auth/cookies {COOKIES}")]
         );
         assert_eq!(*MODE.lock().unwrap(), AuthMode::Cookies);
-        assert!(
-            answer.contains("settings-music-api-settings-section"),
-            "{answer}"
-        );
-        assert!(
-            answer.contains("Signed in with: Cookies (a cookies.txt)"),
-            "{answer}"
-        );
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(answer.contains("Signed in with a cookies.txt"), "{answer}");
+        assert!(answer.contains("Me Myself"), "{answer}");
         *MODE.lock().unwrap() = AuthMode::Anonymous;
     });
 }
@@ -724,15 +764,9 @@ fn an_uploaded_cookies_txt_signs_in() {
             [format!("POST /youtube/auth/cookies {COOKIES}")]
         );
         assert_eq!(*MODE.lock().unwrap(), AuthMode::Cookies);
-        // Signed in: every music service, with YouTube's section in its mode
-        assert!(
-            answer.contains("settings-music-api-settings-section"),
-            "{answer}"
-        );
-        assert!(
-            answer.contains("Signed in with: Cookies (a cookies.txt)"),
-            "{answer}"
-        );
+        // Signed in: the section shows the account
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(answer.contains("Signed in with a cookies.txt"), "{answer}");
     });
 }
 
@@ -803,8 +837,11 @@ fn a_server_on_this_computer_lists_and_uses_its_browsers() {
             answer.contains("Browsers on the server's computer"),
             "{answer}"
         );
-        assert!(answer.contains("Firefox (default)"), "{answer}");
-        assert!(answer.contains("Signed in to YouTube"), "{answer}");
+        // The signed-in one is a one-click button
+        assert!(
+            answer.contains("Use the account signed in to Firefox (default)"),
+            "{answer}"
+        );
         assert!(answer.contains("Google Chrome (Default)"), "{answer}");
         assert!(
             answer.contains("40 of its cookies couldn't be decrypted"),
@@ -833,7 +870,7 @@ fn a_server_on_this_computer_lists_and_uses_its_browsers() {
         );
         assert_eq!(*MODE.lock().unwrap(), AuthMode::BrowserCookies);
         assert!(
-            answer.contains("settings-music-api-settings-section"),
+            answer.contains("Signed in with a browser's cookies"),
             "{answer}"
         );
 
@@ -897,6 +934,167 @@ fn an_invalid_use_browser_form_is_refused_without_asking_the_server() {
 /// This computer's browsers, for a server elsewhere: a made-up home with a
 /// signed-in Firefox profile and a Chromium profile whose session expired,
 /// read by a stand-in yt-dlp.
+#[test]
+fn a_phone_sign_in_waits_with_its_qr_code_and_ends_signed_in() {
+    run(|router| async move {
+        let section = send(router, Method::Get, "/settings/youtube", &[]).await;
+        assert!(section.contains("Sign in with your phone"), "{section}");
+        assert!(
+            section.contains("/settings/youtube/phone-sign-in"),
+            "{section}"
+        );
+
+        // Started: the QR code, the code, and a check every couple of seconds
+        let answer = post(router, "/settings/youtube/phone-sign-in", &[]).await;
+        assert_eq!(requests(), ["POST /youtube/auth/device "]);
+        assert!(answer.contains("settings-youtube-provider"), "{answer}");
+        assert!(
+            answer.contains("/settings/youtube/qr-code?text="),
+            "{answer}"
+        );
+        assert!(answer.contains("ABC-DEF-GHIJ"), "{answer}");
+        assert!(answer.contains("load delay:2s"), "{answer}");
+
+        // Still waiting: the check answers with the phone sign-in alone
+        let check = send(router, Method::Get, "/settings/youtube/phone-sign-in", &[]).await;
+        assert!(check.contains("settings-youtube-phone-sign-in"), "{check}");
+        assert!(!check.contains("settings-youtube-provider"), "{check}");
+        assert!(check.contains("ABC-DEF-GHIJ"), "{check}");
+
+        // Approved: the section, signed in by phone
+        *DEVICE.lock().unwrap() = None;
+        *MODE.lock().unwrap() = AuthMode::OAuth;
+        let check = send(router, Method::Get, "/settings/youtube/phone-sign-in", &[]).await;
+        assert!(check.contains("settings-youtube-provider"), "{check}");
+        assert!(check.contains("Signed in with your phone"), "{check}");
+        assert!(check.contains("Me Myself"), "{check}");
+        assert!(!check.contains("load delay:2s"), "{check}");
+
+        // Signing out
+        let answer = post(router, "/settings/youtube/sign-out", &[]).await;
+        assert_eq!(requests(), ["DELETE /youtube/auth "]);
+        assert!(answer.contains("Signed out of YouTube"), "{answer}");
+        assert_eq!(*MODE.lock().unwrap(), AuthMode::Anonymous);
+    });
+}
+
+#[test]
+fn a_phone_sign_in_that_expires_or_fails_says_so() {
+    run(|router| async move {
+        post(router, "/settings/youtube/phone-sign-in", &[]).await;
+
+        // The code ran out unapproved
+        *DEVICE.lock().unwrap() = None;
+        let check = send(router, Method::Get, "/settings/youtube/phone-sign-in", &[]).await;
+        assert!(
+            check.contains("The code expired before it was approved"),
+            "{check}"
+        );
+        assert!(check.contains("settings-youtube-provider"), "{check}");
+
+        // Denied
+        *DEVICE.lock().unwrap() = Some(DeviceSignIn::Failed {
+            message: "YouTube OAuth error: access_denied".to_string(),
+        });
+        let check = send(router, Method::Get, "/settings/youtube/phone-sign-in", &[]).await;
+        assert!(check.contains("access_denied"), "{check}");
+        assert!(check.contains("Try again"), "{check}");
+    });
+}
+
+#[test]
+fn qr_codes_are_drawn_as_svg_images() {
+    run(|router| async move {
+        let mut request = RouteRequest::from_path(
+            &moosicbox_app_native_ui::youtube::qr_code_url(DEVICE_URL),
+            Default::default(),
+        );
+        request.method = Method::Get;
+        let content = router.navigate(request).await.unwrap().unwrap();
+        let hyperchad::renderer::Content::Raw { data, content_type } = content else {
+            panic!("expected an image, got {content:?}");
+        };
+        assert_eq!(content_type, "image/svg+xml");
+        let svg = String::from_utf8(data.to_vec()).unwrap();
+        assert_eq!(
+            Some(svg),
+            moosicbox_app_native_ui::youtube::qr_code_svg(DEVICE_URL)
+        );
+
+        // Nothing to draw
+        let mut request = RouteRequest::from_path("/settings/youtube/qr-code", Default::default());
+        request.method = Method::Get;
+        assert!(router.navigate(request).await.is_err());
+    });
+}
+
+#[test]
+fn the_banner_follows_the_sign_ins_health() {
+    run(|router| async move {
+        *MODE.lock().unwrap() = AuthMode::Cookies;
+        *HEALTH.lock().unwrap() = AuthHealth::NeedsReconnect {
+            reason: ReconnectReason::SignedOut,
+            since: 1,
+        };
+        // The section says why, and the banner leads to the sign-in
+        let section = send(router, Method::Get, "/settings/youtube", &[]).await;
+        assert!(
+            section.contains("YouTube no longer accepts this sign-in"),
+            "{section}"
+        );
+        assert!(
+            section.contains("href=\"/settings/youtube/sign-in\""),
+            "{section}"
+        );
+        assert_eq!(
+            moosicbox_app_native::youtube::reconnect_reason(),
+            Some(ReconnectReason::SignedOut)
+        );
+        // Pages render it too
+        let page = send(router, Method::Get, "/settings/youtube/sign-in", &[]).await;
+        assert!(
+            page.contains("YouTube needs you to sign in again"),
+            "{page}"
+        );
+        assert!(page.contains("hx-get=\"/settings/youtube\""), "{page}");
+
+        // Another profile's event changes nothing; the profile's own does
+        let event = |profile: &str, health| {
+            moosicbox_ws::models::OutboundPayload::YoutubeAuthHealth(
+                moosicbox_ws::models::YoutubeAuthHealthPayload {
+                    payload: serde_json::to_value(AuthHealthEvent {
+                        profile: profile.to_string(),
+                        health,
+                    })
+                    .unwrap(),
+                },
+            )
+        };
+        moosicbox_app_native::youtube::handle_ws_message(event("other", AuthHealth::Ok)).await;
+        assert_eq!(
+            moosicbox_app_native::youtube::reconnect_reason(),
+            Some(ReconnectReason::SignedOut)
+        );
+        moosicbox_app_native::youtube::handle_ws_message(event(PROFILE, AuthHealth::Ok)).await;
+        assert_eq!(moosicbox_app_native::youtube::reconnect_reason(), None);
+        let page = send(router, Method::Get, "/settings/youtube/sign-in", &[]).await;
+        assert!(
+            !page.contains("YouTube needs you to sign in again"),
+            "{page}"
+        );
+
+        // Read back from the server when the connection is ready
+        moosicbox_app_native::youtube::refresh_health().await;
+        assert_eq!(
+            moosicbox_app_native::youtube::reconnect_reason(),
+            Some(ReconnectReason::SignedOut)
+        );
+        *HEALTH.lock().unwrap() = AuthHealth::Ok;
+        moosicbox_app_native::youtube::refresh_health().await;
+        assert_eq!(moosicbox_app_native::youtube::reconnect_reason(), None);
+    });
+}
+
 #[cfg(all(unix, feature = "youtube-detect"))]
 mod local_browsers {
     use std::{os::unix::fs::PermissionsExt as _, path::PathBuf, sync::Arc};
@@ -994,10 +1192,7 @@ mod local_browsers {
             assert!(sent[0].contains("__Secure-3PSID\tlocal-psid"), "{sent:?}");
             assert!(!sent[0].contains("bank"), "{sent:?}");
             assert_eq!(*MODE.lock().unwrap(), AuthMode::Cookies);
-            assert!(
-                answer.contains("settings-music-api-settings-section"),
-                "{answer}"
-            );
+            assert!(answer.contains("Signed in with a cookies.txt"), "{answer}");
 
             // A browser that isn't signed in isn't uploaded
             let answer = post(

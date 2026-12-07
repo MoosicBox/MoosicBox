@@ -72,6 +72,11 @@ pub struct State {
     pub connection_status: ConnectionStatus,
     /// The current player state.
     pub player: PlayerState,
+    /// Why the `YouTube` sign-in stopped working, when it did: the app asks
+    /// to sign in again.
+    #[cfg(feature = "youtube")]
+    #[serde(default)]
+    pub youtube_reconnect: Option<moosicbox_youtube_models::health::ReconnectReason>,
 }
 
 impl std::fmt::Display for State {

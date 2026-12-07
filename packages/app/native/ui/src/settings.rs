@@ -908,19 +908,38 @@ fn account_detail(label: &str, value: &str) -> Containers {
     }
 }
 
+/// Whether a music service signs in in its own section rather than in its
+/// part of the music services: `YouTube`, whose section (shown under its
+/// part) has its sign-in.
+#[cfg(feature = "youtube")]
+fn signs_in_elsewhere(settings: &MusicApiSettings) -> bool {
+    settings.id == crate::youtube::YOUTUBE_SOURCE_ID
+}
+
+/// Without `YouTube`, every music service signs in in its part.
+#[cfg(not(feature = "youtube"))]
+const fn signs_in_elsewhere(_settings: &MusicApiSettings) -> bool {
+    false
+}
+
 /// Renders the music API settings section content.
 ///
 /// Displays authentication forms, scan controls, and status information for a
-/// music API, with `error` explaining a failed sign-in.
+/// music API, with `error` explaining a failed sign-in. A service that signs
+/// in in its own section (`YouTube`) shows no sign-in here.
 #[must_use]
 pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&str>) -> Containers {
+    let elsewhere = signs_in_elsewhere(settings);
+
     container! {
         @let id = format!("settings-{}", classify_name(&settings.id));
         div id=(id) {
-            (auth_state_status(settings, &id))
-            @if settings.auth_method.is_none() || settings.logged_in {
+            @if !elsewhere {
+                (auth_state_status(settings, &id))
+            }
+            @if elsewhere || settings.auth_method.is_none() || settings.logged_in {
                 div gap=10 {
-                    @if settings.logged_in {
+                    @if settings.logged_in && !elsewhere {
                         (signed_in(settings, &id))
                     }
                     @if settings.supports_scan {
@@ -2021,8 +2040,8 @@ mod tests {
             required: true,
         };
         let settings = MusicApiSettings {
-            id: "Youtube".to_string(),
-            name: "YouTube".to_string(),
+            id: "Example".to_string(),
+            name: "Example".to_string(),
             logged_in: false,
             account: None,
             account_details: AccountDetails::default(),
@@ -2060,7 +2079,7 @@ mod tests {
         );
 
         assert!(
-            markup.contains("/media-api/auth?apiSource=Youtube"),
+            markup.contains("/media-api/auth?apiSource=Example"),
             "{markup}"
         );
         assert!(markup.contains("\"secret\""), "{markup}");
@@ -2077,6 +2096,54 @@ mod tests {
         assert!(markup.contains("(optional)"), "{markup}");
         assert!(markup.contains("Password"), "{markup}");
         assert!(markup.contains("\"region\""), "{markup}");
+    }
+
+    #[cfg(feature = "youtube")]
+    #[test]
+    fn youtube_signs_in_in_its_own_section_and_keeps_its_settings_here() {
+        let setting = moosicbox_app_models::SourceSetting {
+            name: "syncInterval".to_string(),
+            label: "Sync interval".to_string(),
+            description: None,
+            value: Some("3600".to_string()),
+            secret: false,
+            is_set: true,
+            choices: vec![],
+        };
+        let youtube = |logged_in, auth_state| MusicApiSettings {
+            id: crate::youtube::YOUTUBE_SOURCE_ID.to_string(),
+            name: "YouTube".to_string(),
+            logged_in,
+            account: Some("Me".to_string()),
+            account_details: AccountDetails::default(),
+            auth_state,
+            supports_scan: false,
+            scan_enabled: false,
+            run_scan_endpoint: None,
+            auth_method: Some(AuthMethod::Poll),
+            settings: vec![setting.clone()],
+        };
+        for settings in [
+            youtube(false, moosicbox_app_models::AuthState::NotConfigured),
+            youtube(
+                false,
+                moosicbox_app_models::AuthState::AwaitingAuthorization {
+                    url: "https://www.google.com/device?user_code=ABC".to_string(),
+                    needs_pasted_url: false,
+                },
+            ),
+            youtube(true, moosicbox_app_models::AuthState::Authenticated),
+        ] {
+            let markup = settings_html(&music_api_settings_content(&settings, None));
+            assert!(!markup.contains("/media-api/auth"), "{markup}");
+            assert!(!markup.contains("Signed in as"), "{markup}");
+            assert!(!markup.contains("google.com/device"), "{markup}");
+            assert!(
+                markup.contains("/media-api/settings?apiSource=Youtube"),
+                "{markup}"
+            );
+            assert!(markup.contains("Sync interval"), "{markup}");
+        }
     }
 
     #[test]

@@ -1359,6 +1359,7 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             (signal_path::signal_path_modal())
             (dialog_slot())
             (scan_status(None))
+            (youtube_reconnect_banner(state))
             (toast_slot())
             (search(state, &api_sources, false, false))
         }
@@ -1663,6 +1664,19 @@ pub fn tab_link(href: &str, label: &str, active: bool) -> Containers {
             (label)
         }
     }
+}
+
+/// Renders the banner asking to sign in to `YouTube` again when `state` says
+/// its sign-in stopped working.
+#[cfg(feature = "youtube")]
+fn youtube_reconnect_banner(state: &State) -> Containers {
+    youtube::youtube_reconnect_banner(state.youtube_reconnect)
+}
+
+/// No banner without `YouTube`.
+#[cfg(not(feature = "youtube"))]
+const fn youtube_reconnect_banner(_state: &State) -> Containers {
+    vec![]
 }
 
 /// DOM element ID for the scan status banner.

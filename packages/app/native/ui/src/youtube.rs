@@ -1,21 +1,27 @@
-//! The `YouTube` settings section.
+//! The `YouTube` settings section, and the banner that asks to sign in
+//! again.
 //!
-//! `YouTube` signs in like any other source, in its section of the music
-//! services: the device sign-in (sign in with your phone, the primary way)
-//! or, in cookies mode, the cookies form, whichever the auth mode calls
-//! for, and its preferred audio format and sync interval are its settings
-//! there. This section, shown under it, has what only `YouTube` has: how
-//! requests are authenticated (the auth mode, a pasted or uploaded
-//! `cookies.txt`, a browser's cookies, the PO token), where yt-dlp comes
-//! from and whether it runs, and the account sync. It also finds the
-//! browsers signed in to `YouTube` (on the server's computer, or on this
-//! one when the server is elsewhere) and signs in with one.
+//! `YouTube`'s preferred audio format and sync interval are its settings in
+//! its part of the music services; its sign-in is here, in the section shown
+//! under it (the music services leave it out). Top to bottom:
+//!
+//! * that signing in is optional, and what it adds
+//! * why the sign-in needs a reconnect, when it does
+//! * the signed-in account (its avatar and name or handle when `YouTube`
+//!   names it), how it signed in, and "Sign out"
+//! * when not signed in (or reconnecting): "Sign in with your phone" (a QR
+//!   code of the verification page with the code filled in, the code in
+//!   text, and its status, checked every couple of seconds), and the
+//!   browsers signed in to `YouTube` (on the server's computer, or on this
+//!   one when the server is elsewhere) as one-click buttons
+//! * the account sync, and whether yt-dlp runs
+//! * "Advanced": the auth mode, a pasted or uploaded `cookies.txt`, a
+//!   browser named by hand, the PO token, and where yt-dlp comes from
 //!
 //! The forms post to the app's routes, which pass them to the server's
-//! `/youtube` endpoints. A change of sign-in answers with every music
-//! service's settings (the source's sign-in form follows the auth mode);
-//! the rest answer with this section. The answers replace the sections by
-//! their IDs.
+//! `/youtube` endpoints and answer with this section (and the banner),
+//! replacing them by their IDs. The phone sign-in's checks answer with its
+//! part alone while it waits, so what's typed elsewhere stays.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -27,12 +33,14 @@ use moosicbox_youtube_models::{
     auth::{AuthMode, BrowserCookies, PoTokenConfig},
     detect::{BrowserLogin, DetectedBrowser},
     extract::ExtractorStatus,
-    status::{AuthStatus, PoTokenKind, ProvisioningStatus, YoutubeStatus},
+    health::ReconnectReason,
+    status::{AuthStatus, DeviceSignIn, PoTokenKind, ProvisioningStatus, YoutubeStatus},
     sync::{SyncReport, SyncStatus},
     ytdlp::{ReleaseChannel, UpdateOutcome, YtDlpProvisioning},
 };
+use qrcode::{EcLevel, QrCode, render::svg};
 
-use crate::settings::settings_button;
+use crate::{albums::encode_query_value, settings::settings_button};
 
 /// The id `YouTube`'s source has on the server.
 pub const YOUTUBE_SOURCE_ID: &str = "Youtube";
@@ -68,6 +76,68 @@ pub const YOUTUBE_PROVISIONING_URL: &str = "/settings/youtube/provisioning";
 pub const YOUTUBE_UPDATE_URL: &str = "/settings/youtube/provisioning/update";
 /// The URL of the route that syncs the signed-in account now.
 pub const YOUTUBE_SYNC_URL: &str = "/settings/youtube/sync";
+/// The URL of the route that starts a phone sign-in (`POST`) and checks on
+/// it (`GET`).
+pub const YOUTUBE_PHONE_SIGN_IN_URL: &str = "/settings/youtube/phone-sign-in";
+/// The URL of the route that draws a QR code (query `text`) as an SVG image.
+pub const YOUTUBE_QR_CODE_URL: &str = "/settings/youtube/qr-code";
+/// The URL of the route that signs out of `YouTube`.
+pub const YOUTUBE_SIGN_OUT_URL: &str = "/settings/youtube/sign-out";
+/// The URL of the page with the `YouTube` section alone, where the banner
+/// asking to sign in again leads.
+pub const YOUTUBE_SIGN_IN_PAGE_URL: &str = "/settings/youtube/sign-in";
+
+/// DOM element ID for the phone sign-in, which its checks replace.
+pub const YOUTUBE_PHONE_SIGN_IN_ID: &str = "settings-youtube-phone-sign-in";
+/// DOM element ID for the section's "Advanced" disclosure.
+pub const YOUTUBE_ADVANCED_ID: &str = "settings-youtube-advanced";
+/// DOM element ID for the banner asking to sign in to `YouTube` again.
+pub const YOUTUBE_RECONNECT_BANNER_ID: &str = "youtube-reconnect-banner";
+
+/// Renders the banner asking to sign in to `YouTube` again, leading to the
+/// sign-in, when `reason` says the sign-in stopped working; an empty slot
+/// for it otherwise.
+#[must_use]
+pub fn youtube_reconnect_banner(reason: Option<ReconnectReason>) -> Containers {
+    let Some(reason) = reason else {
+        return container! { div id=(YOUTUBE_RECONNECT_BANNER_ID) {} };
+    };
+
+    container! {
+        div id=(YOUTUBE_RECONNECT_BANNER_ID) {
+            div
+                position=fixed
+                top=10
+                left=calc(50% - 210)
+                width=420
+                padding=10
+                gap=4
+                border-radius=10
+                background=#2a2010
+                border="2, #c84"
+                text-align=center
+                align-items=center
+            {
+                div color=#fc6 font-weight=bold { "YouTube needs you to sign in again" }
+                div color=#ddd { (reason.message()) }
+                anchor href=(YOUTUBE_SIGN_IN_PAGE_URL) color=#8af { "Sign in to YouTube" }
+            }
+        }
+    }
+}
+
+/// Renders the page with the `YouTube` section alone, loading it.
+#[must_use]
+pub fn youtube_sign_in_page_content() -> Containers {
+    container! {
+        div padding=20 gap=10 {
+            h1 { "YouTube" }
+            div hx-get=(YOUTUBE_SETTINGS_URL) hx-trigger="load" {
+                div id=(YOUTUBE_SETTINGS_ID) color=#888 { "Loading…" }
+            }
+        }
+    }
+}
 
 /// What the `YouTube` settings section shows.
 #[derive(Debug, Clone, Copy)]
@@ -134,7 +204,9 @@ pub fn youtube_settings_unavailable(message: &str) -> Containers {
     }
 }
 
-/// Renders the `YouTube` settings section.
+/// Renders the `YouTube` settings section: the sign-in first (why it's
+/// optional, the account or the one-click ways in), then the account sync,
+/// whether yt-dlp runs, and the rest behind "Advanced".
 #[must_use]
 pub fn youtube_settings(settings: &YoutubeSettings<'_>) -> Containers {
     let status = settings.status;
@@ -147,12 +219,12 @@ pub fn youtube_settings(settings: &YoutubeSettings<'_>) -> Containers {
             @if let Some(error) = settings.error {
                 div color=#c66 { (error) }
             }
-            (sign_in_section(&status.auth, settings.can_upload_cookies, settings.browsers))
-            (po_token_section(&status.auth))
+            (sign_in_section(&status.auth, settings.browsers))
             @if let Some(sync) = settings.sync {
                 (sync_section(sync))
             }
             (extractor_section(&status.extractor, &status.provisioning))
+            (advanced(status, settings.can_upload_cookies))
         }
     }
 }
@@ -162,6 +234,16 @@ fn group(title: &str, content: &Containers) -> Containers {
     container! {
         div gap=8 {
             h3 { (title) }
+            (content)
+        }
+    }
+}
+
+/// Renders a titled part of a group.
+fn subgroup(title: &str, content: &Containers) -> Containers {
+    container! {
+        div gap=6 {
+            div font-weight=bold { (title) }
             (content)
         }
     }
@@ -203,6 +285,17 @@ pub const fn auth_mode_label(mode: AuthMode) -> &'static str {
     }
 }
 
+/// How a signed-in profile signed in, for the user.
+#[must_use]
+pub const fn signed_in_with(mode: AuthMode) -> &'static str {
+    match mode {
+        AuthMode::Anonymous => "Not signed in",
+        AuthMode::Cookies => "Signed in with a cookies.txt",
+        AuthMode::BrowserCookies => "Signed in with a browser's cookies",
+        AuthMode::OAuth => "Signed in with your phone",
+    }
+}
+
 /// The auth modes, in the order the dropdown lists them.
 const AUTH_MODES: [AuthMode; 4] = [
     AuthMode::Anonymous,
@@ -211,77 +304,202 @@ const AUTH_MODES: [AuthMode; 4] = [
     AuthMode::OAuth,
 ];
 
-/// Renders how requests are authenticated, and the ways to change it.
-fn sign_in_section(
-    auth: &AuthStatus,
-    can_upload_cookies: bool,
-    browsers: Option<DetectedBrowsers<'_>>,
-) -> Containers {
-    let modes = std::iter::once(("", "Default"))
-        .chain(
-            AUTH_MODES
-                .iter()
-                .map(|mode| (mode.as_str(), auth_mode_label(*mode))),
-        )
-        .collect::<Vec<_>>();
+/// Renders the sign-in: that it's optional, the account when signed in,
+/// what stopped working when it needs a reconnect, and the one-click ways
+/// in (by phone, or with a browser that's signed in) when it isn't signed
+/// in, needs a reconnect, or one is under way.
+fn sign_in_section(auth: &AuthStatus, browsers: Option<DetectedBrowsers<'_>>) -> Containers {
+    let signed_in = auth.is_signed_in();
+    let offers_ways_in = !signed_in
+        || auth.health.needs_reconnect()
+        || auth.device_sign_in.is_some()
+        || browsers.is_some();
 
     group(
         "Sign-in",
         &container! {
             div color=#aaa {
-                "Anonymous plays public videos. Signing in plays age-restricted videos, meets fewer bot checks, and syncs your liked videos, subscriptions and playlists. YouTube may restrict an account it sees used this way: consider one you don't mind losing."
+                "Signing in is optional: search, browse and play work without an account. Signing in adds your liked videos, subscriptions, playlists and age-restricted videos. YouTube may restrict an account it sees used this way: consider one you don't mind losing."
             }
-            div { "Signed in with: " (auth_mode_label(auth.mode)) }
-            div color=#888 {
-                @if auth.credentials_encrypted {
-                    "Stored cookies and tokens are encrypted on the server."
-                } @else {
-                    "Stored cookies and tokens aren't encrypted: give the server a YOUTUBE_SECRET_KEY to encrypt them."
-                }
+            @if let Some(reason) = auth.health.reason() {
+                (reconnect_notice(reason))
             }
-            form hx-post=(YOUTUBE_AUTH_MODE_URL) direction=row gap=5 align-items=end {
-                (field(
-                    "Auth mode",
-                    &choice("mode", "", &modes),
-                    Some("Cookies needs a cookies.txt first: paste it below, or upload it."),
-                ))
-                (settings_button("Save", None))
+            @if signed_in {
+                (account_card(auth))
             }
-            @if auth.mode == AuthMode::OAuth {
-                div color=#888 {
-                    "Signed in with your phone: your liked videos, subscriptions and playlists sync. Age-restricted videos still need a browser's cookies."
-                }
-            }
-            (detected_browsers(browsers))
-            @if auth.mode == AuthMode::BrowserCookies {
-                (browser_cookies_form())
-            } @else {
-                (cookies_form(can_upload_cookies))
+            @if offers_ways_in {
+                (phone_sign_in(auth))
+                (detected_browsers(browsers))
             }
         },
     )
 }
 
-/// Renders the search for browsers signed in to `YouTube`, and what it
-/// found.
-fn detected_browsers(browsers: Option<DetectedBrowsers<'_>>) -> Containers {
+/// Renders why the sign-in needs a reconnect, and what happens meanwhile.
+fn reconnect_notice(reason: ReconnectReason) -> Containers {
     container! {
-        div gap=5 {
-            div direction=row gap=10 align-items=center {
-                (settings_button("Find signed-in browsers", Some(YOUTUBE_DETECT_BROWSERS_URL)))
-                div color=#888 { "Use the YouTube account a browser is signed in to." }
+        div gap=4 padding=10 border-radius=8 background=#2a2010 border="1, #c84" {
+            div color=#fc6 font-weight=bold { "YouTube needs you to sign in again" }
+            div { (reason.message()) ". Until you do, YouTube is used without your account." }
+        }
+    }
+}
+
+/// Renders the signed-in account: its avatar and name or handle when
+/// `YouTube` named it, how it signed in, and the way out.
+fn account_card(auth: &AuthStatus) -> Containers {
+    let account = auth.account.as_ref();
+    let name = account
+        .and_then(|account| account.name.as_deref().or(account.handle.as_deref()))
+        .unwrap_or("Signed in to YouTube");
+    // The handle under the name, when both are known
+    let handle = account
+        .filter(|account| account.name.is_some())
+        .and_then(|account| account.handle.as_deref());
+    let photo = account.and_then(|account| account.photo_url.as_deref());
+
+    container! {
+        div direction=row gap=12 align-items=center padding=10 border-radius=8 background=#181818 border="1, #222" {
+            @if let Some(photo) = photo {
+                image src=(photo) width=48 height=48 border-radius=24;
             }
+            div gap=2 flex=1 {
+                div font-weight=bold { (name) }
+                @if let Some(handle) = handle {
+                    div color=#aaa { (handle) }
+                }
+                div color=#888 { (signed_in_with(auth.mode)) }
+                @if auth.mode == AuthMode::OAuth {
+                    div color=#888 {
+                        "Your liked videos, subscriptions and playlists sync. Age-restricted videos still need a browser sign-in."
+                    }
+                }
+            }
+            (settings_button("Sign out", Some(YOUTUBE_SIGN_OUT_URL)))
+        }
+    }
+}
+
+/// Where a verification URL sends the user, for typing it by hand
+/// (`www.google.com/device`): without its scheme and query.
+fn verification_page(url: &str) -> &str {
+    let page = url.split_once("://").map_or(url, |(_, rest)| rest);
+    page.split(['?', '#']).next().unwrap_or(page)
+}
+
+/// The route that draws a QR code of `text`.
+#[must_use]
+pub fn qr_code_url(text: &str) -> String {
+    format!("{YOUTUBE_QR_CODE_URL}?text={}", encode_query_value(text))
+}
+
+/// A QR code of `text` as an SVG image: dark modules on white, with the
+/// quiet zone a phone's camera needs. `None` when `text` is too long for a
+/// QR code.
+#[must_use]
+pub fn qr_code_svg(text: &str) -> Option<String> {
+    let code = QrCode::with_error_correction_level(text, EcLevel::M).ok()?;
+    Some(
+        code.render::<svg::Color<'_>>()
+            .quiet_zone(true)
+            .module_dimensions(QR_MODULE_SIZE, QR_MODULE_SIZE)
+            .dark_color(svg::Color("#000000"))
+            .light_color(svg::Color("#ffffff"))
+            .build(),
+    )
+}
+
+/// How many pixels a QR code's module is drawn as.
+const QR_MODULE_SIZE: u32 = 8;
+
+/// How big the QR code shows.
+const QR_CODE_SIZE: u16 = 180;
+
+/// Renders the phone sign-in, in its own element its checks replace.
+///
+/// It is a button that starts it; while it waits, the QR code of the
+/// verification page (with the code filled in), the code to type instead,
+/// and its status, checking back every couple of seconds; or why it failed.
+#[must_use]
+pub fn phone_sign_in(auth: &AuthStatus) -> Containers {
+    container! {
+        div id=(YOUTUBE_PHONE_SIGN_IN_ID) {
+            (subgroup("Sign in with your phone", &phone_sign_in_state(auth.device_sign_in.as_ref())))
+        }
+    }
+}
+
+/// Renders where a phone sign-in is.
+fn phone_sign_in_state(sign_in: Option<&DeviceSignIn>) -> Containers {
+    match sign_in {
+        Some(DeviceSignIn::Waiting { url, user_code }) => container! {
+            div direction=row gap=20 align-items=center {
+                image src=(qr_code_url(url)) width=(QR_CODE_SIZE) height=(QR_CODE_SIZE);
+                div gap=8 flex=1 {
+                    div {
+                        "Scan the code with your phone's camera, or open "
+                        anchor href=(url) target="_blank" color=#8af { (verification_page(url)) }
+                        @if user_code.is_some() {
+                            " and enter:"
+                        }
+                    }
+                    @if let Some(code) = user_code {
+                        div font-size=28 font-weight=bold { (code) }
+                    }
+                    div color=#aaa { "Waiting for you to approve MoosicBox on your phone…" }
+                    div direction=row {
+                        (settings_button("Get a new code", Some(YOUTUBE_PHONE_SIGN_IN_URL)))
+                    }
+                }
+            }
+            div hx-get=(YOUTUBE_PHONE_SIGN_IN_URL) hx-trigger="load delay:2s" {}
+        },
+        Some(DeviceSignIn::Failed { message }) => container! {
+            div color=#c66 { "The phone sign-in didn't finish: " (message) }
+            div direction=row {
+                (settings_button("Try again", Some(YOUTUBE_PHONE_SIGN_IN_URL)))
+            }
+        },
+        None => container! {
+            div color=#888 {
+                "Scan a QR code with your phone and approve MoosicBox there. Age-restricted videos still need a browser sign-in."
+            }
+            div direction=row {
+                (settings_button("Sign in with your phone", Some(YOUTUBE_PHONE_SIGN_IN_URL)))
+            }
+        },
+    }
+}
+
+/// Renders the search for browsers signed in to `YouTube`, and what it
+/// found: each signed-in one as a button that signs in with it, the others
+/// with why they can't.
+fn detected_browsers(browsers: Option<DetectedBrowsers<'_>>) -> Containers {
+    subgroup(
+        "Use a browser you're signed in to",
+        &container! {
             @if let Some(found) = browsers {
-                div { (found.location.label()) }
+                div color=#888 { (found.location.label()) }
                 @if found.browsers.is_empty() {
                     div color=#888 { "No browsers were found." }
                 }
-                @for browser in found.browsers {
-                    (detected_browser(browser, found.location))
+                @for browser in found.browsers.iter().filter(|x| x.is_signed_in()) {
+                    (use_browser_button(browser, found.location))
+                }
+                @for browser in found.browsers.iter().filter(|x| !x.is_signed_in()) {
+                    (detected_browser(browser))
+                }
+                div direction=row {
+                    (settings_button("Search again", Some(YOUTUBE_DETECT_BROWSERS_URL)))
+                }
+            } @else {
+                div color=#888 { "Find the browsers on this computer that are signed in to YouTube, and use one's account." }
+                div direction=row {
+                    (settings_button("Find signed-in browsers", Some(YOUTUBE_DETECT_BROWSERS_URL)))
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 /// What a browser's login says, for the user.
@@ -299,9 +517,36 @@ fn login_text(login: &BrowserLogin) -> String {
     }
 }
 
-/// Renders one detected browser profile: whether it is signed in, why it
-/// can't be read, and the button that signs in with it.
-fn detected_browser(browser: &DetectedBrowser, location: BrowserLocation) -> Containers {
+/// What a signed-in browser's button says: "Use @me from Firefox
+/// (Default)", or without the account when it isn't named.
+fn use_browser_label(browser: &DetectedBrowser) -> String {
+    let account = match &browser.login {
+        BrowserLogin::SignedIn {
+            account: Some(account),
+        } => account.display_name(),
+        _ => None,
+    };
+    account.map_or_else(
+        || format!("Use the account signed in to {}", browser.label()),
+        |name| format!("Use {name} from {}", browser.label()),
+    )
+}
+
+/// Renders the one-click button that signs in with a detected browser's
+/// account.
+fn use_browser_button(browser: &DetectedBrowser, location: BrowserLocation) -> Containers {
+    container! {
+        form hx-post=(YOUTUBE_USE_BROWSER_URL) direction=row {
+            input type=hidden name="browser" value=(browser.browser.to_string());
+            input type=hidden name="location" value=(location.as_str());
+            (settings_button(&use_browser_label(browser), None))
+        }
+    }
+}
+
+/// Renders a detected browser profile that can't sign in: signed out, or
+/// unreadable and why.
+fn detected_browser(browser: &DetectedBrowser) -> Containers {
     let color = match &browser.login {
         BrowserLogin::SignedIn { .. } => "#8c8",
         BrowserLogin::SignedOut { .. } => "#888",
@@ -310,16 +555,9 @@ fn detected_browser(browser: &DetectedBrowser, location: BrowserLocation) -> Con
 
     container! {
         div gap=2 {
-            div direction=row gap=10 align-items=center {
+            div direction=row gap=10 {
                 div { (browser.label()) }
                 div color=(color) { (login_text(&browser.login)) }
-                @if browser.is_signed_in() {
-                    form hx-post=(YOUTUBE_USE_BROWSER_URL) {
-                        input type=hidden name="browser" value=(browser.browser.to_string());
-                        input type=hidden name="location" value=(location.as_str());
-                        (settings_button("Use this account", None))
-                    }
-                }
             }
             @if let BrowserLogin::Unreadable { message, .. } = &browser.login {
                 div color=#888 { (message) }
@@ -328,42 +566,101 @@ fn detected_browser(browser: &DetectedBrowser, location: BrowserLocation) -> Con
     }
 }
 
-/// Renders the forms that sign in with a `cookies.txt`: pasted, or picked
-/// from the device when this app `can_upload` one.
-fn cookies_form(can_upload: bool) -> Containers {
+/// Renders what most never need, folded away: the auth mode, a pasted or
+/// uploaded `cookies.txt`, a browser picked by hand, the PO token, and where
+/// yt-dlp comes from.
+fn advanced(status: &YoutubeStatus, can_upload_cookies: bool) -> Containers {
     container! {
-        form hx-post=(YOUTUBE_COOKIES_URL) gap=5 {
-            (field(
-                "cookies.txt",
-                &container! {
-                    textarea name="cookies" placeholder="# Netscape HTTP Cookie File" height=120 {}
-                },
-                Some("The Netscape cookies.txt of a youtube.com tab you are signed in on"),
-            ))
-            div direction=row gap=10 align-items=center {
-                (settings_button("Sign in with cookies", None))
-                @if can_upload {
-                    (settings_button("Upload cookies.txt", Some(YOUTUBE_COOKIES_FILE_URL)))
-                }
+        details id=(YOUTUBE_ADVANCED_ID) {
+            summary { "Advanced" }
+            div gap=15 padding-top=10 {
+                (auth_mode_section(&status.auth))
+                (cookies_form(can_upload_cookies))
+                (browser_cookies_form())
+                (po_token_section(&status.auth))
+                (provisioning_form(&status.provisioning))
             }
         }
     }
 }
 
-/// Renders the form that reads a browser's cookies on the server's machine.
+/// Renders the auth mode in effect, how credentials are stored, and the
+/// form that sets the mode.
+fn auth_mode_section(auth: &AuthStatus) -> Containers {
+    let modes = std::iter::once(("", "Default"))
+        .chain(
+            AUTH_MODES
+                .iter()
+                .map(|mode| (mode.as_str(), auth_mode_label(*mode))),
+        )
+        .collect::<Vec<_>>();
+
+    subgroup(
+        "Auth mode",
+        &container! {
+            div { "Signed in with: " (auth_mode_label(auth.mode)) }
+            div color=#888 {
+                @if auth.credentials_encrypted {
+                    "Stored cookies and tokens are encrypted on the server."
+                } @else {
+                    "Stored cookies and tokens aren't encrypted: give the server a YOUTUBE_SECRET_KEY to encrypt them."
+                }
+            }
+            form hx-post=(YOUTUBE_AUTH_MODE_URL) direction=row gap=5 align-items=end {
+                (field(
+                    "Auth mode",
+                    &choice("mode", "", &modes),
+                    Some("Cookies needs a cookies.txt first: paste it below, or upload it."),
+                ))
+                (settings_button("Save", None))
+            }
+        },
+    )
+}
+
+/// Renders the forms that sign in with a `cookies.txt`: pasted, or picked
+/// from the device when this app `can_upload` one.
+fn cookies_form(can_upload: bool) -> Containers {
+    subgroup(
+        "Cookies",
+        &container! {
+            form hx-post=(YOUTUBE_COOKIES_URL) gap=5 {
+                (field(
+                    "cookies.txt",
+                    &container! {
+                        textarea name="cookies" placeholder="# Netscape HTTP Cookie File" height=120 {}
+                    },
+                    Some("The Netscape cookies.txt of a youtube.com tab you are signed in on"),
+                ))
+                div direction=row gap=10 align-items=center {
+                    (settings_button("Sign in with cookies", None))
+                    @if can_upload {
+                        (settings_button("Upload cookies.txt", Some(YOUTUBE_COOKIES_FILE_URL)))
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// Renders the form that reads a browser's cookies on the server's machine,
+/// named by hand.
 fn browser_cookies_form() -> Containers {
-    container! {
-        form hx-post=(YOUTUBE_BROWSER_COOKIES_URL) direction=row gap=5 align-items=end {
-            (field(
-                "Browser",
-                &container! {
-                    input type=text name="browser" placeholder="firefox";
-                },
-                Some("yt-dlp reads its cookies from the server's machine: BROWSER[+KEYRING][:PROFILE][::CONTAINER], like firefox or chrome:Profile 1. Only from that machine."),
-            ))
-            (settings_button("Sign in", None))
-        }
-    }
+    subgroup(
+        "A browser by hand",
+        &container! {
+            form hx-post=(YOUTUBE_BROWSER_COOKIES_URL) direction=row gap=5 align-items=end {
+                (field(
+                    "Browser",
+                    &container! {
+                        input type=text name="browser" placeholder="firefox";
+                    },
+                    Some("yt-dlp reads its cookies from the server's machine: BROWSER[+KEYRING][:PROFILE][::CONTAINER], like firefox or chrome:Profile 1. Only from that machine."),
+                ))
+                (settings_button("Sign in", None))
+            }
+        },
+    )
 }
 
 /// How a PO-token setting's kind is named in the settings.
@@ -377,7 +674,7 @@ const fn po_token_label(kind: PoTokenKind) -> &'static str {
 
 /// Renders the PO-token setting and the form that changes it.
 fn po_token_section(auth: &AuthStatus) -> Containers {
-    group(
+    subgroup(
         "PO token",
         &container! {
             div color=#aaa {
@@ -518,8 +815,8 @@ const fn provisioning_label(provisioning: &YtDlpProvisioning) -> &'static str {
     }
 }
 
-/// Renders whether yt-dlp runs, where it comes from, and the form that
-/// changes that.
+/// Renders whether yt-dlp runs and where it comes from (the form that
+/// changes that is under "Advanced").
 fn extractor_section(extractor: &ExtractorStatus, provisioning: &ProvisioningStatus) -> Containers {
     let managed = matches!(provisioning.provisioning, YtDlpProvisioning::Managed { .. });
 
@@ -570,7 +867,7 @@ fn extractor_section(extractor: &ExtractorStatus, provisioning: &ProvisioningSta
                     (settings_button("Update now", Some(YOUTUBE_UPDATE_URL)))
                 }
             }
-            (provisioning_form(provisioning))
+            div color=#888 { "Where it comes from is under Advanced." }
         },
     )
 }
@@ -601,49 +898,52 @@ fn provisioning_form(provisioning: &ProvisioningStatus) -> Containers {
         _ => (ReleaseChannel::Stable, true),
     };
 
-    container! {
-        form hx-post=(YOUTUBE_PROVISIONING_URL) gap=5 {
-            div direction=row gap=5 align-items=end {
-                (field(
-                    "Where yt-dlp comes from",
-                    &choice("kind", kind, &[
-                        ("", "Default"),
-                        ("SYSTEM", "On the PATH"),
-                        ("PATH", "At a path"),
-                        ("MANAGED", "Downloaded by MoosicBox"),
-                    ]),
-                    None,
-                ))
-                (field(
-                    "Path",
-                    &container! {
-                        input type=text name="path" value=(path) placeholder="/usr/bin/yt-dlp";
-                    },
-                    None,
-                ))
-                (field(
-                    "Channel",
-                    &choice("channel", channel.as_str(), &[
-                        ("STABLE", channel_label(ReleaseChannel::Stable)),
-                        ("NIGHTLY", channel_label(ReleaseChannel::Nightly)),
-                    ]),
-                    None,
-                ))
-                (field(
-                    "Updates",
-                    &choice("autoUpdate", if auto_update { "true" } else { "false" }, &[
-                        ("true", "Automatic"),
-                        ("false", "Only when asked"),
-                    ]),
-                    None,
-                ))
-                (settings_button("Save", None))
+    subgroup(
+        "Where yt-dlp comes from",
+        &container! {
+            form hx-post=(YOUTUBE_PROVISIONING_URL) gap=5 {
+                div direction=row gap=5 align-items=end {
+                    (field(
+                        "Where yt-dlp comes from",
+                        &choice("kind", kind, &[
+                            ("", "Default"),
+                            ("SYSTEM", "On the PATH"),
+                            ("PATH", "At a path"),
+                            ("MANAGED", "Downloaded by MoosicBox"),
+                        ]),
+                        None,
+                    ))
+                    (field(
+                        "Path",
+                        &container! {
+                            input type=text name="path" value=(path) placeholder="/usr/bin/yt-dlp";
+                        },
+                        None,
+                    ))
+                    (field(
+                        "Channel",
+                        &choice("channel", channel.as_str(), &[
+                            ("STABLE", channel_label(ReleaseChannel::Stable)),
+                            ("NIGHTLY", channel_label(ReleaseChannel::Nightly)),
+                        ]),
+                        None,
+                    ))
+                    (field(
+                        "Updates",
+                        &choice("autoUpdate", if auto_update { "true" } else { "false" }, &[
+                            ("true", "Automatic"),
+                            ("false", "Only when asked"),
+                        ]),
+                        None,
+                    ))
+                    (settings_button("Save", None))
+                }
+                div color=#888 {
+                    "Default leaves it to the server's config file and environment (yt-dlp on the PATH unless they say otherwise). A path is used as it is; downloading checks the release's checksum and keeps the old binary if anything fails. The path is only for \"At a path\", the channel and updates only for a download."
+                }
             }
-            div color=#888 {
-                "Default leaves it to the server's config file and environment (yt-dlp on the PATH unless they say otherwise). A path is used as it is; downloading checks the release's checksum and keeps the old binary if anything fails. The path is only for \"At a path\", the channel and updates only for a download."
-            }
-        }
-    }
+        },
+    )
 }
 
 /// Why a submitted `YouTube` settings form can't be saved.
@@ -797,8 +1097,9 @@ pub fn provisioning_from_form(
 mod tests {
     use moosicbox_youtube_models::{
         detect::{SignedOutReason, UnreadableReason},
+        health::AuthHealth,
         innertube::YoutubeAccount,
-        status::{CookieKind, YoutubeStatus},
+        status::{CookieKind, OAuthStatus, YoutubeStatus},
         sync::SyncCounts,
         ytdlp::ManagedInstall,
     };
@@ -827,7 +1128,9 @@ mod tests {
             sign_in: mode.sign_in_method(),
             account_client: None,
             credentials_encrypted: true,
-            health: moosicbox_youtube_models::health::AuthHealth::Ok,
+            health: AuthHealth::Ok,
+            account: None,
+            device_sign_in: None,
         }
     }
 
@@ -952,49 +1255,250 @@ mod tests {
         );
     }
 
+    /// A status signed in with `mode`, as `account` when named.
+    fn signed_in(mode: AuthMode, account: Option<YoutubeAccount>) -> YoutubeStatus {
+        let mut status = status(mode);
+        status.auth.cookies = Some(CookieKind::Netscape);
+        status.auth.cookies_active = mode.uses_cookies();
+        status.auth.oauth = (mode == AuthMode::OAuth).then_some(OAuthStatus {
+            expires_at: None,
+            expired: false,
+            refreshable: true,
+        });
+        status.auth.account = account;
+        status
+    }
+
+    fn me() -> YoutubeAccount {
+        YoutubeAccount {
+            name: Some("Me Myself".to_string()),
+            handle: Some("@me".to_string()),
+            photo_url: Some("https://yt3.ggpht.com/me=s88".to_string()),
+        }
+    }
+
+    /// Where `needle` is in `html` (it must be there).
+    fn position(html: &str, needle: &str) -> usize {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle} isn't in {html}"))
+    }
+
     #[test_log::test]
-    fn each_auth_mode_offers_its_own_way_in() {
-        let cookies = status(AuthMode::Cookies);
-        let html_cookies = html(&youtube_settings(&YoutubeSettings {
+    fn signed_out_the_section_says_its_optional_then_offers_the_ways_in() {
+        let status = status(AuthMode::Anonymous);
+        let html = html(&youtube_settings(&settings(&status)));
+
+        // Top to bottom: optional, phone, browsers, then Advanced
+        let optional = position(&html, "Signing in is optional");
+        let phone = position(&html, "Sign in with your phone");
+        let browsers = position(&html, "Use a browser you're signed in to");
+        let advanced = position(&html, "Advanced");
+        assert!(
+            optional < phone && phone < browsers && browsers < advanced,
+            "{html}"
+        );
+        assert!(html.contains("search, browse and play work without an account"));
+        assert!(html.contains(YOUTUBE_PHONE_SIGN_IN_URL), "{html}");
+        assert!(html.contains(YOUTUBE_DETECT_BROWSERS_URL), "{html}");
+        // Not signed in: no account and no way out
+        assert!(!html.contains(YOUTUBE_SIGN_OUT_URL), "{html}");
+        assert!(!html.contains("needs you to sign in again"), "{html}");
+        // No phone sign-in under way: nothing to check on
+        assert!(!html.contains("hx-trigger=\"load delay:2s\""), "{html}");
+    }
+
+    #[test_log::test]
+    fn the_advanced_disclosure_holds_the_manual_ways_and_yt_dlps_source() {
+        let status = status(AuthMode::Anonymous);
+        let html = html(&youtube_settings(&YoutubeSettings {
             can_upload_cookies: true,
-            ..settings(&cookies)
+            ..settings(&status)
         }));
-        assert!(
-            html_cookies.contains(YOUTUBE_COOKIES_FILE_URL),
-            "{html_cookies}"
-        );
-        assert!(
-            html_cookies.contains("Upload cookies.txt"),
-            "{html_cookies}"
-        );
-        assert!(!html_cookies.contains(YOUTUBE_BROWSER_COOKIES_URL));
+        let advanced = position(&html, "<details");
+        for inside in [
+            YOUTUBE_AUTH_MODE_URL,
+            YOUTUBE_COOKIES_URL,
+            YOUTUBE_COOKIES_FILE_URL,
+            YOUTUBE_BROWSER_COOKIES_URL,
+            YOUTUBE_PO_TOKEN_URL,
+            YOUTUBE_PROVISIONING_URL,
+        ] {
+            assert!(
+                position(&html, inside) > advanced,
+                "{inside} in Advanced: {html}"
+            );
+        }
+        assert!(html.contains("<summary"), "{html}");
+        assert!(html.contains(YOUTUBE_ADVANCED_ID), "{html}");
+        // Whether yt-dlp runs stays in sight
+        assert!(position(&html, "yt-dlp 2026.11.23") < advanced, "{html}");
+    }
 
-        let browser = status(AuthMode::BrowserCookies);
-        let html_browser = html(&youtube_settings(&YoutubeSettings {
-            can_upload_cookies: true,
-            ..settings(&browser)
-        }));
-        assert!(
-            html_browser.contains(YOUTUBE_BROWSER_COOKIES_URL),
-            "{html_browser}"
-        );
-        assert!(!html_browser.contains(YOUTUBE_COOKIES_FILE_URL));
+    #[test_log::test]
+    fn signed_in_the_section_shows_the_account_how_and_a_way_out() {
+        let status = signed_in(AuthMode::BrowserCookies, Some(me()));
+        let markup = html(&youtube_settings(&settings(&status)));
 
-        assert!(!html_browser.contains(YOUTUBE_COOKIES_URL));
+        assert!(markup.contains("Me Myself"), "{markup}");
+        assert!(markup.contains("@me"), "{markup}");
+        assert!(markup.contains("https://yt3.ggpht.com/me=s88"), "{markup}");
+        assert!(
+            markup.contains("Signed in with a browser's cookies"),
+            "{markup}"
+        );
+        assert!(markup.contains(YOUTUBE_SIGN_OUT_URL), "{markup}");
+        // Signed in and working: no ways in offered
+        assert!(!markup.contains(YOUTUBE_PHONE_SIGN_IN_URL), "{markup}");
+        assert!(!markup.contains(YOUTUBE_DETECT_BROWSERS_URL), "{markup}");
 
-        let oauth = status(AuthMode::OAuth);
-        let html_oauth = html(&youtube_settings(&settings(&oauth)));
+        // By phone, the account unnamed: what it syncs and what it can't play
+        let status = signed_in(AuthMode::OAuth, None);
+        let markup = html(&youtube_settings(&settings(&status)));
+        assert!(markup.contains("Signed in to YouTube"), "{markup}");
+        assert!(markup.contains("Signed in with your phone"), "{markup}");
         assert!(
-            html_oauth.contains("Age-restricted videos still need a browser"),
-            "{html_oauth}"
+            markup.contains("Age-restricted videos still need a browser sign-in"),
+            "{markup}"
+        );
+        assert!(!markup.contains("<img"), "no avatar to show: {markup}");
+
+        // A cookies.txt, the account known by its handle alone
+        let status = signed_in(
+            AuthMode::Cookies,
+            Some(YoutubeAccount {
+                name: None,
+                handle: Some("@handle".to_string()),
+                photo_url: None,
+            }),
+        );
+        let markup = html(&youtube_settings(&settings(&status)));
+        assert!(markup.contains("@handle"), "{markup}");
+        assert!(markup.contains("Signed in with a cookies.txt"), "{markup}");
+    }
+
+    #[test_log::test]
+    fn a_sign_in_that_stopped_working_says_why_and_offers_the_ways_in_again() {
+        let mut status = signed_in(AuthMode::Cookies, Some(me()));
+        status.auth.health = AuthHealth::NeedsReconnect {
+            reason: ReconnectReason::SessionCookiesExpired,
+            since: 1,
+        };
+        let html = html(&youtube_settings(&settings(&status)));
+
+        let notice = position(&html, "YouTube needs you to sign in again");
+        assert!(
+            html.contains("The YouTube session cookies expired"),
+            "{html}"
+        );
+        assert!(notice < position(&html, "Me Myself"), "{html}");
+        assert!(html.contains(YOUTUBE_PHONE_SIGN_IN_URL), "{html}");
+        assert!(html.contains(YOUTUBE_DETECT_BROWSERS_URL), "{html}");
+        assert!(html.contains(YOUTUBE_SIGN_OUT_URL), "{html}");
+    }
+
+    #[test_log::test]
+    fn a_waiting_phone_sign_in_shows_the_qr_code_the_code_and_checks_back() {
+        let mut status = status(AuthMode::Anonymous);
+        status.auth.device_sign_in = Some(DeviceSignIn::waiting(
+            "https://www.google.com/device?user_code=ABC-DEF-GHIJ",
+        ));
+        let markup = html(&youtube_settings(&settings(&status)));
+
+        assert!(
+            markup.contains(&qr_code_url(
+                "https://www.google.com/device?user_code=ABC-DEF-GHIJ"
+            )),
+            "{markup}"
         );
         assert!(
-            html_oauth.contains("Signed in with: Sign in with your phone"),
-            "{html_oauth}"
+            markup.contains(
+                "/settings/youtube/qr-code?text=https%3A%2F%2Fwww.google.com%2Fdevice%3Fuser_code%3DABC-DEF-GHIJ"
+            ),
+            "{markup}"
         );
-        // Cookies can still replace the phone's sign-in
-        assert!(html_oauth.contains(YOUTUBE_COOKIES_URL), "{html_oauth}");
-        assert!(!html_oauth.contains("experimental"), "{html_oauth}");
+        assert!(markup.contains("ABC-DEF-GHIJ"), "{markup}");
+        assert!(markup.contains("www.google.com/device"), "{markup}");
+        assert!(markup.contains("Waiting for you to approve"), "{markup}");
+        assert!(markup.contains("Get a new code"), "{markup}");
+        // Checks back on its own part only
+        let phone = html(&phone_sign_in(&status.auth));
+        assert!(phone.contains(YOUTUBE_PHONE_SIGN_IN_ID), "{phone}");
+        assert!(phone.contains("hx-trigger=\"load delay:2s\""), "{phone}");
+        assert!(
+            phone.contains(&format!("hx-get=\"{YOUTUBE_PHONE_SIGN_IN_URL}\"")),
+            "{phone}"
+        );
+
+        // Without a code in the URL: the QR code and the page, no code
+        status.auth.device_sign_in = Some(DeviceSignIn::waiting("https://www.google.com/device"));
+        let markup = html(&phone_sign_in(&status.auth));
+        assert!(!markup.contains("and enter:"), "{markup}");
+        assert!(markup.contains("qr-code?text="), "{markup}");
+    }
+
+    #[test_log::test]
+    fn a_failed_phone_sign_in_says_why_and_can_start_again() {
+        let mut status = status(AuthMode::Anonymous);
+        status.auth.device_sign_in = Some(DeviceSignIn::Failed {
+            message: "YouTube OAuth error: access_denied".to_string(),
+        });
+        let html = html(&phone_sign_in(&status.auth));
+        assert!(html.contains("access_denied"), "{html}");
+        assert!(html.contains("Try again"), "{html}");
+        assert!(html.contains(YOUTUBE_PHONE_SIGN_IN_URL), "{html}");
+        assert!(!html.contains("load delay"), "{html}");
+    }
+
+    #[test_log::test]
+    fn qr_codes_are_svg_images_of_the_text() {
+        let svg = qr_code_svg("https://www.google.com/device?user_code=ABC-DEF-GHIJ").unwrap();
+        assert!(svg.contains("<svg"), "{svg}");
+        assert!(svg.contains("fill=\"#000000\""), "{svg}");
+        assert!(svg.contains("fill=\"#ffffff\""), "{svg}");
+        // Version 4 at level M: 33 modules and a 4-module quiet zone each side
+        assert!(svg.contains("width=\"328\""), "{svg}");
+        assert_eq!(
+            qr_code_svg("https://www.google.com/device?user_code=ABC-DEF-GHIJ"),
+            Some(svg),
+            "the same text, the same code"
+        );
+        assert_eq!(qr_code_svg(&"x".repeat(4000)), None, "too long");
+        assert_eq!(
+            verification_page("https://www.google.com/device?user_code=X"),
+            "www.google.com/device"
+        );
+        assert_eq!(verification_page("google.com/device"), "google.com/device");
+    }
+
+    #[test_log::test]
+    fn the_reconnect_banner_shows_only_when_the_sign_in_stopped_working() {
+        let empty = html(&youtube_reconnect_banner(None));
+        assert!(empty.contains(YOUTUBE_RECONNECT_BANNER_ID), "{empty}");
+        assert!(!empty.contains("sign in again"), "{empty}");
+
+        let banner = html(&youtube_reconnect_banner(Some(
+            ReconnectReason::TokenRevoked,
+        )));
+        assert!(banner.contains(YOUTUBE_RECONNECT_BANNER_ID), "{banner}");
+        assert!(
+            banner.contains("YouTube needs you to sign in again"),
+            "{banner}"
+        );
+        assert!(
+            banner.contains("Google revoked the YouTube sign-in"),
+            "{banner}"
+        );
+        assert!(
+            banner.contains(&format!("href=\"{YOUTUBE_SIGN_IN_PAGE_URL}\"")),
+            "{banner}"
+        );
+
+        let page = html(&youtube_sign_in_page_content());
+        assert!(page.contains(YOUTUBE_SETTINGS_ID), "{page}");
+        assert!(
+            page.contains(&format!("hx-get=\"{YOUTUBE_SETTINGS_URL}\"")),
+            "{page}"
+        );
     }
 
     #[test_log::test]
@@ -1194,6 +1698,7 @@ mod tests {
             html_before.contains("Find signed-in browsers"),
             "{html_before}"
         );
+        assert!(!html_before.contains("Search again"), "{html_before}");
         assert!(
             !html_before.contains(YOUTUBE_USE_BROWSER_URL),
             "{html_before}"
@@ -1238,8 +1743,17 @@ mod tests {
             html_found.contains("Browsers on this computer"),
             "{html_found}"
         );
-        assert!(html_found.contains("Firefox (Default)"), "{html_found}");
-        assert!(html_found.contains("Signed in as @me"), "{html_found}");
+        // The signed-in one is a one-click button, listed first
+        assert!(
+            html_found.contains("Use @me from Firefox (Default)"),
+            "{html_found}"
+        );
+        assert!(
+            position(&html_found, "Use @me from Firefox (Default)")
+                < position(&html_found, "Chromium (Default)"),
+            "{html_found}"
+        );
+        assert!(html_found.contains("Search again"), "{html_found}");
         assert!(
             html_found.contains("Its YouTube sign-in expired"),
             "{html_found}"

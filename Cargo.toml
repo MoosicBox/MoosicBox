@@ -833,6 +833,7 @@ puffin = "0.20.0"
 puffin_http = "0.17.0"
 pulldown-cmark = { version = "0.13.5", default-features = false }
 qstring = "0.7.2"
+qrcode = { version = "0.15.0", default-features = false }
 resvg = { version = "0.49.0", default-features = false }
 test-strategy = { version = "0.4.5", default-features = false }
 time = "0.3.55"

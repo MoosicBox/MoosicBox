@@ -46,6 +46,7 @@ moosicbox_youtube_models = { workspace = true, optional = true }
 bytesize            = { workspace = true }
 iana-time-zone      = { workspace = true }
 log                 = { workspace = true }
+qrcode              = { workspace = true, optional = true, features = ["svg"] }
 rust_decimal        = { workspace = true }
 rust_decimal_macros = { workspace = true }
 serde               = { workspace = true, features = ["std"] }
@@ -129,7 +130,7 @@ opus = [
 ]
 
 # The YouTube settings section
-youtube = ["dep:moosicbox_youtube_models"]
+youtube = ["dep:moosicbox_youtube_models", "dep:qrcode"]
 
 [dev-dependencies]
 # Headless egui layout snapshots of the real views (tests/egui_layout.rs).
