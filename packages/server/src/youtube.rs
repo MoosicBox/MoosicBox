@@ -5,7 +5,7 @@
 //! sign-ins (credentials encrypted with `YOUTUBE_SECRET_KEY`, else the data
 //! directory's `youtube/secret.key`), and each profile's provider. A
 //! profile's config file (`services.youtube`) is its lowest settings layer.
-//! `YOUTUBE_INNERTUBE_URL` points every provider at another InnerTube
+//! `YOUTUBE_INNERTUBE_URL` points every provider at another `InnerTube`
 //! endpoint.
 
 use std::path::{Path, PathBuf};
