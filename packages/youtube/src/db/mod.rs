@@ -49,6 +49,23 @@ pub enum SaveYoutubeConfigError {
     /// A setting couldn't be serialized for its JSON column
     #[error(transparent)]
     Serialize(#[from] serde_json::Error),
+    /// A number is too large for its `BIGINT` column
+    #[error("youtube_config.{column} is too large to store: {value}")]
+    OutOfRange {
+        /// The column
+        column: &'static str,
+        /// The value
+        value: u64,
+    },
+}
+
+/// Converts an optional unsigned setting for its signed `BIGINT` column.
+fn bigint(column: &'static str, value: Option<u64>) -> Result<Option<i64>, SaveYoutubeConfigError> {
+    value
+        .map(|value| {
+            i64::try_from(value).map_err(|_| SaveYoutubeConfigError::OutOfRange { column, value })
+        })
+        .transpose()
 }
 
 /// Reads the profile's stored `YouTube` config, or `None` when nothing has been
@@ -93,6 +110,8 @@ pub async fn get_youtube_settings(
 ///
 /// * If the database query fails
 /// * If a setting can't be serialized for its JSON column
+/// * If `extract_timeout_secs` or `min_request_interval_ms` is above
+///   `i64::MAX`, more than the column holds
 pub async fn save_youtube_settings(
     db: &LibraryDatabase,
     settings: &YoutubeConfigLayer,
@@ -126,7 +145,10 @@ pub async fn save_youtube_settings(
                 .map(serde_json::to_string)
                 .transpose()?,
         )
-        .value("extract_timeout_secs", settings.extract_timeout_secs)
+        .value(
+            "extract_timeout_secs",
+            bigint("extract_timeout_secs", settings.extract_timeout_secs)?,
+        )
         .value(
             "max_concurrent_extractions",
             settings.max_concurrent_extractions,
@@ -139,7 +161,10 @@ pub async fn save_youtube_settings(
                 .map(serde_json::to_string)
                 .transpose()?,
         )
-        .value("min_request_interval_ms", settings.min_request_interval_ms)
+        .value(
+            "min_request_interval_ms",
+            bigint("min_request_interval_ms", settings.min_request_interval_ms)?,
+        )
         .value("max_retries", settings.max_retries)
         .value("updated", DatabaseValue::Now)
         .where_eq("id", ROW_ID)
@@ -454,6 +479,45 @@ mod tests {
             );
             assert!(!error.to_string().contains("secret"), "{error}");
         }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn numbers_too_large_for_their_column_are_rejected_before_saving() {
+        let db = library_db().await;
+        save_youtube_settings(&db, &full_settings()).await.unwrap();
+
+        for (settings, expected) in [
+            (
+                YoutubeConfigLayer {
+                    extract_timeout_secs: Some(u64::MAX),
+                    ..Default::default()
+                },
+                "extract_timeout_secs",
+            ),
+            (
+                YoutubeConfigLayer {
+                    min_request_interval_ms: Some(1 << 63),
+                    ..Default::default()
+                },
+                "min_request_interval_ms",
+            ),
+        ] {
+            assert!(matches!(
+                save_youtube_settings(&db, &settings).await,
+                Err(SaveYoutubeConfigError::OutOfRange { column, .. }) if column == expected
+            ));
+            // Nothing was written
+            assert_eq!(get_youtube_settings(&db).await.unwrap(), full_settings());
+        }
+
+        // The largest storable values round-trip
+        let largest = YoutubeConfigLayer {
+            extract_timeout_secs: Some(i64::MAX.unsigned_abs()),
+            min_request_interval_ms: Some(i64::MAX.unsigned_abs()),
+            ..Default::default()
+        };
+        save_youtube_settings(&db, &largest).await.unwrap();
+        assert_eq!(get_youtube_settings(&db).await.unwrap(), largest);
     }
 
     #[test_log::test(switchy_async::test)]

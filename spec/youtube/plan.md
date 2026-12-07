@@ -359,6 +359,14 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       tokens and `visitorData`, tokens and `visitorData` set and cleared,
       sign-out clears only credentials, every malformed column is a parse
       error, a missing table is a database error.
+    - PROOF (verification follow-up): `save_youtube_settings` rejected
+      nothing before the database, so an `extract_timeout_secs` or
+      `min_request_interval_ms` above `i64::MAX` (valid for the `u64` layer)
+      failed as an opaque rusqlite/postgres conversion error. It now returns
+      `SaveYoutubeConfigError::OutOfRange { column, value }` before writing;
+      test `numbers_too_large_for_their_column_are_rejected_before_saving`
+      (both columns rejected, the stored row untouched, `i64::MAX`
+      round-trips).
     - PROOF (postgres): `cargo test -p moosicbox_schema --features
       postgres,sqlite postgres_tests` passes against a local PostgreSQL 18.6
       (`POSTGRES_TEST_URL`), and a throwaway (uncommitted) test ran the same
@@ -372,7 +380,7 @@ unstable) gets `c=TVHTML5` URLs that serve the whole file. Consequences:
       Clean, also with `--no-default-features`, `--all-features`, and each of
       `db`, `openapi`, `api,ytdlp` alone.
 - [x] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
-      45 tests pass (15 + 30); 6 crate tests with `--no-default-features`.
+      46 tests pass (16 + 30); 6 crate tests with `--no-default-features`.
       `cargo test -p moosicbox_schema --features sqlite` still passes (32 + 7).
       `clippier machete check --allow-incomplete --packages
       moosicbox_youtube,moosicbox_youtube_models` finds nothing unused.
