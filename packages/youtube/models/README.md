@@ -1,7 +1,8 @@
 # MoosicBox YouTube Models
 
 Types for the YouTube provider (`moosicbox_youtube`) that other crates need
-without depending on the provider: its settings and how they layer.
+without depending on the provider: its settings and how they layer, and what
+its InnerTube client reads.
 
 ## Overview
 
@@ -15,6 +16,11 @@ without depending on the provider: its settings and how they layer.
 - **`PoTokenConfig`**: `NONE`, `STATIC:<token>`, or `PROVIDER_URL:<url>`
 - **`YtDlpProvisioning`**: yt-dlp from the `PATH`, an explicit binary, or a
   managed download on the stable or nightly channel
+- **`innertube`**: videos, channels, and playlists as InnerTube describes
+  them (`YtVideo`, `YtChannel`, `YtPlaylist`, `SearchItem`), pages with their
+  continuation token (`ItemsPage`), search filters and channel tabs with
+  their request `params`, watch pages, and player metadata with its
+  `Playability`
 
 ## Features
 

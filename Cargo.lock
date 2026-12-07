@@ -12813,6 +12813,8 @@ dependencies = [
 name = "moosicbox_youtube_models"
 version = "0.5.0"
 dependencies = [
+ "moosicbox_date_utils",
+ "moosicbox_video_models",
  "pretty_assertions",
  "serde",
  "serde_json",

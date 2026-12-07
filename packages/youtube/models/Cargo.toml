@@ -15,6 +15,9 @@ examples = false
 tests    = false
 
 [dependencies]
+moosicbox_date_utils   = { workspace = true, features = ["chrono"] }
+moosicbox_video_models = { workspace = true }
+
 # API Dependencies
 utoipa = { workspace = true, optional = true }
 
@@ -29,6 +32,9 @@ serde_json        = { workspace = true, features = ["std"] }
 [features]
 default = ["openapi"]
 
-fail-on-warnings = []
+fail-on-warnings = [
+    "moosicbox_date_utils/fail-on-warnings",
+    "moosicbox_video_models/fail-on-warnings",
+]
 
-openapi = ["dep:utoipa"]
+openapi = ["dep:utoipa", "moosicbox_video_models/openapi"]

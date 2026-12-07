@@ -11,6 +11,9 @@
 //! * [`auth::AuthMode`], [`auth::CookieSource`], [`auth::PoTokenConfig`],
 //!   [`auth::OAuthTokens`] - How requests are authenticated
 //! * [`ytdlp::YtDlpProvisioning`] - Where the yt-dlp binary comes from
+//! * [`innertube`] - Videos, channels, and playlists as the `InnerTube` client
+//!   reads them (search results, channel tabs, playlists, watch pages, and
+//!   player metadata)
 //!
 //! # Features
 //!
@@ -22,6 +25,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod innertube;
 pub mod ytdlp;
 
 /// Implements `utoipa`'s schema traits for a type that (de)serializes as a
