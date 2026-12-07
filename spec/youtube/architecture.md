@@ -202,14 +202,36 @@ Format selection is a pure function:
   outdated extractor rather than retried
   (`StreamCache::report_forbidden(video_id, failed, ctx)` re-extracts once,
   hands a newer extraction to streams that report late, and returns
-  `ExtractError::Outdated` for a refused retry).
+  `ExtractError::Outdated` for a refused retry). File serving knows the
+  refused URL, not the extraction: it reports the stream to the API that
+  resolved it (`MediaApis::refresh_refused_source` →
+  `VideoApi::refresh_video_source`), which the provider turns into
+  `StreamCache::report_forbidden_url(video_id, url, ctx)` (Phase 9). Each
+  request renews a refused URL up to twice, so a fresh URL refused too is
+  reported as well and the stream ends with the `Outdated` error.
 - Latency mitigation: the extract cache lasts until `expires_at - margin`
   (30 min; 30 min lifetime for URLs without an expiry), concurrent resolves
   of one video share one extraction, failures aren't cached, and
   the next queue item is prefetched-resolved (a resolve took 2.3–4 s in
-  Phase 0; URLs live 6 h)
+  Phase 0; URLs live 6 h): the player posts `/files/media/prefetch` for the
+  next entry while the current one plays, and the playback session's
+  sequencer opens the next track on a thread of its own, so a slow open
+  never stalls the playing track (Phase 9)
 - Media bytes are fetched in bounded ranges of at most 10 MiB. googlevideo
   paces any larger or open-ended request at ~2× the format's bitrate.
+  `files::remote::RemoteLocation::open_range` asks them back to back (for
+  passthrough and for the pipeline's open-ended reads), resumes a range cut
+  short where it stopped, and renews a URL refused between ranges, so a
+  stream resumes at its byte offset from the new URL. A remote source is
+  sized (a `HEAD`) before it's transcoded: MP4 reads its index from the
+  end.
+- Seeks: the decoder lands `WebM` seeks on the exact frame. After the Cue
+  seek (an Opus track from 80 ms of pre-roll before the target) it
+  positions packets from the first one's millisecond timestamp, snapped to
+  the packet grid, plus the exact frames decoded since, and drops what's
+  before the target; positions count decoded frames (Opus in `WebM` starts
+  before zero by its codec delay). A seek past the end lands at the end
+  (refused with `416` for an HTTP time seek past a stated length).
 
 ### Auth modes (all configurable)
 
@@ -362,9 +384,12 @@ youtube_id)` holds what the last account sync brought into the library, by kind
   "Sign in to confirm you're not a bot", age gating, and malformed JSON
 - Provisioning: checksum mismatch is rejected, the swap is atomic, and
   auto-update interval logic runs under `switchy_time` simulation
-- Playback: fake googlevideo server (`switchy_http` test server) returning
-  WebM-Opus with Range, a 403 after N requests (re-resolve path), and
-  throttling
+- Playback (`tests/playback.rs`): a fake googlevideo (a local HTTP server
+  answering ranges like googlevideo, scripted `403`s, every request
+  recorded) behind the provider and the real `/files` routes: passthrough
+  of itag 251/140 with client ranges, 10 MiB bounded upstream ranges, a
+  `403` mid-stream (re-extract, resume at the byte offset), an outdated
+  extractor, transcodes, and exact time seeks
 - `#[ignore]`d live smoke tests (search → play first 10s → seek) for manual
   and CI-nightly runs
 

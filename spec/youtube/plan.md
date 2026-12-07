@@ -8,10 +8,10 @@ and a pluggable `StreamExtractor` (yt-dlp first) for streams. Auth and yt-dlp
 provisioning are fully configurable. The first milestone covers search, browse,
 play, library and favorites, and download, all with audio-only presentation.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 8 complete; Phase 9
+**Current Status:** 🟡 **In Progress** - Phases 0 through 9 complete; Phase 10
 onward build on `spec/media/` Phases 1–6
 
-**Completion Estimate:** ~64% complete
+**Completion Estimate:** ~72% complete
 
 ## Status Legend
 
@@ -1367,29 +1367,230 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
       `moosicbox_config` (47 + 3 youtube), `moosicbox_server --lib` (24),
       `moosicbox_app_native --lib` (61).
 
-## Phase 9: Playback Through the Server 🔴 **NOT STARTED**
+## Phase 9: Playback Through the Server ✅ **COMPLETE**
 
-- [ ] `/files/media` passthrough for YouTube `RemoteUrl`: chunked Range
+- [x] `/files/media` passthrough for YouTube `RemoteUrl`: chunked Range
       fetching (chunk size from the Phase 0 measurement), client Range
       support, correct `audio/webm` and `audio/mp4` content types
-- [ ] Transcode path via the audio pipeline to the requested `PlaybackQuality`
+    - PROOF: `packages/files/src/files/remote.rs`:
+      `RemoteLocation::open_range(start, end)` streams a remote source's
+      bytes in bounded ranges of at most `DEFAULT_CHUNK_SIZE` (10 MiB, the
+      Phase 0 measurement; `with_chunk_size` for tests) asked for back to
+      back (`Chunked`): the first range is requested before it returns (a
+      source that can't be read fails before the response starts), the
+      resource's length is learnt from `Content-Range`/`Content-Length`
+      (`known_len`) or a short or `416` answer, a range cut short is asked
+      for again from where it stopped (`MAX_RECONNECT_ATTEMPTS`), and an
+      upstream that ignores ranges is read whole only from the start.
+      Passthrough reads (`request_track_bytes_from_url` in
+      `files/track.rs`, replacing the open-ended
+      `ResumableUrlStreamState`) and the pipeline's ranged reads
+      (`RefreshingFetcher`, whose `HttpRangeSource` asks open-ended ranges)
+      go through it. Client ranges and the content types were already
+      served by `track_http::passthrough` (`StreamFormat::content_type`:
+      `audio/webm` for Opus in `WebM`, `audio/mp4` for AAC in MP4).
+    - PROOF: tests: `remote.rs`
+      (`bytes_are_fetched_in_bounded_ranges_back_to_back`,
+      `a_range_is_fetched_within_its_bounds`,
+      `a_resource_of_unknown_length_ends_where_the_upstream_says`,
+      `an_upstream_ignoring_ranges_is_read_from_the_start_only`), the
+      resume tests in `track.rs`, and `packages/youtube/tests/playback.rs`
+      (`passthrough_serves_the_format_as_it_is_with_the_clients_ranges`:
+      itag 251 and 140 pass through byte for byte as `audio/webm` and
+      `audio/mp4` with `Accept-Ranges`, `bytes=1000-1999`, a suffix range,
+      and `416` past the end, googlevideo asked only bounded ranges;
+      `a_long_stream_is_fetched_in_bounded_ranges`: 25 MiB sized with a
+      one-byte range then fetched as `0-10485759`, `10485760-20971519`,
+      `20971520-26214399`, and a client range across a boundary).
+- [x] Transcode path via the audio pipeline to the requested `PlaybackQuality`
       (UPnP always receives its requested format)
-- [ ] Re-resolve and resume at byte offset on 403 or expiry mid-stream
-- [ ] Next-item prefetch-resolve in the player and session
-- [ ] WebM seeks land on the exact frame: after a Cue seek, discard the
+    - PROOF: the shared-run and time-seek transcodes read a `RemoteUrl`
+      through `RefreshingFetcher` (bounded ranges, renewal);
+      `files/track_stream.rs` `transcode_to` now sizes a remote source with
+      a `HEAD` through its `RemoteLocation` (`sized_location`) when the
+      length isn't given, since MP4 (itag 140) reads its index from the
+      end and failed with "cannot seek from the end of a stream of unknown
+      length" (`decode_pipeline_at` reads through that same location).
+      UPnP: `packages/upnp/src/player.rs` `renderer_quality` already asks
+      FLAC for a video whose catalog has no format (every `YouTube` video)
+      when the session plays `Source`, and keeps any format asked for
+      (`a_renderer_is_never_handed_a_video_container`).
+    - PROOF: `packages/youtube/tests/playback.rs`
+      (`a_transcode_is_the_format_asked_for`: both formats as FLAC with
+      DLNA request headers, `audio/flac`, `contentFeatures.dlna.org`, every
+      frame decoded; as 128 kbps MP3, `audio/mpeg`).
+- [x] Re-resolve and resume at byte offset on 403 or expiry mid-stream
+    - PROOF: `packages/video_api/src/lib.rs`:
+      `VideoApi::refresh_video_source(video, refused, quality)` (default:
+      `video_source` again; `CachedVideoApi` passes it through);
+      `packages/media_api/src/lib.rs`: `MediaApis::refresh_refused_source`
+      (asks the API of the refused stream's `media()`).
+      `packages/files/src/files/remote.rs`: `SourceRefresher` takes a
+      `RenewReason` (`Expiring`, or `Refused { source, status }` with the
+      source as resolved); `RemoteLocation::send` renews a refused URL up
+      to `MAX_RENEWALS` (2) times, so a URL refused again after a fresh
+      resolution is reported too; `track.rs`
+      `refresh_refused_media_source` and `media_source_refresher` (an
+      expiring URL is resolved again, a refused one reported). Every chunk
+      request goes through it, so a stream resumes at its byte offset from
+      the new URL. `packages/youtube/src/extract/cache.rs`:
+      `StreamCache::report_forbidden_url(video_id, url, ctx)` (file serving
+      knows the URL, not the extraction; `report_forbidden` shares its
+      logic); `packages/youtube/src/provider/mod.rs`:
+      `refresh_video_source` reports the URL and selects from the new
+      extraction (`selected_source`). Expiry: the cache's 30 min margin
+      makes a renewal near `expires_at` re-extract.
+    - PROOF: tests: `remote.rs`
+      (`a_refused_range_renews_the_url_and_resumes_at_its_offset`,
+      `a_url_refused_again_after_renewal_fails_the_stream`),
+      `media_api/src/tests.rs`
+      (`a_refused_stream_is_reported_to_the_api_that_resolved_it`),
+      `video_api/src/tests.rs`
+      (`a_refused_stream_is_resolved_again_by_default_and_never_cached`),
+      `files/tests/media_endpoint.rs` (`a_refused_url_is_resolved_again`
+      checks the refused URL was reported; `an_expired_url_...` that it
+      wasn't), `youtube/tests/stream_cache.rs`
+      (`a_403_reported_by_url_re_extracts_once_then_reports_an_outdated_extractor`,
+      `a_403_reported_by_url_fails_when_extracting_again_fails`),
+      `youtube/tests/video_api.rs`
+      (`a_refused_stream_is_extracted_again_once_then_reported_outdated`),
+      and `youtube/tests/playback.rs`
+      (`a_403_mid_stream_extracts_again_and_resumes_at_the_byte_offset`:
+      the first URL refused at the second 10 MiB range, extracted again,
+      resumed at byte 10 485 760 from the new URL, body byte-identical;
+      `a_403_after_a_fresh_extraction_reports_an_outdated_extractor`: the
+      body breaks off, two extractions only, `StreamCache::status()`
+      outdated).
+- [x] Next-item prefetch-resolve in the player and session
+    - PROOF: player: `packages/files/src/api.rs` `POST /files/media/prefetch`
+      (`media_prefetch_endpoint`, `GetMediaPrefetchQuery`: `type`, `id`,
+      `source`, `quality`, `video`; `204`, in the OpenAPI `Api`) resolves
+      an item's stream into the server's source cache;
+      `packages/player/src/lib.rs` `prefetch_media` posts it (URL built by
+      `media_route_url`, which `get_media_url` now shares), and
+      `play_playback`'s loop calls `prefetch_next` for the entry
+      `next_position` names (`item_to_prefetch`: another entry, not a
+      local file) while the current one plays. Session:
+      `packages/audio_pipeline/src/nodes/sequencer.rs` opens the following
+      track on a thread of its own (`Ahead::{Opening, Open}`), so opening
+      a remote track (the server resolving it, then the `HEAD` for its
+      length) no longer stalls the playing track; one that fails ahead is
+      opened again when due.
+    - PROOF: tests: `files/tests/media_endpoint.rs`
+      (`a_prefetched_item_plays_from_the_source_it_resolved`: one
+      resolution for the prefetch and the play; `404`/`400`s),
+      `player/tests/video_item.rs`
+      (`the_next_item_is_resolved_ahead_through_the_server`),
+      `player/src/lib.rs`
+      (`the_next_item_is_resolved_ahead_unless_it_plays_from_a_file`),
+      `audio_pipeline/tests/sequencer_simulated.rs`
+      (`the_next_track_opens_while_the_current_one_plays`: the current
+      track is heard while the next one's opener blocks, gapless after;
+      `a_next_track_failing_to_open_ahead_is_retried_when_due`).
+- [x] WebM seeks land on the exact frame: after a Cue seek, discard the
       packets before the target (Phase 0 finding). Then flip
       `packages/audio_decoder/tests/youtube_formats.rs`
       `itag_251_seeks_to_the_cue_point_over_http` to expect
       `ITAG_251_FRAMES - ITAG_251_SEEK_4S` decoded frames. Seeks past the end
       are clamped to the known duration.
-- [ ] Tests: fake googlevideo server covering Range, a 403 mid-stream, and
+    - PROOF: `packages/audio_decoder/src/pipeline.rs`: the decoder positions
+      packets after a seek from the first one's timestamp, snapped to the
+      packet grid when that is within two of the container's ticks
+      (`timestamp_tolerance`, `snapped`: `WebM`'s milliseconds can't name a
+      frame), plus the exact frames decoded since (`Skip`, `cursor`), and
+      drops everything before the target. The demuxer seeks an Opus track
+      from `OPUS_SEEK_PRE_ROLL` (80 ms, RFC 7845) before the target and
+      reports the target; reads the packet a Matroska seek found before
+      the next seek (symphonia 0.6.1 hands it out first otherwise: the
+      Phase 0 "decoded from the start" was this); counts positions from a
+      first packet that starts before zero with nothing to trim it
+      (`origin`: Opus in `WebM`, whose timestamps leave the codec delay
+      out); lands at the end of a stream of known length for a seek at or
+      past it, and ends a stream the container finds nothing after
+      (`ReadState::Ended`) instead of failing. The decoder positions a
+      trimmed first packet at zero. `packages/files/src/files/track_stream.rs`
+      `transcode_to` checks where a time seek landed and still refuses a
+      transcode starting past a stated length (`416`, the
+      `a_time_seek_past_the_end_is_not_satisfiable` contract).
+    - PROOF: tests: `youtube_formats.rs`
+      (`itag_251_seeks_to_the_cue_point_over_http` renamed
+      `itag_251_seeks_to_the_exact_frame_over_http`, expecting
+      `ITAG_251_FRAMES - ITAG_251_SEEK_4S`; new
+      `seeks_past_the_end_land_at_the_end_and_seeking_back_plays` for both
+      formats), `pipeline.rs`
+      (`coarse_timestamps_snap_to_the_packet_grid_within_their_precision`),
+      and `youtube/tests/playback.rs` (`a_time_seek_starts_on_the_exact_frame`:
+      `seek=4` through the server is exactly the frames after 4 s in both
+      formats; `seek=600` is `416` for the MP4, which states its length,
+      and the empty end of the stream for the `WebM`, which doesn't).
+- [x] Tests: fake googlevideo server covering Range, a 403 mid-stream, and
       seeking. Passthrough vs transcode.
+    - PROOF: `packages/youtube/tests/playback.rs` (new, 6 tests): a
+      googlevideo stand-in (`Googlevideo`: `206`/`416`/`200` like
+      googlevideo, scripted `403`s, every request recorded), the provider
+      over a scripted extractor (`ScriptedExtractor`) and a `player`-only
+      `InnerTube` transport, served by the real `/files` routes. Each test
+      has a profile and videos of its own. New dev-dependencies:
+      `moosicbox_files` (`api`, AAC/Opus decoders, FLAC/MP3 encoders,
+      `track-range`), `moosicbox_media_api` (`api`),
+      `moosicbox_audio_decoder`, `moosicbox_audio_pipeline`, `symphonia`.
+
+### Phase 9 deviations
+
+- **Positions count decoded frames.** A stream whose first packet starts
+  before zero with nothing to trim it (Opus in `WebM`) is counted from that
+  packet, so a seek lands where playing from the start would be at that
+  time. `video_containers.rs`' `OPUS_FRAMES_AFTER_1S` is now
+  `OPUS_FRAMES - 48_000` (it was 240 frames short).
+- **The Opus 0.5 s seek characterization line changed**
+  (`audio_decoder/tests/characterization.golden`): the 80 ms pre-roll makes
+  the audio after an Opus seek match the full decode (max difference
+  0.0049, was 0.071). Frame counts are unchanged.
+- **Every remote URL is read in bounded ranges**, not only `YouTube`'s: a
+  bounded `Range` is plain HTTP, and an upstream ignoring ranges is still
+  read whole from the start.
+- **Refused URLs are renewed twice per request**: the second report is what
+  tells `YouTube`'s cache that the fresh extraction was refused too
+  (otherwise the stream failed without the cache ever seeing it).
+- **Prefetch is a server route** (`POST /files/media/prefetch`) the player
+  calls; the tunnel sender doesn't relay it (through a tunnel the
+  sequencer's background open resolves the next item instead).
+- **A seek past the end** lands at the end in the pipeline (a playing
+  session carries on); over HTTP a time seek past a stated length is still
+  `416`, and past the end of a `WebM` without one (`YouTube`'s Opus) is an
+  empty transcode.
+- **Pre-existing, unrelated:** `audio_decoder`'s `segmented_decode`
+  (`segments_of_unknown_size_are_refused`,
+  `a_segment_that_ends_early_fails_instead_of_hanging`) fails about 1 run
+  in 15 under load ("no suitable format reader found" at probe), at the
+  same rate on the base commit.
 
 #### Phase 9 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test -p moosicbox_files -p moosicbox_player -p moosicbox_youtube`
+- [x] `cargo fmt`
+      `cargo fmt --all -- --check` is clean.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      The whole workspace finishes clean; also per package with their test
+      features: `moosicbox_files --features track-range`,
+      `moosicbox_audio_pipeline --features simulator`,
+      `moosicbox_audio_decoder --all-features`, `moosicbox_media_api
+      --features test-utils`, `moosicbox_player --no-default-features`.
+- [x] `cargo test -p moosicbox_files -p moosicbox_player -p moosicbox_youtube`
+      `moosicbox_files` (99 lib; `media_endpoint` 7, `track_response` 10,
+      the rest unchanged) and `moosicbox_youtube` (129 lib; `playback` 6,
+      `stream_cache` 13, `video_api` 14, the rest unchanged) pass in that
+      run. `moosicbox_player` passes on its own (97 lib; `session` 10,
+      `video_item` 4, `zone` 1, ...; with the shell's `LD_LIBRARY_PATH`
+      unset, as in spec/media); in the three-package run its `session`,
+      `zone`, and `video_item` suites time out waiting for the device,
+      exactly as on the base commit (fd76a50ea, checked in a worktree):
+      one build unifies the dev-dependencies' features (`switchy_time`'s
+      simulator, which the youtube tests enable), so the players' real-time
+      clocks don't advance. Also passing: `moosicbox_audio_decoder
+      --all-features` (with the `segmented_decode` flake above),
+      `moosicbox_audio_pipeline --features simulator` (`sequencer_simulated`
+      13), `moosicbox_media_api --features test-utils`,
+      `moosicbox_video_api`.
 
 ## Phase 10: Downloads (audio-only extraction) 🔴 **NOT STARTED**
 
