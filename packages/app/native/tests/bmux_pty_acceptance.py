@@ -689,7 +689,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "/health": {"status": "OK"},
                 "/config/connection-id": "bmux-acceptance",
                 "/config/profiles": ["master"],
-                "/music-api": page([]),
+                "/media-api": page([]),
                 "/menu/albums": None,  # Construct only the requested page below.
                 "/menu/artists": page([]),
                 "/session/sessions": page([]),

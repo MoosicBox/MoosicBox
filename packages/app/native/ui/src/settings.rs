@@ -834,7 +834,7 @@ fn signed_in(settings: &MusicApiSettings, id: &str) -> Containers {
                 @if settings.auth_method.is_some() {
                     button
                         type=button
-                        hx-delete={"/music-api/auth?apiSource="(settings.id)}
+                        hx-delete={"/media-api/auth?apiSource="(settings.id)}
                         hx-target=(Selector::Id(id.to_string()))
                         border-radius=5
                         background=#111
@@ -943,7 +943,7 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                 }
             } @else if let Some(auth_method) = &settings.auth_method {
                 form
-                    hx-post={"/music-api/auth?apiSource="(settings.id)}
+                    hx-post={"/media-api/auth?apiSource="(settings.id)}
                     hx-target=(Selector::Id(id.clone()))
                 {
                     @match auth_method {
@@ -1062,7 +1062,7 @@ fn source_settings_form(settings: &MusicApiSettings, id: &str) -> Containers {
 
     container! {
         form
-            hx-post={"/music-api/settings?apiSource="(settings.id)}
+            hx-post={"/media-api/settings?apiSource="(settings.id)}
             hx-target=(Selector::Id(id.to_string()))
             gap=5
             padding-y=5
@@ -1139,7 +1139,7 @@ fn awaiting_pasted_url(settings: &MusicApiSettings, url: &str, id: &str) -> Cont
             (format!("Open this link to sign in to {}:", settings.name))
             anchor href=(url) target="_blank" color=#8af { (url) }
             form
-                hx-post={"/music-api/auth?apiSource="(settings.id)}
+                hx-post={"/media-api/auth?apiSource="(settings.id)}
                 hx-target=(Selector::Id(id.to_string()))
                 gap=5
             {
@@ -2028,7 +2028,7 @@ mod tests {
         );
 
         assert!(
-            markup.contains("/music-api/auth?apiSource=Youtube"),
+            markup.contains("/media-api/auth?apiSource=Youtube"),
             "{markup}"
         );
         assert!(markup.contains("\"secret\""), "{markup}");
@@ -2088,7 +2088,7 @@ mod tests {
         );
 
         assert!(
-            markup.contains("/music-api/settings?apiSource=Tidal"),
+            markup.contains("/media-api/settings?apiSource=Tidal"),
             "{markup}"
         );
         assert!(markup.contains("the-client"), "{markup}");

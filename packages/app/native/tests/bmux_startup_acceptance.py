@@ -32,7 +32,7 @@ def run(executable, artifacts):
     original = mock.RequestHandlerClass.do_GET
 
     def stalled(handler):
-        if handler.path.startswith(("/downloader/", "/menu/", "/music-api")):
+        if handler.path.startswith(("/downloader/", "/menu/", "/media-api", "/music-api")):
             handler.server.requests.append(handler.path)
             handler.server.stopping.wait(60)
             return

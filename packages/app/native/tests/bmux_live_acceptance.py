@@ -59,7 +59,7 @@ UPSTREAM = "http://192.168.1.156:8500"
 GET_ROUTES = {
     "/health": set(),
     "/config/profiles": set(),
-    "/music-api": {"offset", "limit"},
+    "/media-api": {"offset", "limit"},
     "/audio-zone/with-session": set(),
     "/session/sessions": set(),
     "/menu/albums": {"offset", "limit", "sort", "source", "sources", "search"},
@@ -865,7 +865,7 @@ class SettingsLoopback(http.server.ThreadingHTTPServer):
             "/health": {"status": "OK"},
             "/config/connection-id": "isolated-" + self.name,
             "/config/profiles": [{"name": "master"}],
-            "/music-api": {"items": [], "offset": 0, "limit": 0, "total": 0},
+            "/media-api": {"items": [], "offset": 0, "limit": 0, "total": 0},
             "/menu/artists": page([]),
             "/session/sessions": page([]),
             "/audio-zone/audio-zones": [],

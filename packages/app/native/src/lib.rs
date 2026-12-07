@@ -498,10 +498,10 @@ impl AppRoutes for Router {
         .with_route_result("/music-api/enable-scan-origin", |req| async move {
             routes::answer(req, routes::music_api_enable_scan_origin_route).await
         })
-        .with_route_result("/music-api/auth", |req| async move {
+        .with_route_result("/media-api/auth", |req| async move {
             routes::answer(req, routes::music_api_auth_route).await
         })
-        .with_route_result("/music-api/settings", |req| async move {
+        .with_route_result("/media-api/settings", |req| async move {
             routes::answer(req, routes::music_api_settings_save_route).await
         })
     }
