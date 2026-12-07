@@ -2030,6 +2030,183 @@ and the `/youtube` state); `MediaApis` holds its `.cached()` wrapper.
   cookie export), and tests the latest yt-dlp beside the pinned one, so a
   failure says whether bumping `nixpkgs-ytdlp` would fix it.
 
+## Seamless Sign-In (Phases 13–17)
+
+Added 2026-12-07. The shipped sign-in is "export a cookies.txt and paste it",
+which is manual, and pasted jars die when the browser rotates them. These
+phases make signing in close to one click and keep the session alive.
+
+### Design Decisions (RESOLVED)
+
+#### S1. TV device sign-in is the primary path ✅
+
+- **Decision**: the settings page leads with "Sign in with your phone": a QR
+  code of the verification URL with the user code prefilled, plus the code in
+  text. Library calls (likes, subscriptions, playlists) use the bearer token.
+  If the `WEB` InnerTube client rejects it, fall back automatically to the
+  `TVHTML5` client for account browse (SmartTube's approach). The working
+  client is remembered per profile.
+- **Limit**: yt-dlp dropped OAuth, so extraction stays anonymous in this mode.
+  The UI says age-restricted playback needs a browser sign-in.
+
+#### S2. Detect existing browser logins ✅
+
+- **Decision**: enumerate the browsers and profiles yt-dlp supports, find the
+  ones with a signed-in youtube.com session (SAPISID and the `__Secure-*PSID`
+  cookies present and unexpired), and offer each as a one-click option
+  ("Use the account you're signed into in Firefox (Default)").
+- **Server-side detection**: the existing browser-cookies path, for a server
+  on the same machine.
+- **Client-side detection**: the native and Tauri desktop apps detect on the
+  user's machine and upload the jar to the server's existing cookies endpoint,
+  so remote servers work too.
+- **Limit**: Chrome on Windows uses app-bound encryption and is reported as
+  "can't be read", not hidden.
+
+#### S3. Embedded sign-in window (Tauri) after a spike ✅
+
+- **Decision**: a spike checks whether Google's sign-in accepts a wry webview
+  (custom user agent) or answers "This browser or app may not be secure". It
+  can be told without an account: submit a non-existent email and see which
+  error comes back. If accepted, a "Sign in with Google" window loads
+  accounts.google.com, waits for youtube.com session cookies, reads them from
+  the webview cookie store, uploads them, and closes. If rejected, record why
+  in this plan and don't ship the window.
+
+#### S4. Keep cookie sessions alive ✅
+
+- **Decision**: persist rotated cookies. That means `Set-Cookie` headers from
+  InnerTube responses and the jar yt-dlp rewrites after each run, written back
+  encrypted.
+- Detect a dead session (signed-out responses, `LOGIN_REQUIRED`, missing
+  SAPISID) and flip the profile to a "needs reconnect" state that the UI shows
+  as a banner and a settings prompt with the one-click options. Never silently
+  fall back to anonymous without telling the user.
+
+#### S5. Login stays optional; advanced options are tucked away ✅
+
+- **Decision**: the sign-in section states that search, browse, and play work
+  without an account, and that signing in adds likes, subscriptions,
+  playlists, and age-restricted videos.
+- Paste/upload cookies, pick a browser by hand, and PO-token settings move
+  behind an "Advanced" disclosure.
+
+## Phase 13: Cookie Keep-Alive and Session Health 🔴 **NOT STARTED**
+
+- [ ] Capture `Set-Cookie` from every InnerTube response made with a cookie
+      jar. Merge it into the stored jar (by name, domain, and path, honoring
+      expiry and deletion) and persist it encrypted, debounced.
+- [ ] yt-dlp runs with a writable per-run copy of the jar. Merge the
+      rewritten jar back after each run.
+- [ ] Session health: `AuthHealth { Ok, NeedsReconnect { reason, since } }`
+      per profile, set by signed-out detection (InnerTube `responseContext`
+      logged-out markers, `LOGIN_REQUIRED` playability, yt-dlp sign-in errors,
+      missing or expired SAPISID). Cleared by a successful signed-in request
+      or a new sign-in.
+- [ ] Expose health in `AuthStatus` and `/youtube/status`, and emit a WS
+      event when it changes
+- [ ] Tests: merge semantics (update, delete, expiry), yt-dlp write-back,
+      each health transition, no cookie values in logs or errors
+
+#### Phase 13 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+
+## Phase 14: TV Sign-In as the Primary Path 🔴 **NOT STARTED**
+
+- [ ] Promote OAuth from experimental to the primary sign-in. Sign-in start
+      returns the verification URL with the user code (`?user_code=` form)
+      for the QR code.
+- [ ] Account browse with the bearer token: try `WEB`; on an auth rejection,
+      use the `TVHTML5` client (context, browse ids, and a parser for its
+      renderer shapes: `tileRenderer` and the like). Capture anonymous
+      TVHTML5 fixtures live, and add the authenticated shape as soon as a
+      signed-in run exists. Remember the working client per profile.
+- [ ] Token refresh failure → `NeedsReconnect` (Phase 13)
+- [ ] An `#[ignore]`d live test that walks the whole device flow when a person
+      approves it (prints the code, waits, then fetches liked videos). This is
+      the manual check for this phase.
+- [ ] Tests: client fallback decision, TV parser fixtures, refresh failure
+      health
+
+#### Phase 14 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] `cargo test -p moosicbox_youtube -p moosicbox_youtube_models`
+- [ ] Manual (needs the user): approve a device code, then liked videos,
+      subscriptions, and playlists sync
+
+## Phase 15: Browser Login Detection 🔴 **NOT STARTED**
+
+- [ ] Detection core in the `moosicbox_youtube` crate behind a `detect`
+      feature: list installed browsers and profiles, export each one's
+      youtube.com cookies (via yt-dlp, or a Rust reader where yt-dlp can't
+      list profiles), and classify each as signed in (with the account name
+      or handle when InnerTube can tell), signed out, or unreadable (with a
+      reason, e.g. Chrome app-bound encryption).
+- [ ] Server: `GET /youtube/auth/detected-browsers` and
+      `POST /youtube/auth/use-browser` (local server only, as today)
+- [ ] Desktop clients (native app, Tauri): detect locally and upload the jar
+      to `POST /youtube/auth/cookies`. The app shows client-side results when
+      the server is remote.
+- [ ] Tests: classification over fixture jars, endpoint behavior, local-only
+      guard, upload path
+
+#### Phase 15 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] `cargo test -p moosicbox_youtube` and the app packages touched
+- [ ] Manual: with a signed-out Firefox profile present, detection lists it
+      as signed out
+
+## Phase 16: Embedded Sign-In Window Spike (Tauri) 🔴 **NOT STARTED**
+
+- [ ] Spike: load accounts.google.com in a wry webview (default and custom
+      user agents), submit a non-existent email, and record whether Google
+      answers "couldn't find your account" (accepted) or "This browser or app
+      may not be secure" (rejected). Record the result here.
+- [ ] If accepted: a Tauri "Sign in with Google" window that waits for the
+      youtube.com session cookies, reads them from the webview cookie store,
+      uploads them to the server, and closes. Use a separate data directory
+      per sign-in, wiped afterwards.
+- [ ] If rejected: record the evidence and mark the remaining items N/A
+
+#### Phase 16 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Spike evidence recorded
+
+## Phase 17: Sign-In UX 🔴 **NOT STARTED**
+
+- [ ] Settings YouTube section, top to bottom:
+    * an "optional" explainer
+    * "Sign in with your phone" (QR code plus code, live status)
+    * detected browser accounts as one-click buttons
+    * "Sign in with Google" window (Tauri, if Phase 16 accepted)
+    * "Advanced" disclosure: paste or upload cookies, pick a browser by hand,
+      PO token, yt-dlp provisioning
+- [ ] Signed-in state shows the account (name or handle and avatar when
+      known), the method, and "Sign out"
+- [ ] `NeedsReconnect` banner in the app shell, linking to the sign-in section
+- [ ] QR rendering: add a workspace QR crate (latest version,
+      `default-features = false`) and render as an image or SVG through
+      hyperchad
+- [ ] Screenshot baselines for each state (signed out, waiting for the phone,
+      detected browsers, signed in, needs reconnect), committed inside the Nix
+      shell
+
+#### Phase 17 Verification Checklist
+
+- [ ] `cargo fmt`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] Screenshot tests pass
+- [ ] Manual (needs the user): sign in by phone; sign in by detected browser
+
 ## Future Work (out of scope)
 
 - Native Rust `StreamExtractor` (InnerTube `player` + rquickjs decipher + PO token)
