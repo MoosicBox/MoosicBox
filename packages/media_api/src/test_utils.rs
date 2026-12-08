@@ -25,7 +25,7 @@ use moosicbox_music_api::{
 use moosicbox_music_models::{Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::VideoApi;
-use moosicbox_video_models::{Channel, Thumbnail, Video, VideoOrId, VideoPlaylist};
+use moosicbox_video_models::{Channel, Thumbnail, Video, VideoOrId, VideoPage, VideoPlaylist};
 
 /// Pages through `items`.
 fn paged<T: Clone + Send + Sync + 'static, E: Send + 'static>(
@@ -407,6 +407,7 @@ pub struct FakeVideoApi {
     videos: Vec<Video>,
     channels: Vec<Channel>,
     playlists: Vec<(VideoPlaylist, Vec<Id>)>,
+    related: Vec<(Id, Vec<Id>)>,
     library: bool,
     auth: Option<ApiAuth>,
     settings: Vec<SourceSetting>,
@@ -430,6 +431,7 @@ impl FakeVideoApi {
             videos: vec![],
             channels: vec![],
             playlists: vec![],
+            related: vec![],
             library: false,
             auth: None,
             settings: vec![],
@@ -476,6 +478,14 @@ impl FakeVideoApi {
     #[must_use]
     pub fn with_playlist(mut self, playlist: VideoPlaylist, items: Vec<Id>) -> Self {
         self.playlists.push((playlist, items));
+        self
+    }
+
+    /// Relates the videos with `related`'s ids, in that order, to the video
+    /// `video_id`: its page shows them.
+    #[must_use]
+    pub fn with_related(mut self, video_id: impl Into<Id>, related: Vec<Id>) -> Self {
+        self.related.push((video_id.into(), related));
         self
     }
 
@@ -571,6 +581,39 @@ impl VideoApi for FakeVideoApi {
 
     async fn video(&self, video_id: &Id) -> Result<Option<Video>, moosicbox_video_api::Error> {
         Ok(self.videos.iter().find(|x| &x.id == video_id).cloned())
+    }
+
+    /// The video alone ([`VideoPage::of`]), its channel's subscribers, and
+    /// the videos related to it ([`FakeVideoApi::with_related`]).
+    async fn video_page(
+        &self,
+        video_id: &Id,
+    ) -> Result<Option<VideoPage>, moosicbox_video_api::Error> {
+        let Some(video) = self.video(video_id).await? else {
+            return Ok(None);
+        };
+        let subscribers = video.channel.as_ref().and_then(|channel| {
+            self.channels
+                .iter()
+                .find(|x| x.id == channel.id)
+                .and_then(|x| x.subscriber_count)
+        });
+        let related = self
+            .related
+            .iter()
+            .find(|(id, _)| id == video_id)
+            .map(|(_, related)| {
+                related
+                    .iter()
+                    .filter_map(|id| self.videos.iter().find(|x| &x.id == id).cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Some(VideoPage {
+            channel_subscriber_count: subscribers,
+            related,
+            ..VideoPage::of(video)
+        }))
     }
 
     async fn videos(

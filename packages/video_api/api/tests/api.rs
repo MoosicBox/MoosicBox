@@ -225,7 +225,7 @@ async fn gets_a_videos_page() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["video"]["videoId"], "v2");
     assert_eq!(body["video"]["title"], "Video v2");
-    // The fake source has no watch page: the video alone.
+    // Nothing is related to it, and its channel has no subscriber count.
     assert_eq!(body["related"], json!([]));
     assert_eq!(body["channelSubscriberCount"], Value::Null);
 
