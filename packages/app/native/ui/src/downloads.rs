@@ -716,10 +716,8 @@ pub fn downloads_page_content(
             background=(DARK_BACKGROUND)
             direction=row
             align-items=center
-            gap=20
         {
-            h1 flex=1 { "Downloads" }
-            anchor href=(DOWNLOADED_VIDEOS_URL) color=#aaa { "Downloaded videos \u{2192}" }
+            h1 { "Downloads" }
         }
         div padding-x=30 padding-y=5 {
             div direction=row gap=5 {
@@ -733,8 +731,9 @@ pub fn downloads_page_content(
                     "History",
                     active_tab == DownloadTab::History,
                 ))
-                @if active_tab == DownloadTab::History && !tasks.is_empty() {
-                    div flex=1 direction=row justify-content=end align-items=center {
+                div flex=1 direction=row justify-content=end align-items=center gap=15 {
+                    anchor href=(DOWNLOADED_VIDEOS_URL) color=#aaa { "Downloaded videos \u{2192}" }
+                    @if active_tab == DownloadTab::History && !tasks.is_empty() {
                         button
                             hx-post="/downloads/clear-history"
                             border-radius=5
