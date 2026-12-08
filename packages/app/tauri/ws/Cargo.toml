@@ -36,6 +36,7 @@ tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
 test-log = { workspace = true }
+tokio    = { workspace = true, features = ["rt-multi-thread"] }
 
 [features]
 default = []

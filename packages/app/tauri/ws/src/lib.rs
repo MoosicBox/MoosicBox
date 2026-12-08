@@ -458,20 +458,12 @@ impl WsClient {
                             }
                         };
 
-                        switchy_async::runtime::Handle::current().spawn_with_name(
-                            "ws: Process WS message",
-                            {
-                                let tx = tx.clone();
-                                let close_token = close_token.clone();
-
-                                async move {
-                                    if let Err(e) = handler(tx.clone(), m).await {
-                                        log::error!("Handler Send Loop error: {e:?}");
-                                        close_token.cancel();
-                                    }
-                                }
-                            },
-                        );
+                        // In the order they arrive: a download that starts and
+                        // fails at once must be heard starting, then failing
+                        if let Err(e) = handler(tx.clone(), m).await {
+                            log::error!("Handler Send Loop error: {e:?}");
+                            close_token.cancel();
+                        }
                     });
 
                     let pinger = switchy_async::runtime::Handle::current().spawn_with_name("ws: pinger", {
@@ -680,6 +672,81 @@ mod tests {
                 result.expect("WebSocket recovery failed");
                 assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
                 assert_eq!(reconnects.load(std::sync::atomic::Ordering::SeqCst), 1);
+            });
+    }
+
+    /// How many messages the ordering test sends.
+    const MESSAGES: usize = 200;
+
+    /// Messages reach the receiver in the order the server sent them, on a
+    /// runtime of many threads (a download's "started" must not arrive
+    /// after its "failed").
+    #[test_log::test]
+    fn test_messages_arrive_in_the_order_they_were_sent() {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                let address = listener.local_addr().unwrap();
+                let server = std::thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut buffer = [0_u8; 4096];
+                    let length = stream.read(&mut buffer).unwrap();
+                    let request = std::str::from_utf8(&buffer[..length]).unwrap();
+                    let key = request
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+                        .expect("Missing WebSocket key");
+                    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(
+                        key.as_bytes(),
+                    );
+                    let mut frames = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    )
+                    .into_bytes();
+                    // Unmasked text frames, as a server sends them
+                    for index in 0..MESSAGES {
+                        let text = index.to_string();
+                        frames.push(0x81);
+                        frames.push(u8::try_from(text.len()).unwrap());
+                        frames.extend_from_slice(text.as_bytes());
+                    }
+                    stream.write_all(&frames).unwrap();
+                    // Held open until the client has read them all
+                    let _ = stream.read(&mut buffer);
+                });
+                let (client, handle) = WsClient::new(format!("ws://{address}"));
+                let (tx, mut rx) = mpsc::unbounded();
+                let task = switchy_async::runtime::Handle::current().spawn_with_name(
+                    "ws order test",
+                    async move {
+                        client
+                            .start(None, None, "master".to_string(), || {}, tx)
+                            .await
+                    },
+                );
+
+                let mut received = vec![];
+                while received.len() < MESSAGES {
+                    let message = switchy_async::time::timeout(
+                        Duration::from_secs(5),
+                        rx.recv_async(),
+                    )
+                    .await
+                    .expect("timed out waiting for a message")
+                    .unwrap();
+                    if let WsMessage::TextMessage(text) = message {
+                        received.push(text.parse::<usize>().unwrap());
+                    }
+                }
+                handle.close();
+                let _ = switchy_async::time::timeout(Duration::from_secs(2), task).await;
+                server.join().unwrap();
+
+                assert_eq!(received, (0..MESSAGES).collect::<Vec<_>>());
             });
     }
 
