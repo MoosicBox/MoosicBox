@@ -1,9 +1,12 @@
 //! The app's video pages and video likes, against a server whose profile has
-//! a fake video source: the channel page (laid out like an artist's) and its
+//! a fake video source: a video's page (its chapters, description and
+//! related videos), the channel page (laid out like an artist's) and its
 //! sections, page by page, the video playlist page (laid out like an
-//! album's) and its later pages, the fetches the play and queue actions use,
-//! liking and unliking a video, adding a source's items to the library,
-//! downloading videos and whole playlists, and what a video plays as.
+//! album's) and its later pages, where each of them links a video, the
+//! fetches the play and queue actions use, the chapters the player learns,
+//! the autoplay switch, liking and unliking a video, adding a source's items
+//! to the library, downloading videos and whole playlists, and what a video
+//! plays as.
 use std::sync::{LazyLock, Mutex};
 
 use actix_web::{HttpResponse, web};
@@ -48,6 +51,14 @@ fn video(number: usize) -> Video {
         ..Video::default()
     }
 }
+
+/// The description of the video `v5`, whose page the tests open.
+const VIDEO_5_DESCRIPTION: &str = "Made with https://www.blender.org/download.
+The best bit is at 2:05, in the chase.
+
+0:00 Opening
+1:30 The chase
+7:00 Credits";
 
 /// More videos than one page holds, so a long playlist is fetched page by
 /// page.
@@ -117,10 +128,17 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
         api_source: tube(),
         ..VideoPlaylist::default()
     };
+    let mut videos = videos;
+    // The video with a page: chapters from its description, a link and a
+    // moment in it, and related videos
+    videos[5].description = Some(VIDEO_5_DESCRIPTION.to_string());
+    videos[5].duration = 600.0;
+    videos[5].view_count = Some(4_321);
     // The playlist holds every video, last first
     let items = videos.iter().rev().map(|video| video.id.clone()).collect();
     let api = FakeVideoApi::new(tube())
         .with_videos(videos)
+        .with_related("v5", vec![id("v6"), id("v7")])
         .with_channels(vec![Channel {
             id: id("chan"),
             title: "The Channel".to_string(),
@@ -331,6 +349,14 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
         );
         assert!(!videos.contains("i.example"), "{videos}");
         assert!(videos.contains("PlayVideos"), "{videos}");
+        // Each card's thumbnail and title open the video's page
+        assert_eq!(
+            videos
+                .matches("\"/videos?videoId=v0&source=VideoPagesTube\"")
+                .count(),
+            2,
+            "{videos}"
+        );
         assert!(
             videos.contains(
                 "/channels/videos?channelId=chan&source=VideoPagesTube&offset=30&limit=30"
@@ -364,6 +390,177 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
         assert!(
             playlists.contains("/video-playlists?playlistId=pl"),
             "{playlists}"
+        );
+    });
+}
+
+#[test]
+fn a_video_page_shows_the_video_its_chapters_description_and_related_videos() {
+    run(|router| async move {
+        let page = get(router, &format!("/videos?videoId=v5&{}", source_query())).await;
+
+        assert!(page.contains("Video number 5"), "{page}");
+        assert!(page.contains("4,321 views · 10:00"), "{page}");
+        // Its channel, with its subscribers, avatar and page
+        assert!(page.contains("2,500 subscribers"), "{page}");
+        assert!(page.contains("/channels?channelId=chan"), "{page}");
+        // A wide thumbnail, from the server only
+        assert!(
+            page.contains("/files/videos/v5/360x202?source=VideoPagesTube"),
+            "{page}"
+        );
+        assert!(!page.contains("i.example"), "{page}");
+        // What can be done with it
+        for action in [
+            "PlayVideos",
+            "QueueVideos",
+            "/download?source=VideoPagesTube&videoId=v5",
+            "/playlists/add?source=VideoPagesTube&videoId=v5",
+            "/video-library?kind=VIDEO&source=VideoPagesTube&id=v5",
+            "/liked-items?type=VIDEO&source=VideoPagesTube&id=v5",
+        ] {
+            assert!(page.contains(action), "{action}: {page}");
+        }
+        // Its description's link and moment
+        assert!(
+            page.contains("href: Some(\"https://www.blender.org/download\")")
+                && page.contains("target: Some(Blank)"),
+            "{page}"
+        );
+        assert!(page.contains("PlayVideoFrom"), "{page}");
+        assert!(page.contains("\\\"start\\\":125.0"), "2:05: {page}");
+        // Its chapters, from its description, each playing from its start
+        for (title, start) in [
+            ("Opening", "0.0"),
+            ("The chase", "90.0"),
+            ("Credits", "420.0"),
+        ] {
+            assert!(page.contains(title), "{title}: {page}");
+            assert!(
+                page.contains(&format!("\\\"start\\\":{start}")),
+                "{start}: {page}"
+            );
+        }
+        // Its related videos, opening their pages, with the autoplay switch
+        for related in ["v6", "v7"] {
+            assert!(
+                page.contains(&format!("/videos?videoId={related}&source=VideoPagesTube")),
+                "{related}: {page}"
+            );
+        }
+        assert!(!page.contains("/videos?videoId=v8&"), "{page}");
+        assert!(
+            page.contains("/settings/autoplay-related?on=true"),
+            "off by default: {page}"
+        );
+    });
+}
+
+#[test]
+fn a_video_page_for_a_video_that_isnt_there_fails() {
+    run(|router| async move {
+        for path in [
+            format!("/videos?videoId=missing&{}", source_query()),
+            format!("/videos?{}", source_query()),
+            "/videos?videoId=v5&source=Nowhere".to_string(),
+        ] {
+            let request = RouteRequest::from_path(&path, Default::default());
+            assert!(
+                router.navigate(request).await.is_err(),
+                "{path} should fail"
+            );
+        }
+    });
+}
+
+#[test]
+fn the_player_learns_a_videos_chapters_from_its_page_once() {
+    run(|router| async move {
+        // A video queued from a list comes without its chapters
+        let bare = |number| {
+            let video = moosicbox_video_models::api::ApiVideo::from(video(number));
+            ApiMediaItem::Video(moosicbox_video_models::api::ApiVideo {
+                description: None,
+                ..video
+            })
+        };
+        let chapters = |items: Vec<ApiMediaItem>| {
+            moosicbox_app_native::videos::with_known_chapters(items)
+                .into_iter()
+                .map(|item| {
+                    item.as_video()
+                        .unwrap()
+                        .chapters
+                        .iter()
+                        .map(|chapter| chapter.title.clone())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Opening its page teaches them
+        let _ = get(router, &format!("/videos?videoId=v5&{}", source_query())).await;
+        assert_eq!(
+            chapters(vec![bare(5), bare(6)]),
+            vec![
+                vec!["Opening".to_string(), "The chase".into(), "Credits".into()],
+                vec![]
+            ]
+        );
+
+        // Playing a video without them fetches its page, once
+        let ApiMediaItem::Video(v9) = bare(9) else {
+            unreachable!()
+        };
+        let requests = video_api_requests(async {
+            assert!(
+                !moosicbox_app_native::videos::load_chapters(&v9).await,
+                "it has none"
+            );
+            assert!(!moosicbox_app_native::videos::load_chapters(&v9).await);
+        })
+        .await;
+        assert_eq!(requests, ["/video-api/video/page"]);
+        let ApiMediaItem::Video(v5) = bare(5) else {
+            unreachable!()
+        };
+        let requests = video_api_requests(async {
+            assert!(
+                !moosicbox_app_native::videos::load_chapters(&v5).await,
+                "known"
+            );
+        })
+        .await;
+        assert_eq!(requests, Vec::<String>::new());
+    });
+}
+
+#[test]
+fn the_autoplay_switch_turns_playing_related_videos_on_and_off() {
+    run(|router| async move {
+        let switch = |on: bool| format!("/settings/autoplay-related?on={on}");
+        let off = get(router, "/settings/autoplay-related").await;
+        assert!(off.contains(&switch(true)), "off by default: {off}");
+
+        let on = navigate(router, switchy::http::models::Method::Post, &switch(true)).await;
+        assert!(on.contains(&switch(false)) && on.contains("\"On\""), "{on}");
+        let page = get(router, &format!("/videos?videoId=v5&{}", source_query())).await;
+        assert!(page.contains(&switch(false)), "the page knows: {page}");
+        let settings = get(router, "/settings/app").await;
+        assert!(settings.contains(&switch(false)), "{settings}");
+
+        let off = navigate(router, switchy::http::models::Method::Post, &switch(false)).await;
+        assert!(
+            off.contains(&switch(true)) && off.contains("\"Off\""),
+            "{off}"
+        );
+
+        let mut request =
+            RouteRequest::from_path("/settings/autoplay-related?on=maybe", Default::default());
+        request.method = switchy::http::models::Method::Post;
+        assert!(
+            router.navigate(request).await.is_err(),
+            "neither on nor off"
         );
     });
 }
@@ -404,6 +601,12 @@ fn a_video_playlist_page_is_laid_out_like_an_albums_a_page_at_a_time() {
         assert!(page.contains("Video number 30"), "{page}");
         assert!(!page.contains("Video number 29\""), "{page}");
         assert!(page.contains("PlayVideoPlaylist"), "{page}");
+        // A row's thumbnail and title open the video's page, its channel the
+        // channel's
+        assert!(
+            page.contains("\"/videos?videoId=v129&source=VideoPagesTube\""),
+            "{page}"
+        );
         assert!(
             page.contains(
                 "/video-playlists/videos?playlistId=pl&source=VideoPagesTube&offset=100&limit=100"

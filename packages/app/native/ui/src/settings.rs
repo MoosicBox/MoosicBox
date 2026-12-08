@@ -380,11 +380,13 @@ pub fn reload_server_sections() -> Containers {
 pub const APP_SETTINGS_ID: &str = "settings-app-section";
 
 /// Renders the settings for the app itself. `close_to_tray` is `None`
-/// where there's no system tray.
+/// where there's no system tray. `autoplay_related` is whether related
+/// videos play when the queue ends on a video.
 #[must_use]
 pub fn app_settings_content(
     close_to_tray: Option<bool>,
     show_all_audio_outputs: bool,
+    autoplay_related: bool,
 ) -> Containers {
     container! {
         div id=(APP_SETTINGS_ID) gap=10 {
@@ -403,6 +405,7 @@ pub fn app_settings_content(
                 "showAllAudioOutputs",
                 show_all_audio_outputs,
             ))
+            (crate::video_page::autoplay_related_switch(autoplay_related))
         }
     }
 }

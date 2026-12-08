@@ -35,6 +35,7 @@ use moosicbox_config::AppType;
 use moosicbox_music_models::ApiSource;
 
 pub mod actions;
+mod autoplay;
 mod backups;
 mod devices;
 mod downloads;
@@ -178,7 +179,7 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
             position: session.position.unwrap_or(0),
             seek: session.seek.unwrap_or(0.0),
             volume: session.volume.unwrap_or(1.0),
-            items: session.playlist.items.clone(),
+            items: videos::with_known_chapters(session.playlist.items.clone()),
             repeat: session.repeat,
             shuffle: session.shuffle.is_on(),
             buffering: buffering.contains(&session.session_id),
@@ -279,6 +280,9 @@ impl AppRoutes for Router {
         .with_route_result("/liked-items", |req| async move {
             routes::answer(req, playlists::liked_items_route).await
         })
+        .with_route_result("/videos", |req| async move {
+            routes::answer(req, videos::video_route).await
+        })
         .with_route_result("/channels", |req| async move {
             routes::answer(req, videos::channel_route).await
         })
@@ -358,6 +362,10 @@ impl AppRoutes for Router {
         .with_route_result("/playing-on", |req| async {
             routes::answer(req, routes::playing_on_route).await
         })
+        .with_route_result(
+            moosicbox_app_native_ui::video_page::AUTOPLAY_RELATED_URL,
+            |req| async { routes::answer(req, routes::autoplay_related_route).await },
+        )
         .with_route_result("/audio-zones/edit-players", |req| async {
             routes::answer(req, routes::edit_zone_players_route).await
         })

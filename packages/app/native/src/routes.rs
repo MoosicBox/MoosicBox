@@ -3854,12 +3854,50 @@ pub async fn settings_app_route(req: RouteRequest) -> Result<Content, RouteError
         None
     };
     let show_all_audio_outputs = STATE.show_all_audio_outputs().await?;
+    let autoplay_related = STATE.autoplay_related().await?;
 
     Ok(Content::builder()
         .with_fragments(moosicbox_app_native_ui::settings::app_settings_content(
             close_to_tray,
             show_all_audio_outputs,
+            autoplay_related,
         ))
+        .build())
+}
+
+/// Handles the switch that plays related videos when the queue ends on a
+/// video: shows it, and with a `POST` turns it `on` (`true`) or off
+/// (`false`), answering with the switch in place of any on the page. Turned
+/// on, it follows the current session at once.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the method is not GET or POST
+/// * [`RouteError::MissingQueryParam`] if a POST says neither on nor off
+/// * [`RouteError::AppState`] if the setting can't be read or saved
+pub async fn autoplay_related_route(req: RouteRequest) -> Result<Content, RouteError> {
+    match req.method {
+        Method::Get => {}
+        Method::Post => {
+            let on = match req.query.get("on").map(String::as_str) {
+                Some("true") => true,
+                Some("false") => false,
+                _ => return Err(RouteError::MissingQueryParam("on")),
+            };
+            STATE.set_autoplay_related(on).await?;
+            if on {
+                crate::autoplay::follow_current_session().await;
+            }
+        }
+        _ => return Err(RouteError::UnsupportedMethod),
+    }
+
+    Ok(Content::builder()
+        .with_fragments(
+            moosicbox_app_native_ui::video_page::autoplay_related_switch(
+                STATE.autoplay_related().await?,
+            ),
+        )
         .build())
 }
 

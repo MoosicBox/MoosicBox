@@ -289,6 +289,31 @@ pub fn tracks_summary(count: usize, duration: f64) -> String {
     }
 }
 
+/// Formats `count` with its thousands grouped, like "1,234,567".
+#[must_use]
+pub fn format_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// Counts `count` things named `singular` (or `plural`), like "1 view" or
+/// "1,234 views".
+#[must_use]
+pub fn counted(count: u64, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{} {plural}", format_count(count))
+    }
+}
+
 /// Formats a date string into a specific format.
 ///
 /// Returns "n/a" if the date string cannot be parsed.
@@ -328,6 +353,17 @@ pub fn classify_name<T: AsRef<str>>(class: T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn counts_group_their_thousands_and_name_one_or_more() {
+        assert_eq!(format_count(0), "0");
+        assert_eq!(format_count(999), "999");
+        assert_eq!(format_count(1_000), "1,000");
+        assert_eq!(format_count(1_234_567), "1,234,567");
+        assert_eq!(counted(1, "view", "views"), "1 view");
+        assert_eq!(counted(0, "view", "views"), "0 views");
+        assert_eq!(counted(12_345, "like", "likes"), "12,345 likes");
+    }
 
     #[test_log::test]
     fn test_local_version_without_a_format_shows_its_quality() {

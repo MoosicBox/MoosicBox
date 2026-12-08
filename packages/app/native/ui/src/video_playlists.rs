@@ -230,7 +230,7 @@ fn video_row(
                 }
             }
             td padding-x=10 min-height=50 {
-                div direction=row gap=10 align-items=center {
+                anchor href=(media::video_url(video)) direction=row gap=10 align-items=center {
                     div width=(ROW_THUMBNAIL_SIZE) height=(ROW_THUMBNAIL_SIZE) {
                         (media::artwork_img(host, video, ROW_THUMBNAIL_SIZE))
                     }

@@ -85,20 +85,9 @@ fn loaded_section(url: &str) -> Containers {
 }
 
 /// Describes how many subscribers a channel has, like "1,234 subscribers".
-fn subscribers(count: u64) -> String {
-    let digits = count.to_string();
-    let mut grouped = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    if count == 1 {
-        "1 subscriber".to_string()
-    } else {
-        format!("{grouped} subscribers")
-    }
+#[must_use]
+pub fn subscribers(count: u64) -> String {
+    crate::formatting::counted(count, "subscriber", "subscribers")
 }
 
 /// Renders a channel's page content: its avatar, name, handle and
@@ -247,10 +236,14 @@ pub fn channel_playlists(
     })
 }
 
-/// Renders a video's card: its thumbnail, with buttons that play it or open
-/// its menu, then its title, when it was published and how long it is.
+/// Renders a video's card: its thumbnail and title, then when it was
+/// published and how long it is.
+///
+/// The thumbnail and the title open the video's page, and buttons over the
+/// thumbnail while it's hovered play it or open its menu.
 #[must_use]
 pub fn video_card(host: &str, video: &ApiVideo) -> Containers {
+    let url = media::video_url(video);
     let cover = crate::cover_with_controls(
         CARD_SIZE,
         &media::artwork_img(host, video, CARD_SIZE),
@@ -263,9 +256,9 @@ pub fn video_card(host: &str, video: &ApiVideo) -> Containers {
 
     container! {
         div width=(CARD_SIZE) gap=5 fx-context-menu=(menus::show_video_menu(video)) {
-            (cover)
+            anchor href=(url) width=(CARD_SIZE) { (cover) }
             div align-items=center text-align=center white-space=(hyperchad::transformer::models::WhiteSpace::Normal) text-overflow=ellipsis {
-                div { (video.title) }
+                anchor href=(url) { (video.title) }
                 div color=#aaa {
                     @if let Some(published) = published {
                         (published) " · "

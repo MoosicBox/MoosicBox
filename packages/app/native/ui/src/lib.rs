@@ -37,6 +37,7 @@ pub mod signal_path;
 pub mod spectrum;
 pub mod state;
 pub mod video_library;
+pub mod video_page;
 pub mod video_playlists;
 #[cfg(feature = "youtube")]
 pub mod youtube;
@@ -249,6 +250,15 @@ pub enum Action {
         /// The videos.
         videos: ActionVideos,
     },
+    /// Plays a video from `start` seconds in, like a chapter or a moment
+    /// its description names: seeks there when it's the video playing,
+    /// else plays `videos` (it first) from there.
+    PlayVideoFrom {
+        /// The video, first.
+        videos: ActionVideos,
+        /// Where to start, in seconds from the video's start.
+        start: f64,
+    },
     /// Adds videos to the queue, right after the current item when `next`.
     QueueVideos {
         /// The videos.
@@ -450,6 +460,22 @@ impl ActionVideos {
         Self::Ids {
             video_ids,
             api_source,
+        }
+    }
+
+    /// Which video is first, if there are any.
+    #[must_use]
+    pub fn first(&self) -> Option<moosicbox_media_models::MediaRef> {
+        match self {
+            Self::Videos { videos } => videos
+                .first()
+                .map(moosicbox_media_models::Playable::media_ref),
+            Self::Ids {
+                video_ids,
+                api_source,
+            } => video_ids
+                .first()
+                .map(|id| moosicbox_media_models::MediaRef::video(id.clone(), api_source)),
         }
     }
 }
@@ -1092,14 +1118,37 @@ fn player_current_item_from_state(state: &State, size: u16) -> Containers {
     }
 }
 
+/// The most characters of a chapter's title the progress line shows, so it
+/// stays on one line under the player's controls.
+const MAX_CHAPTER_CHARS: usize = 40;
+
+/// `text` cut to at most `max` characters, ending in "…" when it's cut.
+#[must_use]
+pub fn shortened(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept = text.chars().take(max.saturating_sub(1)).collect::<String>();
+    format!("{}…", kept.trim_end())
+}
+
 /// Renders the current playback progress indicator.
 ///
-/// Displays the current seek position and total duration in a formatted time
-/// display, and says so while the track is `loading`.
-fn player_current_progress(progress: f64, duration: f64, loading: bool) -> Containers {
+/// Displays the current seek position and `item`'s duration in a formatted
+/// time display, the chapter a video is in, and says so while the item is
+/// `loading`.
+fn player_current_progress(progress: f64, item: &ApiMediaItem, loading: bool) -> Containers {
+    let chapter = item
+        .as_video()
+        .and_then(|video| video.chapter_at(progress))
+        .map(|chapter| shortened(&chapter.title, MAX_CHAPTER_CHARS));
+
     container! {
         div #player-current-progress {
-            (progress.into_formatted()) " / " (duration.into_formatted())
+            (progress.into_formatted()) " / " (item.duration().into_formatted())
+            @if let Some(chapter) = chapter {
+                span #player-current-chapter color=#ccc { " · " (chapter) }
+            }
             @if loading {
                 span color=#aaa { " · Loading…" }
             }
@@ -1109,14 +1158,14 @@ fn player_current_progress(progress: f64, duration: f64, loading: bool) -> Conta
 
 /// Renders the current playback progress from application state.
 ///
-/// Extracts the current seek position and the current item's duration from
-/// state and displays them.
+/// Extracts the current seek position and the current item from state and
+/// displays them.
 #[must_use]
 pub fn player_current_progress_from_state(state: &State) -> Containers {
     if let Some(playback) = &state.player.playback
         && let Some(item) = playback.current_item()
     {
-        return player_current_progress(playback.seek, item.duration(), is_loading(state));
+        return player_current_progress(playback.seek, item, is_loading(state));
     }
 
     container! {
@@ -1158,19 +1207,25 @@ pub fn session_updated(
         partials.extend(player_play_button(playing));
     }
     if update.seek.is_some() || update.playing.is_some() || update.buffering.is_some() {
-        let item = session
-            .playlist
-            .items
-            .get(usize::from(session.position.unwrap_or(0)));
+        // The state's item, which knows a video's chapters even when the
+        // queue doesn't
+        let item = state
+            .player
+            .playback
+            .as_ref()
+            .filter(|playback| playback.session_id == session.session_id)
+            .and_then(state::PlaybackState::current_item)
+            .or_else(|| {
+                session
+                    .playlist
+                    .items
+                    .get(usize::from(session.position.unwrap_or(0)))
+            });
 
         if let Some(item) = item {
             log::debug!("session_updated: rendering current progress");
             let seek = update.seek.or(session.seek).unwrap_or_default();
-            partials.extend(player_current_progress(
-                seek,
-                item.duration(),
-                is_loading(state),
-            ));
+            partials.extend(player_current_progress(seek, item, is_loading(state)));
         }
     }
     if let Some(repeat) = update.repeat {
@@ -1615,28 +1670,46 @@ const COVER_DENSITIES: [f32; 2] = [1.0, 2.0];
 /// the default artwork shows on its own.
 #[must_use]
 pub fn cover_img(size: u16, url: Option<impl Fn(u16) -> String>) -> Containers {
+    image_box(size, size, url.map(|url| move |pixels, _| url(pixels)))
+}
+
+/// Renders lazily loaded artwork filling a `width` x `height` box, like a
+/// video's wide thumbnail (see [`cover_img`] for a square one).
+///
+/// `url` gives the art's URL at a pixel width and height (in the box's
+/// proportions), so each screen loads the art at its own pixel density.
+/// The default album artwork shows until the art loads, in its place if it
+/// fails to, and on its own without a `url`.
+#[must_use]
+pub fn image_box(width: u16, height: u16, url: Option<impl Fn(u16, u16) -> String>) -> Containers {
     let placeholder = public_img!("album.svg");
     let Some(url) = url else {
         return container! {
-            image loading=(ImageLoading::Lazy) src=(placeholder) width=(size) height=(size);
+            image loading=(ImageLoading::Lazy) src=(placeholder) width=(width) height=(height);
         };
+    };
+    // The height for a pixel width, keeping the box's proportions
+    let sized = move |pixels: u32| {
+        let pixel_height = u64::from(pixels) * u64::from(height) / u64::from(width.max(1));
+        url(
+            u16::try_from(pixels).unwrap_or(u16::MAX),
+            u16::try_from(pixel_height).unwrap_or(u16::MAX),
+        )
     };
     // Renderers that don't read srcset load this, a little larger than the
     // box so it stays sharp on denser screens
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    let fallback_size = (f64::from(size) * 1.33).round() as u16;
-    let source_set = SourceSet::densities(u32::from(size), COVER_DENSITIES, |pixels| {
-        url(u16::try_from(pixels).unwrap_or(u16::MAX))
-    });
+    let fallback_width = (f64::from(width) * 1.33).round() as u32;
+    let source_set = SourceSet::densities(u32::from(width), COVER_DENSITIES, &sized);
 
     container! {
         image
             loading=(ImageLoading::Lazy)
-            src=(url(fallback_size))
+            src=(sized(fallback_width))
             srcset=(source_set)
             placeholder=(placeholder)
-            width=(size)
-            height=(size);
+            width=(width)
+            height=(height);
     }
 }
 
@@ -1650,19 +1723,34 @@ pub fn cover_with_controls(
     play: Action,
     more: Action,
 ) -> Containers {
-    let button_size = size / 4;
+    artwork_with_controls(size, size, cover, play, more)
+}
+
+/// Renders `artwork` filling a `width` x `height` box (an album's square
+/// cover, a video's wide thumbnail), with buttons over it while hovered: one
+/// that runs `play`, and one that runs `more`, which opens a menu.
+#[must_use]
+pub fn artwork_with_controls(
+    width: u16,
+    height: u16,
+    artwork: &Containers,
+    play: Action,
+    more: Action,
+) -> Containers {
+    let side = width.min(height);
+    let button_size = side / 4;
 
     container! {
         div
-            width=(size)
-            height=(size)
+            width=(width)
+            height=(height)
             position=relative
             fx-hover=fx { show_last_child() }
         {
-            (cover)
+            (artwork)
             div
-                width=(size)
-                height=(size)
+                width=(width)
+                height=(height)
                 position=absolute
                 visibility=hidden
             {
@@ -1679,7 +1767,7 @@ pub fn cover_with_controls(
                     border-radius=(button_size)
                     fx-click=(play)
                 {
-                    @let icon_size = size / 10;
+                    @let icon_size = side / 10;
                     image
                         width=(icon_size)
                         height=(icon_size)
@@ -1698,7 +1786,7 @@ pub fn cover_with_controls(
                     border-radius=(button_size)
                     fx-click=(more)
                 {
-                    @let icon_size = size / 7;
+                    @let icon_size = side / 7;
                     image
                         width=(icon_size)
                         height=(icon_size)
@@ -2310,6 +2398,117 @@ mod tests {
         assert!(!html.contains("i.example"), "{html}");
     }
 
+    /// A state playing `item` alone at `seek` seconds, in session 1.
+    fn playing(item: ApiMediaItem, seek: f64) -> State {
+        State {
+            player: state::PlayerState {
+                playback: Some(state::PlaybackState {
+                    session_id: 1,
+                    playing: true,
+                    position: 0,
+                    seek,
+                    volume: 1.0,
+                    items: vec![item],
+                    repeat: RepeatMode::Off,
+                    shuffle: false,
+                    buffering: false,
+                }),
+            },
+            ..State::default()
+        }
+    }
+
+    fn chaptered_video() -> moosicbox_video_models::api::ApiVideo {
+        moosicbox_video_models::api::ApiVideo {
+            video_id: Id::String("v1".into()),
+            title: "A Video".into(),
+            duration: 600.0,
+            chapters: vec![
+                moosicbox_video_models::Chapter::new("Intro", 0.0),
+                moosicbox_video_models::Chapter::new("The middle", 120.0),
+            ],
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..Default::default()
+        }
+    }
+
+    fn markup(containers: &Containers) -> String {
+        containers.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_progress_line_names_a_videos_current_chapter() {
+        let at = |seek| {
+            markup(&player_current_progress_from_state(&playing(
+                chaptered_video().into(),
+                seek,
+            )))
+        };
+        assert!(at(30.0).contains("Intro"), "{}", at(30.0));
+        assert!(at(130.0).contains("The middle"), "{}", at(130.0));
+        assert!(at(130.0).contains("2:10 / 10:00"), "{}", at(130.0));
+        assert!(at(130.0).contains("player-current-chapter"));
+
+        // Without chapters, or for a track, just the times
+        let plain = moosicbox_video_models::api::ApiVideo {
+            chapters: vec![],
+            ..chaptered_video()
+        };
+        let html = markup(&player_current_progress_from_state(&playing(
+            plain.into(),
+            130.0,
+        )));
+        assert!(!html.contains("player-current-chapter"), "{html}");
+        let html = markup(&player_current_progress_from_state(&playing(
+            moosicbox_music_models::api::ApiTrack {
+                duration: 200.0,
+                ..Default::default()
+            }
+            .into(),
+            10.0,
+        )));
+        assert!(html.contains("0:10 / 3:20"), "{html}");
+        assert!(!html.contains("player-current-chapter"), "{html}");
+    }
+
+    #[test]
+    fn a_seek_updates_the_chapter_from_the_states_item() {
+        // The session's queue doesn't know the video's chapters; the state does
+        let bare = moosicbox_video_models::api::ApiVideo {
+            chapters: vec![],
+            ..chaptered_video()
+        };
+        let session = ApiSession {
+            session_id: 1,
+            position: Some(0),
+            seek: Some(125.0),
+            playlist: moosicbox_session_models::ApiSessionPlaylist {
+                session_playlist_id: 1,
+                items: vec![bare.into()],
+            },
+            ..Default::default()
+        };
+        let update = ApiUpdateSession {
+            session_id: 1,
+            seek: Some(125.0),
+            ..Default::default()
+        };
+        let html = markup(&session_updated(
+            &playing(chaptered_video().into(), 125.0),
+            &update,
+            &session,
+        ));
+        assert!(html.contains("The middle"), "{html}");
+    }
+
+    #[test]
+    fn long_text_is_shortened_with_an_ellipsis() {
+        assert_eq!(shortened("Intro", 40), "Intro");
+        assert_eq!(shortened("abcdefgh", 5), "abcd…");
+        assert_eq!(shortened("abc defgh", 5), "abc…");
+        assert_eq!(shortened("ééééé", 5), "ééééé");
+    }
+
     #[test]
     fn shared_ui_has_no_backend_specific_configuration() {
         // Keep presentation decisions out of this package, including Cargo
@@ -2363,6 +2562,54 @@ mod tests {
 
     mod action_serialization_tests {
         use super::*;
+
+        #[test_log::test]
+        fn test_play_video_from_roundtrip() {
+            let action = Action::PlayVideoFrom {
+                videos: ActionVideos::ids(vec![Id::String("v1".into())], ApiSource::library()),
+                start: 83.0,
+            };
+            let parsed = Action::try_from(action.to_string().as_str()).unwrap();
+            let Action::PlayVideoFrom { videos, start } = parsed else {
+                panic!("not PlayVideoFrom: {parsed:?}");
+            };
+            assert!((start - 83.0).abs() < f64::EPSILON);
+            assert_eq!(
+                videos,
+                ActionVideos::ids(vec![Id::String("v1".into())], ApiSource::library())
+            );
+        }
+
+        #[test_log::test]
+        fn action_videos_name_their_first_video() {
+            let ids = ActionVideos::ids(
+                vec![Id::String("a".into()), Id::String("b".into())],
+                ApiSource::library(),
+            );
+            assert_eq!(
+                ids.first(),
+                Some(moosicbox_media_models::MediaRef::video(
+                    Id::String("a".into()),
+                    ApiSource::library()
+                ))
+            );
+            let video = moosicbox_video_models::api::ApiVideo {
+                video_id: Id::String("c".into()),
+                api_source: ApiSource::library(),
+                ..Default::default()
+            };
+            assert_eq!(
+                ActionVideos::from(&video).first(),
+                Some(moosicbox_media_models::MediaRef::video(
+                    Id::String("c".into()),
+                    ApiSource::library()
+                ))
+            );
+            assert_eq!(
+                ActionVideos::ids(vec![], ApiSource::library()).first(),
+                None
+            );
+        }
 
         #[test_log::test]
         fn test_toggle_playback_roundtrip() {

@@ -1,8 +1,20 @@
 //! Videos, channels and video playlists from the server's video sources.
 //!
 //! They live on the server (`/video-api/...`): these functions fetch them for
-//! the pages and actions that need them, and these routes render the channel
-//! and video playlist pages, which are laid out like artist and album pages.
+//! the pages and actions that need them, and these routes render the video,
+//! channel and video playlist pages, which are laid out like album, artist
+//! and album pages.
+//!
+//! A video's chapters come with its page, not with the lists it's played
+//! from, so the app remembers the chapters of the videos whose pages it
+//! fetched ([`remember_chapters`]), and fetches the page of a video that
+//! starts playing without them ([`load_chapters`]): the player shows the
+//! chapter it's in either way ([`with_known_chapters`]).
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{LazyLock, Mutex, PoisonError},
+};
 
 use hyperchad::{
     renderer::{Content, View},
@@ -13,12 +25,15 @@ use moosicbox_app_native_ui::{
     formatting::format_stream_quality,
     media,
     video_library::{VideoLibraryKind, video_library_button},
-    video_playlists,
+    video_page, video_playlists,
 };
-use moosicbox_media_models::{ApiMediaItem, StreamFormat};
+use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable as _, StreamFormat};
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
-use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
+use moosicbox_video_models::{
+    Chapter,
+    api::{ApiChannel, ApiVideo, ApiVideoPage, ApiVideoPlaylist},
+};
 use switchy::http::models::Method;
 
 use crate::{
@@ -109,6 +124,122 @@ pub async fn fetch_video(source: &ApiSource, id: &Id) -> Result<ApiVideo, RouteE
             .query_param("apiSource", source.as_ref()),
     )
     .await
+}
+
+/// Fetches what the page of the video with `id` from `source` shows.
+///
+/// That's the video in full (with its chapters), its channel's subscriber
+/// count, and related videos. Its chapters are remembered
+/// ([`remember_chapters`]).
+///
+/// # Errors
+///
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response, such
+///   as when there's no such video
+pub async fn fetch_video_page(source: &ApiSource, id: &Id) -> Result<ApiVideoPage, RouteError> {
+    let host = server_host().await?;
+    let page: ApiVideoPage = server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/video/page"))
+            .query_param("videoId", &id.to_string())
+            .query_param("apiSource", source.as_ref()),
+    )
+    .await?;
+    remember_chapters(&page.video);
+    Ok(page)
+}
+
+/// The most videos whose chapters are remembered: the oldest is forgotten
+/// first.
+const REMEMBERED_CHAPTERS: usize = 256;
+
+/// The chapters of the videos whose pages were fetched, oldest first
+/// (empty for a video without any).
+#[derive(Default)]
+struct KnownChapters {
+    chapters: BTreeMap<MediaRef, Vec<Chapter>>,
+    order: VecDeque<MediaRef>,
+}
+
+impl KnownChapters {
+    /// Remembers `chapters` as `video`'s, forgetting the oldest video's
+    /// when there are too many.
+    fn insert(&mut self, video: MediaRef, chapters: Vec<Chapter>) {
+        if self.chapters.insert(video.clone(), chapters).is_none() {
+            self.order.push_back(video);
+        }
+        while self.order.len() > REMEMBERED_CHAPTERS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.chapters.remove(&oldest);
+            }
+        }
+    }
+}
+
+static KNOWN_CHAPTERS: LazyLock<Mutex<KnownChapters>> = LazyLock::new(Mutex::default);
+
+/// Remembers `video`'s chapters (none, when it has none), so the player
+/// shows the chapter it's in however it was queued.
+pub fn remember_chapters(video: &ApiVideo) {
+    KNOWN_CHAPTERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(video.media_ref(), video.chapters.clone());
+}
+
+/// Whether `video`'s chapters are known: it has some, or its page was
+/// fetched (or is being fetched).
+fn chapters_known(video: &ApiVideo) -> bool {
+    !video.chapters.is_empty()
+        || KNOWN_CHAPTERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .chapters
+            .contains_key(&video.media_ref())
+}
+
+/// `items` with the chapters remembered for the videos that came without
+/// theirs.
+#[must_use]
+pub fn with_known_chapters(mut items: Vec<ApiMediaItem>) -> Vec<ApiMediaItem> {
+    let known = KNOWN_CHAPTERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for item in &mut items {
+        if let ApiMediaItem::Video(video) = item
+            && video.chapters.is_empty()
+            && let Some(chapters) = known.chapters.get(&video.media_ref())
+        {
+            video.chapters.clone_from(chapters);
+        }
+    }
+    items
+}
+
+/// Fetches the chapters of `video`, playing without them, once: from its
+/// page. Answers whether it has some (the player then shows them).
+pub async fn load_chapters(video: &ApiVideo) -> bool {
+    if chapters_known(video) {
+        return false;
+    }
+    // Known as none while it's fetched, so it's fetched once
+    KNOWN_CHAPTERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(video.media_ref(), vec![]);
+    match fetch_video_page(&video.api_source, &video.video_id).await {
+        Ok(page) => !page.video.chapters.is_empty(),
+        Err(e) => {
+            log::debug!(
+                "load_chapters: no page for {} video {}: {e:?}",
+                video.api_source,
+                video.video_id
+            );
+            false
+        }
+    }
 }
 
 /// Fetches the channel with `id` from `source`.
@@ -279,6 +410,45 @@ async fn fetch_video_playlist_page(
             .query_param("limit", &limit.to_string()),
     )
     .await
+}
+
+/// Handles a video's page: the video `videoId` from `source`, with its
+/// chapters and the videos related to it.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `videoId` or `source` is missing
+/// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::ParseInt`] if `videoId` isn't a library id
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response, such
+///   as when there's no such video
+pub async fn video_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let host = server_host().await?;
+    let source = source_param(&req)?;
+    let id = Id::try_from_str(param(&req, "videoId")?, &source)?;
+    let page = fetch_video_page(&source, &id).await?;
+    let liked = liked_items("video_route").await.contains(&page.video);
+    let autoplay_related = STATE.autoplay_related().await.unwrap_or_else(|e| {
+        log::warn!("video_route: couldn't read the autoplay setting: {e:?}");
+        false
+    });
+
+    Ok(titled(
+        video_page::video_page(
+            &convert_state(&STATE).await,
+            &host,
+            &page,
+            liked,
+            autoplay_related,
+        ),
+        &page.video.title,
+    ))
 }
 
 /// Handles a channel's page: the channel `channelId` from `source`.

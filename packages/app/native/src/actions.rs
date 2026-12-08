@@ -10,11 +10,13 @@ use hyperchad::{
     renderer::View,
     template::Containers,
 };
-use moosicbox_app_native_ui::{Action, DialogChoice, TrackList, confirm_dialog, menus};
+use moosicbox_app_native_ui::{
+    Action, ActionVideos, DialogChoice, TrackList, confirm_dialog, menus,
+};
 use moosicbox_app_state::AppStateError;
 use moosicbox_app_state::REMOTE_MEDIA_APIS;
 use moosicbox_library_models::HiddenKind;
-use moosicbox_media_models::{ApiMediaItem, Playable};
+use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable};
 use moosicbox_music_models::api::{ApiAlbum, ApiArtist, ApiTrack};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
@@ -127,7 +129,7 @@ pub async fn handle_action(action: Action, value: Option<Value>) -> Result<(), A
 
 /// Runs an action, without reporting failures to the user.
 #[allow(clippy::too_many_lines)]
-async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
+pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppStateError> {
     log::debug!("handle_action: action={action:?} value={value:?}");
 
     // A queue or playlist track dropped onto another moves there; the event
@@ -303,6 +305,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
         | Action::PlayAlbumStartingAtTrackId { .. }
         | Action::PlayTracks { .. }
         | Action::PlayVideos { .. }
+        | Action::PlayVideoFrom { .. }
         | Action::QueueVideos { .. }
         | Action::PlayChannel { .. }
         | Action::QueueChannel { .. }
@@ -819,7 +822,26 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     let videos = crate::videos::action_videos(videos)
                         .await
                         .map_err(route_error)?;
-                    play_items(base, session, crate::videos::items(videos), 0).await
+                    play_items(base, session, crate::videos::items(videos), 0, 0.0).await
+                }
+                Action::PlayVideoFrom { videos, start } => {
+                    match play_from(&session, videos, *start) {
+                        PlayFrom::Seek { resume, seek } => {
+                            log::debug!("handle_action: PlayVideoFrom: seeking to {seek}");
+                            send(UpdateSession {
+                                play: resume.then_some(true),
+                                seek: Some(seek),
+                                ..base
+                            })
+                            .await
+                        }
+                        PlayFrom::Play { seek } => {
+                            let videos = crate::videos::action_videos(videos)
+                                .await
+                                .map_err(route_error)?;
+                            play_items(base, session, crate::videos::items(videos), 0, seek).await
+                        }
+                    }
                 }
                 Action::QueueVideos { videos, next } => {
                     let videos = crate::videos::action_videos(videos)
@@ -840,7 +862,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                     if *shuffle {
                         items.shuffle(&mut switchy::random::rng());
                     }
-                    play_items(base, session, items, 0).await
+                    play_items(base, session, items, 0, 0.0).await
                 }
                 Action::QueueChannel {
                     channel_id,
@@ -864,7 +886,7 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
                             .await
                             .map_err(route_error)?,
                     );
-                    play_items(base, session, items, *position).await
+                    play_items(base, session, items, *position, 0.0).await
                 }
                 Action::QueueVideoPlaylist {
                     playlist_id,
@@ -918,13 +940,61 @@ fn route_error(error: crate::routes::RouteError) -> AppStateError {
     AppStateError::unknown(error.to_string())
 }
 
+/// The item the session is playing, if any.
+fn current_media(session: &moosicbox_session_models::ApiSession) -> Option<MediaRef> {
+    session
+        .playlist
+        .items
+        .get(usize::from(session.position?))
+        .map(ApiMediaItem::media_ref)
+}
+
+/// How playing a video from a moment goes ([`Action::PlayVideoFrom`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlayFrom {
+    /// It's the video playing: it moves to `seek` seconds in, and plays
+    /// again when it was paused (`resume`).
+    Seek {
+        /// Whether it was paused.
+        resume: bool,
+        /// Where it moves to.
+        seek: f64,
+    },
+    /// The videos replace the queue, the first playing from `seek` seconds
+    /// in.
+    Play {
+        /// Where the first starts.
+        seek: f64,
+    },
+}
+
+/// How `session` plays the first of `videos` from `start` seconds in (a
+/// moment before its start is its start).
+fn play_from(
+    session: &moosicbox_session_models::ApiSession,
+    videos: &ActionVideos,
+    start: f64,
+) -> PlayFrom {
+    let seek = start.max(0.0);
+    let current = current_media(session);
+    if current.is_some() && videos.first() == current {
+        PlayFrom::Seek {
+            resume: !session.playing,
+            seek,
+        }
+    } else {
+        PlayFrom::Play { seek }
+    }
+}
+
 /// Replaces the session's queue with `items` and plays them from the item at
-/// `position`. Nothing to play leaves the queue as it is.
+/// `position`, `seek` seconds in. Nothing to play leaves the queue as it is.
 async fn play_items(
     base: UpdateSession,
     session: moosicbox_session_models::ApiSession,
     items: Vec<ApiMediaItem>,
     position: u16,
+    seek: f64,
 ) -> Result<(), AppStateError> {
     if items.is_empty() {
         return Err(AppStateError::unknown("there's nothing to play"));
@@ -940,7 +1010,7 @@ async fn play_items(
     send(UpdateSession {
         play: Some(true),
         position: Some(position),
-        seek: Some(0.0),
+        seek: Some(seek),
         ..with_queue(base, session.playlist.session_playlist_id, edit)
     })
     .await
@@ -1285,7 +1355,89 @@ async fn close_dialog() {
 
 #[cfg(test)]
 mod tests {
-    use super::moved_position;
+    use moosicbox_music_models::{ApiSource, id::Id};
+    use moosicbox_session_models::{ApiSession, ApiSessionPlaylist};
+    use moosicbox_video_models::api::ApiVideo;
+
+    use super::{ActionVideos, PlayFrom, moved_position, play_from};
+
+    fn playing(ids: &[&str], position: u16, playing: bool) -> ApiSession {
+        ApiSession {
+            playing,
+            position: Some(position),
+            playlist: ApiSessionPlaylist {
+                session_playlist_id: 1,
+                items: ids
+                    .iter()
+                    .map(|id| {
+                        ApiVideo {
+                            video_id: Id::String((*id).into()),
+                            api_source: ApiSource::library(),
+                            ..ApiVideo::default()
+                        }
+                        .into()
+                    })
+                    .collect(),
+            },
+            ..ApiSession::default()
+        }
+    }
+
+    fn video(id: &str) -> ActionVideos {
+        ActionVideos::ids(vec![Id::String(id.into())], ApiSource::library())
+    }
+
+    #[test]
+    fn a_moment_of_the_video_playing_seeks_it() {
+        assert_eq!(
+            play_from(&playing(&["a", "b"], 1, true), &video("b"), 83.0),
+            PlayFrom::Seek {
+                resume: false,
+                seek: 83.0
+            }
+        );
+        assert_eq!(
+            play_from(&playing(&["a", "b"], 1, false), &video("b"), 83.0),
+            PlayFrom::Seek {
+                resume: true,
+                seek: 83.0
+            },
+            "paused, it plays again"
+        );
+        assert_eq!(
+            play_from(&playing(&["b"], 0, true), &video("b"), -4.0),
+            PlayFrom::Seek {
+                resume: false,
+                seek: 0.0
+            },
+            "before the start is the start"
+        );
+    }
+
+    #[test]
+    fn a_moment_of_another_video_plays_it_from_there() {
+        // Queued but not current, another video, or nothing playing
+        for session in [
+            playing(&["a", "b"], 0, true),
+            playing(&["a"], 0, true),
+            ApiSession::default(),
+        ] {
+            assert_eq!(
+                play_from(&session, &video("b"), 120.0),
+                PlayFrom::Play { seek: 120.0 },
+                "{session:?}"
+            );
+        }
+        assert_eq!(
+            play_from(
+                &playing(&["b"], 0, true),
+                &ActionVideos::ids(vec![], ApiSource::library()),
+                5.0
+            ),
+            PlayFrom::Play { seek: 5.0 },
+            "no video at all"
+        );
+    }
 
     #[test]
     fn test_moving_upcoming_tracks_keeps_the_current_track() {

@@ -282,6 +282,10 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
         }
     }
 
+    if update.position.is_some() || update.playlist.is_some() || update.repeat.is_some() {
+        follow_current_item(session);
+    }
+
     if update.position.is_some() || update.playlist.is_some() {
         log::debug!("session_updated: rendering playlist session");
         update_playlist_sessions().await;
@@ -303,6 +307,46 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
         } else if let Err(e) = renderer.emit_event("unplay-track".to_string(), None).await {
             log::error!("Failed to emit event: {e:?}");
         }
+    }
+}
+
+/// Follows the session's current item, once it's shown: a video playing
+/// without its chapters gets them (the player then names the chapter it's
+/// in), and a video ending the queue gets a related video after it when
+/// that's turned on ([`crate::autoplay`]).
+fn follow_current_item(session: &ApiSession) {
+    let session = session.clone();
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "moosicbox_app: follow the current item",
+        async move {
+            let video = session
+                .position
+                .and_then(|position| session.playlist.items.get(usize::from(position)))
+                .and_then(moosicbox_media_models::ApiMediaItem::as_video);
+            if let Some(video) = video
+                && crate::videos::load_chapters(video).await
+            {
+                show_progress().await;
+            }
+            crate::autoplay::follow(&session).await;
+        },
+    );
+}
+
+/// Renders the player's progress again, as when the current video's
+/// chapters became known.
+async fn show_progress() {
+    let Some(renderer) = RENDERER.get() else {
+        return;
+    };
+    let state = convert_state(&STATE).await;
+    let view = View::builder()
+        .with_fragments(moosicbox_app_native_ui::player_current_progress_from_state(
+            &state,
+        ))
+        .build();
+    if let Err(e) = renderer.render(view).await {
+        log::error!("Failed to render the progress: {e:?}");
     }
 }
 

@@ -3,8 +3,9 @@
 //! Every list row, the player bar, the now playing page and the play queue
 //! show an item through [`Playable`]: its title, then its subtitle (a track's
 //! artist, a video's channel), then its artwork (an album cover, a
-//! thumbnail). What an item links to depends on its kind: a track goes to
-//! its album and artist, a video to its channel.
+//! thumbnail). What an item links to depends on its kind: a track's title
+//! and artwork go to its album and its subtitle to its artist; a video's
+//! title and thumbnail go to its own page and its subtitle to its channel.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -12,7 +13,7 @@ use hyperchad::template::{Containers, container};
 use moosicbox_media_models::{ApiMediaItem, ArtworkRef, MediaKind, MediaRef, Playable};
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_video_models::{
-    VideoSource,
+    ChannelRef, VideoSource,
     api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
 };
 
@@ -25,6 +26,21 @@ pub fn channel_page_url(channel_id: &Id, source: &ApiSource) -> String {
         "/channels?channelId={}&source={source}",
         albums::encode_query_value(&channel_id.to_string()),
     )
+}
+
+/// The URL of the page of the video with `video_id` from `source`.
+#[must_use]
+pub fn video_page_url(video_id: &Id, source: &ApiSource) -> String {
+    format!(
+        "/videos?videoId={}&source={source}",
+        albums::encode_query_value(&video_id.to_string()),
+    )
+}
+
+/// The URL of `video`'s page.
+#[must_use]
+pub fn video_url(video: &ApiVideo) -> String {
+    video_page_url(&video.video_id, &video.api_source)
 }
 
 /// The URL of the page of the video playlist with `playlist_id` from
@@ -109,9 +125,16 @@ pub fn video_published(video: &ApiVideo) -> Option<String> {
 /// fetch artwork from where a source keeps it.
 #[must_use]
 pub fn artwork_url(host: &str, artwork: &ArtworkRef, pixels: u16) -> String {
+    artwork_box_url(host, artwork, pixels, pixels)
+}
+
+/// The URL of `artwork` covering a `width` x `height` box, from the server
+/// at `host` (see [`artwork_url`] for a square).
+#[must_use]
+pub fn artwork_box_url(host: &str, artwork: &ArtworkRef, width: u16, height: u16) -> String {
     format!(
         "{host}{}&{}",
-        artwork.server_path(pixels, pixels),
+        artwork.server_path(width, height),
         crate::server::files_query(),
     )
 }
@@ -140,6 +163,43 @@ pub fn channel_avatar_img(host: &str, channel: &ApiChannel, size: u16) -> Contai
     artwork_ref_img(host, ArtworkRef::of_channel(channel).as_ref(), size)
 }
 
+/// Renders the avatar of `channel` (a video's channel, from `source`)
+/// `size` pixels wide, or the placeholder when it has none.
+#[must_use]
+pub fn channel_ref_avatar_img(
+    host: &str,
+    channel: &ChannelRef,
+    source: &ApiSource,
+    size: u16,
+) -> Containers {
+    let avatar = (!channel.thumbnails.is_empty())
+        .then(|| ArtworkRef::channel(channel.id.clone(), source.clone()));
+    artwork_ref_img(host, avatar.as_ref(), size)
+}
+
+/// Renders `video`'s thumbnail `width` pixels wide in its own wide
+/// proportions (16:9), or the placeholder when it has none.
+#[must_use]
+pub fn wide_thumbnail_img(host: &str, video: &ApiVideo, width: u16) -> Containers {
+    let artwork = video.artwork();
+    crate::image_box(
+        width,
+        wide_height(width),
+        artwork.as_ref().map(|artwork| {
+            move |pixels, pixel_height| artwork_box_url(host, artwork, pixels, pixel_height)
+        }),
+    )
+}
+
+/// The height of a 16:9 box `width` pixels wide, like a video's.
+#[must_use]
+pub const fn wide_height(width: u16) -> u16 {
+    // At most `u16::MAX * 9 / 16`, so it always fits
+    #[allow(clippy::cast_possible_truncation)]
+    let height = (width as u32 * 9 / 16) as u16;
+    height
+}
+
 /// Renders `playlist`'s thumbnail `size` pixels wide, or the placeholder
 /// when it has none.
 #[must_use]
@@ -151,8 +211,8 @@ pub fn video_playlist_thumbnail_img(
     artwork_ref_img(host, ArtworkRef::of_video_playlist(playlist).as_ref(), size)
 }
 
-/// The page `item` belongs to: a track's album (in the track's version), or
-/// a video's channel. A video without a channel has none.
+/// The page its title and artwork open: a track's album (in the track's
+/// version), or a video's own page.
 #[must_use]
 pub fn item_page_url(item: &ApiMediaItem) -> Option<String> {
     match item {
@@ -164,7 +224,7 @@ pub fn item_page_url(item: &ApiMediaItem) -> Option<String> {
             track.sample_rate,
             track.bit_depth,
         )),
-        ApiMediaItem::Video(video) => video_channel_url(video),
+        ApiMediaItem::Video(video) => Some(video_url(video)),
     }
 }
 
@@ -200,8 +260,25 @@ pub fn details_line(item: &ApiMediaItem) -> String {
     }
 }
 
+/// Renders the line under an item's title in a list ([`details_line`]),
+/// a video's channel linking to its page.
+#[must_use]
+pub fn details(item: &ApiMediaItem) -> Containers {
+    match item {
+        ApiMediaItem::Track(_) => container! { (details_line(item)) },
+        ApiMediaItem::Video(video) => {
+            if let (Some(channel), Some(url)) = (video.channel_name(), video_channel_url(video)) {
+                container! { anchor href=(url) { (channel) } }
+            } else {
+                container! { (details_line(item)) }
+            }
+        }
+    }
+}
+
 /// The page of `video`'s channel, if it has one.
-fn video_channel_url(video: &ApiVideo) -> Option<String> {
+#[must_use]
+pub fn video_channel_url(video: &ApiVideo) -> Option<String> {
     video
         .channel
         .as_ref()
@@ -453,29 +530,95 @@ mod tests {
     }
 
     #[test_log::test]
-    fn a_video_links_to_its_channel() {
+    fn a_video_opens_its_page_and_links_its_channel() {
         let item = ApiMediaItem::from(video(true));
+        let page = "/videos?videoId=v%201&source=Library";
         let channel = "/channels?channelId=c1&source=Library";
 
-        assert_eq!(item_page_url(&item).as_deref(), Some(channel));
+        assert_eq!(item_page_url(&item).as_deref(), Some(page));
+        assert_eq!(video_url(&video(true)), page);
         assert_eq!(subtitle_page_url(&item).as_deref(), Some(channel));
         assert_eq!(playing_from(&item), Some(("Channel", channel.to_string())));
         assert_eq!(details_line(&item), "Channel");
+        assert_eq!(
+            html(&details(&item)),
+            "<a href=\"/channels?channelId=c1&amp;source=Library\">Channel</a>"
+        );
+        assert_eq!(html(&details(&track().into())), "Artist - Album");
+        let markup = html(&artwork_link("http://host", &item, 40));
+        assert!(
+            markup.contains("href=\"/videos?videoId=v%201&amp;source=Library\""),
+            "{markup}"
+        );
     }
 
     #[test_log::test]
-    fn a_video_without_a_channel_links_nowhere() {
+    fn a_video_without_a_channel_still_has_its_page() {
         let item = ApiMediaItem::from(video(false));
 
-        assert_eq!(item_page_url(&item), None);
+        assert_eq!(
+            item_page_url(&item).as_deref(),
+            Some("/videos?videoId=v%201&source=Library")
+        );
         assert_eq!(subtitle_page_url(&item), None);
         assert_eq!(playing_from(&item), None);
         assert_eq!(details_line(&item), "");
         let markup = html(&artwork_link("http://host", &item, 40));
-        assert!(!markup.contains("href"), "{markup}");
         assert!(
             markup.contains("http://host/files/videos/v%201/40x40?source=Library&amp;"),
             "{markup}"
+        );
+    }
+
+    #[test_log::test]
+    fn a_wide_thumbnail_keeps_its_proportions_at_each_density() {
+        assert_eq!(wide_height(640), 360);
+        assert_eq!(wide_height(0), 0);
+        assert_eq!(wide_height(u16::MAX), 36_863);
+
+        let markup = html(&wide_thumbnail_img("http://host", &video(true), 320));
+        for size in ["320x180", "640x360", "426x239"] {
+            assert!(
+                markup.contains(&format!(
+                    "http://host/files/videos/v%201/{size}?source=Library"
+                )),
+                "{size}: {markup}"
+            );
+        }
+        assert!(!markup.contains("i.example"), "{markup}");
+
+        let none = html(&wide_thumbnail_img(
+            "http://host",
+            &ApiVideo::default(),
+            320,
+        ));
+        assert!(
+            none.contains("album.svg") && !none.contains("/files/"),
+            "{none}"
+        );
+    }
+
+    #[test_log::test]
+    fn a_videos_channel_shows_its_avatar_from_the_server_when_it_has_one() {
+        let youtube = youtube();
+        let with = ChannelRef::new("UC1", "C")
+            .with_thumbnails(vec![Thumbnail::new("https://i.example/a.jpg")]);
+        let avatar = html(&channel_ref_avatar_img("http://host", &with, &youtube, 48));
+        assert!(
+            avatar.contains("http://host/files/channels/UC1/48x48?source=Youtube&amp;"),
+            "{avatar}"
+        );
+        assert!(!avatar.contains("i.example"), "{avatar}");
+
+        let without = html(&channel_ref_avatar_img(
+            "http://host",
+            &ChannelRef::new("UC1", "C"),
+            &youtube,
+            48,
+        ));
+        assert!(
+            without.contains("album.svg") && !without.contains("/files/"),
+            "{without}"
         );
     }
 
