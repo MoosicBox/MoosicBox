@@ -335,6 +335,7 @@ impl YoutubeVideoApiBuilder {
                     .unwrap_or_else(|| DEFAULT_THUMBNAIL_URL.to_string()),
                 known_artwork: KnownArtwork::default(),
                 known_videos: KnownVideos::default(),
+                lists_session: Mutex::new(None),
             }),
         })
     }
@@ -358,6 +359,9 @@ pub(crate) struct Inner {
     known_artwork: KnownArtwork,
     /// The videos listed or found so far.
     known_videos: KnownVideos,
+    /// The sign-in ([`YoutubeAuth::session_epoch`]) the client's cached
+    /// list cursors were fetched with.
+    lists_session: Mutex<Option<u64>>,
 }
 
 /// `YouTube` as a `VideoApi` source (source `Youtube`). Cheap to clone:
@@ -585,6 +589,26 @@ impl YoutubeVideoApi {
             self.inner.streams.clear();
         }
         Ok((config, context))
+    }
+
+    /// The `InnerTube` client, its cached list cursors forgotten when the
+    /// sign-in changed since they were fetched: another session's lists
+    /// (a private playlist, or one only signed out) aren't this one's.
+    fn lists_client(&self) -> &InnerTubeClient {
+        let session = self.inner.auth.session_epoch();
+        let changed = {
+            let mut last = self
+                .inner
+                .lists_session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            last.replace(session).is_some_and(|last| last != session)
+        };
+        if changed {
+            log::debug!("The YouTube sign-in changed; dropping cached list cursors");
+            self.inner.client.cursors().clear();
+        }
+        &self.inner.client
     }
 
     /// Runs a library flow (`moosicbox_library::video`) with the provider's
@@ -841,8 +865,7 @@ impl VideoApi for YoutubeVideoApi {
         };
         let (offset, limit) = window(offset, limit);
         let videos = self
-            .inner
-            .client
+            .lists_client()
             .channel_videos_paged(id, offset, limit)
             .await
             .map_err(innertube_error)?
@@ -863,8 +886,7 @@ impl VideoApi for YoutubeVideoApi {
         };
         let (offset, limit) = window(offset, limit);
         let playlists = self
-            .inner
-            .client
+            .lists_client()
             .channel_playlists_paged(id, offset, limit)
             .await
             .map_err(innertube_error)?
@@ -954,8 +976,7 @@ impl VideoApi for YoutubeVideoApi {
         };
         let (offset, limit) = window(offset, limit);
         let videos = self
-            .inner
-            .client
+            .lists_client()
             .playlist_videos_paged(id, offset, limit)
             .await
             .map_err(innertube_error)?
@@ -1089,8 +1110,7 @@ impl VideoApi for YoutubeVideoApi {
     ) -> Result<ApiSearchResultsResponse, Error> {
         let (offset, limit) = window(offset, limit);
         let page = self
-            .inner
-            .client
+            .lists_client()
             .search_paged(query, SearchFilter::All, offset, limit)
             .await
             .map_err(innertube_error)?;

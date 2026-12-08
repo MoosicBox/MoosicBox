@@ -16,8 +16,10 @@
 //!   them per request ([`auth`])
 //! * Pacing: requests are spaced by the configured interval, and `429`s are
 //!   retried with backoff ([`pacing`])
-//! * Paging: continuation tokens are mapped onto `moosicbox_paging`
-//!   ([`paging`])
+//! * Paging: continuation tokens are mapped onto `moosicbox_paging`, and
+//!   search results, channel tabs, and playlists keep their cursors for a
+//!   while, so a later window continues from the last token instead of
+//!   walking the list again ([`paging`])
 //! * OAuth: the bearer token comes from the TV client's device flow. Account
 //!   requests (liked videos, subscriptions, the account's playlists, and
 //!   playlists) try the `WEB` client and, when it rejects the token, the
@@ -48,7 +50,7 @@ use self::{
         CookieJar, CredentialSource, Credentials, ResponseReport, SessionSignal, StaticCredentials,
     },
     pacing::{Pacer, RetryPolicy, RuntimeSleeper, Sleeper},
-    paging::{NextPage, paged},
+    paging::{CursorCache, CursorKey, NextPage, cached_paged, paged},
     parse::ParseError,
     transport::{HttpTransport, Transport, TransportError, TransportRequest},
     visitor::VisitorDataStore,
@@ -182,6 +184,7 @@ pub struct InnerTubeClientBuilder {
     min_request_interval: Duration,
     retry: RetryPolicy,
     timeout: Duration,
+    cursors: Option<CursorCache>,
 }
 
 impl Default for InnerTubeClientBuilder {
@@ -199,6 +202,7 @@ impl Default for InnerTubeClientBuilder {
             min_request_interval: moosicbox_youtube_models::config::DEFAULT_MIN_REQUEST_INTERVAL,
             retry: RetryPolicy::default(),
             timeout: HttpTransport::DEFAULT_TIMEOUT,
+            cursors: None,
         }
     }
 }
@@ -302,6 +306,14 @@ impl InnerTubeClientBuilder {
         self
     }
 
+    /// Keeps lists' cursors in `cursors` instead of a
+    /// [`CursorCache::default`] (10 minutes, 256 lists).
+    #[must_use]
+    pub fn cursor_cache(mut self, cursors: CursorCache) -> Self {
+        self.cursors = Some(cursors);
+        self
+    }
+
     /// Builds the client.
     ///
     /// # Errors
@@ -334,6 +346,7 @@ impl InnerTubeClientBuilder {
                 visitor_store: self.visitor_store,
                 pacer: Pacer::new(self.min_request_interval),
                 retry: self.retry,
+                cursors: self.cursors.unwrap_or_default(),
             }),
         })
     }
@@ -358,6 +371,7 @@ struct Inner {
     visitor_store: Option<Arc<dyn VisitorDataStore>>,
     pacer: Pacer,
     retry: RetryPolicy,
+    cursors: CursorCache,
 }
 
 /// A native `InnerTube` client. Cheap to clone: clones share the session
@@ -462,6 +476,14 @@ impl InnerTubeClient {
     #[must_use]
     pub fn has_cookies(&self) -> bool {
         self.inner.has_cookies
+    }
+
+    /// The lists' cursors this client keeps (see [`paging`]). Clear it
+    /// when the session changes: a signed-in session's lists (a private
+    /// playlist) aren't another's.
+    #[must_use]
+    pub fn cursors(&self) -> &CursorCache {
+        &self.inner.cursors
     }
 
     /// The session's current `visitorData`.
@@ -957,13 +979,17 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<SearchItem, InnerTubeError> {
-        let first = self.search(query, filter).await?.page;
-        let client = self.clone();
-        let next: NextPage<SearchItem> = Arc::new(move |token| {
-            let client = client.clone();
-            Box::pin(async move { client.search_continuation(&token).await })
-        });
-        paged(first, next, offset, limit).await
+        let key = CursorKey::new("search", query, filter.params());
+        let first = || async move {
+            let first = self.search(query, filter).await?.page;
+            let client = self.clone();
+            let next: NextPage<SearchItem> = Arc::new(move |token| {
+                let client = client.clone();
+                Box::pin(async move { client.search_continuation(&token).await })
+            });
+            Ok((first, next))
+        };
+        cached_paged(&self.inner.cursors, key, first, offset, limit).await
     }
 
     // -- Channels -------------------------------------------------------------
@@ -1014,9 +1040,19 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<SearchItem, InnerTubeError> {
-        let page = self.channel(channel_id, tab).await?;
-        let owner = (tab != ChannelTab::Home).then(|| channel_ref(&page.channel));
-        paged(page.page, self.channel_next(owner, Ok), offset, limit).await
+        let first = || async move {
+            let page = self.channel(channel_id, tab).await?;
+            let owner = (tab != ChannelTab::Home).then(|| channel_ref(&page.channel));
+            Ok((page.page, self.channel_next(owner, Ok)))
+        };
+        cached_paged(
+            &self.inner.cursors,
+            channel_key(channel_id, tab),
+            first,
+            offset,
+            limit,
+        )
+        .await
     }
 
     /// The `offset`/`limit` window of a channel's uploads.
@@ -1030,10 +1066,20 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<YtVideo, InnerTubeError> {
-        let page = self.channel(channel_id, ChannelTab::Videos).await?;
-        let owner = channel_ref(&page.channel);
-        let next = self.channel_next(Some(owner), |page| Ok(only_videos(page)));
-        paged(only_videos(page.page), next, offset, limit).await
+        let first = || async move {
+            let page = self.channel(channel_id, ChannelTab::Videos).await?;
+            let owner = channel_ref(&page.channel);
+            let next = self.channel_next(Some(owner), |page| Ok(only_videos(page)));
+            Ok((only_videos(page.page), next))
+        };
+        cached_paged(
+            &self.inner.cursors,
+            channel_key(channel_id, ChannelTab::Videos),
+            first,
+            offset,
+            limit,
+        )
+        .await
     }
 
     /// The `offset`/`limit` window of a channel's playlists.
@@ -1047,10 +1093,20 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<YtPlaylist, InnerTubeError> {
-        let page = self.channel(channel_id, ChannelTab::Playlists).await?;
-        let owner = channel_ref(&page.channel);
-        let next = self.channel_next(Some(owner), |page| Ok(only_playlists(page)));
-        paged(only_playlists(page.page), next, offset, limit).await
+        let first = || async move {
+            let page = self.channel(channel_id, ChannelTab::Playlists).await?;
+            let owner = channel_ref(&page.channel);
+            let next = self.channel_next(Some(owner), |page| Ok(only_playlists(page)));
+            Ok((only_playlists(page.page), next))
+        };
+        cached_paged(
+            &self.inner.cursors,
+            channel_key(channel_id, ChannelTab::Playlists),
+            first,
+            offset,
+            limit,
+        )
+        .await
     }
 
     /// Fetches a channel tab's continuation pages, filling in the channel the
@@ -1167,14 +1223,12 @@ impl InnerTubeClient {
         offset: u32,
         limit: u32,
     ) -> PagingResult<YtVideo, InnerTubeError> {
-        let (first, client) = self.account_playlist(playlist_id, true).await?;
-        paged(
-            first.page,
-            self.account_next(client, only_videos),
-            offset,
-            limit,
-        )
-        .await
+        let first = || async move {
+            let (first, client) = self.account_playlist(playlist_id, true).await?;
+            Ok((first.page, self.account_next(client, only_videos)))
+        };
+        let key = CursorKey::new("browse", format!("VL{playlist_id}"), None);
+        cached_paged(&self.inner.cursors, key, first, offset, limit).await
     }
 
     // -- Videos ---------------------------------------------------------------
@@ -1381,6 +1435,11 @@ impl InnerTubeClient {
         )
         .await
     }
+}
+
+/// The list a channel's `tab` is.
+fn channel_key(channel_id: &str, tab: ChannelTab) -> CursorKey {
+    CursorKey::new("browse", channel_id, Some(tab.params()))
 }
 
 fn channel_ref(channel: &YtChannel) -> YtChannelRef {

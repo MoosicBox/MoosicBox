@@ -256,6 +256,89 @@ async fn a_batch_lookup_asks_only_for_videos_not_listed_yet() {
 }
 
 #[test_log::test(switchy_async::test)]
+async fn a_lists_next_window_continues_from_its_cached_cursor() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    // The channel's uploads: 10 on the first page, 10 on the next.
+    let first = api
+        .channel_videos(&sid(CHANNEL), Some(0), Some(5))
+        .await
+        .unwrap();
+    assert_eq!(first.items().len(), 5);
+    assert_eq!(
+        setup.innertube.calls(),
+        [format!("browse:{CHANNEL}")],
+        "the first window fetches the first page"
+    );
+
+    // The next window, asked for on its own (as infinite scroll does): no
+    // first page again, one continuation.
+    setup.innertube.clear();
+    let next = api
+        .channel_videos(&sid(CHANNEL), Some(5), Some(10))
+        .await
+        .unwrap();
+    assert_eq!(next.items().len(), 10);
+    assert_eq!(setup.innertube.calls(), ["browse:continuation"]);
+    let ids = first
+        .items()
+        .iter()
+        .chain(next.items())
+        .map(|video| video.id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), 15, "the windows don't overlap");
+
+    // A window already fetched asks nothing.
+    setup.innertube.clear();
+    api.channel_videos(&sid(CHANNEL), Some(2), Some(10))
+        .await
+        .unwrap();
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+
+    // Search results and playlists are kept the same way.
+    api.search("blender open movie", Some(0), Some(5))
+        .await
+        .unwrap();
+    api.video_playlist_items(&sid(PLAYLIST), Some(0), Some(5))
+        .await
+        .unwrap();
+    setup.innertube.clear();
+    api.search("blender open movie", Some(5), Some(5))
+        .await
+        .unwrap();
+    api.video_playlist_items(&sid(PLAYLIST), Some(5), Some(5))
+        .await
+        .unwrap();
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+    // Another query is another list.
+    api.search("something else", Some(0), Some(5))
+        .await
+        .unwrap();
+    assert_eq!(setup.innertube.calls(), ["search:something else"]);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn signing_in_forgets_the_cached_lists() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+    api.video_playlist_items(&sid(PLAYLIST), Some(0), Some(5))
+        .await
+        .unwrap();
+    setup.sign_in().await;
+
+    setup.innertube.clear();
+    api.video_playlist_items(&sid(PLAYLIST), Some(5), Some(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        setup.innertube.calls(),
+        [format!("browse:VL{PLAYLIST}")],
+        "the signed-in session's playlist is fetched afresh"
+    );
+}
+
+#[test_log::test(switchy_async::test)]
 async fn failures_are_errors_and_signing_in_is_unauthorized() {
     let setup = Setup::new().await;
     setup

@@ -223,6 +223,9 @@ impl YoutubeVideoApi {
         }
         log::info!("Syncing the YouTube account's library");
         let client = &self.inner.client;
+        // A sync reads the account's lists as they are now, not as they were
+        // when they were last browsed.
+        client.cursors().clear();
         let mut report = SyncReport::default();
 
         let channels = client
