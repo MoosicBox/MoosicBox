@@ -278,6 +278,49 @@ fn decode(bytes: &[u8], extension: &str, at_most: usize) -> Decoded {
     decoded
 }
 
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(actix_web::test)]
+async fn live_a_videos_page_has_its_chapters_related_videos_and_metadata() {
+    let api = provider("youtube_live_video_page").await;
+
+    // Blender 4.0 New Features: a video with chapters.
+    let page = api.video_page(&sid("LcQkk7NbOoY")).await.unwrap().unwrap();
+    let video = &page.video;
+    assert!(video.title.contains("Blender 4.0"), "{}", video.title);
+    assert!(video.duration > 600.0, "{}", video.duration);
+    assert!(video.chapters.len() >= 3, "{:?}", video.chapters);
+    assert!(video.chapter_at(video.duration - 1.0).is_some());
+    assert!(video.like_count.is_some());
+    assert!(video.published_at.is_some());
+    assert!(video.category.is_some());
+    assert!(
+        video
+            .channel
+            .as_ref()
+            .is_some_and(|channel| channel.id == sid(CHANNEL) && !channel.thumbnails.is_empty()),
+        "{:?}",
+        video.channel
+    );
+    assert!(page.channel_subscriber_count.is_some());
+    assert!(!page.related.is_empty());
+
+    // The related videos are known now: a batch lookup answers them as
+    // listed, in order.
+    let ids = page
+        .related
+        .iter()
+        .map(|video| video.id.clone())
+        .collect::<Vec<_>>();
+    let looked_up = api.lookup_videos(&ids).await.unwrap();
+    assert_eq!(
+        looked_up
+            .iter()
+            .map(|video| video.id.clone())
+            .collect::<Vec<_>>(),
+        ids
+    );
+}
+
 #[ignore = "live: needs the network, YouTube, and yt-dlp"]
 #[test_log::test(actix_web::test)]
 async fn live_play_decodes_the_first_ten_seconds_and_seeks() {

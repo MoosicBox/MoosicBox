@@ -16,6 +16,8 @@ use moosicbox_youtube_models::{
 const CHANNEL: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
 const PLAYLIST: &str = "PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB";
 const VIDEO: &str = "SkVqJ1SGeL0";
+/// Blender 4.0 New Features: a video with chapters.
+const CHAPTERS_VIDEO: &str = "LcQkk7NbOoY";
 
 fn client() -> InnerTubeClient {
     InnerTubeClient::builder()
@@ -88,6 +90,24 @@ async fn live_watch_page_and_player_metadata() {
     let page = client.watch(VIDEO, None).await.unwrap();
     assert_eq!(page.video.title, "Caminandes 3: Llamigos");
     assert!(!page.related.items.is_empty());
+    assert!(page.like_count.is_some_and(|likes| likes > 10_000));
+    assert!(
+        page.video
+            .channel
+            .as_ref()
+            .is_some_and(|channel| !channel.thumbnails.is_empty()),
+        "the owner's avatar"
+    );
+
+    // A video with chapters (macro markers)
+    let chapters = client.watch(CHAPTERS_VIDEO, None).await.unwrap().chapters;
+    assert!(chapters.len() >= 3, "{chapters:?}");
+    assert_eq!(chapters[0].start, 0.0);
+    assert!(
+        chapters
+            .windows(2)
+            .all(|pair| pair[0].start < pair[1].start)
+    );
 
     let player = client.player(VIDEO).await.unwrap();
     assert!(player.playability.is_playable(), "{:?}", player.playability);
