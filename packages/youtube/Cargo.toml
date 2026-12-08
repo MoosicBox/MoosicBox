@@ -52,10 +52,12 @@ utoipa           = { workspace = true, optional = true }
 [dev-dependencies]
 actix-web                   = { workspace = true }
 atomic_float                = { workspace = true }
+image                       = { workspace = true }
 insta                       = { workspace = true, features = ["json"] }
 moosicbox_audio_decoder     = { workspace = true, features = ["aac", "flac", "opus"] }
 moosicbox_audio_pipeline    = { workspace = true }
 moosicbox_audiotags         = { workspace = true }
+moosicbox_config            = { workspace = true }
 moosicbox_downloader        = { workspace = true }
 moosicbox_files             = { workspace = true, features = [
     "api",
@@ -63,6 +65,7 @@ moosicbox_files             = { workspace = true, features = [
     "decoder-opus",
     "encoder-flac",
     "encoder-mp3",
+    "image",
     "track-range",
 ] }
 moosicbox_library           = { workspace = true }

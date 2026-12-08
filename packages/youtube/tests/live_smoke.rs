@@ -10,6 +10,12 @@
 //!   `/files/media` serves decode to sound; a byte range from the middle is
 //!   the stream's own, and a time seek 10 s before the end transcodes the
 //!   last 10 s.
+//! * A video's page has its chapters, related videos and numbers (Phase 20).
+//! * A channel's tabs, sorts, search, home shelves and about, as the
+//!   channel page asks for them (Phase 21).
+//! * Artwork comes through the server's `/files/videos|channels/...`:
+//!   fetched from `YouTube`, resized, cached on disk, and a 404 for a video
+//!   that doesn't exist (Phase 18).
 //!
 //! Ignored by default (they need the network, `YouTube`, and a current yt-dlp
 //! with a JavaScript runtime on the `PATH`, as the Nix flake's devShells
@@ -28,7 +34,7 @@ use std::{
 };
 
 use actix_web::{App, http::StatusCode, test, web};
-use common::{CHANNEL, NoSleep, PLAYLIST, VIDEO};
+use common::{CHANNEL, MISSING_VIDEO, NoSleep, PLAYLIST, VIDEO};
 use moosicbox_audio_decoder::pipeline::{SymphoniaDecoder, SymphoniaDemuxer};
 use moosicbox_audio_pipeline::{
     Chain,
@@ -42,6 +48,7 @@ use moosicbox_media_models::{AudioCodec, AudioQualityTier, MediaQualityRequest};
 use moosicbox_music_api_models::{MediaStreamSource, search::api::ApiGlobalSearchResult};
 use moosicbox_music_models::id::Id;
 use moosicbox_video_api::VideoApi;
+use moosicbox_video_models::{ChannelItem, ChannelSort, ChannelTab};
 use moosicbox_youtube::{
     YoutubeVideoApi,
     auth::{AuthOptions, YoutubeAuths, oauth::OAuthClient},
@@ -224,6 +231,203 @@ async fn live_channel_browse_pages_uploads_and_playlists() {
         .await
         .unwrap();
     assert_eq!(items.items().len(), 20);
+}
+
+/// The videos of `items` (a channel tab's window).
+fn videos(items: &[ChannelItem]) -> Vec<&moosicbox_video_models::Video> {
+    items.iter().filter_map(ChannelItem::as_video).collect()
+}
+
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(actix_web::test)]
+async fn live_channel_tabs_sorts_search_and_about_as_the_channel_page_asks() {
+    let api = provider("youtube_live_channel_page").await;
+    let channel = sid(CHANNEL);
+
+    let tabs = api.channel_tabs(&channel).await.unwrap();
+    for tab in [ChannelTab::Home, ChannelTab::Videos, ChannelTab::Shorts] {
+        assert!(tabs.tabs.contains(&tab), "{tab}: {tabs:?}");
+    }
+    assert!(tabs.search && tabs.about, "{tabs:?}");
+    assert!(!api.channel_shelves(&channel).await.unwrap().is_empty());
+
+    assert_eq!(
+        api.channel_sorts(&channel, ChannelTab::Videos)
+            .await
+            .unwrap(),
+        ChannelSort::ALL
+    );
+    // Popular, in two windows (the second past the first page's
+    // continuation): the most viewed first, none twice
+    let first = api
+        .channel_tab_items(
+            &channel,
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            None,
+            Some(30),
+        )
+        .await
+        .unwrap();
+    let second = api
+        .channel_tab_items(
+            &channel,
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            Some(30),
+            Some(20),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.items().len(), 30);
+    assert_eq!(second.items().len(), 20);
+    let popular = videos(first.items())
+        .into_iter()
+        .chain(videos(second.items()))
+        .collect::<Vec<_>>();
+    let views = popular
+        .iter()
+        .map(|video| video.view_count.unwrap_or_else(|| panic!("{video:?}")))
+        .collect::<Vec<_>>();
+    assert!(views.windows(2).all(|pair| pair[0] >= pair[1]), "{views:?}");
+    let ids = popular
+        .iter()
+        .map(|video| &video.id)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), popular.len(), "the windows overlap");
+
+    // Oldest starts years before Latest
+    let first_of = |sort| {
+        let api = api.clone();
+        let channel = channel.clone();
+        async move {
+            let items = api
+                .channel_tab_items(&channel, ChannelTab::Videos, Some(sort), None, Some(1))
+                .await
+                .unwrap();
+            videos(items.items())[0].clone()
+        }
+    };
+    let (oldest, latest) = (
+        first_of(ChannelSort::Oldest).await,
+        first_of(ChannelSort::Latest).await,
+    );
+    assert_ne!(oldest.id, latest.id);
+    assert!(
+        oldest.published_text != latest.published_text || oldest.published_at < latest.published_at,
+        "{oldest:?} {latest:?}"
+    );
+
+    let shorts = api
+        .channel_tab_items(&channel, ChannelTab::Shorts, None, None, Some(5))
+        .await
+        .unwrap();
+    assert!(!shorts.items().is_empty());
+    assert!(
+        videos(shorts.items()).iter().all(|video| video.is_short),
+        "{:?}",
+        shorts.items()
+    );
+
+    let found = api
+        .channel_search(&channel, "geometry nodes", None, Some(20))
+        .await
+        .unwrap();
+    assert_eq!(found.items().len(), 20);
+    assert!(
+        videos(found.items())
+            .iter()
+            .any(|video| video.title.to_lowercase().contains("geometry")),
+        "{:?}",
+        found.items()
+    );
+
+    let about = api.channel_about(&channel).await.unwrap().unwrap();
+    assert!(about.joined_at.is_some(), "{about:?}");
+    assert!(about.view_count.is_some_and(|views| views > 100_000_000));
+    assert!(!about.links.is_empty(), "{about:?}");
+}
+
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(actix_web::test)]
+#[serial_test::serial(moosicbox_config_root)]
+async fn live_artwork_comes_through_the_server() {
+    let profile = "youtube_live_artwork";
+    let api = provider(profile).await;
+    // The disk cache goes here, not to the user's own
+    let root = tempfile::tempdir().unwrap();
+    moosicbox_config::set_root_dir(root.path().to_path_buf());
+    let app = test::init_service(
+        App::new().service(moosicbox_files::api::bind_services(web::scope("/files"))),
+    )
+    .await;
+    let get = |uri: String| {
+        test::TestRequest::get()
+            .uri(&uri)
+            .insert_header(("moosicbox-profile", profile))
+            .to_request()
+    };
+
+    // A video's thumbnail, by its id: fetched from YouTube's image host,
+    // covering the size asked for, and cached on disk
+    let response = test::call_service(
+        &app,
+        get(format!("/files/videos/{VIDEO}/320x180?source=Youtube")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let header = |response: &actix_web::dev::ServiceResponse, name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    assert_eq!(
+        header(&response, "content-type").as_deref(),
+        Some("image/webp")
+    );
+    assert!(
+        header(&response, "cache-control").is_some_and(|value| value.contains("public")),
+        "{:?}",
+        response.headers()
+    );
+    let bytes = test::read_body(response).await;
+    let image = image::load_from_memory(&bytes).unwrap();
+    assert!(
+        image.width() >= 320 && image.height() >= 180,
+        "{}x{}",
+        image.width(),
+        image.height()
+    );
+    assert!(image.width() <= 640, "scaled down: {}", image.width());
+    let cached = root.path().join("cache/covers/Youtube/videos");
+    assert!(
+        std::fs::read_dir(&cached).is_ok_and(|mut files| files.next().is_some()),
+        "nothing cached in {}",
+        cached.display()
+    );
+
+    // A channel's avatar, remembered from looking the channel up
+    api.channel(&sid(CHANNEL)).await.unwrap().unwrap();
+    let response = test::call_service(
+        &app,
+        get(format!("/files/channels/{CHANNEL}/88x88?source=Youtube")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let avatar = image::load_from_memory(&test::read_body(response).await).unwrap();
+    assert!(avatar.width() >= 88 && avatar.height() >= 88);
+
+    // A video that doesn't exist has no thumbnail
+    let response = test::call_service(
+        &app,
+        get(format!(
+            "/files/videos/{MISSING_VIDEO}/320x180?source=Youtube"
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 /// What decoding gave: frames per channel, channels, sample rate, and the
