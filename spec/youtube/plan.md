@@ -4067,6 +4067,36 @@ and fixed:
   pages), and YouTube search still can't be reached there, so the video
   rows' controls were checked on the desktop renderer and in tests.
 
+### Phase 22 verification fixes
+
+An adversarial pass (every touched package's fmt, clippy and tests; a real
+server against the real YouTube: a download, its size and file, playing it
+from the file and from YouTube once the file is gone, downloading it again,
+a failure into an unwritable folder with its reason, and a retry; and the
+egui app against that server: rows' checks, a download from YouTube search
+going Downloading then Downloaded live with its toast, Downloads and
+Library → Videos) found and fixed:
+
+- **A download queued again was answered with its old state.**
+  `POST /downloader/download` of a finished (or failed) task answered it
+  `FINISHED`, and the queue kept that stale copy while its listeners heard
+  it pending. `DownloadQueue::add_tasks_to_queue` now queues each task
+  pending with no error and returns the ones it queued, which the endpoint
+  answers with (`queue::tests::a_failed_task_says_why_until_it_is_queued_again`).
+- **Download events missed while disconnected stayed missed.** The app's
+  record of videos' downloads is now loaded again whenever the connection
+  is ready again (`events::connection_status_updated`), so that limitation
+  of the deviation above is gone.
+- **A row's "Queued" and percent didn't open the downloads** (the video
+  page's did): they link to Downloads now (`downloads::row_download_link`).
+- A download whose counted videos had expired counted them again and kept
+  that count around; it's now used once.
+
+Not fixed (not this phase's): a row's control is wider while it says
+"Downloading" than as an icon, so the row's play and queue buttons shift
+while it downloads; and live YouTube search rows can carry a byline as the
+channel name (e.g. "TopX English • 6.5B views • 5 seconds ago …").
+
 ## Phase 23: Visual and End-to-End Coverage 🔴 **NOT STARTED**
 
 - [ ] Seeded scenarios and baselines:
