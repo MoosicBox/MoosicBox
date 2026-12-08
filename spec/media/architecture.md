@@ -469,6 +469,27 @@ As built in YouTube Phase 20:
   default): once a video that ends the queue is current, the app queues
   its first related video not already queued.
 
+As built in YouTube Phase 22:
+
+- A source's video that was downloaded plays from its file wherever it's
+  played from: `MediaApis::resolve_source` first asks
+  `MediaApis::downloaded_copy` (any `VideoApi` with
+  `supports_downloads`, through `VideoApi::downloaded_video(source, id)`;
+  the library answers it from its videos' `file`s) and resolves that copy,
+  falling back to the source when there's none or its file is gone.
+  `VideoApi::downloaded_videos` lists them
+  (`GET /video-api/videos?apiSource=Library&downloaded=true`).
+- Every video row, card, and page shows a download control
+  (`moosicbox_app_native_ui::downloads::video_download_icon` /
+  `video_download_button`) keyed by the source's video it downloads
+  (`video_download_target`): download, queued, a percent, downloaded (a
+  check that opens Library → Videos' downloaded ones), or failed with a
+  retry. The app keeps where each video's download is
+  (`moosicbox_app_native::downloads::DownloadTracker`), loaded from the
+  server's tasks and downloaded videos and kept up to date by download
+  events, and redraws the controls by their ids. Library → Videos is
+  `/library-videos` (`?downloaded=true`).
+
 ### Adding a media kind
 
 A third kind (say podcast episodes) is additive: new variants, a new catalog

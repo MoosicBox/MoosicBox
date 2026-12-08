@@ -3891,24 +3891,181 @@ and fixed:
 - `YoutubeVideoApi::channel_tabs` said the about was offered only when the
   header links to one; it always is (falling back to what the header says).
 
-## Phase 22: Downloads You Can Find 🔴 **NOT STARTED**
+## Phase 22: Downloads You Can Find ✅ **COMPLETE**
 
-- [ ] Download actions on every surface (B5), with "Download all" confirming
+- [x] Download actions on every surface (B5), with "Download all" confirming
       the count
-- [ ] Toast plus per-item download state from WS events (queued,
+      Every video row has a download control beside its play and queue
+      buttons: search results (`ui/src/search.rs` `video_result`), channel
+      tab, search and home cards (`channels.rs` `video_card`), video playlist
+      rows (`video_playlists.rs` `video_actions`), and related videos and
+      Library → Videos rows (`media.rs` `video_row`, which replaces
+      `video_page::related_video`), all through
+      `downloads::video_download_icon_for`. The video page's primary row has
+      the Download button (`downloads::video_download_button`), and the menus
+      keep theirs. A video playlist's "Download all" and a channel tab's
+      "Download all in this tab" (`channels::download_tab_button`,
+      `#channel-download-tab`, beside the sort chips on a tab of videos) open
+      `/download/confirm` (`routes::confirm_download_route`), which shows
+      "Counting the videos…" (`downloads::counting_dialog`), counts them
+      (`videos::DownloadAll::video_ids`) and asks "Download all 42 videos of
+      “The Playlist”?" (`downloads::confirm_download_all`); confirmed,
+      `POST /download` (`routes::download`, now also `channelId`/`tab`/`sort`)
+      downloads the counted videos (`DownloadAll::take_video_ids`) in batches
+      of 50.
+- [x] Toast plus per-item download state from WS events (queued,
       downloading %, done, failed + retry)
-- [ ] Downloads page reachable from the nav. Fix progress and bytes for
+      `POST /download` answers with a toast ("Downloading “X” · View
+      downloads", `downloads::downloading_toast`, `lib.rs` `toast_with_link`),
+      closes the confirming dialog, and shows the videos queued. The server
+      announces every queued task as pending with what it downloads
+      (`DownloadQueue::add_tasks_to_queue`; `ApiProgressEvent::State { item,
+      error }`) and answers `POST /downloader/download` with the tasks it
+      queued. The app keeps where each video's download is
+      (`app/native/src/downloads.rs` `DownloadTracker`: `load` from the
+      server's tasks and its downloaded videos, `queued`, `apply` per event),
+      loaded once per server and profile (`video_downloads`), and redraws a
+      video's controls by their ids as its download moves
+      (`handle_ws_message` → `video_download_controls`): queued, a percent,
+      downloaded (a check that opens the downloaded videos), or failed with
+      its reason and a retry (`/downloads/retry`, which now runs on the queue
+      clients hear from).
+- [x] Downloads page reachable from the nav. Fix progress and bytes for
       finished tasks. Readable errors.
-- [ ] Library → Videos "Downloaded" filter. Downloaded videos play from the
+      The sidebar's "Downloads" (`lib.rs` `sidebar_navigation`, now with
+      "Videos" under My Collection); the page links "Downloaded videos →"
+      and the video controls link to it while queued or downloading. A
+      finished task is 100% at the size of the file it saved
+      (`ApiDownloadTask::from`, `ApiDownloadTask::measured`, the
+      `download-tasks` endpoint measuring finished files,
+      `DownloadQueue::record_saved_size`), shown as "Downloaded · 3.0 MiB"
+      (`downloads.rs` `task_status`). A failed task keeps a reason in words a
+      person can act on (`ProcessDownloadQueueError::describe`, column
+      `download_tasks.error`, migration
+      `2026-12-08-120000_add_download_task_errors`), shown in red on the
+      page and beside the video page's "Retry download".
+- [x] Library → Videos "Downloaded" filter. Downloaded videos play from the
       local file.
-- [ ] Tests: the state machine from events, the finished-task stats fix, local
+      `/library-videos` (`video_library::library_videos_page_content`, tabs
+      All and Downloaded, `?downloaded=true`, paged as it scrolls;
+      `videos::library_videos_route`/`library_videos_page_route`) from
+      `GET /video-api/videos?apiSource=Library[&downloaded=true]`
+      (`VideoApi::downloaded_videos`, `supports_downloads`; the library's
+      `db::video::get_first_downloaded_videos`/`count_downloaded_videos`). A
+      source's video that was downloaded plays from its file wherever it's
+      played from: `MediaApis::resolve_source` resolves its
+      `MediaApis::downloaded_copy` (`VideoApi::downloaded_video(source, id)`,
+      the library's video with that source id and a file that's there)
+      first. A finished download forgets the video's cached streams
+      (`files::track::forget_media_sources`), and downloading a video already
+      downloaded is done at once with its file
+      (`downloader/src/video.rs` `downloaded_file`, `already_downloaded`).
+- [x] Tests: the state machine from events, the finished-task stats fix, local
       playback of a downloaded video
+      State machine: `app/native/src/downloads.rs`
+      `a_download_is_queued_then_downloading_then_downloaded`,
+      `a_failed_download_says_why_until_it_is_retried_or_cancelled`,
+      `unknown_tasks_say_it_is_out_of_date`,
+      `loading_shows_each_videos_task_and_the_downloaded_videos`,
+      `queued_tasks_show_unless_their_events_came_first`. Finished-task
+      stats: `downloader` `api::models::tests::a_finished_task_is_done_at_the_size_it_saved`,
+      `a_running_task_is_as_far_as_its_file`,
+      `api::tests::finished_tasks_are_listed_done_at_the_size_of_their_file`,
+      `queue::tests::a_finished_task_is_the_size_of_the_file_it_saved`.
+      Errors: `queue::tests::a_failed_task_says_why_until_it_is_queued_again`,
+      `failures_are_described_in_words_a_person_can_act_on`,
+      `api::models::tests::a_failed_task_and_its_state_event_say_why`,
+      schema `test_download_task_errors_are_kept_and_dropped_with_their_column`.
+      Local playback: `media_api` `a_downloaded_video_plays_from_its_file`,
+      `downloader` `video::tests::a_downloaded_video_plays_its_file_and_isnt_fetched_again`
+      (a real download through the library, then resolving the source's id),
+      `library/tests/video_library.rs` `a_downloaded_video_plays_its_file`
+      (now also `downloaded_video`/`downloaded_videos` and resolution by the
+      source's id), `files` `forgetting_an_items_sources_forgets_every_quality`,
+      `video_api_api` `downloaded_videos_are_listed_by_the_source_that_keeps_them`.
+      UI: `ui/src/downloads.rs` (controls in each state, the confirm dialog,
+      the toast's words, tasks' sizes and reasons), the video page, search,
+      channel and playlist tests. Routes (`tests/video_pages.rs`):
+      `a_download_says_so_and_shows_it_queued`,
+      `downloading_a_whole_playlist_confirms_how_many`,
+      `downloading_a_channels_tab_confirms_how_many`,
+      `the_librarys_videos_list_the_downloaded_ones`. Others:
+      `queue::tests::a_task_already_queued_is_not_queued_again`, the
+      `/download` answer's tasks in
+      `videos_are_queued_by_id_and_refused_from_where_they_cant_come`.
 
 #### Phase 22 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Touched packages' tests
+- [x] `cargo fmt`
+      Workspace `cargo fmt` changes nothing.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean, per touched package: `moosicbox_downloader` (default,
+      `--all-features`, `--no-default-features`), `moosicbox_media_api`,
+      `moosicbox_library`, `moosicbox_video_api`, `moosicbox_video_api_api`,
+      `moosicbox_files`, `moosicbox_schema` (`--all-features`),
+      `moosicbox_app_native_ui` (default and `--all-features`),
+      `moosicbox_app_native` (default and `bmux`).
+- [x] Touched packages' tests
+      `moosicbox_downloader --all-features` 157 lib + 1 doc,
+      `moosicbox_media_api` 27, `moosicbox_video_api`,
+      `moosicbox_video_api_api` (16 endpoint tests), `moosicbox_files`,
+      `moosicbox_library` (`video_library` 20), `moosicbox_schema --features
+      sqlite`, `moosicbox_youtube` (in `nix develop`, every test binary),
+      `moosicbox_app_native_ui` 319 + `egui_layout` 4 (snapshots blessed:
+      the sidebar's new "Videos" entry and the downloads page's new
+      progress line), `moosicbox_app_native` 78 lib + `video_pages` 24 +
+      `bmux_search`/`bmux_layout` with `bmux`.
+- [x] Visual suite (not on this phase's list, but its baselines moved)
+      Every app capture moved: the sidebar lists "Videos", and video rows
+      carry their download control. A first run
+      (`target/egui-visual/p22-check`) differed only there (diffs checked:
+      the sidebar's 16 px, search rows' download icons, the playlist's
+      "Download all" and its rows' icons, and the downloads page, whose
+      "Downloaded videos →" first sat under the floating search button and
+      moved to the tab row). Blessed inside the Nix shell; the rerun
+      (`p22-verify`) passes all 50 scenarios. `seeded-volume-drag`'s drag
+      assertion failed in three of seven runs (it passed in the others,
+      including the bless and the final run, and on Wayland): a flake in a
+      part (the player's volume slider) this phase doesn't touch.
+
+### Phase 22 deviations
+
+- **Where a video's download is lives in the app.** Rows are rendered by
+  routes the server doesn't see, so the app keeps a `DownloadTracker`
+  keyed by the source's video a download downloads (`video_download_target`:
+  a source's video, or a library video's origin; a library video that is a
+  file is downloaded), loaded from `/downloader/download-tasks` and the
+  library's downloaded videos once per server and profile, then kept by
+  download events. An event of a task it can't place (from a server too old
+  to send `item`) makes it load again next time.
+- **"Download all in this tab" counts at most 500 videos**
+  (`MAX_DOWNLOAD_ALL_CHANNEL_VIDEOS`) and then asks to download "the first
+  500"; walking a big channel's whole tab would keep the dialog waiting.
+  Playlists keep the existing 2000 cap. The counted ids are kept ten minutes
+  for the confirmed download, so a tab isn't walked twice.
+- **Library → Videos is new.** The app had no list of the library's videos;
+  the Downloaded filter needed one (`/library-videos`, in the sidebar).
+- **The Downloads nav entry already existed** in the sidebar; what was
+  missing was getting there from a download, so the toast, the queued and
+  downloading controls, and the downloads page's "Downloaded videos →" link
+  connect them.
+- **Downloading a downloaded video again is done at once**, linking its
+  existing file, rather than fetching it again (resolution now prefers the
+  file, which the downloader mustn't read as its source).
+- **Pre-existing bugs fixed on the way:** a retry ran on a fresh queue with
+  no listeners, so clients never heard of it; the app read a progress
+  event's chunk size as the bytes downloaded; and the progress line printed
+  "MiB MiB" and "KiB KiB/s".
+- `ApiProgressEvent::State`'s `item` is boxed (`clippy::large_enum_variant`).
+- **Android** (AGENTS.md): built and installed on the headless
+  emulator (`android.sh start/install/launch`). The sidebar lists "Videos";
+  Library → Videos opens with its All and Downloaded tabs, each saying how
+  to get videos there ("No downloaded videos yet. Download one with the
+  download button on its row or its page."), and Downloads opens with its
+  tabs. At phone width the tab row's "Downloaded videos →" link is past the
+  right edge (the page is wider than the screen, as Phase 18 found of other
+  pages), and YouTube search still can't be reached there, so the video
+  rows' controls were checked on the desktop renderer and in tests.
 
 ## Phase 23: Visual and End-to-End Coverage 🔴 **NOT STARTED**
 

@@ -621,6 +621,31 @@ packages/downloader/src/remux/webm.rs   WebmOpusReader: the audio track's OpusHe
   plays the file through `LibraryVideoApi::video_source`. Local scans leave
   videos' files out (they're not music).
 
+### Downloads you can find (Phase 22)
+
+- Server: a task that fails keeps a readable reason
+  (`ProcessDownloadQueueError::describe`, stored in `download_tasks.error`,
+  migration `2026-12-08-120000_add_download_task_errors`, and sent with its
+  state event); a finished task is 100% at the size of the file it saved
+  (`record_saved_size`, `ApiDownloadTask::measured`); every task queued is
+  announced as pending with what it downloads (`ApiProgressEvent::State
+  { item, error }`), a retry runs on the queue clients hear from, and
+  `POST /downloader/download` answers with the tasks it queued. A video
+  already downloaded (its file there) isn't fetched again, and a finished
+  download forgets the cached stream of its video, which plays from the
+  file from then on (see spec/media's Phase 22 notes).
+- App: rows, cards and the video page show where each video's download is
+  (queued, a percent, downloaded, failed with a retry), from the app's
+  `DownloadTracker` (the server's tasks and downloaded videos, then
+  download events). Downloading answers with a toast ("Downloading “X” ·
+  View downloads"). A video playlist's "Download all" and a channel tab's
+  "Download all in this tab" ask to confirm how many first
+  (`/download/confirm`, counting at most 500 of a tab; the counted ids are
+  kept ten minutes for the confirmed download). The downloads page shows a
+  finished task's size and a failed one's reason, and links Library →
+  Videos (`/library-videos`, with a Downloaded tab), which the sidebar
+  lists.
+
 ### Server and app wiring
 
 - Features: `youtube` (in `all-sources`) in server, moosicbox,
