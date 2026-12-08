@@ -1,6 +1,20 @@
 //! A relay on a simulated node: it forwards packets between the endpoints
 //! registered with it, optionally at a limited rate, and refuses endpoints
 //! its [`RelayAccess`] does not admit.
+//!
+//! # Rate limiting
+//!
+//! A rate-limited relay limits each endpoint's sending on its own, as a real
+//! relay limits each client connection (iroh's relay limits the bytes it
+//! reads from each client): one endpoint flooding the relay slows only its
+//! own packets, never its peer's acknowledgements coming the other way.
+//! Each sender has a bounded queue in front of its limit: a packet waits
+//! until the sender's earlier packets have gone out at the limited rate, and
+//! is dropped (as a full router queue drops it) when it would wait longer
+//! than [`MAX_QUEUE_DELAY`]. So a sender that outruns the limit sees what it
+//! would behind a real throttled relay: its round-trip time rises by up to
+//! the queue's delay, losses tell its congestion control to back off, and
+//! what gets through is a steady stream at the limited rate.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,9 +26,9 @@ use super::wire::Message;
 use crate::identity::PeerId;
 use crate::observe::{Detail, Details};
 
-/// The longest a rate-limited relay queues a packet; past it, it drops
-/// packets as a full router queue does.
-const MAX_QUEUE_DELAY: Duration = Duration::from_millis(500);
+/// The longest a rate-limited relay queues a sender's packet; past it, it
+/// drops the sender's packets as a full router queue does.
+pub const MAX_QUEUE_DELAY: Duration = Duration::from_millis(500);
 
 /// What a relay has done.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,8 +93,9 @@ impl RelayAccess {
 /// How to run a [`SimRelay`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SimRelayConfig {
-    /// The most bytes per second it forwards (queueing up to half a
-    /// second's worth and dropping the rest); `None` for no limit.
+    /// The most bytes per second it forwards from each endpoint (queueing
+    /// up to [`MAX_QUEUE_DELAY`]'s worth per endpoint and dropping the
+    /// rest); `None` for no limit.
     pub rate_limit: Option<u64>,
     /// Which endpoints it serves.
     pub access: RelayAccess,
@@ -153,8 +168,9 @@ impl std::fmt::Debug for SimRelay {
 impl SimRelay {
     /// Bind an open relay to `node` and run it in a task until its node goes
     /// down or the returned handle is dropped. With `rate_limit`, it forwards
-    /// at most that many bytes per second, queueing up to half a second's
-    /// worth and dropping the rest.
+    /// at most that many bytes per second from each endpoint, queueing up
+    /// to [`MAX_QUEUE_DELAY`]'s worth per endpoint and dropping the rest
+    /// (see the module notes).
     ///
     /// # Errors
     ///
@@ -318,7 +334,8 @@ async fn serve(
     let mut peers: BTreeMap<[u8; 32], String> = BTreeMap::new();
     let mut queue: BTreeMap<(Instant, u64), Queued> = BTreeMap::new();
     let mut next_seq = 0_u64;
-    let mut next_free = Instant::now();
+    // When each sender's limit next lets a packet out.
+    let mut next_free: BTreeMap<[u8; 32], Instant> = BTreeMap::new();
     let refuse = |peers: &mut BTreeMap<[u8; 32], String>, peer: &[u8; 32], to: &str| {
         let mut state = handle.lock();
         let reason = state.access.refusal(peer).map(str::to_owned)?;
@@ -407,7 +424,8 @@ async fn serve(
                         let _ = socket.send(node, bytes);
                     }
                     Some(rate) => {
-                        let depart = next_free.max(now);
+                        let free = next_free.entry(from).or_insert(now);
+                        let depart = (*free).max(now);
                         if depart.saturating_duration_since(now) > MAX_QUEUE_DELAY {
                             state.stats.dropped_rate += 1;
                             continue;
@@ -416,7 +434,7 @@ async fn serve(
                         state.stats.forwarded_bytes += size;
                         drop(state);
                         let nanos = size.saturating_mul(1_000_000_000) / rate.max(1);
-                        next_free = depart + Duration::from_nanos(nanos);
+                        *free = depart + Duration::from_nanos(nanos);
                         queue.insert(
                             (depart, next_seq),
                             Queued {

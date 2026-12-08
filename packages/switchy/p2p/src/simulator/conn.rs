@@ -4,10 +4,15 @@
 //! The connection carries a single reliable sequence of packets: each
 //! reliable packet has a sequence number, the receiver acknowledges
 //! cumulatively (plus the ranges it holds beyond, so the sender skips them),
-//! buffers what arrives early and processes frames strictly in order. The
-//! sender retransmits a packet it deems lost (three later packets acknowledged
-//! and an RTT gone by) or whose retransmission timer expired, and keeps no
-//! more packets in flight than its congestion window. Streams ride on that
+//! buffers what arrives early and processes frames strictly in order. Each
+//! transmission of a packet also has a transmission number, growing with
+//! every packet sent (retransmissions included, as QUIC's packet numbers
+//! do), and the receiver echoes the largest it has received: the sender
+//! times its round trip exactly from that (queueing included, retransmitted
+//! or not), and deems a packet lost once three transmissions sent after its
+//! latest one were acknowledged and an RTT went by, or when its
+//! retransmission timer expired. It keeps no more packets in flight than its
+//! congestion window. Streams ride on that
 //! sequence as frames with per-stream offsets; each stream's receive window
 //! (the peer's `MaxStreamData`) keeps a slow reader from blocking the others,
 //! since the receiver always has room for what the sender may send.
@@ -152,9 +157,14 @@ pub enum Phase {
 
 struct Sent {
     frames: Vec<u8>,
-    at: Instant,
+    /// What its loss and retransmission timers count from: its latest
+    /// transmission, or later when a retransmission was put off.
+    timer: Instant,
+    /// Its latest transmission's place in the order the connection sent
+    /// packets (a retransmission comes after everything sent before it, as
+    /// a QUIC retransmission gets a new packet number).
+    tx: u64,
     path: PathKey,
-    retransmitted: bool,
     sacked: bool,
     fins: Vec<u64>,
 }
@@ -301,7 +311,13 @@ pub struct Conn {
     unacked: BTreeMap<u64, Sent>,
     in_flight: usize,
     acked_next: u64,
-    largest_acked: Option<u64>,
+    /// The largest transmission (see [`Sent::tx`]) the peer acknowledged:
+    /// what was sent before it and is still unacknowledged may be lost.
+    largest_acked_tx: Option<u64>,
+    next_tx: u64,
+    /// When each transmission above [`Self::largest_acked_tx`] went out, to
+    /// time its round trip once it is the largest acknowledged.
+    tx_sent: BTreeMap<u64, Instant>,
     srtt: Option<Duration>,
     rttvar: Duration,
     rto_backoff: u32,
@@ -312,6 +328,8 @@ pub struct Conn {
     lost: u64,
     // Receiving.
     recv_next: u64,
+    /// The largest transmission number received, echoed in acknowledgements.
+    recv_largest_tx: Option<u64>,
     recv_buffer: BTreeMap<u64, Vec<u8>>,
     ack_pending: bool,
     last_heard: Instant,
@@ -436,7 +454,9 @@ impl Conn {
             unacked: BTreeMap::new(),
             in_flight: 0,
             acked_next: 0,
-            largest_acked: None,
+            largest_acked_tx: None,
+            next_tx: 0,
+            tx_sent: BTreeMap::new(),
             srtt: None,
             rttvar: INITIAL_RTT / 2,
             rto_backoff: 1,
@@ -446,6 +466,7 @@ impl Conn {
             congestion_events: 0,
             lost: 0,
             recv_next: 0,
+            recv_largest_tx: None,
             recv_buffer: BTreeMap::new(),
             ack_pending: false,
             last_heard: now,
@@ -949,7 +970,7 @@ impl Conn {
             let rto = self.rto();
             for sent in self.unacked.values_mut() {
                 if !sent.sacked {
-                    sent.at = now.checked_sub(rto).unwrap_or(sent.at);
+                    sent.timer = now.checked_sub(rto).unwrap_or(sent.timer);
                 }
             }
             self.wake();
@@ -966,7 +987,9 @@ impl Conn {
             .collect()
     }
 
-    /// The route of `key`, as measured now. Its details:
+    /// The route of `key`, as measured now: the selected one's round trip
+    /// is the connection's smoothed RTT (from its acknowledgements), another
+    /// path's its latest probe's. Its details:
     ///
     /// * `node` (the peer's node, or the relay's), `alive` (heard from
     ///   within [`PATH_ALIVE`])
@@ -995,9 +1018,14 @@ impl Conn {
         RouteInfo {
             kind: key.route_kind(),
             remote: key.remote(),
-            rtt: state
-                .rtt
-                .or_else(|| selected.then_some(self.srtt).flatten()),
+            // The selected path carries the connection's packets, so its
+            // smoothed round trip is current (queueing included, as a
+            // QUIC path's is); another path has only its latest probe's.
+            rtt: if selected {
+                self.srtt.or(state.rtt)
+            } else {
+                state.rtt
+            },
             selected,
             stats: Some(RouteStats {
                 bytes_sent: state.bytes_sent,
@@ -1190,6 +1218,7 @@ impl Conn {
         AckInfo {
             next: self.recv_next,
             ranges,
+            largest_tx: self.recv_largest_tx,
         }
     }
 
@@ -1207,10 +1236,8 @@ impl Conn {
         }
     }
 
-    fn on_packet_acked(&mut self, sent_at: Instant, retransmitted: bool, now: Instant) {
-        if !retransmitted {
-            self.on_rtt_sample(now.saturating_duration_since(sent_at));
-        }
+    /// Grow the congestion window for a packet acknowledged.
+    fn on_packet_acked(&mut self) {
         if self.cwnd < self.ssthresh {
             self.cwnd += 1.0;
         } else {
@@ -1243,13 +1270,28 @@ impl Conn {
         // Any acknowledgement from the acceptor (it sends an empty one at
         // once) means the dialer's proof arrived.
         self.confirmed = true;
+        // An acknowledgement whose largest transmission received is newer
+        // than any before times that transmission's round trip: exactly,
+        // whichever transmission of its packet it was, as a QUIC packet
+        // number does.
+        let mut rtt_sample = None;
+        if let Some(largest) = ack.largest_tx.filter(|x| *x < self.next_tx)
+            && self.largest_acked_tx.is_none_or(|x| largest > x)
+        {
+            self.largest_acked_tx = Some(largest);
+            let newer = self.tx_sent.split_off(&(largest + 1));
+            let older = std::mem::replace(&mut self.tx_sent, newer);
+            if let Some(sent_at) = older.get(&largest) {
+                rtt_sample = Some(now.saturating_duration_since(*sent_at));
+            }
+        }
         if ack.next > self.acked_next {
             let rest = self.unacked.split_off(&ack.next);
             let done = std::mem::replace(&mut self.unacked, rest);
             for (_, sent) in done {
                 if !sent.sacked {
                     self.in_flight -= 1;
-                    self.on_packet_acked(sent.at, sent.retransmitted, now);
+                    self.on_packet_acked();
                 }
                 for id in sent.fins {
                     if let Some(stream) = self.streams.get_mut(&id) {
@@ -1258,40 +1300,52 @@ impl Conn {
                 }
             }
             self.acked_next = ack.next;
-            self.largest_acked = Some(self.largest_acked.unwrap_or(0).max(ack.next - 1));
             self.rto_backoff = 1;
             self.wake();
         }
-        let mut sacked = vec![];
+        let mut sacked = 0_usize;
         for &(start, end) in &ack.ranges {
             if start >= end || start < self.acked_next || end > self.next_seq {
                 continue;
             }
-            for (seq, sent) in self.unacked.range_mut(start..end) {
+            for (_, sent) in self.unacked.range_mut(start..end) {
                 if !sent.sacked {
                     sent.sacked = true;
-                    sacked.push((*seq, sent.at, sent.retransmitted));
+                    sacked += 1;
                 }
             }
-            self.largest_acked = Some(self.largest_acked.unwrap_or(0).max(end - 1));
         }
-        for (_, sent_at, retransmitted) in sacked {
+        for _ in 0..sacked {
             self.in_flight -= 1;
-            self.on_packet_acked(sent_at, retransmitted, now);
+            self.on_packet_acked();
+        }
+        if let Some(sample) = rtt_sample {
+            self.on_rtt_sample(sample);
         }
         self.detect_losses(now);
     }
 
-    /// Resend packets three later packets have overtaken, once an RTT passed.
+    /// Resend packets three packets sent after them have overtaken, once an
+    /// RTT passed.
+    ///
+    /// "After" is in transmission order, as QUIC's packet numbers count: a
+    /// retransmission is overtaken only by packets sent after it, so a
+    /// packet is declared lost once per transmission, not again every RTT
+    /// while the acknowledgements that would overtake it are still queued
+    /// (behind a rate-limited relay, say).
     fn detect_losses(&mut self, now: Instant) {
-        let Some(largest) = self.largest_acked else {
+        let Some(largest) = self.largest_acked_tx else {
             return;
         };
         let threshold = self.rtt() * 9 / 8;
         let lost: Vec<u64> = self
             .unacked
-            .range(..largest.saturating_sub(2))
-            .filter(|(_, sent)| !sent.sacked && now.saturating_duration_since(sent.at) >= threshold)
+            .iter()
+            .filter(|(_, sent)| {
+                !sent.sacked
+                    && sent.tx.saturating_add(3) <= largest
+                    && now.saturating_duration_since(sent.timer) >= threshold
+            })
             .map(|(seq, _)| *seq)
             .collect();
         if let Some(first) = lost.first() {
@@ -1307,7 +1361,7 @@ impl Conn {
         let due: Vec<u64> = self
             .unacked
             .iter()
-            .filter(|(_, sent)| !sent.sacked && now.saturating_duration_since(sent.at) >= rto)
+            .filter(|(_, sent)| !sent.sacked && now.saturating_duration_since(sent.timer) >= rto)
             .map(|(seq, _)| *seq)
             .collect();
         let Some(first) = due.first().copied() else {
@@ -1320,7 +1374,7 @@ impl Conn {
                 self.retransmit(seq, now);
             } else if let Some(sent) = self.unacked.get_mut(&seq) {
                 // Paced: the rest go once these are through.
-                sent.at = now;
+                sent.timer = now;
             }
         }
         self.rto_backoff = (self.rto_backoff * 2).min(64);
@@ -1334,16 +1388,20 @@ impl Conn {
         let Some(sent) = self.unacked.get_mut(&seq) else {
             return;
         };
+        let tx = self.next_tx;
+        self.next_tx += 1;
         let bytes = Packet::Reliable {
             cid,
             seq,
+            tx,
             ack,
             frames: sent.frames.clone(),
         }
         .encode();
         let old_path = std::mem::replace(&mut sent.path, path.clone());
-        sent.at = now;
-        sent.retransmitted = true;
+        sent.timer = now;
+        sent.tx = tx;
+        self.tx_sent.insert(tx, now);
         if let Some(state) = self.paths.get_mut(&old_path) {
             state.lost += 1;
         }
@@ -1379,8 +1437,13 @@ impl Conn {
         }
         match packet {
             Packet::Reliable {
-                seq, ack, frames, ..
+                seq,
+                tx,
+                ack,
+                frames,
+                ..
             } => {
+                self.recv_largest_tx = Some(self.recv_largest_tx.map_or(tx, |x| x.max(tx)));
                 self.on_ack(&ack, now);
                 self.on_reliable(seq, frames);
             }
@@ -1564,6 +1627,7 @@ impl Conn {
             let bytes = Packet::Reliable {
                 cid,
                 seq,
+                tx: self.next_tx,
                 ack: self.ack_info(),
                 frames: frames.clone(),
             }
@@ -1574,13 +1638,15 @@ impl Conn {
                 seq,
                 Sent {
                     frames,
-                    at: now,
+                    timer: now,
+                    tx: self.next_tx,
                     path: path.clone(),
-                    retransmitted: false,
                     sacked: false,
                     fins,
                 },
             );
+            self.tx_sent.insert(self.next_tx, now);
+            self.next_tx += 1;
             self.in_flight += 1;
         }
         if self.ack_pending {

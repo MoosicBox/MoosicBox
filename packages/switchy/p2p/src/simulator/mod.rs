@@ -22,7 +22,8 @@
 //! [`AddrHint::Relay`] with URL `sim://<relay node>`. A [`SimRelay`] runs on its
 //! own node and forwards between the endpoints registered with it (an
 //! endpoint registers with its configured relays, and implicitly with any
-//! relay it sends through), optionally at a limited rate.
+//! relay it sends through), optionally at a limited rate per sender (see
+//! [`SimRelay::spawn`] and [`MAX_QUEUE_DELAY`]).
 //!
 //! A dial sends its hello on every route it knows (direct and through each
 //! relay); the connection then uses the direct route whenever the peer
@@ -31,7 +32,9 @@
 //! [`PROBE_INTERVAL`], so a connection that started
 //! relayed upgrades to direct once the two nodes can reach each other, as
 //! hole punching would. [`Connection::routes`] reports every route heard
-//! from, with its counters.
+//! from, with its counters; the selected route's round trip is the
+//! connection's smoothed RTT (so it rises with queueing on the way, behind
+//! a throttled relay say), another route's its latest probe's.
 //!
 //! # Observing
 //!
@@ -96,7 +99,7 @@ pub use conn::{
     DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_STREAMS, DEFAULT_WINDOW, MAX_DATAGRAM, PATH_ALIVE,
     PROBE_INTERVAL,
 };
-pub use relay::{RelayAccess, RelayStats, SimRelay, SimRelayConfig};
+pub use relay::{MAX_QUEUE_DELAY, RelayAccess, RelayStats, SimRelay, SimRelayConfig};
 
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::{

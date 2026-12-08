@@ -77,8 +77,10 @@ connections run a small transport of their own:
 
 An endpoint's address names its node (`AddrHint::Other { scheme: "sim", value:
 node }`) and its relays (`AddrHint::Relay("sim://<relay node>")`). `SimRelay`
-runs a relay on its own node, optionally rate limited (bytes per second) to
-model throttling, and (with `SimRelayConfig` and `RelayAccess`) refusing
+runs a relay on its own node, optionally rate limited (bytes per second from
+each endpoint, behind a bounded queue: a sender past the limit sees its round
+trip rise and its excess dropped, as behind a real throttled relay) to model
+throttling, and (with `SimRelayConfig` and `RelayAccess`) refusing
 endpoints it does not admit. A dial tries every route at once; the connection uses the
 direct route whenever the peer answers on it, falls back to a relay when the
 direct route goes quiet (a partition), and upgrades back to direct once the

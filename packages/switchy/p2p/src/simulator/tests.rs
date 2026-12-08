@@ -458,6 +458,52 @@ fn a_throttled_relay_caps_throughput() {
     );
 }
 
+/// A sender loading a throttled relay past its limit queues behind it: its
+/// round trip rises by the queue's delay, its excess is dropped, and its
+/// peer's traffic the other way (limited on its own, as a real relay limits
+/// each client) still goes through at once. On every seed.
+#[test_log::test]
+fn a_throttled_relay_queues_each_senders_excess_on_its_own() {
+    for seed in 0..8 {
+        simulate(seed, || async move {
+            let (relay, a, b) = relayed_endpoints(Some(RATE)).await;
+            switchy_network::partition(["a"], ["b"]);
+            let (dialed, accepted) = connect(&a, &b).await;
+            let rtt = |connection: &SimConnection| {
+                connection
+                    .routes()
+                    .into_iter()
+                    .find(|route| route.selected)
+                    .and_then(|route| route.rtt)
+                    .expect("an rtt")
+            };
+            transfer(&dialed, &accepted, 1024).await;
+            let unloaded = rtt(&dialed);
+
+            let (from, to) = (dialed.clone(), accepted.clone());
+            let bulk = switchy_async::task::spawn(async move {
+                transfer(&from, &to, 4 * SIZE).await;
+            });
+            switchy_async::time::sleep(Duration::from_secs(3)).await;
+            let loaded = rtt(&dialed);
+            assert!(
+                loaded >= unloaded * 4 && loaded >= Duration::from_millis(100),
+                "seed {seed}: {unloaded:?} unloaded, {loaded:?} loaded"
+            );
+            // The other way, a small transfer is not starved by the bulk
+            // one's queue.
+            let elapsed = transfer(&accepted, &dialed, 16 * 1024).await;
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "seed {seed}: the reverse transfer took {elapsed:?}"
+            );
+            bulk.abort();
+            assert_eq!(dialed.close_reason(), None, "seed {seed}");
+            assert!(relay.stats().dropped_rate > 0, "seed {seed}");
+        });
+    }
+}
+
 #[test_log::test]
 fn a_node_crash_closes_its_connections() {
     simulate(13, || async {

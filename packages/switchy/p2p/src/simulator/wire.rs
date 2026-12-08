@@ -178,6 +178,10 @@ pub struct AckInfo {
     pub next: u64,
     /// Ranges received beyond `next`.
     pub ranges: Vec<(u64, u64)>,
+    /// The largest transmission number (see [`Packet::Reliable::tx`])
+    /// received, if any: which transmission of a retransmitted packet
+    /// arrived, as a QUIC packet number says.
+    pub largest_tx: Option<u64>,
 }
 
 /// A packet between two endpoints.
@@ -209,6 +213,10 @@ pub enum Packet {
         cid: u64,
         /// The packet's sequence number.
         seq: u64,
+        /// This transmission's number: it grows with every reliable packet
+        /// sent, retransmissions included (a sequence number stays the
+        /// same across them).
+        tx: u64,
         /// What the sender has received.
         ack: AckInfo,
         /// Encoded [`Frame`]s.
@@ -314,12 +322,14 @@ impl Packet {
             Self::Reliable {
                 cid,
                 seq,
+                tx,
                 ack,
                 frames,
             } => {
                 w.u8(P_RELIABLE);
                 w.u64(*cid);
                 w.u64(*seq);
+                w.u64(*tx);
                 w.ack(ack);
                 w.raw(frames);
             }
@@ -399,6 +409,7 @@ impl Packet {
             P_RELIABLE => Self::Reliable {
                 cid: r.u64()?,
                 seq: r.u64()?,
+                tx: r.u64()?,
                 ack: r.ack()?,
                 frames: r.rest().to_vec(),
             },
@@ -636,6 +647,8 @@ impl Writer {
 
     fn ack(&mut self, ack: &AckInfo) {
         self.u64(ack.next);
+        // `u64::MAX` for none: transmission numbers never get there.
+        self.u64(ack.largest_tx.unwrap_or(u64::MAX));
         self.u8(u8::try_from(ack.ranges.len()).unwrap_or(u8::MAX));
         for (start, end) in ack.ranges.iter().take(usize::from(u8::MAX)) {
             self.u64(*start);
@@ -706,12 +719,17 @@ impl<'a> Reader<'a> {
 
     fn ack(&mut self) -> Option<AckInfo> {
         let next = self.u64()?;
+        let largest_tx = Some(self.u64()?).filter(|x| *x != u64::MAX);
         let count = self.u8()?;
         let mut ranges = vec![];
         for _ in 0..count {
             ranges.push((self.u64()?, self.u64()?));
         }
-        Some(AckInfo { next, ranges })
+        Some(AckInfo {
+            next,
+            ranges,
+            largest_tx,
+        })
     }
 }
 
@@ -759,9 +777,11 @@ mod tests {
         let reliable = Packet::Reliable {
             cid: 1,
             seq: 2,
+            tx: 4,
             ack: AckInfo {
                 next: 3,
                 ranges: vec![(5, 7)],
+                largest_tx: Some(6),
             },
             frames,
         };
