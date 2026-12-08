@@ -29,11 +29,13 @@ use async_trait::async_trait;
 use switchy_async::task::{JoinHandle, spawn};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, Connection, ConnectionEvent, DatagramError, Detail,
-    Details, Endpoint, EndpointEvent, Incoming, IncomingAddr, Observer, PeerAddr, PeerId,
-    RouteInfo, TransportLimits,
+    Details, DialOptions, Endpoint, EndpointEvent, Incoming, IncomingAddr, Observer, PeerAddr,
+    PeerId, RouteInfo, TransportLimits,
 };
 
-use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session, unreachable_reason};
+use crate::backend::{
+    Backend, BoxRecvStream, BoxSendStream, Channel, DialContext, Session, unreachable_reason,
+};
 use crate::link::queue::Queue;
 use crate::observe::{BackendReport, Security};
 
@@ -380,9 +382,17 @@ impl<E: Endpoint> Backend for P2pBackend<E> {
         addr: &PeerAddr,
         protocol: &[u8],
         limits: &TransportLimits,
+        context: &DialContext,
     ) -> Result<Channel, ConnectError> {
         let limits = limits.or(&self.limits);
-        let connection = self.endpoint.connect(addr, protocol, &limits).await?;
+        let mut options = DialOptions::new();
+        if let Some(attempt) = context.attempt {
+            options = options.with_tag(attempt);
+        }
+        let connection = self
+            .endpoint
+            .connect_with(addr, protocol, &limits, options)
+            .await?;
         Ok(Channel::Session(Box::new(P2pSession {
             connection,
             security: self.security.clone(),

@@ -311,13 +311,16 @@ impl switchy_p2p::Endpoint for StallFirst {
         self.inner.online().await;
     }
 
-    async fn connect(
+    async fn connect_with(
         &self,
         addr: &switchy_p2p::PeerAddr,
         protocol: &[u8],
         limits: &switchy_p2p::TransportLimits,
+        options: switchy_p2p::DialOptions,
     ) -> Result<Self::Connection, switchy_p2p::ConnectError> {
-        self.inner.connect(addr, protocol, limits).await
+        self.inner
+            .connect_with(addr, protocol, limits, options)
+            .await
     }
 
     async fn accept(&self) -> Option<StallIncoming> {
@@ -507,9 +510,13 @@ pub mod tcp {
             addr: &PeerAddr,
             protocol: &[u8],
             limits: &TransportLimits,
+            context: &crate::DialContext,
         ) -> Result<Channel, ConnectError> {
-            switchy_network::in_node(self.node.clone(), self.inner.dial(addr, protocol, limits))
-                .await
+            switchy_network::in_node(
+                self.node.clone(),
+                self.inner.dial(addr, protocol, limits, context),
+            )
+            .await
         }
 
         async fn accept(&self) -> Option<Channel> {

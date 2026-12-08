@@ -254,6 +254,9 @@ pub struct Attempt {
     pub events: Recorder<EndpointEvent>,
     /// The dial's or incoming connection's number.
     pub number: u64,
+    /// The dial's tag ([`crate::DialOptions::tag`]); `None` for an incoming
+    /// connection.
+    pub tag: Option<u64>,
 }
 
 /// One connection's state.
@@ -528,6 +531,7 @@ impl Conn {
             self.attempt.events.record(if was == Phase::Dialing {
                 EndpointEvent::DialFailed {
                     attempt,
+                    tag: self.attempt.tag,
                     error,
                     elapsed,
                 }
@@ -790,6 +794,7 @@ impl Conn {
         } else {
             EndpointEvent::DialSucceeded {
                 attempt,
+                tag: self.attempt.tag,
                 connection: self.cid,
                 route: Some(route),
                 elapsed,

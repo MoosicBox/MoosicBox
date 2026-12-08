@@ -194,6 +194,41 @@ impl std::fmt::Debug for Channel {
     }
 }
 
+/// What a connector tells a backend about one dial, beyond the peer, the
+/// protocol and the limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DialContext {
+    /// The connector attempt the dial is part of: the `attempt` of its
+    /// [`crate::ConnectorEvent::DialStarted`] and how it ended. `None` for
+    /// a dial outside a connector (a backend dialed directly).
+    ///
+    /// A backend that records its dials puts it on them (as
+    /// [`EndpointEvent::DialStarted::tag`] and the `tag` of how each ended:
+    /// [`crate::P2pBackend`] gives it to its endpoint as
+    /// [`switchy_p2p::DialOptions::tag`]), so the connector's events of a
+    /// dial join the backend's exactly: the backend's dial events whose
+    /// `tag` is `n` are those of the connector's dial with `attempt` `n`
+    /// on that backend.
+    pub attempt: Option<u64>,
+}
+
+impl DialContext {
+    /// A dial outside any connector attempt.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { attempt: None }
+    }
+
+    /// A dial for the connector's attempt `attempt`.
+    #[must_use]
+    pub const fn for_attempt(attempt: u64) -> Self {
+        Self {
+            attempt: Some(attempt),
+        }
+    }
+}
+
 /// One way of reaching hosts.
 #[async_trait]
 pub trait Backend: Send + Sync + 'static {
@@ -253,7 +288,9 @@ pub trait Backend: Send + Sync + 'static {
     /// ones keep the backend's own). A [`Channel::Session`] must already have
     /// proven `addr.id` and agreed on `protocol`; a [`Channel::Pipe`] has
     /// done neither yet (the connector applies `limits` to the session it
-    /// runs over the pipe).
+    /// runs over the pipe). `context` says which connector attempt the dial
+    /// is for; a backend that records dials records it with them (see
+    /// [`DialContext::attempt`]).
     ///
     /// # Errors
     ///
@@ -263,6 +300,7 @@ pub trait Backend: Send + Sync + 'static {
         addr: &PeerAddr,
         protocol: &[u8],
         limits: &TransportLimits,
+        context: &DialContext,
     ) -> Result<Channel, ConnectError>;
 
     /// The next inbound channel; `None` once the backend is closed.

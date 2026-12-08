@@ -476,6 +476,7 @@ impl Backend for FakeBackend {
         addr: &PeerAddr,
         protocol: &[u8],
         _limits: &TransportLimits,
+        _context: &crate::DialContext,
     ) -> Result<Channel, ConnectError> {
         let delay = *lock(&self.delay);
         if !delay.is_zero() {

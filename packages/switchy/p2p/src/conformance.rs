@@ -33,7 +33,9 @@ use async_trait::async_trait;
 use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::addr::PeerAddr;
-use crate::endpoint::{Connection, Endpoint, Incoming, RecvStream, SendStream, TransportLimits};
+use crate::endpoint::{
+    Connection, DialOptions, Endpoint, Incoming, RecvStream, SendStream, TransportLimits,
+};
 use crate::error::{CloseReason, ConnectStage, DatagramError, StreamError};
 use crate::identity::SecretKey;
 use crate::observe::{ConnectionEvent, EndpointEvent, Observed, Observer};
@@ -1241,6 +1243,108 @@ pub async fn refusal_reason_is_observable<H: Harness>(harness: &H) {
     b.close().await;
 }
 
+/// A dial's tag ([`DialOptions::tag`]) is recorded on its `DialStarted` and
+/// on how it ended (`DialSucceeded`, `DialFailed`, abandoned too), and a
+/// dial without one records none.
+///
+/// # Panics
+///
+/// * If the backend does not conform
+pub async fn dial_tags_are_observable<H: Harness>(harness: &H) {
+    fn started(tag: Option<u64>) -> impl FnMut(&EndpointEvent) -> Option<u64> {
+        move |event| match event {
+            EndpointEvent::DialStarted {
+                attempt, tag: got, ..
+            } if *got == tag => Some(*attempt),
+            _ => None,
+        }
+    }
+    fn ended(attempt: u64) -> impl FnMut(&EndpointEvent) -> Option<(bool, Option<u64>)> {
+        move |event| match event {
+            EndpointEvent::DialSucceeded {
+                attempt: number,
+                tag,
+                ..
+            } if *number == attempt => Some((true, *tag)),
+            EndpointEvent::DialFailed {
+                attempt: number,
+                tag,
+                ..
+            } if *number == attempt => Some((false, *tag)),
+            _ => None,
+        }
+    }
+
+    let (a, b) = harness.pair().await;
+    b.set_protocols(vec![PROTOCOL.to_vec()])
+        .expect("set protocols");
+    let acceptor = b.clone();
+    let accept = switchy_async::task::spawn(async move {
+        while let Some(incoming) = acceptor.accept().await {
+            let _ = incoming.accept().await;
+        }
+    });
+    let limits = TransportLimits::default();
+    let tagged = within(
+        "a tagged connect",
+        a.connect_with(&b.addr(), PROTOCOL, &limits, DialOptions::new().with_tag(7)),
+    )
+    .await
+    .expect("a tagged connect");
+    let refused = within(
+        "a tagged connect for a wrong protocol",
+        a.connect_with(
+            &b.addr(),
+            b"no-such-protocol",
+            &limits,
+            DialOptions::new().with_tag(8),
+        ),
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a dial for an unaccepted protocol connected"
+    );
+    let plain = within("a plain connect", a.connect(&b.addr(), PROTOCOL, &limits))
+        .await
+        .expect("a plain connect");
+
+    for (tag, succeeded) in [(Some(7), true), (Some(8), false), (None, true)] {
+        let (_, attempt) =
+            observed("a DialStarted with the tag", &a.observer(), started(tag)).await;
+        let (_, end) = observed("how the dial ended", &a.observer(), ended(attempt)).await;
+        assert_eq!(
+            end,
+            (succeeded, tag),
+            "dial {attempt} (tag {tag:?}) ended as (succeeded, tag) {end:?}: {:#?}",
+            a.observer().history()
+        );
+    }
+    tagged.close(0, b"done");
+    plain.close(0, b"done");
+    a.close().await;
+    b.close().await;
+    let _ = within("the acceptor", accept).await;
+
+    // A tagged dial the peer never answers, given up at once.
+    let (a, b) = harness.pair().await;
+    b.set_protocols(vec![PROTOCOL.to_vec()])
+        .expect("set protocols");
+    let finished = poll_once_then_drop(a.connect_with(
+        &b.addr(),
+        PROTOCOL,
+        &limits,
+        DialOptions::new().with_tag(9),
+    ))
+    .await;
+    assert!(!finished, "a dial finished in one poll");
+    let (_, attempt) = observed("the abandoned DialStarted", &a.observer(), started(Some(9))).await;
+    let (_, end) = observed("the abandoned dial's end", &a.observer(), ended(attempt)).await;
+    assert_eq!(end, (false, Some(9)), "the abandoned dial ended as {end:?}");
+    a.close().await;
+    b.close().await;
+}
+
 /// Every test of the suite, in turn, each on a fresh pair.
 ///
 /// # Panics
@@ -1267,6 +1371,7 @@ pub async fn run_all<H: Harness>(harness: &H) {
     subscribe_and_replay(harness).await;
     abandoned_dial_and_accept_are_observable(harness).await;
     refusal_reason_is_observable(harness).await;
+    dial_tags_are_observable(harness).await;
 }
 
 #[cfg(test)]

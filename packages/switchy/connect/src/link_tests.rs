@@ -732,7 +732,12 @@ async fn links_use_their_own_protocol_names_and_raw_ones_pass_through() {
     // endpoint that does not speak it, so it can fall back.
     let backend = a.backend("direct");
     let bare = backend
-        .dial(&b.connector.addr(), PROTOCOL, &TransportLimits::default())
+        .dial(
+            &b.connector.addr(),
+            PROTOCOL,
+            &TransportLimits::default(),
+            &crate::DialContext::new(),
+        )
         .await
         .unwrap_err();
     assert!(bare.is_no_application_protocol(), "{bare}");
@@ -740,7 +745,12 @@ async fn links_use_their_own_protocol_names_and_raw_ones_pass_through() {
     // A raw protocol is handed over as it is.
     b.connector.set_raw_protocols(vec![b"raw/1".to_vec()]);
     let Channel::Session(raw) = backend
-        .dial(&b.connector.addr(), b"raw/1", &TransportLimits::default())
+        .dial(
+            &b.connector.addr(),
+            b"raw/1",
+            &TransportLimits::default(),
+            &crate::DialContext::new(),
+        )
         .await
         .unwrap()
     else {

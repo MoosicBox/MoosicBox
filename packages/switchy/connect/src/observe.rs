@@ -20,6 +20,12 @@
 //!   events it missed and never slows the link. A report's history keeps
 //!   the connector's own events apart from its backends' (each in its
 //!   [`BackendReport`]), so a chatty backend never pushes them out.
+//!   Redials that keep failing the same way are coalesced into
+//!   [`ConnectorEvent::RedialsRepeated`] summaries, so a backend that never
+//!   reaches the peer does not push them out either. A connector's dial
+//!   and its backend's own record of it (the backend's
+//!   [`EndpointEvent::DialStarted`] and how it ended) carry the same number
+//!   (the connector's `attempt`, the backend's `tag`), so they join exactly.
 //! * **Counters**: [`ConnectorCounters`], per backend since the connector
 //!   started: dials and their outcomes, inbound channels, routes by how
 //!   they started (direct, relayed) and how many that started relayed went
@@ -46,7 +52,35 @@ use crate::link::{LinkEvent, LinkRoute};
 ///
 /// Dials carry an `attempt` number, unique within the connector, tying a
 /// [`Connector::connect`](crate::Connector::connect)'s per-backend events
-/// together.
+/// together. Backends that record their own dials record it too, as the
+/// `tag` of their [`EndpointEvent::DialStarted`], `DialSucceeded` and
+/// `DialFailed` (see [`crate::DialContext`]): a connector event
+/// `DialStarted { attempt: n, backend: b, .. }` and backend `b`'s events with
+/// `tag: Some(n)` are the same dial, and a route a dial brought up says its
+/// attempt too ([`RouteReport::attempt`]).
+///
+/// # Redials that keep failing
+///
+/// A link redials backends without a route every
+/// [`REDIAL_INTERVAL`](crate::link::REDIAL_INTERVAL), and one that cannot
+/// reach the peer fails every time. So the history keeps its value, such
+/// repeats are coalesced: a redial of a link that ends exactly as the link's
+/// previous redial did (the same peer address, the same backends skipped
+/// for the same reasons, dialed with the same hints and failing with the
+/// same errors, the same final error) is left out of the history (the
+/// connector's observer and its report alike), and
+/// [`Self::RedialsRepeated`] summarizes the repeats instead: recorded at the
+/// 1st, 2nd, 4th, 8th... repeat (so a thousand repeats leave ten), and once
+/// more when the streak ends (a redial ends differently, or the link
+/// closes) with repeats not yet summarized. The first failure, and every
+/// change in how redials fail, is recorded in full, as are redials that
+/// bring a channel up. [`ConnectorCounters`] still count every redial and
+/// its dials.
+///
+/// A redial that starts while its link's previous redial had failed holds
+/// its events until it ends (or until it brings a channel up), so live
+/// readers see such a redial's events only then, stamped with that time
+/// (their `elapsed` fields still say how long each step took).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "type", rename_all = "snake_case"))]
@@ -118,6 +152,24 @@ pub enum ConnectorEvent {
         error: Option<ConnectError>,
         /// How long it took.
         elapsed: Duration,
+    },
+    /// Redials of a link that failed exactly as the redial `like` did, and
+    /// are left out of the history (see "Redials that keep failing" above).
+    RedialsRepeated {
+        /// The link.
+        link: u64,
+        /// The redial recorded in full that these repeat (the `attempt` of
+        /// its events).
+        like: u64,
+        /// How many redials have repeated it so far (each summary of a
+        /// streak counts from `like`, so the latest has the total).
+        repeats: u64,
+        /// The latest of them.
+        last_attempt: u64,
+        /// When the first of them ended.
+        first_at: SystemTime,
+        /// When the latest of them ended.
+        last_at: SystemTime,
     },
     /// A backend accepted a channel from a peer.
     InboundAccepted {
@@ -375,6 +427,14 @@ pub struct RouteReport {
     pub security: Security,
     /// When it joined the link.
     pub joined_at: SystemTime,
+    /// The connector attempt that dialed it: the `attempt` of the
+    /// [`ConnectorEvent::DialStarted`] and [`ConnectorEvent::DialConnected`]
+    /// of its dial, and the `tag` of its backend's own dial events
+    /// ([`EndpointEvent::DialStarted`], [`EndpointEvent::DialSucceeded`],
+    /// whose `connection` is the backend session's id). `None` for a route
+    /// this side accepted.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub attempt: Option<u64>,
     /// What went over it.
     pub traffic: TrafficCounts,
     /// The latest throttling evidence, while it counts as throttled: this
@@ -480,6 +540,8 @@ pub struct ConnectorCounters {
     /// Redials a link started on its own: rounds after it lost every route,
     /// and the periodic redials of backends without a live route
     /// ([`REDIAL_INTERVAL`](crate::link::REDIAL_INTERVAL)).
+    /// Every one is counted, including the repeats the history leaves out
+    /// ([`ConnectorEvent::RedialsRepeated`]).
     pub redials: u64,
     /// Of those, redials that failed on every backend (a periodic redial of
     /// a backend that cannot reach the peer fails every time).

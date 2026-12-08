@@ -1078,7 +1078,12 @@ mod tcp {
                 security,
                 route,
             } = dialing
-                .dial(&addr, PROTOCOL, &switchy_p2p::TransportLimits::default())
+                .dial(
+                    &addr,
+                    PROTOCOL,
+                    &switchy_p2p::TransportLimits::default(),
+                    &crate::DialContext::new(),
+                )
                 .await
                 .unwrap()
             else {
@@ -1124,7 +1129,12 @@ mod tcp {
         // A dial to nowhere fails at the dial stage.
         let nowhere = PeerAddr::new(acceptor_key().public());
         let error = dialing
-            .dial(&nowhere, PROTOCOL, &switchy_p2p::TransportLimits::default())
+            .dial(
+                &nowhere,
+                PROTOCOL,
+                &switchy_p2p::TransportLimits::default(),
+                &crate::DialContext::new(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.stage, switchy_p2p::ConnectStage::Dial);

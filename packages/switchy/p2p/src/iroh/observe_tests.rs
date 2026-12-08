@@ -113,10 +113,12 @@ async fn dials_and_incoming_connections_are_recorded_with_matching_attempts() {
         .filter_map(|event| match event {
             EndpointEvent::DialStarted {
                 attempt,
+                tag,
                 peer,
                 protocol,
                 hints,
             } => {
+                assert_eq!(*tag, None);
                 assert_eq!(*peer, server.id());
                 assert_eq!(protocol, ALPN);
                 assert_eq!(hints, &target.hints);
@@ -124,10 +126,12 @@ async fn dials_and_incoming_connections_are_recorded_with_matching_attempts() {
             }
             EndpointEvent::DialSucceeded {
                 attempt,
+                tag,
                 connection: id,
                 route,
                 elapsed,
             } => {
+                assert_eq!(*tag, None);
                 assert_eq!(*id, connection.stable_id());
                 let route = route.as_ref().expect("the route it connected over");
                 assert_eq!(route.kind, RouteKind::Direct);
@@ -336,6 +340,7 @@ async fn a_dial_that_finds_no_route_is_recorded_as_failed() {
     assert!(
         history.contains(&EndpointEvent::DialStarted {
             attempt: 0,
+            tag: None,
             peer: nobody,
             protocol: ALPN.to_vec(),
             hints: Vec::new(),

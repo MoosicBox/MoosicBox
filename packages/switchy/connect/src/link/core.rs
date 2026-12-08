@@ -37,7 +37,7 @@ use super::registry::Registry;
 use super::stream::{ByteTotals, Counters, Reservation, add_traffic};
 use super::wire::{AckStatus, Control, LinkId, VERSION};
 use super::{LinkEvent, LinkRoute};
-use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
+use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, DialContext, Session};
 use crate::observe::{
     ConnectorEvent, DecisionOutcome, LinkReport, RouteDecision, RouteReport, ScoredRoute, Security,
     SwitchReason, ThrottleEvidence, ThrottleSource, TrafficCounts,
@@ -151,6 +151,9 @@ pub struct Joined {
     pub generation: u32,
     /// The control stream.
     pub control: (BoxSendStream, BoxRecvStream),
+    /// The connector attempt that dialed it; `None` when this side accepted
+    /// it.
+    pub attempt: Option<u64>,
 }
 
 /// Whether a route that started relayed went direct (a hole punch).
@@ -187,6 +190,8 @@ struct Route {
     security: Security,
     observer: Option<Observer<ConnectionEvent>>,
     joined_at: SystemTime,
+    /// The connector attempt that dialed it ([`RouteReport::attempt`]).
+    attempt: Option<u64>,
     /// Whether it was seen relayed, and then direct (counted once).
     punch: Punch,
     /// Whether a [`LinkEvent::Throttled`] of this side's is outstanding.
@@ -253,6 +258,7 @@ impl Route {
             route: self.report(current, now),
             security: self.security.clone(),
             joined_at: self.joined_at,
+            attempt: self.attempt,
             traffic: self.counters.traffic(),
             throttle: self
                 .meter
@@ -597,6 +603,7 @@ impl LinkInner {
             security: session.security(),
             observer: observer.clone(),
             joined_at: switchy_time::now(),
+            attempt: None,
             punch: Punch::NotRelayed,
             throttle_reported: false,
             peer_throttle: None,
@@ -663,6 +670,7 @@ impl LinkInner {
             session,
             generation,
             control,
+            attempt,
         } = joined;
         let now = Instant::now();
         let mut effects = Effects::default();
@@ -695,6 +703,7 @@ impl LinkInner {
                 return true;
             }
             let mut route = self.new_route(generation, backend, &session, control, now);
+            route.attempt = attempt;
             let started = started_kind(
                 &route.info.kind,
                 &route
@@ -1967,7 +1976,7 @@ pub async fn dial_into(
                 joined.generation,
                 joined.backend
             );
-            attempt.hub().record(ConnectorEvent::RouteRefused {
+            attempt.record(ConnectorEvent::RouteRefused {
                 link,
                 backend: joined.backend,
                 route: joined.generation,
@@ -2003,7 +2012,12 @@ pub async fn dial_channel(
     };
     let channel = async {
         let channel = backend
-            .dial(&dialer.addr, &link_protocol(protocol), &dialer.limits)
+            .dial(
+                &dialer.addr,
+                &link_protocol(protocol),
+                &dialer.limits,
+                &DialContext::for_attempt(attempt.number),
+            )
             .await?;
         let session: Arc<dyn Session> = match channel {
             Channel::Session(session) => Arc::from(session),
@@ -2058,6 +2072,7 @@ pub async fn dial_channel(
                 session,
                 generation,
                 control,
+                attempt: Some(attempt.number),
             })
         }
         Ok(Err(error)) => {
@@ -2098,7 +2113,7 @@ impl DialRecord<'_> {
             route.kind,
             route.remote
         );
-        self.attempt.hub().record(ConnectorEvent::DialConnected {
+        self.attempt.record(ConnectorEvent::DialConnected {
             attempt: self.attempt.number,
             backend: self.backend.to_string(),
             route,
@@ -2116,7 +2131,7 @@ impl DialRecord<'_> {
             self.generation,
             self.backend
         );
-        self.attempt.hub().record(ConnectorEvent::DialFailed {
+        self.attempt.record(ConnectorEvent::DialFailed {
             attempt: self.attempt.number,
             backend: self.backend.to_string(),
             error: error.clone(),

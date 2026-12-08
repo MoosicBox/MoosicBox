@@ -99,8 +99,8 @@ pub use self::convert::CUSTOM_SCHEME;
 use self::observe::{ConnectionLog, EndpointLog};
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::{
-    Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
-    Stopped, TransportLimits,
+    Connection, DialOptions, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream,
+    SendStream, Stopped, TransportLimits,
 };
 use crate::error::{CloseReason, ConnectError, DatagramError};
 use crate::identity::PeerId;
@@ -722,18 +722,21 @@ impl Endpoint for IrohEndpoint {
         self.shared.endpoint.online().await;
     }
 
-    async fn connect(
+    async fn connect_with(
         &self,
         addr: &PeerAddr,
         protocol: &[u8],
         limits: &TransportLimits,
+        options: DialOptions,
     ) -> Result<IrohConnection, ConnectError> {
         let log = &self.shared.log;
         let attempt = log.next_attempt();
+        let tag = options.tag;
         let started = observe::now();
-        switchy_log::info!(endpoint_attempt = attempt, peer = %addr.id, hints = ?addr.hints, "p2p.iroh.dial.started");
+        switchy_log::info!(endpoint_attempt = attempt, tag = ?tag, peer = %addr.id, hints = ?addr.hints, "p2p.iroh.dial.started");
         log.record(EndpointEvent::DialStarted {
             attempt,
+            tag,
             peer: addr.id,
             protocol: protocol.to_vec(),
             hints: addr.hints.clone(),
@@ -741,6 +744,7 @@ impl Endpoint for IrohEndpoint {
         let mut unfinished = Unfinished {
             log,
             attempt,
+            tag,
             started,
             incoming: false,
             armed: true,
@@ -761,6 +765,7 @@ impl Endpoint for IrohEndpoint {
                 );
                 log.record(EndpointEvent::DialSucceeded {
                     attempt,
+                    tag,
                     connection: id,
                     route,
                     elapsed,
@@ -770,6 +775,7 @@ impl Endpoint for IrohEndpoint {
                 switchy_log::info!(endpoint_attempt = attempt, error = %error, ?elapsed, "p2p.iroh.dial.failed");
                 log.record(EndpointEvent::DialFailed {
                     attempt,
+                    tag,
                     error: error.clone(),
                     elapsed,
                 });
@@ -813,6 +819,8 @@ impl Endpoint for IrohEndpoint {
 struct Unfinished<'a> {
     log: &'a EndpointLog,
     attempt: u64,
+    /// The dial's tag (a dial only).
+    tag: Option<u64>,
     started: switchy_time::Instant,
     incoming: bool,
     armed: bool,
@@ -841,6 +849,7 @@ impl Drop for Unfinished<'_> {
             switchy_log::info!(endpoint_attempt = attempt, error = %error, ?elapsed, "p2p.iroh.dial.failed");
             self.log.record(EndpointEvent::DialFailed {
                 attempt,
+                tag: self.tag,
                 error,
                 elapsed,
             });
@@ -919,6 +928,7 @@ impl Incoming for IrohIncoming {
         let mut unfinished = Unfinished {
             log: &self.log,
             attempt: self.attempt,
+            tag: None,
             started: self.started,
             incoming: true,
             armed: true,

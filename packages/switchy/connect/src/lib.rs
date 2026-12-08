@@ -61,7 +61,9 @@ mod test_backend;
 #[cfg(test)]
 mod tests;
 
-pub use backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Pipe, PipeSecurity, Session};
+pub use backend::{
+    Backend, BoxRecvStream, BoxSendStream, Channel, DialContext, Pipe, PipeSecurity, Session,
+};
 pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
 pub use observe::{
     BackendCounters, BackendReport, ConnectorCounters, ConnectorEvent, ConnectorReport,

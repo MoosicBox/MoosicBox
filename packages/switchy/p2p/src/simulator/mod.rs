@@ -100,8 +100,8 @@ pub use relay::{RelayAccess, RelayStats, SimRelay, SimRelayConfig};
 
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::{
-    Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
-    Stopped, TransportLimits,
+    Connection, DialOptions, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream,
+    SendStream, Stopped, TransportLimits,
 };
 use crate::error::{
     CloseReason, ConnectError, DatagramError, NO_APPLICATION_PROTOCOL, StreamError,
@@ -372,6 +372,7 @@ impl State {
         Attempt {
             events: self.events.clone(),
             number,
+            tag: None,
         }
     }
 
@@ -1208,18 +1209,23 @@ impl Endpoint for SimEndpoint {
         .await;
     }
 
-    async fn connect(
+    async fn connect_with(
         &self,
         addr: &PeerAddr,
         protocol: &[u8],
         limits: &TransportLimits,
+        options: DialOptions,
     ) -> Result<Self::Connection, ConnectError> {
         let paths = hint_paths(addr);
         let shared = self.shared();
         let (cid, observer) = shared.with(|state| {
-            let attempt = state.attempt();
+            let attempt = Attempt {
+                tag: options.tag,
+                ..state.attempt()
+            };
             state.events.record(EndpointEvent::DialStarted {
                 attempt: attempt.number,
+                tag: attempt.tag,
                 peer: addr.id,
                 protocol: protocol.to_vec(),
                 hints: addr.hints.clone(),
@@ -1227,6 +1233,7 @@ impl Endpoint for SimEndpoint {
             let refuse = |error: ConnectError| {
                 attempt.events.record(EndpointEvent::DialFailed {
                     attempt: attempt.number,
+                    tag: attempt.tag,
                     error: error.clone(),
                     elapsed: Duration::ZERO,
                 });

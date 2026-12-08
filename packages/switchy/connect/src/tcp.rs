@@ -13,7 +13,8 @@
 //! [`EndpointEvent::Closed`]. Dials and accepted sockets are numbered by
 //! their endpoint attempt (from 0, as `switchy_p2p` endpoints number
 //! theirs), logged as `endpoint_attempt=`: a different number from the
-//! connector's own `attempt=`.
+//! connector's own `attempt=`, which a dial's events carry as their `tag`
+//! ([`crate::DialContext::attempt`]).
 
 use std::io;
 use std::net::SocketAddr;
@@ -29,7 +30,7 @@ use switchy_p2p::{
 };
 use switchy_tcp::{GenericTcpListener as _, TcpListener, TcpStream};
 
-use crate::backend::{Backend, Channel, PipeSecurity, unreachable_reason};
+use crate::backend::{Backend, Channel, DialContext, PipeSecurity, unreachable_reason};
 use crate::observe::BackendReport;
 
 /// How long a TCP connect may take, per address.
@@ -146,6 +147,7 @@ impl TcpBackend {
 struct Unfinished<'a> {
     recorder: &'a Recorder<EndpointEvent>,
     attempt: u64,
+    tag: Option<u64>,
     started: switchy_async::time::Instant,
     armed: bool,
 }
@@ -157,6 +159,7 @@ impl Drop for Unfinished<'_> {
             log::debug!("switchy_connect tcp: endpoint_attempt={attempt}: the dial was abandoned");
             self.recorder.record(EndpointEvent::DialFailed {
                 attempt,
+                tag: self.tag,
                 error: ConnectError::dial("the dial was abandoned"),
                 elapsed: self.started.elapsed(),
             });
@@ -225,12 +228,15 @@ impl Backend for TcpBackend {
         addr: &PeerAddr,
         protocol: &[u8],
         limits: &TransportLimits,
+        context: &DialContext,
     ) -> Result<Channel, ConnectError> {
         let _ = limits;
         let attempt = self.next_attempt();
+        let tag = context.attempt;
         let started = switchy_async::time::Instant::now();
         self.recorder.record(EndpointEvent::DialStarted {
             attempt,
+            tag,
             peer: addr.id,
             protocol: protocol.to_vec(),
             hints: addr.direct().map(AddrHint::Direct).collect(),
@@ -238,6 +244,7 @@ impl Backend for TcpBackend {
         let mut unfinished = Unfinished {
             recorder: &self.recorder,
             attempt,
+            tag,
             started,
             armed: true,
         };
@@ -258,6 +265,7 @@ impl Backend for TcpBackend {
                         let route = Self::route(&stream, remote);
                         self.recorder.record(EndpointEvent::DialSucceeded {
                             attempt,
+                            tag,
                             connection: attempt,
                             route: Some(route.clone()),
                             elapsed: started.elapsed(),
@@ -291,6 +299,7 @@ impl Backend for TcpBackend {
         unfinished.armed = false;
         self.recorder.record(EndpointEvent::DialFailed {
             attempt,
+            tag,
             error: error.clone(),
             elapsed: started.elapsed(),
         });

@@ -247,7 +247,8 @@ async fn a_connect_records_each_backend_dialed_failed_and_skipped() {
 }
 
 /// A link's periodic redial of a backend that cannot reach the peer is
-/// counted as a redial, not as a connect (nor a failed one).
+/// counted as a redial, not as a connect (nor a failed one), every time,
+/// while the history keeps the first failure and summarizes the repeats.
 #[test_log::test(switchy_async::test)]
 async fn redials_are_counted_apart_from_connects() {
     let _clock = Clock::drive();
@@ -283,8 +284,8 @@ async fn redials_are_counted_apart_from_connects() {
             _ => None,
         })
         .collect();
-    assert!(redials.len() >= 2, "{history:#?}");
-    // Each failed redial says which link it was for.
+    assert_eq!(redials.len(), 1, "{history:#?}");
+    // The failed redial says which link it was for.
     assert!(
         history.iter().any(|event| matches!(
             event,
@@ -292,6 +293,24 @@ async fn redials_are_counted_apart_from_connects() {
                 if *id == link.stable_id() && redials.contains(attempt)
         )),
         "{history:#?}"
+    );
+    // The redials that failed the same way after it are summarized.
+    let repeats = history
+        .iter()
+        .filter_map(|event| match event {
+            ConnectorEvent::RedialsRepeated {
+                link: id,
+                like,
+                repeats,
+                ..
+            } if *id == link.stable_id() && *like == redials[0] => Some(*repeats),
+            _ => None,
+        })
+        .max();
+    assert_eq!(
+        repeats,
+        Some(counters.redials_failed - 1),
+        "{counters:#?} {history:#?}"
     );
 }
 
@@ -627,6 +646,7 @@ async fn refused_inbound_channels_are_recorded() {
         &b.connector.addr(),
         &crate::link::link_protocol(PROTOCOL),
         &TransportLimits::default(),
+        &crate::DialContext::new(),
     )
     .await
     .expect("a channel") else {
@@ -671,6 +691,7 @@ async fn channels_that_do_not_join_their_link_are_recorded() {
         &b.connector.addr(),
         &crate::link::link_protocol(PROTOCOL),
         &TransportLimits::default(),
+        &crate::DialContext::new(),
     )
     .await
     .expect("a channel") else {
@@ -1697,6 +1718,66 @@ mod simulated {
         );
     }
 
+    /// Every dial in `connector`'s history joins its backend's own record of
+    /// it exactly: the backend's dial events tagged with the connector's
+    /// attempt, the connection the backend made being the route's, and each
+    /// dialed route of `link` naming its attempt.
+    #[cfg(feature = "tcp")]
+    fn check_dials_join(connector: &crate::Connector, link: &Link) {
+        let report = connector.report();
+        let own = events(&report.history);
+        let link_report = &report.links[0];
+        assert_eq!(link_report.id, link.stable_id());
+        for backend in &report.backends {
+            let name = backend.name.as_str();
+            let theirs = events(&backend.history);
+            let started: Vec<u64> = own
+                .iter()
+                .filter_map(|event| match event {
+                    ConnectorEvent::DialStarted {
+                        attempt, backend, ..
+                    } if backend == name => Some(*attempt),
+                    _ => None,
+                })
+                .collect();
+            assert!(!started.is_empty(), "{name}: {own:#?}");
+            let tagged: Vec<u64> = theirs
+                .iter()
+                .filter_map(|event| match event {
+                    EndpointEvent::DialStarted { tag, .. } => {
+                        Some(tag.expect("a connector's dial is tagged"))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(tagged, started, "{name}: {theirs:#?}");
+            let connected: Vec<u64> = own
+                .iter()
+                .filter_map(|event| match event {
+                    ConnectorEvent::DialConnected {
+                        attempt, backend, ..
+                    } if backend == name => Some(*attempt),
+                    _ => None,
+                })
+                .collect();
+            let succeeded: Vec<u64> = theirs
+                .iter()
+                .filter_map(|event| match event {
+                    EndpointEvent::DialSucceeded { tag, .. } => *tag,
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(succeeded, connected, "{name}: {theirs:#?}");
+            let route = link_report
+                .routes
+                .iter()
+                .find(|route| route.route.backend == name)
+                .expect("a route per backend");
+            let attempt = route.attempt.expect("a dialed route names its attempt");
+            assert!(connected.contains(&attempt), "{name}: {route:#?}");
+        }
+    }
+
     /// `report` as JSON, with its fields, tags and counts, and back.
     #[cfg(all(feature = "tcp", feature = "serde"))]
     fn check_json(report: &crate::ConnectorReport) {
@@ -1715,6 +1796,7 @@ mod simulated {
         let route = &json["links"][0]["routes"][0];
         assert!(route["security"]["kind"].is_string(), "{route}");
         assert!(route["traffic"]["bytes_sent"].is_u64(), "{route}");
+        assert!(route["attempt"].is_u64(), "{route}");
         assert_eq!(json["links"][0]["traffic"]["bytes_sent"], 4000);
         assert_eq!(json["counters"]["connects"], 1);
         assert!(
@@ -1758,6 +1840,14 @@ mod simulated {
 
             check_report(&a, &link);
             check_report(&b, &accepted);
+            check_dials_join(&a, &link);
+            assert!(
+                b.report().links[0]
+                    .routes
+                    .iter()
+                    .all(|route| route.attempt.is_none()),
+                "accepted routes were dialed by no attempt of this side"
+            );
             let dialed = events(&a.report().backends[0].history);
             assert!(
                 dialed
@@ -1780,7 +1870,12 @@ mod simulated {
             let tcp_addr = a.addr();
             let raw = crate::cross_backend_tests::tcp::NodeTcp::bind("c-tcp").await;
             let _ = raw
-                .dial(&tcp_addr, b"x", &TransportLimits::default())
+                .dial(
+                    &tcp_addr,
+                    b"x",
+                    &TransportLimits::default(),
+                    &crate::DialContext::new(),
+                )
                 .await
                 .expect("a pipe");
             until(

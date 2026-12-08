@@ -79,6 +79,36 @@ impl TransportLimits {
     }
 }
 
+/// How to dial: what [`Endpoint::connect_with`] takes beyond the peer, the
+/// protocol and the limits. `Default` is a plain dial.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct DialOptions {
+    /// A number the caller chose for this dial, recorded on its
+    /// [`EndpointEvent::DialStarted`], [`EndpointEvent::DialSucceeded`] and
+    /// [`EndpointEvent::DialFailed`] so the caller can join its own records
+    /// of the dial (its own attempt number, say) to the endpoint's exactly,
+    /// instead of by peer and time. The endpoint does nothing else with it
+    /// and does not require it to be unique.
+    pub tag: Option<u64>,
+}
+
+impl DialOptions {
+    /// A plain dial.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { tag: None }
+    }
+
+    /// These options with the dial tagged `tag` ([`Self::tag`]).
+    #[must_use]
+    pub const fn with_tag(mut self, tag: u64) -> Self {
+        self.tag = Some(tag);
+        self
+    }
+}
+
 /// What [`SendStream::stopped`] returns: a future that owns what it needs,
 /// so it may be awaited after the stream is moved, dropped, or written to
 /// by another task.
@@ -193,7 +223,24 @@ pub trait Endpoint: Clone + Send + Sync + 'static {
     /// hints in its address (for a relayed backend: it has a home relay).
     async fn online(&self);
 
-    /// Dial `addr` for `protocol`.
+    /// Dial `addr` for `protocol`: [`Endpoint::connect_with`] with default
+    /// [`DialOptions`].
+    ///
+    /// # Errors
+    ///
+    /// * As for [`Endpoint::connect_with`]
+    async fn connect(
+        &self,
+        addr: &PeerAddr,
+        protocol: &[u8],
+        limits: &TransportLimits,
+    ) -> Result<Self::Connection, ConnectError> {
+        self.connect_with(addr, protocol, limits, DialOptions::default())
+            .await
+    }
+
+    /// Dial `addr` for `protocol`, as `options` say. Every backend records
+    /// [`DialOptions::tag`] on the dial's events.
     ///
     /// # Errors
     ///
@@ -201,11 +248,12 @@ pub trait Endpoint: Clone + Send + Sync + 'static {
     ///   when no route to the peer is found or the endpoint is closed
     /// * [`ConnectError`] at [`ConnectStage::Handshake`](crate::error::ConnectStage::Handshake)
     ///   when the peer refuses, does not prove `addr.id`, or accepts no `protocol`
-    async fn connect(
+    async fn connect_with(
         &self,
         addr: &PeerAddr,
         protocol: &[u8],
         limits: &TransportLimits,
+        options: DialOptions,
     ) -> Result<Self::Connection, ConnectError>;
 
     /// The next incoming connection; `None` once the endpoint is closed.

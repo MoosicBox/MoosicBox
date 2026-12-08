@@ -159,6 +159,7 @@ conformance_tests!(
         subscribe_and_replay,
         abandoned_dial_and_accept_are_observable,
         refusal_reason_is_observable,
+        dial_tags_are_observable,
     ]
 );
 
@@ -186,6 +187,7 @@ conformance_tests!(
         subscribe_and_replay,
         abandoned_dial_and_accept_are_observable,
         refusal_reason_is_observable,
+        dial_tags_are_observable,
     ]
 );
 
@@ -211,6 +213,7 @@ conformance_tests!(
         subscribe_and_replay,
         abandoned_dial_and_accept_are_observable,
         refusal_reason_is_observable,
+        dial_tags_are_observable,
     ]
 );
 

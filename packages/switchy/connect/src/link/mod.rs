@@ -891,6 +891,7 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
         session,
         generation,
         control: (send, recv),
+        attempt: None,
     });
     if created {
         registry.incoming.push(Link { inner });

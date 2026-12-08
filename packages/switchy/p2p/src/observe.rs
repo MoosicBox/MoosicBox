@@ -354,6 +354,11 @@ impl<E: Clone + Send + 'static> Events<E> {
 /// Dials and incoming connections carry an `attempt` number (unique within
 /// the endpoint) tying their events together, and the connection's
 /// [`Connection::stable_id`](crate::Connection::stable_id) once there is one.
+/// A dial's events also carry the `tag` its caller gave it
+/// ([`DialOptions::tag`](crate::DialOptions::tag)), so the caller's own
+/// records of the dial join the endpoint's exactly. With the `serde`
+/// feature, a `tag` that is `None` is left out, and one missing reads as
+/// `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "event", rename_all = "snake_case"))]
@@ -415,6 +420,12 @@ pub enum EndpointEvent {
     DialStarted {
         /// The dial's number.
         attempt: u64,
+        /// The caller's tag for the dial ([`DialOptions::tag`](crate::DialOptions::tag)).
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        tag: Option<u64>,
         /// The peer.
         peer: PeerId,
         /// The protocol.
@@ -426,6 +437,12 @@ pub enum EndpointEvent {
     DialSucceeded {
         /// The dial's number.
         attempt: u64,
+        /// The caller's tag for the dial ([`DialOptions::tag`](crate::DialOptions::tag)).
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        tag: Option<u64>,
         /// The connection's stable id.
         connection: u64,
         /// The route it connected over.
@@ -437,6 +454,12 @@ pub enum EndpointEvent {
     DialFailed {
         /// The dial's number.
         attempt: u64,
+        /// The caller's tag for the dial ([`DialOptions::tag`](crate::DialOptions::tag)).
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        tag: Option<u64>,
         /// Why.
         error: ConnectError,
         /// How long it took to fail.
@@ -568,6 +591,32 @@ mod tests {
         recorder.record(5);
         assert_eq!(seqs(&mut late), vec![Ok(5)]);
         assert_eq!(seqs(&mut observer.replay()), vec![Ok(3), Ok(4), Ok(5)]);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test_log::test]
+    fn a_dial_tag_round_trips_and_may_be_left_out() {
+        let failed = |tag| EndpointEvent::DialFailed {
+            attempt: 3,
+            tag,
+            error: ConnectError::dial("no route"),
+            elapsed: Duration::from_millis(5),
+        };
+        let tagged = failed(Some(42));
+        let json = serde_json::to_string(&tagged).unwrap();
+        assert!(json.contains(r#""tag":42"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<EndpointEvent>(&json).unwrap(),
+            tagged
+        );
+
+        let untagged = failed(None);
+        let json = serde_json::to_string(&untagged).unwrap();
+        assert!(!json.contains(r#""tag""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<EndpointEvent>(&json).unwrap(),
+            untagged
+        );
     }
 
     #[test_log::test(switchy_async::test)]

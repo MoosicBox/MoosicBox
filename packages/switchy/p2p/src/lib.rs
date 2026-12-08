@@ -110,8 +110,8 @@ pub mod route;
 
 pub use addr::{AddrHint, IncomingAddr, PeerAddr};
 pub use endpoint::{
-    Connection, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream, SendStream,
-    Stopped, TransportLimits,
+    Connection, DialOptions, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream,
+    SendStream, Stopped, TransportLimits,
 };
 pub use error::{
     CloseReason, ConnectError, ConnectStage, DatagramError, NO_APPLICATION_PROTOCOL, StreamError,
