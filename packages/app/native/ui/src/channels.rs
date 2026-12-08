@@ -40,7 +40,7 @@ use crate::{
 pub const CARD_SIZE: u16 = 200;
 
 /// Edge length of a channel's avatar in its header.
-pub const CHANNEL_AVATAR_SIZE: u16 = 160;
+pub const CHANNEL_AVATAR_SIZE: u16 = 120;
 
 /// How many items each page of a channel's tab or search loads.
 pub const CHANNEL_PAGE_SIZE: u32 = 30;
@@ -53,6 +53,12 @@ pub const CHANNEL_TABS_ID: &str = "channel-tabs";
 
 /// DOM element ID of the sort chips of a channel's tab.
 pub const CHANNEL_SORTS_ID: &str = "channel-sorts";
+
+/// DOM element ID of a channel's search form.
+pub const CHANNEL_SEARCH_ID: &str = "channel-search";
+
+/// DOM element ID of the box a channel's search is typed into.
+pub const CHANNEL_SEARCH_INPUT_ID: &str = "channel-search-input";
 
 /// The `tab` query value of a channel's about.
 pub const ABOUT_TAB: &str = "ABOUT";
@@ -305,12 +311,16 @@ fn channel_details(channel: &ApiChannel) -> Option<String> {
     (!details.is_empty()).then(|| details.join(" · "))
 }
 
-/// Renders a channel page's header: its avatar, name and details, and the
+/// Renders a channel page's header: its avatar, name and details, the
 /// buttons that play or shuffle the open tab (as it's sorted) or add a
-/// source's channel to the library.
+/// source's channel to the library, and its search.
 fn header(host: &str, page: &ChannelPage) -> Containers {
     let channel = page.channel;
     let tab = playable_tab(page.section);
+    let query = match page.section {
+        ChannelSection::Search(query) => Some(query.as_str()),
+        ChannelSection::Tab(_) | ChannelSection::About => None,
+    };
     let sort = tab.and(page.sort);
     let play = |shuffle| Action::PlayChannel {
         channel_id: channel.channel_id.clone(),
@@ -341,14 +351,17 @@ fn header(host: &str, page: &ChannelPage) -> Containers {
                             false,
                         ))
                     }
+                    @if page.tabs.search {
+                        (channel_search_form(&channel.channel_id, &channel.api_source, query))
+                    }
                 }
             }
         }
     }
 }
 
-/// Renders the bar of a channel's tabs (as `tabs` says it has them), its
-/// about, and the form that searches its videos, `section` highlighted.
+/// Renders the bar of a channel's tabs (as `tabs` says it has them) and its
+/// about, `section` highlighted (none while it shows a search).
 #[must_use]
 pub fn channel_tab_bar(
     channel_id: &Id,
@@ -357,13 +370,15 @@ pub fn channel_tab_bar(
     section: &ChannelSection,
 ) -> Containers {
     let url = |section: &ChannelSection| channel_section_url(channel_id, source, section, None);
-    let query = match section {
-        ChannelSection::Search(query) => Some(query.as_str()),
-        ChannelSection::Tab(_) | ChannelSection::About => None,
-    };
 
     container! {
-        div id=(CHANNEL_TABS_ID) direction=row gap=5 align-items=end border-bottom="1, #333" {
+        div
+            id=(CHANNEL_TABS_ID)
+            direction=row
+            overflow-x=(LayoutOverflow::Wrap { grid: false })
+            gap=5
+            border-bottom="1, #333"
+        {
             @for tab in &tabs.tabs {
                 (tab_link(
                     &url(&ChannelSection::Tab(*tab)),
@@ -374,35 +389,41 @@ pub fn channel_tab_bar(
             @if tabs.about {
                 (tab_link(&url(&ChannelSection::About), "About", section == &ChannelSection::About))
             }
-            @if tabs.search {
-                form
-                    flex=1
-                    direction=row
-                    justify-content=end
-                    align-items=center
-                    gap=5
-                    padding-y=5
-                    hx-get=(channel_search_url(channel_id, source, None, 0, CHANNEL_PAGE_SIZE))
-                    hx-target=(Selector::Id(CHANNEL_CONTENT_ID.to_string()))
-                    hx-swap="children"
-                {
-                    input
-                        type=text
-                        name="q"
-                        width=220
-                        placeholder="Search this channel..."
-                        value=[query];
-                    button
-                        type=submit
-                        border-radius=5
-                        background=#111
-                        border="2, #222"
-                        padding-x=10
-                        padding-y=5
-                    {
-                        "Search"
-                    }
-                }
+        }
+    }
+}
+
+/// Renders the form that searches a channel's videos, showing what it
+/// finds in the open section. `query` is what it was searched for, if it
+/// was.
+#[must_use]
+pub fn channel_search_form(channel_id: &Id, source: &ApiSource, query: Option<&str>) -> Containers {
+    container! {
+        form
+            id=(CHANNEL_SEARCH_ID)
+            direction=row
+            align-items=center
+            gap=5
+            hx-get=(channel_search_url(channel_id, source, None, 0, CHANNEL_PAGE_SIZE))
+            hx-target=(Selector::Id(CHANNEL_CONTENT_ID.to_string()))
+            hx-swap="children"
+        {
+            input
+                id=(CHANNEL_SEARCH_INPUT_ID)
+                type=text
+                name="q"
+                width=200
+                placeholder="Search this channel..."
+                value=[query];
+            button
+                type=submit
+                height=40
+                border-radius=5
+                background=#111
+                border="2, #222"
+                padding-x=10
+            {
+                "Search"
             }
         }
     }
@@ -426,6 +447,22 @@ fn section_loader(page: &ChannelPage) -> Containers {
 
     container! {
         div hx-get=(url) hx-trigger="load" padding-y=20 color=#aaa { "Loading..." }
+    }
+}
+
+/// Renders `cards` in a grid that wraps them onto as many rows as they
+/// take.
+fn cards_grid(cards: &Containers) -> Containers {
+    container! {
+        div
+            direction=row
+            overflow-x=(LayoutOverflow::Wrap { grid: true })
+            grid-cell-size=(CARD_SIZE)
+            justify-content=space-evenly
+            gap=15
+        {
+            (cards)
+        }
     }
 }
 
@@ -472,15 +509,7 @@ fn cards_page(
             @if items.is_empty() {
                 div color=#aaa padding-y=20 { (empty) }
             } @else {
-                div
-                    direction=row
-                    overflow-x=(LayoutOverflow::Wrap { grid: true })
-                    grid-cell-size=(CARD_SIZE)
-                    justify-content=space-evenly
-                    gap=15
-                {
-                    (cards)
-                }
+                (cards_grid(&cards))
             }
         }
     }
@@ -565,8 +594,8 @@ pub fn channel_search_results(
     )
 }
 
-/// Renders a channel's home page: each shelf a row of cards that scrolls
-/// sideways, under its title (a featured video has none).
+/// Renders a channel's home page: each shelf's cards under its title (a
+/// featured video has none).
 #[must_use]
 pub fn channel_shelves(host: &str, shelves: &[ApiChannelShelf]) -> Containers {
     if shelves.is_empty() {
@@ -582,11 +611,11 @@ pub fn channel_shelves(host: &str, shelves: &[ApiChannelShelf]) -> Containers {
                     @if let Some(title) = &shelf.title {
                         h2 { (title) }
                     }
-                    div direction=row gap=15 overflow-x=auto padding-y=5 {
+                    (cards_grid(&container! {
                         @for item in &shelf.items {
                             (channel_item_card(host, item))
                         }
-                    }
+                    }))
                 }
             }
         }
@@ -973,7 +1002,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("http://server/files/channels/UC%201/160x160?source=Youtube&amp;"),
+            html.contains("http://server/files/channels/UC%201/120x120?source=Youtube&amp;"),
             "{html}"
         );
         assert!(
@@ -1053,7 +1082,7 @@ mod tests {
     }
 
     #[test_log::test]
-    fn the_tab_bar_has_the_channels_tabs_its_about_and_a_search() {
+    fn the_tab_bar_has_the_channels_tabs_and_its_about_and_the_header_a_search() {
         let html = render(&ChannelSection::Tab(ChannelTab::Shorts), None);
         for (label, tab) in [
             ("Home", "HOME"),
@@ -1088,9 +1117,13 @@ mod tests {
         assert!(html.contains("name=\"q\""), "{html}");
         assert!(html.contains(&format!("#{CHANNEL_CONTENT_ID}")), "{html}");
 
-        // A search keeps its query in the box
+        // A search keeps its query in the box, and no tab stands out
         let searched = render(&ChannelSection::Search("nodes".into()), None);
         assert!(searched.contains("value=\"nodes\""), "{searched}");
+        assert!(
+            !searched.contains("sx-background=\"#333333\""),
+            "{searched}"
+        );
 
         // Nothing it doesn't have
         let bare = self::html(&channel_tab_bar(
@@ -1104,7 +1137,8 @@ mod tests {
             &ChannelSection::Tab(ChannelTab::Videos),
         ));
         assert!(!bare.contains("About"), "{bare}");
-        assert!(!bare.contains("form"), "{bare}");
+        let unsearchable = html_of(&channel());
+        assert!(!unsearchable.contains("<form"), "{unsearchable}");
     }
 
     #[test_log::test]
@@ -1342,7 +1376,11 @@ mod tests {
         assert!(html.contains("Video featured"), "{html}");
         assert!(html.contains("<h2>Made with it</h2>"), "{html}");
         assert_eq!(html.matches("<h2>").count(), 1, "{html}");
-        assert!(html.contains("sx-overflow-x=\"auto\""), "{html}");
+        assert_eq!(
+            html.matches("sx-overflow-x=\"wrap-grid\"").count(),
+            2,
+            "{html}"
+        );
 
         let empty = self::html(&channel_shelves(HOST, &[]));
         assert!(empty.contains("features nothing yet"), "{empty}");

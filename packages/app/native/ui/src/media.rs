@@ -164,7 +164,7 @@ pub fn channel_avatar_img(host: &str, channel: &ApiChannel, size: u16) -> Contai
 }
 
 /// How tall a channel's banner is shown.
-pub const CHANNEL_BANNER_HEIGHT: u16 = 160;
+pub const CHANNEL_BANNER_HEIGHT: u16 = 120;
 
 /// The size of `channel`'s banner the server is asked for: as wide as a
 /// wide screen's page, in a banner's proportions (about 6:1).

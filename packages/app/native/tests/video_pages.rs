@@ -400,7 +400,11 @@ fn a_plain_sources_channel_has_its_videos_and_playlists_tabs_a_page_at_a_time() 
             page.contains("/channels?channelId=chan&source=VideoPagesTube&tab=PLAYLISTS"),
             "{page}"
         );
-        assert!(!page.contains("tab=ABOUT"), "no about: {page}");
+        // (Its back link goes wherever the last test went)
+        assert!(
+            !page.contains("channelId=chan&source=VideoPagesTube&tab=ABOUT"),
+            "no about: {page}"
+        );
         assert!(!page.contains("/channels/search"), "no search: {page}");
         assert!(
             page.contains(
@@ -678,10 +682,11 @@ fn a_channel_search_shows_what_it_found_and_marks_itself_in_the_tabs() {
             ),
             "{results}"
         );
-        // The tab bar, the search in its box
+        // The tab bar, none of its tabs standing out
         let tabs = format!("{:?}", view.fragments);
         assert!(tabs.contains("channel-tabs"), "{tabs}");
-        assert!(tabs.contains("video 6"), "{tabs}");
+        assert!(tabs.contains("tab=VIDEOS"), "{tabs}");
+        assert!(!tabs.contains("#333"), "{tabs}");
 
         // A later page is only results
         let request = RouteRequest::from_path(
