@@ -13077,10 +13077,7 @@ mod test {
                 Some(15.0 + 43.0 + 15.0)
             );
             // It's still sized for when it shows: three rows and two gaps
-            pretty_assertions::assert_eq!(
-                size.children[1].calculated_preferred_height,
-                Some(66.0)
-            );
+            pretty_assertions::assert_eq!(size.children[1].calculated_preferred_height, Some(66.0));
         }
 
         #[test_log::test]
