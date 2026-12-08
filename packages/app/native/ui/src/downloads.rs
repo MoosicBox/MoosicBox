@@ -729,12 +729,22 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
             border-radius=6
         {
             (task_cover(host, &task.item))
-            div gap=5 {
+            // Takes the card's room and no more, whatever it holds
+            div flex=1 gap=5 overflow-x=hidden {
                 div direction=row align-items=center gap=10 {
                     div { (task_title(task)) }
                     (task_button(task))
                 }
-                div id=(download_file_id(task.id)) { (task.file_path) }
+                // One line, cut short at the card's edge: a server's path is
+                // long and has no spaces to wrap at
+                div
+                    id=(download_file_id(task.id))
+                    overflow-x=hidden
+                    white-space=preserve
+                    text-overflow=ellipsis
+                {
+                    (task.file_path)
+                }
                 (task_status(task))
             }
         }
@@ -905,9 +915,10 @@ mod tests {
             ),
             "{html}"
         );
+        // Its file, on one line cut short at the card's edge
         assert!(
             html.contains(&format!(
-                r#"id="{}">/downloads/Rick_Astley/Never_Gonna_Give_You_Up_dQw4w9WgXcQ.opus<"#,
+                r#"<div id="{}" sx-overflow-x="hidden" sx-text-overflow="ellipsis" sx-white-space="preserve">/downloads/Rick_Astley/Never_Gonna_Give_You_Up_dQw4w9WgXcQ.opus<"#,
                 download_file_id(4)
             )),
             "{html}"

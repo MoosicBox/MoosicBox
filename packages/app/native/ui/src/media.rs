@@ -450,6 +450,16 @@ pub fn optional_link(text: &str, url: Option<&str>) -> Containers {
     optional_link_to(&container! { (text) }, url)
 }
 
+/// Renders `text` inline (in the line around it), linking to `url` when
+/// there is one.
+#[must_use]
+pub fn inline_link(text: &str, url: Option<&str>) -> Containers {
+    url.map_or_else(
+        || container! { (text) },
+        |url| container! { anchor href=(url) { (text) } },
+    )
+}
+
 /// Renders `content`, linking to `url` when there is one.
 #[must_use]
 pub fn optional_link_to(content: &Containers, url: Option<&str>) -> Containers {
@@ -824,5 +834,16 @@ mod tests {
             show_item_menu(&video(true).into()),
             Action::ShowVideoMenu { .. }
         ));
+    }
+
+    #[test_log::test]
+    fn an_inline_link_is_its_text_in_the_line_linked_when_it_can_be() {
+        let linked = html(&inline_link("Song", Some("/albums?albumId=1")));
+        assert!(linked.starts_with("<a"), "{linked}");
+        assert!(linked.contains("href=\"/albums?albumId=1\""), "{linked}");
+        assert!(linked.contains(">Song<"), "{linked}");
+
+        // No page to link to: the bare text, no block of its own
+        assert_eq!(html(&inline_link("Song", None)), "Song");
     }
 }

@@ -64,8 +64,8 @@ div [0 0 1000x600]
               div [298 171 80x80]
                 anchor href=/albums?albumId=1&source=Library [298 171 80x80]
                   image [298 171 80x80]
-              div [398 182 392x58]
-                div [398 182 392x16]
+              div [398 182 544x58]
+                div [398 182 544x16]
                   div [398 182 237x16]
                     text [398 182 41x16] "Track ("
                     text [439 182 8x16] "1"
@@ -77,9 +77,9 @@ div [0 0 1000x600]
                     text [615 182 21x16] "API"
                   button [645 182 41x16]
                     text [645 182 41x16] "Cancel"
-                div#download-task-1-file [398 203 392x16]
-                  text [398 203 392x16] "/music/Aurora Fixture/Sine Waves Vol. 1/…"
-                div#download-task-1-progress [398 224 392x16]
+                div#download-task-1-file [398 203 544x16]
+                  text [398 203 544x16] "/home/listener/.local/moosicbox/download…"
+                div#download-task-1-progress [398 224 544x16]
                   text [398 224 238x16] "53.7 KiB of 128.3 KiB · 41% · 19.5 KiB/s"
     footer [0 452 1000x148]
       div [0 452 1000x148]

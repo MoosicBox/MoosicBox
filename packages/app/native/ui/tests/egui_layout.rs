@@ -279,7 +279,9 @@ fn views() -> Vec<(&'static str, Container)> {
             title: track.title.clone(),
             contains_cover: true,
         },
-        file_path: "/music/Aurora Fixture/Sine Waves Vol. 1/01 - Opening Tone.flac".to_owned(),
+        // A server's path, with no spaces to wrap at and longer than the
+        // card is wide: it's cut short at the card's edge, not past it
+        file_path: "/home/listener/.local/moosicbox/downloads/Aurora_Fixture/Sine_Waves_Vol._1/01_-_Opening_Tone.flac".to_owned(),
         progress: 42.0,
         bytes: 55_000,
         total_bytes: Some(131_426),

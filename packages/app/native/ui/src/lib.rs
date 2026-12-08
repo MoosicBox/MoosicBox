@@ -1127,9 +1127,11 @@ fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers
                     (media::artwork_img(host, item, size))
                 }
             }
-            div flex=1 justify-content=center gap=3 white-space=preserve text-overflow=ellipsis {
-                div { (media::optional_link(item.title(), title_url.as_deref())) }
-                div { (media::optional_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref())) }
+            // Takes the room beside the artwork and no more, so its lines
+            // are cut short there rather than squeezing the artwork
+            div flex=1 justify-content=center gap=3 white-space=preserve overflow-x=hidden {
+                (one_line(&media::inline_link(item.title(), title_url.as_deref())))
+                (one_line(&media::inline_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref())))
                 @if let Some((name, url)) = media::playing_from(item) {
                     div direction=row {
                         "Playing from: " anchor href=(url) { (name) }
@@ -1137,6 +1139,14 @@ fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers
                 }
             }
         }
+    }
+}
+
+/// `content` on one line, cut short with "…" when it's longer than the
+/// room it has.
+fn one_line(content: &Containers) -> Containers {
+    container! {
+        div overflow-x=hidden white-space=preserve text-overflow=ellipsis { (content) }
     }
 }
 
@@ -2549,6 +2559,13 @@ mod tests {
         );
         assert!(html.contains("sx-overflow-x=\"hidden\""), "{html}");
         assert!(html.contains("A video whose title goes on"), "{html}");
+        // Each line (its title and its channel's) is cut short with an
+        // ellipsis rather than mid-letter
+        assert_eq!(
+            html.matches("sx-text-overflow=\"ellipsis\"").count(),
+            2,
+            "{html}"
+        );
     }
 
     #[test]
