@@ -77,7 +77,7 @@ pub struct Video {
     pub id: Id,
     pub title: String,
     pub duration: f64,
-    pub channel: Option<ChannelRef>,       // id + name; a channel is the "artist" in audio-only UI
+    pub channel: Option<ChannelRef>,       // id + name + avatar; a channel is the "artist" in audio-only UI
     pub published_at: Option<NaiveDateTime>,
     pub description: Option<String>,
     pub thumbnails: Vec<Thumbnail>,        // multiple sizes; picks the best for artwork
@@ -86,9 +86,19 @@ pub struct Video {
     pub source: VideoSource,               // Local | Api(ApiSource): where it comes from
     pub api_source: ApiSource,             // the source `id` belongs to, like Track.api_source
     pub sources: ApiSources,               // cross-source ids, same as Track
+    // (YouTube Phase 19) what sources report beyond the catalog basics; the
+    // library doesn't store these
+    pub published_text: Option<String>,    // "3 weeks ago" when a list only says that;
+                                           // published_at is then the approximate date
+    pub like_count: Option<u64>,
+    pub is_upcoming: bool, pub is_short: bool, pub members_only: bool,
+    pub keywords: Vec<String>, pub category: Option<String>,
+    pub chapters: Vec<Chapter>,            // Chapter { title, start (s), thumbnails }
 }
+pub struct ChannelRef { id, name, thumbnails }   // thumbnails: the avatar shown beside the item
 pub struct Channel { id, title, handle, description, thumbnails, banner: Option<Thumbnail>,
-                     subscriber_count, source, api_source, sources }
+                     subscriber_count, source, api_source, sources, video_count }
+pub struct VideoPage { video, channel_subscriber_count, related: Vec<Video> }
 pub struct VideoPlaylist { id, title, description, owner: Option<ChannelRef>, item_count,
                            thumbnails, source, api_source, sources }
 pub struct Thumbnail { url, width: Option<u32>, height: Option<u32> }
@@ -202,7 +212,10 @@ MusicApi   (existing; track_source → media_source returning MediaStreamSource,
 VideoApi   (new) source, video(s), channel, channel_videos, channel_playlists,
            video_playlist, video_playlist_items, add/remove video|channel|playlist,
            video_source, video_size, search, auth(), settings, supports_* flags,
-           cached()
+           cached(); (YouTube Phase 18) artwork, account_artwork; (Phase 19)
+           lookup_videos (the batch lookup, default: every id at once through
+           video) and video_page (default: the video alone, its description's
+           chapters)
 MediaApis  registry: ApiSource → { music: Option<Arc<dyn MusicApi>>, video: Option<Arc<dyn VideoApi>> }
            + resolve_source(&MediaRef, MediaQualityRequest) dispatching on kind
            + per-profile storage (replaces music_api::profiles PROFILES map)

@@ -3211,34 +3211,208 @@ harness's launcher: search "blender", YouTube tab.
   (`android.sh ui`), a pre-existing layout problem outside this phase, so
   the thumbnails were verified live on the desktop app instead (above).
 
-## Phase 19: Metadata Fidelity, Cursor Cache, Fast Play 🔴 **NOT STARTED**
+## Phase 19: Metadata Fidelity, Cursor Cache, Fast Play ✅ **COMPLETE**
 
-- [ ] `convert.rs` keeps:
+- [x] `convert.rs` keeps:
     * the published date for list items (relative text → approximate date,
       raw text kept)
     * view count
     * short, members-only, and live/upcoming flags
     * like count, keywords, category
     * channel video count
-- [ ] `ChannelRef` gains the avatar. The owner avatar is parsed from watch and
+      PROOF: `Video`/`ApiVideo` gained `published_text`, `like_count`,
+      `is_upcoming`, `is_short`, `members_only`, `keywords`, `category`,
+      `chapters`, and `Channel`/`ApiChannel` `video_count`
+      (`packages/video/models/src/{lib,api}.rs`, `#[serde(default)]` so older
+      wire forms still read); `parse::parse_relative_date`
+      (`packages/youtube/src/innertube/parse.rs`: `3 weeks ago`, `Streamed 12
+      days ago`, the TV client's `13y ago`; a month is 30 days, a year 365);
+      `convert::video`/`video_at` (approximate date counting from now, to the
+      second, words kept), `video_details` (likes, tags, category),
+      `watch_video` (likes, chapters), `channel` (video count)
+      (`packages/youtube/src/innertube/convert.rs`).
+- [x] `ChannelRef` gains the avatar. The owner avatar is parsed from watch and
       lockup data.
-- [ ] Chapters: parse them from the watch page (macro markers) with a
+      PROOF: `ChannelRef { id, name, thumbnails }` with `ChannelRef::new`,
+      `with_thumbnails`, `thumbnail` (`packages/video/models/src/lib.rs`);
+      `YtChannelRef.thumbnails` (`packages/youtube/models/src/innertube.rs`);
+      parsed from the watch page's `videoOwnerRenderer.thumbnail`, a lockup's
+      `decoratedAvatarViewModel` (only when it links the byline's channel, not
+      a collaborator's), a classic result's
+      `channelThumbnailSupportedRenderers`, and a channel page's header for its
+      own items (`with_avatar`, `avatar_channel`, `video_renderer`, `channel`
+      in `parse.rs`); `Channel::channel_ref` carries it.
+- [x] Chapters: parse them from the watch page (macro markers) with a
       description-timestamp fallback, into `Video.chapters`
       (`Chapter { title, start, thumbnails }`)
-- [ ] `VideoApi::video_page` (watch: details, chapters, related, channel
+      PROOF: `Chapter`, `chapters_from_description` (at least 3, the first at
+      `0:00`, ascending; a time at the start or end of a line, bracketed or
+      not), `chapter_at`/`Video::chapter_at`
+      (`packages/video/models/src/lib.rs`); `parse::marker_chapters` (the
+      description chapters' macro markers panel, else the auto chapters', else
+      the player bar's `chapterRenderer`s), `macro_marker`,
+      `player_bar_chapter`, with the description fallback in `parse::watch`;
+      new fixture `tests/fixtures/innertube/next_chapters.json` (Blender 4.0
+      New Features, captured live; `capture.sh` and the fixtures README record
+      it).
+- [x] `VideoApi::video_page` (watch: details, chapters, related, channel
       subscriber count) wired to `client.watch`
-- [ ] Cursor cache (B4) for search, channel tabs, and playlists
-- [ ] Fast play and queue (B6): play actions carry `ApiVideo`, plus a batch
+      PROOF: `VideoPage { video, channel_subscriber_count, related }` and
+      `VideoPage::of` (`packages/video/models/src/lib.rs`), `ApiVideoPage`
+      (`api.rs`); `VideoApi::video_page` (default: the video alone with its
+      description's chapters; `CachedVideoApi` asks every time but remembers
+      the video and the related ones) (`packages/video_api/src/lib.rs`);
+      `GET /video-api/video/page` (`video_page_endpoint`,
+      `packages/video_api/api/src/lib.rs`); `YoutubeVideoApi::video_page`
+      asks `next` and `player` at once and merges them with
+      `convert::video_page` (`packages/youtube/src/provider/mod.rs`).
+- [x] Cursor cache (B4) for search, channel tabs, and playlists
+      PROOF: `paging::{CursorCache, CursorKey, cached_paged}`
+      (`packages/youtube/src/innertube/paging.rs`; 10 minutes, 256 lists,
+      injectable clock); `InnerTubeClient::{search_paged, channel_paged,
+      channel_videos_paged, channel_playlists_paged, playlist_videos_paged}`
+      go through it, `InnerTubeClientBuilder::cursor_cache`,
+      `InnerTubeClient::cursors` (`innertube/mod.rs`);
+      `YoutubeVideoApi::lists_client` clears it when the sign-in changes and
+      `sync_account` before reading the account
+      (`provider/{mod,sync}.rs`).
+- [x] Fast play and queue (B6): play actions carry `ApiVideo`, plus a batch
       `/video-api/videos` lookup
-- [ ] Tests: fixtures for each new field, chapter parsing (both sources),
+      PROOF: `ActionVideos::{Videos, Ids}` and `ActionVideos::of` (without
+      descriptions, tags, and image URLs) carried by `Action::PlayVideos` and
+      `QueueVideos` (`packages/app/native/ui/src/lib.rs`; built in
+      `search.rs`, `channels.rs`, `menus.rs`, `media.rs`);
+      `videos::action_videos` and the batched `videos::fetch_videos` (one
+      request per 100 ids) (`packages/app/native/src/videos.rs`,
+      `actions.rs`); `VideoApi::lookup_videos` (default: every id at once;
+      `LibraryVideoApi` one query; `CachedVideoApi` asks only for what it
+      lacks; `YoutubeVideoApi` answers the videos it listed or found
+      (`KnownVideos`) without a request) behind `GET
+      /video-api/videos?videoIds=`, which any source answers now, in the ids'
+      order.
+- [x] Tests: fixtures for each new field, chapter parsing (both sources),
       cursor cache hit/miss/expiry, and that play actions make no per-video
       player request
+      PROOF: `moosicbox_video_models` (`descriptions_list_chapters_one_per_line`,
+      `descriptions_that_merely_mention_times_have_no_chapters`,
+      `the_chapter_at_a_position_is_the_last_one_started`,
+      `a_video_page_of_a_video_alone_reads_its_descriptions_chapters`,
+      `older_wire_forms_without_the_newer_fields_still_read`,
+      `a_video_page_converts_both_ways`); `moosicbox_youtube`
+      `tests/innertube_parse.rs` (`a_watch_pages_chapters_are_its_macro_markers`,
+      `without_markers_a_watch_pages_chapters_are_its_descriptions_timestamps`,
+      avatars and likes on `search_all`, `browse_channel_videos`,
+      `browse_playlist`, `next`; snapshots re-accepted), `parse.rs`
+      (`relative_publish_times_parse_into_approximate_dates`,
+      `a_lockups_avatar_is_its_bylines_channels_only`,
+      `a_classic_results_avatar_is_its_channels`,
+      `like_counts_read_the_exact_text_else_the_rounded_title`,
+      `player_bar_markers_are_chapters_when_the_panel_is_missing`),
+      `convert.rs` (`list_flags_carry_over`,
+      `details_add_likes_tags_and_category`,
+      `a_video_page_merges_the_watch_page_with_the_players_metadata`, ...),
+      `paging.rs` (`a_cached_list_continues_from_its_last_token`,
+      `an_expired_list_is_walked_again_from_its_first_page`,
+      `lists_are_cached_apart_by_key_and_item_type`,
+      `a_failed_first_page_caches_nothing`), `tests/video_api.rs`
+      (`a_videos_page_is_its_watch_page_and_metadata_asked_for_at_once`,
+      `a_videos_page_has_its_chapters`,
+      `a_missing_videos_page_is_none_and_a_failed_one_an_error`,
+      `a_batch_lookup_asks_only_for_videos_not_listed_yet`,
+      `a_lists_next_window_continues_from_its_cached_cursor`,
+      `signing_in_forgets_the_cached_lists`), live
+      (`innertube_live::live_watch_page_and_player_metadata`,
+      `live_smoke::live_a_videos_page_has_its_chapters_related_videos_and_metadata`);
+      `moosicbox_video_api` (`a_batch_lookup_finds_each_video_in_order_and_leaves_out_missing_ones`,
+      `a_cached_batch_lookup_asks_the_source_only_for_what_it_lacks`,
+      `a_cached_video_page_is_asked_again_but_remembers_the_video`, ...);
+      `moosicbox_video_api_api` (`looks_the_videos_with_some_ids_up_at_once_in_order`,
+      `gets_a_videos_page`); `moosicbox_library` (batch lookup in
+      `the_library_api_pages_by_library_id_and_has_no_streams`);
+      `moosicbox_app_native_ui` (`play_actions_carry_videos_without_what_playing_doesnt_use`,
+      `queue_actions_can_carry_only_ids`); `moosicbox_app_native`
+      `tests/video_pages.rs` (`play_actions_carry_their_videos_and_ask_the_server_nothing`:
+      no `/video-api` request for carried videos, one `/video-api/videos`
+      per hundred ids, recorded by the test server).
 
 #### Phase 19 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Touched packages' tests
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      PROOF: each touched package on its own (`moosicbox_video_models`,
+      `moosicbox_youtube_models`, `moosicbox_youtube` (also
+      `--no-default-features` and `--no-default-features --features
+      video-api`), `moosicbox_video_api`, `moosicbox_video_api_api`,
+      `moosicbox_library`, `moosicbox_media_models`,
+      `moosicbox_music_api_models`, `moosicbox_schema`,
+      `moosicbox_app_native_ui`, `moosicbox_app_native`, `moosicbox_app`,
+      `moosicbox_downloader`, `moosicbox_upnp`, `moosicbox_session`,
+      `moosicbox_player`, `moosicbox_files`, `moosicbox_tunnel_sender`).
+- [x] Touched packages' tests
+      PROOF: each run on its own, all passing: `moosicbox_video_models` 24,
+      `moosicbox_youtube_models` 66, `moosicbox_youtube` 400 (in `nix
+      develop`; plus the ignored live `innertube_live` 4/4 and `live_smoke`
+      4/4 against the real YouTube), `moosicbox_video_api` 22,
+      `moosicbox_video_api_api` 14, `moosicbox_library` 121,
+      `moosicbox_media_models` 39, `moosicbox_music_api_models` 9,
+      `moosicbox_schema` 46, `moosicbox_downloader` 149, `moosicbox_upnp` 17,
+      `moosicbox_session` 62, `moosicbox_player` 140, `moosicbox_files` 158,
+      `moosicbox_tunnel_sender` 59, `moosicbox_app_native_ui` 290,
+      `moosicbox_app_native` 92, `moosicbox_app` 12 (app crates with
+      `LD_LIBRARY_PATH` unset).
+
+### Phase 19 live check
+
+The debug `moosicbox_server` with a fresh HOME against the real YouTube
+(2026-12-08):
+
+- `GET /video-api/video/page?videoId=LcQkk7NbOoY` answered in 0.8 s: 694 s
+  long, 8,002 likes, "Film & Animation", 18 tags, the 8 chapters (Intro 0 s
+  … Video & Compositing 628 s), 1.26M subscribers, the owner's avatar (3
+  sizes), and 20 related videos ("3w ago" dated three weeks back).
+- The Blender channel's uploads, 30 at a time: offsets 0, 30, and 60 took
+  0.21, 0.18, and 0.21 s (the log shows the first page fetched once, then
+  "continues from its cached cursor"); offset 0 again took 3.5 ms.
+- After a search, `GET /video-api/videos?videoIds=` of 10 listed results
+  answered in 1.9 ms (no request to YouTube); two videos never listed took
+  0.18 s (their `player` requests at once).
+
+### Phase 19 deviations
+
+- **Cursor cache key.** B4 names (endpoint, params, query, sort, offset). The
+  cache keeps one entry per list, keyed by (endpoint, query or browse id,
+  params, item type), holding the list's cursor: the items fetched so far,
+  the last token, and how the next page is fetched (an OAuth playlist's
+  continuations go to the client that answered it). Any window already
+  fetched is answered from it, and the next continues from the last token,
+  so an offset in the key isn't needed; a sort is part of `params` (Phase
+  21). Entries expire 10 minutes after the first page (never refreshed by
+  use, so a list is never older than that); the cache holds 256 lists, and
+  a sign-in change or an account sync clears it.
+- **Video page.** A watch page has no duration, thumbnails, tags, or
+  category, so `YoutubeVideoApi::video_page` asks `player` at the same time
+  and merges the two (`convert::video_page`). Without the metadata the watch
+  page alone is the page. `VideoApi::video_page` has a working default (the
+  video alone, its description's chapters), so it needs no capability flag.
+- **Batch lookup.** It is a generic `VideoApi::lookup_videos` behind the
+  existing `GET /video-api/videos?videoIds=`, which every source answers now
+  (it was the library's listing before, so sources without a library refused
+  it), in the ids' order. Play actions carry the videos (`ActionVideos`)
+  without their descriptions, tags, and image URLs: the server serves every
+  image by id (Phase 18), and the markup stays small.
+- **Library.** The library doesn't store the new fields (relative publish
+  text, likes, flags, tags, chapters); its videos have them empty.
+- **Chapter frames.** Chapters keep YouTube's frame URLs
+  (`i.ytimg.com/.../hqdefault_*.jpg?sqp=…`). Clients never load a source's
+  images (Phase 18), so Phase 20 needs a server route before it shows them.
+- **`struct_excessive_bools`** is allowed on `Video` and `ApiVideo`: the
+  flags are flat on the wire, and `isLive` (also a library column) predates
+  the rest.
+- **Android** (AGENTS.md): not run. The shared UI change is the play and
+  queue actions' payload. At phone width the YouTube search can't be reached
+  (Phase 18's finding), so no video surface is reachable there yet; the
+  actions are covered by the UI and route tests and the live server check
+  above.
 
 ## Phase 20: Video Page and Click Behavior 🔴 **NOT STARTED**
 

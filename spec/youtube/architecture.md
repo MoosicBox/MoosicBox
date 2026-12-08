@@ -463,12 +463,14 @@ nothing) clears it.
 
 | YouTube | MoosicBox |
 |---|---|
-| video | `Video` (`channel`, `thumbnails`, `published_at`, `is_live`) |
+| video | `Video` (`channel` with its avatar, `thumbnails`, `published_at` (approximate from a list's "3 weeks ago", kept as `published_text`), `view_count`, `like_count`, `is_live`/`is_upcoming`/`is_short`/`members_only`, `keywords`, `category`, `chapters`) |
+| watch page (`next`) + `player` | `VideoApi::video_page`: both asked for at once; chapters from the macro markers panel, else the player bar's markers, else the description's `0:00 Title` lines |
 | channel (`UC…`, @handle) | `Channel`; tabs: uploads → `channel_videos`, playlists → `channel_playlists` |
 | playlist (`PL…`, `OLAK…`, `LL`, `WL`) | `VideoPlaylist` + `video_playlist_items` |
 | likes / subscriptions / user playlists | library sync (when authed): liked → saved videos, subscriptions → saved channels, playlists → library video playlists |
 | the user's videos, channels, playlists | the library's items from YouTube (linked through `api_sources`), listed by YouTube id |
 | continuation tokens | `PagingResponse` with opaque cursor state per (endpoint, query) |
+| a later window of a list | `CursorCache` (10 min, 256 lists) keyed by (endpoint, query or browse id, params): search, channel tabs, and playlists continue from the last token; a sign-in change or an account sync clears it |
 
 Ids stay as `Id::String`. The source id is `"Youtube"`.
 
