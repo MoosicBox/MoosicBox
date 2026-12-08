@@ -438,7 +438,15 @@ pub async fn reset_and_stop_codes<H: Harness>(harness: &H) {
         .await
         .expect("read the first byte");
     send.reset(42).expect("reset");
-    assert!(send.reset(43).is_err(), "resetting twice succeeded");
+    let again = send.reset(43).expect_err("resetting twice succeeded");
+    assert_eq!(
+        (StreamError::of(&again), again.kind()),
+        (
+            Some(&StreamError::ClosedStream),
+            std::io::ErrorKind::NotConnected
+        ),
+        "resetting twice failed with {again:?}"
+    );
     let mut rest = vec![];
     let error = within("read after reset", peer_recv.read_to_end(&mut rest))
         .await
@@ -447,6 +455,11 @@ pub async fn reset_and_stop_codes<H: Harness>(harness: &H) {
         StreamError::of(&error),
         Some(&StreamError::Reset { code: 42 }),
         "the reader saw {error:?}"
+    );
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset,
+        "a reset's kind"
     );
 
     // Stop: the writer sees the code.
@@ -478,6 +491,11 @@ pub async fn reset_and_stop_codes<H: Harness>(harness: &H) {
         StreamError::of(&error),
         Some(&StreamError::Stopped { code: 7 }),
         "the writer saw {error:?}"
+    );
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset,
+        "a stop's kind"
     );
 }
 

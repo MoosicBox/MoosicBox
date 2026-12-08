@@ -167,7 +167,10 @@ pub enum DatagramError {
 /// Backends carry it inside the [`std::io::Error`] a
 /// [`SendStream`](crate::SendStream) or [`RecvStream`](crate::RecvStream)
 /// returns, so callers (and the conformance suite) can read the peer's codes
-/// whatever the backend. Read it back with [`StreamError::of`].
+/// whatever the backend. Read it back with [`StreamError::of`]; the
+/// [`std::io::Error`]'s kind is always [`StreamError::io_kind`], so callers
+/// that only need to tell a reset stream from a closed one match on
+/// [`std::io::Error::kind`] alone.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -201,20 +204,68 @@ impl StreamError {
             .and_then(|inner| inner.downcast_ref::<Self>())
     }
 
-    /// The [`std::io::ErrorKind`] backends report this error with.
+    /// The [`std::io::ErrorKind`] backends report this error with, so
+    /// callers can tell a stream the peer abandoned from one that is simply
+    /// over without matching on [`StreamError`]:
+    ///
+    /// * [`Self::Reset`] and [`Self::Stopped`]:
+    ///   [`ConnectionReset`](std::io::ErrorKind::ConnectionReset). The peer
+    ///   abandoned the stream, from its sending side (reset) or its receiving
+    ///   side (stop); either way the data on it is cut off, as a TCP reset
+    ///   cuts off a socket. Both are the same kind so callers handle "the
+    ///   peer gave up on this stream" once, whichever half noticed.
+    /// * [`Self::ClosedStream`]:
+    ///   [`NotConnected`](std::io::ErrorKind::NotConnected). This side
+    ///   already finished, reset or stopped the stream: it carries nothing
+    ///   more, but nothing failed.
+    /// * [`Self::ConnectionLost`]:
+    ///   [`NotConnected`](std::io::ErrorKind::NotConnected). The stream's
+    ///   connection is gone (its [`CloseReason`] says why, read it with
+    ///   [`StreamError::of`]); as with a stream this side closed, there is
+    ///   nothing left to read or write on it.
     #[must_use]
-    pub const fn kind(&self) -> std::io::ErrorKind {
+    pub const fn io_kind(&self) -> std::io::ErrorKind {
         match self {
-            Self::Reset { .. } => std::io::ErrorKind::ConnectionReset,
-            Self::Stopped { .. } => std::io::ErrorKind::BrokenPipe,
-            Self::ClosedStream => std::io::ErrorKind::NotConnected,
-            Self::ConnectionLost(_) => std::io::ErrorKind::ConnectionAborted,
+            Self::Reset { .. } | Self::Stopped { .. } => std::io::ErrorKind::ConnectionReset,
+            Self::ClosedStream | Self::ConnectionLost(_) => std::io::ErrorKind::NotConnected,
         }
     }
 }
 
 impl From<StreamError> for std::io::Error {
     fn from(error: StreamError) -> Self {
-        Self::new(error.kind(), error)
+        Self::new(error.io_kind(), error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    #[test]
+    fn stream_errors_become_io_errors_of_their_kind() {
+        for (error, kind) in [
+            (
+                StreamError::Reset { code: 1 },
+                io::ErrorKind::ConnectionReset,
+            ),
+            (
+                StreamError::Stopped { code: 2 },
+                io::ErrorKind::ConnectionReset,
+            ),
+            (StreamError::ClosedStream, io::ErrorKind::NotConnected),
+            (
+                StreamError::ConnectionLost(CloseReason::TimedOut),
+                io::ErrorKind::NotConnected,
+            ),
+        ] {
+            assert_eq!(error.io_kind(), kind);
+            let io_error = io::Error::from(error.clone());
+            assert_eq!(io_error.kind(), kind);
+            assert_eq!(StreamError::of(&io_error), Some(&error));
+        }
+        assert_eq!(StreamError::of(&io::Error::other("other")), None);
     }
 }

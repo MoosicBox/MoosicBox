@@ -13,6 +13,25 @@
 //!   independent streams (and datagrams when the route does), scores the
 //!   routes it could use by a [`policy::RoutePolicy`], and moves to a better
 //!   one make-before-break, without breaking the streams already open.
+//!
+//! # Runtimes
+//!
+//! Connectors, links and [`P2pBackend`] spawn tasks and set timers through
+//! `switchy_async`, so they run on whichever runtime the build selects
+//! there: the simulator over Tokio, Tokio over `switchy_async`'s own native
+//! runtime. With no feature of this crate (or of anything else in the build)
+//! selecting one, that is the **native** runtime, and a connect must run
+//! inside it: called from a Tokio runtime instead, its first spawn panics
+//! (no native runtime is running).
+//!
+//! * no feature: `switchy_async`'s native runtime, unless something else in
+//!   the build enables `switchy_async/tokio` or `switchy_async/simulator`.
+//! * `tokio`: Tokio. Enable it when driving connectors from a Tokio
+//!   runtime.
+//! * `tcp`: Tokio as well (`TcpBackend`'s sockets are Tokio's). So does a
+//!   `switchy_p2p` iroh endpoint (its `iroh` feature).
+//! * `simulator`: the switchy simulator, for simulations only (it also makes
+//!   keys and nonces come from the simulation's seed).
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]

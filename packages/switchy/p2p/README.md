@@ -14,7 +14,19 @@ callers can see and score how it reaches the peer.
 
 Stream errors carry a `StreamError` inside the `std::io::Error` they return
 (read it back with `StreamError::of`), so a peer's reset or stop code reads the
-same on every backend.
+same on every backend. The `std::io::Error`'s kind is `StreamError::io_kind`
+on every backend: `ConnectionReset` when the peer reset or stopped the stream,
+`NotConnected` when this side already closed it or the connection is gone.
+
+## Runtimes
+
+The core (identities, addresses, routes, errors, the endpoint contract and
+observers) needs no particular async runtime: it depends on `switchy_async`
+with its `native` backend only as the floor, so whichever runtime the build
+selects (Tokio or the simulator, when anything in the build enables
+`switchy_async/tokio` or `switchy_async/simulator`) is the one it uses. The
+`iroh` feature enables Tokio (iroh runs on it); `simulator` enables
+`switchy_async`'s simulator.
 
 ## Cargo Features
 
@@ -31,8 +43,11 @@ same on every backend.
 - `iroh`: `switchy_p2p::iroh`, the iroh backend. `IrohEndpoint` implements the
   `Endpoint` contract over iroh 1.5 (hole punching, relays with runtime control
   and fallback relays, per-path routes and statistics, QUIC datagrams). Runs on
-  Tokio, never in a simulation. With `test-utils` it also has local endpoint
-  pairs for tests.
+  Tokio (the feature enables `switchy_async/tokio`), never in a simulation.
+  `IrohConfig::check` validates a configuration without binding;
+  `PeerId`/`SecretKey` convert to and from iroh's `PublicKey`
+  (`EndpointId`) and `SecretKey`. With `test-utils` it also has local
+  endpoint pairs for tests.
 - `iroh-test-relay`: local iroh relay servers for tests (implies `iroh` and
   `test-utils`).
 - `fail-on-warnings`: treat warnings as errors (CI use).
@@ -53,7 +68,8 @@ connections run a small transport of their own:
   (`TransportLimits::stream_receive_window`, bounded by `receive_window`, as
   the simulator has no connection-wide window of its own), and a limit on
   concurrent streams
-  (`TransportLimits::max_concurrent_bidi_streams`);
+  (`TransportLimits::max_concurrent_bidi_streams`; there are no
+  unidirectional streams, so `max_concurrent_uni_streams` is ignored);
 - an idle timeout (`TransportLimits::max_idle_timeout`, closing with
   `CloseReason::TimedOut`), kept from firing on quiet connections by path
   probes;

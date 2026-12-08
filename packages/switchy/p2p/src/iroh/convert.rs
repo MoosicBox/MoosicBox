@@ -11,7 +11,7 @@ use ::iroh::{EndpointAddr, RelayUrl, TransportAddr};
 use crate::addr::{AddrHint, IncomingAddr, PeerAddr};
 use crate::endpoint::TransportLimits;
 use crate::error::{CloseReason, ConnectError, DatagramError, StreamError};
-use crate::identity::{PeerId, SecretKey};
+use crate::identity::{KeyError, PeerId, SecretKey};
 use crate::observe::{Detail, Details};
 use crate::route::{RouteInfo, RouteKind, RouteStats};
 
@@ -20,20 +20,83 @@ pub const CUSTOM_SCHEME: &str = "iroh-custom";
 
 /// The peer id of an iroh public key.
 pub fn peer_id(key: &::iroh::PublicKey) -> PeerId {
-    PeerId::from_valid_bytes(*key.as_bytes())
+    PeerId::from(key)
 }
 
 /// The iroh public key of a peer id.
 pub fn public_key(id: &PeerId) -> Result<::iroh::PublicKey, ConnectError> {
-    ::iroh::PublicKey::from_bytes(id.as_bytes()).map_err(ConnectError::dial)
+    ::iroh::PublicKey::try_from(id).map_err(ConnectError::dial)
 }
 
 /// The iroh secret key of a secret key.
 pub fn secret_key(secret: &SecretKey) -> ::iroh::SecretKey {
-    let mut bytes = secret.to_bytes();
-    let key = ::iroh::SecretKey::from_bytes(&bytes);
-    bytes.fill(0);
-    key
+    ::iroh::SecretKey::from(secret)
+}
+
+/// An iroh public key (an iroh `EndpointId`) is a valid Ed25519 key, so it
+/// is always a peer id.
+impl From<&::iroh::PublicKey> for PeerId {
+    fn from(key: &::iroh::PublicKey) -> Self {
+        Self::from_valid_bytes(*key.as_bytes())
+    }
+}
+
+impl From<::iroh::PublicKey> for PeerId {
+    fn from(key: ::iroh::PublicKey) -> Self {
+        Self::from(&key)
+    }
+}
+
+/// The iroh public key (an iroh `EndpointId`) of a peer id. Every
+/// [`PeerId`] is a valid Ed25519 key, so this fails only if iroh validated
+/// keys more strictly than `switchy_p2p` does.
+impl TryFrom<&PeerId> for ::iroh::PublicKey {
+    type Error = KeyError;
+
+    fn try_from(id: &PeerId) -> Result<Self, Self::Error> {
+        Self::from_bytes(id.as_bytes()).map_err(|_| KeyError::InvalidPublicKey)
+    }
+}
+
+impl TryFrom<PeerId> for ::iroh::PublicKey {
+    type Error = KeyError;
+
+    fn try_from(id: PeerId) -> Result<Self, Self::Error> {
+        Self::try_from(&id)
+    }
+}
+
+/// The iroh secret key with the same bytes (the key bytes are wiped from
+/// the stack after the copy).
+impl From<&SecretKey> for ::iroh::SecretKey {
+    fn from(secret: &SecretKey) -> Self {
+        let mut bytes = secret.to_bytes();
+        let key = Self::from_bytes(&bytes);
+        bytes.fill(0);
+        key
+    }
+}
+
+impl From<SecretKey> for ::iroh::SecretKey {
+    fn from(secret: SecretKey) -> Self {
+        Self::from(&secret)
+    }
+}
+
+/// The secret key with the same bytes as an iroh secret key.
+impl From<&::iroh::SecretKey> for SecretKey {
+    fn from(secret: &::iroh::SecretKey) -> Self {
+        let mut bytes = secret.to_bytes();
+        let key = Self::from_bytes(&bytes);
+        bytes.fill(0);
+        key
+    }
+}
+
+impl From<::iroh::SecretKey> for SecretKey {
+    fn from(secret: ::iroh::SecretKey) -> Self {
+        Self::from(&secret)
+    }
 }
 
 /// A QUIC code, saturated to QUIC's largest.
@@ -210,11 +273,13 @@ pub fn datagram_error(
 }
 
 /// The QUIC transport configuration for `limits` (iroh's defaults for the
-/// unset ones). Peers may open no unidirectional streams: the contract has
+/// unset ones). Unless [`TransportLimits::max_concurrent_uni_streams`] says
+/// otherwise, peers may open no unidirectional streams: the contract has
 /// none, so nothing would ever read them.
 pub fn transport_config(limits: &TransportLimits) -> QuicTransportConfig {
+    let uni = limits.max_concurrent_uni_streams.unwrap_or(0);
     let mut builder =
-        QuicTransportConfig::builder().max_concurrent_uni_streams(VarInt::from_u32(0));
+        QuicTransportConfig::builder().max_concurrent_uni_streams(VarInt::from_u32(uni));
     if let Some(timeout) = limits.max_idle_timeout {
         builder = builder.max_idle_timeout(timeout.try_into().ok());
     }

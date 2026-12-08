@@ -17,7 +17,15 @@ examples = false
 group = "switchy"
 
 [dependencies]
-switchy_async  = { workspace = true, features = ["io", "sync", "time", "tokio"] }
+# `native` is only the floor: switchy_async runs on the simulator or Tokio
+# instead whenever anything in the build enables them (`simulator` and
+# `iroh` here do), so the core never needs Tokio.
+switchy_async = { workspace = true, features = [
+    "io",
+    "native",
+    "sync",
+    "time",
+] }
 switchy_random = { workspace = true, features = ["rand"] }
 
 # Simulator
@@ -69,6 +77,7 @@ iroh = [
     "dep:iroh",
     "dep:switchy_log",
     "switchy_async/macros",
+    "switchy_async/tokio",
 ]
 
 # `Serialize`/`Deserialize` for `PeerId` and `SecretKey` (in iroh's formats),

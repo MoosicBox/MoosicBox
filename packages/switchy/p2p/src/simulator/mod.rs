@@ -11,6 +11,10 @@
 //! window, per-stream receive windows and stream limits, an idle timeout,
 //! and unreliable datagrams.
 //!
+//! Connections carry bidirectional streams only, as the contract does:
+//! there are no unidirectional streams, so
+//! [`TransportLimits::max_concurrent_uni_streams`] is ignored.
+//!
 //! # Addresses and routes
 //!
 //! An endpoint's address carries its node as an [`AddrHint::Other`] with

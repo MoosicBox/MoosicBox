@@ -9,6 +9,22 @@
 //! datagrams) over whichever route reaches the peer, direct or relayed,
 //! reported as [`RouteInfo`]s.
 //!
+//! # Runtimes
+//!
+//! The core (identities, addresses, routes, errors, the endpoint contract
+//! and [`observe`]) needs no particular async runtime. It depends on
+//! `switchy_async` with its `native` backend only as the floor: a build
+//! where anything enables `switchy_async/tokio` or `switchy_async/simulator`
+//! runs on that instead, so the consumer selects the runtime. The stream
+//! traits are `switchy_async::io`'s, whichever backend that is.
+//!
+//! * no backend feature: any runtime; `switchy_async`'s native one unless
+//!   the build selects Tokio or the simulator.
+//! * `iroh`: Tokio (the feature enables `switchy_async/tokio`).
+//! * `simulator`: the switchy simulator (enables `switchy_async/simulator`).
+//! * `test-utils`: the conformance suite runs on whichever runtime is
+//!   selected (for iroh, Tokio).
+//!
 //! # Features
 //!
 //! * `simulator`: `simulator`, a backend over the deterministic
@@ -22,7 +38,8 @@
 //!   [`SecretKey`].
 //! * `test-utils`: `conformance`, the test suite every backend passes,
 //!   generic over any [`Endpoint`].
-//! * `iroh`: `iroh`, the iroh peer-to-peer backend (runs on Tokio).
+//! * `iroh`: `iroh`, the iroh peer-to-peer backend (runs on Tokio), with
+//!   conversions between [`PeerId`]/[`SecretKey`] and iroh's keys.
 //! * `iroh-test-relay`: local iroh relay servers for tests.
 //!
 //! # Example

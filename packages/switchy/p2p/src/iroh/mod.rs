@@ -16,6 +16,16 @@
 //! Iroh runs on Tokio: bind and drive endpoints inside a Tokio runtime. It
 //! never runs in a simulation.
 //!
+//! [`IrohConfig::check`] validates a configuration (relay URLs, bind
+//! address) without binding sockets. [`PeerId`] converts from iroh's
+//! `PublicKey` (iroh's `EndpointId`) with `From` and back with `TryFrom`,
+//! and [`SecretKey`](crate::SecretKey) to and from iroh's `SecretKey` with
+//! `From`, so callers that also use iroh directly need no byte round trips.
+//! Stream I/O errors carry a [`StreamError`](crate::StreamError) and its
+//! [`io_kind`](crate::StreamError::io_kind), as every backend's do.
+//! [`TransportLimits::max_concurrent_uni_streams`] sets QUIC's
+//! unidirectional stream credit (zero unless set).
+//!
 //! # Observing
 //!
 //! An endpoint records every [`EndpointEvent`] (see
@@ -169,6 +179,20 @@ impl IrohConfig {
         self
     }
 
+    /// Check the configuration as [`IrohEndpoint::bind`] would, without
+    /// binding anything: it parses every relay URL (of
+    /// [`RelayMode::Custom`] and [`RelayMode::Fallback`]) and checks the
+    /// bind address, so a bind of a configuration that passes fails only
+    /// on its sockets (an address in use, say).
+    ///
+    /// # Errors
+    ///
+    /// * [`io::ErrorKind::InvalidInput`] for a relay URL or bind address iroh does not accept
+    pub fn check(&self) -> io::Result<()> {
+        self.relay_map()?;
+        self.builder().map(drop)
+    }
+
     /// The relays it is configured to use, by URL.
     ///
     /// # Errors
@@ -272,6 +296,7 @@ impl IrohEndpoint {
     /// * [`io::ErrorKind::InvalidInput`] for a relay URL or bind address iroh does not accept
     /// * The sockets could not be bound
     pub async fn bind(config: &IrohConfig) -> io::Result<Self> {
+        config.check()?;
         let fallback = match &config.relay {
             RelayMode::Fallback { urls } => convert::relay_urls(urls)?,
             _ => Vec::new(),

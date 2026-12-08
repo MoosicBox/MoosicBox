@@ -9,7 +9,7 @@ use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::test_utils::{bind_local, bind_local_pair, local_addr};
 use super::*;
-use crate::error::ConnectStage;
+use crate::error::{ConnectStage, StreamError};
 use crate::identity::SecretKey;
 use crate::route::RouteKind;
 
@@ -245,6 +245,7 @@ async fn limits_apply_to_dialed_and_accepted_connections() {
     let limits = TransportLimits {
         max_idle_timeout: Some(Duration::from_millis(300)),
         max_concurrent_bidi_streams: Some(4),
+        max_concurrent_uni_streams: None,
         receive_window: Some(1 << 20),
         stream_receive_window: Some(1 << 18),
     };
@@ -296,6 +297,153 @@ async fn peers_may_open_no_unidirectional_streams() {
     }
     client.close().await;
     server.close().await;
+}
+
+// The uni-stream limit is credit given to the peer: a dial's limits let the
+// accepting side open that many, the bound limits let the dialer open that
+// many, and an unset limit stays zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_set_unidirectional_stream_limit_gives_the_peer_that_credit() {
+    let mut config = test_utils::local_config(vec![ALPN.to_vec()]);
+    config.base.limits.max_concurrent_uni_streams = Some(2);
+    let server = IrohEndpoint::bind(&config).await.unwrap();
+    let client = bind_local(Vec::new()).await.unwrap();
+    let accepting = {
+        let server = server.clone();
+        switchy_async::tokio::task::spawn(async move {
+            server.accept().await.unwrap().accept().await.unwrap()
+        })
+    };
+    let limits = TransportLimits {
+        max_concurrent_uni_streams: Some(1),
+        ..TransportLimits::default()
+    };
+    let connection = within(client.connect(&local_addr(&server), ALPN, &limits))
+        .await
+        .unwrap();
+    let accepted = within(accepting).await.unwrap();
+    // A bidirectional stream works, so the handshake's limits have arrived.
+    let (mut send, _recv) = within(connection.open_bi()).await.unwrap();
+    send.write_all(b"x").await.unwrap();
+    let _ = within(accepted.accept_bi()).await.unwrap();
+
+    // The dialer opens the server's two, and no third.
+    for _ in 0..2 {
+        let mut uni = within(connection.as_iroh().open_uni()).await.unwrap();
+        uni.write_all(b"u").await.unwrap();
+    }
+    let third = switchy_async::tokio::time::timeout(
+        Duration::from_millis(300),
+        connection.as_iroh().open_uni(),
+    )
+    .await;
+    assert!(third.is_err(), "a third unidirectional stream opened");
+    // The server opens the dial's one, and no second.
+    let mut uni = within(accepted.as_iroh().open_uni()).await.unwrap();
+    uni.write_all(b"u").await.unwrap();
+    let second = switchy_async::tokio::time::timeout(
+        Duration::from_millis(300),
+        accepted.as_iroh().open_uni(),
+    )
+    .await;
+    assert!(second.is_err(), "a second unidirectional stream opened");
+    client.close().await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_errors_carry_the_io_kind_of_their_stream_error() {
+    let (server, client) = bind_local_pair(vec![ALPN.to_vec()]).await.unwrap();
+    let accepting = {
+        let server = server.clone();
+        switchy_async::tokio::task::spawn(async move {
+            server.accept().await.unwrap().accept().await.unwrap()
+        })
+    };
+    let connection =
+        within(client.connect(&local_addr(&server), ALPN, &TransportLimits::default()))
+            .await
+            .unwrap();
+    let accepted = within(accepting).await.unwrap();
+
+    // The peer resets what it sends: the reader sees ConnectionReset.
+    let (mut send, _recv) = within(connection.open_bi()).await.unwrap();
+    send.write_all(b"x").await.unwrap();
+    let (_peer_send, mut peer_recv) = within(accepted.accept_bi()).await.unwrap();
+    let mut byte = [0; 1];
+    within(peer_recv.read_exact(&mut byte)).await.unwrap();
+    send.reset(7).unwrap();
+    let error = within(read_to_end(&mut peer_recv)).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+    assert_eq!(
+        StreamError::of(&error),
+        Some(&StreamError::Reset { code: 7 })
+    );
+
+    // Finishing twice: NotConnected.
+    let (mut send, _recv) = within(connection.open_bi()).await.unwrap();
+    send.finish().unwrap();
+    let error = send.finish().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotConnected);
+    assert_eq!(StreamError::of(&error), Some(&StreamError::ClosedStream));
+
+    // The connection closes under a reader: NotConnected.
+    let (mut send, mut recv) = within(connection.open_bi()).await.unwrap();
+    send.write_all(b"x").await.unwrap();
+    let _ = within(accepted.accept_bi()).await.unwrap();
+    accepted.close(3, b"bye");
+    let error = within(read_to_end(&mut recv)).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotConnected);
+    assert!(matches!(
+        StreamError::of(&error),
+        Some(StreamError::ConnectionLost(_))
+    ));
+    client.close().await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_fails_a_configuration_as_bind_would() {
+    let good = test_utils::local_config(Vec::new());
+    good.check().unwrap();
+    for relay in [
+        RelayMode::Custom {
+            urls: vec!["not a url".to_owned()],
+        },
+        RelayMode::Fallback {
+            urls: vec!["https://relay.example./".to_owned(), "::".to_owned()],
+        },
+    ] {
+        let config = good.clone().with_relay(relay);
+        let checked = config.check().unwrap_err();
+        assert_eq!(checked.kind(), std::io::ErrorKind::InvalidInput);
+        let bound = IrohEndpoint::bind(&config).await.unwrap_err();
+        assert_eq!(bound.kind(), checked.kind());
+        assert_eq!(bound.to_string(), checked.to_string());
+    }
+    let relays = good.clone().with_relay(RelayMode::Custom {
+        urls: vec!["https://relay.example./".to_owned()],
+    });
+    relays.check().unwrap();
+}
+
+#[test]
+fn keys_convert_to_and_from_irohs() {
+    let secret = SecretKey::from_bytes(&[3; 32]);
+    let id = secret.public();
+    let iroh_secret = ::iroh::SecretKey::from(&secret);
+    assert_eq!(iroh_secret.to_bytes(), secret.to_bytes());
+    let key: ::iroh::EndpointId = ::iroh::PublicKey::try_from(id).unwrap();
+    assert_eq!(key, iroh_secret.public());
+    assert_eq!(PeerId::from(key), id);
+    assert_eq!(PeerId::from(&iroh_secret.public()), id);
+    assert_eq!(::iroh::PublicKey::try_from(&id).unwrap(), key);
+    assert_eq!(
+        SecretKey::from(iroh_secret.clone()).to_bytes(),
+        secret.to_bytes()
+    );
+    assert_eq!(SecretKey::from(&iroh_secret).public(), id);
+    assert_eq!(::iroh::SecretKey::from(secret).public(), key);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

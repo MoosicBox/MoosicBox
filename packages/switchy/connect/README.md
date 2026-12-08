@@ -17,6 +17,14 @@ their own protocol names (`link_protocol`), so peers without links refuse
 them cleanly, and a `Connector` can hand raw connections for other protocols
 through `accept_raw` on the same endpoint.
 
+## Runtimes
+
+Tasks and timers go through `switchy_async`, on the runtime the build
+selects there (the simulator over Tokio over the native runtime). With no
+feature selecting one, connectors run on `switchy_async`'s native runtime
+and must be driven from it: enable `tokio` to drive them from a Tokio
+runtime (`tcp`, and `switchy_p2p`'s `iroh`, bring in Tokio too).
+
 ## Features
 
 - `tcp`: `TcpBackend`, a pipe backend over TCP.

@@ -42,7 +42,7 @@ use switchy_async::task::JoinHandle;
 use switchy_async::time::Instant;
 use switchy_p2p::{
     CloseReason, ConnectionEvent, DatagramError, Detail, Details, Observer, PeerId, Recorder,
-    RecvStream, RouteInfo, RouteStats, SendStream, Stopped,
+    RecvStream, RouteInfo, RouteStats, SendStream, Stopped, StreamError,
 };
 
 use crate::backend::{BoxRecvStream, BoxSendStream, Session};
@@ -821,12 +821,16 @@ async fn read_loop(inner: Arc<Inner>, mut reader: RecordReader, idle: Option<Dur
                 return;
             }
             Err(error) => {
+                // The pipe ended under it: the peer went away, reset the
+                // pipe, or (a p2p stream's `NotConnected`, see
+                // `switchy_p2p::StreamError::io_kind`) its connection was lost.
                 let reason = if matches!(
                     error.kind(),
                     io::ErrorKind::UnexpectedEof
                         | io::ErrorKind::ConnectionReset
                         | io::ErrorKind::ConnectionAborted
                         | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::NotConnected
                 ) {
                     CloseReason::Reset
                 } else {
@@ -919,8 +923,11 @@ async fn keepalive_loop(inner: Arc<Inner>, interval: Duration) {
     }
 }
 
+/// A stream's error once its session closed: as a p2p stream's, a
+/// [`StreamError::ConnectionLost`] (so the kind is the same whichever
+/// backend a link's route runs over).
 fn closed_error(reason: &CloseReason) -> io::Error {
-    io::Error::new(io::ErrorKind::NotConnected, reason.clone())
+    StreamError::ConnectionLost(reason.clone()).into()
 }
 
 #[async_trait]
@@ -1073,10 +1080,7 @@ impl MuxSendStream {
             .get_mut(&self.id)
             .expect("a held half keeps its stream");
         if stream.finished || stream.reset_sent {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "stream already finished or reset",
-            ));
+            return Err(StreamError::ClosedStream.into());
         }
         let frame = frame(stream);
         if state.closed.is_none()
@@ -1107,16 +1111,10 @@ impl AsyncWrite for MuxSendStream {
             .get_mut(&id)
             .expect("a held half keeps its stream");
         if stream.finished || stream.reset_sent {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "stream already finished or reset",
-            )));
+            return Poll::Ready(Err(StreamError::ClosedStream.into()));
         }
         if let Some(code) = stream.peer_stopped {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                format!("stream stopped by peer with code {code}"),
-            )));
+            return Poll::Ready(Err(StreamError::Stopped { code }.into()));
         }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
@@ -1283,16 +1281,10 @@ impl MuxRecvStream {
             .get_mut(&id)
             .expect("a held half keeps its stream");
         if stream.stopped {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "stream stopped",
-            )));
+            return Poll::Ready(Err(StreamError::ClosedStream.into()));
         }
         if let Some(code) = stream.reset_received {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                format!("stream reset by peer with code {code}"),
-            )));
+            return Poll::Ready(Err(StreamError::Reset { code }.into()));
         }
         if !stream.buffer.is_empty() {
             let length = stream.buffer.len().min(buf.remaining());
@@ -1346,10 +1338,7 @@ impl RecvStream for MuxRecvStream {
             .get_mut(&self.id)
             .expect("a held half keeps its stream");
         if stream.stopped || stream.done_sent {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "stream already stopped or finished",
-            ));
+            return Err(StreamError::ClosedStream.into());
         }
         stream.stopped = true;
         let discarded = stream.buffer.len() as u64;

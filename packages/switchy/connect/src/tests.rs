@@ -10,7 +10,7 @@ use std::time::Duration;
 use pretty_assertions::{assert_eq, assert_ne};
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use switchy_p2p::{
-    CloseReason, ConnectError, ConnectStage, PeerId, RouteInfo, RouteKind, SecretKey,
+    CloseReason, ConnectError, ConnectStage, PeerId, RouteInfo, RouteKind, SecretKey, StreamError,
 };
 
 use crate::backend::{Pipe, PipeSecurity, Session};
@@ -625,39 +625,52 @@ async fn finish_reset_stop_and_stopped_behave_as_documented() {
     let (mut send, _recv) = dialer.open_bi().await.unwrap();
     send.write_all(b"done").await.unwrap();
     send.finish().unwrap();
-    assert!(send.finish().is_err(), "finished twice");
-    assert!(send.reset(1).is_err(), "reset after finish");
-    assert!(send.write_all(b"more").await.is_err(), "wrote after finish");
+    assert_closed_stream(&send.finish().unwrap_err(), "finished twice");
+    assert_closed_stream(&send.reset(1).unwrap_err(), "reset after finish");
+    assert_closed_stream(
+        &send.write_all(b"more").await.unwrap_err(),
+        "wrote after finish",
+    );
     let (_peer_send, mut peer_recv) = acceptor.accept_bi().await.unwrap();
     let mut data = Vec::new();
     peer_recv.read_to_end(&mut data).await.unwrap();
     assert_eq!(data, b"done");
     assert_eq!(send.stopped().await, Ok(None));
-    assert!(peer_recv.stop(3).is_err(), "stopped a finished stream");
+    assert_closed_stream(&peer_recv.stop(3).unwrap_err(), "stopped a finished stream");
 
     // reset: the peer's reads fail with the code.
     let (mut send, _recv) = dialer.open_bi().await.unwrap();
     send.write_all(b"partial").await.unwrap();
     send.reset(7).unwrap();
-    assert!(send.reset(7).is_err(), "reset twice");
-    assert!(send.finish().is_err(), "finished after reset");
+    assert_closed_stream(&send.reset(7).unwrap_err(), "reset twice");
+    assert_closed_stream(&send.finish().unwrap_err(), "finished after reset");
     let (_peer_send, mut peer_recv) = acceptor.accept_bi().await.unwrap();
     let mut buffer = Vec::new();
     let error = peer_recv.read_to_end(&mut buffer).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
-    assert!(error.to_string().contains('7'), "{error}");
+    assert_eq!(
+        StreamError::of(&error),
+        Some(&StreamError::Reset { code: 7 })
+    );
 
     // stop: the writer learns the code; its writes fail.
     let (mut send, _recv) = dialer.open_bi().await.unwrap();
     send.write_all(b"unwanted").await.unwrap();
     let (_peer_send, mut peer_recv) = acceptor.accept_bi().await.unwrap();
     peer_recv.stop(9).unwrap();
-    assert!(peer_recv.stop(9).is_err(), "stopped twice");
+    assert_closed_stream(&peer_recv.stop(9).unwrap_err(), "stopped twice");
     let mut byte = [0];
-    assert!(peer_recv.read(&mut byte).await.is_err(), "read after stop");
+    assert_closed_stream(
+        &peer_recv.read(&mut byte).await.unwrap_err(),
+        "read after stop",
+    );
     assert_eq!(send.stopped().await, Ok(Some(9)));
     let error = send.write_all(b"more").await.unwrap_err();
-    assert!(error.to_string().contains('9'), "{error}");
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    assert_eq!(
+        StreamError::of(&error),
+        Some(&StreamError::Stopped { code: 9 })
+    );
 
     // Dropping a stream unread stops it with code 0.
     let (mut send, _recv) = dialer.open_bi().await.unwrap();
@@ -681,7 +694,9 @@ async fn a_close_reaches_the_peer_with_its_code_and_reason() {
     let (dialer, acceptor) = sessions(ENCRYPTED, &UpgradeConfig::default()).await;
     let (mut send, _recv) = dialer.open_bi().await.unwrap();
     send.write_all(b"before").await.unwrap();
-    let (_peer_send, _peer_recv) = acceptor.accept_bi().await.unwrap();
+    let (_peer_send, mut peer_recv) = acceptor.accept_bi().await.unwrap();
+    let mut before = [0; 6];
+    peer_recv.read_exact(&mut before).await.unwrap();
 
     dialer.close(42, b"bye");
     assert_eq!(dialer.close_reason(), Some(CloseReason::LocallyClosed));
@@ -695,8 +710,38 @@ async fn a_close_reaches_the_peer_with_its_code_and_reason() {
     assert_eq!(dialer.closed().await, CloseReason::LocallyClosed);
     assert!(dialer.open_bi().await.is_err());
     assert!(acceptor.accept_bi().await.is_err());
-    assert!(send.write_all(b"after").await.is_err());
+    let error = send.write_all(b"after").await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(
+        StreamError::of(&error),
+        Some(&StreamError::ConnectionLost(CloseReason::LocallyClosed))
+    );
+    let error = peer_recv.read(&mut before).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(
+        StreamError::of(&error),
+        Some(&StreamError::ConnectionLost(
+            CloseReason::ApplicationClosed {
+                code: 42,
+                reason: b"bye".to_vec()
+            }
+        ))
+    );
     assert!(send.stopped().await.is_err());
+}
+
+/// The kind of a stream this side already finished, reset or stopped, as
+/// on a p2p stream (see `switchy_p2p::StreamError::io_kind`).
+#[track_caller]
+fn assert_closed_stream(error: &io::Error, what: &str) {
+    assert_eq!(
+        (error.kind(), StreamError::of(error)),
+        (
+            io::ErrorKind::NotConnected,
+            Some(&StreamError::ClosedStream)
+        ),
+        "{what}: {error:?}"
+    );
 }
 
 // It waits on the clock.

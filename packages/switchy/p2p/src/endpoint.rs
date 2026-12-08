@@ -32,9 +32,10 @@ use crate::route::{RelayStatus, RouteInfo};
 
 /// Limits for a connection. `None` keeps the backend's default.
 ///
-/// The contract carries bidirectional streams only, so no backend accepts
-/// unidirectional ones from a peer (QUIC backends advertise a limit of
-/// zero), and a peer cannot make an endpoint buffer data nobody reads.
+/// The contract carries bidirectional streams only, so by default no backend
+/// accepts unidirectional ones from a peer (QUIC backends advertise a limit
+/// of zero), and a peer cannot make an endpoint buffer data nobody reads;
+/// see [`Self::max_concurrent_uni_streams`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransportLimits {
@@ -42,6 +43,14 @@ pub struct TransportLimits {
     pub max_idle_timeout: Option<Duration>,
     /// Bidirectional streams the peer may have open at once.
     pub max_concurrent_bidi_streams: Option<u32>,
+    /// Unidirectional streams the peer may have open at once.
+    ///
+    /// The contract has no unidirectional stream API, so this only matters
+    /// to backends whose peers may open them anyway (a QUIC peer outside
+    /// `switchy_p2p`, speaking the same protocol). `None` keeps the backend's
+    /// default, which for QUIC backends is zero. Backends without
+    /// unidirectional streams (the simulator) ignore it.
+    pub max_concurrent_uni_streams: Option<u32>,
     /// Bytes the peer may send across all streams of the connection before
     /// they are read: the most one connection makes this side buffer.
     pub receive_window: Option<u32>,
@@ -59,6 +68,9 @@ impl TransportLimits {
             max_concurrent_bidi_streams: self
                 .max_concurrent_bidi_streams
                 .or(fallback.max_concurrent_bidi_streams),
+            max_concurrent_uni_streams: self
+                .max_concurrent_uni_streams
+                .or(fallback.max_concurrent_uni_streams),
             receive_window: self.receive_window.or(fallback.receive_window),
             stream_receive_window: self
                 .stream_receive_window
@@ -93,6 +105,7 @@ impl EndpointConfig {
             limits: TransportLimits {
                 max_idle_timeout: None,
                 max_concurrent_bidi_streams: None,
+                max_concurrent_uni_streams: None,
                 receive_window: None,
                 stream_receive_window: None,
             },
