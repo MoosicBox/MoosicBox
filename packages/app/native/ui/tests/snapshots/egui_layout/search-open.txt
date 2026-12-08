@@ -102,7 +102,6 @@ div [0 0 1000x600]
     div#signal-path-modal hidden
     div#dialog hidden
     div#scan-status hidden
-    div#toast hidden
     div#search [0 0 1000x600]
       section [20 20 960x560]
         div [20 20 960x560]
@@ -123,3 +122,4 @@ div [0 0 1000x600]
                   div#search-results-library [20 130 960x36]
                     text [30 140 172x16] "Search for music and videos"
     button#search-button hidden
+    div#toast hidden

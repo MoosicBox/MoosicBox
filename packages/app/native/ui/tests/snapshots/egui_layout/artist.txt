@@ -121,7 +121,7 @@ div [0 0 1000x600]
     div#signal-path-modal hidden
     div#dialog hidden
     div#scan-status hidden
-    div#toast hidden
     div#search hidden
     button#search-button [936 10 44x44]
       image [948 22 20x20]
+    div#toast hidden

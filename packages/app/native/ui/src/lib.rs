@@ -1551,8 +1551,9 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             (signal_path::signal_path_modal())
             (dialog_slot())
             (scan_status(None))
-            (toast_slot())
             (search(state, &api_sources, false, false))
+            // Last, so a toast shows above everything, search included
+            (toast_slot())
         }
     }
 }
