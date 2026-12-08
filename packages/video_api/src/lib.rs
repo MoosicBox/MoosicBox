@@ -597,7 +597,6 @@ type ArtworkCache = Arc<RwLock<BTreeMap<(VideoArtworkKind, Id), Vec<Thumbnail>>>
 pub struct CachedVideoApi<T: VideoApi> {
     inner: T,
     caches: Caches,
-    artwork: ArtworkCache,
 }
 
 impl<T: VideoApi> CachedVideoApi<T> {
@@ -610,8 +609,8 @@ impl<T: VideoApi> CachedVideoApi<T> {
                 videos: Arc::new(RwLock::new(BTreeMap::new())),
                 channels: Arc::new(RwLock::new(BTreeMap::new())),
                 playlists: Arc::new(RwLock::new(BTreeMap::new())),
+                artwork: Arc::new(RwLock::new(BTreeMap::new())),
             },
-            artwork: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }
 
@@ -626,13 +625,13 @@ impl<T: VideoApi> CachedVideoApi<T> {
         self.caches.videos.write().await.clear();
         self.caches.channels.write().await.clear();
         self.caches.playlists.write().await.clear();
-        self.artwork.write().await.clear();
+        self.caches.artwork.write().await.clear();
     }
 
     /// The artwork of `kind` `id` this cache already has: remembered from a
     /// search, or from a video, channel, or playlist it holds.
     async fn known_artwork(&self, kind: VideoArtworkKind, id: &Id) -> Option<Vec<Thumbnail>> {
-        if let Some(thumbnails) = self.artwork.read().await.get(&(kind, id.clone())) {
+        if let Some(thumbnails) = self.caches.artwork.read().await.get(&(kind, id.clone())) {
             return Some(thumbnails.clone());
         }
         match kind {
@@ -671,7 +670,7 @@ impl<T: VideoApi> CachedVideoApi<T> {
     /// Remembers the artwork of the videos, channels, and playlists in
     /// search `results`.
     async fn remember_artwork(&self, results: &ApiSearchResultsResponse) {
-        let mut artwork = self.artwork.write().await;
+        let mut artwork = self.caches.artwork.write().await;
         for result in &results.results {
             let (key, thumbnails) = match result {
                 ApiGlobalSearchResult::Video(ApiVideo {
@@ -727,6 +726,7 @@ struct Caches {
     videos: Cache<Video>,
     channels: Cache<Channel>,
     playlists: Cache<VideoPlaylist>,
+    artwork: ArtworkCache,
 }
 
 /// An item a listed page fills the caches with.
@@ -782,7 +782,8 @@ impl Remembered for VideoPlaylist {
 
 impl Remembered for ChannelItem {
     /// Remembers each item as its kind's: a channel's tab or a shelf
-    /// mixes them.
+    /// mixes them. A channel a shelf features is only its avatar: a lookup
+    /// of the channel (its page) has more than a shelf shows.
     fn remember<'a>(
         caches: &'a Caches,
         items: &'a [Self],
@@ -790,17 +791,20 @@ impl Remembered for ChannelItem {
         Box::pin(async move {
             let mut videos = vec![];
             let mut playlists = vec![];
-            let mut channels = vec![];
             for item in items {
                 match item {
                     Self::Video(video) => videos.push(video.clone()),
                     Self::VideoPlaylist(playlist) => playlists.push(playlist.clone()),
-                    Self::Channel(channel) => channels.push(channel.clone()),
+                    Self::Channel(channel) => {
+                        caches.artwork.write().await.insert(
+                            (VideoArtworkKind::Channel, channel.id.clone()),
+                            channel.thumbnails.clone(),
+                        );
+                    }
                 }
             }
             Video::remember(caches, &videos).await;
             VideoPlaylist::remember(caches, &playlists).await;
-            Channel::remember(caches, &channels).await;
         })
     }
 }
@@ -1121,7 +1125,8 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
             return Ok(thumbnails);
         }
         let thumbnails = self.inner.artwork(kind, id).await?;
-        self.artwork
+        self.caches
+            .artwork
             .write()
             .await
             .insert((kind, id.clone()), thumbnails.clone());

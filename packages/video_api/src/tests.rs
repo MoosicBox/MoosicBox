@@ -1084,17 +1084,26 @@ async fn a_cached_api_remembers_what_channel_tabs_shelves_and_searches_list() {
         api.video_playlist(&id("PLh")).await.unwrap(),
         Some(playlist("PLh"))
     );
-    assert_eq!(api.channel(&id("UCh")).await.unwrap(), Some(channel("UCh")));
     assert_eq!(
         api.artwork(VideoArtworkKind::Video, &id("h1"))
             .await
             .unwrap(),
         thumbnails("h1")
     );
+    // A channel a shelf features is its avatar, not its page: looking the
+    // channel up still asks the source
+    assert_eq!(
+        api.artwork(VideoArtworkKind::Channel, &id("UCh"))
+            .await
+            .unwrap(),
+        thumbnails("UCh")
+    );
     assert_eq!(video_calls.load(Ordering::SeqCst), 0);
     assert_eq!(channel_calls.load(Ordering::SeqCst), 0);
     assert_eq!(playlist_calls.load(Ordering::SeqCst), 0);
     assert_eq!(artwork_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(api.channel(&id("UCh")).await.unwrap(), None);
+    assert_eq!(channel_calls.load(Ordering::SeqCst), 1);
 
     // What it can't cache passes through
     assert!(api.supports_channel_search());
