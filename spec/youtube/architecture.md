@@ -472,6 +472,32 @@ nothing) clears it.
 
 Ids stay as `Id::String`. The source id is `"Youtube"`.
 
+### Artwork
+
+Clients never fetch YouTube's image hosts (`i.ytimg.com`, `yt3.ggpht.com`,
+`yt3.googleusercontent.com`). Every piece of artwork is an entity-keyed
+`ArtworkRef` (`AlbumCover`, or `Video { kind: Video | Channel |
+VideoPlaylist, id, api_source }`) whose `server_path(w, h)` is
+`/files/{albums|videos|channels|video-playlists}/{id}/{w}x{h}?source=`.
+
+The server (`moosicbox_files::files::video_artwork`) answers from its disk
+cache (`{cache}/covers/{source}/{kind}/{id}_{w}x{h}.{webp|jpeg}`), or asks
+`VideoApi::artwork(kind, id)` for the source's sizes, orders them with
+`thumbnails_for_size` (the smallest covering the box first, the rest largest
+first), fetches the first that loads (16 MiB, 20 s), scales it to cover the
+box without cropping or enlarging (`moosicbox_image::covering_size`),
+encodes WebP (JPEG when WebP can't, or with only libvips), and caches it.
+Responses carry `Cache-Control: public, max-age=1209600`; errors are 400
+(size or id), 401, 404 (nothing to show), and 502 (the source or every
+image failed).
+
+`VideoApi::artwork` defaults to looking the item up. `CachedVideoApi`
+answers it from what it has listed, looked up, or found in a search, so a
+search's thumbnails never cost a request. `YoutubeVideoApi` knows a video's
+16:9 thumbnails from its id (`{YOUTUBE_THUMBNAIL_URL}/vi/{id}/mqdefault.jpg`,
+`hq720.jpg`, `maxresdefault.jpg`; `hqdefault`/`sddefault` are letterboxed
+4:3), and looks channels and playlists up.
+
 ### Persistence
 
 `youtube_config` (sqlite + postgres), one row per profile: auth_mode, cookies

@@ -218,7 +218,9 @@ Recorded in `architecture.md` ("Notes on the types"):
 - `VideoPreference` (de)serializes as the strings `NONE`, `BEST`, and
   `MAX_HEIGHT:<pixels>` so it works the same in JSON and query strings.
 - `ArtworkRef` (not spelled out before) is `AlbumCover { album_id,
-  api_source }` or `Image(Thumbnail)`.
+  api_source }` or `Image(Thumbnail)`. (YouTube Phase 18 later replaced
+  `Image(Thumbnail)` with the entity-keyed `Video { kind, id, api_source }`,
+  which the server serves; see spec/youtube/plan.md.)
 
 #### Phase 1 Verification Checklist
 

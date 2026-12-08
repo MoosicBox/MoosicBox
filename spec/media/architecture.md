@@ -102,7 +102,9 @@ pub enum MediaKind { Track, Video }
 
 pub struct MediaRef { pub kind: MediaKind, pub id: Id, pub origin: MediaOrigin }
 pub enum MediaOrigin { Local, Api(ApiSource) }  // "LOCAL" / "API:<id>", like TrackApiSource
-pub enum ArtworkRef { AlbumCover { album_id, api_source }, Image(Thumbnail) }
+// Named by what it belongs to; the server serves every kind (`server_path`:
+// /files/albums|videos|channels|video-playlists/{id}/{w}x{h}?source=)
+pub enum ArtworkRef { AlbumCover { album_id, api_source }, Video { kind: VideoArtworkKind, id, api_source } }
 
 /// What every playback path needs, whatever the kind.
 pub trait Playable {

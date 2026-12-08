@@ -3061,28 +3061,139 @@ playing, and downloading videos is rough:
   time with next-item prefetch, so there is never a player request per queued
   video up front.
 
-## Phase 18: Artwork Through the Server 🔴 **NOT STARTED**
+## Phase 18: Artwork Through the Server ✅ **COMPLETE**
 
-- [ ] Reproduce and record why direct thumbnail fetches fail in the app
-- [ ] `/files/videos|channels|video-playlists/{id}/{w}x{h}` routes: thumbnail
+- [x] Reproduce and record why direct thumbnail fetches fail in the app
+      PROOF: see "Phase 18 root cause" below (real `moosicbox_server` +
+      the native app in the visual harness's launcher, real YouTube, a
+      search for "blender").
+- [x] `/files/videos|channels|video-playlists/{id}/{w}x{h}` routes: thumbnail
       selection, fetch, resize/encode, disk cache, `VideoApi` resolution on a
       miss, correct cache headers, 404 when nothing exists
-- [ ] Entity-keyed `ArtworkRef`. `artwork_url`/`thumbnail_img` build server
+      PROOF: `packages/files/src/files/video_artwork.rs`
+      (`get_video_artwork`, `get_account_artwork`, `load`, `read_cached`,
+      `cache`, `fetch_image`, `resize`); endpoints `video_artwork_endpoint`,
+      `channel_artwork_endpoint`, `video_playlist_artwork_endpoint`,
+      `account_artwork_endpoint` in `packages/files/src/api.rs`
+      (`Cache-Control: public, max-age=1209600`; 400/401/404/502/500
+      mapping); selection `moosicbox_video_models::thumbnails_for_size`;
+      resizing `moosicbox_image::covering_size`,
+      `image::try_resize_bytes_covering(_async)`,
+      `libvips::resize_bytes_covering`; resolution
+      `VideoApi::artwork`/`account_artwork` (`packages/video_api/src/lib.rs`,
+      answered from `CachedVideoApi`'s listings and search results), and
+      `YoutubeVideoApi::artwork` (a video's 16:9 thumbnails from its id at
+      `YOUTUBE_THUMBNAIL_URL`, `packages/youtube/src/provider/mod.rs`).
+- [x] Entity-keyed `ArtworkRef`. `artwork_url`/`thumbnail_img` build server
       URLs honoring the requested size (1x and 2x srcset).
-- [ ] egui logs image failures at warn level
-- [ ] Visual harness: the fake YouTube serves thumbnails on its own hosts and
+      PROOF: `ArtworkRef::{AlbumCover, Video { kind, id, api_source },
+      Account { api_source }}` and `ArtworkRef::server_path`
+      (`packages/media/models/src/lib.rs`); `media::artwork_url`,
+      `artwork_ref_img`, `artwork_img`, `channel_avatar_img`,
+      `video_playlist_thumbnail_img` (`packages/app/native/ui/src/media.rs`,
+      `thumbnail_img` is gone) used by search, channel, video playlist,
+      downloads, queue, now-playing, sessions, player bar and the YouTube
+      account card; the Tauri media session (`artwork_url` in
+      `packages/app/tauri/src-tauri/src/lib.rs`) and UPnP's DIDL
+      (`artwork_uri` in `packages/upnp/src/player.rs`) use `server_path` too.
+- [x] egui logs image failures at warn level
+      PROOF: `Load::fail` and the selection/raster paths in
+      `packages/hyperchad/renderer/egui/src/resources.rs`
+      (`hyperchad egui: image <source> failed: <why>`); the entry budget
+      that blanked real search pages is 4096 (`ResourceLimits::default`).
+- [x] Visual harness: the fake YouTube serves thumbnails on its own hosts and
       the app gets them only through the server proxy (no localhost rewrite on
       the client side)
-- [ ] Tests: selection by size, caching, miss resolution, error paths, and URL
+      PROOF: `fake_youtube.py` (`/img/<host>/...`, `thumbnail_url`, records
+      `img:` fetches), `seeded_server.py` (`YOUTUBE_THUMBNAIL_URL`),
+      `visual_suite.py` (`direct_image_sources`: a seeded scenario fails when
+      any recorded image source is the stand-in YouTube; `youtube_images`
+      counts the server's fetches), README "Seeded server"; re-blessed
+      `baselines/seeded-youtube-{search,channel,playlist}` (images now
+      resized by the server).
+- [x] Tests: selection by size, caching, miss resolution, error paths, and URL
       building for every surface (search, channel, playlist, queue,
       now-playing, player bar)
+      PROOF: `moosicbox_video_models` (`the_smallest_thumbnail_covering_the_box_comes_first`, ...),
+      `moosicbox_image` (`covering_size` and byte-resize tests),
+      `moosicbox_video_api` (`the_artwork_of_search_results_needs_no_lookup`, ...),
+      `moosicbox_files` (`files::video_artwork::tests`,
+      `tests/video_artwork_endpoint.rs`, `tests/media_endpoint.rs`),
+      `moosicbox_youtube` (`tests/video_api.rs`
+      `a_videos_thumbnails_are_known_from_its_id_and_the_rest_are_looked_up`,
+      `the_accounts_avatar_is_its_photo_once_looked_up`;
+      `tests/youtube_api.rs` thumbnail URL env), `moosicbox_app_native_ui`
+      (media, search, channels, video_playlists, downloads, play_queue,
+      now_playing, playback_sessions, playlists, youtube),
+      `moosicbox_app_native` `tests/video_pages.rs`, `moosicbox_app` (Tauri),
+      `moosicbox_upnp`, `hyperchad_renderer_egui`
+      (`every_failed_image_is_logged_at_warn_level_with_its_source`,
+      `a_page_with_hundreds_of_images_loads_them`), `test_visual_suite.py`
+      (`ImagesThroughTheServer`, `test_the_fake_serves_images_and_records_each_fetch`).
 
 #### Phase 18 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Touched packages' tests (each run on its own)
-- [ ] Live: the real server shows real YouTube thumbnails in the app (screenshot recorded)
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings` (each touched package on
+      its own, `moosicbox_files` also with `--no-default-features --features
+      api` and `api,libvips`)
+- [x] Touched packages' tests (each run on its own)
+- [x] Live: the real server shows real YouTube thumbnails in the app (screenshot recorded)
+      PROOF: `spec/youtube/screenshots/phase-18-live-search.png` and
+      `phase-18-live-channel.png`: the debug server against real YouTube, the
+      native app's search for "blender" and a channel page; every image node
+      in the recorded states came from the server (`127.0.0.1:<port>/files/...`)
+      and the app logged no image failure.
+
+### Phase 18 root cause
+
+Reproduced 2026-12-07 with the real `moosicbox_server` (fresh HOME, real
+InnerTube) and the native app (egui, wgpu on llvmpipe) driven by the visual
+harness's launcher: search "blender", YouTube tab.
+
+1. **The search page paints no image at all.** A real YouTube search answers
+   50 results; with each row's action icons the document holds 272-273
+   `<img>` nodes. The egui image adapter's `ResourceLimits::max_entries` was
+   256, and `ImageResources::reconcile` refuses the whole document past it
+   ("never claim partial image membership is ready"): every entry is
+   cleared, so every image on the page (thumbnails and icons alike) fails to
+   paint, logged only as one ERROR "image entry budget exceeded: 272 > 256"
+   and a flood of "image adapter must reconcile before painting". The fake
+   YouTube's captured search has fewer results, so the harness never crossed
+   the budget. Raised to 4096 (entries are bookkeeping; textures keep their
+   own 64 MiB budget).
+2. **With the budget raised, the client's direct fetch of `i.ytimg.com`
+   works** (the same run showed real thumbnails), so the fetch itself was
+   not broken, but it loaded each thumbnail at the largest size the source
+   lists (720x404, 1.1 MiB of texture each, ~55 to exhaust the texture
+   budget), and every failure was silent: `Load::install` set
+   `ResourceStatus::Failed` without logging, leaving the `album.svg`
+   placeholder. Failures now log at warn, and the server serves each image
+   at the size the box needs.
+3. The signed-in account's avatar in the YouTube settings was fetched from
+   `yt3.ggpht.com` directly as well (found by the harness's new
+   direct-image check); it is served by `/files/account/{w}x{h}` now.
+
+### Phase 18 deviations
+
+- `ArtworkRef::Image(Thumbnail)` is replaced (hard break) by
+  `ArtworkRef::Video { kind: VideoArtworkKind, id, api_source }` (one variant
+  with a kind rather than three), plus `ArtworkRef::Account { api_source }`
+  for the signed-in account's avatar, which the problem list didn't name.
+  `VideoApi` gained `artwork(kind, id)` and `account_artwork()` (generic,
+  with defaults), and the files package `/files/account/{w}x{h}`.
+- The server scales images to *cover* the requested box (never cropping or
+  enlarging) rather than fitting inside it, so 16:9 thumbnails shown in
+  square boxes stay sharp.
+- `YoutubeVideoApi` answers a video's thumbnails from its id
+  (`mqdefault`, `hq720`, `maxresdefault`; the 4:3 `hqdefault`/`sddefault`
+  are letterboxed) instead of a player request per video; the place is
+  configurable with `YOUTUBE_THUMBNAIL_URL` (the harness points it at the
+  stand-in). A failing candidate (an old video has no `hq720`) falls back to
+  the next.
+- The renderer's image entry budget fix (root cause 1) is in
+  `hyperchad_renderer_egui`, outside the phase's file list.
+- Spec PNGs are stored in Git LFS (`.gitattributes`: `spec/**/*.png`).
 
 ## Phase 19: Metadata Fidelity, Cursor Cache, Fast Play 🔴 **NOT STARTED**
 
