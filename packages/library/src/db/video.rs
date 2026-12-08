@@ -214,6 +214,34 @@ pub async fn count_videos(db: &LibraryDatabase) -> Result<u64, DatabaseFetchErro
     count_rows(db, saved(VideoItemKind::Video)).await
 }
 
+/// The listed videos that are downloaded: the ones with a file.
+fn downloaded_videos() -> SelectQuery<'static> {
+    listed(VideoItemKind::Video).where_not_eq("videos.file", DatabaseValue::Null)
+}
+
+/// Retrieves the first `limit` unhidden videos that are downloaded (have a file; all
+/// without a limit), most recently added first.
+///
+/// # Errors
+///
+/// * If there was a database error
+/// * If a row isn't a valid video
+pub async fn get_first_downloaded_videos(
+    db: &LibraryDatabase,
+    limit: Option<usize>,
+) -> Result<Vec<Video>, DatabaseFetchError> {
+    first_rows(db, downloaded_videos(), "videos", limit).await
+}
+
+/// Counts the videos [`get_first_downloaded_videos`] lists.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn count_downloaded_videos(db: &LibraryDatabase) -> Result<u64, DatabaseFetchError> {
+    count_rows(db, downloaded_videos()).await
+}
+
 fn channel_videos(channel_id: u64) -> SelectQuery<'static> {
     listed(VideoItemKind::Video).where_eq("channel_id", channel_id)
 }

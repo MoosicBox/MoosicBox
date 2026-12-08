@@ -158,6 +158,45 @@ pub trait VideoApi: Send + Sync {
         Err(Error::UnsupportedAction("remove_video"))
     }
 
+    /// The video this API keeps as a downloaded file of `source`'s video
+    /// `video_id`, if it keeps one whose file is there. Such a video plays
+    /// from its file rather than from `source`.
+    ///
+    /// # Errors
+    ///
+    /// * If looking it up fails
+    async fn downloaded_video(
+        &self,
+        source: &ApiSource,
+        video_id: &Id,
+    ) -> Result<Option<Video>, Error> {
+        let _ = (source, video_id);
+        Ok(None)
+    }
+
+    /// Retrieves the videos the user downloaded (kept as files), most
+    /// recently added first.
+    ///
+    /// # Errors
+    ///
+    /// * If the source keeps no downloads
+    /// * If the videos could not be retrieved
+    async fn downloaded_videos(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, Error> {
+        let _ = (offset, limit);
+        Err(Error::UnsupportedAction("downloaded_videos"))
+    }
+
+    /// Returns whether this API keeps downloaded videos
+    /// ([`Self::downloaded_video`] and [`Self::downloaded_videos`]).
+    #[must_use]
+    fn supports_downloads(&self) -> bool {
+        false
+    }
+
     /// Retrieves a channel by ID.
     ///
     /// # Errors
@@ -1092,6 +1131,28 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
 
     fn auth(&self) -> Option<&ApiAuth> {
         self.inner.auth()
+    }
+
+    /// Not cached: a video is downloaded, or its file removed, at any time.
+    async fn downloaded_video(
+        &self,
+        source: &ApiSource,
+        video_id: &Id,
+    ) -> Result<Option<Video>, Error> {
+        self.inner.downloaded_video(source, video_id).await
+    }
+
+    async fn downloaded_videos(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, Error> {
+        let videos = self.inner.downloaded_videos(offset, limit).await?;
+        Ok(caching_pages(videos, self.caches.clone()).await)
+    }
+
+    fn supports_downloads(&self) -> bool {
+        self.inner.supports_downloads()
     }
 
     async fn settings(&self) -> Result<Vec<SourceSetting>, Error> {

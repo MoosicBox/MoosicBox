@@ -227,6 +227,8 @@ pub struct VideosQuery {
     /// Comma-separated ids of the videos to list (the library's when not
     /// given)
     video_ids: Option<String>,
+    /// Only the videos downloaded to the source (default: false)
+    downloaded: Option<bool>,
     /// Starting offset (default: 0)
     offset: Option<u32>,
     /// Maximum number of videos (default: 100)
@@ -452,6 +454,7 @@ pub async fn video_stream_format_endpoint(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("apiSource" = String, Query, description = "The source"),
             ("videoIds" = Option<String>, Query, description = "Comma-separated video ids"),
+            ("downloaded" = Option<bool>, Query, description = "Only the videos downloaded to the source (its files), most recently added first"),
             ("offset" = Option<u32>, Query, description = "Page offset"),
             ("limit" = Option<u32>, Query, description = "Page limit"),
         ),
@@ -459,16 +462,17 @@ pub async fn video_stream_format_endpoint(
     )
 )]
 #[route("/videos", method = "GET")]
-/// Lists the videos in a source's library or, with `videoIds`, looks those
-/// videos up at once (any source answers that; see
+/// Lists the videos in a source's library, or with `downloaded` the ones
+/// downloaded to it (see `VideoApi::downloaded_videos`), or with `videoIds`
+/// looks those videos up at once (any source answers that; see
 /// `VideoApi::lookup_videos`): the ones it has, in that order, `offset` and
 /// `limit` (every one by default) at a time.
 ///
 /// # Errors
 ///
 /// * 404 if the source has no video API
-/// * 400 if the source keeps no library (without `videoIds`), or an id is
-///   invalid
+/// * 400 if the source keeps no library (without `videoIds`), keeps no
+///   downloads (with `downloaded`), or an id is invalid
 /// * 401 if the source needs signing in
 /// * 500 if the source fails
 pub async fn videos_endpoint(
@@ -476,6 +480,16 @@ pub async fn videos_endpoint(
     media_apis: MediaApis,
 ) -> Result<Json<Page<ApiVideo>>> {
     let (source, api) = video_api(&media_apis, &query.api_source)?;
+    if query.downloaded == Some(true) {
+        let videos = api
+            .downloaded_videos(
+                Some(query.offset.unwrap_or(0)),
+                Some(query.limit.unwrap_or(DEFAULT_LIMIT)),
+            )
+            .await
+            .map_err(error)?;
+        return Ok(page(videos, ApiVideo::from));
+    }
     let Some(ids) = query.video_ids.as_deref() else {
         let videos = api
             .videos(

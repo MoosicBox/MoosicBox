@@ -1318,6 +1318,51 @@ async fn a_downloaded_video_plays_its_file_on(db: LibraryDatabase) {
         "{resolved:?}"
     );
 
+    // It's the download of its source's video, which plays it too, and it's
+    // listed with the downloads; the other video isn't downloaded.
+    assert_eq!(
+        library.downloaded_video(&tube(), &sid("v1")).await.unwrap(),
+        Some(local.clone())
+    );
+    assert_eq!(
+        library.downloaded_video(&tube(), &sid("v2")).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        library
+            .downloaded_video(&ApiSource::library(), &one.id)
+            .await
+            .unwrap(),
+        None,
+        "the library's own video isn't a download of itself"
+    );
+    assert!(library.supports_downloads());
+    let downloads = library.downloaded_videos(Some(0), Some(10)).await.unwrap();
+    assert_eq!(downloads.total(), Some(1));
+    assert_eq!(
+        downloads
+            .iter()
+            .map(|video| video.id.clone())
+            .collect::<Vec<_>>(),
+        vec![one.id.clone()]
+    );
+    let apis = MediaApis::from_apis(
+        [],
+        [
+            Arc::new(Box::new(remote.clone()) as Box<dyn VideoApi>),
+            Arc::new(Box::new(library.clone()) as Box<dyn VideoApi>),
+        ],
+    );
+    let resolved = apis
+        .resolve_source(&MediaRef::video(sid("v1"), tube()), quality)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&resolved, MediaStreamSource::LocalFilePath { path: x, .. } if *x == path),
+        "{resolved:?}"
+    );
+
     // A file of no known format, or one that is gone, is no stream.
     let unknown = directory.path().join("One_v1.part");
     std::fs::write(&unknown, b"?").unwrap();
@@ -1339,6 +1384,11 @@ async fn a_downloaded_video_plays_its_file_on(db: LibraryDatabase) {
             .await
             .unwrap()
             .is_none()
+    );
+    // Its file gone, it's no download to play
+    assert_eq!(
+        library.downloaded_video(&tube(), &sid("v1")).await.unwrap(),
+        None
     );
 
     // Neither is anything for an id that isn't a library id.

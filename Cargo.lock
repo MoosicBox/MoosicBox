@@ -12338,6 +12338,7 @@ dependencies = [
  "actix-web",
  "async-trait",
  "futures",
+ "log 0.4.34",
  "moosicbox_api_auth",
  "moosicbox_media_models",
  "moosicbox_menu_models",

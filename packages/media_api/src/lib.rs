@@ -388,8 +388,30 @@ impl MediaApis {
         })
     }
 
-    /// Resolves where `media`'s bytes come from at `quality`: the item is
-    /// fetched from its source (see [`Self::item`]) and resolved with
+    /// The downloaded copy of `media` a video API keeps (the library's), when
+    /// `media` is a source's video that was downloaded and its file is there.
+    ///
+    /// # Errors
+    ///
+    /// * If an API fails to look the copy up
+    pub async fn downloaded_copy(&self, media: &MediaRef) -> Result<Option<MediaItem>, Error> {
+        let source = media.api_source();
+        if media.kind != MediaKind::Video || source.is_library() {
+            return Ok(None);
+        }
+        for api in self.video_apis().filter(|api| api.supports_downloads()) {
+            if let Some(video) = api.downloaded_video(&source, &media.id).await? {
+                return Ok(Some(MediaItem::Video(video)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolves where `media`'s bytes come from at `quality`.
+    ///
+    /// A source's video that was downloaded plays from its file (see
+    /// [`Self::downloaded_copy`]). Otherwise the item is fetched from its
+    /// source (see [`Self::item`]) and resolved with
     /// [`Self::resolve_item_source`]. Returns `None` when there is no such
     /// item, or no playable stream for it.
     ///
@@ -403,6 +425,16 @@ impl MediaApis {
         media: &MediaRef,
         quality: MediaQualityRequest,
     ) -> Result<Option<MediaStreamSource>, Error> {
+        // A copy that can't be looked up or played leaves the source to play it
+        match self.downloaded_copy(media).await {
+            Ok(Some(copy)) => match self.resolve_item_source(&copy, quality).await {
+                Ok(Some(stream)) => return Ok(Some(stream)),
+                Ok(None) => log::debug!("resolve_source: {media}'s download doesn't play"),
+                Err(e) => log::warn!("resolve_source: {media}'s download doesn't play: {e}"),
+            },
+            Ok(None) => {}
+            Err(e) => log::warn!("resolve_source: no download of {media} found: {e}"),
+        }
         match self.item(media).await? {
             Some(item) => self.resolve_item_source(&item, quality).await,
             None => Ok(None),

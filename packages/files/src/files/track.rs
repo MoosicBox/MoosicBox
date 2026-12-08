@@ -295,6 +295,16 @@ pub fn forget_media_source(media: &MediaRef, quality: Option<MediaQualityRequest
         .remove(&media_source_cache_key(media, quality));
 }
 
+/// Drops every cached source of `media`, at any quality: where it plays from changed
+/// (a source's video was downloaded, and plays from its file now).
+pub fn forget_media_sources(media: &MediaRef) {
+    let media = media.to_string();
+    TRACK_SOURCE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|key, _| key.media != media);
+}
+
 /// Resolves `media` again after its upstream refused `refused` (what it was resolved as).
 ///
 /// The cached source is dropped, and the API that resolved it hands out a fresh stream
@@ -1838,6 +1848,39 @@ mod tests {
             .map(|_| ()),
             None
         );
+    }
+
+    /// A video that is downloaded forgets where it played from at every quality,
+    /// so it plays its file next; other items keep theirs.
+    #[test_log::test]
+    fn forgetting_an_items_sources_forgets_every_quality() {
+        let now = SystemTime::now();
+        let video = MediaRef::video("forget-me", ApiSource::library());
+        let other = MediaRef::video("keep-me", ApiSource::library());
+        let keys = [
+            media_source_cache_key(&video, None),
+            media_source_cache_key(&video, Some(MediaQualityRequest::default())),
+            media_source_cache_key(
+                &video,
+                Some(MediaQualityRequest::audio_only(AudioQualityTier::Low)),
+            ),
+        ];
+        let kept = media_source_cache_key(&other, None);
+        for key in keys.iter().chain([&kept]) {
+            store_cached_track_source_at(
+                key.clone(),
+                &remote("https://plain", None),
+                Instant::now(),
+                now,
+            );
+        }
+
+        forget_media_sources(&video);
+
+        for key in &keys {
+            assert_eq!(cached_url(key, now), None, "{key:?}");
+        }
+        assert_eq!(cached_url(&kept, now).as_deref(), Some("https://plain"));
     }
 
     #[test_log::test]

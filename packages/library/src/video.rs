@@ -935,6 +935,59 @@ impl VideoApi for LibraryVideoApi {
         Ok(())
     }
 
+    /// The library's video added from `source` as `video_id`, when it's downloaded
+    /// and its file is there.
+    async fn downloaded_video(
+        &self,
+        source: &ApiSource,
+        video_id: &Id,
+    ) -> Result<Option<Video>, moosicbox_video_api::Error> {
+        if source.is_library() {
+            return Ok(None);
+        }
+        let Some(id) =
+            db::get_video_item_id_from_source(&self.db, VideoItemKind::Video, source, video_id)
+                .await
+                .map_err(LibraryVideoError::from)?
+        else {
+            return Ok(None);
+        };
+        let Some(path) = db::get_video_file(&self.db, id)
+            .await
+            .map_err(LibraryVideoError::from)?
+        else {
+            return Ok(None);
+        };
+        if !switchy_fs::unsync::is_file(&path).await {
+            log::debug!("The file of library video {id} is gone: {path}");
+            return Ok(None);
+        }
+        Ok(db::get_video(&self.db, id)
+            .await
+            .map_err(LibraryVideoError::from)?)
+    }
+
+    async fn downloaded_videos(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, moosicbox_video_api::Error> {
+        page(
+            self.db.clone(),
+            offset,
+            limit,
+            list(|db: LibraryDatabase, limit| async move {
+                db::get_first_downloaded_videos(&db, limit).await
+            }),
+            count(|db: LibraryDatabase| async move { db::count_downloaded_videos(&db).await }),
+        )
+        .await
+    }
+
+    fn supports_downloads(&self) -> bool {
+        true
+    }
+
     /// A downloaded video's file, in the format its extension names. A video without
     /// one (or whose file is gone) has no library stream.
     async fn video_source(

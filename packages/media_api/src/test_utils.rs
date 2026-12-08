@@ -27,7 +27,7 @@ use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::VideoApi;
 use moosicbox_video_models::{
     Channel, ChannelAbout, ChannelItem, ChannelLink, ChannelShelf, ChannelSort, ChannelTab,
-    ChannelTabs, Thumbnail, Video, VideoOrId, VideoPage, VideoPlaylist,
+    ChannelTabs, Thumbnail, Video, VideoOrId, VideoPage, VideoPlaylist, VideoSource,
 };
 
 /// Pages through `items`.
@@ -417,6 +417,7 @@ pub struct FakeVideoApi {
     search: Option<Result<Vec<ApiGlobalSearchResult>, ()>>,
     account_artwork: Vec<Thumbnail>,
     channel_pages: bool,
+    downloads: bool,
     /// Every settings save, in order.
     pub saved_settings: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
     /// What it was asked to add and remove.
@@ -442,11 +443,21 @@ impl FakeVideoApi {
             search: None,
             account_artwork: vec![],
             channel_pages: false,
+            downloads: false,
             saved_settings: Arc::new(Mutex::new(vec![])),
             changes: Arc::new(Mutex::new(LibraryChanges::default())),
             kept: Arc::new(Mutex::new(BTreeSet::new())),
             streams: FakeStreams::default(),
         }
+    }
+
+    /// Keeps downloads: its videos that are local files (whose source is
+    /// [`VideoSource::Local`]) are the downloaded copies of the videos their
+    /// `sources` name.
+    #[must_use]
+    pub const fn with_downloads(mut self) -> Self {
+        self.downloads = true;
+        self
     }
 
     /// Is signed in as an account whose avatar is `thumbnails`.
@@ -1094,6 +1105,42 @@ impl VideoApi for FakeVideoApi {
 
     fn supports_library(&self) -> bool {
         self.library
+    }
+
+    async fn downloaded_video(
+        &self,
+        source: &ApiSource,
+        video_id: &Id,
+    ) -> Result<Option<Video>, moosicbox_video_api::Error> {
+        Ok(self
+            .videos
+            .iter()
+            .filter(|video| self.downloads && video.source == VideoSource::Local)
+            .find(|video| video.sources.get(source) == Some(video_id))
+            .cloned())
+    }
+
+    async fn downloaded_videos(
+        &self,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<Video, moosicbox_video_api::Error> {
+        if !self.downloads {
+            return Err(moosicbox_video_api::Error::UnsupportedAction(
+                "downloaded_videos",
+            ));
+        }
+        let downloaded = self
+            .videos
+            .iter()
+            .filter(|video| video.source == VideoSource::Local)
+            .cloned()
+            .collect();
+        Ok(paged(downloaded, offset, limit))
+    }
+
+    fn supports_downloads(&self) -> bool {
+        self.downloads
     }
 
     fn supports_search(&self) -> bool {

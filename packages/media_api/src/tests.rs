@@ -858,3 +858,91 @@ async fn requests_extract_their_profiles_media_apis() {
 
     crate::profiles::PROFILES.remove("media_api_extract");
 }
+
+fn local_path(source: Option<MediaStreamSource>) -> Option<String> {
+    match source? {
+        MediaStreamSource::LocalFilePath { path, .. } => Some(path),
+        other => panic!("expected a local file, got {other:?}"),
+    }
+}
+
+/// A source's video that was downloaded plays from its file, wherever it's
+/// played from; until it is (or once its file is gone), from its source.
+#[test_log::test(switchy_async::test)]
+async fn a_downloaded_video_plays_from_its_file() {
+    let source = video_source();
+    let file = MediaStreamSource::LocalFilePath {
+        path: "/downloads/Channel/Video_v1_v1.opus".to_string(),
+        format: moosicbox_music_api::models::StreamFormat::unknown_audio(),
+        media: MediaRef::video(8, MediaOrigin::Local),
+    };
+    let downloaded = Video {
+        source: VideoSource::Local,
+        ..library_video(8, &source, "v1")
+    };
+    let apis = |library: Vec<Video>| {
+        MediaApis::from_apis(
+            [],
+            [
+                FakeVideoApi::new(source.clone())
+                    .with_videos(vec![video("v1", &source), video("v2", &source)])
+                    .boxed(),
+                FakeVideoApi::new(ApiSource::library())
+                    .with_videos(library)
+                    .with_downloads()
+                    .with_streams(8, vec![file.clone()])
+                    .boxed(),
+            ],
+        )
+    };
+    let v1 = MediaRef::video(Id::String("v1".into()), source.clone());
+
+    let apis_with_download = apis(vec![downloaded.clone()]);
+    assert_eq!(
+        apis_with_download.downloaded_copy(&v1).await.unwrap(),
+        Some(MediaItem::Video(downloaded.clone()))
+    );
+    let resolved = apis_with_download
+        .resolve_source(&v1, MediaQualityRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        local_path(resolved).as_deref(),
+        Some("/downloads/Channel/Video_v1_v1.opus"),
+        "its source's id plays the file"
+    );
+    // The library's own video plays it too
+    let resolved = apis_with_download
+        .resolve_source(
+            &MediaRef::video(8, ApiSource::library()),
+            MediaQualityRequest::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        local_path(resolved).as_deref(),
+        Some("/downloads/Channel/Video_v1_v1.opus")
+    );
+
+    // Another video of the source isn't downloaded
+    let v2 = MediaRef::video(Id::String("v2".into()), source.clone());
+    assert_eq!(apis_with_download.downloaded_copy(&v2).await.unwrap(), None);
+    assert_eq!(
+        url(apis_with_download
+            .resolve_source(&v2, MediaQualityRequest::default())
+            .await
+            .unwrap()),
+        "video://MediaApiVideo/v2"
+    );
+
+    // Kept in the library but not downloaded, it plays from its source
+    let not_downloaded = apis(vec![library_video(8, &source, "v1")]);
+    assert_eq!(not_downloaded.downloaded_copy(&v1).await.unwrap(), None);
+    assert_eq!(
+        url(not_downloaded
+            .resolve_source(&v1, MediaQualityRequest::default())
+            .await
+            .unwrap()),
+        "video://MediaApiVideo/v1"
+    );
+}

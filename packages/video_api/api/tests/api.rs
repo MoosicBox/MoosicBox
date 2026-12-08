@@ -279,6 +279,43 @@ async fn videos_are_added_to_and_removed_from_the_library() {
 }
 
 #[actix_web::test]
+async fn downloaded_videos_are_listed_by_the_source_that_keeps_them() {
+    let profile = "video-api-api-downloaded";
+    let downloaded = Video {
+        source: VideoSource::Local,
+        ..video("v2", "UC1")
+    };
+    moosicbox_media_api::profiles::PROFILES.add(
+        profile.to_string(),
+        MediaApis::from_apis(
+            [],
+            [FakeVideoApi::new(source())
+                .with_videos(vec![video("v1", "UC1"), downloaded, video("v3", "UC2")])
+                .with_downloads()
+                .boxed()],
+        ),
+    );
+
+    let (status, body) = get(
+        profile,
+        &format!("/video-api/videos?apiSource={}&downloaded=true", source()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(titles(&body), vec!["Video v2"]);
+    assert_eq!(body["total"], 1);
+
+    // A source that keeps no downloads says so
+    register("video-api-api-no-downloads", true);
+    let (status, _) = get(
+        "video-api-api-no-downloads",
+        &format!("/video-api/videos?apiSource={}&downloaded=true", source()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[actix_web::test]
 async fn a_source_without_a_library_refuses_library_requests() {
     let profile = "video-api-api-no-library";
     register(profile, false);
