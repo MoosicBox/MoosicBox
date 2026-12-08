@@ -4,7 +4,10 @@
 //! with custom event handling, server-sent events, WebSocket updates, or other
 //! real-time features. It enables publishing and subscribing to renderer events.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use flume::{Receiver, Sender};
@@ -19,7 +22,36 @@ use thiserror::Error;
 /// Allows publishing renderer events to subscribers through a channel.
 #[derive(Clone)]
 pub struct HtmlRendererEventPub {
-    subscribers: Arc<Mutex<Vec<Sender<RendererEvent>>>>,
+    state: Arc<Mutex<PubState>>,
+}
+
+/// The most actions a canvas keeps since it was last cleared to replay to
+/// new subscribers. One that draws more without clearing isn't replayed.
+const MAX_RETAINED_CANVAS_ACTIONS: usize = 100_000;
+
+#[derive(Default)]
+struct PubState {
+    subscribers: Vec<Sender<RendererEvent>>,
+    /// What each canvas shows: the actions drawn on it since it was last
+    /// cleared, starting with that clear. A canvas's content is state, like
+    /// a view's: a page that subscribes after it was drawn, such as one that
+    /// asked for it while connecting, still gets it.
+    canvases: BTreeMap<String, Vec<canvas::CanvasAction>>,
+}
+
+impl PubState {
+    fn retain(&mut self, update: &canvas::CanvasUpdate) {
+        let actions = self.canvases.entry(update.target.clone()).or_default();
+        for action in &update.canvas_actions {
+            if matches!(action, canvas::CanvasAction::Clear) {
+                actions.clear();
+            }
+            actions.push(action.clone());
+        }
+        if actions.len() > MAX_RETAINED_CANVAS_ACTIONS {
+            self.canvases.remove(&update.target);
+        }
+    }
 }
 
 /// Errors that can occur when publishing HTML renderer events.
@@ -35,20 +67,29 @@ impl HtmlRendererEventPub {
     #[must_use]
     pub fn new() -> (Self, Receiver<RendererEvent>) {
         let publisher = Self {
-            subscribers: Arc::new(Mutex::new(Vec::new())),
+            state: Arc::default(),
         };
         let receiver = publisher.subscribe();
         (publisher, receiver)
     }
 
-    /// Subscribe to every renderer event published after this call.
+    /// Subscribe to every renderer event published after this call, after
+    /// what each canvas shows now.
     #[must_use]
     pub fn subscribe(&self) -> Receiver<RendererEvent> {
         let (sender, receiver) = flume::unbounded();
-        self.subscribers
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(sender);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (target, canvas_actions) in &state.canvases {
+            // The receiver is alive and unbounded, so this can't fail
+            let _ = sender.send(RendererEvent::CanvasUpdate(canvas::CanvasUpdate {
+                target: target.clone(),
+                canvas_actions: canvas_actions.clone(),
+            }));
+        }
+        state.subscribers.push(sender);
         receiver
     }
 
@@ -56,10 +97,15 @@ impl HtmlRendererEventPub {
     ///
     /// * If all current subscribers disconnected before receiving the event
     pub fn publish(&self, event: RendererEvent) -> Result<(), HtmlRendererEventPubError> {
-        let mut subscribers = self
-            .subscribers
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Only canvases everyone sees; a scoped one isn't replayed to others
+        if let RendererEvent::CanvasUpdate(update) = &event {
+            state.retain(update);
+        }
+        let subscribers = &mut state.subscribers;
         let mut last_error = None;
         subscribers.retain(|subscriber| match subscriber.send(event.clone()) {
             Ok(()) => true,
@@ -70,7 +116,7 @@ impl HtmlRendererEventPub {
         });
         drop(event);
         let subscribers_empty = subscribers.is_empty();
-        drop(subscribers);
+        drop(state);
         if subscribers_empty && let Some(error) = last_error {
             return Err(HtmlRendererEventPubError::Sender(Box::new(error)));
         }
@@ -142,6 +188,7 @@ pub trait ExtendHtmlRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyperchad_renderer::canvas::{CanvasAction, CanvasUpdate, Pos};
 
     #[test_log::test]
     fn test_html_renderer_event_pub_new() {
@@ -212,5 +259,39 @@ mod tests {
 
         assert!(rx.recv().is_ok());
         assert!(rx.recv().is_ok());
+    }
+
+    #[test_log::test]
+    fn new_subscribers_get_what_each_canvas_shows() {
+        let (publisher, _rx) = HtmlRendererEventPub::new();
+        let update = |canvas_actions| {
+            RendererEvent::CanvasUpdate(CanvasUpdate {
+                target: "viz".to_string(),
+                canvas_actions,
+            })
+        };
+        let line = CanvasAction::Line(Pos(0.0, 0.0), Pos(1.0, 1.0));
+        publisher
+            .publish(update(vec![CanvasAction::FillRect(
+                Pos(0.0, 0.0),
+                Pos(2.0, 2.0),
+            )]))
+            .unwrap();
+        publisher
+            .publish(update(vec![CanvasAction::Clear, line.clone()]))
+            .unwrap();
+        publisher.publish(update(vec![line.clone()])).unwrap();
+
+        // Drawn before it subscribed: what's there since the last clear
+        let rx = publisher.subscribe();
+        let Ok(RendererEvent::CanvasUpdate(replayed)) = rx.try_recv() else {
+            panic!("expected the canvas first");
+        };
+        assert_eq!(replayed.target, "viz");
+        assert_eq!(
+            format!("{:?}", replayed.canvas_actions),
+            format!("{:?}", vec![CanvasAction::Clear, line.clone(), line])
+        );
+        assert!(rx.try_recv().is_err(), "nothing else");
     }
 }
