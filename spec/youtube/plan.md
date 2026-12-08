@@ -3450,24 +3450,176 @@ An adversarial pass over the phase found and fixed:
   out), and the Blender uploads in windows of 30 (offset 0 again 3.8 ms,
   120 distinct videos over offsets 0–90).
 
-## Phase 20: Video Page and Click Behavior 🔴 **NOT STARTED**
+## Phase 20: Video Page and Click Behavior ✅ **COMPLETE**
 
-- [ ] `/videos` native route and UI page per B2
-- [ ] Description: linkified URLs, and timestamps that play from that time
-- [ ] Chapters tracklist with play-from-chapter. The current chapter shows in
+- [x] `/videos` native route and UI page per B2
+      PROOF: `videos::video_route` and `fetch_video_page`
+      (`packages/app/native/src/videos.rs`, registered in `src/lib.rs`)
+      render `moosicbox_app_native_ui::video_page`
+      (`packages/app/native/ui/src/video_page.rs`): `album_layout` with a
+      wide (16:9) thumbnail that plays it (`media::wide_thumbnail_img` over
+      the generic `image_box`, the server's `/files/videos/{id}/{w}x{h}`),
+      the title, its numbers ("1,086,112 views · 3 years ago · 2:30 · 8,002
+      likes", plus Live/Upcoming/Members only/Short), the channel card
+      (avatar through the server by channel id, `channel_ref_avatar_img`;
+      subscribers; link), and the actions Play, Play next, Add to queue,
+      **Download**, Add to playlist, Add to Library and Like (wrapping onto
+      a second row; `actions`). Tests: `video_page::tests`
+      (`the_page_shows_the_video_its_numbers_and_its_channel`,
+      `the_page_acts_on_the_video`,
+      `a_library_video_is_neither_added_nor_downloaded_again`), route tests
+      `a_video_page_shows_the_video_its_chapters_description_and_related_videos`
+      and `a_video_page_for_a_video_that_isnt_there_fails`
+      (`packages/app/native/tests/video_pages.rs`).
+- [x] Description: linkified URLs, and timestamps that play from that time
+      PROOF: `video_page::description_parts` splits each line into text,
+      links (`https://…`, without the punctuation after them, keeping a
+      bracket the link opened) and moments (`1:23`, `(01:02:03)`; not past
+      the video's end), using `moosicbox_video_models::clock_seconds` (now
+      public, and minutes/seconds must be under 60). Links open in the
+      browser (`target="_blank"`); a moment is a span that runs
+      `Action::PlayVideoFrom`. A description longer than 3 lines shows them
+      with "Show more" (and "Show less"), switching which is displayed.
+      Tests: `descriptions_link_their_urls_and_moments`,
+      `the_description_opens_links_and_plays_from_its_moments`,
+      `a_short_description_shows_whole`,
+      `clock_times_are_minutes_or_hours_and_two_digit_parts`.
+- [x] Chapters tracklist with play-from-chapter. The current chapter shows in
       the player bar and now-playing.
-- [ ] Related videos list, and the autoplay-related setting (off by default)
+      PROOF: `video_page::chapters` is a `media_table_with_columns` (#,
+      Chapter, Starts, Length) whose rows run `Action::PlayVideoFrom
+      { videos, start }` (`packages/app/native/ui/src/lib.rs`). The action
+      (`actions::play_from`, `packages/app/native/src/actions.rs`) seeks the
+      video when it's the one playing (resuming it when paused), else plays
+      it from there (`play_items` takes a seek). The progress line both the
+      player bar and now playing show names the chapter
+      (`player_current_progress`: "0:11 / 2:30 · User Interface", the title
+      shortened to 40 characters), re-rendered on every seek. A video
+      queued from a list has no chapters, so the app remembers the chapters
+      of every video page it fetched and fetches the page of a video that
+      starts playing without them, once (`videos::remember_chapters`,
+      `load_chapters`, `with_known_chapters` in `convert_state`;
+      `events::follow_current_item` re-renders the progress when they
+      arrive). Tests: `chapters_are_a_track_list_that_plays_from_each`,
+      `the_progress_line_names_a_videos_current_chapter`,
+      `a_seek_updates_the_chapter_from_the_states_item`,
+      `a_moment_of_the_video_playing_seeks_it`,
+      `a_moment_of_another_video_plays_it_from_there`,
+      `the_player_learns_a_videos_chapters_from_its_page_once`,
+      `test_play_video_from_roundtrip`. Seen in the app (seeded harness):
+      clicking the "User Interface" chapter played the video from 0:11 and
+      the player bar read "0:11 / 2:30 · User Interface"
+      (`#player-current-chapter` visible).
+- [x] Related videos list, and the autoplay-related setting (off by default)
       in the session/queue logic
-- [ ] Click behavior (B2) on every surface, with tests updated (search,
+      PROOF: `video_page::related`/`related_video`: wide thumbnails with the
+      hover play/menu buttons (`artwork_with_controls`, the generic form of
+      `cover_with_controls`), titles opening their pages, channels linking
+      theirs. The setting is the app's (`PersistenceKey::AutoplayRelated`,
+      `AppState::autoplay_related`/`set_autoplay_related`,
+      `packages/app/state/src/persistence.rs`), switched on the video page
+      beside "Related" and under Settings → App
+      (`video_page::autoplay_related_switch`, `routes::autoplay_related_route`
+      at `/settings/autoplay-related`). `autoplay::follow`
+      (`packages/app/native/src/autoplay.rs`), run on every position,
+      queue or repeat change of the current session: when the queue's last
+      item is a video, it's current and the session doesn't repeat
+      (`ending_video`), it queues the first related video not already queued
+      (`next_related`), once per video (`follow_once`). See the deviation
+      below. Tests:
+      `the_queue_ends_on_its_last_item_when_its_a_video_and_nothing_repeats`,
+      `the_next_related_video_is_the_first_not_queued_yet`,
+      `each_video_a_session_reaches_is_followed_once`,
+      `autoplaying_related_videos_is_off_until_turned_on_and_remembered`,
+      `related_videos_open_their_pages_and_play_with_the_switch_for_autoplay`,
+      `the_autoplay_switch_turns_playing_related_videos_on_and_off`.
+- [x] Click behavior (B2) on every surface, with tests updated (search,
       `media.rs`)
-- [ ] Tests: route tests with `FakeVideoApi`, chapter seeking, autoplay on
+      PROOF: `media::item_page_url` is a video's own page
+      (`video_page_url`/`video_url`), so the play queue, the player bar,
+      now playing (thumbnail and title), the liked list and the session
+      previews open it; the channel stays the subtitle's link
+      (`subtitle_page_url`, `video_channel_url`, `media::details`). Search
+      results open the page from the thumbnail and title and link the
+      channel in "Video by …"; channel cards (`channels::video_card`) and
+      playlist rows (`video_playlists::video_row`) open it from the
+      thumbnail and title, with the hover play button playing at once;
+      related videos likewise; the video menu has "Go to video"; a
+      download's thumbnail opens the video and its channel name the
+      channel. Tests: `media::tests::a_video_opens_its_page_and_links_its_channel`,
+      `a_video_without_a_channel_still_has_its_page`,
+      `search::…::a_video_result_shows_its_thumbnail_title_and_kind_and_plays`,
+      `a_video_without_a_channel_links_only_to_its_page`,
+      `downloads::tests::a_video_download_shows_its_title_channel_file_and_progress`,
+      and the route tests' channel and playlist pages
+      (`a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections`,
+      `a_video_playlist_page_is_laid_out_like_an_albums_a_page_at_a_time`).
+- [x] Tests: route tests with `FakeVideoApi`, chapter seeking, autoplay on
       queue end
+      PROOF: `FakeVideoApi::with_related` and its `video_page` (the video,
+      its description's chapters, its channel's subscribers, related
+      videos; `packages/media_api/src/test_utils.rs`); the route,
+      chapter-seeking and autoplay tests above.
 
 #### Phase 20 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Touched packages' tests
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      PROOF: each touched package on its own (`moosicbox_app_native`,
+      `moosicbox_app_native_ui`, `moosicbox_app_state`,
+      `moosicbox_video_models`, `moosicbox_media_api`,
+      `moosicbox_video_api_api`); the visual suite's app build has no
+      warnings.
+- [x] Touched packages' tests
+      PROOF: `moosicbox_app_native_ui` (lib 303, `egui_layout`),
+      `moosicbox_app_native` (every test target: lib 66, `video_pages` 14,
+      `youtube_settings` 21), `moosicbox_app_state`,
+      `moosicbox_video_models`, `moosicbox_media_api`,
+      `moosicbox_video_api_api`, `moosicbox_library` `video_library` (the
+      fake's users), each run on its own outside `nix develop`;
+      `test_visual_suite.py` in `nix develop .#egui-visual-test`. The
+      seeded visual suite: every `seeded-*` scenario and
+      `settings-disconnected` match their baselines except the known
+      `seeded-volume-drag` failure (Phase 11). Re-blessed for intended
+      changes: `seeded-youtube-search` (the channel in "Video by …" is a
+      link now), and `seeded-youtube-settings`, `seeded-youtube-browsers`,
+      `seeded-youtube-phone-sign-in` and `settings-disconnected` (the
+      autoplay switch under Settings → App moves what's below it).
+      An unbaselined run of the video page (search "blender", open the
+      first video): its header, wrapped actions, expanded description,
+      chapters and related videos rendered, and clicking a chapter played
+      from it with the chapter in the player bar. The stand-in's yt-dlp
+      extracts no stream, so playback keeps retrying and that last capture
+      can't settle; the assertion passed. Phase 23 adds the baselines.
+
+### Phase 20 deviations
+
+- **Autoplay queues the next related video ahead.** "When the queue ends"
+  isn't detected at the end: an ended queue and a paused last item send
+  the same update, and the app can't tell them apart. Instead, once the
+  queue's last item is a video and starts playing (and the session doesn't
+  repeat), the first related video not already queued is added after it,
+  once per video. The player then moves on to it like any next item
+  (prefetching it), and the queue shows what plays next; removing it ends
+  the queue there. The setting is the app's own (like the App settings
+  beside it), and each app acts only on its current session.
+- **Chapter frames aren't shown.** Chapters keep the source's frame URLs,
+  which clients never load (Phase 18); the track list is the chapters'
+  numbers, titles, starts and lengths, which is all B2 asks for. Serving
+  frames would need another `VideoArtworkKind`.
+- **Chapters reach the player from the video's page.** Lists don't carry
+  chapters, so the app remembers them from each video page it fetches (up
+  to 256 videos) and fetches the page of a video that starts playing
+  without them, once.
+- **The stand-in YouTube answers the first "blender" video's watch page
+  with the captured chapters page** (`fake_youtube.CHAPTERED_VIDEO`,
+  `next_chapters`), so the seeded harness shows a page with chapters; its
+  player metadata stays the other capture's (2:30 long), so chapters past
+  2:30 show no length there.
+- **Android** (AGENTS.md): not run. At phone width the YouTube search still
+  can't be reached (Phase 18's finding), so the video page isn't reachable
+  there; the shared UI is covered by the UI and route tests and the seeded
+  egui runs above.
 
 ## Phase 21: Channel Page 🔴 **NOT STARTED**
 

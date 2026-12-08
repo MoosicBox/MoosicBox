@@ -445,6 +445,26 @@ As built in Phase 7:
 - Tauri's media session entry (`convert_item`) reads `Playable`, with the
   item's `MediaRef` key as its id.
 
+As built in YouTube Phase 20:
+
+- A video has its own page, `/videos?videoId=&source=`
+  (`moosicbox_app_native_ui::video_page`, from `GET /video-api/video/page`):
+  `album_layout` with a wide thumbnail, its numbers and channel card, the
+  actions (play, queue, download, add to a playlist or the library, like),
+  a collapsible description whose links open in the browser and whose
+  moments (`1:23`) play from there, its chapters as a track list, and
+  related videos. `media::item_page_url` is a video's page, so a video's
+  title and artwork open it everywhere; its subtitle still links its
+  channel.
+- `Action::PlayVideoFrom { videos, start }` seeks the video playing, or
+  plays the video from `start`. The progress line (player bar and now
+  playing) names a video's current chapter; the app remembers chapters
+  from the video pages it fetches, and fetches the page of a video that
+  starts playing without them.
+- "Autoplay related videos when the queue ends" is an app setting (off by
+  default): once a video that ends the queue is current, the app queues
+  its first related video not already queued.
+
 ### Adding a media kind
 
 A third kind (say podcast episodes) is additive: new variants, a new catalog
