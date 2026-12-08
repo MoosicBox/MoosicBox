@@ -748,14 +748,14 @@
           ]
         },
         "player-chapter": {
-          "sha256": "43d8b8893a66c1b84653a2085c0b196d425071f56df76123a41dd7d7a4958bab",
+          "sha256": "a3928eacceec249b55ac0a4819ec65ae02f79ffee3c94a2d71479daf305e1d02",
           "size": [
             1000,
             600
           ]
         },
         "queue": {
-          "sha256": "4a34febefc3e9f5d50f7ebcf3fcab6178aa868e2a3687492bf68f9a411f8351b",
+          "sha256": "20def0364245aa0e23e5d7c499270eb9449b488808d7802f8dea3f8317c0c060",
           "size": [
             1000,
             600
@@ -774,7 +774,7 @@
           ]
         },
         "downloads": {
-          "sha256": "53b0be327a445b98d83a57aeac86bf7c9ba7fca6b02a0f2b6a50e8ff7c6e292f",
+          "sha256": "191e1f404c597aaff32eb0d2a873fcf9af6fbf66e9ae31d445118b324029d4e5",
           "size": [
             1000,
             600
