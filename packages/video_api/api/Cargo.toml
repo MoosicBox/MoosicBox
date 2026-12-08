@@ -28,6 +28,7 @@ log   = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 
 [dev-dependencies]
+moosicbox_date_utils       = { workspace = true, features = ["chrono"] }
 moosicbox_media_api        = { workspace = true, features = ["api", "test-utils"] }
 moosicbox_music_api_models = { workspace = true }
 pretty_assertions          = { workspace = true }

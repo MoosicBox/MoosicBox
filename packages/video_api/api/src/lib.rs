@@ -13,6 +13,10 @@
 //!   `DELETE /video`, `GET /video/stream-format`
 //! * `GET /channel`, `GET /channels`, `POST /channel`, `DELETE /channel`,
 //!   `GET /channel/videos`, `GET /channel/playlists`
+//! * A channel's page: `GET /channel/tabs` (its tabs, and whether it has a
+//!   search and an about), `GET /channel/tab` (a tab's items, sorted with
+//!   `sort`), `GET /channel/sorts` (a tab's sorts), `GET /channel/shelves`
+//!   (its home page), `GET /channel/search`, and `GET /channel/about`
 //! * `GET /playlist`, `GET /playlists`, `POST /playlist`, `DELETE /playlist`,
 //!   `GET /playlist/videos`
 //!
@@ -35,8 +39,8 @@ use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
 use moosicbox_video_api::VideoApi;
 use moosicbox_video_models::{
-    VideoOrId,
-    api::{ApiChannel, ApiVideo, ApiVideoPage, ApiVideoPlaylist},
+    ChannelAbout, ChannelLink, ChannelSort, ChannelTab, ChannelTabs, VideoOrId,
+    api::{ApiChannel, ApiChannelItem, ApiChannelShelf, ApiVideo, ApiVideoPage, ApiVideoPlaylist},
 };
 use serde::Deserialize;
 
@@ -63,6 +67,12 @@ pub fn bind_services<
         .service(remove_channel_endpoint)
         .service(channel_videos_endpoint)
         .service(channel_playlists_endpoint)
+        .service(channel_tabs_endpoint)
+        .service(channel_tab_endpoint)
+        .service(channel_sorts_endpoint)
+        .service(channel_shelves_endpoint)
+        .service(channel_search_endpoint)
+        .service(channel_about_endpoint)
         .service(playlist_endpoint)
         .service(playlists_endpoint)
         .service(add_playlist_endpoint)
@@ -88,13 +98,32 @@ pub fn bind_services<
         remove_channel_endpoint,
         channel_videos_endpoint,
         channel_playlists_endpoint,
+        channel_tabs_endpoint,
+        channel_tab_endpoint,
+        channel_sorts_endpoint,
+        channel_shelves_endpoint,
+        channel_search_endpoint,
+        channel_about_endpoint,
         playlist_endpoint,
         playlists_endpoint,
         add_playlist_endpoint,
         remove_playlist_endpoint,
         playlist_videos_endpoint,
     ),
-    components(schemas(ApiVideo, ApiVideoPage, ApiChannel, ApiVideoPlaylist, StreamFormat))
+    components(schemas(
+        ApiVideo,
+        ApiVideoPage,
+        ApiChannel,
+        ApiVideoPlaylist,
+        StreamFormat,
+        ApiChannelItem,
+        ApiChannelShelf,
+        ChannelAbout,
+        ChannelLink,
+        ChannelSort,
+        ChannelTab,
+        ChannelTabs,
+    ))
 )]
 pub struct Api;
 
@@ -216,6 +245,66 @@ pub struct ChannelPageQuery {
     offset: Option<u32>,
     /// Maximum number of items (default: 100)
     limit: Option<u32>,
+}
+
+/// A page of a channel's tab, sorted.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelTabQuery {
+    /// The channel's id on its source
+    channel_id: String,
+    /// Its source
+    api_source: String,
+    /// The tab (`VIDEOS`, `SHORTS`, …)
+    tab: String,
+    /// How it's sorted (`LATEST`, `POPULAR`, `OLDEST`; its own order when
+    /// not given)
+    sort: Option<String>,
+    /// Starting offset (default: 0)
+    offset: Option<u32>,
+    /// Maximum number of items (default: 100)
+    limit: Option<u32>,
+}
+
+/// A channel's tab, for its sorts.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelSortsQuery {
+    /// The channel's id on its source
+    channel_id: String,
+    /// Its source
+    api_source: String,
+    /// The tab (`VIDEOS`, `SHORTS`, …)
+    tab: String,
+}
+
+/// A page of a search of a channel's videos.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelSearchQuery {
+    /// The channel's id on its source
+    channel_id: String,
+    /// Its source
+    api_source: String,
+    /// What to search for
+    query: String,
+    /// Starting offset (default: 0)
+    offset: Option<u32>,
+    /// Maximum number of items (default: 100)
+    limit: Option<u32>,
+}
+
+/// Parses a channel tab named in a query; an unknown one is a bad request.
+fn parse_tab(tab: &str) -> Result<ChannelTab> {
+    tab.parse()
+        .map_err(|e| ErrorBadRequest(format!("Invalid tab: {e}")))
+}
+
+/// Parses a channel sort named in a query; an unknown one is a bad request.
+fn parse_sort(sort: Option<&str>) -> Result<Option<ChannelSort>> {
+    sort.map(str::parse)
+        .transpose()
+        .map_err(|e| ErrorBadRequest(format!("Invalid sort: {e}")))
 }
 
 /// A page of a video playlist's videos.
@@ -725,6 +814,258 @@ pub async fn channel_playlists_endpoint(
         .map_err(error)?;
 
     Ok(page(playlists, ApiVideoPlaylist::from))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
+        path = "/channel/tabs",
+        description = "Get what a channel's page can show: its tabs, and whether it can be \
+            searched and has an about",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+        ),
+        responses((status = 200, description = "The channel's tabs", body = ChannelTabs))
+    )
+)]
+#[route("/channel/tabs", method = "GET")]
+/// Gets what a channel's page can show: its tabs, in order, and whether it
+/// can be searched and has an about.
+///
+/// # Errors
+///
+/// * 404 if the source has no video API
+/// * 400 if the id is invalid for the source
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn channel_tabs_endpoint(
+    query: web::Query<ChannelQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<ChannelTabs>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.channel_id, &source, "channelId")?;
+
+    Ok(Json(api.channel_tabs(&id).await.map_err(error)?))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
+        path = "/channel/tab",
+        description = "Get a page of a channel's tab: its videos, playlists, or channels, \
+            sorted as asked",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+            ("tab" = ChannelTab, Query, description = "The tab"),
+            ("sort" = Option<ChannelSort>, Query, description = "How it's sorted (the tab's own order when not given)"),
+            ("offset" = Option<u32>, Query, description = "Page offset"),
+            ("limit" = Option<u32>, Query, description = "Page limit"),
+        ),
+        responses((status = 200, description = "A page of the tab's items", body = Value))
+    )
+)]
+#[route("/channel/tab", method = "GET")]
+/// Lists a page of a channel's tab, sorted as `sort` says.
+///
+/// # Errors
+///
+/// * 404 if the source has no video API
+/// * 400 if the id, tab, or sort is invalid, or the source doesn't have the
+///   tab or can't sort it so
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn channel_tab_endpoint(
+    query: web::Query<ChannelTabQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<Page<ApiChannelItem>>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.channel_id, &source, "channelId")?;
+    let tab = parse_tab(&query.tab)?;
+    let sort = parse_sort(query.sort.as_deref())?;
+
+    let items = api
+        .channel_tab_items(
+            &id,
+            tab,
+            sort,
+            Some(query.offset.unwrap_or(0)),
+            Some(query.limit.unwrap_or(DEFAULT_LIMIT)),
+        )
+        .await
+        .map_err(error)?;
+
+    Ok(page(items, ApiChannelItem::from))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
+        path = "/channel/sorts",
+        description = "Get the orders a channel's tab can be sorted in",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+            ("tab" = ChannelTab, Query, description = "The tab"),
+        ),
+        responses((status = 200, description = "The tab's sorts", body = Vec<ChannelSort>))
+    )
+)]
+#[route("/channel/sorts", method = "GET")]
+/// Gets the orders a channel's tab can be sorted in (none when only its
+/// own).
+///
+/// # Errors
+///
+/// * 404 if the source has no video API
+/// * 400 if the id or tab is invalid
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn channel_sorts_endpoint(
+    query: web::Query<ChannelSortsQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<Vec<ChannelSort>>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.channel_id, &source, "channelId")?;
+    let tab = parse_tab(&query.tab)?;
+
+    Ok(Json(api.channel_sorts(&id, tab).await.map_err(error)?))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
+        path = "/channel/shelves",
+        description = "Get the shelves of a channel's home page",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+        ),
+        responses((status = 200, description = "The shelves", body = Vec<ApiChannelShelf>))
+    )
+)]
+#[route("/channel/shelves", method = "GET")]
+/// Gets the shelves of a channel's home page.
+///
+/// # Errors
+///
+/// * 404 if the source has no video API
+/// * 400 if the id is invalid, or the source has no channel home pages
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn channel_shelves_endpoint(
+    query: web::Query<ChannelQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<Vec<ApiChannelShelf>>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.channel_id, &source, "channelId")?;
+
+    Ok(Json(
+        api.channel_shelves(&id)
+            .await
+            .map_err(error)?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
+        path = "/channel/search",
+        description = "Search a channel's videos",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+            ("query" = String, Query, description = "What to search for"),
+            ("offset" = Option<u32>, Query, description = "Page offset"),
+            ("limit" = Option<u32>, Query, description = "Page limit"),
+        ),
+        responses((status = 200, description = "A page of what it finds", body = Value))
+    )
+)]
+#[route("/channel/search", method = "GET")]
+/// Searches a channel's videos: a page of what it finds.
+///
+/// # Errors
+///
+/// * 404 if the source has no video API
+/// * 400 if the id is invalid, the query blank, or the source can't search
+///   channels
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn channel_search_endpoint(
+    query: web::Query<ChannelSearchQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<Page<ApiChannelItem>>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.channel_id, &source, "channelId")?;
+    let search = query.query.trim();
+    if search.is_empty() {
+        return Err(ErrorBadRequest("Invalid query: it's blank"));
+    }
+
+    let items = api
+        .channel_search(
+            &id,
+            search,
+            Some(query.offset.unwrap_or(0)),
+            Some(query.limit.unwrap_or(DEFAULT_LIMIT)),
+        )
+        .await
+        .map_err(error)?;
+
+    Ok(page(items, ApiChannelItem::from))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
+        path = "/channel/about",
+        description = "Get what a channel's about says: its description, links, when it \
+            joined, its views, videos, and subscribers, and its banner",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Query, description = "The channel's id"),
+            ("apiSource" = String, Query, description = "The channel's source"),
+        ),
+        responses((status = 200, description = "The channel's about", body = ChannelAbout))
+    )
+)]
+#[route("/channel/about", method = "GET")]
+/// Gets what a channel's about says.
+///
+/// # Errors
+///
+/// * 404 if the source has no video API or no such channel
+/// * 400 if the id is invalid for the source
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn channel_about_endpoint(
+    query: web::Query<ChannelQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<ChannelAbout>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.channel_id, &source, "channelId")?;
+
+    api.channel_about(&id)
+        .await
+        .map_err(error)?
+        .map(Json)
+        .ok_or_else(|| ErrorNotFound(format!("Channel '{id}' not found")))
 }
 
 #[cfg_attr(
