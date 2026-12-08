@@ -215,7 +215,11 @@ VideoApi   (new) source, video(s), channel, channel_videos, channel_playlists,
            cached(); (YouTube Phase 18) artwork, account_artwork; (Phase 19)
            lookup_videos (the batch lookup, default: every id at once through
            video) and video_page (default: the video alone, its description's
-           chapters)
+           chapters); (Phase 21) channel_tabs, channel_tab_items (sorted),
+           channel_sorts, channel_shelves, channel_search, channel_about,
+           supports_channel_search/supports_channel_about (default: a Videos
+           and a Playlists tab, no sorts, home, or search; an about of the
+           channel's own description and counts)
 MediaApis  registry: ApiSource → { music: Option<Arc<dyn MusicApi>>, video: Option<Arc<dyn VideoApi>> }
            + resolve_source(&MediaRef, MediaQualityRequest) dispatching on kind
            + per-profile storage (replaces music_api::profiles PROFILES map)

@@ -3668,27 +3668,208 @@ An adversarial pass over the phase found and fixed:
   'seeded-youtube-*' settings-disconnected seeded-queue seeded-now-playing
   seeded-search seeded-downloads seeded-playlists seeded-album`: all match.
 
-## Phase 21: Channel Page 🔴 **NOT STARTED**
+## Phase 21: Channel Page ✅ **COMPLETE**
 
-- [ ] `VideoApi` channel extensions (B3) and the YouTube impl:
+- [x] `VideoApi` channel extensions (B3) and the YouTube impl:
     * the tab list from the browse response
     * per-tab browse params, including Shorts, Live, and Podcasts
     * sort chips via continuation
     * channel search (browse with the search params and a query)
     * about (description, links, join date, total views, video count, banner)
-- [ ] Generic `/video-api/channel/*` endpoints for the above
-- [ ] UI per B3: header, tab routes, sort control, search box, Home shelves,
+
+      PROOF: generic models in `moosicbox_video_models::channel`
+      (`packages/video/models/src/channel.rs`: `ChannelTab`, `ChannelSort`,
+      `ChannelTabs`, `ChannelItem`, `ChannelShelf`, `ChannelLink`,
+      `ChannelAbout`) with wire forms `ApiChannelItem`/`ApiChannelShelf`
+      (`api.rs`), and `VideoArtworkKind::ChannelBanner` (served at
+      `/files/channel-banners/{id}/{w}x{h}`, `ArtworkRef::channel_banner`,
+      `channel_banner_artwork_endpoint` in `packages/files/src/api.rs`).
+      `VideoApi` (`packages/video_api/src/lib.rs`) gains `channel_tabs`,
+      `channel_tab_items` (sorted), `channel_sorts`, `channel_shelves`,
+      `channel_search`, `channel_about`, `supports_channel_search` and
+      `supports_channel_about`, with defaults (a Videos and a Playlists tab
+      from `channel_videos`/`channel_playlists`, no sorts, home or search,
+      an about of the channel's own description and counts) and
+      `CachedVideoApi` delegation that remembers what tabs, shelves and
+      searches list (tests `a_channel_has_a_videos_and_a_playlists_tab_and_nothing_more_by_default`,
+      `the_default_tabs_are_the_channels_videos_and_playlists_and_its_about_its_own`,
+      `a_cached_api_remembers_what_channel_tabs_shelves_and_searches_list`,
+      `a_channels_banner_is_its_artwork_too` in `src/tests.rs`). YouTube:
+      `parse::channel` now reads the tab list (`channel_tabs`, by each tab's
+      URL segment or `params`; `ChannelTabParams` in
+      `moosicbox_youtube_models::innertube`), a tab's sort chips
+      (`sort_chips`, `YtSortChip`), the home page's shelves (`shelves`,
+      `YtShelf`), the about's continuation token, and Shorts
+      (`shorts_lockup`); `parse::sorted_continuation`,
+      `parse::channel_search` and `parse::channel_about`
+      (`packages/youtube/src/innertube/parse.rs`). The client
+      (`innertube/mod.rs`) keeps the home page and each tab's chips in the
+      cursor cache (`CursorCache::keep`/`value`, `paging.rs`), so a
+      channel's page asks for each once: `channel_home`,
+      `channel_sorts`, `channel_sorted_paged` (a sort is its chip's
+      continuation, each sort a list of its own), `channel_search_paged`,
+      `channel_about`. `YoutubeVideoApi` implements the trait methods
+      (`provider/mod.rs`; a sort the tab has no chip for is unsupported).
+      Tests: `innertube_parse.rs` (`a_channel_lists_the_tabs_it_has_and_its_abouts_token`,
+      `the_home_page_is_shelves_of_what_the_channel_features`,
+      `the_shorts_live_and_podcasts_tabs_parse`,
+      `a_tabs_sort_chips_reload_it_sorted`,
+      `a_channel_search_finds_its_videos`,
+      `a_channels_about_says_when_it_joined_its_links_and_numbers`, and
+      snapshots), `innertube_client.rs`
+      (`a_channels_home_page_is_asked_for_once_for_its_tabs_shelves_and_about`,
+      `a_tab_sorted_by_its_chip_is_a_list_of_its_own`,
+      `a_tab_without_a_sort_chip_cant_be_sorted`,
+      `the_shorts_live_and_podcasts_tabs_page_like_the_others`,
+      `a_channel_search_pages_through_what_it_finds`), `video_api.rs`
+      (`a_channels_page_is_its_tabs_sorts_shelves_search_and_about`,
+      `a_sort_a_tab_doesnt_offer_and_other_ids_have_nothing`),
+      `paging::tests::kept_values_expire_and_are_apart_by_key_and_type_from_lists`.
+      Live: `innertube_live::live_channel_tabs_sorts_search_and_about`
+      passed against the real YouTube (Popular past its first page is in
+      descending views; 40 search results; the about's join date, views
+      and links).
+- [x] Generic `/video-api/channel/*` endpoints for the above
+      PROOF: `GET /video-api/channel/tabs`, `/channel/tab` (`tab`, `sort`,
+      paged), `/channel/sorts`, `/channel/shelves`, `/channel/search`
+      (`query`, paged; blank is a 400) and `/channel/about`
+      (`packages/video_api/api/src/lib.rs`, documented in its README).
+      Tests: `a_channels_page_is_its_tabs_sorts_shelves_search_and_about`,
+      `channel_page_requests_that_cant_be_answered_say_why`
+      (`packages/video_api/api/tests/api.rs`), over
+      `FakeVideoApi::with_channel_pages` (`packages/media_api/src/test_utils.rs`).
+- [x] UI per B3: header, tab routes, sort control, search box, Home shelves,
       About, infinite scroll, back navigation that returns to where the user
       came from
-- [ ] Play/Shuffle on the current tab and sort, with lazy queue extension
-- [ ] Capture fixtures for every tab, sort, search, and about. Parser tests,
+      PROOF: `moosicbox_app_native_ui::channels`
+      (`packages/app/native/ui/src/channels.rs`): the header (the banner
+      through the server, `media::channel_banner_img`; the round avatar;
+      name; "@handle · N subscribers · N videos"; Play, Shuffle, Add to
+      Library, and the channel's search form), the tab bar (the source's
+      tabs, then About; each a route `/channels?channelId=&source=&tab=`,
+      the open one highlighted), sort chips (`sort=` routes, the first the
+      tab's own order), and the open section loading itself:
+      `/channels/tab` (cards of videos, playlists and channels, a page at a
+      time as the "Auto-load more" button is revealed), `/channels/home`
+      (shelves), `/channels/about`, `/channels/search` (results swap into
+      the section, and the tab bar is re-rendered with no tab highlighted;
+      `/channels?...&q=` opens a search as a page). Routes in
+      `packages/app/native/src/videos.rs` (`channel_route`,
+      `channel_tab_route`, `channel_home_route`, `channel_about_route`,
+      `channel_search_route`; registered in `src/lib.rs`). Back navigation:
+      `navigation.rs` records every titled page the app shows (in
+      `routes::answer`); a channel page's back link returns to the page it
+      was first opened from, past its own tabs and sorts. Tests:
+      `channels::tests` (15: sections and their routes, header, Play/Shuffle
+      per tab and sort, tab bar and search, loaders, sort chips, cards,
+      paging, empty states, search results, shelves, about),
+      `navigation::tests`, route tests
+      `a_plain_sources_channel_has_its_videos_and_playlists_tabs_a_page_at_a_time`,
+      `a_channels_page_has_its_banner_tabs_about_and_search_and_opens_on_home`,
+      `a_tab_and_its_sort_are_a_route_whose_pages_load_as_they_scroll`,
+      `a_channel_search_shows_what_it_found_and_marks_itself_in_the_tabs`,
+      `a_channels_back_link_returns_to_where_it_was_opened_from`,
+      `a_channel_the_source_doesnt_know_has_nothing_on_its_tabs`
+      (`packages/app/native/tests/video_pages.rs`). Seen in the seeded egui
+      app (an unbaselined run at 1280x900 and 1000x900, then removed):
+      Home's shelves, the Videos tab with Latest/Popular/Oldest (Popular
+      starting at "Big Buck Bunny 60fps 4K"), Shorts, About (description,
+      links, numbers), and a search for "geometry" with its results; the
+      back link stayed "Home" across tabs.
+- [x] Play/Shuffle on the current tab and sort, with lazy queue extension
+      PROOF: `Action::PlayChannel` carries `tab` and `sort`
+      (`packages/app/native/ui/src/lib.rs`); the header's buttons act on the
+      open tab as it's sorted (a tab of playlists, the about and a search
+      play the Videos tab). `actions.rs` plays the tab's first 50 videos
+      (`videos::fetch_channel_tab_videos`) and follows the session
+      (`channel_queue::start`); on every session update,
+      `channel_queue::follow` (`packages/app/native/src/channel_queue.rs`,
+      run from `events::follow_current_item` before autoplay) adds the
+      tab's next page once 5 or fewer videos are left, shuffled when the
+      channel was, once per page, until the tab ends or the queue no longer
+      ends with the last video it added. Tests: `channel_queue::tests` (4),
+      route test `a_played_channel_tab_keeps_loading_as_its_queue_nears_its_end`,
+      `play_and_shuffle_act_on_the_open_tab_as_its_sorted`. Seen in the
+      seeded app: Play on Videos sorted Popular played "Big Buck Bunny 60fps
+      4K - Official Blender Foundation Short Film" first.
+- [x] Capture fixtures for every tab, sort, search, and about. Parser tests,
       route tests, and UI tests.
+      PROOF: `./capture.sh channel` (`packages/youtube/tests/fixtures/capture.sh`,
+      the WEB setup shared with `innertube`) captured, scrubbed, on
+      2026-12-08: `browse_channel_shorts`, `_live`, `_podcasts`,
+      `_videos_popular` (+ `_continuation`), `_videos_oldest`, `_search`
+      (+ `_continuation`), `_about`, and `_home_few_tabs` (Tom Scott: no
+      Shorts, Live, or Podcasts tab), each documented in the fixtures
+      README. Parser, client, provider, endpoint, route and UI tests above;
+      the stand-in YouTube (`fake_youtube.py`) answers them too (tests in
+      `test_visual_suite.py`).
 
 #### Phase 21 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Touched packages' tests
+- [x] `cargo fmt`
+- [x] `cargo clippy --all-targets -- -D warnings`
+      PROOF: each touched package on its own: `moosicbox_youtube` and
+      `moosicbox_youtube_models` (all features, in `nix develop`),
+      `moosicbox_video_models`, `moosicbox_video_api`,
+      `moosicbox_video_api_api`, `moosicbox_media_models`,
+      `moosicbox_media_api` (all features), `moosicbox_files`,
+      `moosicbox_app_native`, `moosicbox_app_native_ui`.
+- [x] Touched packages' tests
+      PROOF: each on its own: `moosicbox_youtube` + `moosicbox_youtube_models`
+      (all features, every target), `moosicbox_video_models` 31,
+      `moosicbox_video_api` 26, `moosicbox_video_api_api` 16,
+      `moosicbox_media_models` 39, `moosicbox_media_api` 26,
+      `moosicbox_files` video artwork 11, `moosicbox_app_native_ui` 315,
+      `moosicbox_app_native` (lib 72, `video_pages` 20, `youtube_settings`
+      21), `moosicbox_library` `video_library` 20; `test_visual_suite.py`
+      (21) in `nix develop .#egui-visual-test`. Seeded visual suite:
+      `seeded-youtube-*`, `settings-disconnected`, `seeded-search`,
+      `seeded-queue`, `seeded-now-playing`, `seeded-downloads`,
+      `seeded-playlists`, `seeded-album` all match; `seeded-youtube-channel`
+      re-blessed for the new page (it now asserts the tabs, the search box
+      and the home shelves).
+
+### Phase 21 deviations
+
+- **Two more trait methods.** B3 names `channel_tabs`, `channel_tab_items`,
+  `channel_search` and `channel_about`; the sorts a tab offers
+  (`channel_sorts`) and the home page's shelves (`channel_shelves`) need
+  their own, since a sort is per tab and a home page isn't a list.
+  `ChannelTab` is the generic one (`moosicbox_video_models`); YouTube's
+  `params` for it are `ChannelTabParams`.
+- **About isn't a `ChannelTab`.** YouTube has no About tab any more (its
+  `params` answer with the home page); the about is the continuation of
+  the header's description panel. It's a section of the page
+  (`tab=ABOUT`), offered when `ChannelTabs::about`.
+- **The search box is in the header, beside the actions.** In the tab bar
+  it overflowed a narrow page (egui doesn't wrap it there); the header's
+  action row wraps. Its results replace the open section, and the tab bar
+  is answered again with no tab highlighted.
+- **Home shelves wrap as grids** rather than scrolling sideways: a
+  sideways-scrolling row widened the whole page in egui.
+- **Back navigation is the app's own record of pages.** Neither renderer
+  tells a route where it was opened from, so the app records each titled
+  page it answers (`navigation.rs`); only the channel page uses it so far
+  (the video and playlist pages still link home).
+- **Shuffle shuffles each page as it's loaded**, not the whole tab, which
+  is loaded lazily. The header has Play and Shuffle (B3), not Play next or
+  Add to queue (still in search results and menus).
+- **Shorts show as 16:9 cards**, the thumbnails the server serves by a
+  video's id.
+- **A channel a shelf features is cached as its avatar only**, not as the
+  channel: a shelf's channel lacks the banner and description, and caching
+  it made that channel's own page lose them.
+- **The stand-in YouTube answers every channel under the id asked for**
+  (the captured Blender channel's id swapped), so a channel's tabs link to
+  its own pages and its back link works in the seeded app.
+- **Fixtures:** Blender's Shorts tab is one page, so there is no Shorts
+  continuation; the channel search fixture keeps its 30 results (each in
+  its own `itemSectionRenderer`, which `scrub.py --keep` doesn't cut).
+- **"Download all in this tab"** (B5) is Phase 22's.
+- **Android** (AGENTS.md): not run. At phone width the YouTube search still
+  can't be reached (Phase 18's finding), so a YouTube channel page isn't
+  reachable there; the shared UI is covered by the UI and route tests and
+  the seeded egui runs above.
 
 ## Phase 22: Downloads You Can Find 🔴 **NOT STARTED**
 
