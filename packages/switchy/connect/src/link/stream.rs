@@ -24,6 +24,10 @@ pub struct Counters {
     /// Writes that had to wait (the route did not take the bytes at once):
     /// demand the route is not keeping up with.
     pub blocked: AtomicU64,
+    /// Streams whose writer is waiting now (its latest write had to wait
+    /// and has not gone through since): demand that [`Self::blocked`]
+    /// misses while a stalled writer is not woken to try again.
+    pub waiting: AtomicU64,
     /// Streams open on it (a stream is open until both its halves are dropped).
     pub open: AtomicUsize,
     /// Streams this side opened on it, ever.
@@ -131,6 +135,7 @@ impl Reservation {
             Box::pin(CountedSend {
                 inner: send,
                 counters: counters.clone(),
+                waiting: false,
                 _guard: guard.clone(),
             }),
             Box::pin(CountedRecv {
@@ -145,7 +150,28 @@ impl Reservation {
 struct CountedSend {
     inner: BoxSendStream,
     counters: Arc<Counters>,
+    /// Whether it counts in [`Counters::waiting`].
+    waiting: bool,
     _guard: Arc<OpenGuard>,
+}
+
+impl CountedSend {
+    fn set_waiting(&mut self, waiting: bool) {
+        if self.waiting != waiting {
+            self.waiting = waiting;
+            if waiting {
+                self.counters.waiting.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.counters.waiting.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl Drop for CountedSend {
+    fn drop(&mut self) {
+        self.set_waiting(false);
+    }
 }
 
 impl AsyncWrite for CountedSend {
@@ -158,11 +184,13 @@ impl AsyncWrite for CountedSend {
         match &poll {
             Poll::Ready(Ok(written)) => {
                 self.counters.add_sent(*written as u64);
+                self.set_waiting(false);
             }
             Poll::Pending => {
                 self.counters.blocked.fetch_add(1, Ordering::Relaxed);
+                self.set_waiting(true);
             }
-            Poll::Ready(Err(_)) => {}
+            Poll::Ready(Err(_)) => self.set_waiting(false),
         }
         poll
     }

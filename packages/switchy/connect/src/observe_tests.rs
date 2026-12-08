@@ -1083,8 +1083,6 @@ mod simulated {
         connect, connector, current, p2p_backend, round_trip, sim_endpoint, until,
     };
     #[cfg(feature = "tcp")]
-    use crate::link::{PLATEAU_BAND, PLATEAU_INTERVALS};
-    #[cfg(feature = "tcp")]
     use crate::policy::Criterion;
 
     /// An inbound handshake the [`crate::p2p::P2pBackend`] gives up on (past
@@ -1321,24 +1319,203 @@ mod simulated {
         )
     }
 
-    /// Whether `evidence` is a plateau: rates within [`PLATEAU_BAND`] of
-    /// their mean, with the round-trip time risen.
+    /// Whether `evidence` is a plateau with the round-trip time risen, as
+    /// the meter judges them.
     #[cfg(feature = "tcp")]
-    #[allow(clippy::cast_precision_loss)] // Test byte rates are small.
     fn is_plateau(evidence: &crate::ThrottleEvidence) -> bool {
-        let mean = evidence.rates.iter().sum::<u64>() as f64 / evidence.rates.len() as f64;
-        evidence.rates.len() == PLATEAU_INTERVALS
-            && evidence
-                .rates
-                .iter()
-                .all(|rate| (*rate as f64 - mean).abs() <= mean * PLATEAU_BAND)
-            && evidence.rtt >= evidence.min_rtt.map(|min| min * 2)
+        crate::link::is_plateau(&evidence.rates)
+            && matches!(
+                (evidence.rtt, evidence.min_rtt),
+                (Some(rtt), Some(min)) if crate::link::is_queueing(rtt, min)
+            )
+    }
+
+    /// A relayed route loaded past its relay's limit is caught and left,
+    /// whatever the seed: four tests of sixteen seeds each, so they run side
+    /// by side.
+    #[cfg(feature = "tcp")]
+    mod a_throttled_relay_is_caught_and_left_for_the_other_backend {
+        #[test_log::test]
+        fn seeds_0_to_15() {
+            super::on_every_seed(0..16, super::throttled_relay_scenario);
+        }
+
+        #[test_log::test]
+        fn seeds_16_to_31() {
+            super::on_every_seed(16..32, super::throttled_relay_scenario);
+        }
+
+        #[test_log::test]
+        fn seeds_32_to_47() {
+            super::on_every_seed(32..48, super::throttled_relay_scenario);
+        }
+
+        #[test_log::test]
+        fn seeds_48_to_63() {
+            super::on_every_seed(48..64, super::throttled_relay_scenario);
+        }
+    }
+
+    /// A relayed route that is slow (a long round trip each way) but not
+    /// rate limited is never called throttled under load, whatever the
+    /// seed: its round trip stays near its lowest.
+    #[cfg(feature = "tcp")]
+    #[test_log::test]
+    fn a_slow_unthrottled_relay_is_not_caught() {
+        on_every_seed(0..16, slow_relay_scenario);
+    }
+
+    /// A relayed route behind a rate-limited relay but carrying less than
+    /// the limit (now and then a small exchange) is never called
+    /// throttled, whatever the seed.
+    #[cfg(feature = "tcp")]
+    #[test_log::test]
+    fn a_lightly_used_throttling_relay_is_not_caught() {
+        on_every_seed(0..16, idle_relay_scenario);
+    }
+
+    /// Write to `link` as fast as it takes and read on `accepted` as fast as
+    /// it arrives, until the returned tasks are aborted.
+    #[cfg(feature = "tcp")]
+    async fn load(
+        link: &Link,
+        accepted: &Link,
+    ) -> (
+        switchy_async::task::JoinHandle<()>,
+        switchy_async::task::JoinHandle<()>,
+    ) {
+        let (mut send, _recv) = link.open_bi().await.expect("open");
+        let writer = switchy_async::task::spawn(async move {
+            use switchy_async::io::AsyncWriteExt as _;
+            let chunk = vec![7; 16 * 1024];
+            while send.write_all(&chunk).await.is_ok() {}
+        });
+        let (_peer_send, mut peer_recv) = accepted.accept_bi().await.expect("accept");
+        let reader = switchy_async::task::spawn(async move {
+            use switchy_async::io::AsyncReadExt as _;
+            let mut buffer = vec![0; 64 * 1024];
+            while peer_recv.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+        });
+        (writer, reader)
+    }
+
+    /// Assert neither `link` nor `accepted` caught a throttle, and neither
+    /// connector counted one.
+    #[cfg(feature = "tcp")]
+    fn assert_never_throttled(
+        links: [&Link; 2],
+        connectors: [&crate::Connector; 2],
+        backend: &str,
+    ) {
+        for link in links {
+            let history = events(&link.observer().history());
+            assert!(
+                !history
+                    .iter()
+                    .any(|event| matches!(event, LinkEvent::Throttled { .. })),
+                "{history:#?}"
+            );
+            assert!(link.routes().iter().all(|route| !route.throttled));
+        }
+        for connector in connectors {
+            assert_eq!(connector.counters().backends[backend].throttled, 0);
+        }
     }
 
     #[cfg(feature = "tcp")]
-    #[test_log::test]
-    fn a_throttled_relay_is_caught_and_left_for_the_other_backend() {
-        simulate(42, || async {
+    fn slow_relay_scenario(seed: u64) {
+        simulate(seed, || async {
+            let relay = SimRelay::spawn("relay", None).expect("spawn the relay");
+            switchy_network::partition(["a"], ["b"]);
+            for host in ["a", "b"] {
+                switchy_network::set_link_policy_symmetric(
+                    host,
+                    "relay",
+                    LinkPolicy::reliable()
+                        .with_latency(Duration::from_millis(100), Duration::from_millis(120)),
+                );
+            }
+            let policy = RoutePolicy {
+                criteria: vec![Criterion::AvoidThrottled { weight: 4.0 }],
+                ..RoutePolicy::default()
+            };
+            let (a_secret, b_secret) = (SecretKey::generate(), SecretKey::generate());
+            let a = connector(
+                a_secret.clone(),
+                policy.clone(),
+                vec![p2p_backend(
+                    sim_endpoint("a", &a_secret, Some("relay")).await,
+                )],
+            );
+            let b = connector(
+                b_secret.clone(),
+                policy,
+                vec![p2p_backend(
+                    sim_endpoint("b", &b_secret, Some("relay")).await,
+                )],
+            );
+            let (link, accepted) = connect(&a, &b).await;
+            assert!(current(&link).route.kind.is_relayed());
+
+            let (writer, reader) = load(&link, &accepted).await;
+            switchy_async::time::sleep(Duration::from_secs(12)).await;
+            // The load was measured (there was demand), and moved more than
+            // a throttled relay would let through.
+            let route = current(&link);
+            assert!(
+                route.throughput.is_some_and(|rate| rate > 400_000),
+                "{route:#?}"
+            );
+            assert_never_throttled([&link, &accepted], [&a, &b], "p2p");
+            assert_eq!(relay.stats().dropped_rate, 0);
+            writer.abort();
+            reader.abort();
+        });
+    }
+
+    #[cfg(feature = "tcp")]
+    fn idle_relay_scenario(seed: u64) {
+        simulate(seed, || async {
+            let (relay, a, b) = throttling_hosts().await;
+            let (link, accepted) = connect(&a, &b).await;
+            assert_eq!(current(&link).backend, "p2p");
+            for _ in 0..15 {
+                round_trip(&link, &accepted, &[3; 4096]).await;
+                switchy_async::time::sleep(Duration::from_secs(1)).await;
+            }
+            assert_eq!(current(&link).backend, "p2p");
+            assert_never_throttled([&link, &accepted], [&a, &b], "p2p");
+            assert_eq!(relay.stats().dropped_rate, 0);
+        });
+    }
+
+    /// Run `scenario` in a simulation seeded with each of `seeds` (each a
+    /// fresh network, clock and random streams, so packet timings, keys and
+    /// task order differ), and fail naming every seed it failed on.
+    #[cfg(feature = "tcp")]
+    fn on_every_seed(seeds: std::ops::Range<u64>, scenario: fn(u64)) {
+        let mut failed = vec![];
+        for seed in seeds {
+            if let Err(panic) = std::panic::catch_unwind(|| scenario(seed)) {
+                let message = panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|x| (*x).to_string()))
+                    .unwrap_or_default();
+                failed.push((seed, message));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "failed on seeds {:?}; the first: {}",
+            failed.iter().map(|(seed, _)| seed).collect::<Vec<_>>(),
+            failed.first().map_or("", |(_, message)| message.as_str())
+        );
+    }
+
+    #[cfg(feature = "tcp")]
+    fn throttled_relay_scenario(seed: u64) {
+        simulate(seed, || async {
             let (_relay, a, b) = throttling_hosts().await;
             let (link, accepted) = connect(&a, &b).await;
             assert_eq!(current(&link).backend, "p2p");
@@ -1350,18 +1527,7 @@ mod simulated {
             let p2p_route = current(&link).id;
 
             // Load the relayed route until the relay's limit shows.
-            let (mut send, _recv) = link.open_bi().await.expect("open");
-            let writer = switchy_async::task::spawn(async move {
-                use switchy_async::io::AsyncWriteExt as _;
-                let chunk = vec![7; 16 * 1024];
-                while send.write_all(&chunk).await.is_ok() {}
-            });
-            let (_peer_send, mut peer_recv) = accepted.accept_bi().await.expect("accept");
-            let reader = switchy_async::task::spawn(async move {
-                use switchy_async::io::AsyncReadExt as _;
-                let mut buffer = vec![0; 64 * 1024];
-                while peer_recv.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
-            });
+            let (writer, reader) = load(&link, &accepted).await;
 
             let throttled = until_event(&link, "the relayed route is caught", |event| {
                 matches!(event, LinkEvent::Throttled { .. })
@@ -1438,9 +1604,14 @@ mod simulated {
     /// runs out; then the counters that sum it up.
     #[cfg(feature = "tcp")]
     #[test_log::test]
-    #[allow(clippy::too_many_lines)] // One story, told in order.
     fn a_link_tells_the_whole_story_of_a_throttled_relay_and_a_hole_punch() {
-        simulate(44, || async {
+        whole_story(44);
+    }
+
+    #[cfg(feature = "tcp")]
+    #[allow(clippy::too_many_lines)] // One story, told in order.
+    fn whole_story(rng_seed: u64) {
+        simulate(rng_seed, || async {
             let (_relay, a, b) = throttling_hosts().await;
             let (link, accepted) = connect(&a, &b).await;
             assert_eq!(current(&link).backend, "p2p");

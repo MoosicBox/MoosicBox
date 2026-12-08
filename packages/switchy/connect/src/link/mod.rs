@@ -91,8 +91,11 @@ pub use self::core::{
     RECONNECT_BACKOFF_MIN, RECONNECT_WINDOW, REDIAL_INTERVAL, ROUTE_RETIRED, link_protocol,
 };
 pub use self::meter::{
-    MAX_THROTTLE_HOLD, PLATEAU_BAND, PLATEAU_INTERVALS, RTT_RISE, THROTTLE_HOLD,
+    MAX_THROTTLE_HOLD, MIN_QUEUE_DELAY, PLATEAU_BAND, PLATEAU_INTERVALS, PLATEAU_SPAN, RTT_RISE,
+    THROTTLE_HOLD,
 };
+#[cfg(all(test, feature = "tcp"))]
+pub(crate) use self::meter::{is_plateau, is_queueing};
 pub use self::registry::{MAX_PENDING_LINKS, MAX_PENDING_RAW};
 
 use self::core::{Dialer, Joined, LinkInner, dial_into, error_rank};

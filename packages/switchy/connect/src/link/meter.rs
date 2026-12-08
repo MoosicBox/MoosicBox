@@ -7,8 +7,14 @@
 //! backend's [`RouteStats`] when it keeps them, otherwise from the link's
 //! own count of what its streams on the route wrote. A rate only says what
 //! the route can carry when there was more to send than it took, so only
-//! intervals with *demand* (a write on the route had to wait) are measured;
-//! the route's throughput is the mean of its recent demand intervals (or,
+//! intervals with *demand* are measured: a write on the route had to wait
+//! during the interval, or one was still waiting at its end while the route
+//! carried at least [`MIN_WAITING_RATE`]. (A writer can wait for reasons
+//! that are not the route's capacity: its peer stopped reading that stream,
+//! or the write was abandoned after it had to wait. On a route that carries
+//! next to nothing meanwhile, such a writer is not demand; a writer behind a
+//! route that is out of capacity sees the route keep carrying bytes.) The
+//! route's throughput is the mean of its recent demand intervals (or,
 //! before it has any, the backend's bandwidth estimate).
 //!
 //! # Throttling
@@ -18,11 +24,25 @@
 //! grows. The link calls a route throttled when, at once:
 //!
 //! * for [`PLATEAU_INTERVALS`] intervals in a row there was demand on it;
-//! * its rate over those intervals stayed within [`PLATEAU_BAND`] of their
-//!   mean (a plateau: a congestion-controlled path still probing for more
-//!   bandwidth wobbles more than that); and
+//! * its rate over each [`PLATEAU_SPAN`] consecutive intervals of those
+//!   stayed within [`PLATEAU_BAND`] of their mean (a plateau: a
+//!   congestion-controlled path still probing for more bandwidth climbs or
+//!   swings by more than that); and
 //! * its round-trip time is at least [`RTT_RISE`] times the lowest it has
-//!   had (the queue is building behind the limit).
+//!   had, and at least [`MIN_QUEUE_DELAY`] above it (the queue is building
+//!   behind the limit).
+//!
+//! The plateau is judged over spans of intervals rather than single ones
+//! because a transport sends in bursts (a congestion window's worth per
+//! round trip, each packet whole): behind a limit of a dozen packets a
+//! second, one interval may catch a burst more than the next even though
+//! the rate that gets through never changes. Over a span, the bursts even
+//! out; a path that is still speeding up, or whose rate swings over
+//! several intervals, does not.
+//!
+//! An idle route (no demand) or a merely distant one (its round trip high
+//! but steady, so never far above its lowest) is never called throttled,
+//! whatever its rate.
 //!
 //! A saturated bottleneck that is not a rate limit looks the same, and is
 //! worth leaving for an unthrottled route all the same. A route stays
@@ -47,21 +67,74 @@ use crate::observe::{ThrottleEvidence, ThrottleSource};
 /// line, while still reacting within seconds.
 pub const PLATEAU_INTERVALS: usize = 4;
 
-/// How far (as a fraction of their mean) the plateau's rates may stray.
+/// How many consecutive intervals each rate the plateau compares spans
+/// (see the module notes): two even out a transport's bursts, and still
+/// leave [`PLATEAU_INTERVALS`] three overlapping spans to agree.
+pub const PLATEAU_SPAN: usize = 2;
+
+/// How far (as a fraction of their mean) the plateau's span rates may
+/// stray.
 ///
 /// Congestion control probing for bandwidth moves a path's rate by more
-/// than this from one second to the next; a token bucket does not.
+/// than this over a couple of seconds; a token bucket does not.
 pub const PLATEAU_BAND: f64 = 0.10;
 
-/// How far above its lowest the round-trip time must have risen. Queueing
-/// behind a limit at least doubles it; jitter on an unloaded path does not.
+/// How far above its lowest the round-trip time must have risen, as a
+/// multiple. Queueing behind a limit at least doubles it; jitter on an
+/// unloaded path does not.
 pub const RTT_RISE: f64 = 2.0;
+
+/// How far above its lowest the round-trip time must have risen, at least.
+///
+/// A queue behind a rate limit adds tens to hundreds of milliseconds; on a
+/// path whose lowest round trip is a millisecond, a millisecond more is
+/// jitter, not a queue.
+pub const MIN_QUEUE_DELAY: Duration = Duration::from_millis(20);
+
+/// The least a route must carry, in bytes per second, for an interval in
+/// which a writer stayed waiting (without a new write having to wait) to
+/// count as demand: about a packet a second.
+///
+/// A route out of capacity keeps carrying what it can (behind even a
+/// harsh rate limit, a dozen packets a second); a route whose only writer
+/// is stalled by something else (its peer not reading that stream, a write
+/// abandoned after it had to wait) carries no more than keepalives.
+pub const MIN_WAITING_RATE: u64 = 1_200;
 
 /// How long a route stays throttled after it was last detected.
 pub const THROTTLE_HOLD: Duration = Duration::from_secs(60);
 
 /// The longest a repeatedly throttled route's hold grows to.
 pub const MAX_THROTTLE_HOLD: Duration = Duration::from_mins(16);
+
+/// Whether `rates` (one per interval, oldest first) are a plateau: there are
+/// [`PLATEAU_INTERVALS`] of them, and the rate over each [`PLATEAU_SPAN`]
+/// consecutive ones is within [`PLATEAU_BAND`] of those span rates' mean.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // Byte rates are far below 2^52 (exact in f64).
+pub fn is_plateau(rates: &[u64]) -> bool {
+    if rates.len() != PLATEAU_INTERVALS {
+        return false;
+    }
+    let spans: Vec<f64> = rates
+        .windows(PLATEAU_SPAN)
+        .map(|span| span.iter().sum::<u64>() as f64 / PLATEAU_SPAN as f64)
+        .collect();
+    let mean = spans.iter().sum::<f64>() / spans.len() as f64;
+    mean > 0.0
+        && spans
+            .iter()
+            .all(|rate| (rate - mean).abs() <= mean * PLATEAU_BAND)
+}
+
+/// Whether a round trip of `rtt` on a route whose lowest was `min_rtt` shows
+/// a queue: at least [`RTT_RISE`] times the lowest and [`MIN_QUEUE_DELAY`]
+/// above it.
+#[must_use]
+pub fn is_queueing(rtt: Duration, min_rtt: Duration) -> bool {
+    rtt.as_secs_f64() >= min_rtt.as_secs_f64() * RTT_RISE
+        && rtt.saturating_sub(min_rtt) >= MIN_QUEUE_DELAY
+}
 
 /// One route's measurements.
 #[derive(Debug, Default)]
@@ -101,6 +174,7 @@ impl Meter {
             |stats| stats.bytes_sent,
         );
         let blocked = counters.blocked.load(Ordering::Relaxed);
+        let waiting = counters.waiting.load(Ordering::Relaxed) > 0;
         let (Some(last_bytes), Some(last_at)) = (self.last_bytes, self.last_at) else {
             self.last_bytes = Some(bytes);
             self.last_blocked = blocked;
@@ -108,32 +182,32 @@ impl Meter {
             return;
         };
         let elapsed = now.duration_since(last_at).as_secs_f64();
-        let demand = blocked > self.last_blocked;
+        let was_blocked = blocked > self.last_blocked;
         self.last_bytes = Some(bytes);
         self.last_blocked = blocked;
         self.last_at = Some(now);
         if elapsed <= 0.0 {
             return;
         }
-        if !demand {
+        let rate = (bytes.saturating_sub(last_bytes) as f64 / elapsed) as u64;
+        if !(was_blocked || waiting && rate >= MIN_WAITING_RATE) {
             self.window.clear();
             return;
         }
-        let rate = (bytes.saturating_sub(last_bytes) as f64 / elapsed) as u64;
+        log::trace!(
+            "demand interval: {rate} B/s, rtt {:?} (lowest {:?})",
+            route.rtt,
+            self.min_rtt
+        );
         self.window.push_back(rate);
         while self.window.len() > PLATEAU_INTERVALS {
             self.window.pop_front();
         }
         let mean = self.window.iter().sum::<u64>() as f64 / self.window.len() as f64;
         self.measured = Some(mean as u64);
-        if self.window.len() == PLATEAU_INTERVALS
-            && mean > 0.0
-            && self
-                .window
-                .iter()
-                .all(|&rate| (rate as f64 - mean).abs() <= mean * PLATEAU_BAND)
+        if is_plateau(self.window.make_contiguous())
             && let (Some(rtt), Some(min_rtt)) = (route.rtt, self.min_rtt)
-            && rtt.as_secs_f64() >= min_rtt.as_secs_f64() * RTT_RISE
+            && is_queueing(rtt, min_rtt)
         {
             if !self.is_throttled(now) {
                 self.strikes = self.strikes.saturating_add(1);
@@ -154,6 +228,7 @@ impl Meter {
     }
 
     /// Its sustained throughput, in bytes per second.
+    #[must_use]
     pub fn throughput(&self) -> Option<u64> {
         self.measured.or(self.estimate)
     }
@@ -266,12 +341,115 @@ mod tests {
         feed(&mut low_rtt, &counters, &mut now, 8, 100_000, true, 30);
         assert!(!low_rtt.is_throttled(now));
 
-        let mut probing = Meter::default();
-        probing.sample(now, &route(20), &counters);
-        for rate in [100_000, 140_000, 90_000, 150_000, 120_000, 80_000] {
-            feed(&mut probing, &counters, &mut now, 1, rate, true, 80);
+        // Still speeding up: each span faster than the last.
+        let mut ramping = Meter::default();
+        ramping.sample(now, &route(20), &counters);
+        for rate in [100_000, 125_000, 150_000, 175_000, 200_000, 225_000] {
+            feed(&mut ramping, &counters, &mut now, 1, rate, true, 80);
         }
-        assert!(!probing.is_throttled(now));
+        assert!(!ramping.is_throttled(now));
+
+        // Swinging over several intervals, as a sawtooth does.
+        let mut swinging = Meter::default();
+        swinging.sample(now, &route(20), &counters);
+        for rate in [
+            100_000, 100_000, 150_000, 150_000, 100_000, 100_000, 150_000,
+        ] {
+            feed(&mut swinging, &counters, &mut now, 1, rate, true, 80);
+        }
+        assert!(!swinging.is_throttled(now));
+    }
+
+    /// A transport sends in whole-packet bursts, so behind a limit of a few
+    /// packets a second consecutive intervals alternate between more and
+    /// fewer packets; the rate over spans of them is still flat.
+    #[test_log::test(switchy_async::test)]
+    async fn a_bursty_plateau_is_still_a_plateau() {
+        let counters = Counters::default();
+        let mut meter = Meter::default();
+        let mut now = Instant::now();
+        meter.sample(now, &route(5), &counters);
+        for rate in [180_000, 262_000, 197_000, 246_000] {
+            feed(&mut meter, &counters, &mut now, 1, rate, true, 430);
+        }
+        assert!(meter.is_throttled(now));
+        assert_eq!(
+            meter.evidence(now).map(|evidence| evidence.rates),
+            Some(vec![180_000, 262_000, 197_000, 246_000])
+        );
+    }
+
+    /// A distant route under load (its round trip high but never far above
+    /// its lowest) and a near one whose round trip jitters by a
+    /// millisecond or two are not throttled, however flat their rate.
+    #[test_log::test(switchy_async::test)]
+    async fn a_slow_or_jittery_route_is_not_throttled() {
+        let counters = Counters::default();
+        let mut now = Instant::now();
+
+        let mut distant = Meter::default();
+        distant.sample(now, &route(300), &counters);
+        for rtt in [310, 330, 305, 320, 340, 300, 315, 325] {
+            feed(&mut distant, &counters, &mut now, 1, 100_000, true, rtt);
+        }
+        assert!(!distant.is_throttled(now));
+        assert_eq!(distant.throughput(), Some(100_000));
+
+        let mut jittery = Meter::default();
+        jittery.sample(now, &route(1), &counters);
+        for rtt in [2, 3, 1, 3, 2, 3, 3, 2] {
+            feed(&mut jittery, &counters, &mut now, 1, 100_000, true, rtt);
+        }
+        assert!(!jittery.is_throttled(now));
+    }
+
+    /// A writer stalled through whole intervals (it waits, and is not woken
+    /// to try again) is demand all the same.
+    #[test_log::test(switchy_async::test)]
+    async fn a_writer_still_waiting_is_demand() {
+        let counters = Counters::default();
+        let mut meter = Meter::default();
+        let mut now = Instant::now();
+        meter.sample(now, &route(20), &counters);
+        counters.waiting.store(1, Ordering::Relaxed);
+        feed(&mut meter, &counters, &mut now, 4, 50_000, false, 400);
+        assert!(meter.is_throttled(now));
+        assert_eq!(meter.throughput(), Some(50_000));
+
+        counters.waiting.store(0, Ordering::Relaxed);
+        let mut idle = Meter::default();
+        idle.sample(now, &route(20), &counters);
+        feed(&mut idle, &counters, &mut now, 8, 50_000, false, 400);
+        assert!(!idle.is_throttled(now), "nothing waits: no demand");
+    }
+
+    /// A writer stalled by something other than the route (its peer stopped
+    /// reading that stream, or the write was abandoned after it had to
+    /// wait) on a route carrying next to nothing is not demand: the route
+    /// keeps the throughput it measured, and is not throttled.
+    #[test_log::test(switchy_async::test)]
+    async fn a_writer_waiting_on_an_idle_route_is_not_demand() {
+        for rate in [0, 40, MIN_WAITING_RATE - 1] {
+            let counters = Counters::default();
+            let mut meter = Meter::default();
+            let mut now = Instant::now();
+            meter.sample(now, &route(20), &counters);
+            feed(&mut meter, &counters, &mut now, 2, 800_000, true, 20);
+            assert_eq!(meter.throughput(), Some(800_000));
+
+            // The writer's last write had to wait, and it stays waiting.
+            counters.waiting.store(1, Ordering::Relaxed);
+            feed(&mut meter, &counters, &mut now, 1, rate, true, 400);
+            let measured = meter.throughput();
+            assert_eq!(measured, Some((1_600_000 + rate) / 3));
+            feed(&mut meter, &counters, &mut now, 8, rate, false, 400);
+            assert_eq!(
+                meter.throughput(),
+                measured,
+                "{rate} B/s while a writer waits: measured nothing more"
+            );
+            assert!(!meter.is_throttled(now), "{rate} B/s: throttled");
+        }
     }
 
     #[test_log::test(switchy_async::test)]
