@@ -261,10 +261,10 @@ fn item_row(
             (media::artwork_link(host, item, COVER_SIZE))
             div flex=1 gap=3 {
                 div direction=row gap=5 align-items=center {
-                    (item.title())
+                    (media::optional_link(item.title(), media::item_page_url(item).as_deref()))
                     (albums::explicit_badge(explicit, 14))
                 }
-                div color=#888 { (media::details_line(item)) }
+                div color=#888 { (media::details(item)) }
             }
             div color=#888 { (item.duration().into_formatted()) }
             @if let TrackList::Playlist { id } = list {

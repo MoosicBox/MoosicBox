@@ -139,8 +139,9 @@ fn track_details(host: &str, track: &ApiTrack) -> Containers {
     }
 }
 
-/// Renders `video`'s thumbnail and details: its title and its channel. It
-/// plays as audio (spec/media M5), so it shows like a track.
+/// Renders `video`'s thumbnail and details: its title (both opening its
+/// page) and its channel. It plays as audio (spec/media M5), so it shows
+/// like a track.
 fn video_details(host: &str, video: &ApiVideo) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
     let channel_url = media::subtitle_page_url(&item);
@@ -151,7 +152,7 @@ fn video_details(host: &str, video: &ApiVideo) -> Containers {
             div width=(size) height=(size) margin-bottom=10 {
                 (media::artwork_link(host, &item, size))
             }
-            div font-size=24 { (video.title) }
+            anchor href=(media::video_url(video)) font-size=24 { (video.title) }
             @if let Some(channel) = video.channel_name() {
                 (media::optional_link(channel, channel_url.as_deref()))
             }

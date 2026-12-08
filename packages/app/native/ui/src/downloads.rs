@@ -17,7 +17,7 @@ use crate::{
     albums::{album_cover_url, album_page_url},
     artists::artist_cover_url,
     formatting::format_size,
-    media::{artwork_ref_img, channel_page_url},
+    media::{artwork_ref_img, channel_page_url, video_page_url},
     page,
     state::State,
     tab_link,
@@ -200,20 +200,20 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                 }
                 ApiDownloadItem::Video { source, video_id, channel_id, channel, title, contains_cover, .. } => {
                     div {
-                        @let thumbnail = video_thumbnail_img(host, video_id, source.into(), *contains_cover, cover_size);
-                        @if let Some(channel_id) = channel_id {
-                            anchor href=(channel_page_url(channel_id, &source.into())) {
-                                (thumbnail)
-                            }
-                        } @else {
-                            (thumbnail)
+                        anchor href=(video_page_url(video_id, &source.into())) {
+                            (video_thumbnail_img(host, video_id, source.into(), *contains_cover, cover_size))
                         }
                     }
                     div gap=5 {
                         div {
                             "Video (" (video_id.to_string()) ") - " (title)
                             @if let Some(channel) = channel {
-                                " - " (channel)
+                                " - "
+                                @if let Some(channel_id) = channel_id {
+                                    anchor href=(channel_page_url(channel_id, &source.into())) { (channel) }
+                                } @else {
+                                    (channel)
+                                }
                             }
                             " - " (task.state.to_string()) " - " (source.as_ref())
                             (task_button(task))
@@ -404,7 +404,16 @@ mod tests {
             &video_task(Some(("UC1", "Rick Astley"))),
         ));
         assert!(
-            html.contains("Video (dQw4w9WgXcQ) - Never Gonna Give You Up - Rick Astley - started"),
+            html.contains(
+                r#"Video (dQw4w9WgXcQ) - Never Gonna Give You Up - <a href="/channels?channelId=UC1&amp;source=DownloadsUiTube">Rick Astley</a> - started"#
+            ),
+            "{html}"
+        );
+        // Its thumbnail opens its page
+        assert!(
+            html.contains(
+                r#"<a href="/videos?videoId=dQw4w9WgXcQ&amp;source=DownloadsUiTube"><img"#
+            ),
             "{html}"
         );
         assert!(

@@ -115,9 +115,11 @@ pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
     )
 }
 
-/// Renders a video's menu: play or queue it, add it to a playlist, like
-/// it, add a source's video to the library, download it from where it comes
-/// from, or go to its channel. `liked` is whether it's liked.
+/// Renders a video's menu. `liked` is whether it's liked.
+///
+/// It plays or queues the video, adds it to a playlist, likes it, adds a
+/// source's video to the library, downloads it from where it comes from,
+/// or goes to its page or its channel.
 #[must_use]
 pub fn video_menu(video: &ApiVideo, liked: bool) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
@@ -149,6 +151,7 @@ pub fn video_menu(video: &ApiVideo, liked: bool) -> Containers {
             @if let Some(download) = &download {
                 (post_item("Download", public_img!("download-white.svg"), download))
             }
+            (link_item("Go to video", public_img!("album.svg"), &media::video_url(video)))
             @if let Some(url) = media::subtitle_page_url(&item) {
                 (link_item("Go to channel", public_img!("speaker-white.svg"), &url))
             }

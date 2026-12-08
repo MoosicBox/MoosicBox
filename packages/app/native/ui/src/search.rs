@@ -339,7 +339,7 @@ fn artist_result(host: &str, artist: &ApiGlobalArtistSearchResult) -> Containers
         &cover,
         Some(&href),
         &artist.title,
-        "Artist",
+        &container! { "Artist" },
         &container! {
             (result_action(public_img!("play-button-white.svg"), play))
             (result_action(public_img!("more-options-white.svg"), menus::show_artist_menu(&artist.artist_id, source)))
@@ -378,7 +378,7 @@ fn album_result(host: &str, album: &ApiGlobalAlbumSearchResult) -> Containers {
         &cover,
         Some(&href),
         &album.title,
-        &format!("Album by {}", album.artist),
+        &container! { (format!("Album by {}", album.artist)) },
         &container! {
             (result_action(public_img!("play-button-white.svg"), play))
             (result_action(public_img!("plus-white.svg"), queue))
@@ -412,7 +412,7 @@ fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
         &cover,
         Some(&href),
         &track.title,
-        &format!("Track on {} by {}", track.album, track.artist),
+        &container! { (format!("Track on {} by {}", track.album, track.artist)) },
         &container! {
             (result_action(public_img!("play-button-white.svg"), play))
             (result_action(public_img!("next-button-white.svg"), queue(true)))
@@ -421,8 +421,8 @@ fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
     )
 }
 
-/// Renders a search result for a video, linking to its channel, with
-/// buttons to play it, play it next, add it to the queue, or open its menu.
+/// Renders a search result for a video, opening its page, with buttons to
+/// play it, play it next, add it to the queue, or open its menu.
 fn video_result(host: &str, video: &ApiVideo) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
     let cover = media::artwork_img(host, video, RESULT_COVER_SIZE);
@@ -430,10 +430,18 @@ fn video_result(host: &str, video: &ApiVideo) -> Containers {
     let play = Action::PlayVideos {
         videos: video.into(),
     };
-    let kind = video.channel_name().map_or_else(
-        || "Video".to_string(),
-        |channel| format!("Video by {channel}"),
-    );
+    let channel_url = media::video_channel_url(video);
+    let kind = container! {
+        "Video"
+        @if let Some(channel) = video.channel_name() {
+            " by "
+            @if let Some(url) = &channel_url {
+                anchor href=(url) { (channel) }
+            } @else {
+                (channel)
+            }
+        }
+    };
 
     result_row(
         &cover,
@@ -469,7 +477,7 @@ fn channel_result(host: &str, channel: &ApiChannel) -> Containers {
         &cover,
         Some(&href),
         &channel.title,
-        "Channel",
+        &container! { "Channel" },
         &container! {
             (result_action(public_img!("play-button-white.svg"), play))
             (result_action(public_img!("plus-white.svg"), queue))
@@ -501,7 +509,7 @@ fn video_playlist_result(host: &str, playlist: &ApiVideoPlaylist) -> Containers 
         &cover,
         Some(&href),
         &playlist.title,
-        &kind,
+        &container! { (kind) },
         &container! {
             (result_action(public_img!("play-button-white.svg"), play))
             (result_action(public_img!("plus-white.svg"), queue))
@@ -518,7 +526,7 @@ fn result_row(
     cover: &Containers,
     href: Option<&str>,
     title: &str,
-    kind: &str,
+    kind: &Containers,
     actions: &Containers,
 ) -> Containers {
     let (cover, title) = href.map_or_else(
@@ -639,6 +647,14 @@ mod tests {
         fn a_video_result_shows_its_thumbnail_title_and_kind_and_plays() {
             let markup = markup(video_result("http://host", &video(true)));
 
+            // Its thumbnail and title open its page, its channel the channel's
+            assert_eq!(
+                markup
+                    .matches("href: Some(\"/videos?videoId=v1&source=Library\")")
+                    .count(),
+                2,
+                "{markup}"
+            );
             // The thumbnail comes from the server, never from the source.
             assert!(
                 markup.contains("http://host/files/videos/v1/70x70?source=Library"),
@@ -646,7 +662,11 @@ mod tests {
             );
             assert!(!markup.contains("i.example"), "{markup}");
             assert!(markup.contains("A Video"), "{markup}");
-            assert!(markup.contains("Video by A Channel"), "{markup}");
+            assert!(
+                markup.contains("\"Video\"") && markup.contains("\" by \""),
+                "{markup}"
+            );
+            assert!(markup.contains("\"A Channel\""), "{markup}");
             assert!(
                 markup.contains("/channels?channelId=c1&source=Library"),
                 "{markup}"
@@ -657,11 +677,16 @@ mod tests {
         }
 
         #[test_log::test]
-        fn a_video_without_a_channel_links_nowhere() {
+        fn a_video_without_a_channel_links_only_to_its_page() {
             let markup = markup(video_result("http://host", &video(false)));
 
             assert!(markup.contains("A Video"), "{markup}");
             assert!(!markup.contains("/channels"), "{markup}");
+            assert!(!markup.contains("\" by \""), "{markup}");
+            assert!(
+                markup.contains("/videos?videoId=v1&source=Library"),
+                "{markup}"
+            );
         }
 
         #[test_log::test]
