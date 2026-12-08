@@ -197,6 +197,10 @@ pub fn channel_banner_img(host: &str, channel: &ApiChannel) -> Containers {
 
 /// Renders the avatar of `channel` (a video's channel, from `source`)
 /// `size` pixels wide, or the placeholder when it has none.
+///
+/// A library video's channel carries no thumbnails of its own, but the
+/// library keeps the channel's, so the server is asked for it (the
+/// placeholder stays when it has none).
 #[must_use]
 pub fn channel_ref_avatar_img(
     host: &str,
@@ -204,7 +208,7 @@ pub fn channel_ref_avatar_img(
     source: &ApiSource,
     size: u16,
 ) -> Containers {
-    let avatar = (!channel.thumbnails.is_empty())
+    let avatar = (!channel.thumbnails.is_empty() || source.is_library())
         .then(|| ArtworkRef::channel(channel.id.clone(), source.clone()));
     artwork_ref_img(host, avatar.as_ref(), size)
 }
@@ -711,6 +715,18 @@ mod tests {
         assert!(
             without.contains("album.svg") && !without.contains("/files/"),
             "{without}"
+        );
+
+        // The library keeps the channel's avatar though its videos don't
+        let library = html(&channel_ref_avatar_img(
+            "http://host",
+            &ChannelRef::new(1, "C"),
+            &ApiSource::library(),
+            48,
+        ));
+        assert!(
+            library.contains("http://host/files/channels/1/48x48?source=Library&amp;"),
+            "{library}"
         );
     }
 
