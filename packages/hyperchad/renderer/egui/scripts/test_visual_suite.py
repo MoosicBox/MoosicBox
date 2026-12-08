@@ -311,6 +311,25 @@ class FakeYoutube(unittest.TestCase):
             ),
             "browse_channel_playlists",
         )
+        for params, fixture in [
+            (fake_youtube.SHORTS_TAB, "browse_channel_shorts"),
+            (fake_youtube.LIVE_TAB, "browse_channel_live"),
+            (fake_youtube.PODCASTS_TAB, "browse_channel_podcasts"),
+        ]:
+            self.assertEqual(
+                route("browse", {"browseId": channel, "params": params}), fixture
+            )
+        self.assertEqual(
+            route(
+                "browse",
+                {
+                    "browseId": channel,
+                    "params": fake_youtube.SEARCH_PARAMS,
+                    "query": "anything",
+                },
+            ),
+            "browse_channel_search",
+        )
         self.assertEqual(
             route("browse", {"browseId": f"VL{fake_youtube.PLAYLIST}"}),
             "browse_playlist",
@@ -329,10 +348,45 @@ class FakeYoutube(unittest.TestCase):
         with self.assertRaises(KeyError):
             route("reel", {})
 
+    def test_every_channel_is_the_captured_one_under_its_own_id(self):
+        home = fake_youtube.fixture_text("browse_channel_home")
+        other = fake_youtube.as_channel(home, "UCother")
+        self.assertNotIn(fake_youtube.CHANNEL, other)
+        self.assertEqual(
+            json.loads(other)["metadata"]["channelMetadataRenderer"]["externalId"],
+            "UCother",
+        )
+        self.assertEqual(fake_youtube.as_channel(home, fake_youtube.CHANNEL), home)
+        # Not a channel: as it is
+        self.assertEqual(fake_youtube.as_channel(home, "VLPL1"), home)
+
+    def test_sort_chips_and_the_about_continue_to_their_fixtures(self):
+        continuations = fake_youtube.continuation_fixtures()
+        chips = fake_youtube.chip_tokens(
+            json.loads(fake_youtube.fixture_text("browse_channel_videos"))
+        )
+        self.assertEqual(set(chips), {"Latest", "Popular", "Oldest"})
+        for label, fixture in fake_youtube.SORTED.items():
+            self.assertEqual(
+                fake_youtube.route(
+                    "browse", {"continuation": chips[label]}, continuations
+                ),
+                fixture,
+            )
+        home = json.loads(fake_youtube.fixture_text("browse_channel_home"))
+        self.assertEqual(
+            fake_youtube.route(
+                "browse",
+                {"continuation": fake_youtube.about_token(home)},
+                continuations,
+            ),
+            "browse_channel_about",
+        )
+
     def test_each_first_page_continues_once_then_ends(self):
         continuations = fake_youtube.continuation_fixtures()
         for first, following in fake_youtube.CONTINUED.items():
-            tokens = fake_youtube.continuation_tokens(
+            tokens = fake_youtube.list_tokens(
                 json.loads(fake_youtube.fixture_text(first))
             )
             self.assertTrue(tokens, first)

@@ -220,7 +220,8 @@ Its YouTube is a stand-in (`fake_youtube.py`): the server's
 `YOUTUBE_INNERTUBE_URL` points at a local server answering InnerTube with the
 captured fixtures of `packages/youtube/tests/fixtures/innertube/` (a search
 for "blender" finds the Blender open movies, any other search nothing; any
-`UC…` channel is the Blender channel, any `VL…` playlist its playlist), every
+`UC…` channel is the Blender channel under its own id, with its tabs, sorts,
+about and search; any `VL…` playlist its playlist), every
 thumbnail rewritten to the stand-in's own image hosts (`/img/<host>/...`, a PNG
 made from its URL; `YOUTUBE_THUMBNAIL_URL` points there too), and a stand-in `yt-dlp` first
 on the server's `PATH` reports version 2026.11.23 with a Deno runtime and

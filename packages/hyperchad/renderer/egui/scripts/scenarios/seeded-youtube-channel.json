@@ -1,5 +1,5 @@
 {
-  "description": "Seeded server: a YouTube channel's page, opened from search: laid out like an artist's, with its videos and playlists loading a page at a time",
+  "description": "Seeded server: a YouTube channel's page, opened from search: its banner, avatar, numbers, Play/Shuffle/Add to Library, its tabs (Home, Videos, Shorts, Live, Podcasts, Playlists, About) and search, open on its home page's shelves",
   "target": "app",
   "server": "seeded",
   "plan": {
@@ -17,7 +17,10 @@
       {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos", "inside": {"id": "search-results-youtube"}}, "visible": true}},
       {"op": "click", "selector": {"tag": "anchor", "href": "/channels?channelId=UCz75RVbH8q2jdBJ4SnwuZZQ&source=Youtube", "nth": 0}},
       {"op": "assert", "expect": {"route": "/channels"}},
-      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Blender"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/channels?channelId=UCz75RVbH8q2jdBJ4SnwuZZQ&source=Youtube&tab=SHORTS"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "channel-search-input"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "channel-content"}, "text_matches": "(?s).*Made with Blender.*Official Blender Channels.*"}},
       {"op": "capture", "name": "youtube-channel"}
     ]
   }

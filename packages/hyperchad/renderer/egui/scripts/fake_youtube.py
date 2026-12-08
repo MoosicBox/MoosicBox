@@ -10,8 +10,11 @@ YouTube pages render the same on every run:
   of `packages/youtube/tests/fixtures/innertube/` (the Blender channel, its
   playlists and open movies): a search for "blender" (any other search
   finds nothing, so searching the seeded library gets YouTube's answer at
-  once and nothing to render), a channel's home, videos and
-  playlists tabs, a playlist, each list's next page (later pages are empty),
+  once and nothing to render), any channel's (the captured channel's,
+  under the id asked for) home, videos, Shorts, live,
+  podcasts and playlists tabs, its videos sorted Popular and Oldest (the
+  videos tab's chips), its about, a search of it (any query), a playlist,
+  each list's next page (later pages are empty),
   a video's player and watch page (the first video found for "blender" has
   the captured watch page with chapters), and the guide.
 * Every thumbnail and avatar URL in them is rewritten to
@@ -57,16 +60,39 @@ FIXTURES = (
 CHANNEL = "UCSMOQeBJ2RAnuFungnQOxLg"
 PLAYLIST = "PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB"
 
-# moosicbox_youtube_models::innertube::ChannelTab::params
+# moosicbox_youtube_models::innertube::ChannelTabParams::params, and
+# CHANNEL_SEARCH_PARAMS
 VIDEOS_TAB = "EgZ2aWRlb3PyBgQKAjoA"
+SHORTS_TAB = "EgZzaG9ydHPyBgUKA5oBAA%3D%3D"
+LIVE_TAB = "EgdzdHJlYW1z8gYECgJ6AA%3D%3D"
+PODCASTS_TAB = "Eghwb2RjYXN0c_IGBQoDugEA"
 PLAYLISTS_TAB = "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA"
+SEARCH_PARAMS = "EgZzZWFyY2jyBgQKAloA"
+
+# A channel's tabs by their params, and the fixture each answers with.
+TABS = {
+    VIDEOS_TAB: "browse_channel_videos",
+    SHORTS_TAB: "browse_channel_shorts",
+    LIVE_TAB: "browse_channel_live",
+    PODCASTS_TAB: "browse_channel_podcasts",
+    PLAYLISTS_TAB: "browse_channel_playlists",
+    SEARCH_PARAMS: "browse_channel_search",
+}
 
 # Each list's first page, and the fixture of the page its continuation asks for.
 CONTINUED = {
     "search_all": "search_all_continuation",
     "browse_channel_videos": "browse_channel_videos_continuation",
+    "browse_channel_videos_popular": "browse_channel_videos_popular_continuation",
     "browse_channel_playlists": "browse_channel_playlists_continuation",
+    "browse_channel_search": "browse_channel_search_continuation",
     "browse_playlist": "browse_playlist_continuation",
+}
+
+# The videos tab's sort chips, and the fixture of the tab sorted that way.
+SORTED = {
+    "Popular": "browse_channel_videos_popular",
+    "Oldest": "browse_channel_videos_oldest",
 }
 
 # The hosts YouTube serves thumbnails and avatars from, with or without a
@@ -139,11 +165,57 @@ def continuation_tokens(value):
     return tokens
 
 
+def list_tokens(response):
+    """The continuation tokens of a response's lists (its `contents` and
+    continuation actions), not of its header's panels."""
+    tokens = []
+    for key in ("contents", "onResponseReceivedActions", "onResponseReceivedCommands"):
+        if key in response:
+            tokens.extend(continuation_tokens(response[key]))
+    return tokens
+
+
+def chip_tokens(response):
+    """The tokens of a response's sort chips, by label."""
+    chips = {}
+
+    def walk(value):
+        if isinstance(value, dict):
+            chip = value.get("chipViewModel")
+            if isinstance(chip, dict):
+                tokens = continuation_tokens(chip)
+                if tokens:
+                    chips.setdefault(chip.get("text"), tokens[0])
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    walk(response)
+    return chips
+
+
+def about_token(home):
+    """The token of a channel home page's about: the panel its header's
+    description opens."""
+    header = home["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"]
+    return continuation_tokens(header["description"])[0]
+
+
 def continuation_fixtures():
-    """Maps each first page's continuation tokens to its next page's fixture."""
-    fixtures = {}
+    """Maps each continuation token the fixtures hand out to the fixture it
+    asks for: the videos tab's chips to the tab sorted, the home page's
+    about to the about, and each first page's lists to its next page."""
+    videos = json.loads(fixture_text("browse_channel_videos"))
+    fixtures = {
+        chip_tokens(videos)[label]: fixture for label, fixture in SORTED.items()
+    }
+    fixtures[about_token(json.loads(fixture_text("browse_channel_home")))] = (
+        "browse_channel_about"
+    )
     for first, following in CONTINUED.items():
-        for token in continuation_tokens(json.loads(fixture_text(first))):
+        for token in list_tokens(json.loads(fixture_text(first))):
             fixtures.setdefault(token, following)
     return fixtures
 
@@ -167,11 +239,7 @@ def route(endpoint, body, continuations):
         browse_id = body.get("browseId", "")
         params = body.get("params")
         if browse_id.startswith("UC"):
-            if params == VIDEOS_TAB:
-                return "browse_channel_videos"
-            if params == PLAYLISTS_TAB:
-                return "browse_channel_playlists"
-            return "browse_channel_home"
+            return TABS.get(params, "browse_channel_home")
         if browse_id.startswith("VL"):
             return "browse_playlist"
         raise KeyError(f"browse {browse_id}")
@@ -184,6 +252,15 @@ def route(endpoint, body, continuations):
     if endpoint == "guide":
         return "guide_anonymous"
     raise KeyError(endpoint)
+
+
+def as_channel(text, browse_id):
+    """A channel page answered for `browse_id`: the captured channel's
+    page, its id swapped for `browse_id`, so every channel is the captured
+    one under its own id (its tabs link to its own pages)."""
+    if not browse_id.startswith("UC") or browse_id == CHANNEL:
+        return text
+    return text.replace(CHANNEL, browse_id)
 
 
 def rewrite_images(text, base):
@@ -269,6 +346,8 @@ class FakeYoutube:
                     )
                     return
                 text = "{}" if name is None else fixture_text(name)
+                if endpoint == "browse":
+                    text = as_channel(text, body.get("browseId") or "")
                 self.respond(
                     200,
                     "application/json",
