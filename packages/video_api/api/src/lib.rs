@@ -39,7 +39,7 @@ use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
 use moosicbox_video_api::VideoApi;
 use moosicbox_video_models::{
-    ChannelAbout, ChannelLink, ChannelSort, ChannelTab, ChannelTabs, VideoOrId,
+    ChannelAbout, ChannelSort, ChannelTab, ChannelTabs, VideoOrId,
     api::{ApiChannel, ApiChannelItem, ApiChannelShelf, ApiVideo, ApiVideoPage, ApiVideoPlaylist},
 };
 use serde::Deserialize;
@@ -119,7 +119,7 @@ pub fn bind_services<
         ApiChannelItem,
         ApiChannelShelf,
         ChannelAbout,
-        ChannelLink,
+        moosicbox_video_models::ChannelLink,
         ChannelSort,
         ChannelTab,
         ChannelTabs,
