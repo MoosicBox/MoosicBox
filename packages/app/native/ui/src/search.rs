@@ -466,6 +466,8 @@ fn channel_result(host: &str, channel: &ApiChannel) -> Containers {
         channel_id: channel.channel_id.clone(),
         api_source: channel.api_source.clone(),
         shuffle: false,
+        tab: None,
+        sort: None,
     };
     let queue = Action::QueueChannel {
         channel_id: channel.channel_id.clone(),

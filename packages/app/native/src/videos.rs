@@ -21,7 +21,8 @@ use hyperchad::{
     router::RouteRequest,
 };
 use moosicbox_app_native_ui::{
-    ActionVideos, channels,
+    ActionVideos,
+    channels::{self, ChannelPage, ChannelSection},
     formatting::format_stream_quality,
     media,
     video_library::{VideoLibraryKind, video_library_button},
@@ -31,14 +32,14 @@ use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable as _, StreamFormat
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
 use moosicbox_video_models::{
-    Chapter,
-    api::{ApiChannel, ApiVideo, ApiVideoPage, ApiVideoPlaylist},
+    ChannelAbout, ChannelSort, ChannelTab, ChannelTabs, Chapter,
+    api::{ApiChannel, ApiChannelItem, ApiChannelShelf, ApiVideo, ApiVideoPage, ApiVideoPlaylist},
 };
 use switchy::http::models::Method;
 
 use crate::{
     STATE, convert_state,
-    routes::{CLIENT, ForServer as _, RouteError, server_host, server_json, server_ok, titled},
+    routes::{CLIENT, RouteError, server_host, server_json, server_ok, titled},
 };
 
 /// How many items to ask the server for at once.
@@ -255,29 +256,65 @@ async fn fetch_channel(host: &str, source: &ApiSource, id: &str) -> Result<ApiCh
     .await
 }
 
-/// Fetches the latest videos of the channel with `id` from `source`, newest
-/// first.
+/// Fetches the page of the channel's `tab` (the channel with `id` from
+/// `source`) sorted as `sort` says, at `offset`, of at most `limit` items.
 ///
 /// # Errors
 ///
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
-/// * [`RouteError::RouteFailed`] if the server returns an error response
-pub async fn fetch_channel_videos(
+/// * [`RouteError::RouteFailed`] if the server returns an error response, such
+///   as when the source doesn't have the tab or can't sort it so
+pub async fn fetch_channel_tab(
     source: &ApiSource,
     id: &Id,
-) -> Result<Vec<ApiVideo>, RouteError> {
+    tab: ChannelTab,
+    sort: Option<ChannelSort>,
+    offset: u32,
+    limit: u32,
+) -> Result<Page<ApiChannelItem>, RouteError> {
     let host = server_host().await?;
-    let page: Page<ApiVideo> = server_json(
-        CLIENT
-            .get(&format!("{host}/video-api/channel/videos"))
-            .query_param("channelId", &id.to_string())
-            .query_param("apiSource", source.as_ref())
-            .query_param("limit", &PAGE_LIMIT.to_string()),
-    )
-    .await?;
+    let mut request = CLIENT
+        .get(&format!("{host}/video-api/channel/tab"))
+        .query_param("channelId", &id.to_string())
+        .query_param("apiSource", source.as_ref())
+        .query_param("tab", tab.as_str())
+        .query_param("offset", &offset.to_string())
+        .query_param("limit", &limit.to_string());
+    if let Some(sort) = sort {
+        request = request.query_param("sort", sort.as_str());
+    }
+    server_json(request).await
+}
 
-    Ok(page.into_items())
+/// Fetches the videos of a page of the channel's `tab`, and whether the tab
+/// has more after them.
+///
+/// That's the page sorted as `sort` says, at `offset`, of at most `limit`
+/// items (see [`fetch_channel_tab`]). A tab of playlists has no videos.
+///
+/// # Errors
+///
+/// * See [`fetch_channel_tab`]
+pub async fn fetch_channel_tab_videos(
+    source: &ApiSource,
+    id: &Id,
+    tab: ChannelTab,
+    sort: Option<ChannelSort>,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<ApiVideo>, bool), RouteError> {
+    let page = fetch_channel_tab(source, id, tab, sort, offset, limit).await?;
+    let more = page.has_more() && !page.is_empty();
+    let videos = page
+        .into_items()
+        .into_iter()
+        .filter_map(|item| match item {
+            ApiChannelItem::Video(video) => Some(video),
+            ApiChannelItem::VideoPlaylist(_) | ApiChannelItem::Channel(_) => None,
+        })
+        .collect();
+    Ok((videos, more))
 }
 
 /// Fetches the video playlist with `id` from `source`.
@@ -359,39 +396,42 @@ fn page_params(req: &RouteRequest, default: u32) -> Result<(u32, u32), RouteErro
     ))
 }
 
-/// Fetches the page of `kind` (`videos` or `playlists`) of the channel with
-/// `id` from `source` at `offset`, of at most `limit` items. A source that
-/// doesn't list channels' playlists has none.
-async fn fetch_channel_page<T: serde::de::DeserializeOwned>(
+/// Fetches what the page of the channel with `id` from `source` can show:
+/// its tabs, and whether it has a search and an about.
+async fn fetch_channel_tabs(
+    host: &str,
     source: &ApiSource,
-    id: &str,
-    kind: &str,
-    offset: u32,
-    limit: u32,
-) -> Result<Page<T>, RouteError> {
-    let host = server_host().await?;
-    let response = CLIENT
-        .get(&format!("{host}/video-api/channel/{kind}"))
-        .query_param("channelId", id)
-        .query_param("apiSource", source.as_ref())
-        .query_param("offset", &offset.to_string())
-        .query_param("limit", &limit.to_string())
-        .for_server()
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        log::debug!(
-            "fetch_channel_page: no {kind} from {source}: {}",
-            response.status()
-        );
-        return Ok(Page::WithHasMore {
-            items: vec![],
-            offset,
-            limit,
-            has_more: false,
-        });
-    }
-    Ok(response.json().await?)
+    id: &Id,
+) -> Result<ChannelTabs, RouteError> {
+    server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/channel/tabs"))
+            .query_param("channelId", &id.to_string())
+            .query_param("apiSource", source.as_ref()),
+    )
+    .await
+}
+
+/// Fetches the orders the channel's `tab` can be sorted in; none when they
+/// can't be had (the tab shows in its own order).
+async fn fetch_channel_sorts(
+    host: &str,
+    source: &ApiSource,
+    id: &Id,
+    tab: ChannelTab,
+) -> Vec<ChannelSort> {
+    let sorts = server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/channel/sorts"))
+            .query_param("channelId", &id.to_string())
+            .query_param("apiSource", source.as_ref())
+            .query_param("tab", tab.as_str()),
+    )
+    .await;
+    sorts.unwrap_or_else(|e| {
+        log::warn!("fetch_channel_sorts: no sorts of {source} channel {id}'s {tab}: {e:?}");
+        vec![]
+    })
 }
 
 /// Fetches the page of the videos of the video playlist with `id` from
@@ -453,88 +493,236 @@ pub async fn video_route(req: RouteRequest) -> Result<View, RouteError> {
     ))
 }
 
+/// The channel `channelId` from `source` a request names.
+fn channel_params(req: &RouteRequest) -> Result<(ApiSource, Id), RouteError> {
+    let source = source_param(req)?;
+    let id = Id::try_from_str(param(req, "channelId")?, &source)?;
+    Ok((source, id))
+}
+
+/// The sort a request asks for (`sort`), if any.
+fn sort_param(req: &RouteRequest) -> Result<Option<ChannelSort>, RouteError> {
+    req.query
+        .get("sort")
+        .map(|sort| sort.parse::<ChannelSort>())
+        .transpose()
+        .map_err(|e| RouteError::RouteFailed(e.into()))
+}
+
+/// The link back to where the channel `id`'s page was opened from (past
+/// its own tabs and sorts), or home.
+fn channel_back_link(id: &Id) -> hyperchad::template::Containers {
+    let page = media::channel_page_url(id, &ApiSource::library());
+    // The channel's pages, whatever their source, tab, or sort
+    let own = page
+        .split_once("&source=")
+        .map_or(page.as_str(), |(own, _)| own)
+        .to_string();
+    let same = |url: &str| url == own || url.starts_with(&format!("{own}&"));
+    crate::navigation::came_from(&own, same).map_or_else(
+        || moosicbox_app_native_ui::back_link("/", "Home"),
+        |shown| moosicbox_app_native_ui::back_link(&shown.url, &shown.title),
+    )
+}
+
 /// Handles a channel's page: the channel `channelId` from `source`.
+///
+/// It's open on the tab `tab` (sorted as `sort` says) or its about
+/// (`tab=ABOUT`), or on what a search for `q` found; on its first tab when
+/// none is asked for, or the channel doesn't have it. Its back link returns
+/// to the page it was opened from.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not GET
 /// * [`RouteError::MissingQueryParam`] if `channelId` or `source` is missing
 /// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::RouteFailed`] if `tab` or `sort` isn't one, or the server
+///   returns an error response (such as when there's no such channel)
 /// * [`RouteError::MissingConnection`] if no server connection is configured
-/// * [`RouteError::Reqwest`] if the request to the server fails
-/// * [`RouteError::RouteFailed`] if the server returns an error response
+/// * [`RouteError::Reqwest`] if a request to the server fails
 pub async fn channel_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
     let host = server_host().await?;
-    let source = source_param(&req)?;
-    let id = param(&req, "channelId")?;
-    let channel = fetch_channel(&host, &source, id).await?;
+    let (source, id) = channel_params(&req)?;
+    let asked = ChannelSection::from_query(
+        req.query.get("tab").map(String::as_str),
+        req.query.get("q").map(String::as_str),
+    )
+    .map_err(|e| RouteError::RouteFailed(e.into()))?;
+    let sort = sort_param(&req)?;
+    let channel = fetch_channel(&host, &source, &id.to_string()).await?;
+    let tabs = fetch_channel_tabs(&host, &source, &id).await?;
+    let section = asked
+        .filter(|section| section.is_offered(&tabs))
+        .unwrap_or_else(|| ChannelSection::first(&tabs));
+    let back = channel_back_link(&id);
 
     Ok(titled(
-        channels::channel(&convert_state(&STATE).await, &host, &channel),
+        channels::channel(
+            &convert_state(&STATE).await,
+            &host,
+            &ChannelPage {
+                channel: &channel,
+                tabs: &tabs,
+                section: &section,
+                sort: section.tab().and(sort),
+            },
+            &back,
+        ),
         &channel.title,
     ))
 }
 
-/// Handles a page of a channel page's videos section, for the channel
-/// `channelId` from `source`, at `offset`, of at most `limit` videos.
+/// Handles a page of a channel's tab: the tab `tab` of the channel
+/// `channelId` from `source`, sorted as `sort` says, at `offset`, of at
+/// most `limit` items. The first page brings the tab's sorts.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not GET
-/// * [`RouteError::MissingQueryParam`] if `channelId` or `source` is missing
+/// * [`RouteError::MissingQueryParam`] if `channelId`, `source` or `tab` is
+///   missing
 /// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::RouteFailed`] if `tab` or `sort` isn't one, or the server
+///   returns an error response (such as when the source doesn't have the
+///   tab)
 /// * [`RouteError::ParseInt`] if `channelId` isn't a library id, or a page
 ///   number is invalid
 /// * [`RouteError::MissingConnection`] if no server connection is configured
-/// * [`RouteError::Reqwest`] if the request to the server fails
-pub async fn channel_videos_route(req: RouteRequest) -> Result<View, RouteError> {
+/// * [`RouteError::Reqwest`] if a request to the server fails
+pub async fn channel_tab_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
     let host = server_host().await?;
-    let source = source_param(&req)?;
-    let id = Id::try_from_str(param(&req, "channelId")?, &source)?;
+    let (source, id) = channel_params(&req)?;
+    let tab = param(&req, "tab")?
+        .parse::<ChannelTab>()
+        .map_err(|e| RouteError::RouteFailed(e.into()))?;
+    let sort = sort_param(&req)?;
     let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
-    let videos =
-        fetch_channel_page::<ApiVideo>(&source, &id.to_string(), "videos", offset, limit).await?;
+    let items = fetch_channel_tab(&source, &id, tab, sort, offset, limit).await?;
+    let sorts = if offset == 0 {
+        fetch_channel_sorts(&host, &source, &id, tab).await
+    } else {
+        vec![]
+    };
 
-    Ok(channels::channel_videos(&host, &id, &source, &videos).into())
+    Ok(channels::channel_tab_items(&host, &id, &source, tab, sort, &sorts, &items).into())
 }
 
-/// Handles a page of a channel page's playlists section, for the channel
-/// `channelId` from `source`, at `offset`, of at most `limit` playlists. A
-/// source that doesn't list channels' playlists has none to show.
+/// Handles a channel's home page: the shelves of the channel `channelId`
+/// from `source`.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not GET
 /// * [`RouteError::MissingQueryParam`] if `channelId` or `source` is missing
 /// * [`RouteError::FromStringApiSource`] if `source` is not a known source
-/// * [`RouteError::ParseInt`] if `channelId` isn't a library id, or a page
-///   number is invalid
+/// * [`RouteError::ParseInt`] if `channelId` isn't a library id
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if the request to the server fails
-pub async fn channel_playlists_route(req: RouteRequest) -> Result<View, RouteError> {
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn channel_home_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
     let host = server_host().await?;
-    let source = source_param(&req)?;
-    let id = Id::try_from_str(param(&req, "channelId")?, &source)?;
-    let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
-    let playlists = fetch_channel_page::<ApiVideoPlaylist>(
-        &source,
-        &id.to_string(),
-        "playlists",
-        offset,
-        limit,
+    let (source, id) = channel_params(&req)?;
+    let shelves: Vec<ApiChannelShelf> = server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/channel/shelves"))
+            .query_param("channelId", &id.to_string())
+            .query_param("apiSource", source.as_ref()),
     )
     .await?;
 
-    Ok(channels::channel_playlists(&host, &id, &source, &playlists).into())
+    Ok(channels::channel_shelves(&host, &shelves).into())
+}
+
+/// Handles a channel's about: what the channel `channelId` from `source`
+/// says of itself.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `channelId` or `source` is missing
+/// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::ParseInt`] if `channelId` isn't a library id
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if the request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response,
+///   such as when there's no such channel
+pub async fn channel_about_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let host = server_host().await?;
+    let (source, id) = channel_params(&req)?;
+    let about: ChannelAbout = server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/channel/about"))
+            .query_param("channelId", &id.to_string())
+            .query_param("apiSource", source.as_ref()),
+    )
+    .await?;
+
+    Ok(channels::channel_about(&about).into())
+}
+
+/// Handles a page of what a search of a channel's videos found.
+///
+/// That's the channel `channelId` from `source` searched for `q`, at
+/// `offset`, of at most `limit` items. The first page also marks the search
+/// in the page's tab bar, in place of the one there.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `channelId`, `source` or `q` is
+///   missing
+/// * [`RouteError::FromStringApiSource`] if `source` is not a known source
+/// * [`RouteError::ParseInt`] if `channelId` isn't a library id, or a page
+///   number is invalid
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response,
+///   such as when the query is blank or the source can't search channels
+pub async fn channel_search_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let host = server_host().await?;
+    let (source, id) = channel_params(&req)?;
+    let query = param(&req, "q")?.trim().to_string();
+    let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
+    let items: Page<ApiChannelItem> = server_json(
+        CLIENT
+            .get(&format!("{host}/video-api/channel/search"))
+            .query_param("channelId", &id.to_string())
+            .query_param("apiSource", source.as_ref())
+            .query_param("query", &query)
+            .query_param("offset", &offset.to_string())
+            .query_param("limit", &limit.to_string()),
+    )
+    .await?;
+    let results = channels::channel_search_results(&host, &id, &source, &query, &items);
+    let mut content = Content::builder();
+    content.primary(results);
+    if offset == 0 {
+        let tabs = fetch_channel_tabs(&host, &source, &id).await?;
+        content.fragments(channels::channel_tab_bar(
+            &id,
+            &source,
+            &tabs,
+            &ChannelSection::Search(query),
+        ));
+    }
+
+    Ok(content.build())
 }
 
 /// Handles what a video plays as, like "`YouTube` Opus 160k".

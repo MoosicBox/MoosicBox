@@ -163,6 +163,33 @@ pub fn channel_avatar_img(host: &str, channel: &ApiChannel, size: u16) -> Contai
     artwork_ref_img(host, ArtworkRef::of_channel(channel).as_ref(), size)
 }
 
+/// How tall a channel's banner is shown.
+pub const CHANNEL_BANNER_HEIGHT: u16 = 160;
+
+/// The size of `channel`'s banner the server is asked for: as wide as a
+/// wide screen's page, in a banner's proportions (about 6:1).
+const CHANNEL_BANNER_PIXELS: (u16, u16) = (1600, 264);
+
+/// Renders `channel`'s banner across the page, [`CHANNEL_BANNER_HEIGHT`]
+/// tall and cropped to fit, or nothing when it has none.
+#[must_use]
+pub fn channel_banner_img(host: &str, channel: &ApiChannel) -> Containers {
+    let Some(banner) = ArtworkRef::of_channel_banner(channel) else {
+        return container! {};
+    };
+    let (width, height) = CHANNEL_BANNER_PIXELS;
+
+    container! {
+        image
+            loading=(hyperchad::transformer::models::ImageLoading::Lazy)
+            src=(artwork_box_url(host, &banner, width, height))
+            width=100%
+            height=(CHANNEL_BANNER_HEIGHT)
+            fit="cover"
+            border-radius=10;
+    }
+}
+
 /// Renders the avatar of `channel` (a video's channel, from `source`)
 /// `size` pixels wide, or the placeholder when it has none.
 #[must_use]

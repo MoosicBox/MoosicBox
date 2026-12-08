@@ -1,7 +1,8 @@
 //! The app's video pages and video likes, against a server whose profile has
-//! a fake video source: a video's page (its chapters, description and
-//! related videos), the channel page (laid out like an artist's) and its
-//! sections, page by page, the video playlist page (laid out like an
+//! fake video sources: a video's page (its chapters, description and
+//! related videos), the channel page (its header, tabs, sorts, home page,
+//! about, and search, a page at a time, and its back link) and the queue
+//! that keeps loading a channel's tab, the video playlist page (laid out like an
 //! album's) and its later pages, where each of them links a video, the
 //! fetches the play and queue actions use, the chapters the player learns,
 //! the autoplay switch and the related video it queues, liking and unliking a video, adding a source's items
@@ -37,6 +38,76 @@ fn id(id: &str) -> Id {
 
 fn channel_ref() -> ChannelRef {
     ChannelRef::new(id("chan"), "The Channel")
+}
+
+/// A second source, whose channels have pages like `YouTube`'s
+/// ([`FakeVideoApi::with_channel_pages`]).
+fn rich() -> ApiSource {
+    ApiSource::register("VideoPagesRich", "Video Pages Rich")
+}
+
+/// How many videos the rich source's channel has: more than a played
+/// channel's first page.
+const RICH_VIDEOS: usize = 70;
+
+/// The rich source's channel's video `number`: the higher, the newer and
+/// the more viewed.
+fn rich_video(number: usize) -> Video {
+    Video {
+        id: id(&format!("r{number}")),
+        title: format!("Rich video {number}"),
+        duration: 30.0,
+        channel: Some(ChannelRef::new(id("rich"), "The Rich Channel")),
+        thumbnails: vec![Thumbnail::new(format!("https://i.example/r{number}.jpg"))],
+        view_count: Some(u64::try_from(number).unwrap() * 10),
+        published_at: serde_json::from_value(serde_json::json!(format!(
+            "2020-01-01T00:{:02}:{:02}",
+            number / 60,
+            number % 60
+        )))
+        .ok(),
+        source: VideoSource::Api(rich()),
+        api_source: rich(),
+        ..Video::default()
+    }
+}
+
+/// The rich source: a channel with videos, two Shorts, and a playlist.
+fn rich_api() -> FakeVideoApi {
+    let mut videos = (0..RICH_VIDEOS).map(rich_video).collect::<Vec<_>>();
+    videos.extend((0..2).map(|number| Video {
+        id: id(&format!("short{number}")),
+        title: format!("Short number {number}"),
+        is_short: true,
+        ..rich_video(0)
+    }));
+    FakeVideoApi::new(rich())
+        .with_videos(videos)
+        .with_channels(vec![Channel {
+            id: id("rich"),
+            title: "The Rich Channel".to_string(),
+            handle: Some("@rich".to_string()),
+            description: Some("All about it, at https://rich.example".to_string()),
+            subscriber_count: Some(9_000),
+            video_count: Some(u64::try_from(RICH_VIDEOS).unwrap()),
+            thumbnails: vec![Thumbnail::new("https://i.example/rich.jpg")],
+            banner: Some(Thumbnail::new("https://i.example/rich-banner.jpg")),
+            source: VideoSource::Api(rich()),
+            api_source: rich(),
+            ..Channel::default()
+        }])
+        .with_playlist(
+            VideoPlaylist {
+                id: id("rpl"),
+                title: "The Rich Playlist".to_string(),
+                owner: Some(ChannelRef::new(id("rich"), "The Rich Channel")),
+                source: VideoSource::Api(rich()),
+                api_source: rich(),
+                ..VideoPlaylist::default()
+            },
+            vec![id("r1")],
+        )
+        .with_channel_pages()
 }
 
 fn video(number: usize) -> Video {
@@ -171,8 +242,10 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
     let api = api.with_library();
     CHANGES.set(api.changes.clone()).unwrap();
     moosicbox_profiles::PROFILES.add(PROFILE.to_string());
-    moosicbox_media_api::profiles::PROFILES
-        .upsert(PROFILE.to_string(), MediaApis::from_apis([], [api.boxed()]));
+    moosicbox_media_api::profiles::PROFILES.upsert(
+        PROFILE.to_string(),
+        MediaApis::from_apis([], [api.boxed(), rich_api().boxed()]),
+    );
 
     let (address_tx, address_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -243,6 +316,7 @@ static ROUTER: LazyLock<hyperchad::router::Router> = LazyLock::new(|| {
     let endpoint = SERVER.clone();
     moosicbox_app_native::register_api_sources();
     let _ = tube();
+    let _ = rich();
     let runtime = switchy::unsync::runtime::Builder::new().build().unwrap();
     runtime.block_on(async {
         assert_server_is_reachable(&endpoint).await;
@@ -305,8 +379,12 @@ fn source_query() -> String {
     format!("source={}", tube())
 }
 
+fn rich_query() -> String {
+    format!("source={}", rich())
+}
+
 #[test]
-fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
+fn a_plain_sources_channel_has_its_videos_and_playlists_tabs_a_page_at_a_time() {
     run(|router| async move {
         let page = get(
             router,
@@ -316,35 +394,40 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
 
         assert!(page.contains("The Channel"), "{page}");
         assert!(page.contains("@thechannel · 2,500 subscribers"), "{page}");
-        assert!(page.contains("PlayChannel") && page.contains("QueueChannel"));
+        assert!(page.contains("PlayChannel"), "{page}");
+        // Its tabs: the source's default Videos and Playlists, open on the first
+        assert!(
+            page.contains("/channels?channelId=chan&source=VideoPagesTube&tab=PLAYLISTS"),
+            "{page}"
+        );
+        assert!(!page.contains("tab=ABOUT"), "no about: {page}");
+        assert!(!page.contains("/channels/search"), "no search: {page}");
         assert!(
             page.contains(
-                "/channels/videos?channelId=chan&source=VideoPagesTube&offset=0&limit=30"
+                "/channels/tab?channelId=chan&source=VideoPagesTube&tab=VIDEOS&offset=0&limit=30"
             ),
             "{page}"
         );
-        assert!(
-            page.contains("/channels/playlists?channelId=chan"),
-            "{page}"
-        );
+        assert!(!page.contains("channel-banners"), "no banner: {page}");
 
         let videos = get(
             router,
             &format!(
-                "/channels/videos?channelId=chan&{}&offset=0&limit=30",
+                "/channels/tab?channelId=chan&{}&tab=VIDEOS&offset=0&limit=30",
                 source_query()
             ),
         )
         .await;
-        assert!(videos.contains("Videos"), "{videos}");
         assert!(videos.contains("Video number 0"), "{videos}");
         assert!(
             !videos.contains("Video number 30"),
             "a page at a time: {videos}"
         );
-        // Each card's thumbnail comes from the server, never from the source
+        // It can't be sorted: no chips
+        assert!(!videos.contains("channel-sorts"), "{videos}");
+        // Each card's wide thumbnail comes from the server, never from the source
         assert!(
-            videos.contains("/files/videos/v0/200x200?source=VideoPagesTube"),
+            videos.contains("/files/videos/v0/200x112?source=VideoPagesTube"),
             "{videos}"
         );
         assert!(!videos.contains("i.example"), "{videos}");
@@ -359,7 +442,7 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
         );
         assert!(
             videos.contains(
-                "/channels/videos?channelId=chan&source=VideoPagesTube&offset=30&limit=30"
+                "/channels/tab?channelId=chan&source=VideoPagesTube&tab=VIDEOS&offset=30&limit=30"
             ),
             "the next page loads once revealed: {videos}"
         );
@@ -368,7 +451,7 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
         let last = get(
             router,
             &format!(
-                "/channels/videos?channelId=chan&{}&offset=120&limit=30",
+                "/channels/tab?channelId=chan&{}&tab=VIDEOS&offset=120&limit=30",
                 source_query()
             ),
         )
@@ -376,14 +459,13 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
         assert!(last.contains("Video number 129"), "{last}");
         assert!(!last.contains("Video number 119"), "{last}");
         assert!(!last.contains("offset=150"), "no more after it: {last}");
-        assert!(
-            !last.contains("\"Videos\""),
-            "later pages join the section: {last}"
-        );
 
         let playlists = get(
             router,
-            &format!("/channels/playlists?channelId=chan&{}", source_query()),
+            &format!(
+                "/channels/tab?channelId=chan&{}&tab=PLAYLISTS",
+                source_query()
+            ),
         )
         .await;
         assert!(playlists.contains("The Playlist"), "{playlists}");
@@ -391,6 +473,360 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
             playlists.contains("/video-playlists?playlistId=pl"),
             "{playlists}"
         );
+
+        // A tab it doesn't have opens the first
+        let live = get(
+            router,
+            &format!("/channels?channelId=chan&{}&tab=LIVE", source_query()),
+        )
+        .await;
+        assert!(live.contains("tab=VIDEOS&offset=0"), "{live}");
+    });
+}
+
+#[test]
+fn a_channels_page_has_its_banner_tabs_about_and_search_and_opens_on_home() {
+    run(|router| async move {
+        let page = get(
+            router,
+            &format!("/channels?channelId=rich&{}", rich_query()),
+        )
+        .await;
+
+        assert!(page.contains("The Rich Channel"), "{page}");
+        assert!(
+            page.contains("@rich · 9,000 subscribers · 70 videos"),
+            "{page}"
+        );
+        assert!(
+            page.contains("/files/channel-banners/rich/1600x264?source=VideoPagesRich"),
+            "{page}"
+        );
+        for tab in ["HOME", "VIDEOS", "SHORTS", "LIVE", "PLAYLISTS", "ABOUT"] {
+            assert!(
+                page.contains(&format!(
+                    "/channels?channelId=rich&source=VideoPagesRich&tab={tab}"
+                )),
+                "{tab}: {page}"
+            );
+        }
+        assert!(
+            page.contains("/channels/search?channelId=rich&source=VideoPagesRich"),
+            "{page}"
+        );
+        // It opens on its first tab, home, and plays its videos
+        assert!(
+            page.contains("/channels/home?channelId=rich&source=VideoPagesRich"),
+            "{page}"
+        );
+
+        let home = get(
+            router,
+            &format!("/channels/home?channelId=rich&{}", rich_query()),
+        )
+        .await;
+        assert!(
+            home.contains("Videos") && home.contains("Rich video 0"),
+            "{home}"
+        );
+        assert!(home.contains("The Rich Playlist"), "{home}");
+
+        let about = get(
+            router,
+            &format!("/channels/about?channelId=rich&{}", rich_query()),
+        )
+        .await;
+        assert!(about.contains("All about it"), "{about}");
+        assert!(about.contains("https://rich.example"), "{about}");
+        assert!(about.contains("https://example.com/rich"), "{about}");
+        assert!(about.contains("Joined January 01, 2020"), "{about}");
+        let views = (0..RICH_VIDEOS).map(|n| n * 10).sum::<usize>();
+        assert!(
+            about.contains(&format!(
+                "{} views",
+                moosicbox_app_native_ui::formatting::format_count(u64::try_from(views).unwrap())
+            )),
+            "{about}"
+        );
+        let opened = get(
+            router,
+            &format!("/channels?channelId=rich&{}&tab=ABOUT", rich_query()),
+        )
+        .await;
+        assert!(
+            opened.contains("/channels/about?channelId=rich"),
+            "{opened}"
+        );
+    });
+}
+
+#[test]
+fn a_tab_and_its_sort_are_a_route_whose_pages_load_as_they_scroll() {
+    run(|router| async move {
+        let page = get(
+            router,
+            &format!(
+                "/channels?channelId=rich&{}&tab=VIDEOS&sort=POPULAR",
+                rich_query()
+            ),
+        )
+        .await;
+        // Play and Shuffle act on the tab as it's sorted
+        assert!(
+            page.contains(r#"\"tab\":\"VIDEOS\",\"sort\":\"POPULAR\""#),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                "/channels/tab?channelId=rich&source=VideoPagesRich&tab=VIDEOS&sort=POPULAR&offset=0&limit=30"
+            ),
+            "{page}"
+        );
+
+        let popular = get(
+            router,
+            &format!(
+                "/channels/tab?channelId=rich&{}&tab=VIDEOS&sort=POPULAR&offset=0&limit=30",
+                rich_query()
+            ),
+        )
+        .await;
+        // The chips, the chosen one standing out
+        for sort in ["LATEST", "POPULAR", "OLDEST"] {
+            assert!(
+                popular.contains(&format!(
+                    "/channels?channelId=rich&source=VideoPagesRich&tab=VIDEOS&sort={sort}"
+                )),
+                "{sort}: {popular}"
+            );
+        }
+        // The most viewed first, Shorts on their own tab
+        let first = popular.find("Rich video 69").unwrap();
+        let second = popular.find("Rich video 68").unwrap();
+        assert!(first < second, "{popular}");
+        assert!(!popular.contains("Rich video 39\""), "a page at a time");
+        assert!(!popular.contains("Short number"), "{popular}");
+        assert!(
+            popular.contains(
+                "/channels/tab?channelId=rich&source=VideoPagesRich&tab=VIDEOS&sort=POPULAR&offset=30&limit=30"
+            ),
+            "{popular}"
+        );
+
+        let next = get(
+            router,
+            &format!(
+                "/channels/tab?channelId=rich&{}&tab=VIDEOS&sort=POPULAR&offset=30&limit=30",
+                rich_query()
+            ),
+        )
+        .await;
+        assert!(next.contains("Rich video 39"), "{next}");
+        assert!(!next.contains("channel-sorts"), "later pages join: {next}");
+
+        let shorts = get(
+            router,
+            &format!(
+                "/channels/tab?channelId=rich&{}&tab=SHORTS&sort=OLDEST",
+                rich_query()
+            ),
+        )
+        .await;
+        assert!(shorts.contains("Short number 0"), "{shorts}");
+        assert!(!shorts.contains("Rich video"), "{shorts}");
+
+        // A tab of playlists can't be sorted: the server says why
+        let mut request = RouteRequest::from_path(
+            &format!(
+                "/channels/tab?channelId=rich&{}&tab=PLAYLISTS&sort=POPULAR",
+                rich_query()
+            ),
+            Default::default(),
+        );
+        request.method = switchy::http::models::Method::Get;
+        assert!(router.navigate(request).await.is_err());
+        for path in [
+            format!("/channels?channelId=rich&{}&tab=POSTS", rich_query()),
+            format!("/channels?channelId=rich&{}&sort=NEWEST", rich_query()),
+            format!("/channels/tab?channelId=rich&{}", rich_query()),
+        ] {
+            let request = RouteRequest::from_path(&path, Default::default());
+            assert!(router.navigate(request).await.is_err(), "{path}");
+        }
+    });
+}
+
+#[test]
+fn a_channel_search_shows_what_it_found_and_marks_itself_in_the_tabs() {
+    run(|router| async move {
+        let request = RouteRequest::from_path(
+            &format!(
+                "/channels/search?channelId=rich&{}&q=video%206&offset=0&limit=5",
+                rich_query()
+            ),
+            Default::default(),
+        );
+        let Content::View(view) = router.navigate(request).await.unwrap().unwrap() else {
+            panic!("not a view");
+        };
+        let results = format!("{:?}", view.primary);
+        assert!(results.contains("Results for"), "{results}");
+        assert!(results.contains("Rich video 6\""), "{results}");
+        assert!(
+            results.contains(
+                "/channels/search?channelId=rich&source=VideoPagesRich&q=video%206&offset=5&limit=5"
+            ),
+            "{results}"
+        );
+        // The tab bar, the search in its box
+        let tabs = format!("{:?}", view.fragments);
+        assert!(tabs.contains("channel-tabs"), "{tabs}");
+        assert!(tabs.contains("video 6"), "{tabs}");
+
+        // A later page is only results
+        let request = RouteRequest::from_path(
+            &format!(
+                "/channels/search?channelId=rich&{}&q=video%206&offset=5&limit=5",
+                rich_query()
+            ),
+            Default::default(),
+        );
+        let Content::View(view) = router.navigate(request).await.unwrap().unwrap() else {
+            panic!("not a view");
+        };
+        assert!(view.fragments.is_empty());
+
+        // Opened as a page
+        let page = get(
+            router,
+            &format!("/channels?channelId=rich&{}&q=video%206", rich_query()),
+        )
+        .await;
+        assert!(
+            page.contains(
+                "/channels/search?channelId=rich&source=VideoPagesRich&q=video%206&offset=0&limit=30"
+            ),
+            "{page}"
+        );
+
+        // A blank search, or a source that can't search, fails
+        for path in [
+            format!("/channels/search?channelId=rich&{}&q=%20", rich_query()),
+            format!("/channels/search?channelId=chan&{}&q=video", source_query()),
+            format!("/channels/search?channelId=rich&{}", rich_query()),
+        ] {
+            let request = RouteRequest::from_path(&path, Default::default());
+            assert!(router.navigate(request).await.is_err(), "{path}");
+        }
+    });
+}
+
+#[test]
+fn a_channels_back_link_returns_to_where_it_was_opened_from() {
+    run(|router| async move {
+        // Opened from a search, as the app records each page it shows
+        moosicbox_app_native::navigation::record("/search?query=rich", "Search - MoosicBox");
+        let page = get(
+            router,
+            &format!("/channels?channelId=rich&{}", rich_query()),
+        )
+        .await;
+        assert!(page.contains("\"/search?query=rich\""), "{page}");
+        moosicbox_app_native::navigation::record(
+            &format!("/channels?channelId=rich&{}", rich_query()),
+            "The Rich Channel - MoosicBox",
+        );
+
+        // Another tab still returns there
+        let videos = get(
+            router,
+            &format!("/channels?channelId=rich&{}&tab=VIDEOS", rich_query()),
+        )
+        .await;
+        assert!(videos.contains("\"/search?query=rich\""), "{videos}");
+        assert!(videos.contains("Search"), "{videos}");
+
+        // Opened from a video's page, it returns there
+        moosicbox_app_native::navigation::record("/videos?videoId=r3", "Rich video 3 - MoosicBox");
+        let again = get(
+            router,
+            &format!("/channels?channelId=rich&{}", rich_query()),
+        )
+        .await;
+        assert!(again.contains("\"/videos?videoId=r3\""), "{again}");
+        assert!(again.contains("Rich video 3"), "{again}");
+    });
+}
+
+#[test]
+fn a_played_channel_tab_keeps_loading_as_its_queue_nears_its_end() {
+    use moosicbox_app_native::channel_queue::{self, ChannelList};
+    use moosicbox_media_models::Playable as _;
+    use moosicbox_session_models::{ApiSession, ApiSessionPlaylist};
+    use moosicbox_video_models::{ChannelSort, ChannelTab};
+
+    run(|_| async move {
+        let list = ChannelList {
+            channel_id: id("rich"),
+            api_source: rich(),
+            tab: ChannelTab::Videos,
+            sort: Some(ChannelSort::Popular),
+            shuffle: false,
+        };
+        // What a play of it queues: its first page, the most viewed first
+        let (first, more) = moosicbox_app_native::videos::fetch_channel_tab_videos(
+            &rich(),
+            &id("rich"),
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            0,
+            channel_queue::CHANNEL_QUEUE_PAGE,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.len(), 50);
+        assert!(more);
+        assert_eq!(first[0].video_id, id("r69"));
+        let session = |items: &[moosicbox_video_models::api::ApiVideo], position: u16| ApiSession {
+            session_id: 501,
+            position: Some(position),
+            playlist: ApiSessionPlaylist {
+                session_playlist_id: 501,
+                items: items.iter().cloned().map(ApiMediaItem::Video).collect(),
+            },
+            ..ApiSession::default()
+        };
+        channel_queue::start(501, list.clone(), 50, first[49].media_ref(), more);
+
+        // Far from the end: nothing, and nothing asked for
+        let requests = video_api_requests(async {
+            assert_eq!(channel_queue::next_videos(&session(&first, 10)).await, None);
+        })
+        .await;
+        assert_eq!(requests, Vec::<String>::new());
+
+        // Near it: the rest of the tab, in order, once
+        let rest = channel_queue::next_videos(&session(&first, 45))
+            .await
+            .unwrap();
+        assert_eq!(rest.len(), RICH_VIDEOS - 50);
+        assert_eq!(rest[0].video_id, id("r19"));
+        assert_eq!(rest.last().unwrap().video_id, id("r0"));
+        let all = [first.clone(), rest].concat();
+        // The tab has no more: it's no longer followed
+        assert_eq!(channel_queue::followed(501), None);
+        assert_eq!(channel_queue::next_videos(&session(&all, 69)).await, None);
+
+        // A queue the user changed isn't extended
+        channel_queue::start(502, list, 50, first[49].media_ref(), true);
+        let mut changed = first.clone();
+        changed.push(moosicbox_video_models::api::ApiVideo::from(video(1)));
+        let changed_session = ApiSession {
+            session_id: 502,
+            ..session(&changed, 49)
+        };
+        assert_eq!(channel_queue::next_videos(&changed_session).await, None);
+        assert_eq!(channel_queue::followed(502), None);
     });
 }
 
@@ -635,15 +1071,17 @@ fn autoplay_queues_a_related_video_once_when_the_queue_is_ending_on_a_video() {
 }
 
 #[test]
-fn a_channel_without_playlists_shows_no_playlists_section() {
+fn a_channel_the_source_doesnt_know_has_nothing_on_its_tabs() {
     run(|router| async move {
-        // A channel the source doesn't know has no videos and no playlists
         let playlists = get(
             router,
-            &format!("/channels/playlists?channelId=nobody&{}", source_query()),
+            &format!(
+                "/channels/tab?channelId=nobody&{}&tab=PLAYLISTS",
+                source_query()
+            ),
         )
         .await;
-        assert!(!playlists.contains("Playlists"), "{playlists}");
+        assert!(playlists.contains("No playlists here."), "{playlists}");
     });
 }
 
@@ -792,10 +1230,18 @@ fn the_actions_fetch_videos_in_order_and_whole_playlists() {
         assert_eq!(playlist.len(), VIDEOS);
         assert_eq!(playlist[0].video_id, id(&format!("v{}", VIDEOS - 1)));
 
-        let channel = moosicbox_app_native::videos::fetch_channel_videos(&source, &id("chan"))
-            .await
-            .unwrap();
+        let (channel, more) = moosicbox_app_native::videos::fetch_channel_tab_videos(
+            &source,
+            &id("chan"),
+            moosicbox_video_models::ChannelTab::Videos,
+            None,
+            0,
+            100,
+        )
+        .await
+        .unwrap();
         assert_eq!(channel.len(), 100, "the channel's latest page");
+        assert!(more);
 
         assert!(
             moosicbox_app_native::videos::fetch_videos(&source, &[id("missing")])

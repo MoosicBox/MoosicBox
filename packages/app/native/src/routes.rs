@@ -213,7 +213,13 @@ pub async fn answer<T: Into<Content>, F: Future<Output = Result<T, RouteError>>>
 ) -> Result<Content, RouteError> {
     let retry = matches!(req.method, Method::Get).then(|| request_url(&req));
     crate::sync_server_context(&STATE).await;
-    let result = route(req).await;
+    let result = route(req).await.map(Into::into);
+    // A page (a titled view) is where the next page was opened from
+    if let (Some(url), Ok(Content::View(view))) = (&retry, &result)
+        && let Some(title) = &view.title
+    {
+        crate::navigation::record(url, title);
+    }
     let unavailable = match &result {
         Err(RouteError::BackendUnavailable(status)) => Some(status.clone()),
         // Reconnecting can let a request through before the server is back

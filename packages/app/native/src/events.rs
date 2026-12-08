@@ -312,8 +312,9 @@ async fn handle_session_update(state: &State, update: &ApiUpdateSession, session
 
 /// Follows the session's current item, once it's shown: a video playing
 /// without its chapters gets them (the player then names the chapter it's
-/// in), and a video ending the queue gets a related video after it when
-/// that's turned on ([`crate::autoplay`]).
+/// in), a queue playing a channel's tab gets its next videos as it nears
+/// its end ([`crate::channel_queue`]), and a video ending the queue gets a
+/// related video after it when that's turned on ([`crate::autoplay`]).
 fn follow_current_item(session: &ApiSession) {
     let session = session.clone();
     switchy_async::runtime::Handle::current().spawn_with_name(
@@ -328,6 +329,7 @@ fn follow_current_item(session: &ApiSession) {
             {
                 show_progress().await;
             }
+            crate::channel_queue::follow(&session).await;
             crate::autoplay::follow(&session).await;
         },
     );

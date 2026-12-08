@@ -19,6 +19,7 @@ use moosicbox_library_models::HiddenKind;
 use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable};
 use moosicbox_music_models::api::{ApiAlbum, ApiArtist, ApiTrack};
 use moosicbox_session_models::{PlaybackTarget, UpdateSession, UpdateSessionPlaylist};
+use moosicbox_video_models::ChannelTab;
 use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
 use switchy::random::seq::SliceRandom as _;
 
@@ -853,28 +854,52 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
                     channel_id,
                     api_source,
                     shuffle,
+                    tab,
+                    sort,
                 } => {
-                    let mut items = crate::videos::items(
-                        crate::videos::fetch_channel_videos(api_source, channel_id)
-                            .await
-                            .map_err(route_error)?,
-                    );
-                    if *shuffle {
-                        items.shuffle(&mut switchy::random::rng());
+                    let list = crate::channel_queue::ChannelList {
+                        channel_id: channel_id.clone(),
+                        api_source: api_source.clone(),
+                        tab: tab.unwrap_or(ChannelTab::Videos),
+                        sort: *sort,
+                        shuffle: *shuffle,
+                    };
+                    let (videos, has_more) = crate::videos::fetch_channel_tab_videos(
+                        api_source,
+                        channel_id,
+                        list.tab,
+                        list.sort,
+                        0,
+                        crate::channel_queue::CHANNEL_QUEUE_PAGE,
+                    )
+                    .await
+                    .map_err(route_error)?;
+                    let videos = crate::channel_queue::arranged(&list, videos);
+                    let loaded = u32::try_from(videos.len()).unwrap_or(u32::MAX);
+                    let last_video = videos.last().map(Playable::media_ref);
+                    let session_id = session.session_id;
+                    play_items(base, session, crate::videos::items(videos), 0, 0.0).await?;
+                    if let Some(last_video) = last_video {
+                        crate::channel_queue::start(session_id, list, loaded, last_video, has_more);
                     }
-                    play_items(base, session, items, 0, 0.0).await
+                    Ok(())
                 }
                 Action::QueueChannel {
                     channel_id,
                     api_source,
                     next,
                 } => {
-                    let items = crate::videos::items(
-                        crate::videos::fetch_channel_videos(api_source, channel_id)
-                            .await
-                            .map_err(route_error)?,
-                    );
-                    queue_items(base, session, items, *next).await
+                    let (videos, _) = crate::videos::fetch_channel_tab_videos(
+                        api_source,
+                        channel_id,
+                        ChannelTab::Videos,
+                        None,
+                        0,
+                        crate::channel_queue::CHANNEL_QUEUE_PAGE,
+                    )
+                    .await
+                    .map_err(route_error)?;
+                    queue_items(base, session, crate::videos::items(videos), *next).await
                 }
                 Action::PlayVideoPlaylist {
                     playlist_id,

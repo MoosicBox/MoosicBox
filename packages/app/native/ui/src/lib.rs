@@ -51,7 +51,9 @@ use hyperchad::{
 use moosicbox_media_models::{ApiMediaItem, Playable as _};
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession, RepeatMode};
-use moosicbox_video_models::{ChannelRef, Chapter, Thumbnail, api::ApiVideo};
+use moosicbox_video_models::{
+    ChannelRef, ChannelSort, ChannelTab, Chapter, Thumbnail, api::ApiVideo,
+};
 use play_queue::play_queue;
 use playback_quality::PLAYBACK_QUALITY_ID;
 use search::search;
@@ -266,8 +268,10 @@ pub enum Action {
         /// Whether to queue them right after the current item.
         next: bool,
     },
-    /// Replaces the queue with a channel's latest videos, shuffled when
-    /// `shuffle`, and plays them.
+    /// Replaces the queue with the videos of a channel's `tab` sorted as
+    /// `sort` says (its latest videos without a tab), shuffled when
+    /// `shuffle`, and plays them. The queue keeps loading the tab's next
+    /// videos as it nears its end.
     PlayChannel {
         /// The channel's ID.
         channel_id: Id,
@@ -275,6 +279,12 @@ pub enum Action {
         api_source: ApiSource,
         /// Whether to shuffle the videos.
         shuffle: bool,
+        /// The tab whose videos play (its videos when `None`).
+        #[serde(default)]
+        tab: Option<ChannelTab>,
+        /// How the tab is sorted (its own order when `None`).
+        #[serde(default)]
+        sort: Option<ChannelSort>,
     },
     /// Adds a channel's latest videos to the queue, right after the current
     /// item when `next`.

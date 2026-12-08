@@ -37,12 +37,14 @@ use moosicbox_music_models::ApiSource;
 pub mod actions;
 pub mod autoplay;
 mod backups;
+pub mod channel_queue;
 mod devices;
 mod downloads;
 mod events;
 mod hidden;
 pub mod host;
 mod lyrics;
+pub mod navigation;
 mod new_releases;
 mod playlists;
 mod queue;
@@ -286,11 +288,17 @@ impl AppRoutes for Router {
         .with_route_result("/channels", |req| async move {
             routes::answer(req, videos::channel_route).await
         })
-        .with_route_result("/channels/videos", |req| async move {
-            routes::answer(req, videos::channel_videos_route).await
+        .with_route_result("/channels/tab", |req| async move {
+            routes::answer(req, videos::channel_tab_route).await
         })
-        .with_route_result("/channels/playlists", |req| async move {
-            routes::answer(req, videos::channel_playlists_route).await
+        .with_route_result("/channels/home", |req| async move {
+            routes::answer(req, videos::channel_home_route).await
+        })
+        .with_route_result("/channels/about", |req| async move {
+            routes::answer(req, videos::channel_about_route).await
+        })
+        .with_route_result("/channels/search", |req| async move {
+            routes::answer(req, videos::channel_search_route).await
         })
         .with_route_result("/video-playlists", |req| async move {
             routes::answer(req, videos::video_playlist_route).await
