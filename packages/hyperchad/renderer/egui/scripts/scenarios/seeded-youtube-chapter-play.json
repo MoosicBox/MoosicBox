@@ -23,7 +23,7 @@
       {"op": "click", "selector": {"tag": "anchor", "href": "/videos?videoId=WhWc3b3KhnY&source=Youtube", "nth": 0}},
       {"op": "assert", "expect": {"route": "/videos"}},
       {"op": "assert", "expect": {"selector": {"id": "video-chapters"}, "text_matches": "(?s).*User Interface.*"}},
-      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "video-chapters"}}, "ticks": 20, "settle_frames": 2},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "video-chapters"}}, "ticks": 8, "settle_frames": 2},
       {"op": "click", "selector": {"tag": "td", "text": "User Interface", "inside": {"id": "video-chapters"}}},
       {"op": "assert", "expect": {"selector": {"id": "player-current-chapter"}, "text_matches": "(?s).*User Interface.*"}},
       {"op": "click", "selector": {"id": "player-play-button"}},

@@ -405,14 +405,14 @@
     "seeded-ime-search": {
       "captures": {
         "preedit": {
-          "sha256": "37cb15cf06611da94d851688bb35bf22a5fc96b3bd8f5d534964b7079cc4f1d1",
+          "sha256": "a2be187d7b66db359bc965f9123e2499703e0544e8e89c655ec179d8d218902d",
           "size": [
             1000,
             600
           ]
         },
         "results": {
-          "sha256": "1d05a65cbb8f8264b5b1467ce1efc6cac4015b3ca66c7389fb18857b4c4f0812",
+          "sha256": "e43841c56ac5bd7cc5d11a2bd00e5f6a165f32855e700884b8774e0712eec1f4",
           "size": [
             1000,
             600
@@ -522,7 +522,7 @@
     "seeded-search": {
       "captures": {
         "search-open": {
-          "sha256": "3ab79d681aa693e67829d06de5e04572903fd860a81c7af7f2dda33640345ed6",
+          "sha256": "b8765ede5b92361c0312b1f27705c4e5fbbc2793b9416fff31a654fec47490c8",
           "size": [
             1000,
             600
@@ -534,7 +534,7 @@
     "seeded-search-as-you-type": {
       "captures": {
         "results": {
-          "sha256": "0cef9a0cd3b3f80d0fd92d7eab667f15878fcd645b50af2ef33b12243f795154",
+          "sha256": "b38f0b424bf7b2277f3a8e0d32e6df33a3028e8fb7a01c8a28019fbe86984c25",
           "size": [
             1000,
             600
@@ -570,7 +570,7 @@
     "seeded-shortcuts": {
       "captures": {
         "search": {
-          "sha256": "37c95678ceddb7ab361ee6eae9b002c0fda139b4e3374ad72534c271bf67debb",
+          "sha256": "5ca1070112261ed5fd73a3edde693f810947461d69d118e8bd64235211f775c2",
           "size": [
             1000,
             600
@@ -748,14 +748,14 @@
           ]
         },
         "player-chapter": {
-          "sha256": "a3928eacceec249b55ac0a4819ec65ae02f79ffee3c94a2d71479daf305e1d02",
+          "sha256": "6748fc25c60cfcc08b6b97021a2e46e8d6a88835f61f81bf1bb7c91fc544ad1a",
           "size": [
             1000,
             600
           ]
         },
         "queue": {
-          "sha256": "20def0364245aa0e23e5d7c499270eb9449b488808d7802f8dea3f8317c0c060",
+          "sha256": "a399974bcc8c55639a55eecf0be1be411761521b90515de01999becfcf73f80f",
           "size": [
             1000,
             600
@@ -767,28 +767,28 @@
     "seeded-youtube-download": {
       "captures": {
         "downloaded": {
-          "sha256": "e7af9d92f406721f6cc895ec647b56f6ea3e5ff948fc2c854f1f5a85f791d2ab",
+          "sha256": "2cc51b893551f356ba05ab8a9470f296737314845e07fa5a2d35ffb41e5b31ba",
           "size": [
             1000,
             600
           ]
         },
         "downloads": {
-          "sha256": "191e1f404c597aaff32eb0d2a873fcf9af6fbf66e9ae31d445118b324029d4e5",
+          "sha256": "38e756f13fa1568a86fb578ed65776b785b8f9b0f942f0e69ddfca0b348afd9b",
           "size": [
             1000,
             600
           ]
         },
         "failed": {
-          "sha256": "4c906cf365e05d223658b46b3334cba1d814585cad7f733e7057816f37f5d304",
+          "sha256": "72687869d868ac668ecb36d3e54045b22cfb527cca297cd3d082f1f5b10b4e54",
           "size": [
             1000,
             600
           ]
         },
         "rows": {
-          "sha256": "e5388851cd5acfb04d58f5821085928d748a330355b69987e7d7cafe9f34dab6",
+          "sha256": "95401d18a9166b1333b8bdbe887d09744c1988715afa4fcbb227899e9fe443f8",
           "size": [
             1000,
             600
@@ -893,14 +893,14 @@
           ]
         },
         "signed-out": {
-          "sha256": "db1c9c8ba6993e2a27f006ac09ddb94a392e2f5fe1c18594245a0394e57e32a8",
+          "sha256": "c4456cb7ac16f4d853c9f0191b4ba906513a8925789782457d6a19c9f450f310",
           "size": [
             1000,
             600
           ]
         },
         "youtube-yt-dlp": {
-          "sha256": "0d564532a6af63dc0b94aa7e1be98ee961c90f143ed7c458c936d0d7d835d2cb",
+          "sha256": "1a797261dbc799c71a7e124e9ea7fa3810f972288978b2425be616b629ff2fb6",
           "size": [
             1000,
             600
@@ -912,28 +912,28 @@
     "seeded-youtube-video-page": {
       "captures": {
         "chapters": {
-          "sha256": "a7ae90bb85216a5137e6a63139c0b25bc67bcf621b46677eda7ba4348330df16",
+          "sha256": "f546e5cff5d9b425813a3e9fe1b583de5a04986c95cd21f8a349ec89ec284804",
           "size": [
             1000,
             600
           ]
         },
         "description-expanded": {
-          "sha256": "ea6070413b14b66634e61fee97394d1aea1808d3f4a599c6027fc039a49a6ac9",
+          "sha256": "ab86871dbb289a8e67e97faec7804ce7ac37259950080b7ac8228fd2ab8f1aa0",
           "size": [
             1000,
             600
           ]
         },
         "related": {
-          "sha256": "e813a431bd1716d69ee0b1a296e0ee3eaf610a067d690f5dbed0c0efa71b48d0",
+          "sha256": "e1196c8a8f8d455802bdf6683d44171a38a6ae925403b0d15faec92b56d01848",
           "size": [
             1000,
             600
           ]
         },
         "video-page": {
-          "sha256": "f2822edf38e4fd3ea0506d24f69c7d5fb03cf4cae5795ac0e45d661031933402",
+          "sha256": "a3bcc47e1b5783f7064500e0ada356c72de4cdaa9d86fdbf3ecd1d13caddd3d1",
           "size": [
             1000,
             600
