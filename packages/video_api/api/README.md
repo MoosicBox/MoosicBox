@@ -7,8 +7,13 @@ profile's `MediaApis`.
 ## Endpoints
 
 - `GET /video?videoId=&apiSource=`: a video (`ApiVideo`)
-- `GET /videos?apiSource=[&videoIds=a,b]&offset=&limit=`: the source's library
-  videos, or the videos with those ids
+- `GET /video/page?videoId=&apiSource=`: what a video's page shows
+  (`ApiVideoPage`: the video with its chapters, its channel's subscriber
+  count, and related videos)
+- `GET /videos?apiSource=&offset=&limit=`: the source's library videos
+- `GET /videos?apiSource=&videoIds=a,b`: a batch lookup any source answers:
+  the videos it has, in the ids' order (all of them unless `offset`/`limit`
+  say otherwise)
 - `POST /video`, `DELETE /video` (`videoId`, `apiSource`): add to or remove
   from the source's library (204)
 - `GET /channel?channelId=&apiSource=`, `GET /channels?apiSource=`,
@@ -21,7 +26,8 @@ profile's `MediaApis`.
 
 Pages default to `offset=0`, `limit=100`. A missing item, or a source without
 a video API, is a 404; an unknown source, an invalid id, or a library request
-to a source that keeps none is a 400; a source needing sign-in is a 401.
+to a source that keeps none (`GET /videos` without `videoIds` included) is a
+400; a source needing sign-in is a 401.
 
 ## Installation
 

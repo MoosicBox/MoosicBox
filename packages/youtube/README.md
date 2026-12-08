@@ -171,7 +171,9 @@ let client = InnerTubeClient::builder()
     .visitor_store(Arc::new(LibraryVisitorDataStore::new(db.clone())))
     .build()?;
 
-// The first 20 videos for "blender", fetching continuation pages as needed
+// The first 20 videos for "blender", fetching continuation pages as needed.
+// The list's cursor is kept for 10 minutes: asking for the next 20 later
+// continues from the last token instead of starting over.
 let page = client.search_paged("blender", SearchFilter::Videos, 0, 20).await?;
 for item in page.items() {
     println!("{}", item.id());

@@ -15,6 +15,14 @@ every size the source offers it (by default by looking the item up), for
 the server to serve resized. `CachedVideoApi` answers it from what it has
 listed, looked up, or found in a search.
 
+`lookup_videos(ids)` looks several videos up at once (the ones the source
+has, in the ids' order); by default each is looked up with `video`, all at
+the same time, and a source that knows its videos already, or can answer
+several in one request, overrides it. `video_page(id)` is what a video's page
+shows (`VideoPage`: the video with its chapters, its channel's subscriber
+count, and related videos); by default it is the video alone, with the
+chapters its description lists.
+
 Sources are registered per profile in `moosicbox_media_api`'s `MediaApis`,
 which also dispatches stream resolution by media kind.
 
