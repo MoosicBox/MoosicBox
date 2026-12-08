@@ -4194,9 +4194,10 @@ channel name (e.g. "TopX English • 6.5B views • 5 seconds ago …").
       `moosicbox_opus`, `hyperchad_transformer`, `moosicbox_youtube`
       (`--all-features`, in `nix develop`). Tests: `moosicbox_app_native`
       125 (lib 79, `video_pages` 25, `youtube_settings` 21),
-      `moosicbox_app_native_ui` 326 (lib 320, `egui_layout` 4; the
+      `moosicbox_app_native_ui` 325 (lib 321, `egui_layout` 4; the
       play queue and downloads snapshots re-blessed for the player bar and
-      the task card), `moosicbox_app_ws` 22, `moosicbox_opus` 112,
+      the task card), `moosicbox_app_ws` 24 (lib 22, doc 2),
+      `moosicbox_opus` 112,
       `hyperchad_transformer` 538 + 9, `hyperchad_renderer_egui` 295,
       `moosicbox_youtube --all-features` (in `nix develop`, every test
       binary), `test_visual_suite.py` 29.
@@ -4211,7 +4212,16 @@ channel name (e.g. "TopX English • 6.5B views • 5 seconds ago …").
       `seeded-ime-search`, `seeded-now-playing-scroll`, `seeded-play-album`,
       `seeded-play-from-grid`, `seeded-queue-reorder`, `seeded-shortcuts`,
       `seeded-track-menu`, `seeded-volume-drag` (diffs reviewed: only the
-      player bar's controls moved).
+      player bar's controls moved). Verification re-run (after the fixes
+      below): all 15 `seeded-youtube-*` pass (`verify-p23`), and with the
+      fixes `seeded-downloads`, `seeded-youtube-downloaded`,
+      `seeded-youtube-video-page` and the ten player-bar scenarios pass
+      (`verify-p23-b`, `verify-p23-c`; `seeded-volume-drag` again failed its
+      drag assertion once and passed alone in `verify-p23-vol`);
+      `seeded-youtube-chapter-play` (`player-chapter`, `queue`: the title
+      cut with "…") and `seeded-youtube-download` (`downloads`: each path
+      on one line inside its card) re-blessed after review. Live smoke
+      re-run: 6 of 6 pass against the real YouTube.
 - [ ] Manual (user): the same flow on their machine
       Not done by the agent: it needs the user's machine and account.
 
@@ -4275,10 +4285,42 @@ Coverage of the real flow found these, fixed here:
   while search lists it as "Spring", so its toast and page say the former
   and Library → Videos the latter.
 
+Found and fixed in the phase's verification:
+
+- **A server closing the WebSocket took the app's connection down for
+  good.** Handling messages where they're read (for their order) moved the
+  close frame's `unimplemented!()` into the connection's own task, so a
+  server that closed cleanly (a restart) panicked it and the app never
+  reconnected. A close frame (and a raw frame) is now handed on as nothing;
+  the stream ends and the client connects again
+  (`packages/app/tauri/ws/src/lib.rs` `message_handler`; tests
+  `test_message_handler_close_returns_ok_without_sending`,
+  `test_a_server_closing_the_connection_is_reconnected_to`, which panics
+  without the fix).
+- **The player bar's long title is cut with an ellipsis**: its title and
+  subtitle are each one line that ends in "…" when cut, and the text
+  column clips (`overflow-x=hidden`) so it takes the room beside the
+  artwork and no more; without that its minimum width was the whole title,
+  as in CSS, so nothing was cut with an ellipsis and the artwork's box was
+  squeezed (`ui/src/lib.rs` `one_line`, `media::inline_link`; tests
+  `whats_playing_keeps_its_room_and_no_more`,
+  `an_inline_link_is_its_text_in_the_line_linked_when_it_can_be`). The
+  "Playing from: …" line stays a row clipped by the item: a block of text
+  and a link only gets line boxes while it doesn't clip
+  (`inline_formatting::block_of_inline_content`), so it can't ellipsize
+  without that changing.
+- **The Downloads card's path stays on the card**: one line, cut with "…"
+  at the card's edge, its column taking the card's room and no more
+  (`ui/src/downloads.rs` `download_task`; the `egui_layout` downloads
+  snapshot's fixture is now a long server path). Wrapping it instead would
+  make the card's height depend on where the server keeps its files, which
+  differs per machine and run.
+- `DownloadTracker::state_of`'s doc had slid onto `track` and it carried a
+  redundant `#[must_use]` on an `Option`.
+
 Not fixed (not this phase's): a library video's page shows a placeholder
-avatar for its channel (the library copy keeps no channel thumbnail);
-the Downloads card's path runs past the card's edge (no wrapping); and the
-player bar's clipped title is cut without an ellipsis. Android (AGENTS.md):
+avatar for its channel (the library copy keeps no channel thumbnail).
+Android (AGENTS.md):
 built and installed on the headless emulator (`android.sh
 start/install/launch`); the home page and the idle player bar render as
 before. Something playing (the 320 px item) wasn't reachable there: the
