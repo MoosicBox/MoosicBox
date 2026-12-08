@@ -10,7 +10,7 @@ use switchy_async::time::timeout;
 use switchy_p2p::{ConnectionEvent, Missed, Observed, RouteKind, SecretKey, TransportLimits};
 
 use crate::link::{Link, LinkEvent};
-use crate::link_tests::{Host, PROTOCOL, connect, round_trip};
+use crate::link_tests::{Host, PROTOCOL, connect, round_trip, until};
 use crate::observe::{ConnectorEvent, DecisionOutcome, Security, SwitchReason};
 use crate::policy::RoutePolicy;
 use crate::test_backend::{Clock, FakeNet, RouteSpec};
@@ -93,6 +93,15 @@ async fn a_connect_records_each_backend_dialed_failed_and_skipped() {
     let addr = b.connector.addr();
     let (link, accepted) = connect(&a, &b).await;
     round_trip(&link, &accepted, b"hello").await;
+    // The connect finishes with the first channel up: the broken dial, in a
+    // task of its own, may end after it. Wait for its event itself (a
+    // dial's failure is counted before its event is stored).
+    until(Duration::from_secs(5), || {
+        events(&a.connector.observer().history())
+            .iter()
+            .any(|event| matches!(event, ConnectorEvent::DialFailed { backend, .. } if backend == "broken"))
+    })
+    .await;
 
     let history = events(&a.connector.observer().history());
     let attempt = match history.first() {
@@ -164,15 +173,22 @@ async fn a_connect_records_each_backend_dialed_failed_and_skipped() {
         )),
         "{of_attempt:#?}"
     );
-    assert_eq!(
-        of_attempt.last(),
-        Some(&ConnectorEvent::ConnectFinished {
-            attempt,
-            redial: None,
-            link: Some(link.stable_id()),
-            error: None,
-            elapsed: Duration::ZERO,
-        })
+    // The connect's end, after the dial that made it (other dials may end
+    // later).
+    let finished = ConnectorEvent::ConnectFinished {
+        attempt,
+        redial: None,
+        link: Some(link.stable_id()),
+        error: None,
+        elapsed: Duration::ZERO,
+    };
+    let connected = of_attempt
+        .iter()
+        .position(|event| matches!(event, ConnectorEvent::DialConnected { .. }));
+    let finished_at = of_attempt.iter().position(|event| *event == finished);
+    assert!(
+        connected.is_some() && finished_at > connected,
+        "{of_attempt:#?}"
     );
     let opened = ConnectorEvent::LinkOpened {
         link: link.stable_id(),
@@ -790,8 +806,15 @@ async fn a_redial_cancelled_by_its_link_closing_is_recorded() {
         .expect("the redial started");
     link.close(0, b"done");
     // The aborted redial's future is dropped as the runtime gets to it.
+    // Wait for its events themselves: a redial's are counted as they happen
+    // and stored when it ends.
     crate::link_tests::until(Duration::from_secs(5), || {
-        a.connector.counters().redials_failed == 1
+        events(&a.connector.observer().history()).iter().any(|event| {
+            matches!(
+                event,
+                ConnectorEvent::ConnectFinished { attempt, redial: Some(_), .. } if *attempt == redial
+            )
+        })
     })
     .await;
     let history = events(&a.connector.observer().history());
