@@ -3414,6 +3414,42 @@ The debug `moosicbox_server` with a fresh HOME against the real YouTube
   actions are covered by the UI and route tests and the live server check
   above.
 
+### Phase 19 verification fixes
+
+An adversarial pass over the phase found and fixed:
+
+- **Played videos lost their artwork.** `ActionVideos::of` dropped every
+  thumbnail, and `Playable::artwork` is `None` for a video without one, so
+  a video played or queued from a page showed no artwork in the queue, the
+  player bar, now playing, or the OS media session. A carried video now
+  keeps its best thumbnail's size without its URL (it only says there is
+  artwork; the server serves it by id, and no source URL reaches the
+  markup). PROOF: `ActionVideos::of` (`packages/app/native/ui/src/lib.rs`,
+  test `carried_videos_keep_their_artwork`), and
+  `play_actions_carry_their_videos_and_ask_the_server_nothing`
+  (`packages/app/native/tests/video_pages.rs`) now checks each carried
+  video's artwork.
+- **Approximate dates shown as exact, moving daily.** With list items dated
+  from their relative words, channel cards and playlist rows printed
+  "November 25, 2026" for "Streamed 12 days ago": a date that looks exact
+  but isn't, and that changes every day (the `seeded-youtube-playlist`
+  capture no longer matched its baseline, contrary to the phase's "no
+  rendered output changed"). Rows and cards now show the source's own words
+  when that is all it said, and the date only when exact.
+  PROOF: `media::video_published` (`packages/app/native/ui/src/media.rs`,
+  test `a_video_shows_its_sources_publish_words_else_its_date`), used by
+  `channels::video_card` (test `videos_are_cards_that_play_them`) and
+  `video_playlists` rows; the `seeded-youtube-playlist` baseline re-blessed
+  (it shows "Streamed 12 days ago"); `run-visual-suite 'seeded-youtube-*'
+  seeded-queue seeded-now-playing seeded-search seeded-downloads` all pass
+  (`seeded-youtube-phone-sign-in` once after a seeding flake).
+- Re-checked live against the real YouTube with a fresh server: the video
+  page (0.75 s, 8 chapters, 8,002 likes, 18 tags, the avatar, 20 related;
+  a missing or invalid id is 404), the batch lookup of 44 searched videos
+  (4 ms, no YouTube request; 2 unlisted ids 0.22 s, a missing one left
+  out), and the Blender uploads in windows of 30 (offset 0 again 3.8 ms,
+  120 distinct videos over offsets 0–90).
+
 ## Phase 20: Video Page and Click Behavior 🔴 **NOT STARTED**
 
 - [ ] `/videos` native route and UI page per B2
