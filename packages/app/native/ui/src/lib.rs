@@ -50,6 +50,7 @@ use hyperchad::{
 use moosicbox_media_models::{ApiMediaItem, Playable as _};
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession, RepeatMode};
+use moosicbox_video_models::{ChannelRef, Chapter, api::ApiVideo};
 use play_queue::play_queue;
 use playback_quality::PLAYBACK_QUALITY_ID;
 use search::search;
@@ -245,17 +246,13 @@ pub enum Action {
     },
     /// Plays a list of videos.
     PlayVideos {
-        /// The videos' identifiers.
-        video_ids: Vec<Id>,
-        /// The source of the videos.
-        api_source: ApiSource,
+        /// The videos.
+        videos: ActionVideos,
     },
     /// Adds videos to the queue, right after the current item when `next`.
     QueueVideos {
-        /// The videos' identifiers.
-        video_ids: Vec<Id>,
-        /// The source of the videos.
-        api_source: ApiSource,
+        /// The videos.
+        videos: ActionVideos,
         /// Whether to queue them right after the current item.
         next: bool,
     },
@@ -376,6 +373,79 @@ pub enum Action {
     ToggleShuffle,
     /// Cycles how the session repeats: off, all, one.
     CycleRepeat,
+}
+
+/// The videos a play or queue action acts on.
+///
+/// A page that shows a video has it already, so its actions carry it
+/// ([`ActionVideos::Videos`]) and playing it asks the server nothing more:
+/// the stream is resolved when it plays. Only an action that knows nothing
+/// but ids ([`ActionVideos::Ids`]) looks them up, all in one request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ActionVideos {
+    /// The videos themselves, as the queue keeps them (see
+    /// [`ActionVideos::of`]).
+    Videos {
+        /// The videos.
+        videos: Vec<ApiVideo>,
+    },
+    /// The ids of videos of one source.
+    Ids {
+        /// The videos' ids.
+        video_ids: Vec<Id>,
+        /// Their source.
+        api_source: ApiSource,
+    },
+}
+
+impl ActionVideos {
+    /// `videos` as an action carries them: without what playing and the
+    /// queue don't use, which would make every action on a page of videos
+    /// long. That's their descriptions and tags, and their (and their
+    /// channels') image URLs: the server serves every image by the item's
+    /// id, and the app never loads a source's images itself.
+    #[must_use]
+    pub fn of<'a>(videos: impl IntoIterator<Item = &'a ApiVideo>) -> Self {
+        Self::Videos {
+            videos: videos
+                .into_iter()
+                .map(|video| ApiVideo {
+                    description: None,
+                    keywords: vec![],
+                    thumbnails: vec![],
+                    channel: video.channel.as_ref().map(|channel| ChannelRef {
+                        thumbnails: vec![],
+                        ..channel.clone()
+                    }),
+                    chapters: video
+                        .chapters
+                        .iter()
+                        .map(|chapter| Chapter {
+                            thumbnails: vec![],
+                            ..chapter.clone()
+                        })
+                        .collect(),
+                    ..video.clone()
+                })
+                .collect(),
+        }
+    }
+
+    /// The videos with `video_ids` on `api_source`, to look up.
+    #[must_use]
+    pub const fn ids(video_ids: Vec<Id>, api_source: ApiSource) -> Self {
+        Self::Ids {
+            video_ids,
+            api_source,
+        }
+    }
+}
+
+impl From<&ApiVideo> for ActionVideos {
+    fn from(video: &ApiVideo) -> Self {
+        Self::of([video])
+    }
 }
 
 impl IntoActionEffect for Action {
@@ -2029,6 +2099,89 @@ pub fn modal(id: &str, header: &Containers, content: &Containers) -> Containers 
 
 #[cfg(test)]
 mod tests {
+    /// What play and queue actions carry.
+    mod action_videos {
+        use moosicbox_music_models::{ApiSource, id::Id};
+        use moosicbox_video_models::{ChannelRef, Chapter, Thumbnail, api::ApiVideo};
+        use pretty_assertions::assert_eq;
+
+        use crate::{Action, ActionVideos};
+
+        fn video() -> ApiVideo {
+            ApiVideo {
+                video_id: Id::String("v1".into()),
+                title: "A video".into(),
+                duration: 90.0,
+                channel: Some(
+                    ChannelRef::new("UC1", "A channel")
+                        .with_thumbnails(vec![Thumbnail::new("https://yt3/avatar")]),
+                ),
+                description: Some("A long description".into()),
+                thumbnails: vec![Thumbnail::new("https://i/thumb.jpg")],
+                keywords: vec!["tag".into()],
+                chapters: vec![Chapter {
+                    title: "Intro".into(),
+                    start: 0.0,
+                    thumbnails: vec![Thumbnail::new("https://i/chapter.jpg")],
+                }],
+                view_count: Some(3),
+                ..ApiVideo::default()
+            }
+        }
+
+        #[test]
+        fn play_actions_carry_videos_without_what_playing_doesnt_use() {
+            let action = Action::PlayVideos {
+                videos: (&video()).into(),
+            };
+            let json = action.to_string();
+            for unused in ["long description", "tag", "https://"] {
+                assert!(!json.contains(unused), "{unused}: {json}");
+            }
+            let Action::PlayVideos {
+                videos: ActionVideos::Videos { videos },
+            } = Action::try_from(json.as_str()).unwrap()
+            else {
+                panic!("not a play action: {json}");
+            };
+            assert_eq!(
+                videos,
+                vec![ApiVideo {
+                    channel: Some(ChannelRef::new("UC1", "A channel")),
+                    description: None,
+                    thumbnails: vec![],
+                    keywords: vec![],
+                    chapters: vec![Chapter::new("Intro", 0.0)],
+                    ..video()
+                }]
+            );
+        }
+
+        #[test]
+        fn queue_actions_can_carry_only_ids() {
+            let source = ApiSource::library();
+            let action = Action::QueueVideos {
+                videos: ActionVideos::ids(vec![Id::Number(4), Id::Number(2)], source.clone()),
+                next: true,
+            };
+            let json = action.to_string();
+            assert!(json.contains("\"kind\":\"IDS\""), "{json}");
+            let Action::QueueVideos {
+                videos:
+                    ActionVideos::Ids {
+                        video_ids,
+                        api_source,
+                    },
+                next: true,
+            } = Action::try_from(json.as_str()).unwrap()
+            else {
+                panic!("not a queue action: {json}");
+            };
+            assert_eq!(video_ids, [Id::Number(4), Id::Number(2)]);
+            assert_eq!(api_source, source);
+        }
+    }
+
     #[test]
     fn presentation_tokens_are_explicit_and_keep_desktop_defaults() {
         assert_eq!(super::FOOTER_HEIGHT, 148);

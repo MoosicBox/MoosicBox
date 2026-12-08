@@ -9,6 +9,7 @@ use std::sync::{LazyLock, Mutex};
 use actix_web::{HttpResponse, web};
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_models::Connection;
+use moosicbox_app_native_ui::ActionVideos;
 use moosicbox_media_api::{
     MediaApis,
     test_utils::{FakeVideoApi, LibraryChanges},
@@ -61,6 +62,9 @@ static CHANGES: std::sync::OnceLock<std::sync::Arc<Mutex<LibraryChanges>>> =
 
 /// The query strings of the downloads the server was asked for, in order.
 static DOWNLOADS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
+
+/// The paths of the video API requests the server answered, in order.
+static VIDEO_API_REQUESTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 
 #[derive(Deserialize)]
 struct UnlikeQuery {
@@ -157,6 +161,15 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
         actix_web::rt::System::new().block_on(async move {
             let server = actix_web::HttpServer::new(|| {
                 actix_web::App::new()
+                    .wrap_fn(|request, service| {
+                        if request.path().starts_with("/video-api/") {
+                            VIDEO_API_REQUESTS
+                                .lock()
+                                .unwrap()
+                                .push(request.path().to_string());
+                        }
+                        actix_web::dev::Service::call(service, request)
+                    })
                     .route(
                         PROBE_PATH,
                         web::get().to(|| async { HttpResponse::Ok().body(PROBE_BODY) }),
@@ -518,6 +531,97 @@ fn the_actions_fetch_videos_in_order_and_whole_playlists() {
                 .is_err(),
             "a video the source doesn't have"
         );
+        assert!(
+            moosicbox_app_native::videos::fetch_videos(&source, &[id("v1"), id("missing")])
+                .await
+                .is_err(),
+            "one of the videos the source doesn't have"
+        );
+    });
+}
+
+/// The markup of a button playing `videos`.
+fn carried_markup(videos: &ActionVideos) -> String {
+    moosicbox_app_native_ui::Action::PlayVideos {
+        videos: videos.clone(),
+    }
+    .to_string()
+}
+
+/// The video API requests `test` makes.
+async fn video_api_requests<F: Future<Output = ()>>(test: F) -> Vec<String> {
+    VIDEO_API_REQUESTS.lock().unwrap().clear();
+    test.await;
+    std::mem::take(&mut *VIDEO_API_REQUESTS.lock().unwrap())
+}
+
+#[test]
+fn play_actions_carry_their_videos_and_ask_the_server_nothing() {
+    run(|_| async move {
+        let videos = [video(3), video(8)].map(moosicbox_video_models::api::ApiVideo::from);
+        let carried = ActionVideos::of(&videos);
+        // Carried without what playing doesn't use: no description, tags, or
+        // image URLs (the server serves images by id).
+        let ActionVideos::Videos { videos: kept } = &carried else {
+            panic!("not the videos themselves: {carried:?}");
+        };
+        assert!(kept.iter().all(|x| x.description.is_none()
+            && x.keywords.is_empty()
+            && x.thumbnails.is_empty()
+            && x.channel.as_ref().unwrap().thumbnails.is_empty()));
+        assert_eq!(kept[0].title, "Video number 3");
+        assert!(!carried_markup(&carried).contains("i.example"));
+
+        let requests = video_api_requests(async {
+            let played = moosicbox_app_native::videos::action_videos(&carried)
+                .await
+                .unwrap();
+            assert_eq!(
+                played
+                    .iter()
+                    .map(|x| x.video_id.clone())
+                    .collect::<Vec<_>>(),
+                [id("v3"), id("v8")]
+            );
+        })
+        .await;
+        assert_eq!(requests, Vec::<String>::new(), "no request per video");
+
+        // An action carrying only ids looks them all up in one request.
+        let ids = (0..5)
+            .map(|n| id(&format!("v{n}")))
+            .rev()
+            .collect::<Vec<_>>();
+        let requests = video_api_requests(async {
+            let played = moosicbox_app_native::videos::action_videos(&ActionVideos::ids(
+                ids.clone(),
+                tube(),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(
+                played
+                    .iter()
+                    .map(|x| x.video_id.clone())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+        })
+        .await;
+        assert_eq!(requests, ["/video-api/videos"]);
+
+        // ...one per hundred ids.
+        let many = (0..VIDEOS)
+            .map(|n| id(&format!("v{n}")))
+            .collect::<Vec<_>>();
+        let requests = video_api_requests(async {
+            let played = moosicbox_app_native::videos::fetch_videos(&tube(), &many)
+                .await
+                .unwrap();
+            assert_eq!(played.len(), VIDEOS);
+        })
+        .await;
+        assert_eq!(requests, ["/video-api/videos", "/video-api/videos"]);
     });
 }
 

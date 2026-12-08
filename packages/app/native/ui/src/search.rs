@@ -428,8 +428,7 @@ fn video_result(host: &str, video: &ApiVideo) -> Containers {
     let cover = media::artwork_img(host, video, RESULT_COVER_SIZE);
     let href = media::item_page_url(&item);
     let play = Action::PlayVideos {
-        video_ids: vec![video.video_id.clone()],
-        api_source: video.api_source.clone(),
+        videos: video.into(),
     };
     let kind = video.channel_name().map_or_else(
         || "Video".to_string(),

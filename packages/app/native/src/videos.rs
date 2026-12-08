@@ -9,7 +9,7 @@ use hyperchad::{
     router::RouteRequest,
 };
 use moosicbox_app_native_ui::{
-    channels,
+    ActionVideos, channels,
     formatting::format_stream_quality,
     media,
     video_library::{VideoLibraryKind, video_library_button},
@@ -32,21 +32,62 @@ const PAGE_LIMIT: u32 = 100;
 /// The most videos of a playlist to load: more than anyone queues at once.
 const MAX_PLAYLIST_VIDEOS: u32 = 2000;
 
-/// Fetches the videos with `ids` from `source`, in that order.
+/// How many ids one batch lookup asks for, so its URL stays short.
+const LOOKUP_BATCH: usize = 100;
+
+/// The videos a play or queue action acts on: the ones it carries, else
+/// the ones its ids name, looked up at once ([`fetch_videos`]).
 ///
-/// Each is fetched by its id: listing videos by ids is the user's library
-/// on a source, which not every source keeps.
+/// # Errors
+///
+/// * See [`fetch_videos`]
+pub async fn action_videos(videos: &ActionVideos) -> Result<Vec<ApiVideo>, RouteError> {
+    match videos {
+        ActionVideos::Videos { videos } => Ok(videos.clone()),
+        ActionVideos::Ids {
+            video_ids,
+            api_source,
+        } => fetch_videos(api_source, video_ids).await,
+    }
+}
+
+/// Fetches the videos with `ids` from `source`, in that order, in one
+/// request (`/video-api/videos?videoIds=`, a batch lookup every source
+/// answers) per [`LOOKUP_BATCH`] ids.
 ///
 /// # Errors
 ///
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if a request to the server fails
-/// * [`RouteError::RouteFailed`] if the server returns an error response, such
-///   as when there's no such video
+/// * [`RouteError::RouteFailed`] if the server returns an error response, or
+///   doesn't have one of the videos
 pub async fn fetch_videos(source: &ApiSource, ids: &[Id]) -> Result<Vec<ApiVideo>, RouteError> {
+    let host = server_host().await?;
     let mut videos = Vec::with_capacity(ids.len());
-    for id in ids {
-        videos.push(fetch_video(source, id).await?);
+    for batch in ids.chunks(LOOKUP_BATCH) {
+        let joined = batch
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let page: Page<ApiVideo> = server_json(
+            CLIENT
+                .get(&format!("{host}/video-api/videos"))
+                .query_param("videoIds", &joined)
+                .query_param("apiSource", source.as_ref()),
+        )
+        .await?;
+        videos.extend(page.into_items());
+    }
+    let missing = ids
+        .iter()
+        .filter(|id| !videos.iter().any(|video| video.video_id == **id))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(RouteError::RouteFailed(
+            format!("{source} has no video {}", missing.join(", ")).into(),
+        ));
     }
     Ok(videos)
 }

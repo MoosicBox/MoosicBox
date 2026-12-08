@@ -215,8 +215,7 @@ pub fn queue_item(item: &ApiMediaItem, next: bool) -> Action {
             next,
         },
         ApiMediaItem::Video(video) => Action::QueueVideos {
-            video_ids: vec![video.video_id.clone()],
-            api_source: video.api_source.clone(),
+            videos: video.into(),
             next,
         },
     }

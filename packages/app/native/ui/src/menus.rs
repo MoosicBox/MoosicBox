@@ -133,8 +133,7 @@ pub fn video_menu(video: &ApiVideo, liked: bool) -> Containers {
         video.channel_name().unwrap_or("Video"),
         &container! {
             (action_item("Play", public_img!("play-button-white.svg"), Action::PlayVideos {
-                video_ids: vec![video.video_id.clone()],
-                api_source: video.api_source.clone(),
+                videos: video.into(),
             }))
             (action_item("Play next", public_img!("next-button-white.svg"), media::queue_item(&item, true)))
             (action_item("Add to queue", public_img!("plus-white.svg"), media::queue_item(&item, false)))

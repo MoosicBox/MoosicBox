@@ -815,21 +815,14 @@ async fn run_action(action: Action, value: Option<Value>) -> Result<(), AppState
 
                     send(with_queue(base, session.playlist.session_playlist_id, edit)).await
                 }
-                Action::PlayVideos {
-                    video_ids,
-                    api_source,
-                } => {
-                    let videos = crate::videos::fetch_videos(api_source, video_ids)
+                Action::PlayVideos { videos } => {
+                    let videos = crate::videos::action_videos(videos)
                         .await
                         .map_err(route_error)?;
                     play_items(base, session, crate::videos::items(videos), 0).await
                 }
-                Action::QueueVideos {
-                    video_ids,
-                    api_source,
-                    next,
-                } => {
-                    let videos = crate::videos::fetch_videos(api_source, video_ids)
+                Action::QueueVideos { videos, next } => {
+                    let videos = crate::videos::action_videos(videos)
                         .await
                         .map_err(route_error)?;
                     queue_items(base, session, crate::videos::items(videos), *next).await

@@ -255,8 +255,7 @@ pub fn video_card(host: &str, video: &ApiVideo) -> Containers {
         CARD_SIZE,
         &media::artwork_img(host, video, CARD_SIZE),
         Action::PlayVideos {
-            video_ids: vec![video.video_id.clone()],
-            api_source: video.api_source.clone(),
+            videos: video.into(),
         },
         menus::show_video_menu(video),
     );
