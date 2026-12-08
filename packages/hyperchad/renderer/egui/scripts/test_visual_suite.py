@@ -317,6 +317,12 @@ class FakeYoutube(unittest.TestCase):
         )
         self.assertEqual(route("player", {"videoId": "x"}), "player")
         self.assertEqual(route("next", {"videoId": "x"}), "next")
+        self.assertEqual(
+            route("next", {"videoId": fake_youtube.CHAPTERED_VIDEO}), "next_chapters"
+        )
+        self.assertIn(
+            fake_youtube.CHAPTERED_VIDEO, fake_youtube.fixture_text("search_all")
+        )
         self.assertEqual(route("guide", {}), "guide_anonymous")
         with self.assertRaises(KeyError):
             route("browse", {"browseId": "FEwhat_to_watch"})

@@ -12,7 +12,8 @@ YouTube pages render the same on every run:
   finds nothing, so searching the seeded library gets YouTube's answer at
   once and nothing to render), a channel's home, videos and
   playlists tabs, a playlist, each list's next page (later pages are empty),
-  a video's player and watch page, and the guide.
+  a video's player and watch page (the first video found for "blender" has
+  the captured watch page with chapters), and the guide.
 * Every thumbnail and avatar URL in them is rewritten to
   `GET /img/<host>/<path>` here (the stand-in's own image hosts; the seeded
   server's `YOUTUBE_THUMBNAIL_URL` is `/img/i.ytimg.com` here too), which
@@ -78,6 +79,11 @@ IMAGE_SIZE = (320, 180)
 
 # The query the captured search answers; others find nothing.
 SEARCH_QUERY = "blender"
+
+# The first video that search finds. Its watch page is the captured one with
+# chapters (`next_chapters`, from another video), so its page shows them;
+# every other video's is `next`.
+CHAPTERED_VIDEO = "WhWc3b3KhnY"
 
 # The phone sign-in's code, and where it is entered.
 OAUTH_USER_CODE = "MBX-QRS-TUVW"
@@ -170,6 +176,8 @@ def route(endpoint, body, continuations):
             return "browse_playlist"
         raise KeyError(f"browse {browse_id}")
     if endpoint == "next":
+        if body.get("videoId") == CHAPTERED_VIDEO:
+            return "next_chapters"
         return "next"
     if endpoint == "player":
         return "player"
