@@ -3,7 +3,7 @@
 # fixtures in this directory. See README.md for what each fixture is and how it
 # was trimmed.
 #
-# usage: capture.sh [innertube|tv|ytdlp|all] [OUT_DIR]
+# usage: capture.sh [innertube|channel|tv|ytdlp|all] [OUT_DIR]
 #
 # Needs curl, jq, python3, and a current yt-dlp (2026.11.23 or newer; the flake
 # devShell gains yt-dlp in spec/youtube Phase 5, until then use
@@ -30,6 +30,8 @@ QUERY='blender open movie'
 CHANNEL_QUERY='blender'
 LIVE_QUERY='lofi radio'
 CHANNEL=UCSMOQeBJ2RAnuFungnQOxLg              # Blender
+FEW_TABS_CHANNEL=UCBa659QWEk1AI4Tg--mrJ2A      # Tom Scott: no Shorts, Live, or Podcasts tab
+CHANNEL_SEARCH='geometry nodes'
 LONG_PLAYLIST=PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB # Blender Today LIVE (300+ videos)
 SHORT_PLAYLIST=PL6B3937A5D230E335              # Official Blender Open Movies
 VIDEO=SkVqJ1SGeL0                              # Caminandes 3: Llamigos (CC BY)
@@ -53,10 +55,9 @@ FILTER_CHANNELS='EgIQAg%3D%3D'
 FILTER_PLAYLISTS='EgIQAw%3D%3D'
 FILTER_LIVE='EgJAAQ%3D%3D'
 
-capture_innertube() {
-    local out=$OUT/innertube
-    mkdir -p "$out"
-
+# Fetches the watch page's client version and visitorData, and defines `it` (one
+# WEB InnerTube request), `token`, `tab_params`, and `player`.
+web_setup() {
     curl -sS -A "$UA" -H 'Accept-Language: en-US,en;q=0.9' \
         "https://www.youtube.com/watch?v=$VIDEO&hl=en&gl=US" -o "$WORK/watch.html"
     VER=$(grep -o '"INNERTUBE_CLIENT_VERSION":"[^"]*"' "$WORK/watch.html" | head -1 | cut -d'"' -f4)
@@ -87,6 +88,12 @@ capture_innertube() {
     player() {
         it player "{\"videoId\":\"$1\",\"contentCheckOk\":true,\"racyCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"signatureTimestamp\":$STS}}}" "$2"
     }
+}
+
+capture_innertube() {
+    local out=$OUT/innertube
+    mkdir -p "$out"
+    web_setup
 
     it search "$(jq -cn --arg q "$QUERY" '{query:$q}')" search_all
     it search "$(jq -cn --arg q "$QUERY" --arg p "$FILTER_VIDEOS" '{query:$q,params:$p}')" search_videos
@@ -141,6 +148,60 @@ capture_innertube() {
             *) keep=() ;;
         esac
         python3 -I "$HERE/scrub.py" "$raw" "$out/$name.json" "${keep[@]}"
+    done
+}
+
+# A channel's other tabs, sorts, search, and about (spec/youtube Phase 21), and a
+# channel with fewer tabs. Captured on their own so the older fixtures stay as
+# they are.
+capture_channel() {
+    local out=$OUT/innertube
+    mkdir -p "$out"
+    web_setup
+
+    # chip <raw name> <label>: the token of a tab's sort chip
+    chip() {
+        jq -r --arg label "$2" '[.. | objects | .chipViewModel? | objects
+            | select(.text == $label) | .tapCommand.innertubeCommand.continuationCommand.token][0]' "$WORK/$1.json"
+    }
+    # about <raw name>: the token of the header's "more" panel (the channel's about)
+    about() {
+        jq -r '.header.pageHeaderRenderer.content.pageHeaderViewModel.description
+            .descriptionPreviewViewModel.rendererContext.commandContext.onTap.innertubeCommand
+            | [.. | objects | .continuationCommand? | objects | .token][0]' "$WORK/$1.json"
+    }
+    # list_token <raw name>: the token of a list's next page (not the header's panel)
+    list_token() {
+        jq -r '[(.contents, .onResponseReceivedActions) | .. | objects
+            | (.continuationItemRenderer // .continuationItemViewModel)? | objects
+            | .. | objects | .continuationCommand? | objects | .token][0]' "$WORK/$1.json"
+    }
+
+    it browse "{\"browseId\":\"$CHANNEL\"}" channel_home_raw
+    for tab in Shorts Live Podcasts; do
+        local name
+        name=browse_channel_$(echo "$tab" | tr '[:upper:]' '[:lower:]')
+        it browse "{\"browseId\":\"$CHANNEL\",\"params\":\"$(tab_params channel_home_raw "$tab")\"}" "$name"
+    done
+    it browse "{\"browseId\":\"$CHANNEL\",\"params\":\"$(tab_params channel_home_raw Videos)\"}" channel_videos_raw
+    it browse "{\"continuation\":\"$(chip channel_videos_raw Popular)\"}" browse_channel_videos_popular
+    it browse "{\"continuation\":\"$(list_token browse_channel_videos_popular)\"}" browse_channel_videos_popular_continuation
+    it browse "{\"continuation\":\"$(chip channel_videos_raw Oldest)\"}" browse_channel_videos_oldest
+    it browse "$(jq -cn --arg id "$CHANNEL" --arg p "$(tab_params channel_home_raw Search)" --arg q "$CHANNEL_SEARCH" \
+        '{browseId:$id,params:$p,query:$q}')" browse_channel_search
+    it browse "{\"continuation\":\"$(list_token browse_channel_search)\"}" browse_channel_search_continuation
+    it browse "{\"continuation\":\"$(about channel_home_raw)\"}" browse_channel_about
+    it browse "{\"browseId\":\"$FEW_TABS_CHANNEL\"}" browse_channel_home_few_tabs
+
+    local keep
+    for name in browse_channel_{shorts,live,podcasts} \
+        browse_channel_videos_{popular,popular_continuation,oldest} \
+        browse_channel_{search,search_continuation,about,home_few_tabs}; do
+        case $name in
+            browse_channel_home_few_tabs) keep=(--keep 4) ;;
+            *) keep=(--keep 10) ;;
+        esac
+        python3 -I "$HERE/scrub.py" "$WORK/$name.json" "$out/$name.json" "${keep[@]}"
     done
 }
 
@@ -231,15 +292,17 @@ capture_ytdlp() {
 
 case $WHAT in
     innertube) capture_innertube ;;
+    channel) capture_channel ;;
     tv) capture_tv ;;
     ytdlp) capture_ytdlp ;;
     all)
         capture_innertube
+        capture_channel
         capture_tv
         capture_ytdlp
         ;;
     *)
-        echo "usage: $0 [innertube|tv|ytdlp|all] [OUT_DIR]" >&2
+        echo "usage: $0 [innertube|channel|tv|ytdlp|all] [OUT_DIR]" >&2
         exit 2
         ;;
 esac

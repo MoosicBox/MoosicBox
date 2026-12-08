@@ -1,0 +1,1364 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: next
+---
+{
+  "items": [
+    {
+      "type": "VIDEO",
+      "id": "KnpvIIfm7uQ",
+      "title": "Blender 4.3 New Features Official Overview",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 1678,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/KnpvIIfm7uQ/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCHKyvInBKyKkDPjYd34JnzjDIr8Q",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/KnpvIIfm7uQ/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLD6XeLAtZdbd1tY5VS1YKcsnjsFFQ",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/KnpvIIfm7uQ/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDKHwDYx4Sf-qWPrwQE52RnLL2SPg",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/KnpvIIfm7uQ/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBFJgHtXYQlYyZWNr5MDGyItXoIlg",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 231398,
+      "publishedText": "2 years ago",
+      "description": "Jonathan Lampel from ‪@cg_cookie presents everything new in Blender 4.3! Together with @harryblends covering Geometry Nodes, @christopher3d475 on Cycles, and Aidy Burrows from @CreativeShrimp....",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "kUWwC6wudZE",
+      "title": "Custom Particle Systems in Geometry Nodes — Blender Conference 2025",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3068,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/kUWwC6wudZE/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCgdVuDTeCeZJybp3R25e0Ns8qGYw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/kUWwC6wudZE/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCSgXqCPGFzn4BuAP-pEXgeuDjOVw",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/kUWwC6wudZE/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAo952PxKI08rOFg-Sw3erYazt-Rw",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/kUWwC6wudZE/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLD_5rtWZGUUgDEQBbU2nI7f8zBHsg",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 5255,
+      "publishedText": "1 year ago",
+      "description": "\"Custom Particle Systems in Geometry Nodes\" by Kris Meeusen at Blender Conference 2025\n\nWith the introduction of simulation nodes, many popular physics systems can now be created directly within...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "_GRRf6m91RM",
+      "title": "3D-to-2D Animation Smear Effect Technique Based on Japanese Hand-Drawn Style — BCON26",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2315,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/_GRRf6m91RM/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgZShlMA8=&rs=AOn4CLBMXKr7pPMJz8SFnkoroFrEh8jg9A",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/_GRRf6m91RM/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgZShlMA8=&rs=AOn4CLBw0_GqIt0RU8YRGKkqyO3qTvK6og",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/_GRRf6m91RM/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIGUoZTAP&rs=AOn4CLC6OiX9r5jJ09IfFQAvBUM1-g0qgA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/_GRRf6m91RM/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIGUoZTAP&rs=AOn4CLAghbteGCqRN5naVAJhwyjhccYY7A",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 2461,
+      "publishedText": "2 months ago",
+      "description": "\"3D-to-2D Animation Smear Effect Technique Based on Japanese Hand-Drawn Style\" by Shu-Ting Lin at Blender Conference 2026\n\nBased on my own SIGGRAPH Asia 2024 poster, this talk presents a method...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "PmIbMx_RM6k",
+      "title": "Blender 4.1 New Features Official Overview",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 662,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/PmIbMx_RM6k/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgVShUMA8=&rs=AOn4CLAwLZtn4oc_Z97Uu-0UjKCvedceTA",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/PmIbMx_RM6k/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgVShUMA8=&rs=AOn4CLAR7dZnLZuhwuQWc4XVsvqZG0OxyA",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/PmIbMx_RM6k/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIFUoVDAP&rs=AOn4CLDCdGIYs2xJd2eA6K5arAQz4AiqsQ",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/PmIbMx_RM6k/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIFUoVDAP&rs=AOn4CLAqvUZCZc2CjKDtJCS8UD3BfL_lug",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 181643,
+      "publishedText": "2 years ago",
+      "description": "Blender 4.1 brings lots of quality of life improvements and massive performance. Follow Jonathan Lampel from @cg_cookie as he goes through everything new in the latest and greatest Blender....",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "OZ1SWl-6PYo",
+      "title": "GEO NODES + WRAP UP! - BCON LIVE PODCAST #BCON22",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3309,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/OZ1SWl-6PYo/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgYChTMA8=&rs=AOn4CLBMhnuWJtcrmZt2as98oCbDO1zrNQ",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/OZ1SWl-6PYo/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgYChTMA8=&rs=AOn4CLChg8BdxKF1LCpZtl0dI2CQ2SiYxg",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/OZ1SWl-6PYo/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIGAoUzAP&rs=AOn4CLDZ8bBmnUGv2UCwK5DQSvLXe-9VUw",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/OZ1SWl-6PYo/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIGAoUzAP&rs=AOn4CLBrS8lElM5UdT1pCvzznjf3mKcVLQ",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 6082,
+      "publishedText": "Streamed 4 years ago",
+      "description": "LIVE from the Blender Conference 2022!\n\nHosted by Pablo Vazquez\n\nGuests:\n- @Erindale\n--\n\nSupport the future of Blender by joining the Development Fund https://fund.blender.org\n\n#b3d",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "Yci5ouEmnLI",
+      "title": "Geometry Nodes Fields: Explained!",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 1798,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/Yci5ouEmnLI/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGGUgZShlMA8=&rs=AOn4CLA7BvB9go8j1Nxu9QLEhNHIDw_-sg",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/Yci5ouEmnLI/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGGUgZShlMA8=&rs=AOn4CLBcUTy6IeC4Ormt8jPYu9ctYtZsLA",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/Yci5ouEmnLI/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhlIGUoZTAP&rs=AOn4CLDTKVEp_0o2XslgXd6haRCO6AE6eg",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/Yci5ouEmnLI/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhlIGUoZTAP&rs=AOn4CLCsKE6RrleiKp_5v1tVJ_AxT1U1iA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 66929,
+      "publishedText": "5 years ago",
+      "description": "What is this Fields thing everyone talks about? Dalai is here to explain! Let's convert an old file into the new system and see the advantages of the upcoming Geometry Nodes Fields workflow...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "m-B4QKxy-Bo",
+      "title": "Geometry Nodes and the Melting Iceberg #137 | Blender.Today LIVE",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3578,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/m-B4QKxy-Bo/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLDag-9xlT7xn5k2ec0cpd9bQAy6aA",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/m-B4QKxy-Bo/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCsTvVefzfOv8hwJZqD8keCOpKTxw",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/m-B4QKxy-Bo/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDvqABShCan8fXM0-MzSrXk3_9sLA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/m-B4QKxy-Bo/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAmAOr7mYbLrrL07sHXNFd_LPryzw",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 31709,
+      "publishedText": "Streamed 5 years ago",
+      "description": "SPECIAL EPISODE! Dalai Felinto will talk about how the Geometry Nodes project introduced a new way of working at Blender.\n\n--\n\nBlenderToday Links:\n* Chat: https://blender.chat/channel/today...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "16dpUQ57Xv8",
+      "title": "Progress on a new Bevel Geometry Node",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3043,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/16dpUQ57Xv8/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGDQgZSgtMA8=&rs=AOn4CLC7bLxtNblXMulZUIR2Facn1-_kpw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/16dpUQ57Xv8/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGDQgZSgtMA8=&rs=AOn4CLA3UNISWqe1geDTml9wv2j6XY93cw",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/16dpUQ57Xv8/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARg0IGUoLTAP&rs=AOn4CLA-9H3Gzt6vgmcjsrclAukki_uV-Q",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/16dpUQ57Xv8/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARg0IGUoLTAP&rs=AOn4CLBbE0hN9IXDJNZyz9scE4ZzM-E0Pw",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 25597,
+      "publishedText": "4 years ago",
+      "description": "Work has begun on a remake of Bevel as a Geometry Node. As well as rewriting in C++ for better future maintainability, the main new user feature is handling overlap collisions by merging geometry...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "E-BdTZrNXZE",
+      "title": "Finding patterns, rhythms in geometry & shader nodes.",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2738,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/E-BdTZrNXZE/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLBKbVzfQShjmizK0pNmYkfR5ulRAA",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/E-BdTZrNXZE/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLBNohpOu3uU0_spz9ZhVPa5yeWKfQ",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/E-BdTZrNXZE/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAcR2Z6CoEfqgRmqAWKvANefBP-uQ",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/E-BdTZrNXZE/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCTq2N82E_Msz7pUURZqTCKcwhCYw",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 5370,
+      "publishedText": "3 years ago",
+      "description": "By using geometry and shadernodes it's possible to generate a lot of variations of different materials, motion and shapes. In this presentation Kris will share some of his work and workflow...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "dY5QWF5SSVo",
+      "title": "NEW NODES - Blender.Today LIVE #184",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3271,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/dY5QWF5SSVo/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGGUgXChKMA8=&rs=AOn4CLBZYpg2oe81zSalz6SQnqbJO2-52Q",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/dY5QWF5SSVo/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGGUgXChKMA8=&rs=AOn4CLBz1k8pGFm6NEJ329lnPgIk2SV8tQ",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/dY5QWF5SSVo/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhlIFwoSjAP&rs=AOn4CLBYONnLDoeu8SmQGGofp-598u7fKw",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/dY5QWF5SSVo/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhlIFwoSjAP&rs=AOn4CLAtyz44LtyeOFhnZwSzuB-YZ76i1A",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 21389,
+      "publishedText": "Streamed 4 years ago",
+      "description": "Help Blender by joining the Development Fund https://fund.blender.org\n\n#BlenderToday #b3d\n\n* Music by @Thaehan_ https://www.youtube.com/channel/UC5HYJTpconGuwC8g-l1QXLg\n\n--\n\nBLENDER TODAY #184...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "gVP1FWXJ1P4",
+      "title": "Procedural Workflows with Gaussian Splatting — BCON26",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2597,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/gVP1FWXJ1P4/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAfPOb8VFGLOFajfa8jzZ4BBHVeXg",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/gVP1FWXJ1P4/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLDdTIwbTaSMkkVw1Zq3lXo5cMxH4Q",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/gVP1FWXJ1P4/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBcup389wbwPKXzSxIdypbv72tnDA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/gVP1FWXJ1P4/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBbo5TMG4ZH7A8HnpeCzkwMjZJ5ZA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 4605,
+      "publishedText": "2 months ago",
+      "description": "\"Procedural Workflows with Gaussian Splatting\" by Sören Schmidt-Clausen at Blender Conference 2026\n\nGaussian Splatting is a powerful new realtime 3D representation, but working with splats...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "GlRNcnb3gRc",
+      "title": "GEOMETRY NODES PREVIEW - Blender.Today LIVE #207",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 4096,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/GlRNcnb3gRc/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGH8gPSgTMA8=&rs=AOn4CLDa314-5R0p3iUAesWq-YnxaADrxg",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/GlRNcnb3gRc/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGH8gPSgTMA8=&rs=AOn4CLDW79ed1cSRsdJJTuxZfZjmmuqACg",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/GlRNcnb3gRc/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARh_ID0oEzAP&rs=AOn4CLC-HmdLxQhRDW6WlsKu19QPqTeTkA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/GlRNcnb3gRc/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARh_ID0oEzAP&rs=AOn4CLCnBVz5Fd7g4uQ4gQJlg0J5YeUQ8A",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 21415,
+      "publishedText": "Streamed 4 years ago",
+      "description": "BlenderToday is a weekly live show highlighting the latest news in Blender development, the community, and Q&A. Streaming from the Blender HQ in Amsterdam since 2018, hosted by Pablo Vazquez....",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "LcQkk7NbOoY",
+      "title": "Blender 4.0 New Features Official Overview",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 694,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLDLXEc7Ch6FjmdN6azckwnbYfLYig",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLCRqJ-5pjlAFDSc7pyNpmcv8G4CAg",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLAFezmmBB2Yz7H5kMYA_TPJZXE5jA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLBARusN74DyEKxrQgTcByQBmbbo0A",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 234403,
+      "publishedText": "3 years ago",
+      "description": "Join Jonathan Lampel from @cg_cookie  as he goes over what's new in Blender 4.0!\n\nDownload and see the full release notes: https://www.blender.org/download/releases/4-0/\n\n🧡 Donate to Blender:...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "9z1MwYy3Mkw",
+      "title": "NURBS of NODES - SurfacePsycho Adventure — BCON26",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 1111,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/9z1MwYy3Mkw/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCK3o0j-XgsszHGz96_Dx0sURFTHw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/9z1MwYy3Mkw/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLBScThe7Tf3yTPwfP3hvhgIK3dfcA",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/9z1MwYy3Mkw/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCsTPebqF9MFmdi8d8Hz_2Qi7clAw",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/9z1MwYy3Mkw/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLC0SrkQibL58nKR-01svL2CGD669g",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 5745,
+      "publishedText": "2 months ago",
+      "description": "\"NURBS of NODES - SurfacePsycho Adventure\" by Romain Guimbal at Blender Conference 2026\n\nNURBS, NURBS, NURBS. How GeometryNodes opened the doors to them and gave birth to the SurfacePsycho...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "nmGs9fEPcrA",
+      "title": "Geometry Nodes development process",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2891,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/nmGs9fEPcrA/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgXihHMA8=&rs=AOn4CLBaKNWwH0wfX2meUrKB2n2XUpBAow",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/nmGs9fEPcrA/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgXihHMA8=&rs=AOn4CLCtsG4_yzwbn_qaWzK9i1VzkkvWzw",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/nmGs9fEPcrA/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIF4oRzAP&rs=AOn4CLCxL6ZIwsgPHMP2J56lM3f2uulLeQ",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/nmGs9fEPcrA/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIF4oRzAP&rs=AOn4CLB0x-vW9Iyy8Cc8aVSRdIjFHqRjCg",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 12674,
+      "publishedText": "4 years ago",
+      "description": "Dalai, Jacques and Hans talk about Geometry Nodes development process. How it started and pivoted, and how the experiences of geometry nodes helped the hair project and to define the priority...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "OVTkbR95mto",
+      "title": "NODES WORKSHOP | Blender.Today LIVE #160",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3973,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/OVTkbR95mto/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGHIgTig-MA8=&rs=AOn4CLAM3xGJupAFf_v3ZVxB98VNH4hPmQ",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/OVTkbR95mto/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGHIgTig-MA8=&rs=AOn4CLBIzmsk13j0IN8vrTzqjMTNkpCWGA",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/OVTkbR95mto/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhyIE4oPjAP&rs=AOn4CLDPmc_omVHpjgDZ7cpKnIcmEBSpAw",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/OVTkbR95mto/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhyIE4oPjAP&rs=AOn4CLC67-1d7m08Gzoq25ozBW4Wo9e6Jw",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 14495,
+      "publishedText": "Streamed 5 years ago",
+      "description": "Push Blender forward by joining the Development Fund at https://fund.blender.org\n\n--\n\nBLENDER TODAY #160\n\nCode Blog: Nodes Workshop https://code.blender.org/2021/07/nodes-workshop-june-2021/...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "gsNCb-8VHdY",
+      "title": "Simulating Tree Growth using Geometry Nodes — Blender Conference 2024",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2682,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/gsNCb-8VHdY/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLB0dtySj-qaTemF8giu2nmucPHZyQ",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/gsNCb-8VHdY/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLB30RuDJiiazN0y1sna_ZSn9M_x5g",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/gsNCb-8VHdY/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCMDvHHU4wwwq-nZ3srHHbwCUGl1g",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/gsNCb-8VHdY/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLA40Y73m3aDDpxMhmKlcUjb9UKpcg",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 6197,
+      "publishedText": "2 years ago",
+      "description": "\"Simulating Tree Growth using Geometry Nodes\" by Vilem Duha\nBlender Conference 2024\n2024-10-25 14:00 at the Felix Meritis, Amsterdam, classroom. —\nDonate to support Blender at https://fund.blende...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "6k2uqKt5etE",
+      "title": "SAMPLE TEXTURE NODE! #136 | Blender.Today LIVE",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 4349,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/6k2uqKt5etE/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLD5WduHGl7f82joiDu2Ar0nRoCyuw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/6k2uqKt5etE/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLDJvNDj6YeHrjtejf4FeIKEi-Zl7A",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/6k2uqKt5etE/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDugpzj9ORBFVajPN1P9kb1TnYXjA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/6k2uqKt5etE/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDFsy34xAWQnh1k-Fq3rdKn0Fk6iQ",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 26603,
+      "publishedText": "Streamed 5 years ago",
+      "description": "ASSET BROWSER\nAsset Browser: Support dragging image assets into node editors https://developer.blender.org/rBdb15df0baaad0d7ddedbae86b76ebcb342b14616  \nAsset Browser: Support dragging mask...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "lIbBhyJodZY",
+      "title": "Creating animations with point clouds",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2864,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/lIbBhyJodZY/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGFMgXChlMA8=&rs=AOn4CLDJhH4Lrgrx1YYmADYIpyCpv3CEbw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/lIbBhyJodZY/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGFMgXChlMA8=&rs=AOn4CLCWl2djoRelVxCM-jvOiipStOdScQ",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/lIbBhyJodZY/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhTIFwoZTAP&rs=AOn4CLCPHmiLtghgPIsKawIy6vmxJvyJxQ",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/lIbBhyJodZY/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhTIFwoZTAP&rs=AOn4CLD11QVqCKrqtWWU3XlX4vH40wU1RA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 78712,
+      "publishedText": "4 years ago",
+      "description": "In this 1-hour session, Midge will use a point cloud scanned at BCON or during the session to create a funky abstract animation loop to celebrate the return to our in-person conference.\n\nHe'll...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "pvUy69I_Xuk",
+      "title": "What's New in Blender 5.3! Official Overview",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 1681,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCX3wHqjr-4lmk1gQrLgMWWk3nipQ",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLDD3bp24dkQQXP5Jk4DEZFVzFB2SA",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLC7Zu7NawmwW1_IdgBojwxt670eMg",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDc5LiX4_pK147WRMA77yYCIP7ryA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 350270,
+      "publishedText": "3 weeks ago",
+      "description": "Blender 5.3 is out! And Jonathan Lampel and Wayne Dixon from ‪‪@cg_cookie   ‪‪are here to show you (almost) everything that's new. For the full list visit: https://www.blender.org/download/...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "ZFhohXh1kcQ",
+      "title": "The Spinal Spline: Geometry Nodes Framework for Built Environments — BCON26",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3121,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/ZFhohXh1kcQ/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAZN7MsU6yTGBv1dEVgUxEM4ks99g",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/ZFhohXh1kcQ/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCiQYzCcaC47R7EJn5dMvfxNY8hAg",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/ZFhohXh1kcQ/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAP_zPp3lTVADwDXyg5h77vVp9DUQ",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/ZFhohXh1kcQ/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBANfPkRVDK01aLv_Brrbf1FX80YA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 3016,
+      "publishedText": "2 months ago",
+      "description": "\"The Spinal Spline: Geometry Nodes Framework for Built Environments\" by Gilad Harnik at Blender Conference 2026\n\nMaking architectural renders is more than just high quality assets and materials....",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "DpwbJxLFEZE",
+      "title": "CURVES IN NODES | Blender.Today LIVE #151",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 4180,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/DpwbJxLFEZE/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGHIgTiguMA8=&rs=AOn4CLCzrmCGcyhu4XIGuVii8Pg7Of59Pw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/DpwbJxLFEZE/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGHIgTiguMA8=&rs=AOn4CLBRvFtufiKcKs_HG4lXMrkAFb9hWg",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/DpwbJxLFEZE/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhyIE4oLjAP&rs=AOn4CLB2mcZ6J5HcCPfIHUTSZd2sTqAdOw",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/DpwbJxLFEZE/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhyIE4oLjAP&rs=AOn4CLCvFb5MX9PPjtJn1mUjC-qho1Hkcw",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 18932,
+      "publishedText": "Streamed 5 years ago",
+      "description": "Putting the Everything in Everything Nodes.\n\nEn Español: https://www.youtube.com/watch?v=gXP4gUUsf6w\n\nSupport core Blender development - https://fund.blender.org\n\n--\n\nBlenderToday Links:\n*...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "PLAYLIST",
+      "id": "PLa1F2ddGya__2Ip2UB-xp6M54cQVvw1W-",
+      "title": "Blender Conference 2022",
+      "kind": "PLAYLIST",
+      "owner": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": []
+      },
+      "videoCount": 96,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/gsGkvF5-i-I/hqdefault.jpg?sqp=-oaymwExCOADEI4CSFryq4qpAyMIARUAAIhCGAHwAQH4Af4JgALQBYoCDAgAEAEYSiBPKGUwDw==&rs=AOn4CLB0kIJVqh0Rer9UDTvOl_B4P7Hl8g",
+          "width": 480,
+          "height": 270
+        }
+      ],
+      "description": null
+    },
+    {
+      "type": "VIDEO",
+      "id": "PeUT7WE-StA",
+      "title": "Creating the cutest stylized water with Geometry Nodes — Blender Conference 2025",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2652,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/PeUT7WE-StA/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAP__9GayxdQhOW2rfJwuiUBKDtxQ",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/PeUT7WE-StA/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLA1djhDjbFUGc23zMSHn0Lf6azzqw",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/PeUT7WE-StA/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCbhloy8kDLnSK9jLK1y8nlLe8gQQ",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/PeUT7WE-StA/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCB-eIRG2zrjyP7vMmZ-nTQhz24gg",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 2726,
+      "publishedText": "1 year ago",
+      "description": "\"Creating the cutest stylized water with Geometry Nodes\" by Thierry Paalman at Blender Conference 2025\n\nA detailed technical look into our Geometry-Nodes stylized water setup, created from...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "DVvU_QDyFKo",
+      "title": "Evaluating Geometry Nodes — Blender Conference 2024",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3282,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/DVvU_QDyFKo/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLBtysPYNRs74OUUwKyPSadNgSnQnw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/DVvU_QDyFKo/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAuxHPsxGR06XVLLwmIVyYrh2LeJw",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/DVvU_QDyFKo/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAeCypVEAvv_1d_amNsLo2XgDs8NA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/DVvU_QDyFKo/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBO7GyU-zsqVFSTmOPRbLLbmYLSZA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 3447,
+      "publishedText": "2 years ago",
+      "description": "\"Evaluating Geometry Nodes\" by Jacques Lucke\nBlender Conference 2024\n2024-10-23 17:00 at the Felix Meritis, Amsterdam, attic. —\nDonate to support Blender at https://fund.blender.org/\n\nLearn...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "IXNuBwwBLgw",
+      "title": "Using geometry nodes for vehicle concept art",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 1144,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/IXNuBwwBLgw/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGD0gMyh_MA8=&rs=AOn4CLAUOJXwsgbQu74IaJx9kwhqcVbT6Q",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/IXNuBwwBLgw/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGD0gMyh_MA8=&rs=AOn4CLDBztntrml8TlzlhY0kRbH045bg_g",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/IXNuBwwBLgw/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARg9IDMofzAP&rs=AOn4CLCYFOILePdKXA6FmTlsUZyRqjSTnw",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/IXNuBwwBLgw/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARg9IDMofzAP&rs=AOn4CLCU4a8JuzO7w0vhV4Y9QyRtv0vnoQ",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 32319,
+      "publishedText": "4 years ago",
+      "description": "In this presentation Daniel will show how he uses geometry nodes to generate designs for vehicles and spaceships in his work as a concept artist. Using a procedural approach can save a lot...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "wPhA0imjvVs",
+      "title": "What's New in Blender 4.5 LTS! Official Overview",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 2616,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/wPhA0imjvVs/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAzgVfxtY83zX5rPPDvwoC3QJjVWw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/wPhA0imjvVs/hqdefault.jpg?sqp=-oaymwEbCMQBEG5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLBo5eS4JIGZb6sywJ8BCiQgzxEj3w",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/wPhA0imjvVs/hqdefault.jpg?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBAW6gzlI_joe4ktTBO93VQDE0u-Q",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/wPhA0imjvVs/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLARFV4BV1ydKmvQQ9n9pNN_VCWpDA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 169376,
+      "publishedText": "1 year ago",
+      "description": "Jonathan Lampel from @cg_cookie presents everything new in Blender 4.5 LTS! Joined by @harryblends covering Geometry Nodes, @PCaggegi on Grease Pencil, @waynedixon7280 on Animation & Rigging,...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "pvxpbuJ_AfY",
+      "title": "GEOMETRY MODES | Blender.Today LIVE #169",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3919,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/pvxpbuJ_AfY/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGGUgSihPMA8=&rs=AOn4CLBHUo9TlxERgL76bW2DCLk1Qv2Eiw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/pvxpbuJ_AfY/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AHUBoAC4AOKAgwIABABGGUgSihPMA8=&rs=AOn4CLC28h_S2F1AcBDaSdDtN9WqkfYH_g",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/pvxpbuJ_AfY/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhlIEooTzAP&rs=AOn4CLCYRblCRXgQDcTArAaGytugLtStOQ",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/pvxpbuJ_AfY/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB1AaAAuADigIMCAAQARhlIEooTzAP&rs=AOn4CLCHn0uYkbor7enQKzUSDi93saypKA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 19938,
+      "publishedText": "Streamed 5 years ago",
+      "description": "Contribute to Blender's future by joining the Development Fund at https://fund.blender.org\n\nNice.\n\n--\n\nBLENDER TODAY #169\n\nGEOMETRY NODES\nGeometry Nodes: Support modifier on curve objects https://d...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "QDI8fE2Keis",
+      "title": "UV NODES - Blender.Today LIVE #198",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 3825,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/QDI8fE2Keis/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGCkgJSh_MA8=&rs=AOn4CLCsDfs7VwZKftbVwDwfKkKkQAjsDA",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/QDI8fE2Keis/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGCkgJSh_MA8=&rs=AOn4CLBzLRWzHuoa42MkdSSKoW7dGVbPcg",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/QDI8fE2Keis/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARgpICUofzAP&rs=AOn4CLA4jmaKLmPUoQd6wcRkrTlmUWEHxA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/QDI8fE2Keis/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARgpICUofzAP&rs=AOn4CLC9X_9cOYeiznEfJVBE4z6Y4wa07g",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 20446,
+      "publishedText": "Streamed 4 years ago",
+      "description": "Support the future of Blender https://fund.blender.org\n\n#b3d\n\n* Music by @Thaehan_\n\n-- \n\nBLENDER TODAY #198\n\nCOMMUNITY\n* Blender Conference ticket sale! https://conference.blender.org/2022/...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    },
+    {
+      "type": "VIDEO",
+      "id": "4yq_2qsv1MI",
+      "title": "SIMULATION NODES - Blender Today LIVE #227",
+      "channel": {
+        "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+        "name": "Blender",
+        "handle": "@BlenderOfficial",
+        "thumbnails": [
+          {
+            "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+            "width": 68,
+            "height": 68
+          }
+        ]
+      },
+      "durationSecs": 4085,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/4yq_2qsv1MI/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgVChPMA8=&rs=AOn4CLDrI_SnAg-aGE76dfURYzW1o9qRTw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/4yq_2qsv1MI/hqdefault.jpg?sqp=-oaymwE1CMQBEG5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgVChPMA8=&rs=AOn4CLCZNrI1fvfzG9Bn3gXTGABwmieRaQ",
+          "width": 196,
+          "height": 110
+        },
+        {
+          "url": "https://i.ytimg.com/vi/4yq_2qsv1MI/hqdefault.jpg?sqp=-oaymwE2CPYBEIoBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIFQoTzAP&rs=AOn4CLB8rdz4Vi0cVPD7h3uNl_6RdN1SDA",
+          "width": 246,
+          "height": 138
+        },
+        {
+          "url": "https://i.ytimg.com/vi/4yq_2qsv1MI/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIFQoTzAP&rs=AOn4CLCHL2Xgymq0E66jD7jTM0Ky4b0SvA",
+          "width": 336,
+          "height": 188
+        }
+      ],
+      "viewCount": 16998,
+      "publishedText": "Streamed 3 years ago",
+      "description": "Changelog and Q&A https://blender.community/c/today/JzXv/\n\nBlenderToday is a weekly live show highlighting the latest news in Blender development, the community, and Q&A. Streaming from the...",
+      "live": "NONE",
+      "isShort": false,
+      "membersOnly": false
+    }
+  ],
+  "continuation": "4qmFsgJ-EhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaJkNEd1NCbk5sWVhKamFEQUJPQUZnQVdvQWVnTkhSSGU0QVFBJTNEWg5nZW9tZXRyeSBub2Rlc5oCKWJyb3dzZS1mZWVkVUNTTU9RZUJKMlJBbnVGdW5nblFPeExnc2VhcmNo"
+}

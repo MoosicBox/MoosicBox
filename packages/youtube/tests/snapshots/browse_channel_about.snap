@@ -1,0 +1,48 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: about
+---
+{
+  "description": "Official YouTube channel for Blender, the Free and Open Source 3D Creation Suite.\n\nThe Freedom to Create",
+  "links": [
+    {
+      "title": "Donations",
+      "url": "https://fund.blender.org"
+    },
+    {
+      "title": "blender.org",
+      "url": "https://www.blender.org"
+    },
+    {
+      "title": "Blender Studio",
+      "url": "https://studio.blender.org"
+    },
+    {
+      "title": "Bluesky",
+      "url": "https://bsky.app/profile/blender.org"
+    },
+    {
+      "title": "Instagram",
+      "url": "https://instagram.com/blender.official/"
+    },
+    {
+      "title": "LinkedIn",
+      "url": "https://www.linkedin.com/company/blender-org/"
+    },
+    {
+      "title": "Mastodon",
+      "url": "https://mastodon.social/@blender"
+    },
+    {
+      "title": "Facebook",
+      "url": "https://www.facebook.com/YourOwn3DSoftware/"
+    }
+  ],
+  "joinedAt": "2008-05-29T00:00:00",
+  "viewCount": 135936605,
+  "videoCount": 1599,
+  "subscriberCount": 1260000,
+  "country": null,
+  "url": "https://www.youtube.com/@BlenderOfficial",
+  "banner": null
+}

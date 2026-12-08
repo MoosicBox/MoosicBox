@@ -6,11 +6,12 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
-use moosicbox_video_models::Chapter;
+use moosicbox_date_utils::chrono::NaiveDate;
+use moosicbox_video_models::{ChannelLink, ChannelSort, Chapter};
 use moosicbox_youtube::innertube::parse;
 use moosicbox_youtube_models::innertube::{
     ChannelTab, LiveStatus, Playability, PlaylistKind, SearchItem, Visibility, YtChannelRef,
-    YtVideo,
+    YtSortChip, YtVideo,
 };
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -40,6 +41,16 @@ const PARSED: &[&str] = &[
     "browse_channel_playlists",
     "browse_channel_videos_continuation",
     "browse_channel_playlists_continuation",
+    "browse_channel_shorts",
+    "browse_channel_live",
+    "browse_channel_podcasts",
+    "browse_channel_videos_popular",
+    "browse_channel_videos_popular_continuation",
+    "browse_channel_videos_oldest",
+    "browse_channel_search",
+    "browse_channel_search_continuation",
+    "browse_channel_about",
+    "browse_channel_home_few_tabs",
     "browse_playlist",
     "browse_playlist_continuation",
     "next",
@@ -397,6 +408,271 @@ fn channel_tabs_parse() {
         SearchItem::Playlist(playlist) if playlist.kind == PlaylistKind::Podcast
     )));
     assert!(playlists.page.continuation.is_some());
+}
+
+fn sorts(chips: &[YtSortChip]) -> Vec<(ChannelSort, bool)> {
+    chips
+        .iter()
+        .map(|chip| (chip.sort, chip.selected))
+        .collect()
+}
+
+#[test]
+fn a_channel_lists_the_tabs_it_has_and_its_abouts_token() {
+    let home = parse::channel(&fixture("browse_channel_home"), ChannelTab::Home).unwrap();
+    // Posts and Search aren't tabs of their own here
+    assert_eq!(home.tabs, ChannelTab::ALL);
+    assert!(home.about_continuation.is_some());
+    assert_eq!(home.sorts, vec![]);
+
+    // Tom Scott has Shows, Posts and Search besides, which aren't tabs here
+    let few = parse::channel(&fixture("browse_channel_home_few_tabs"), ChannelTab::Home).unwrap();
+    assert_eq!(few.channel.id, "UCBa659QWEk1AI4Tg--mrJ2A");
+    assert_eq!(
+        few.tabs,
+        [ChannelTab::Home, ChannelTab::Videos, ChannelTab::Playlists]
+    );
+
+    // Every tab's page lists them too
+    let videos = parse::channel(&fixture("browse_channel_videos"), ChannelTab::Videos).unwrap();
+    assert_eq!(videos.tabs, ChannelTab::ALL);
+}
+
+#[test]
+fn the_home_page_is_shelves_of_what_the_channel_features() {
+    let home = parse::channel(&fixture("browse_channel_home"), ChannelTab::Home).unwrap();
+    let titles = home
+        .shelves
+        .iter()
+        .map(|shelf| shelf.title.as_deref())
+        .collect::<Vec<_>>();
+    // The featured video is a shelf of its own, untitled; the posts shelf
+    // has nothing known and is left out.
+    assert_eq!(titles[0], None);
+    assert_eq!(ids(&home.shelves[0].items), ["pvUy69I_Xuk"]);
+    assert!(
+        titles.contains(&Some("Official Blender Channels")),
+        "{titles:?}"
+    );
+    assert!(!titles.contains(&Some("Posts")), "{titles:?}");
+    let channels = home
+        .shelves
+        .iter()
+        .find(|shelf| shelf.title.as_deref() == Some("Official Blender Channels"))
+        .unwrap();
+    assert!(
+        channels
+            .items
+            .iter()
+            .all(|item| matches!(item, SearchItem::Channel(_)))
+    );
+    assert_eq!(channels.items.len(), 2);
+    // Every item of a shelf is in the flattened page too
+    let shelved = home
+        .shelves
+        .iter()
+        .map(|shelf| shelf.items.len())
+        .sum::<usize>();
+    assert_eq!(shelved, home.page.items.len());
+    // Only the home page has shelves
+    let videos = parse::channel(&fixture("browse_channel_videos"), ChannelTab::Videos).unwrap();
+    assert_eq!(videos.shelves, vec![]);
+}
+
+#[test]
+fn the_shorts_live_and_podcasts_tabs_parse() {
+    let settings = settings();
+    for (name, tab) in [
+        ("browse_channel_shorts", ChannelTab::Shorts),
+        ("browse_channel_live", ChannelTab::Live),
+        ("browse_channel_podcasts", ChannelTab::Podcasts),
+        ("browse_channel_home_few_tabs", ChannelTab::Home),
+    ] {
+        let page = parse::channel(&fixture(name), tab).unwrap();
+        settings.bind(|| insta::assert_json_snapshot!(name, page));
+    }
+
+    let shorts = parse::channel(&fixture("browse_channel_shorts"), ChannelTab::Shorts).unwrap();
+    let shorts_videos = videos(&shorts.page.items);
+    assert_eq!(shorts_videos.len(), 10);
+    assert!(shorts_videos.iter().all(|video| video.is_short));
+    let first = shorts_videos[0];
+    assert_eq!(first.id, "ljj8nhLYt6A");
+    assert_eq!(first.title, "Participate in Blender Fundraiser for 2027");
+    assert_eq!(first.view_count, Some(15_000));
+    assert_eq!(first.duration_secs, None);
+    assert_eq!(named(first.channel.as_ref()), Some(blender()));
+    // The Shorts tab is one page: Blender has no more
+    assert_eq!(shorts.page.continuation, None);
+    assert_eq!(
+        sorts(&shorts.sorts),
+        [
+            (ChannelSort::Latest, true),
+            (ChannelSort::Popular, false),
+            (ChannelSort::Oldest, false)
+        ]
+    );
+
+    let live = parse::channel(&fixture("browse_channel_live"), ChannelTab::Live).unwrap();
+    let streams = videos(&live.page.items);
+    assert_eq!(streams.len(), 10);
+    assert_eq!(streams[0].id, "x-IFZHHKrW8");
+    assert_eq!(
+        streams[0].title,
+        "PAINT features + Bye 2026! | Blender Today LIVE #294"
+    );
+    assert!(
+        streams[0]
+            .published_text
+            .as_deref()
+            .unwrap()
+            .starts_with("Streamed")
+    );
+    assert!(live.page.continuation.is_some());
+    assert_eq!(live.sorts.len(), 3);
+
+    let podcasts =
+        parse::channel(&fixture("browse_channel_podcasts"), ChannelTab::Podcasts).unwrap();
+    let [SearchItem::Playlist(podcast)] = podcasts.page.items.as_slice() else {
+        panic!("not one podcast: {:?}", podcasts.page.items);
+    };
+    assert_eq!(podcast.id, "PLa1F2ddGya__t5L-fgRpzUZmbjFLTDI1o");
+    assert_eq!(podcast.kind, PlaylistKind::Podcast);
+    assert_eq!(named(podcast.owner.as_ref()), Some(blender()));
+    assert_eq!(podcasts.sorts, vec![]);
+}
+
+#[test]
+fn a_tabs_sort_chips_reload_it_sorted() {
+    let uploads = parse::channel(&fixture("browse_channel_videos"), ChannelTab::Videos).unwrap();
+    assert_eq!(
+        sorts(&uploads.sorts),
+        [
+            (ChannelSort::Latest, true),
+            (ChannelSort::Popular, false),
+            (ChannelSort::Oldest, false)
+        ]
+    );
+    assert!(uploads.sorts.iter().all(|chip| !chip.token.is_empty()));
+
+    let settings = settings();
+    for (name, first, selected) in [
+        (
+            "browse_channel_videos_popular",
+            "aqz-KE-bpKQ",
+            ChannelSort::Popular,
+        ),
+        (
+            "browse_channel_videos_oldest",
+            "YE7VzlLtp-4",
+            ChannelSort::Oldest,
+        ),
+    ] {
+        let (page, chips) = parse::sorted_continuation(&fixture(name));
+        // The chip bar comes back with the chosen one selected
+        assert_eq!(
+            chips
+                .iter()
+                .filter(|chip| chip.selected)
+                .map(|chip| chip.sort)
+                .collect::<Vec<_>>(),
+            [selected],
+            "{name}"
+        );
+        let sorted = videos(&page.items);
+        assert_eq!(sorted.len(), 10, "{name}");
+        assert_eq!(sorted[0].id, first, "{name}");
+        // A sorted page reloads the tab: it names no channel itself
+        assert!(sorted.iter().all(|video| video.channel.is_none()), "{name}");
+        assert!(page.continuation.is_some(), "{name}");
+        settings.bind(|| insta::assert_json_snapshot!(name, page));
+    }
+
+    let next = parse::continuation(&fixture("browse_channel_videos_popular_continuation"));
+    assert_eq!(videos(&next.items).len(), 10);
+    assert_eq!(next.items[0].id(), "0I-4a1q0YLE");
+    assert!(next.continuation.is_some());
+    settings.bind(|| {
+        insta::assert_json_snapshot!("browse_channel_videos_popular_continuation", next);
+    });
+
+    // Anything else has no chips
+    let (page, chips) = parse::sorted_continuation(&fixture("browse_channel_about"));
+    assert_eq!(chips, vec![]);
+    assert!(page.items.is_empty());
+}
+
+#[test]
+fn a_channel_search_finds_its_videos() {
+    let found = parse::channel_search(&fixture("browse_channel_search")).unwrap();
+    assert_eq!(found.channel.id, "UCSMOQeBJ2RAnuFungnQOxLg");
+    let results = videos(&found.page.items);
+    assert_eq!(results.len(), 30);
+    assert_eq!(results[0].id, "kMDB7c0ZiKA");
+    assert_eq!(results[0].title, "What are Blender Geometry Nodes?");
+    assert_eq!(named(results[0].channel.as_ref()), Some(blender()));
+    assert!(results[0].duration_secs.is_some());
+    assert!(found.page.continuation.is_some());
+    settings().bind(|| insta::assert_json_snapshot!("browse_channel_search", found));
+
+    let next = parse::continuation(&fixture("browse_channel_search_continuation"));
+    assert_eq!(videos(&next.items).len(), 29);
+    settings().bind(|| {
+        insta::assert_json_snapshot!("browse_channel_search_continuation", next);
+    });
+
+    // A channel's tab isn't its search
+    let tab = parse::channel_search(&fixture("browse_channel_videos")).unwrap();
+    assert!(tab.page.items.is_empty());
+    assert!(parse::channel_search(&serde_json::json!({})).is_err());
+}
+
+#[test]
+fn a_channels_about_says_when_it_joined_its_links_and_numbers() {
+    let about = parse::channel_about(&fixture("browse_channel_about")).unwrap();
+    assert_eq!(
+        about.description.as_deref(),
+        Some(
+            "Official YouTube channel for Blender, the Free and Open Source 3D Creation Suite.\n\nThe Freedom to Create"
+        )
+    );
+    assert_eq!(
+        about.joined_at,
+        NaiveDate::from_ymd_opt(2008, 5, 29)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+    );
+    assert_eq!(about.view_count, Some(135_936_605));
+    assert_eq!(about.video_count, Some(1_599));
+    assert_eq!(about.subscriber_count, Some(1_260_000));
+    assert_eq!(
+        about.url.as_deref(),
+        Some("https://www.youtube.com/@BlenderOfficial")
+    );
+    assert_eq!(about.links.len(), 8);
+    // A link goes where YouTube's redirect leads
+    assert_eq!(
+        about.links[0],
+        ChannelLink {
+            title: "Donations".into(),
+            url: "https://fund.blender.org".into(),
+        }
+    );
+    assert!(
+        about
+            .links
+            .iter()
+            .all(|link| !link.url.contains("youtube.com/redirect"))
+    );
+    assert_eq!(about.banner, None);
+    settings().bind(|| insta::assert_json_snapshot!("browse_channel_about", about));
+
+    // A response without an about has none
+    assert_eq!(
+        parse::channel_about(&fixture("browse_channel_videos")),
+        None
+    );
+    assert_eq!(parse::channel_about(&serde_json::json!({})), None);
 }
 
 #[test]

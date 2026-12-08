@@ -35,12 +35,13 @@ use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::{Error, VideoApi};
 use moosicbox_video_models::{
-    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPage, VideoPlaylist,
+    Channel, ChannelAbout, ChannelItem, ChannelShelf, ChannelSort, ChannelTab, ChannelTabs,
+    Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPage, VideoPlaylist,
 };
 use moosicbox_youtube_models::{
     auth::CookieSource,
     config::{PreferredAudioFormat, YoutubeConfig, YoutubeConfigLayer},
-    innertube::{ChannelTab, Playability, SearchFilter, SearchItem},
+    innertube::{ChannelPage, Playability, SearchFilter, SearchItem},
 };
 use thiserror::Error;
 
@@ -611,6 +612,62 @@ impl YoutubeVideoApi {
         &self.inner.client
     }
 
+    /// The home page of the channel `channel_id` (kept a while by the
+    /// client, so a channel's page asks for it once), its channel's avatar
+    /// and banner remembered. `None` when there's no such channel.
+    async fn channel_home(&self, channel_id: &Id) -> Result<Option<ChannelPage>, Error> {
+        let Some(id) = youtube_id(channel_id) else {
+            return Ok(None);
+        };
+        match self.lists_client().channel_home(id).await {
+            Ok(page) => {
+                let channel = convert::channel(&page.channel);
+                self.inner.known_artwork.remember_channels([&channel]);
+                self.inner.known_artwork.remember(
+                    VideoArtworkKind::ChannelBanner,
+                    &channel.id,
+                    &page.channel.banner,
+                );
+                Ok(Some(page))
+            }
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(innertube_error(e)),
+        }
+    }
+
+    /// A channel's tab, search, or shelf item as a catalog item, remembered
+    /// (a video for batch lookups, a channel's or playlist's artwork).
+    fn channel_item(&self, item: &SearchItem) -> ChannelItem {
+        match item {
+            SearchItem::Video(video) => {
+                let video = convert::video(video);
+                self.inner.known_videos.remember([&video]);
+                ChannelItem::Video(video)
+            }
+            SearchItem::Channel(channel) => {
+                let channel = convert::channel(channel);
+                self.inner.known_artwork.remember_channels([&channel]);
+                ChannelItem::Channel(channel)
+            }
+            SearchItem::Playlist(playlist) => {
+                let playlist = convert::playlist(playlist);
+                self.inner.known_artwork.remember_playlists([&playlist]);
+                ChannelItem::VideoPlaylist(playlist)
+            }
+        }
+    }
+
+    /// A page of a channel's items as catalog items: it, and every page
+    /// fetched after it, remembered ([`Self::channel_item`]).
+    fn channel_items(
+        &self,
+        page: moosicbox_paging::PagingResponse<SearchItem, InnerTubeError>,
+    ) -> PagingResponse<ChannelItem, Error> {
+        let api = self.clone();
+        page.map(move |item| api.channel_item(&item))
+            .map_err(innertube_error)
+    }
+
     /// Runs a library flow (`moosicbox_library::video`) with the provider's
     /// catalog as the source: the library links the item to its `YouTube` id,
     /// and nothing calls back into the provider's own library methods.
@@ -812,18 +869,10 @@ impl VideoApi for YoutubeVideoApi {
     }
 
     async fn channel(&self, channel_id: &Id) -> Result<Option<Channel>, Error> {
-        let Some(id) = youtube_id(channel_id) else {
-            return Ok(None);
-        };
-        match self.inner.client.channel(id, ChannelTab::Home).await {
-            Ok(page) => {
-                let channel = convert::channel(&page.channel);
-                self.inner.known_artwork.remember_channels([&channel]);
-                Ok(Some(channel))
-            }
-            Err(e) if is_not_found(&e) => Ok(None),
-            Err(e) => Err(innertube_error(e)),
-        }
+        Ok(self
+            .channel_home(channel_id)
+            .await?
+            .map(|page| convert::channel(&page.channel)))
     }
 
     async fn channels(
@@ -898,6 +947,136 @@ impl VideoApi for YoutubeVideoApi {
         Ok(playlists)
     }
 
+    /// The tabs the channel's home page lists (the ones `ChannelTab`
+    /// names), its search, and its about when its header links to one.
+    async fn channel_tabs(&self, channel_id: &Id) -> Result<ChannelTabs, Error> {
+        Ok(self
+            .channel_home(channel_id)
+            .await?
+            .map(|page| ChannelTabs {
+                tabs: page.tabs,
+                search: true,
+                about: true,
+            })
+            .unwrap_or_default())
+    }
+
+    /// A tab's items, sorted by its chip for `sort` (a sort the tab has no
+    /// chip for is unsupported).
+    async fn channel_tab_items(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+        sort: Option<ChannelSort>,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, Error> {
+        let Some(id) = youtube_id(channel_id) else {
+            return Ok(page_of(vec![], offset, limit));
+        };
+        if let Some(sort) = sort
+            && !self.channel_sorts(channel_id, tab).await?.contains(&sort)
+        {
+            log::debug!("The channel {id}'s {tab} tab can't be sorted {sort}");
+            return Err(Error::UnsupportedAction("channel_tab_items sorted"));
+        }
+        let (offset, limit) = window(offset, limit);
+        let page = self
+            .lists_client()
+            .channel_sorted_paged(id, tab, sort, offset, limit)
+            .await
+            .map_err(innertube_error)?;
+        Ok(self.channel_items(page))
+    }
+
+    async fn channel_sorts(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+    ) -> Result<Vec<ChannelSort>, Error> {
+        let Some(id) = youtube_id(channel_id) else {
+            return Ok(vec![]);
+        };
+        self.lists_client()
+            .channel_sorts(id, tab)
+            .await
+            .map_err(innertube_error)
+    }
+
+    async fn channel_shelves(&self, channel_id: &Id) -> Result<Vec<ChannelShelf>, Error> {
+        Ok(self
+            .channel_home(channel_id)
+            .await?
+            .map(|page| {
+                page.shelves
+                    .iter()
+                    .map(|shelf| ChannelShelf {
+                        title: shelf.title.clone(),
+                        items: shelf
+                            .items
+                            .iter()
+                            .map(|item| self.channel_item(item))
+                            .collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn channel_search(
+        &self,
+        channel_id: &Id,
+        query: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, Error> {
+        let Some(id) = youtube_id(channel_id) else {
+            return Ok(page_of(vec![], offset, limit));
+        };
+        let (offset, limit) = window(offset, limit);
+        let page = self
+            .lists_client()
+            .channel_search_paged(id, query, offset, limit)
+            .await
+            .map_err(innertube_error)?;
+        Ok(self.channel_items(page))
+    }
+
+    /// The about its header's "more" opens, with the channel's banner; a
+    /// channel without one has what its header says.
+    async fn channel_about(&self, channel_id: &Id) -> Result<Option<ChannelAbout>, Error> {
+        let Some(home) = self.channel_home(channel_id).await? else {
+            return Ok(None);
+        };
+        let channel = convert::channel(&home.channel);
+        let about = match youtube_id(channel_id) {
+            Some(id) => self
+                .lists_client()
+                .channel_about(id)
+                .await
+                .map_err(innertube_error)?,
+            None => None,
+        };
+        Ok(Some(match about {
+            Some(about) => ChannelAbout {
+                description: about.description.or_else(|| channel.description.clone()),
+                video_count: about.video_count.or(channel.video_count),
+                subscriber_count: about.subscriber_count.or(channel.subscriber_count),
+                banner: channel.banner.clone(),
+                ..about
+            },
+            None => ChannelAbout::of(&channel),
+        }))
+    }
+
+    fn supports_channel_search(&self) -> bool {
+        true
+    }
+
+    fn supports_channel_about(&self) -> bool {
+        true
+    }
+
     async fn video_playlist(&self, playlist_id: &Id) -> Result<Option<VideoPlaylist>, Error> {
         let Some(id) = youtube_id(playlist_id) else {
             return Ok(None);
@@ -938,8 +1117,8 @@ impl VideoApi for YoutubeVideoApi {
     }
 
     /// A video's thumbnails are known from its id (see [`video_thumbnails`]);
-    /// a channel's avatar and a playlist's thumbnail are the ones this
-    /// provider has listed, found (searches), or looked up already, or
+    /// a channel's avatar and banner and a playlist's thumbnail are the ones
+    /// this provider has listed, found (searches), or looked up already, or
     /// looked up.
     async fn artwork(&self, kind: VideoArtworkKind, id: &Id) -> Result<Vec<Thumbnail>, Error> {
         if kind != VideoArtworkKind::Video
@@ -961,6 +1140,12 @@ impl VideoApi for YoutubeVideoApi {
                 .video_playlist(id)
                 .await?
                 .map(|playlist| playlist.thumbnails)
+                .unwrap_or_default()),
+            // Looking the channel up remembers its banner in every size
+            VideoArtworkKind::ChannelBanner => Ok(self
+                .channel_home(id)
+                .await?
+                .map(|page| page.channel.banner)
                 .unwrap_or_default()),
         }
     }

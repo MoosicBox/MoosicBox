@@ -27,7 +27,7 @@ use moosicbox_youtube::{
 };
 use moosicbox_youtube_models::{
     extract::{ExtractedVideo, ExtractorStatus},
-    innertube::ChannelTab,
+    innertube::{CHANNEL_SEARCH_PARAMS, ChannelTab, ChannelTabParams as _},
 };
 use serde_json::{Value, json};
 use switchy_database::profiles::LibraryDatabase;
@@ -123,9 +123,25 @@ pub fn token_of(name: &str) -> String {
                 .page
                 .continuation
         }
+        "browse_channel_home" => {
+            parse::channel(&response, ChannelTab::Home)
+                .unwrap()
+                .about_continuation
+        }
         _ => panic!("no token for {name}"),
     };
     token.unwrap()
+}
+
+/// The token of the channel's videos tab's sort chip for `sort`.
+pub fn chip_of(sort: moosicbox_video_models::ChannelSort) -> String {
+    parse::channel(&innertube("browse_channel_videos"), ChannelTab::Videos)
+        .unwrap()
+        .sorts
+        .into_iter()
+        .find(|chip| chip.sort == sort)
+        .unwrap()
+        .token
 }
 
 /// `response` as a signed-in account would get it.
@@ -292,6 +308,17 @@ impl FakeInnerTube {
             ("browse", Some(token)) if token == token_of("browse_playlist") => {
                 fixture("browse_playlist_continuation")
             }
+            ("browse", Some(token))
+                if token == chip_of(moosicbox_video_models::ChannelSort::Popular) =>
+            {
+                fixture("browse_channel_videos_popular")
+            }
+            ("browse", Some(token)) if token == token_of("browse_channel_home") => {
+                fixture("browse_channel_about")
+            }
+            ("browse", None) if body["params"] == CHANNEL_SEARCH_PARAMS => {
+                fixture("browse_channel_search")
+            }
             ("browse", None) => {
                 let account = self.account.lock().unwrap().clone();
                 match (body["browseId"].as_str().unwrap(), body["params"].as_str()) {
@@ -300,6 +327,9 @@ impl FakeInnerTube {
                     }
                     (CHANNEL, Some(params)) if params == ChannelTab::Playlists.params() => {
                         fixture("browse_channel_playlists")
+                    }
+                    (CHANNEL, Some(params)) if params == ChannelTab::Shorts.params() => {
+                        fixture("browse_channel_shorts")
                     }
                     (CHANNEL, _) => fixture("browse_channel_home"),
                     ("VLLL", None) if account.likes => ok(signed_in(innertube("browse_playlist"))),

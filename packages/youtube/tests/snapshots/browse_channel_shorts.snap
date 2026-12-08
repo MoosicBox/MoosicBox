@@ -1,0 +1,445 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: page
+---
+{
+  "channel": {
+    "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+    "title": "Blender",
+    "handle": "@BlenderOfficial",
+    "description": "Official YouTube channel for Blender, the Free and Open Source 3D Creation Suite.\n\nThe Freedom to Create",
+    "thumbnails": [
+      {
+        "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+        "width": 900,
+        "height": 900
+      }
+    ],
+    "banner": [
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1060-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1060,
+        "height": 175
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1138-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1138,
+        "height": 188
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w1707-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 1707,
+        "height": 283
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2120-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2120,
+        "height": 351
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2276-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2276,
+        "height": 377
+      },
+      {
+        "url": "https://yt3.googleusercontent.com/6pYvl5Jl7MszRRlhjlRuEfil7B1sgt3u4WbCCl7yHPv1LbsSVAcaoGfs3gyrJUM201DQnzrUOA=w2560-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj",
+        "width": 2560,
+        "height": 424
+      }
+    ],
+    "subscriberCount": 1260000,
+    "videoCount": 1500
+  },
+  "page": {
+    "items": [
+      {
+        "type": "VIDEO",
+        "id": "ljj8nhLYt6A",
+        "title": "Participate in Blender Fundraiser for 2027",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/ljj8nhLYt6A/oar3.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLBO-mnXMhVDEpl2NlfaouZQZMxY6g",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/ljj8nhLYt6A/oar3.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLBbWL98V0q0FNPThsx_0uzfWGmxfg",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 15000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "YsKxkP_kGbE",
+        "title": "Default Cube: the Interview",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/YsKxkP_kGbE/sardefault.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLBdJGTGstE92fSPoafrNp6RG53dbg",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/YsKxkP_kGbE/sardefault.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLBSBqNtkyBz0Dfx4sGAJZkcvsm5IQ",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 24000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "EycY6jDFK74",
+        "title": "Blender on Android - #BCON26 Demo",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/EycY6jDFK74/sardefault.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLAEJRrusafME1wwEPH-y5BdWkbWzg",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/EycY6jDFK74/sardefault.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLB_V2CFCJWkSYWgs464hkQOujEnxg",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 21000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "A9Yn8Ad_cH8",
+        "title": "BLENDERHEADS - Ep. 13 teaser #shorts",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/A9Yn8Ad_cH8/oar1.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLClJGaPAZuuQcKGcWf57ffqEkVKGw",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/A9Yn8Ad_cH8/oar1.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLB4ay_Z5NewQKoEyyiMXZKDDdblgw",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 17000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "bchuTN1Hrd0",
+        "title": "Stay in touch with your Blender 🫆",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/bchuTN1Hrd0/oardefault.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLCM9zqw9R30ugGqXdR4Um8-tBzW2g",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/bchuTN1Hrd0/oardefault.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLCSr7HixKMUM9btk5M0h6xZomomUA",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 108000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "tmIYg5NQTrk",
+        "title": "Blender 5.2 LTS Showcase Reel #b3d",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/tmIYg5NQTrk/oardefault.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLDF1px_ZitoVmFqzb-8SLcOJLOOBQ",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/tmIYg5NQTrk/oardefault.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLBcVhT7iiCPYL1KwgeISxfhOB1qRA",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 27000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "MuzvDonoNRo",
+        "title": "BLENDERHEADS - Ep. 12 teaser #shorts",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/MuzvDonoNRo/oar1.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLCMnMRWj_vJ5RwSzlKD9LpZTAyHBw",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/MuzvDonoNRo/oar1.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLBkhdl1ZqPiy8gRMJSWSJH7AuSgOg",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 9800,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "EQ7NJJF8HV4",
+        "title": "BLENDERHEADS - Ep. 11 teaser #shorts",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/EQ7NJJF8HV4/oar2.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLBH6eCT94vC0Xg3Gbbc_kA4Hd1sGA",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/EQ7NJJF8HV4/oar2.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLDMXyR6w5y-JvfxN4FB7y6RwePtwA",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 12000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "oNvMi8pcfZE",
+        "title": "BLENDERHEADS - Ep. 10 teaser #shorts",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/oNvMi8pcfZE/oar3.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLD1fo9NOKe955_mqz6vzA9vgPHLBQ",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/oNvMi8pcfZE/oar3.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLCzmIB1H0y3EDWkde-4eey3dGqJZw",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 17000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      },
+      {
+        "type": "VIDEO",
+        "id": "3WpX1d_WxeE",
+        "title": "Blending on-the-go  #b3d #ipad",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.googleusercontent.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s900-c-k-c0x00ffffff-no-rj",
+              "width": 900,
+              "height": 900
+            }
+          ]
+        },
+        "durationSecs": null,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/3WpX1d_WxeE/oar1.jpg?sqp=-oaymwEdCJUDENAFSFWQAgHyq4qpAwwIARUAAIhCcAHAAQY=&rs=AOn4CLAjm-HJOJFSvYjEvFHEK1BUFXjrMw",
+            "width": 405,
+            "height": 720
+          },
+          {
+            "url": "https://i.ytimg.com/vi/3WpX1d_WxeE/oar1.jpg?sqp=-oaymwEgCJUDEOAESFWQAgHyq4qpAw8IARUAAIhCcAHAAQbIAQE=&rs=AOn4CLAj0pS9AQSbjyMsK-L9wgT9lpqQrw",
+            "width": 405,
+            "height": 608
+          }
+        ],
+        "viewCount": 64000,
+        "publishedText": null,
+        "description": null,
+        "live": "NONE",
+        "isShort": true,
+        "membersOnly": false
+      }
+    ],
+    "continuation": null
+  },
+  "tabs": [
+    "HOME",
+    "VIDEOS",
+    "SHORTS",
+    "LIVE",
+    "PODCASTS",
+    "PLAYLISTS"
+  ],
+  "sorts": [
+    {
+      "sort": "LATEST",
+      "token": "4qmFsgJkEhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaSDhnWXVHaXhTS2pvb0NpUTJZemsxTnpVNU1DMHdNREF3TFRJeE5XWXRPRFl5WkMweE5ESXlNMkppTW1Nek1XVVlCQSUzRCUzRA%3D%3D",
+      "selected": true
+    },
+    {
+      "sort": "POPULAR",
+      "token": "4qmFsgJkEhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaSDhnWXVHaXhTS2pvb0NpUTJZemsxTnpVNU1DMHdNREF3TFRJeE5XWXRPRFl5WkMweE5ESXlNMkppTW1Nek1XVVlBZyUzRCUzRA%3D%3D",
+      "selected": false
+    },
+    {
+      "sort": "OLDEST",
+      "token": "4qmFsgJkEhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaSDhnWXVHaXhTS2pvb0NpUTJZemsxTnpVNU1DMHdNREF3TFRJeE5XWXRPRFl5WkMweE5ESXlNMkppTW1Nek1XVVlCUSUzRCUzRA%3D%3D",
+      "selected": false
+    }
+  ],
+  "shelves": [],
+  "aboutContinuation": "4qmFsgJgEhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaRDhnWXJHaW1hQVNZS0pEWmpPVFUzTlRoakxUQXdNREF0TWpFMVppMDROakprTFRFME1qSXpZbUl5WXpNeFpRJTNEJTNE"
+}

@@ -38,7 +38,7 @@ ITEMS = {
     "compactVideoRenderer", "shortsLockupViewModel", "reelItemRenderer",
     "backstagePostThreadRenderer", "postRenderer", "tileRenderer",
 } | set(CONT)
-# Shorts shelves (not parsed by the provider) always keep only their first few items.
+# Shorts shelves (search results' `gridShelfViewModel`s) always keep only their first few items.
 SHORTS_KEEP = 4
 
 def scrub_str(s):

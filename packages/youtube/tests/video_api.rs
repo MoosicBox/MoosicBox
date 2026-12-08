@@ -21,6 +21,7 @@ use moosicbox_media_models::{
 use moosicbox_music_api_models::{MediaStreamSource, search::api::ApiGlobalSearchResult};
 use moosicbox_music_models::{ApiSource, ApiSources, PlaybackQuality, id::Id};
 use moosicbox_video_api::{Error, VideoApi};
+use moosicbox_video_models::{ChannelItem, ChannelSort, ChannelTabs, VideoArtworkKind};
 use moosicbox_video_models::{Video, VideoSource};
 use moosicbox_youtube::{
     API_SOURCE,
@@ -461,6 +462,209 @@ async fn channels_and_their_videos_and_playlists_page_through_continuations() {
             .len(),
         0
     );
+}
+
+fn video_ids(items: &[ChannelItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(ChannelItem::as_video)
+        .map(|video| video.id.to_string())
+        .collect()
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_channels_page_is_its_tabs_sorts_shelves_search_and_about() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+    let channel = sid(CHANNEL);
+
+    assert!(api.supports_channel_search());
+    assert!(api.supports_channel_about());
+    assert_eq!(
+        api.channel_tabs(&channel).await.unwrap(),
+        ChannelTabs {
+            tabs: ChannelTab::ALL.to_vec(),
+            search: true,
+            about: true,
+        }
+    );
+    // The channel, its shelves, and its about's token are the same home
+    // page, asked for once
+    let looked_up = api.channel(&channel).await.unwrap().unwrap();
+    assert_eq!(looked_up.title, "Blender");
+    let shelves = api.channel_shelves(&channel).await.unwrap();
+    assert_eq!(setup.innertube.calls(), [format!("browse:{CHANNEL}")]);
+    assert_eq!(shelves[0].title, None);
+    assert_eq!(video_ids(&shelves[0].items), ["pvUy69I_Xuk"]);
+    let channels = shelves
+        .iter()
+        .find(|shelf| shelf.title.as_deref() == Some("Official Blender Channels"))
+        .unwrap();
+    assert!(
+        channels
+            .items
+            .iter()
+            .all(|item| matches!(item, ChannelItem::Channel(_)))
+    );
+    // What the shelves list is remembered: a batch lookup needs no request
+    let featured = api.lookup_videos(&[sid("pvUy69I_Xuk")]).await.unwrap();
+    assert_eq!(featured.len(), 1);
+    assert_eq!(setup.innertube.calls().len(), 1);
+
+    let about = api.channel_about(&channel).await.unwrap().unwrap();
+    assert_eq!(about.view_count, Some(135_936_605));
+    assert_eq!(about.links[0].url, "https://fund.blender.org");
+    assert!(about.joined_at.is_some());
+    // The banner is the header's
+    assert_eq!(about.banner, looked_up.banner);
+    assert!(about.banner.is_some());
+    // Its banner in every size, without another request
+    setup.innertube.clear();
+    let banner = api
+        .artwork(VideoArtworkKind::ChannelBanner, &channel)
+        .await
+        .unwrap();
+    assert_eq!(banner.len(), 6);
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+
+    assert_eq!(
+        api.channel_sorts(&channel, ChannelTab::Videos)
+            .await
+            .unwrap(),
+        ChannelSort::ALL
+    );
+    let popular = api
+        .channel_tab_items(
+            &channel,
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            Some(0),
+            Some(3),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        video_ids(popular.items()),
+        ["aqz-KE-bpKQ", "YE7VzlLtp-4", "eRsGyueVLvQ"]
+    );
+    assert!(popular.items().iter().all(|item| {
+        item.as_video()
+            .and_then(|video| video.channel.as_ref())
+            .is_some_and(|channel| channel.name == "Blender")
+    }));
+
+    let shorts = api
+        .channel_tab_items(&channel, ChannelTab::Shorts, None, Some(0), Some(50))
+        .await
+        .unwrap();
+    assert_eq!(shorts.items().len(), 10);
+    assert!(
+        shorts
+            .items()
+            .iter()
+            .all(|item| item.as_video().is_some_and(|video| video.is_short))
+    );
+
+    let playlists = api
+        .channel_tab_items(&channel, ChannelTab::Playlists, None, Some(0), Some(2))
+        .await
+        .unwrap();
+    assert!(
+        playlists
+            .items()
+            .iter()
+            .all(|item| matches!(item, ChannelItem::VideoPlaylist(_)))
+    );
+
+    let found = api
+        .channel_search(&channel, "geometry nodes", Some(0), Some(5))
+        .await
+        .unwrap();
+    assert_eq!(video_ids(found.items())[0], "kMDB7c0ZiKA");
+    assert!(found.has_more());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_sort_a_tab_doesnt_offer_and_other_ids_have_nothing() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    // The Podcasts tab has no sort chips
+    assert_eq!(
+        api.channel_sorts(&sid(CHANNEL), ChannelTab::Podcasts)
+            .await
+            .unwrap(),
+        vec![]
+    );
+    assert!(matches!(
+        api.channel_tab_items(
+            &sid(CHANNEL),
+            ChannelTab::Podcasts,
+            Some(ChannelSort::Oldest),
+            None,
+            None,
+        )
+        .await,
+        Err(Error::UnsupportedAction("channel_tab_items sorted"))
+    ));
+
+    // No such channel, or no YouTube id
+    setup.innertube.clear();
+    let number = Id::Number(1);
+    assert_eq!(
+        api.channel_tabs(&number).await.unwrap(),
+        ChannelTabs::default()
+    );
+    assert_eq!(
+        api.channel_tab_items(&number, ChannelTab::Videos, None, None, None)
+            .await
+            .unwrap()
+            .items()
+            .len(),
+        0
+    );
+    assert_eq!(
+        api.channel_sorts(&number, ChannelTab::Videos)
+            .await
+            .unwrap(),
+        vec![]
+    );
+    assert_eq!(api.channel_shelves(&number).await.unwrap(), vec![]);
+    assert_eq!(
+        api.channel_search(&number, "q", None, None)
+            .await
+            .unwrap()
+            .items()
+            .len(),
+        0
+    );
+    assert_eq!(api.channel_about(&number).await.unwrap(), None);
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+    assert_eq!(api.channel_about(&sid("UCnope")).await.unwrap(), None);
+    assert_eq!(
+        api.channel_tabs(&sid("UCnope")).await.unwrap(),
+        ChannelTabs::default()
+    );
+
+    // A failed request fails them
+    let failing = Setup::new().await;
+    failing
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("browse".into(), 500);
+    assert!(matches!(
+        failing.api.channel_tabs(&sid(CHANNEL)).await,
+        Err(Error::Other(_))
+    ));
+    assert!(matches!(
+        failing
+            .api
+            .channel_search(&sid(CHANNEL), "q", None, None)
+            .await,
+        Err(Error::Other(_))
+    ));
 }
 
 #[test_log::test(switchy_async::test)]

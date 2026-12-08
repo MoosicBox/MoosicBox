@@ -33,13 +33,14 @@ use std::{
 };
 
 use moosicbox_paging::PagingResult;
+use moosicbox_video_models::{ChannelAbout, ChannelSort};
 use moosicbox_youtube_models::{
     auth::AccountClient,
     config::PacingConfig,
     innertube::{
-        ChannelPage, ChannelTab, Guide, ItemsPage, PlayerResponse, PlaylistPage, SearchFilter,
-        SearchItem, SearchResults, WatchPage, YoutubeAccount, YtChannel, YtChannelRef, YtPlaylist,
-        YtVideo,
+        CHANNEL_SEARCH_PARAMS, ChannelPage, ChannelTab, ChannelTabParams as _, Guide, ItemsPage,
+        PlayerResponse, PlaylistPage, SearchFilter, SearchItem, SearchResults, WatchPage,
+        YoutubeAccount, YtChannel, YtChannelRef, YtPlaylist, YtSortChip, YtVideo,
     },
 };
 use serde_json::{Value, json};
@@ -994,7 +995,12 @@ impl InnerTubeClient {
 
     // -- Channels -------------------------------------------------------------
 
-    /// A channel's `tab`: the channel and the tab's first page.
+    /// A channel's `tab`: the channel and the tab's first page (see
+    /// [`parse::channel`]).
+    ///
+    /// What the page says besides the tab's items is kept for a while in
+    /// the cursor cache: the home page itself ([`Self::channel_home`]), and
+    /// a tab's sort chips ([`Self::channel_sorts`]).
     ///
     /// # Errors
     ///
@@ -1010,7 +1016,110 @@ impl InnerTubeClient {
                 json!({"browseId": channel_id, "params": tab.params()}),
             )
             .await?;
-        Ok(parse::channel(&response, tab)?)
+        let page = parse::channel(&response, tab)?;
+        self.keep_channel_page(channel_id, tab, &page);
+        Ok(page)
+    }
+
+    /// Keeps what a channel tab's page says besides its items.
+    fn keep_channel_page(&self, channel_id: &str, tab: ChannelTab, page: &ChannelPage) {
+        let key = channel_key(channel_id, tab);
+        if tab == ChannelTab::Home {
+            self.inner.cursors.keep(key.clone(), page.clone());
+        }
+        self.inner.cursors.keep(
+            key,
+            TabSorts {
+                owner: channel_ref(&page.channel),
+                chips: page.sorts.clone(),
+            },
+        );
+    }
+
+    /// A channel's home page: the channel, its tabs, shelves, and its
+    /// about's token. Kept for a while once fetched (by this or by
+    /// [`Self::channel`]), so the channel's page asks for it once.
+    ///
+    /// # Errors
+    ///
+    /// * If the request fails or the response doesn't describe a channel
+    pub async fn channel_home(&self, channel_id: &str) -> Result<ChannelPage, InnerTubeError> {
+        if let Some(page) = self
+            .inner
+            .cursors
+            .value::<ChannelPage>(&channel_key(channel_id, ChannelTab::Home))
+        {
+            return Ok(page);
+        }
+        self.channel(channel_id, ChannelTab::Home).await
+    }
+
+    /// A channel tab's sort chips, and the channel they sort the items of:
+    /// kept from the tab's page, else fetched with it (and its list's
+    /// cursor cached, so the list starts from it).
+    async fn tab_sorts(
+        &self,
+        channel_id: &str,
+        tab: ChannelTab,
+    ) -> Result<TabSorts, InnerTubeError> {
+        if let Some(sorts) = self
+            .inner
+            .cursors
+            .value::<TabSorts>(&channel_key(channel_id, tab))
+        {
+            return Ok(sorts);
+        }
+        // The tab's list in its own order, so its first page is cached too:
+        // fetching it keeps its sorts
+        self.tab_paged(channel_id, tab, 0, 0).await?;
+        self.inner
+            .cursors
+            .value::<TabSorts>(&channel_key(channel_id, tab))
+            .ok_or(InnerTubeError::Parse(ParseError::Missing {
+                endpoint: "browse",
+                what: "channel tab",
+            }))
+    }
+
+    /// The orders a channel's `tab` can be sorted in (its chips): none on
+    /// the home page, nor on a tab without chips.
+    ///
+    /// # Errors
+    ///
+    /// * If the tab's page can't be fetched
+    pub async fn channel_sorts(
+        &self,
+        channel_id: &str,
+        tab: ChannelTab,
+    ) -> Result<Vec<ChannelSort>, InnerTubeError> {
+        if tab == ChannelTab::Home {
+            return Ok(vec![]);
+        }
+        Ok(self
+            .tab_sorts(channel_id, tab)
+            .await?
+            .chips
+            .iter()
+            .map(|chip| chip.sort)
+            .collect())
+    }
+
+    /// A channel's about (see [`parse::channel_about`]), from the token its
+    /// home page's header has. `None` when the channel has no about.
+    ///
+    /// # Errors
+    ///
+    /// * If the home page or the about can't be fetched
+    pub async fn channel_about(
+        &self,
+        channel_id: &str,
+    ) -> Result<Option<ChannelAbout>, InnerTubeError> {
+        let Some(token) = self.channel_home(channel_id).await?.about_continuation else {
+            log::debug!("The channel {channel_id} has no about");
+            return Ok(None);
+        };
+        let response = self.post("browse", json!({"continuation": token})).await?;
+        Ok(parse::channel_about(&response))
     }
 
     /// The channel tab page (or any browse list page) a continuation token
@@ -1028,12 +1137,74 @@ impl InnerTubeClient {
         ))
     }
 
-    /// The `offset`/`limit` window of a channel tab's items.
+    /// The `offset`/`limit` window of a channel tab's items, in the tab's
+    /// own order.
     ///
     /// # Errors
     ///
     /// * If a request fails
     pub async fn channel_paged(
+        &self,
+        channel_id: &str,
+        tab: ChannelTab,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<SearchItem, InnerTubeError> {
+        self.channel_sorted_paged(channel_id, tab, None, offset, limit)
+            .await
+    }
+
+    /// The `offset`/`limit` window of a channel tab's items sorted as `sort`
+    /// says (the tab's own order when `None`).
+    ///
+    /// A sort is its chip's continuation, which reloads the tab's first page
+    /// sorted; its next pages continue from there. Each sort is a list of
+    /// its own in the cursor cache.
+    ///
+    /// # Errors
+    ///
+    /// * If a request fails
+    /// * If the tab has no chip for `sort` ([`ParseError::Missing`])
+    pub async fn channel_sorted_paged(
+        &self,
+        channel_id: &str,
+        tab: ChannelTab,
+        sort: Option<ChannelSort>,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<SearchItem, InnerTubeError> {
+        let Some(sort) = sort else {
+            return self.tab_paged(channel_id, tab, offset, limit).await;
+        };
+        let first =
+            || async move {
+                let sorts = self.tab_sorts(channel_id, tab).await?;
+                let chip = sorts.chips.iter().find(|chip| chip.sort == sort).ok_or(
+                    ParseError::Missing {
+                        endpoint: "browse",
+                        what: "sort chip",
+                    },
+                )?;
+                let response = self
+                    .post("browse", json!({"continuation": chip.token}))
+                    .await?;
+                let (mut page, _) = parse::sorted_continuation(&response);
+                for item in &mut page.items {
+                    parse::fill_channel(item, &sorts.owner, true);
+                }
+                Ok((page, self.channel_next(Some(sorts.owner), Ok)))
+            };
+        let key = CursorKey::new(
+            "browse",
+            channel_id,
+            Some(&format!("{}:{sort}", tab.params())),
+        );
+        cached_paged(&self.inner.cursors, key, first, offset, limit).await
+    }
+
+    /// The `offset`/`limit` window of a channel tab's items in its own
+    /// order.
+    async fn tab_paged(
         &self,
         channel_id: &str,
         tab: ChannelTab,
@@ -1053,6 +1224,42 @@ impl InnerTubeClient {
             limit,
         )
         .await
+    }
+
+    /// The `offset`/`limit` window of what a search of a channel's videos
+    /// for `query` finds.
+    ///
+    /// # Errors
+    ///
+    /// * If a request fails or the response doesn't describe a channel
+    pub async fn channel_search_paged(
+        &self,
+        channel_id: &str,
+        query: &str,
+        offset: u32,
+        limit: u32,
+    ) -> PagingResult<SearchItem, InnerTubeError> {
+        let first = || async move {
+            let response = self
+                .post(
+                    "browse",
+                    json!({
+                        "browseId": channel_id,
+                        "params": CHANNEL_SEARCH_PARAMS,
+                        "query": query,
+                    }),
+                )
+                .await?;
+            let page = parse::channel_search(&response)?;
+            let owner = channel_ref(&page.channel);
+            Ok((page.page, self.channel_next(Some(owner), Ok)))
+        };
+        let key = CursorKey::new(
+            "browse",
+            channel_id,
+            Some(&format!("{CHANNEL_SEARCH_PARAMS}:{query}")),
+        );
+        cached_paged(&self.inner.cursors, key, first, offset, limit).await
     }
 
     /// The `offset`/`limit` window of a channel's uploads.
@@ -1440,6 +1647,13 @@ impl InnerTubeClient {
 /// The list a channel's `tab` is.
 fn channel_key(channel_id: &str, tab: ChannelTab) -> CursorKey {
     CursorKey::new("browse", channel_id, Some(tab.params()))
+}
+
+/// A channel tab's sort chips, and the channel whose items they sort.
+#[derive(Debug, Clone)]
+struct TabSorts {
+    owner: YtChannelRef,
+    chips: Vec<YtSortChip>,
 }
 
 fn channel_ref(channel: &YtChannel) -> YtChannelRef {

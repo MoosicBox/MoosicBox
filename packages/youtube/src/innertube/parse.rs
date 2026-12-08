@@ -13,11 +13,14 @@
 //! page; the first one in document order belongs to the list.
 
 use moosicbox_date_utils::chrono::{DateTime, Duration, NaiveDate, NaiveDateTime};
-use moosicbox_video_models::{Chapter, Thumbnail, chapters_from_description};
+use moosicbox_video_models::{
+    ChannelAbout, ChannelLink, ChannelSort, Chapter, Thumbnail, chapters_from_description,
+};
 use moosicbox_youtube_models::innertube::{
-    ChannelPage, ChannelTab, Guide, ItemsPage, LiveStatus, Playability, PlayerResponse,
-    PlaylistKind, PlaylistPage, PlaylistPanel, SearchItem, SearchResults, VideoDetails, Visibility,
-    WatchPage, YoutubeAccount, YtChannel, YtChannelRef, YtPlaylist, YtVideo,
+    CHANNEL_SEARCH_PARAMS, ChannelPage, ChannelTab, ChannelTabParams as _, Guide, ItemsPage,
+    LiveStatus, Playability, PlayerResponse, PlaylistKind, PlaylistPage, PlaylistPanel, SearchItem,
+    SearchResults, VideoDetails, Visibility, WatchPage, YoutubeAccount, YtChannel, YtChannelRef,
+    YtPlaylist, YtShelf, YtSortChip, YtVideo,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -472,6 +475,7 @@ fn collect_renderer(key: &str, value: &Value, out: &mut Collected) {
             playlist_renderer(value).map(SearchItem::Playlist)
         }
         "lockupViewModel" => lockup(value),
+        "shortsLockupViewModel" => shorts_lockup(value).map(SearchItem::Video),
         "tileRenderer" => tv::tile(value),
         "continuationItemRenderer" | "continuationItemViewModel" => {
             if out.continuation.is_none() {
@@ -627,6 +631,32 @@ fn channel_renderer(value: &Value) -> Option<YtChannel> {
         }
     }
     Some(channel)
+}
+
+/// A Short (`shortsLockupViewModel`, a channel's Shorts tab or a shelf of
+/// Shorts): its id, title, and views. A Short's list doesn't say how long
+/// it is or who made it.
+fn shorts_lockup(value: &Value) -> Option<YtVideo> {
+    let id = str_at(
+        value,
+        &["onTap", "innertubeCommand", "reelWatchEndpoint", "videoId"],
+    )
+    .or_else(|| str_at(value, &["entityId"])?.strip_prefix("shorts-shelf-item-"))?
+    .to_string();
+    Some(YtVideo {
+        title: text_at(value, &["overlayMetadata", "primaryText"]).unwrap_or_default(),
+        view_count: text_at(value, &["overlayMetadata", "secondaryText"])
+            .and_then(|text| parse_count(&text)),
+        thumbnails: at(
+            value,
+            &["thumbnailViewModel", "thumbnailViewModel", "image"],
+        )
+        .map(thumbnails)
+        .unwrap_or_default(),
+        is_short: true,
+        id,
+        ..YtVideo::default()
+    })
 }
 
 /// Fills a channel's handle, subscriber count, or video count from a stat
@@ -1217,7 +1247,247 @@ fn channel_header(response: &Value) -> Option<YtChannel> {
     Some(channel)
 }
 
-/// A channel tab's first page.
+/// The tabs a channel browse response lists, in order: the ones
+/// [`ChannelTab`] names (not Posts, Store, Courses, …), told by their URL's
+/// last segment (`/@name/videos`) or their `params`.
+fn channel_tabs(response: &Value) -> Vec<ChannelTab> {
+    let mut tabs = vec![];
+    for tab in array_at(
+        response,
+        &["contents", "twoColumnBrowseResultsRenderer", "tabs"],
+    )
+    .iter()
+    .filter_map(|tab| tab.get("tabRenderer"))
+    {
+        let endpoint = tab.get("endpoint");
+        let segment = endpoint
+            .and_then(|endpoint| {
+                str_at(endpoint, &["commandMetadata", "webCommandMetadata", "url"])
+            })
+            .and_then(|url| url.rsplit('/').next());
+        let params = endpoint.and_then(|endpoint| str_at(endpoint, &["browseEndpoint", "params"]));
+        let found = ChannelTab::ALL.into_iter().find(|known| {
+            segment == Some(known.url_segment())
+                || params.is_some_and(|params| same_params(params, known.params()))
+        });
+        if let Some(found) = found
+            && !tabs.contains(&found)
+        {
+            tabs.push(found);
+        }
+    }
+    tabs
+}
+
+/// The order a sort chip's label names (`YouTube` is asked in English).
+fn chip_sort(label: &str) -> Option<ChannelSort> {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "latest" | "newest" | "recently uploaded" => Some(ChannelSort::Latest),
+        "popular" | "most popular" => Some(ChannelSort::Popular),
+        "oldest" | "date added (oldest)" => Some(ChannelSort::Oldest),
+        _ => None,
+    }
+}
+
+/// Every value of `key` under `value`, depth first in document order.
+fn find_all<'a>(value: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match value {
+        Value::Object(map) => {
+            for (name, child) in map {
+                if name == key {
+                    out.push(child);
+                } else {
+                    find_all(child, key, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                find_all(child, key, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The sort chips under `value` (`chipViewModel`s, or the older
+/// `chipCloudChipRenderer`s) that name an order, each with the token that
+/// reloads the list sorted that way.
+fn sort_chips(value: &Value) -> Vec<YtSortChip> {
+    let mut chips = vec![];
+    find_all(value, "chipViewModel", &mut chips);
+    find_all(value, "chipCloudChipRenderer", &mut chips);
+    let mut sorts: Vec<YtSortChip> = vec![];
+    for chip in chips {
+        let Some(sort) = chip
+            .get("text")
+            .and_then(text)
+            .as_deref()
+            .and_then(chip_sort)
+        else {
+            continue;
+        };
+        let Some(token) = find_key(chip, "continuationCommand")
+            .and_then(|command| command.get("token"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if sorts.iter().all(|known| known.sort != sort) {
+            sorts.push(YtSortChip {
+                sort,
+                token: token.to_string(),
+                selected: chip
+                    .get("selected")
+                    .or_else(|| chip.get("isSelected"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+    }
+    sorts
+}
+
+/// The continuation token of a channel's about: the panel its header's
+/// description opens.
+fn about_continuation(response: &Value) -> Option<String> {
+    let header = at(
+        response,
+        &[
+            "header",
+            "pageHeaderRenderer",
+            "content",
+            "pageHeaderViewModel",
+        ],
+    )?;
+    let panel = at(
+        header,
+        &[
+            "description",
+            "descriptionPreviewViewModel",
+            "rendererContext",
+            "commandContext",
+            "onTap",
+        ],
+    )
+    .or_else(|| {
+        at(
+            header,
+            &[
+                "attribution",
+                "attributionViewModel",
+                "suffix",
+                "commandRuns",
+            ],
+        )
+    })?;
+    find_key(panel, "continuationCommand")?
+        .get("token")?
+        .as_str()
+        .map(ToString::to_string)
+}
+
+/// The shelves of a home tab's content: each `shelfRenderer` a titled shelf
+/// of its items, and items outside a shelf (a featured video) untitled
+/// shelves of their own. Shelves of nothing known (posts) are left out.
+fn shelves(content: &Value) -> Vec<YtShelf> {
+    let mut shelves = vec![];
+    let sections = array_at(content, &["sectionListRenderer", "contents"]);
+    for section in sections {
+        let parts = section.get("itemSectionRenderer").map_or_else(
+            || std::slice::from_ref(section),
+            |items| array_at(items, &["contents"]),
+        );
+        for part in parts {
+            let shelf = part
+                .get("shelfRenderer")
+                .or_else(|| part.get("richShelfRenderer"))
+                .or_else(|| part.get("reelShelfRenderer"));
+            let mut out = Collected::default();
+            let title = if let Some(shelf) = shelf {
+                if let Some(content) = shelf.get("content") {
+                    collect_item(content, &mut out);
+                }
+                collect_items(array_at(shelf, &["contents"]), &mut out);
+                collect_items(array_at(shelf, &["items"]), &mut out);
+                text_at(shelf, &["title"])
+            } else {
+                collect_item(part, &mut out);
+                None
+            };
+            if !out.items.is_empty() {
+                shelves.push(YtShelf {
+                    title,
+                    items: out.items,
+                });
+            }
+        }
+    }
+    shelves
+}
+
+/// A channel browse response: the channel, and the selected tab's first page
+/// when its `params` are `expected` (or, without, whichever is selected).
+fn channel_response(
+    response: &Value,
+    expected: Option<&str>,
+    home: bool,
+) -> Result<ChannelPage, ParseError> {
+    if let Some(alert) = error_alert(response) {
+        return Err(ParseError::Alert(alert));
+    }
+    let channel = channel_header(response).ok_or(ParseError::Missing {
+        endpoint: "browse",
+        what: "channel metadata",
+    })?;
+    let mut out = Collected::default();
+    let mut sorts = vec![];
+    let mut home_shelves = vec![];
+    if let Some(selected) = selected_tab(response) {
+        let params = str_at(selected, &["endpoint", "browseEndpoint", "params"]);
+        let wanted = expected.is_none_or(|expected| {
+            params.is_some_and(|params| same_params(params, expected))
+        });
+        if let (true, Some(content)) = (wanted, selected.get("content")) {
+            collect_item(content, &mut out);
+            sorts = sort_chips(content);
+            if home {
+                home_shelves = shelves(content);
+            }
+        } else if !wanted {
+            log::debug!(
+                "The channel {} has no tab with params {expected:?}",
+                channel.id
+            );
+        }
+    }
+    let channel_ref = YtChannelRef {
+        id: channel.id.clone(),
+        name: channel.title.clone(),
+        handle: channel.handle.clone(),
+        thumbnails: channel.thumbnails.clone(),
+    };
+    // The home page's shelves mix in other channels' items.
+    for item in &mut out.items {
+        fill_channel(item, &channel_ref, !home);
+    }
+    for shelf in &mut home_shelves {
+        for item in &mut shelf.items {
+            fill_channel(item, &channel_ref, false);
+        }
+    }
+    Ok(ChannelPage {
+        tabs: channel_tabs(response),
+        about_continuation: about_continuation(response),
+        channel,
+        page: out.into_page(),
+        sorts,
+        shelves: home_shelves,
+    })
+}
+
+/// A channel tab's first page, with the channel's tabs, the tab's sort
+/// chips, its about's token, and (on [`ChannelTab::Home`]) its shelves.
 ///
 /// When the channel has no such tab, `YouTube` answers with its home tab;
 /// that is an empty page here, not the home page's items.
@@ -1227,38 +1497,75 @@ fn channel_header(response: &Value) -> Option<YtChannel> {
 /// * If the response is an error alert
 /// * If the response doesn't describe a channel
 pub fn channel(response: &Value, tab: ChannelTab) -> Result<ChannelPage, ParseError> {
-    if let Some(alert) = error_alert(response) {
-        return Err(ParseError::Alert(alert));
-    }
-    let channel = channel_header(response).ok_or(ParseError::Missing {
-        endpoint: "browse",
-        what: "channel metadata",
-    })?;
+    let home = tab == ChannelTab::Home;
+    channel_response(response, (!home).then(|| tab.params()), home)
+}
+
+/// The first page of a channel's search (`browse` with
+/// [`CHANNEL_SEARCH_PARAMS`] and a `query`).
+///
+/// # Errors
+///
+/// * If the response is an error alert
+/// * If the response doesn't describe a channel
+pub fn channel_search(response: &Value) -> Result<ChannelPage, ParseError> {
+    channel_response(response, Some(CHANNEL_SEARCH_PARAMS), false)
+}
+
+/// A channel tab's first page sorted by a chip (the `browse` continuation
+/// of its token): the items `YouTube` reloads the list with, and the chips
+/// again.
+#[must_use]
+pub fn sorted_continuation(response: &Value) -> (ItemsPage<SearchItem>, Vec<YtSortChip>) {
     let mut out = Collected::default();
-    if let Some(selected) = selected_tab(response) {
-        let params = str_at(selected, &["endpoint", "browseEndpoint", "params"]);
-        if tab == ChannelTab::Home || params.is_some_and(|params| same_params(params, tab.params()))
-        {
-            if let Some(content) = selected.get("content") {
-                collect_item(content, &mut out);
-            }
-        } else {
-            log::debug!("The channel {} has no {tab:?} tab", channel.id);
-        }
+    for item in continuation_items(response) {
+        collect_item(item, &mut out);
     }
-    let channel_ref = YtChannelRef {
-        id: channel.id.clone(),
-        name: channel.title.clone(),
-        handle: channel.handle.clone(),
-        thumbnails: channel.thumbnails.clone(),
-    };
-    for item in &mut out.items {
-        // The home page's shelves mix in other channels' items.
-        fill_channel(item, &channel_ref, tab != ChannelTab::Home);
-    }
-    Ok(ChannelPage {
-        channel,
-        page: out.into_page(),
+    (out.into_page(), sort_chips(response))
+}
+
+/// A channel's about: the `aboutChannelViewModel` its about's continuation
+/// answers with. `None` when the response has none.
+#[must_use]
+pub fn channel_about(response: &Value) -> Option<ChannelAbout> {
+    let about = continuation_items(response)
+        .into_iter()
+        .find_map(|item| find_key(item, "aboutChannelViewModel"))?;
+    let count = |key| text_at(about, &[key]).and_then(|text| parse_count(&text));
+    let links = array_at(about, &["links"])
+        .iter()
+        .filter_map(|link| link.get("channelExternalLinkViewModel"))
+        .filter_map(|link| {
+            let shown = text_at(link, &["link"])?;
+            let url = array_at(link, &["link", "commandRuns"])
+                .iter()
+                .find_map(link_target)
+                .unwrap_or_else(|| {
+                    if shown.contains("://") {
+                        shown.clone()
+                    } else {
+                        format!("https://{shown}")
+                    }
+                });
+            Some(ChannelLink {
+                title: text_at(link, &["title"]).unwrap_or(shown),
+                url,
+            })
+        })
+        .collect();
+    Some(ChannelAbout {
+        description: str_at(about, &["description"])
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
+            .map(ToString::to_string),
+        links,
+        joined_at: text_at(about, &["joinedDateText"]).and_then(|text| parse_date_text(&text)),
+        view_count: count("viewCountText"),
+        video_count: count("videoCountText"),
+        subscriber_count: count("subscriberCountText"),
+        country: text_at(about, &["country"]),
+        url: str_at(about, &["canonicalChannelUrl"]).map(|url| url.replace("http://", "https://")),
+        banner: None,
     })
 }
 

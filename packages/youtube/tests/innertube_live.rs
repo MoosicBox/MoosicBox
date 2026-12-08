@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use moosicbox_video_models::ChannelSort;
 use moosicbox_youtube::innertube::{InnerTubeClient, InnerTubeError};
 use moosicbox_youtube_models::{
     config::PacingConfig,
@@ -80,6 +81,65 @@ async fn live_channel_tabs_and_playlists() {
         .unwrap();
     assert_eq!(videos.items().len(), 20);
     assert!(videos.has_more());
+}
+
+#[ignore = "live: needs the network and YouTube"]
+#[test_log::test(switchy_async::test(real_time))]
+async fn live_channel_tabs_sorts_search_and_about() {
+    let client = client();
+
+    let home = client.channel_home(CHANNEL).await.unwrap();
+    assert!(home.tabs.contains(&ChannelTab::Shorts), "{:?}", home.tabs);
+    assert!(!home.shelves.is_empty());
+
+    assert_eq!(
+        client
+            .channel_sorts(CHANNEL, ChannelTab::Videos)
+            .await
+            .unwrap(),
+        ChannelSort::ALL
+    );
+    // Popular, past its first page: the most viewed come first
+    let popular = client
+        .channel_sorted_paged(
+            CHANNEL,
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            0,
+            40,
+        )
+        .await
+        .unwrap();
+    assert_eq!(popular.items().len(), 40);
+    let views = popular
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            SearchItem::Video(video) => video.view_count,
+            SearchItem::Channel(_) | SearchItem::Playlist(_) => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(views.windows(2).all(|pair| pair[0] >= pair[1]), "{views:?}");
+
+    let shorts = client
+        .channel_paged(CHANNEL, ChannelTab::Shorts, 0, 5)
+        .await
+        .unwrap();
+    assert!(shorts.items().iter().all(|item| match item {
+        SearchItem::Video(video) => video.is_short,
+        SearchItem::Channel(_) | SearchItem::Playlist(_) => false,
+    }));
+
+    let found = client
+        .channel_search_paged(CHANNEL, "geometry nodes", 0, 40)
+        .await
+        .unwrap();
+    assert_eq!(found.items().len(), 40);
+
+    let about = client.channel_about(CHANNEL).await.unwrap().unwrap();
+    assert!(about.joined_at.is_some());
+    assert!(about.view_count.is_some_and(|views| views > 100_000_000));
+    assert!(!about.links.is_empty());
 }
 
 #[ignore = "live: needs the network and YouTube"]

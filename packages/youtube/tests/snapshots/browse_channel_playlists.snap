@@ -324,5 +324,16 @@ expression: page
       }
     ],
     "continuation": "4qmFsgJ4EhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaKkVnbHdiR0Y1YkdsemRITVlBeUFBTUFFNEFlb0RCME5uVGtSUmFsRSUzRJoCL2Jyb3dzZS1mZWVkVUNTTU9RZUJKMlJBbnVGdW5nblFPeExncGxheWxpc3RzMTA0"
-  }
+  },
+  "tabs": [
+    "HOME",
+    "VIDEOS",
+    "SHORTS",
+    "LIVE",
+    "PODCASTS",
+    "PLAYLISTS"
+  ],
+  "sorts": [],
+  "shelves": [],
+  "aboutContinuation": "4qmFsgJgEhhVQ1NNT1FlQkoyUkFudUZ1bmduUU94TGcaRDhnWXJHaW1hQVNZS0pEWmlaVEUxTWpGa0xUQXdNREF0TW1OaU9DMWhZakZoTFRVNE1qUXlPV016TXpZeU5BJTNEJTNE"
 }

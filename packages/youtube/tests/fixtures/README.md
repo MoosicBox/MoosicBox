@@ -19,7 +19,7 @@ the `media/` files.
 bodies, scrubbing, and trimming are all in the script):
 
 ```sh
-nix shell github:NixOS/nixpkgs/nixos-unstable#yt-dlp -c ./capture.sh all  # or: innertube | tv | ytdlp
+nix shell github:NixOS/nixpkgs/nixos-unstable#yt-dlp -c ./capture.sh all  # or: innertube | channel | tv | ytdlp
 UPCOMING=<id of a scheduled stream or premiere> ./capture.sh innertube
 ```
 
@@ -75,6 +75,16 @@ its playlists, and its Creative Commons open movies.
 | `browse_channel_videos_continuation.json` | its continuation | cut to 10 + continuation |
 | `browse_channel_playlists.json` | Playlists tab `params` | `gridRenderer` of `lockupViewModel` (playlists and a podcast); cut to 10 + continuation |
 | `browse_channel_playlists_continuation.json` | its continuation | The **last page**: 7 items, no continuation |
+| `browse_channel_shorts.json` | Shorts tab `params` (captured 2026-12-08, `clientVersion` `2.20261206.00.00`, like the channel files below; `./capture.sh channel`) | `richGridRenderer` of `richItemRenderer` → `shortsLockupViewModel` (id in `onTap…reelWatchEndpoint.videoId`, title and views in `overlayMetadata`), and the tab's sort chips (`chipBarViewModel` → `chipViewModel` "Latest"/"Popular"/"Oldest", each a continuation token). Cut to 10; Blender's Shorts are one page (no continuation) |
+| `browse_channel_live.json` | Live tab `params` | `lockupViewModel`s of past streams ("Streamed 3 days ago"), the sort chips; cut to 10 + continuation |
+| `browse_channel_podcasts.json` | Podcasts tab `params` | One `lockupViewModel` with `contentType: LOCKUP_CONTENT_TYPE_PODCAST`; no sort chips |
+| `browse_channel_videos_popular.json` | `browse {continuation}` with the Videos tab's "Popular" chip token | `onResponseReceivedActions[].reloadContinuationItemsCommand`: the `RELOAD_CONTINUATION_SLOT_HEADER` chip bar (Popular selected) and the `RELOAD_CONTINUATION_SLOT_BODY` items; cut to 10 + continuation |
+| `browse_channel_videos_popular_continuation.json` | its continuation | `appendContinuationItemsAction`; cut to 10 + continuation |
+| `browse_channel_videos_oldest.json` | the "Oldest" chip's token | like `browse_channel_videos_popular.json`, Oldest selected |
+| `browse_channel_search.json` | `browse {browseId, params: EgZzZWFyY2jyBgQKAloA, query: "geometry nodes"}` | The selected `expandableTabRenderer` (Search): `itemSectionRenderer`s of one `videoRenderer` each (30, not cut), then a continuation |
+| `browse_channel_search_continuation.json` | its continuation | 29 `videoRenderer`s and a continuation |
+| `browse_channel_about.json` | `browse {continuation}` with the token of the home header's description panel (`pageHeaderViewModel.description…showEngagementPanelEndpoint`) | `aboutChannelViewModel`: the whole description, `links` (`channelExternalLinkViewModel`, each a `/redirect?q=` link), `joinedDateText`, `viewCountText`, `videoCountText`, `subscriberCountText`, `canonicalChannelUrl`. There is no About tab any more: its `params` answer with the home tab |
+| `browse_channel_home_few_tabs.json` | `browse {browseId: UCBa659QWEk1AI4Tg--mrJ2A}` (Tom Scott) | A channel without Shorts, Live, or Podcasts tabs (it has Shows, Posts, and Search, which aren't tabs here); shelves cut to 4 |
 | `browse_playlist.json` | `browse {browseId: VLPLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB}` (320 videos) | Items are `lockupViewModel` (no `playlistVideoRenderer`); the continuation is a `continuationItemViewModel` whose token is at `continuationCommand.innertubeCommand.continuationCommand.token`. Cut to 10 + continuation |
 | `browse_playlist_continuation.json` | its continuation | cut to 10 + continuation |
 | `next.json` | `next {videoId: SkVqJ1SGeL0}` | Watch page: primary/secondary info, related `lockupViewModel`s (cut to 6), comments continuation |

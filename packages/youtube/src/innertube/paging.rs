@@ -129,10 +129,11 @@ impl CursorKey {
 /// depend on the client that answered the first).
 type CachedList<T> = (Arc<Mutex<Cursor<T>>>, NextPage<T>);
 
-/// A cached list and when it expires.
+/// A cached list (or value) and when it expires.
 struct CachedCursor {
-    /// A [`CachedList`] of the item type the entry's key names.
-    list: Arc<dyn Any + Send + Sync>,
+    /// A [`CachedList`] of the item type the entry's key names, or a value
+    /// of that type ([`CursorCache::keep`]).
+    value: Arc<dyn Any + Send + Sync>,
     expires_at: SystemTime,
 }
 
@@ -218,30 +219,29 @@ impl CursorCache {
         self.entries().clear();
     }
 
-    /// The unexpired list `key` of `T`s.
-    fn get<T: Send + 'static>(&self, key: &CursorKey) -> Option<CachedList<T>> {
+    /// The unexpired entry `key` of type `V`.
+    fn get_any<V: Send + Sync + 'static>(&self, key: &CursorKey) -> Option<Arc<V>> {
         let now = (self.clock)();
-        let list = {
+        let entry = {
             let mut entries = self.entries();
             entries.retain(|_, entry| entry.expires_at > now);
             Arc::clone(
                 &entries
-                    .get(&(key.clone(), std::any::type_name::<T>()))?
-                    .list,
+                    .get(&(key.clone(), std::any::type_name::<V>()))?
+                    .value,
             )
         };
-        let list = list.downcast::<CachedList<T>>().ok()?;
-        Some((list.0.clone(), list.1.clone()))
+        entry.downcast::<V>().ok()
     }
 
-    /// Keeps `list` as the list `key` of `T`s.
-    fn insert<T: Send + 'static>(&self, key: CursorKey, list: CachedList<T>) {
+    /// Keeps `value` as the entry `key` of type `V`.
+    fn insert_any<V: Send + Sync + 'static>(&self, key: CursorKey, value: V) {
         if self.max_entries == 0 {
             return;
         }
         let expires_at = (self.clock)() + self.ttl;
         let mut entries = self.entries();
-        let key = (key, std::any::type_name::<T>());
+        let key = (key, std::any::type_name::<V>());
         while !entries.contains_key(&key) && entries.len() >= self.max_entries {
             let Some(soonest) = entries
                 .iter()
@@ -255,10 +255,35 @@ impl CursorCache {
         entries.insert(
             key,
             CachedCursor {
-                list: Arc::new(list),
+                value: Arc::new(value),
                 expires_at,
             },
         );
+    }
+
+    /// The unexpired list `key` of `T`s.
+    fn get<T: Send + 'static>(&self, key: &CursorKey) -> Option<CachedList<T>> {
+        let list = self.get_any::<CachedList<T>>(key)?;
+        Some((list.0.clone(), list.1.clone()))
+    }
+
+    /// Keeps `list` as the list `key` of `T`s.
+    fn insert<T: Send + 'static>(&self, key: CursorKey, list: CachedList<T>) {
+        self.insert_any(key, list);
+    }
+
+    /// What was kept as `key` with [`Self::keep`], unless it expired: what
+    /// a list's first page said besides its items (a channel's home page,
+    /// a tab's sort chips), so asking again needs no request.
+    #[must_use]
+    pub fn value<V: Clone + Send + Sync + 'static>(&self, key: &CursorKey) -> Option<V> {
+        self.get_any::<V>(key).map(|value| V::clone(&value))
+    }
+
+    /// Keeps `value` as `key` (one value per key and type), expiring and
+    /// crowded out like a list's cursor.
+    pub fn keep<V: Clone + Send + Sync + 'static>(&self, key: CursorKey, value: V) {
+        self.insert_any(key, value);
     }
 }
 
@@ -598,6 +623,45 @@ mod tests {
         assert_eq!(*firsts.lock().unwrap(), 2, "expired: fetched again");
         assert_eq!(*fetched.lock().unwrap(), ["1", "1"]);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test_log::test]
+    fn kept_values_expire_and_are_apart_by_key_and_type_from_lists() {
+        let (clock, now) = manual_clock();
+        let cache = CursorCache::with_clock(Duration::from_secs(60), 3, clock);
+
+        cache.keep(key("a"), "home".to_string());
+        cache.keep(key("a"), vec![1_u8, 2]);
+        cache.keep(key("b"), "other".to_string());
+        assert_eq!(cache.value::<String>(&key("a")).as_deref(), Some("home"));
+        assert_eq!(cache.value::<Vec<u8>>(&key("a")), Some(vec![1, 2]));
+        assert_eq!(cache.value::<String>(&key("b")).as_deref(), Some("other"));
+        assert_eq!(cache.value::<u32>(&key("a")), None, "another type");
+        assert_eq!(cache.value::<String>(&key("c")), None, "another key");
+        // A list of the same key and type is apart from the value
+        assert!(cache.get::<String>(&key("a")).is_none());
+
+        // Keeping it again replaces it
+        cache.keep(key("a"), "again".to_string());
+        assert_eq!(cache.value::<String>(&key("a")).as_deref(), Some("again"));
+        assert_eq!(cache.len(), 3);
+
+        // Crowded out by the next, like a list
+        cache.keep(key("d"), "new".to_string());
+        assert_eq!(cache.len(), 3);
+
+        *now.lock().unwrap() += Duration::from_secs(60);
+        assert_eq!(cache.value::<String>(&key("d")), None, "expired");
+        assert!(cache.is_empty());
+
+        cache.keep(key("a"), "fresh".to_string());
+        cache.clear();
+        assert_eq!(cache.value::<String>(&key("a")), None, "cleared");
+
+        // A cache that keeps nothing keeps no value either
+        let none = CursorCache::new(Duration::from_secs(60), 0);
+        none.keep(key("a"), 1_u8);
+        assert_eq!(none.value::<u8>(&key("a")), None);
     }
 
     #[test_log::test(switchy_async::test)]

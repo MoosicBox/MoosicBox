@@ -14,6 +14,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use moosicbox_video_models::ChannelSort;
 use moosicbox_youtube::innertube::{
     ClientContext, InnerTubeClient, InnerTubeError, ORIGIN,
     auth::{
@@ -27,7 +28,10 @@ use moosicbox_youtube::innertube::{
 };
 use moosicbox_youtube_models::{
     config::PacingConfig,
-    innertube::{ChannelTab, Playability, SearchFilter, SearchItem},
+    innertube::{
+        CHANNEL_SEARCH_PARAMS, ChannelTab, ChannelTabParams as _, Playability, SearchFilter,
+        SearchItem,
+    },
 };
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -69,9 +73,27 @@ fn token_of(name: &str) -> String {
                 .continuation
         }
         "browse_playlist_continuation" => parse::video_continuation(&response).continuation,
+        "browse_channel_videos_popular" => parse::sorted_continuation(&response).0.continuation,
+        "browse_channel_search" => parse::channel_search(&response).unwrap().page.continuation,
+        "browse_channel_home" => {
+            parse::channel(&response, ChannelTab::Home)
+                .unwrap()
+                .about_continuation
+        }
         _ => panic!("no token for {name}"),
     };
     token.unwrap()
+}
+
+/// The token of the Blender videos tab's sort chip `label`.
+fn chip_of(label: &str) -> String {
+    parse::channel(&fixture("browse_channel_videos"), ChannelTab::Videos)
+        .unwrap()
+        .sorts
+        .into_iter()
+        .find(|chip| format!("{:?}", chip.sort) == label)
+        .unwrap()
+        .token
 }
 
 /// Answers each request with the fixture its endpoint and body name, and
@@ -103,7 +125,34 @@ fn route(request: &TransportRequest) -> TransportResponse {
         ("browse", Some(token)) if token == token_of("browse_playlist") => {
             "browse_playlist_continuation"
         }
+        ("browse", Some(token)) if token == chip_of("Popular") => "browse_channel_videos_popular",
+        ("browse", Some(token)) if token == chip_of("Oldest") => "browse_channel_videos_oldest",
+        ("browse", Some(token)) if token == token_of("browse_channel_videos_popular") => {
+            "browse_channel_videos_popular_continuation"
+        }
+        ("browse", Some(token)) if token == token_of("browse_channel_search") => {
+            "browse_channel_search_continuation"
+        }
+        ("browse", Some(token)) if token == token_of("browse_channel_home") => {
+            "browse_channel_about"
+        }
+        ("browse", None) if body["params"] == CHANNEL_SEARCH_PARAMS => {
+            assert!(body["query"].is_string(), "a search without a query");
+            "browse_channel_search"
+        }
         ("browse", None) => match (body["browseId"].as_str().unwrap(), body["params"].as_str()) {
+            ("UCSMOQeBJ2RAnuFungnQOxLg", Some(params)) if params == ChannelTab::Shorts.params() => {
+                "browse_channel_shorts"
+            }
+            ("UCSMOQeBJ2RAnuFungnQOxLg", Some(params)) if params == ChannelTab::Live.params() => {
+                "browse_channel_live"
+            }
+            ("UCSMOQeBJ2RAnuFungnQOxLg", Some(params))
+                if params == ChannelTab::Podcasts.params() =>
+            {
+                "browse_channel_podcasts"
+            }
+            ("UCBa659QWEk1AI4Tg--mrJ2A", _) => "browse_channel_home_few_tabs",
             ("UCSMOQeBJ2RAnuFungnQOxLg", Some(params)) if params == ChannelTab::Videos.params() => {
                 "browse_channel_videos"
             }
@@ -1031,6 +1080,199 @@ async fn channel_tabs_page_through_continuations() {
         .await
         .unwrap();
     assert_eq!(more.items.len(), 10);
+}
+
+const BLENDER: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
+
+/// How many requests `transport` got for browse `params` (or continuation
+/// `token`).
+fn asked(transport: &FakeTransport, key: &str, value: &str) -> usize {
+    transport
+        .requests()
+        .iter()
+        .filter(|request| request.body[key] == value)
+        .count()
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_channels_home_page_is_asked_for_once_for_its_tabs_shelves_and_about() {
+    let (client, transport, _) = anonymous();
+
+    let home = client.channel_home(BLENDER).await.unwrap();
+    assert_eq!(home.tabs, ChannelTab::ALL);
+    assert!(!home.shelves.is_empty());
+    // Asking again, or for the home tab's sorts, needs no request
+    assert_eq!(client.channel_home(BLENDER).await.unwrap(), home);
+    assert_eq!(
+        client
+            .channel_sorts(BLENDER, ChannelTab::Home)
+            .await
+            .unwrap(),
+        vec![]
+    );
+    let about = client.channel_about(BLENDER).await.unwrap().unwrap();
+    assert_eq!(about.view_count, Some(135_936_605));
+    assert_eq!(asked(&transport, "params", ChannelTab::Home.params()), 1);
+    assert_eq!(
+        asked(&transport, "continuation", &token_of("browse_channel_home")),
+        1
+    );
+
+    // Forgetting the cursors (a new sign-in) forgets it too
+    client.cursors().clear();
+    client.channel_home(BLENDER).await.unwrap();
+    assert_eq!(asked(&transport, "params", ChannelTab::Home.params()), 2);
+
+    // A channel with fewer tabs says so
+    let few = client
+        .channel_home("UCBa659QWEk1AI4Tg--mrJ2A")
+        .await
+        .unwrap();
+    assert_eq!(
+        few.tabs,
+        [ChannelTab::Home, ChannelTab::Videos, ChannelTab::Playlists]
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_tab_sorted_by_its_chip_is_a_list_of_its_own() {
+    let (client, transport, _) = anonymous();
+
+    assert_eq!(
+        client
+            .channel_sorts(BLENDER, ChannelTab::Videos)
+            .await
+            .unwrap(),
+        ChannelSort::ALL
+    );
+    let latest = client
+        .channel_sorted_paged(BLENDER, ChannelTab::Videos, None, 0, 5)
+        .await
+        .unwrap();
+    // The sorts came with the tab's first page
+    assert_eq!(asked(&transport, "params", ChannelTab::Videos.params()), 1);
+    assert_eq!(latest.items()[0].id(), "pvUy69I_Xuk");
+
+    let popular = client
+        .channel_sorted_paged(
+            BLENDER,
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            5,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(asked(&transport, "continuation", &chip_of("Popular")), 1);
+    let sorted = parse::sorted_continuation(&fixture("browse_channel_videos_popular")).0;
+    let next = parse::continuation(&fixture("browse_channel_videos_popular_continuation"));
+    assert_eq!(popular.items()[0].id(), sorted.items[5].id());
+    assert_eq!(popular.items()[5].id(), next.items[0].id());
+    // The sorted pages name the channel, like the tab's own
+    assert!(popular.items().iter().all(|item| match item {
+        SearchItem::Video(video) =>
+            video.channel.as_ref().map(|x| x.name.as_str()) == Some("Blender"),
+        SearchItem::Channel(_) | SearchItem::Playlist(_) => false,
+    }));
+
+    // Its next window continues from its own cursor
+    let more = client
+        .channel_sorted_paged(
+            BLENDER,
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            15,
+            5,
+        )
+        .await
+        .unwrap();
+    assert_eq!(more.items()[0].id(), next.items[5].id());
+    assert_eq!(asked(&transport, "continuation", &chip_of("Popular")), 1);
+
+    let oldest = client
+        .channel_sorted_paged(BLENDER, ChannelTab::Videos, Some(ChannelSort::Oldest), 0, 3)
+        .await
+        .unwrap();
+    assert_eq!(oldest.items()[0].id(), "YE7VzlLtp-4");
+    // Every list started from the one fetch of the tab's page
+    assert_eq!(asked(&transport, "params", ChannelTab::Videos.params()), 1);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_tab_without_a_sort_chip_cant_be_sorted() {
+    let (client, _, _) = anonymous();
+
+    assert_eq!(
+        client
+            .channel_sorts(BLENDER, ChannelTab::Podcasts)
+            .await
+            .unwrap(),
+        vec![]
+    );
+    let error = client
+        .channel_sorted_paged(
+            BLENDER,
+            ChannelTab::Podcasts,
+            Some(ChannelSort::Popular),
+            0,
+            5,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("sort chip"), "{error}");
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_shorts_live_and_podcasts_tabs_page_like_the_others() {
+    let (client, transport, _) = anonymous();
+
+    let shorts = client
+        .channel_paged(BLENDER, ChannelTab::Shorts, 0, 50)
+        .await
+        .unwrap();
+    assert_eq!(shorts.items().len(), 10);
+    assert!(!shorts.has_more());
+    let live = client
+        .channel_paged(BLENDER, ChannelTab::Live, 0, 5)
+        .await
+        .unwrap();
+    assert_eq!(live.items()[0].id(), "x-IFZHHKrW8");
+    let podcasts = client
+        .channel_paged(BLENDER, ChannelTab::Podcasts, 0, 5)
+        .await
+        .unwrap();
+    assert_eq!(podcasts.items().len(), 1);
+    for tab in [ChannelTab::Shorts, ChannelTab::Live, ChannelTab::Podcasts] {
+        assert_eq!(asked(&transport, "params", tab.params()), 1, "{tab}");
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_channel_search_pages_through_what_it_finds() {
+    let (client, transport, _) = anonymous();
+
+    let found = client
+        .channel_search_paged(BLENDER, "geometry nodes", 25, 10)
+        .await
+        .unwrap();
+    let request = &transport.requests()[0];
+    assert_eq!(request.body["browseId"], BLENDER);
+    assert_eq!(request.body["params"], CHANNEL_SEARCH_PARAMS);
+    assert_eq!(request.body["query"], "geometry nodes");
+    let next = parse::continuation(&fixture("browse_channel_search_continuation"));
+    assert_eq!(found.items()[5].id(), next.items[0].id());
+    assert!(found.items().iter().all(|item| match item {
+        SearchItem::Video(video) => video.channel.as_ref().map(|x| x.id.as_str()) == Some(BLENDER),
+        SearchItem::Channel(_) | SearchItem::Playlist(_) => true,
+    }));
+    assert_eq!(transport.requests().len(), 2);
+
+    // Another query is another list
+    client
+        .channel_search_paged(BLENDER, "grease pencil", 0, 5)
+        .await
+        .unwrap();
+    assert_eq!(asked(&transport, "query", "grease pencil"), 1);
 }
 
 #[test_log::test(switchy_async::test)]

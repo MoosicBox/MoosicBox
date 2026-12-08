@@ -7,7 +7,7 @@
 //! the provider can decide what to show and how to page.
 
 use moosicbox_date_utils::chrono::NaiveDateTime;
-use moosicbox_video_models::{Chapter, Thumbnail};
+use moosicbox_video_models::{ChannelSort, Chapter, Thumbnail};
 use serde::{Deserialize, Serialize};
 
 /// A channel as a video, playlist, or byline names it.
@@ -186,34 +186,29 @@ impl SearchFilter {
     }
 }
 
-/// A tab of a channel's page.
-///
-/// The tabs are `YouTube`'s browse `params` for each tab (the ones a
-/// channel's home page links to).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ChannelTab {
-    /// The home page: featured video and shelves.
-    #[default]
-    Home,
-    /// Uploads, newest first.
-    Videos,
-    /// Shorts.
-    Shorts,
-    /// Past and current live streams.
-    Live,
-    /// Podcasts.
-    Podcasts,
-    /// Playlists the channel made or saved.
-    Playlists,
-}
+/// A tab of a channel's page (the generic one: a video source's tabs).
+pub use moosicbox_video_models::ChannelTab;
 
-impl ChannelTab {
+/// The browse `params` of a channel's search: `browse` with them and a
+/// `query` searches the channel's videos.
+pub const CHANNEL_SEARCH_PARAMS: &str = "EgZzZWFyY2jyBgQKAloA";
+
+/// How `YouTube` names a [`ChannelTab`]: the browse `params` that open it,
+/// and the last segment of its URL (`/@name/videos`), which a channel's tab
+/// list links to.
+pub trait ChannelTabParams {
     /// The browse request's `params` for this tab.
     #[must_use]
-    pub const fn params(self) -> &'static str {
+    fn params(self) -> &'static str;
+
+    /// The last segment of the tab's URL: `featured`, `videos`, `shorts`,
+    /// `streams`, `podcasts`, or `playlists`.
+    #[must_use]
+    fn url_segment(self) -> &'static str;
+}
+
+impl ChannelTabParams for ChannelTab {
+    fn params(self) -> &'static str {
         match self {
             Self::Home => "EghmZWF0dXJlZPIGBAoCMgA%3D",
             Self::Videos => "EgZ2aWRlb3PyBgQKAjoA",
@@ -223,6 +218,40 @@ impl ChannelTab {
             Self::Playlists => "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA",
         }
     }
+
+    fn url_segment(self) -> &'static str {
+        match self {
+            Self::Home => "featured",
+            Self::Videos => "videos",
+            Self::Shorts => "shorts",
+            Self::Live => "streams",
+            Self::Podcasts => "podcasts",
+            Self::Playlists => "playlists",
+        }
+    }
+}
+
+/// A sort chip of a channel tab ("Latest", "Popular", "Oldest"): the
+/// continuation token that reloads the tab sorted that way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtSortChip {
+    /// The order it sorts in.
+    pub sort: ChannelSort,
+    /// The continuation token of the tab's first page sorted that way.
+    pub token: String,
+    /// Whether the tab is sorted that way already.
+    pub selected: bool,
+}
+
+/// A shelf of a channel's home page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtShelf {
+    /// Its title (a featured video has none).
+    pub title: Option<String>,
+    /// Its items.
+    pub items: Vec<SearchItem>,
 }
 
 /// One page of a list and the token that fetches the next.
@@ -265,7 +294,8 @@ pub struct SearchResults {
     pub page: ItemsPage<SearchItem>,
 }
 
-/// A channel tab: the channel and the tab's first page.
+/// A channel tab: the channel and the tab's first page, with what the
+/// channel's page shows around it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelPage {
@@ -274,6 +304,18 @@ pub struct ChannelPage {
     /// The tab's first page (on [`ChannelTab::Home`], every shelf's items
     /// flattened).
     pub page: ItemsPage<SearchItem>,
+    /// The tabs the channel has, in order (the ones `ChannelTab` names).
+    #[serde(default)]
+    pub tabs: Vec<ChannelTab>,
+    /// The tab's sort chips, when it has them.
+    #[serde(default)]
+    pub sorts: Vec<YtSortChip>,
+    /// On [`ChannelTab::Home`], its shelves.
+    #[serde(default)]
+    pub shelves: Vec<YtShelf>,
+    /// The continuation token of the channel's about (the header's "more").
+    #[serde(default)]
+    pub about_continuation: Option<String>,
 }
 
 /// A playlist and its first page of videos.
@@ -522,25 +564,25 @@ mod tests {
     }
 
     #[test]
-    fn channel_tabs_carry_distinct_params() {
-        let tabs = [
-            ChannelTab::Home,
-            ChannelTab::Videos,
-            ChannelTab::Shorts,
-            ChannelTab::Live,
-            ChannelTab::Podcasts,
-            ChannelTab::Playlists,
-        ];
-        let params = tabs
+    fn channel_tabs_carry_distinct_params_and_url_segments() {
+        let params = ChannelTab::ALL
             .iter()
             .map(|tab| tab.params())
+            .chain([CHANNEL_SEARCH_PARAMS])
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(params.len(), tabs.len());
+        assert_eq!(params.len(), ChannelTab::ALL.len() + 1);
+        let segments = ChannelTab::ALL
+            .iter()
+            .map(|tab| tab.url_segment())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(segments.len(), ChannelTab::ALL.len());
         assert_eq!(ChannelTab::Videos.params(), "EgZ2aWRlb3PyBgQKAjoA");
         assert_eq!(
             ChannelTab::Playlists.params(),
             "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA"
         );
+        assert_eq!(ChannelTab::Live.url_segment(), "streams");
+        assert_eq!(ChannelTab::Home.url_segment(), "featured");
     }
 
     #[test]
