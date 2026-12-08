@@ -285,7 +285,7 @@
           ]
         },
         "queued": {
-          "sha256": "5b3b043dbd61bc1a6baf173a386496a457f5d4466c5b9aa3873bb4835e4529ac",
+          "sha256": "15dbd0d6f6708bae392f0d726111b398c778bd652a8623ed72851215ea0b274b",
           "size": [
             1000,
             600
@@ -357,7 +357,7 @@
     "seeded-drag-seek": {
       "captures": {
         "seeked": {
-          "sha256": "eacb7b7f78c063b0967da3b54107be5a55318c6c162c1f3055a040dda6f0785f",
+          "sha256": "f17f0aea6808d3d0e2ae9c4eebf0dc9faee6ab719388d199c4ce7617c5f40247",
           "size": [
             1000,
             600
@@ -405,14 +405,14 @@
     "seeded-ime-search": {
       "captures": {
         "preedit": {
-          "sha256": "0e115466913b88784a04c4ca6f36ff9e7e81e8be08a11af287d91749eddf47c2",
+          "sha256": "37cb15cf06611da94d851688bb35bf22a5fc96b3bd8f5d534964b7079cc4f1d1",
           "size": [
             1000,
             600
           ]
         },
         "results": {
-          "sha256": "9cfa27557887c64f155400c209118ef9079628387a60e87ff6b23efae2165861",
+          "sha256": "1d05a65cbb8f8264b5b1467ce1efc6cac4015b3ca66c7389fb18857b4c4f0812",
           "size": [
             1000,
             600
@@ -443,7 +443,7 @@
     "seeded-now-playing-scroll": {
       "captures": {
         "now-playing": {
-          "sha256": "818bf2e7afd4872e8e0b51a5b6bf364c2e7e1e754eb3df6383f73b01f20e0a7b",
+          "sha256": "3815767ba6ffb11112a016bfa7adc5df3a02e709128d1d819e07acb226df2f37",
           "size": [
             1000,
             600
@@ -455,7 +455,7 @@
     "seeded-play-album": {
       "captures": {
         "playing": {
-          "sha256": "2748de35e3529326daacddf6ec9844e0d7e9fc3b10aa5e0ca94e62137609c13e",
+          "sha256": "1b827af46d753a14d946806f7c06cec4a5cf6715e271beffdd8049143dcbf50a",
           "size": [
             1000,
             600
@@ -467,7 +467,7 @@
     "seeded-play-from-grid": {
       "captures": {
         "playing": {
-          "sha256": "76a7d9d965bb42a4699348a70daaf995273ef67f63fe71e0ce1d393c0dfde9aa",
+          "sha256": "e6eeb6abacdb92a83c7a647b5ec87937bf13a79112d400e84867cce376a6a6af",
           "size": [
             1000,
             600
@@ -510,7 +510,7 @@
     "seeded-queue-reorder": {
       "captures": {
         "reordered": {
-          "sha256": "bafa57d68bc2bb8ce33c14c8dcc9207502aeef98e4705318ec2d2a93558edae7",
+          "sha256": "17fdd036934b0967439da7462ca870f2956baf089d9487dedf303ad0666fe477",
           "size": [
             1000,
             600
@@ -570,7 +570,7 @@
     "seeded-shortcuts": {
       "captures": {
         "search": {
-          "sha256": "abcdbd2aaa7f779373f3e5de234f56a73cdd1b45b5eeb9249b1bc300a2c27932",
+          "sha256": "37c95678ceddb7ab361ee6eae9b002c0fda139b4e3374ad72534c271bf67debb",
           "size": [
             1000,
             600
@@ -608,7 +608,7 @@
           ]
         },
         "queued": {
-          "sha256": "0b105cea48a2ff640e13c1582678996e6fa5fd11e74e68da78262cb6234ffa60",
+          "sha256": "d9af31c5b80ecb9bcf01641d17bd1dc68980cd20c83bfcd4f5de62dc981ee21f",
           "size": [
             1000,
             600
@@ -620,7 +620,7 @@
     "seeded-volume-drag": {
       "captures": {
         "lowered": {
-          "sha256": "13d60a7ea6ab1513a03adf080f027a616511889e55561c135488784c92156a31",
+          "sha256": "c2406d52a27bdf531e3de231c2a708e764fba63e83722747d02e0c3975c80d59",
           "size": [
             1000,
             600
@@ -652,6 +652,174 @@
       "captures": {
         "youtube-channel": {
           "sha256": "c79ec882fb919ba317ecef760dc4d07372aa4651dc46ddf42cac36a70bfd5aec",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-channel-search-about": {
+      "captures": {
+        "about": {
+          "sha256": "1a33623745056b737ffa9a6e19a2ed824dfdbd40bc2349aea3179594cdd31923",
+          "size": [
+            1280,
+            900
+          ]
+        },
+        "search": {
+          "sha256": "b3d706da2311c0933a8bfa597236b908e94e3a9b51b3dee5c7b6bb08c9e93715",
+          "size": [
+            1280,
+            900
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-channel-tabs": {
+      "captures": {
+        "live": {
+          "sha256": "0db7620d5d930a6e45f0a511a45aaea312b604818d56b2d4b458d465457ff873",
+          "size": [
+            1280,
+            900
+          ]
+        },
+        "playlists": {
+          "sha256": "c0a317999dc61889dfcfbac57847fba98e53bef1aaf78199f15ddd5cd2a4c095",
+          "size": [
+            1280,
+            900
+          ]
+        },
+        "podcasts": {
+          "sha256": "86581c8a1b41a3dd15e83acf85f70b3336e276965817d1bf67b795aa1f438b5a",
+          "size": [
+            1280,
+            900
+          ]
+        },
+        "shorts": {
+          "sha256": "de77f0f9bcc14c784443fc7e527351edefb9d4b51f73c21c3eb2fb3e3e855d44",
+          "size": [
+            1280,
+            900
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-channel-videos": {
+      "captures": {
+        "oldest": {
+          "sha256": "46c5aad3e6b114da85891d390cff7a48b1c6dfca2039623bd7b9cfd1b72b59ec",
+          "size": [
+            1280,
+            900
+          ]
+        },
+        "popular": {
+          "sha256": "450344a6b694b8299a3b0d17794197842199e69b0804068702b6443ef401aab8",
+          "size": [
+            1280,
+            900
+          ]
+        },
+        "videos": {
+          "sha256": "8c9545f8d0159518f89861f9a73ac792b0118ab6afcacf1c0973af75d099a601",
+          "size": [
+            1280,
+            900
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-chapter-play": {
+      "captures": {
+        "now-playing": {
+          "sha256": "82ccd0e5ec94f267aea26bea0346440cf2b77d38d8b488677bcf2932c8126caa",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "player-chapter": {
+          "sha256": "43d8b8893a66c1b84653a2085c0b196d425071f56df76123a41dd7d7a4958bab",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "queue": {
+          "sha256": "4a34febefc3e9f5d50f7ebcf3fcab6178aa868e2a3687492bf68f9a411f8351b",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-download": {
+      "captures": {
+        "downloaded": {
+          "sha256": "e7af9d92f406721f6cc895ec647b56f6ea3e5ff948fc2c854f1f5a85f791d2ab",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "downloads": {
+          "sha256": "53b0be327a445b98d83a57aeac86bf7c9ba7fca6b02a0f2b6a50e8ff7c6e292f",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "failed": {
+          "sha256": "4c906cf365e05d223658b46b3334cba1d814585cad7f733e7057816f37f5d304",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "rows": {
+          "sha256": "e5388851cd5acfb04d58f5821085928d748a330355b69987e7d7cafe9f34dab6",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-download-all": {
+      "captures": {
+        "confirm": {
+          "sha256": "6864a9842e2e3724f6084eaaae1802508da080b202185cf44b6eff766b823496",
+          "size": [
+            1280,
+            900
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-downloaded": {
+      "captures": {
+        "library-downloaded": {
+          "sha256": "2b5f224d8ad92d5d255650fe6776674a33d7cc38e6cae3aa409c9ef3b5acea91",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "video-page-downloaded": {
+          "sha256": "0f6faea4ed126f42932d9d139e5ccccf9db73b45687242efabe2ae05b66f143d",
           "size": [
             1000,
             600
@@ -733,6 +901,39 @@
         },
         "youtube-yt-dlp": {
           "sha256": "0d564532a6af63dc0b94aa7e1be98ee961c90f143ed7c458c936d0d7d835d2cb",
+          "size": [
+            1000,
+            600
+          ]
+        }
+      },
+      "scale": 1.0
+    },
+    "seeded-youtube-video-page": {
+      "captures": {
+        "chapters": {
+          "sha256": "a7ae90bb85216a5137e6a63139c0b25bc67bcf621b46677eda7ba4348330df16",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "description-expanded": {
+          "sha256": "ea6070413b14b66634e61fee97394d1aea1808d3f4a599c6027fc039a49a6ac9",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "related": {
+          "sha256": "e813a431bd1716d69ee0b1a296e0ee3eaf610a067d690f5dbed0c0efa71b48d0",
+          "size": [
+            1000,
+            600
+          ]
+        },
+        "video-page": {
+          "sha256": "f2822edf38e4fd3ea0506d24f69c7d5fb03cf4cae5795ac0e45d661031933402",
           "size": [
             1000,
             600
