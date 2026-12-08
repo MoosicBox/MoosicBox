@@ -13405,6 +13405,7 @@ dependencies = [
  "tempfile",
  "test-log",
  "thiserror 2.0.21",
+ "url 2.5.8",
  "utoipa",
 ]
 

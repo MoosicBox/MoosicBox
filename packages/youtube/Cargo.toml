@@ -46,6 +46,7 @@ sha1             = { workspace = true }
 sha2             = { workspace = true, optional = true }
 tempfile         = { workspace = true, optional = true }
 thiserror        = { workspace = true, features = ["std"] }
+url              = { workspace = true, features = ["std"] }
 utoipa           = { workspace = true, optional = true }
 
 [dev-dependencies]

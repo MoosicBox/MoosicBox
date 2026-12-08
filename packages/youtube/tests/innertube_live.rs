@@ -100,7 +100,13 @@ async fn live_watch_page_and_player_metadata() {
     );
 
     // A video with chapters (macro markers)
-    let chapters = client.watch(CHAPTERS_VIDEO, None).await.unwrap().chapters;
+    let chaptered = client.watch(CHAPTERS_VIDEO, None).await.unwrap();
+    // Its description's links show where they go, not YouTube's shortened
+    // text ("https://www.blender.org/download/rele...")
+    let description = chaptered.video.description.unwrap_or_default();
+    assert!(description.contains("https://"), "{description}");
+    assert!(!description.contains("..."), "{description}");
+    let chapters = chaptered.chapters;
     assert!(chapters.len() >= 3, "{chapters:?}");
     assert_eq!(chapters[0].start, 0.0);
     assert!(

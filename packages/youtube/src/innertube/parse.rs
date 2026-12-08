@@ -93,6 +93,74 @@ pub fn text(value: &Value) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// Where a text's link run goes: the address `YouTube`'s redirect
+/// (`/redirect?q=…`) leads to, or the link's own address (made absolute).
+fn link_target(run: &Value) -> Option<String> {
+    let url = str_at(run, &["onTap", "innertubeCommand", "urlEndpoint", "url"])?;
+    let url = if url.starts_with('/') {
+        format!("https://www.youtube.com{url}")
+    } else {
+        url.to_string()
+    };
+    let parsed = url::Url::parse(&url).ok()?;
+    let redirect = parsed
+        .host_str()
+        .is_some_and(|host| host.ends_with("youtube.com"))
+        && parsed.path() == "/redirect";
+    let target = if redirect {
+        parsed
+            .query_pairs()
+            .find(|(key, _)| key == "q")
+            .map(|(_, target)| target.into_owned())?
+    } else {
+        url
+    };
+    (target.starts_with("https://") || target.starts_with("http://")).then_some(target)
+}
+
+/// The text of a `{content, commandRuns}` attributed text (a watch page's
+/// description), each link showing where it goes.
+///
+/// `YouTube` shortens a link's text (`https://www.blender.org/download/rele...`)
+/// or replaces it ("/ blender" for an X profile), keeping its address in
+/// the run that covers it. A run's start and length count UTF-16 units.
+fn linked_text(value: &Value) -> Option<String> {
+    let content = value.get("content")?.as_str()?;
+    let units = content.encode_utf16().collect::<Vec<_>>();
+    let mut links = array_at(value, &["commandRuns"])
+        .iter()
+        .filter_map(|run| {
+            let start = usize::try_from(run.get("startIndex")?.as_u64()?).ok()?;
+            let length = usize::try_from(run.get("length")?.as_u64()?).ok()?;
+            Some((start, start.checked_add(length)?, link_target(run)?))
+        })
+        .collect::<Vec<_>>();
+    links.sort_by_key(|(start, ..)| *start);
+
+    let mut text = String::new();
+    let mut from = 0;
+    for (start, end, target) in links {
+        if start < from || end > units.len() {
+            continue;
+        }
+        let shown = String::from_utf16_lossy(&units[start..end]);
+        if shown.trim().is_empty() {
+            continue;
+        }
+        // The spaces around the link stay, so it stays a word of its own
+        let leading = shown.len() - shown.trim_start().len();
+        let trailing = shown.len() - shown.trim_end().len();
+        text.push_str(&String::from_utf16_lossy(&units[from..start]));
+        text.push_str(&shown[..leading]);
+        text.push_str(&target);
+        text.push_str(&shown[shown.len() - trailing..]);
+        from = end;
+    }
+    text.push_str(&String::from_utf16_lossy(&units[from..]));
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 /// The text at `path` under `value`.
 fn text_at(value: &Value, path: &[&str]) -> Option<String> {
     at(value, path).and_then(text)
@@ -1376,7 +1444,8 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
             .and_then(|text| parse_count(&text)),
         published_text: primary.and_then(|primary| text_at(primary, &["relativeDateText"])),
         description: secondary.and_then(|secondary| {
-            text_at(secondary, &["attributedDescription"])
+            at(secondary, &["attributedDescription"])
+                .and_then(linked_text)
                 .or_else(|| text_at(secondary, &["description"]))
         }),
         live: if view_count
@@ -1848,6 +1917,91 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn link_run(start: u64, length: u64, url: &str) -> Value {
+        json!({
+            "startIndex": start,
+            "length": length,
+            "onTap": {"innertubeCommand": {"urlEndpoint": {"url": url}}}
+        })
+    }
+
+    #[test]
+    fn a_descriptions_links_show_where_they_go() {
+        let content = "🧡 See https://example.org/lo...\nX:\u{a0}\u{a0}/\u{a0}blender\u{a0}\u{a0}\n0:11 Intro";
+        let units = |text: &str| text.encode_utf16().count() as u64;
+        let shortened_at = units("🧡 See ");
+        let profile_at = units("🧡 See https://example.org/lo...\nX:");
+        let value = json!({
+            "content": content,
+            "commandRuns": [
+                link_run(
+                    profile_at,
+                    units("\u{a0}\u{a0}/\u{a0}blender\u{a0}\u{a0}"),
+                    "https://www.youtube.com/redirect?event=video_description&q=https%3A%2F%2Ftwitter.com%2Fblender&v=x",
+                ),
+                link_run(
+                    shortened_at,
+                    units("https://example.org/lo..."),
+                    "https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.org%2Flong%2Fpath%2F",
+                ),
+                // A moment of the video, and a channel mention: not links
+                json!({"startIndex": units(content) - 10, "length": 4,
+                    "onTap": {"innertubeCommand": {"watchEndpoint": {"startTimeSeconds": 11}}}}),
+            ]
+        });
+
+        assert_eq!(
+            linked_text(&value).as_deref(),
+            Some(
+                "🧡 See https://example.org/long/path/\nX:\u{a0}\u{a0}https://twitter.com/blender\u{a0}\u{a0}\n0:11 Intro"
+            )
+        );
+    }
+
+    #[test]
+    fn a_link_run_goes_to_its_own_address_or_nowhere() {
+        assert_eq!(
+            link_target(&link_run(0, 1, "https://example.org/a")).as_deref(),
+            Some("https://example.org/a")
+        );
+        assert_eq!(
+            link_target(&link_run(0, 1, "/watch?v=abc")).as_deref(),
+            Some("https://www.youtube.com/watch?v=abc")
+        );
+        // A redirect without its target, or to something not on the web
+        assert_eq!(
+            link_target(&link_run(0, 1, "https://www.youtube.com/redirect?v=x")),
+            None
+        );
+        assert_eq!(
+            link_target(&link_run(
+                0,
+                1,
+                "https://www.youtube.com/redirect?q=mailto%3Aa%40b"
+            )),
+            None
+        );
+        assert_eq!(link_target(&json!({"onTap": {}})), None);
+    }
+
+    #[test]
+    fn runs_outside_or_over_each_other_leave_the_text_as_it_is() {
+        let value = json!({
+            "content": "see https://a.example/x...",
+            "commandRuns": [
+                link_run(4, 22, "https://a.example/xyz"),
+                link_run(6, 3, "https://b.example/"),
+                link_run(20, 40, "https://c.example/"),
+            ]
+        });
+        assert_eq!(
+            linked_text(&value).as_deref(),
+            Some("see https://a.example/xyz")
+        );
+        assert_eq!(linked_text(&json!({"content": "  "})), None);
+        assert_eq!(linked_text(&json!({})), None);
+    }
 
     #[test]
     fn counts_parse_in_every_wording() {
