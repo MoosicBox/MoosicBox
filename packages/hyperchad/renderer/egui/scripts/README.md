@@ -220,7 +220,8 @@ Its YouTube is a stand-in (`fake_youtube.py`): the server's
 captured fixtures of `packages/youtube/tests/fixtures/innertube/` (a search
 for "blender" finds the Blender open movies, any other search nothing; any
 `UC…` channel is the Blender channel, any `VL…` playlist its playlist), every
-thumbnail rewritten to a PNG made from its URL, and a stand-in `yt-dlp` first
+thumbnail rewritten to the stand-in's own image hosts (`/img/<host>/...`, a PNG
+made from its URL; `YOUTUBE_THUMBNAIL_URL` points there too), and a stand-in `yt-dlp` first
 on the server's `PATH` reports version 2026.11.23 with a Deno runtime and
 extracts nothing. The account menu answers signed in as the fixtures'
 account to a jar whose `SAPISID` is `signed-in` and signed out to any other,
@@ -235,6 +236,12 @@ channel, a playlist, and the settings section's sign-in states: signed out
 (and the Advanced disclosure), waiting for the phone, detected browsers,
 signed in, and needing a reconnect (the sidebar's banner and the page it
 leads to).
+
+Only the server fetches those images: the app gets every image resized from
+the server's `/files/videos|channels|video-playlists/...`, as it does from
+real YouTube. A seeded scenario fails when any recorded state has an image
+whose source is the stand-in YouTube (`direct_images` in the summary), and
+`youtube_images` counts the images the server fetched from it.
 
 The launcher's `--connection http://127.0.0.1:<port>` writes that connection
 into the isolated config root exactly as the app persists it

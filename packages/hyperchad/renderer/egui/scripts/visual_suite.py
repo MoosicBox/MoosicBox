@@ -342,6 +342,38 @@ def last_error(stderr):
     return lines[-1] if lines else None
 
 
+def recorded_states(value):
+    """Every app state in a recorded interaction file: `state.json` itself,
+    a phase's `before`/`after`, a reply's `state`."""
+    if isinstance(value, dict):
+        if isinstance(value.get("nodes"), dict):
+            yield value
+        for child in value.values():
+            yield from recorded_states(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from recorded_states(child)
+
+
+def direct_image_sources(directory, forbidden):
+    """The image sources in a scenario's recorded states that start with
+    `forbidden` (the stand-in YouTube's URL). The app must get every image
+    through the server (`/files/...`), never from where a source keeps it."""
+    found = set()
+    interaction = directory / "native" / "interaction"
+    for path in sorted(interaction.glob("*.json")):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        for state in recorded_states(data):
+            for node in state["nodes"].values():
+                source = node.get("src") or ""
+                if source.startswith(forbidden):
+                    found.add(source)
+    return sorted(found)
+
+
 def run_scenario(name, scenario, run_directory, template, options):
     directory = run_directory / name
     directory.mkdir()
@@ -367,6 +399,7 @@ def run_scenario(name, scenario, run_directory, template, options):
         if not baseline.is_file():
             result.update(status="skipped", error=f"needs baseline {baseline.name}")
             return result
+    youtube_url = None
     try:
         connection = None
         if scenario.get("server") == "seeded":
@@ -377,6 +410,7 @@ def run_scenario(name, scenario, run_directory, template, options):
                 youtube_sign_in=scenario.get("youtube_sign_in"),
             ).start()
             connection = server.url
+            youtube_url = server.youtube.url
         if scenario["display"] == "wayland":
             command = wayland_launcher_command(scenario, directory, connection)
         else:
@@ -393,12 +427,22 @@ def run_scenario(name, scenario, run_directory, template, options):
             result["error"] = last_error(process.stderr)
     finally:
         if server is not None:
+            result["youtube_images"] = sum(
+                request.startswith("img:") for request in server.youtube.requests
+            )
             server.stop()
+    direct = direct_image_sources(directory, youtube_url) if youtube_url else []
+    if direct:
+        result["direct_images"] = direct
+        result["error"] = (
+            f"the app loaded {len(direct)} image(s) from the stand-in YouTube "
+            f"instead of through the server, like {direct[0]}"
+        )
     metadata = directory / "native" / "metadata.json"
     if metadata.is_file():
         data = json.loads(metadata.read_text())
         result["tolerated_diagnostics"] = data.get("tolerated_diagnostics", [])
-    ran = result["launcher_exit"] == 0
+    ran = result["launcher_exit"] == 0 and not direct
     tolerance = scenario.get("tolerance", {})
     mismatched = False
     for capture, path in zip(
@@ -436,7 +480,11 @@ def run_scenario(name, scenario, run_directory, template, options):
 
 def bless(name, scenario, result, environment):
     """Replace this scenario's baselines with the run's captures."""
-    if result.get("launcher_exit") != 0 or "same_as" in scenario:
+    if (
+        result.get("launcher_exit") != 0
+        or result.get("direct_images")
+        or "same_as" in scenario
+    ):
         # A `same_as` scenario is checked against another's baselines.
         return False
     target = BASELINES / name

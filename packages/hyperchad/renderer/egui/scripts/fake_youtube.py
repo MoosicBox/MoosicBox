@@ -14,9 +14,13 @@ YouTube pages render the same on every run:
   playlists tabs, a playlist, each list's next page (later pages are empty),
   a video's player and watch page, and the guide.
 * Every thumbnail and avatar URL in them is rewritten to
-  `GET /img/<host>/<path>` here, which answers with a PNG whose color and
-  stripes are made from the URL, so each image differs from the next but
-  never between runs.
+  `GET /img/<host>/<path>` here (the stand-in's own image hosts; the seeded
+  server's `YOUTUBE_THUMBNAIL_URL` is `/img/i.ytimg.com` here too), which
+  answers with a PNG whose color and stripes are made from the URL, so each
+  image differs from the next but never between runs. Only the server
+  fetches them: it serves the app every image resized from
+  `/files/videos|channels|video-playlists/...` (each fetch is recorded as
+  `img:<path>`).
 * The account menu answers signed in as the fixtures' account ("MoosicBox
   Test", `@moosicboxtest`) to a request whose `SAPISID` cookie is
   `signed-in`, and signed out to any other (a session YouTube no longer
@@ -267,6 +271,7 @@ class FakeYoutube:
                 if not self.path.startswith("/img/"):
                     self.respond(404, "text/plain", b"not found")
                     return
+                fake.requests.append(f"img:{self.path}")
                 self.respond(200, "image/png", image_png(self.path))
 
         self.requests = []
@@ -274,6 +279,9 @@ class FakeYoutube:
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.innertube_url = f"{self.url}/youtubei/v1"
+        # Where the server finds a video's thumbnails by its id
+        # (`YOUTUBE_THUMBNAIL_URL`): the stand-in's own `i.ytimg.com`.
+        self.thumbnail_url = f"{self.url}/img/i.ytimg.com"
         self.oauth_url = f"{self.url}/o/oauth2"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 

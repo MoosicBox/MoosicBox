@@ -651,7 +651,7 @@
     "seeded-youtube-channel": {
       "captures": {
         "youtube-channel": {
-          "sha256": "8281ceb51e3112d2b0eee51c54beefe45fe4e5ac25194e39aa13e2043c3c2ee3",
+          "sha256": "c9d97127301dd055c33b2a88b997d4d3ebaef325d888f323ba219b7642b3bc8b",
           "size": [
             1000,
             600
@@ -675,7 +675,7 @@
     "seeded-youtube-playlist": {
       "captures": {
         "youtube-playlist": {
-          "sha256": "c95e3207019b6a3dbe49791cb8db4a2180fb3646741b84b103249b3ce1520db3",
+          "sha256": "80999c50ca9a8aa5638298878785c11f63ae88a5d3081bca2151ed6e95f09b19",
           "size": [
             1000,
             600
@@ -706,7 +706,7 @@
     "seeded-youtube-search": {
       "captures": {
         "youtube-search": {
-          "sha256": "bbea693d5c2bcad3d695b0150505b398720fa9a9dbefdeb916c5e1ce0229f43e",
+          "sha256": "45f43964933c197470fac4e62ceadcd8d9bbf9b2263c6c1b882a114d29b66033",
           "size": [
             1000,
             600

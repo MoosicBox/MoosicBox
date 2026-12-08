@@ -234,6 +234,7 @@ class SeededServer:
         if self.youtube is not None:
             env["YOUTUBE_INNERTUBE_URL"] = self.youtube.innertube_url
             env["YOUTUBE_OAUTH_URL"] = self.youtube.oauth_url
+            env["YOUTUBE_THUMBNAIL_URL"] = self.youtube.thumbnail_url
         env.update(
             HOME=str(home),
             XDG_CONFIG_HOME=str(home / "config"),

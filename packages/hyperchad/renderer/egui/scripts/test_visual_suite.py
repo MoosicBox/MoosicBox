@@ -245,6 +245,47 @@ class SeededLibrary(unittest.TestCase):
             )
 
 
+class ImagesThroughTheServer(unittest.TestCase):
+    def test_images_from_the_stand_in_youtube_are_found_in_every_state(self):
+        fake = "http://127.0.0.1:9"
+        server = "http://127.0.0.1:8"
+
+        def state(*sources):
+            return {
+                "nodes": {
+                    str(index): {"tag": "image", "src": source}
+                    for index, source in enumerate(sources)
+                }
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            interaction = Path(directory) / "native" / "interaction"
+            interaction.mkdir(parents=True)
+            (interaction / "state.json").write_text(
+                json.dumps(state(f"{server}/files/videos/a/80x80?source=Youtube"))
+            )
+            self.assertEqual(visual_suite.direct_image_sources(Path(directory), fake), [])
+            (interaction / "phase-0001.json").write_text(
+                json.dumps(
+                    {
+                        "before": state("/public/img/album.svg"),
+                        "after": state(f"{fake}/img/i.ytimg.com/vi/a/hq.jpg", None),
+                    }
+                )
+            )
+            (interaction / "reply-0001.json").write_text(
+                json.dumps({"state": state(f"{fake}/img/yt3.ggpht.com/b")})
+            )
+            (interaction / "request.json").write_text("not json")
+            self.assertEqual(
+                visual_suite.direct_image_sources(Path(directory), fake),
+                [
+                    f"{fake}/img/i.ytimg.com/vi/a/hq.jpg",
+                    f"{fake}/img/yt3.ggpht.com/b",
+                ],
+            )
+
+
 class FakeYoutube(unittest.TestCase):
     def test_requests_route_to_their_fixtures(self):
         continuations = fake_youtube.continuation_fixtures()
@@ -360,6 +401,20 @@ class FakeYoutube(unittest.TestCase):
         finally:
             fake.stop()
 
+
+    def test_the_fake_serves_images_and_records_each_fetch(self):
+        import urllib.request
+
+        fake = fake_youtube.FakeYoutube().start()
+        try:
+            self.assertEqual(fake.thumbnail_url, f"{fake.url}/img/i.ytimg.com")
+            path = "/img/i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"
+            with urllib.request.urlopen(f"{fake.url}{path}", timeout=10) as response:
+                self.assertEqual(response.headers["content-type"], "image/png")
+                self.assertEqual(response.read(), fake_youtube.image_png(path))
+            self.assertEqual(fake.requests, [f"img:{path}"])
+        finally:
+            fake.stop()
 
     def test_the_fake_yt_dlp_exports_the_fake_browsers_cookies(self):
         import subprocess
