@@ -453,23 +453,29 @@ impl DownloadQueue {
     ///
     /// Each one queued is pending again (a task downloaded or failed before
     /// is downloaded afresh, its error forgotten), and its listeners hear so.
-    pub async fn add_tasks_to_queue(&mut self, tasks: Vec<DownloadTask>) {
-        for task in &tasks {
-            cancellation(task.id);
-        }
-        let added = self.state.write().await.add_tasks_to_queue(tasks);
-        for mut task in added {
-            task.error = None;
-            if self.database.is_none() {
+    /// Returns the ones queued, as they're queued.
+    pub async fn add_tasks_to_queue(&mut self, tasks: Vec<DownloadTask>) -> Vec<DownloadTask> {
+        let pending = tasks
+            .into_iter()
+            .map(|mut task| {
+                cancellation(task.id);
                 task.state = DownloadTaskState::Pending;
-                self.notify_state(&task).await;
+                task.error = None;
+                task
+            })
+            .collect();
+        let added = self.state.write().await.add_tasks_to_queue(pending);
+        for task in &added {
+            if self.database.is_none() {
+                self.notify_state(task).await;
             } else if let Err(e) = self
-                .update_task_state(&mut task, DownloadTaskState::Pending)
+                .update_task_state(&mut task.clone(), DownloadTaskState::Pending)
                 .await
             {
                 log::error!("Failed to set download task {} pending: {e:?}", task.id);
             }
         }
+        added
     }
 
     /// Starts processing the download queue.
@@ -2258,15 +2264,33 @@ mod tests {
             "the reason is stored"
         );
 
-        // Queued again, it's pending with no reason
+        // Queued again, it's pending with no reason, as it's answered and
+        // as it's queued
         states.lock().unwrap().clear();
-        queue
-            .add_task_to_queue(DownloadTask {
+        let queued = queue
+            .add_tasks_to_queue(vec![DownloadTask {
                 state: DownloadTaskState::Error,
                 error: Some(reason),
                 ..task
-            })
+            }])
             .await;
+        assert_eq!(
+            queued
+                .iter()
+                .map(|task| (task.id, task.state, task.error.clone()))
+                .collect::<Vec<_>>(),
+            vec![(6, DownloadTaskState::Pending, None)]
+        );
+        assert_eq!(
+            queue
+                .state
+                .read()
+                .await
+                .tasks
+                .first()
+                .map(|task| task.state),
+            Some(DownloadTaskState::Pending)
+        );
         assert_eq!(
             states.lock().unwrap().first().cloned(),
             Some((6, DownloadTaskState::Pending, None, None))

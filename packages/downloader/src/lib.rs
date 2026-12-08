@@ -339,12 +339,22 @@ pub async fn download(
     let queue = get_default_download_queue(db.clone(), media_apis).await;
     let mut download_queue = queue.write().await;
 
-    download_queue.add_tasks_to_queue(tasks.clone()).await;
+    let queued = download_queue.add_tasks_to_queue(tasks.clone()).await;
     download_queue.process();
 
     drop(download_queue);
 
-    Ok(tasks)
+    // Each as it's queued now (one queued already is as it was)
+    Ok(tasks
+        .into_iter()
+        .map(|task| {
+            queued
+                .iter()
+                .find(|queued| queued.id == task.id)
+                .cloned()
+                .unwrap_or(task)
+        })
+        .collect())
 }
 
 /// Gets or initializes the global download queue with database and downloader.
