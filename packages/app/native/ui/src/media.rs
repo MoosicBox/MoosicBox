@@ -89,6 +89,19 @@ pub fn video_origin(video: &ApiVideo) -> Option<(ApiSource, Id)> {
     }
 }
 
+/// When `video` was published, as a row or card shows it: the source's own
+/// words when that is all it said ("3 weeks ago"; the date they work out to
+/// is only approximate), else the date.
+#[must_use]
+pub fn video_published(video: &ApiVideo) -> Option<String> {
+    video.published_text.clone().or_else(|| {
+        video
+            .published_at
+            .as_ref()
+            .map(|date| crate::formatting::format_date(date, "%B %d, %Y"))
+    })
+}
+
 /// The URL of `artwork` covering `pixels` square, from the server at `host`.
 ///
 /// It is an album cover, a video's thumbnail, a channel's avatar, or a video
@@ -326,6 +339,28 @@ mod tests {
 
     fn youtube() -> ApiSource {
         ApiSource::register("Youtube", "YouTube")
+    }
+
+    #[test_log::test]
+    fn a_video_shows_its_sources_publish_words_else_its_date() {
+        let date = moosicbox_date_utils::chrono::parse_date_time("2023-11-14T16:13:44").ok();
+        // A list's relative words: their date is only approximate.
+        let listed = ApiVideo {
+            published_at: date,
+            published_text: Some("3 weeks ago".into()),
+            ..video(true)
+        };
+        assert_eq!(video_published(&listed).as_deref(), Some("3 weeks ago"));
+        // An exact date.
+        let exact = ApiVideo {
+            published_at: date,
+            ..video(true)
+        };
+        assert_eq!(
+            video_published(&exact).as_deref(),
+            Some("November 14, 2023")
+        );
+        assert_eq!(video_published(&video(true)), None);
     }
 
     #[test_log::test]

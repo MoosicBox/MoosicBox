@@ -22,7 +22,7 @@ use moosicbox_video_models::api::{ApiVideo, ApiVideoPlaylist};
 use crate::{
     Action, OnClick, action_button,
     albums::{album_layout, encode_query_value, media_table_with_columns},
-    formatting::{TimeFormat as _, format_date},
+    formatting::TimeFormat as _,
     media, menus, page,
     playlists::{LikedItems, like_button},
     public_img,
@@ -199,11 +199,7 @@ fn video_row(
 ) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
     let channel_url = media::subtitle_page_url(&item);
-    let published = video
-        .published_at
-        .as_ref()
-        .map(|date| format_date(date, "%B %d, %Y"))
-        .unwrap_or_default();
+    let published = media::video_published(video).unwrap_or_default();
 
     container! {
         tr

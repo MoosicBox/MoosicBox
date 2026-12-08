@@ -20,7 +20,7 @@ use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
 use crate::{
     Action, action_button,
     artists::artist_layout,
-    formatting::{TimeFormat as _, format_date},
+    formatting::TimeFormat as _,
     media, menus, page, public_img,
     state::State,
     video_library::{VideoLibraryKind, video_library_button},
@@ -259,10 +259,7 @@ pub fn video_card(host: &str, video: &ApiVideo) -> Containers {
         },
         menus::show_video_menu(video),
     );
-    let published = video
-        .published_at
-        .as_ref()
-        .map(|date| format_date(date, "%B %d, %Y"));
+    let published = media::video_published(video);
 
     container! {
         div width=(CARD_SIZE) gap=5 fx-context-menu=(menus::show_video_menu(video)) {
@@ -424,6 +421,15 @@ mod tests {
         assert!(!html.contains("i.example"), "{html}");
         assert!(html.contains("PlayVideos") && html.contains("ShowVideoMenu"));
         assert!(!html.contains("revealed"), "the last page: {html}");
+
+        // A listed video's date is the source's own relative words.
+        let listed = ApiVideo {
+            published_text: Some("3 weeks ago".into()),
+            ..video("v2")
+        };
+        let card = self::html(&video_card(HOST, &listed));
+        assert!(card.contains("3 weeks ago · 2:05"), "{card}");
+        assert!(!card.contains("March 09, 2024"), "{card}");
     }
 
     #[test_log::test]
