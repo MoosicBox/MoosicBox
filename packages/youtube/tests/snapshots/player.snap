@@ -13,7 +13,8 @@ expression: response
       "channel": {
         "id": "UCSMOQeBJ2RAnuFungnQOxLg",
         "name": "Blender",
-        "handle": "@BlenderOfficial"
+        "handle": "@BlenderOfficial",
+        "thumbnails": []
       },
       "durationSecs": 150,
       "thumbnails": [

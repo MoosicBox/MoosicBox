@@ -1140,6 +1140,7 @@ mod video_library_fixtures {
                 api_source: ApiSource::library(),
                 sources: ApiSources::default()
                     .with_source(source.clone(), Id::String("UC1".into())),
+                video_count: None,
             }
         );
 
@@ -1156,10 +1157,7 @@ mod video_library_fixtures {
                 id: videos[0].id.clone(),
                 title: "First".into(),
                 duration: 212.5,
-                channel: Some(ChannelRef {
-                    id: channel_id.clone(),
-                    name: "A Channel".into(),
-                }),
+                channel: Some(ChannelRef::new(channel_id.clone(), "A Channel")),
                 published_at: Some(parse_date_time("2009-10-25T06:57:33").unwrap()),
                 description: None,
                 thumbnails: vec![],
@@ -1168,6 +1166,7 @@ mod video_library_fixtures {
                 source: VideoSource::Api(source.clone()),
                 api_source: ApiSource::library(),
                 sources: ApiSources::default(),
+                ..Video::default()
             }
         );
         assert!(videos[1].is_live);
@@ -1176,10 +1175,7 @@ mod video_library_fixtures {
         assert_eq!(playlist.title, "A Playlist");
         assert_eq!(
             playlist.owner,
-            Some(ChannelRef {
-                id: channel_id,
-                name: "A Channel".into(),
-            })
+            Some(ChannelRef::new(channel_id, "A Channel"))
         );
         assert_eq!(playlist.item_count, Some(2));
         assert_eq!(playlist.source, VideoSource::Api(source));

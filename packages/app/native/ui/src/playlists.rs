@@ -439,10 +439,7 @@ mod tests {
             video_id: Id::String("v".into()),
             title: "A video".into(),
             duration: 50.0,
-            channel: Some(moosicbox_video_models::ChannelRef {
-                id: Id::String("c".into()),
-                name: "A Channel".into(),
-            }),
+            channel: Some(moosicbox_video_models::ChannelRef::new("c", "A Channel")),
             thumbnails: vec![moosicbox_video_models::Thumbnail::new(
                 "https://i.example/v.jpg",
             )],

@@ -2484,10 +2484,7 @@ mod tests {
         }
 
         fn source() -> FakeVideoApi {
-            let channel = ChannelRef {
-                id: sid("UC1"),
-                name: "Channel".into(),
-            };
+            let channel = ChannelRef::new(sid("UC1"), "Channel");
             let video = |id: &str| Video {
                 id: sid(id),
                 title: format!("Video {id}"),

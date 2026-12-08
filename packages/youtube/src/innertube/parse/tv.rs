@@ -451,6 +451,7 @@ mod tests {
                 id: "UCabc".into(),
                 name: "A Channel".into(),
                 handle: Some("@achannel".into()),
+                thumbnails: vec![],
             })
         );
         assert_eq!(video.thumbnails.len(), 1);

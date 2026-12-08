@@ -7,7 +7,7 @@
 //! the provider can decide what to show and how to page.
 
 use moosicbox_date_utils::chrono::NaiveDateTime;
-use moosicbox_video_models::Thumbnail;
+use moosicbox_video_models::{Chapter, Thumbnail};
 use serde::{Deserialize, Serialize};
 
 /// A channel as a video, playlist, or byline names it.
@@ -20,6 +20,9 @@ pub struct YtChannelRef {
     pub name: String,
     /// The channel's handle (`@name`), when the response gives it.
     pub handle: Option<String>,
+    /// The channel's avatar, when the response shows it beside the item.
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
 }
 
 /// Whether a video is, or will be, a live stream.
@@ -297,7 +300,7 @@ pub struct PlaylistPanel {
 
 /// A watch page (`next`): the video, related videos, and the playlist it plays
 /// from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchPage {
     /// The video, with its full description and channel. The watch page has
@@ -307,6 +310,11 @@ pub struct WatchPage {
     pub published_at: Option<NaiveDateTime>,
     /// How many subscribers its channel has.
     pub channel_subscriber_count: Option<u64>,
+    /// How many likes it has, when public.
+    pub like_count: Option<u64>,
+    /// Its chapters: the player bar's markers, else the timestamps its
+    /// description lists.
+    pub chapters: Vec<Chapter>,
     /// Related videos.
     pub related: ItemsPage<YtVideo>,
     /// The playlist, when the page was opened with one.

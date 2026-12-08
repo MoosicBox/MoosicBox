@@ -314,10 +314,7 @@ mod tests {
         ApiVideo {
             video_id: Id::String("v 1".into()),
             title: "Clip".into(),
-            channel: channel.then(|| ChannelRef {
-                id: Id::String("c1".into()),
-                name: "Channel".into(),
-            }),
+            channel: channel.then(|| ChannelRef::new("c1", "Channel")),
             thumbnails: vec![Thumbnail::new("https://i.example/v1.jpg")],
             api_source: ApiSource::library(),
             ..ApiVideo::default()

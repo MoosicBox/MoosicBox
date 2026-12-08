@@ -33,6 +33,7 @@ CHANNEL=UCSMOQeBJ2RAnuFungnQOxLg              # Blender
 LONG_PLAYLIST=PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB # Blender Today LIVE (300+ videos)
 SHORT_PLAYLIST=PL6B3937A5D230E335              # Official Blender Open Movies
 VIDEO=SkVqJ1SGeL0                              # Caminandes 3: Llamigos (CC BY)
+CHAPTERS_VIDEO=LcQkk7NbOoY                     # Blender 4.0 New Features (chapters)
 AGE_RESTRICTED=Tq92D6wQ1mg
 AGE_RESTRICTED_EMBEDDABLE=HtVdAasjOgU
 MEMBERS_ONLY=S6gAI-pMdaY
@@ -114,6 +115,7 @@ capture_innertube() {
 
     it next "{\"videoId\":\"$VIDEO\"}" next
     it next "{\"videoId\":\"$VIDEO\",\"playlistId\":\"$SHORT_PLAYLIST\"}" next_playlist
+    it next "{\"videoId\":\"$CHAPTERS_VIDEO\"}" next_chapters
 
     player "$VIDEO" player
     it player "{\"videoId\":\"$VIDEO\"}" player_reload_required

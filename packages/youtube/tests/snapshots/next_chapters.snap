@@ -1,0 +1,389 @@
+---
+source: packages/youtube/tests/innertube_parse.rs
+expression: page
+---
+{
+  "video": {
+    "id": "LcQkk7NbOoY",
+    "title": "Blender 4.0 New Features Official Overview",
+    "channel": {
+      "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+      "name": "Blender",
+      "handle": "@BlenderOfficial",
+      "thumbnails": [
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s48-c-k-c0x00ffffff-no-rj",
+          "width": 48,
+          "height": 48
+        },
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s88-c-k-c0x00ffffff-no-rj",
+          "width": 88,
+          "height": 88
+        },
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s176-c-k-c0x00ffffff-no-rj",
+          "width": 176,
+          "height": 176
+        }
+      ]
+    },
+    "durationSecs": null,
+    "thumbnails": [],
+    "viewCount": 234400,
+    "publishedText": "3 years ago",
+    "description": "Join Jonathan Lampel from ‪@cg_cookie‬  as he goes over what's new in Blender 4.0!\n\nDownload and see the full release notes: https://www.blender.org/download/rele...\n\n🧡 Donate to Blender: https://fund.blender.org\n\n--\n\n00:00 Intro\n00:11 User Interface\n02:21 Modeling\n03:15 Geometry Nodes\n05:04 Rigging & Animation\n07:19 Shading\n08:42 Rendering\n10:28 Video & Compositing\n\n--\n\nFollow Blender:\nX:   / blender  \nInstagram:   / blender.official  \nFacebook:   / yourown3dsoftware  \nTikTok:   / blender_org  \nMastodon: https://mastodon.social/@blender",
+    "live": "NONE",
+    "isShort": false,
+    "membersOnly": false
+  },
+  "publishedAt": "2023-11-14T00:00:00",
+  "channelSubscriberCount": 1260000,
+  "likeCount": 8002,
+  "chapters": [
+    {
+      "title": "Intro",
+      "start": 0.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_6766.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLCf-5TgeqoFaIyeS-qkBI1vxLJaUQ",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_6766.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLB7wYtu46FiwK-3z_eUk6CKwISChw",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    },
+    {
+      "title": "User Interface",
+      "start": 11.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_20866.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLCcYFNx4_-MF6MOwx9nwQxDZOxlJw",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_20866.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLD1JJBISTVC0rIglzSBMiim8gcQpQ",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    },
+    {
+      "title": "Modeling",
+      "start": 141.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_148033.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLB_leanzcz8UjsksBGqDlBoeoPxyA",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_148033.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLDku-3PinuUmgBMjMNR4_KrMet33Q",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    },
+    {
+      "title": "Geometry Nodes",
+      "start": 195.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_198133.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLDLDT4FCfnD1w2LPNfakDPQGM2jjg",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_198133.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLCwLzfGFipNM-7dtVu_Qzw5tETHeg",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    },
+    {
+      "title": "Rigging & Animation",
+      "start": 304.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_304766.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLBXgLziHgNfIILV5ixFPurUuh8x9A",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_304766.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLBCmVWUIQBKywP2V1ojZZAa0P7CIQ",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    },
+    {
+      "title": "Shading",
+      "start": 439.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_445000.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLC5cAwYBgFnY0apaGw5_OhjwH50Yg",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_445000.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLC6dTLzW-MjsyZhwNaGhGNy-yBnFQ",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    },
+    {
+      "title": "Rendering",
+      "start": 522.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_524133.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLBOoNFQLUH6Pc-7Yipx9B6YgJftMg",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_524133.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLBm7ougVmArlvNcpH2tAfC5WJhTZg",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    },
+    {
+      "title": "Video & Compositing",
+      "start": 628.0,
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_628166.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgTyhOMA8=&rs=AOn4CLAMGRRy1hEySb-MN0ZgsokqA54vSg",
+          "width": 168,
+          "height": 94
+        },
+        {
+          "url": "https://i.ytimg.com/vi/LcQkk7NbOoY/hqdefault_628166.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIE8oTjAP&rs=AOn4CLA4Ft621rPQwtJfXzT4LyP5cGu2oQ",
+          "width": 336,
+          "height": 188
+        }
+      ]
+    }
+  ],
+  "related": {
+    "items": [
+      {
+        "id": "pvUy69I_Xuk",
+        "title": "What's New in Blender 5.3! Official Overview",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
+        },
+        "durationSecs": 1681,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCX3wHqjr-4lmk1gQrLgMWWk3nipQ",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/pvUy69I_Xuk/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDc5LiX4_pK147WRMA77yYCIP7ryA",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 350000,
+        "publishedText": "3w ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "PmIbMx_RM6k",
+        "title": "Blender 4.1 New Features Official Overview",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
+        },
+        "durationSecs": 662,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/PmIbMx_RM6k/hqdefault.jpg?sqp=-oaymwE1CKgBEF5IVfKriqkDKAgBFQAAiEIYAXABwAEG8AEB-AH-CYAC0AWKAgwIABABGGUgVShUMA8=&rs=AOn4CLAwLZtn4oc_Z97Uu-0UjKCvedceTA",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/PmIbMx_RM6k/hqdefault.jpg?sqp=-oaymwE2CNACELwBSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhlIFUoVDAP&rs=AOn4CLAqvUZCZc2CjKDtJCS8UD3BfL_lug",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 181000,
+        "publishedText": "2y ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "3gFmiFbF_M8",
+        "title": "3 Generations of Animators Bring the Same Character to Life",
+        "channel": {
+          "id": "UCVGOyzms_XJNk_DHqrffXCw",
+          "name": "Windows",
+          "handle": "@Windows",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/8kTR6ZVg4HC-C7t9FBhgCaqy1mMobdQvE6v7hPRyM_yf8YlS2rKnO-6f3E-BxykpmFOUnjDiP1w=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
+        },
+        "durationSecs": 1159,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/3gFmiFbF_M8/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAG_WwEjEIi_pYHbE0eC9nbQIebMQ",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/3gFmiFbF_M8/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCp8QH3JU6UB0Du7RyTe4NKO1sRrw",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 426000,
+        "publishedText": "4d ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "wPhA0imjvVs",
+        "title": "What's New in Blender 4.5 LTS! Official Overview",
+        "channel": {
+          "id": "UCSMOQeBJ2RAnuFungnQOxLg",
+          "name": "Blender",
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
+        },
+        "durationSecs": 2616,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/wPhA0imjvVs/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAzgVfxtY83zX5rPPDvwoC3QJjVWw",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/wPhA0imjvVs/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLARFV4BV1ydKmvQQ9n9pNN_VCWpDA",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 169000,
+        "publishedText": "1y ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "TiRt2ybO_fw",
+        "title": "BLENDER ON TABLET?! It's Getting Closer!",
+        "channel": {
+          "id": "UCj_g2tFknIXlNbAcWu7E-sg",
+          "name": "Daniel Menapace",
+          "handle": "@CGWeasel",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/9OeRLgHzX4DQ6BmNot4mnBi4dK0O6CgPnPEzfC7KQSXNJzPbc4Vt5BFtwl_jBzpglB8VOmDpcR4=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
+        },
+        "durationSecs": 291,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/TiRt2ybO_fw/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLCndDDNGHhTmsWy-_Hpc-luv19IQg",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/TiRt2ybO_fw/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCoLJbpbRgLDyjq6IlcBmGNoPrZiA",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 1700,
+        "publishedText": "2w ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      },
+      {
+        "id": "J1UWxP6eYUk",
+        "title": "I Remade GTA 6 as a Retro Game",
+        "channel": {
+          "id": "UCxSov7igoOYrwEOtclsQUZQ",
+          "name": "Grenzo",
+          "handle": "@ItsGrenzo",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/IsZV2RIWGI3ZQKDHcMYtwkaB4ygW_YT7O9dBkUOHGCX4TX6KFDvX4Wlm06_Zg9E4r-rJDefXZQ=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
+        },
+        "durationSecs": 1075,
+        "thumbnails": [
+          {
+            "url": "https://i.ytimg.com/vi/J1UWxP6eYUk/hqdefault.jpg?sqp=-oaymwEbCKgBEF5IVfKriqkDDggBFQAAiEIYAXABwAEG&rs=AOn4CLAvI3V92XLl3HyRftE3ldrljEa9AA",
+            "width": 168,
+            "height": 94
+          },
+          {
+            "url": "https://i.ytimg.com/vi/J1UWxP6eYUk/hqdefault.jpg?sqp=-oaymwEcCNACELwBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBKyDpdcVzXgi0DFuPln4TnyVS8tg",
+            "width": 336,
+            "height": 188
+          }
+        ],
+        "viewCount": 193000,
+        "publishedText": "1d ago",
+        "description": null,
+        "live": "NONE",
+        "isShort": false,
+        "membersOnly": false
+      }
+    ],
+    "continuation": "CBQSDRILTGNRa2s3TmJPb1kYACqcBk1nb0k5WlQta3NmUzJQZ3UyczZMNnd6Q0JBcV9CQW9EOGo0QUNnN0NQZ3NJNmIzOWtiM2R6UHFtQVFvRDhqNEFDZzNDUGdvSXFlZkVfckhtaHJFLUNnUHlQZ0FLRHNJLUN3alAtWmUyaGRIWmdONEJDZ1B5UGdBS0RzSS1Dd2piLW83Tm9wcVFfTUFCQ2dQeVBnQUtEY0ktQ2dqOC03dTJzcnVia2s0S0FfSS1BQW9Od2o0S0NNbkMtZlRQMk1XcUp3b0Q4ajRBQ2c3Q1Bnc0lsWlNpdDc3Mm9fWDVBUW9EOGo0QUNnN0NQZ3NJNDgzTnBfdmVuUG5uQVFvRDhqNEFDZzdDUGdzSWk2RFh5NGoxaXVfOUFRb0Q4ajRBQ2czQ1Bnb0lsX0tPbTliMDNLMExDZ1B5UGdBS0RjSS1DZ2kzd1oyX3lfeXdweGNLQV9JLUFBb093ajRMQ0xIaXdhS2UwUEh4bHdFS0FfSS1BQW9Pd2o0TENQTGIwOFhPN3VEa3FnRUtBX0ktQUFvTndqNEtDTEcyN2NyNGxZX1ZUUW9EOGo0QUNnN0NQZ3NJeWU3TF9ZZTJtTnJwQVFvRDhqNEFDZzdDUGdzSWg1U3hfSlQ3NW9fN0FRb0Q4ajRBQ2czQ1Bnb0lxWlNVdXZhUXBQb3BDZ1B5UGdBS0RzSS1Dd2lKLVpHbTRNM0o3NWtCQ2dQeVBnQUtEY0ktQ2dqVzd2U183TjJkb1FjS0FfSS1BQW9Od2o0S0NQV1VfcExIMHRqNExoSVVBQUlFQmdnS0RBNFFFaFFXR0JvY0hpQWlKQ1lhQkFnQUVBRWFCQWdDRUFNYUJBZ0VFQVVhQkFnR0VBY2FCQWdJRUFrYUJBZ0tFQXNhQkFnTUVBMGFCQWdPRUE4YUJBZ1FFQkVhQkFnU0VCTWFCQWdVRUJVYUJBZ1dFQmNhQkFnWUVCa2FCQWdhRUJzYUJBZ2NFQjBhQkFnZUVCOGFCQWdnRUNFYUJBZ2lFQ01hQkFna0VDVWFCQWdtRUNjcUZBQUNCQVlJQ2d3T0VCSVVGaGdhSEI0Z0lpUW1qD3dhdGNoLW5leHQtZmVlZA%3D%3D"
+  },
+  "playlist": null
+}

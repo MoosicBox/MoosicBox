@@ -12,8 +12,8 @@
 //! `continuationItemViewModel` on playlists) whose token fetches the next
 //! page; the first one in document order belongs to the list.
 
-use moosicbox_date_utils::chrono::{DateTime, NaiveDate, NaiveDateTime};
-use moosicbox_video_models::Thumbnail;
+use moosicbox_date_utils::chrono::{DateTime, Duration, NaiveDate, NaiveDateTime};
+use moosicbox_video_models::{Chapter, Thumbnail, chapters_from_description};
 use moosicbox_youtube_models::innertube::{
     ChannelPage, ChannelTab, Guide, ItemsPage, LiveStatus, Playability, PlayerResponse,
     PlaylistKind, PlaylistPage, PlaylistPanel, SearchItem, SearchResults, VideoDetails, Visibility,
@@ -197,6 +197,37 @@ pub fn parse_date_text(text: &str) -> Option<NaiveDateTime> {
         .and_hms_opt(0, 0, 0)
 }
 
+/// Parses a publish time `YouTube` words relative to now (`3 weeks ago`,
+/// `Streamed 12 days ago`, `Premiered 2 hours ago`, the TV client's `13y
+/// ago`) into the approximate date it was, counting from `now`: a month is 30
+/// days and a year 365. `None` for anything else (`Scheduled for …`).
+#[must_use]
+pub fn parse_relative_date(text: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
+    let lower = text.trim().to_ascii_lowercase();
+    let ago = lower.strip_suffix(" ago")?;
+    let words = ago.split_whitespace().collect::<Vec<_>>();
+    // `… 3 weeks` or `… 13y`: the count and unit are the last word or two.
+    let (count, unit) = match words.as_slice() {
+        [.., count, unit] if count.bytes().all(|b| b.is_ascii_digit()) => (*count, *unit),
+        [.., last] => last.split_at(last.find(|c: char| !c.is_ascii_digit())?),
+        [] => return None,
+    };
+    let count = count.parse::<i64>().ok()?;
+    let unit = unit.trim_end_matches('s');
+    let seconds = match unit {
+        "" => return None,
+        "second" | "sec" => 1,
+        "minute" | "min" | "m" => 60,
+        "hour" | "hr" | "h" => 3_600,
+        "day" | "d" => 86_400,
+        "week" | "wk" | "w" => 7 * 86_400,
+        "month" | "mo" => 30 * 86_400,
+        "year" | "yr" | "y" => 365 * 86_400,
+        _ => return None,
+    };
+    now.checked_sub_signed(Duration::try_seconds(count.checked_mul(seconds)?)?)
+}
+
 /// Parses an RFC 3339 timestamp (`2016-01-29T16:05:27-08:00`) as UTC, or a bare
 /// date (`2016-01-29`) as midnight that day.
 #[must_use]
@@ -226,7 +257,16 @@ fn channel_link(value: &Value, name: String) -> Option<YtChannelRef> {
         id: id.to_string(),
         name,
         handle: str_at(endpoint, &["canonicalBaseUrl"]).and_then(handle_from_url),
+        thumbnails: vec![],
     })
+}
+
+/// `channel` with the avatar `thumbnails`, unless it has one already.
+fn with_avatar(mut channel: YtChannelRef, thumbnails: Vec<Thumbnail>) -> YtChannelRef {
+    if channel.thumbnails.is_empty() {
+        channel.thumbnails = thumbnails;
+    }
+    channel
 }
 
 /// The channel a byline (text `runs` with a navigation endpoint) names.
@@ -458,9 +498,22 @@ fn video_renderer(value: &Value) -> Option<YtVideo> {
         })
         .or_else(|| text_at(value, &["description"]));
 
+    // The avatar beside a search result, or a related video's.
+    let avatar = at(
+        value,
+        &[
+            "channelThumbnailSupportedRenderers",
+            "channelThumbnailWithLinkRenderer",
+            "thumbnail",
+        ],
+    )
+    .or_else(|| at(value, &["channelThumbnail"]))
+    .map(thumbnails)
+    .unwrap_or_default();
+
     Some(YtVideo {
         title: text_at(value, &["title"]).unwrap_or_default(),
-        channel: byline_channel(value),
+        channel: byline_channel(value).map(|channel| with_avatar(channel, avatar)),
         duration_secs,
         thumbnails: at(value, &["thumbnail"])
             .map(thumbnails)
@@ -603,9 +656,15 @@ fn lockup(value: &Value) -> Option<SearchItem> {
     match content_type {
         "LOCKUP_CONTENT_TYPE_VIDEO" => {
             let mut video = lockup_video(id, title, rows, thumbnails, &badges);
-            if video.channel.is_none() {
-                video.channel = metadata.and_then(|metadata| avatar_channel(metadata, rows));
-            }
+            let avatar = metadata.and_then(|metadata| avatar_channel(metadata, rows));
+            video.channel = match (video.channel.take(), avatar) {
+                // The avatar is the byline's channel's (not a collaborator's).
+                (Some(channel), Some(avatar)) if avatar.id == channel.id => {
+                    Some(with_avatar(channel, avatar.thumbnails))
+                }
+                (Some(channel), _) => Some(channel),
+                (None, avatar) => avatar,
+            };
             Some(SearchItem::Video(video))
         }
         "LOCKUP_CONTENT_TYPE_PLAYLIST" | "LOCKUP_CONTENT_TYPE_PODCAST" => {
@@ -663,10 +722,14 @@ fn linked_channel(part: &Value) -> Option<YtChannelRef> {
     channel_link(runs, name)
 }
 
-/// The channel of a lockup whose byline isn't a link (related videos): the
-/// avatar links to it, and the byline's first part names it.
+/// The channel a lockup's avatar links to, with the avatar. It names the
+/// channel of a lockup whose byline isn't a link (related videos): the
+/// byline's first part is the name.
 fn avatar_channel(metadata: &Value, rows: &[Value]) -> Option<YtChannelRef> {
     let avatar = at(metadata, &["image", "decoratedAvatarViewModel"])?;
+    let image = at(avatar, &["avatar", "avatarViewModel", "image"])
+        .map(thumbnails)
+        .unwrap_or_default();
     // Without a byline (a channel page's shelves) the first part is a stat:
     // the name stays empty (see `fill_channel`).
     let name = rows
@@ -675,7 +738,7 @@ fn avatar_channel(metadata: &Value, rows: &[Value]) -> Option<YtChannelRef> {
         .and_then(|part| text_at(part, &["text"]))
         .filter(|text| !is_published_text(text) && parse_count(text).is_none())
         .unwrap_or_default();
-    channel_link(avatar.get("rendererContext")?, name)
+    channel_link(avatar.get("rendererContext")?, name).map(|channel| with_avatar(channel, image))
 }
 
 /// A playlist lockup's owner.
@@ -1118,6 +1181,7 @@ pub fn channel(response: &Value, tab: ChannelTab) -> Result<ChannelPage, ParseEr
         id: channel.id.clone(),
         name: channel.title.clone(),
         handle: channel.handle.clone(),
+        thumbnails: channel.thumbnails.clone(),
     };
     for item in &mut out.items {
         // The home page's shelves mix in other channels' items.
@@ -1300,7 +1364,10 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
         title: primary
             .and_then(|primary| text_at(primary, &["title"]))
             .unwrap_or_default(),
-        channel: owner.and_then(|owner| channel_from_runs(owner.get("title")?)),
+        channel: owner.and_then(|owner| {
+            let avatar = owner.get("thumbnail").map(thumbnails).unwrap_or_default();
+            Some(with_avatar(channel_from_runs(owner.get("title")?)?, avatar))
+        }),
         duration_secs: None,
         thumbnails: vec![],
         view_count: view_count
@@ -1356,6 +1423,14 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
         })
     });
 
+    let chapters = marker_chapters(response).unwrap_or_else(|| {
+        video
+            .description
+            .as_deref()
+            .map(chapters_from_description)
+            .unwrap_or_default()
+    });
+
     Ok(WatchPage {
         published_at: primary
             .and_then(|primary| text_at(primary, &["dateText"]))
@@ -1363,9 +1438,111 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
         channel_subscriber_count: owner
             .and_then(|owner| text_at(owner, &["subscriberCountText"]))
             .and_then(|text| parse_count(&text)),
+        like_count: primary.and_then(like_count),
+        chapters,
         video,
         related: related.into_videos(),
         playlist,
+    })
+}
+
+/// How many likes a watch page's like button counts: its accessibility text
+/// ("like this video along with 13,345 other people") is exact, its title
+/// ("13K") rounded.
+fn like_count(primary: &Value) -> Option<u64> {
+    let button = find_key(primary, "likeButtonViewModel")?;
+    let model = find_key(button, "buttonViewModel")?;
+    str_at(model, &["accessibilityText"])
+        .and_then(|text| {
+            let lower = text.to_ascii_lowercase();
+            let (_, count) = lower.split_once("along with ")?;
+            parse_count(count)
+        })
+        .or_else(|| text_at(model, &["title"]).and_then(|text| parse_count(&text)))
+}
+
+/// Which chapter markers a watch page has, best first: the ones its
+/// description lists, then the ones `YouTube` made.
+const CHAPTER_PANELS: &[(&str, &str)] = &[
+    (
+        "engagement-panel-macro-markers-description-chapters",
+        "DESCRIPTION_CHAPTERS",
+    ),
+    (
+        "engagement-panel-macro-markers-auto-chapters",
+        "AUTO_CHAPTERS",
+    ),
+];
+
+/// A watch page's chapters: its macro markers panel's
+/// (`macroMarkersListItemRenderer`), else the player bar's markers
+/// (`chapterRenderer`). `None` when it has neither.
+fn marker_chapters(response: &Value) -> Option<Vec<Chapter>> {
+    let panels = array_at(response, &["engagementPanels"]);
+    let markers = array_at(
+        response,
+        &[
+            "playerOverlays",
+            "playerOverlayRenderer",
+            "decoratedPlayerBarRenderer",
+            "decoratedPlayerBarRenderer",
+            "playerBar",
+            "multiMarkersPlayerBarRenderer",
+            "markersMap",
+        ],
+    );
+    CHAPTER_PANELS.iter().find_map(|(panel_id, marker_key)| {
+        let panel = panels.iter().find_map(|panel| {
+            let panel = panel.get("engagementPanelSectionListRenderer")?;
+            (str_at(panel, &["panelIdentifier"]) == Some(panel_id))
+                .then(|| at(panel, &["content", "macroMarkersListRenderer", "contents"]))?
+        });
+        let chapters = panel
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| macro_marker(item.get("macroMarkersListItemRenderer")?))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|chapters| !chapters.is_empty())
+            .or_else(|| {
+                let marker = markers
+                    .iter()
+                    .find(|marker| str_at(marker, &["key"]) == Some(marker_key))?;
+                let chapters = array_at(marker, &["value", "chapters"])
+                    .iter()
+                    .filter_map(|chapter| player_bar_chapter(chapter.get("chapterRenderer")?))
+                    .collect::<Vec<_>>();
+                (!chapters.is_empty()).then_some(chapters)
+            })?;
+        Some(chapters)
+    })
+}
+
+/// A chapter of the macro markers panel: its title, its start (the tap's
+/// `startTimeSeconds`, else its time text), and its frame.
+fn macro_marker(marker: &Value) -> Option<Chapter> {
+    let start = at(marker, &["onTap", "watchEndpoint", "startTimeSeconds"])
+        .and_then(Value::as_u64)
+        .or_else(|| text_at(marker, &["timeDescription"]).and_then(|text| parse_duration(&text)))?;
+    #[allow(clippy::cast_precision_loss)]
+    Some(Chapter {
+        title: text_at(marker, &["title"])?,
+        start: start as f64,
+        thumbnails: marker.get("thumbnail").map(thumbnails).unwrap_or_default(),
+    })
+}
+
+/// A chapter of the player bar: its title, its start (in milliseconds), and
+/// its frame.
+fn player_bar_chapter(chapter: &Value) -> Option<Chapter> {
+    let millis = chapter.get("timeRangeStartMillis")?.as_u64()?;
+    #[allow(clippy::cast_precision_loss)]
+    Some(Chapter {
+        title: text_at(chapter, &["title"])?,
+        start: millis as f64 / 1000.0,
+        thumbnails: chapter.get("thumbnail").map(thumbnails).unwrap_or_default(),
     })
 }
 
@@ -1516,6 +1693,7 @@ fn video_details(response: &Value) -> Option<VideoDetails> {
             .unwrap_or_default()
             .to_string(),
         handle: micro_str("ownerProfileUrl").and_then(handle_from_url),
+        thumbnails: vec![],
     });
     Some(VideoDetails {
         video: YtVideo {
@@ -1691,6 +1869,38 @@ mod tests {
     }
 
     #[test]
+    fn relative_publish_times_parse_into_approximate_dates() {
+        let now = NaiveDate::from_ymd_opt(2026, 12, 7)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let days_ago = |days| now - Duration::days(days);
+        for (text, expected) in [
+            ("3 weeks ago", Some(days_ago(21))),
+            ("1 day ago", Some(days_ago(1))),
+            ("Streamed 12 days ago", Some(days_ago(12))),
+            ("Premiered 2 hours ago", Some(now - Duration::hours(2))),
+            ("5 minutes ago", Some(now - Duration::minutes(5))),
+            ("30 seconds ago", Some(now - Duration::seconds(30))),
+            ("2 months ago", Some(days_ago(60))),
+            ("10 years ago", Some(days_ago(3650))),
+            // The TV client's short forms
+            ("13y ago", Some(days_ago(13 * 365))),
+            ("4mo ago", Some(days_ago(120))),
+            ("6d ago", Some(days_ago(6))),
+            ("Scheduled for 12/31/26, 8:00 PM", None),
+            ("Premieres in 3 hours", None),
+            ("ago", None),
+            ("many years ago", None),
+            ("3 fortnights ago", None),
+            ("13 ago", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_relative_date(text, now), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn durations_parse_from_clock_badges() {
         assert_eq!(parse_duration("7:45"), Some(465));
         assert_eq!(parse_duration("1:23:31"), Some(5_011));
@@ -1835,6 +2045,7 @@ mod tests {
             id: "UCSMOQeBJ2RAnuFungnQOxLg".into(),
             name: "Blender".into(),
             handle: Some("@BlenderOfficial".into()),
+            thumbnails: vec![],
         };
         assert_eq!(
             out.items,
@@ -1885,6 +2096,116 @@ mod tests {
                 }),
             ]
         );
+    }
+
+    #[test]
+    fn a_lockups_avatar_is_its_bylines_channels_only() {
+        let lockup = |avatar_channel: &str| {
+            json!({"lockupViewModel": {
+                "contentId": "v",
+                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "metadata": {"lockupMetadataViewModel": {
+                    "title": {"content": "A video"},
+                    "image": {"decoratedAvatarViewModel": {
+                        "avatar": {"avatarViewModel": {"image": {"sources": [
+                            {"url": "https://yt3/a", "width": 68, "height": 68}
+                        ]}}},
+                        "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {
+                            "browseEndpoint": {"browseId": avatar_channel}
+                        }}}}
+                    }},
+                    "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                        {"text": {"content": "Blender", "commandRuns": [{"onTap": {"innertubeCommand": {
+                            "browseEndpoint": {"browseId": "UCblender"}
+                        }}}]}}
+                    ]}]}}
+                }}
+            }})
+        };
+        let channel = |item: Value| {
+            let mut out = Collected::default();
+            collect_item(&item, &mut out);
+            out.into_videos().items.remove(0).channel.unwrap()
+        };
+        let own = channel(lockup("UCblender"));
+        assert_eq!(own.id, "UCblender");
+        assert_eq!(
+            own.thumbnails,
+            vec![Thumbnail::new("https://yt3/a").with_size(68, 68)]
+        );
+        // A collaborator's avatar isn't the byline channel's.
+        let other = channel(lockup("UCsomeoneelse"));
+        assert_eq!(other.id, "UCblender");
+        assert_eq!(other.thumbnails, vec![]);
+    }
+
+    #[test]
+    fn a_classic_results_avatar_is_its_channels() {
+        let item = json!({"videoRenderer": {
+            "videoId": "v",
+            "title": {"simpleText": "A video"},
+            "ownerText": {"runs": [{"text": "Blender", "navigationEndpoint": {
+                "browseEndpoint": {"browseId": "UCblender"}
+            }}]},
+            "channelThumbnailSupportedRenderers": {"channelThumbnailWithLinkRenderer": {
+                "thumbnail": {"thumbnails": [{"url": "//yt3/b", "width": 68, "height": 68}]}
+            }}
+        }});
+        let mut out = Collected::default();
+        collect_item(&item, &mut out);
+        let channel = out.into_videos().items.remove(0).channel.unwrap();
+        assert_eq!(
+            channel.thumbnails,
+            vec![Thumbnail::new("https://yt3/b").with_size(68, 68)]
+        );
+    }
+
+    #[test]
+    fn like_counts_read_the_exact_text_else_the_rounded_title() {
+        let primary = |text: Value, title: &str| {
+            json!({"videoActions": {"menuRenderer": {"topLevelButtons": [{"segmentedLikeDislikeButtonViewModel": {
+                "likeButtonViewModel": {"likeButtonViewModel": {"toggleButtonViewModel": {"toggleButtonViewModel": {
+                    "defaultButtonViewModel": {"buttonViewModel": {"title": title, "accessibilityText": text}}
+                }}}}
+            }}]}}})
+        };
+        assert_eq!(
+            like_count(&primary(
+                json!("like this video along with 13,345 other people"),
+                "13K"
+            )),
+            Some(13_345)
+        );
+        assert_eq!(like_count(&primary(Value::Null, "13K")), Some(13_000));
+        assert_eq!(like_count(&primary(json!("Like"), "Like")), None);
+        assert_eq!(like_count(&json!({})), None);
+    }
+
+    #[test]
+    fn player_bar_markers_are_chapters_when_the_panel_is_missing() {
+        let response = json!({"playerOverlays": {"playerOverlayRenderer": {"decoratedPlayerBarRenderer": {
+            "decoratedPlayerBarRenderer": {"playerBar": {"multiMarkersPlayerBarRenderer": {"markersMap": [
+                {"key": "AUTO_CHAPTERS", "value": {"chapters": [
+                    {"chapterRenderer": {"title": {"simpleText": "Start"}, "timeRangeStartMillis": 0}},
+                    {"chapterRenderer": {"title": {"simpleText": "Later"}, "timeRangeStartMillis": 61500,
+                        "thumbnail": {"thumbnails": [{"url": "https://i/c.jpg", "width": 168, "height": 94}]}}},
+                    {"chapterRenderer": {"title": {"simpleText": "No start"}}}
+                ]}}
+            ]}}}
+        }}}});
+        let chapters = marker_chapters(&response).unwrap();
+        assert_eq!(
+            chapters,
+            vec![
+                Chapter::new("Start", 0.0),
+                Chapter {
+                    title: "Later".into(),
+                    start: 61.5,
+                    thumbnails: vec![Thumbnail::new("https://i/c.jpg").with_size(168, 94)],
+                },
+            ]
+        );
+        assert_eq!(marker_chapters(&json!({})), None);
     }
 
     #[test]

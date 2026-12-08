@@ -890,10 +890,7 @@ mod tests {
             id: Id::String("abc".into()),
             title: "Clip".into(),
             duration: 61.0,
-            channel: Some(ChannelRef {
-                id: Id::String("UC1".into()),
-                name: "Channel".into(),
-            }),
+            channel: Some(ChannelRef::new("UC1", "Channel")),
             thumbnails: vec![
                 Thumbnail::new("small").with_size(120, 90),
                 Thumbnail::new("large").with_size(1280, 720),

@@ -81,10 +81,7 @@ fn remote_video(id: &str, title: &str, channel: Option<(&str, &str)>) -> Video {
         id: sid(id),
         title: title.to_string(),
         duration: 212.5,
-        channel: channel.map(|(id, name)| ChannelRef {
-            id: sid(id),
-            name: name.to_string(),
-        }),
+        channel: channel.map(|(id, name)| ChannelRef::new(sid(id), name.to_string())),
         published_at: Some(parse_date_time("2009-10-25T06:57:33").unwrap()),
         description: Some(format!("About {title}")),
         thumbnails: vec![Thumbnail::new(format!("https://i/{id}.jpg")).with_size(480, 360)],
@@ -93,6 +90,7 @@ fn remote_video(id: &str, title: &str, channel: Option<(&str, &str)>) -> Video {
         source: VideoSource::Api(tube()),
         api_source: tube(),
         sources: ApiSources::default().with_source(other_source(), sid(&format!("other-{id}"))),
+        ..Video::default()
     }
 }
 
@@ -108,6 +106,7 @@ fn remote_channel(id: &str, title: &str) -> Channel {
         source: VideoSource::Api(tube()),
         api_source: tube(),
         sources: ApiSources::default(),
+        video_count: None,
     }
 }
 
@@ -116,10 +115,7 @@ fn remote_playlist(id: &str, title: &str, owner: Option<(&str, &str)>) -> VideoP
         id: sid(id),
         title: title.to_string(),
         description: Some("A playlist".into()),
-        owner: owner.map(|(id, name)| ChannelRef {
-            id: sid(id),
-            name: name.to_string(),
-        }),
+        owner: owner.map(|(id, name)| ChannelRef::new(sid(id), name.to_string())),
         item_count: Some(2),
         thumbnails: vec![],
         source: VideoSource::Api(tube()),
@@ -221,10 +217,7 @@ async fn add_link_list_remove(db: LibraryDatabase) {
         Video {
             id: Id::Number(video_id),
             api_source: ApiSource::library(),
-            channel: Some(ChannelRef {
-                id: Id::Number(channel_id),
-                name: "Channel One".into(),
-            }),
+            channel: Some(ChannelRef::new(Id::Number(channel_id), "Channel One")),
             sources: ApiSources::default()
                 .with_source(tube(), sid("v1"))
                 .with_source(other_source(), sid("other-v1")),

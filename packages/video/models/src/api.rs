@@ -8,7 +8,10 @@ use moosicbox_date_utils::chrono::NaiveDateTime;
 use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
 use serde::{Deserialize, Serialize};
 
-use crate::{Channel, ChannelRef, Thumbnail, Video, VideoPlaylist, VideoSource, best_thumbnail};
+use crate::{
+    Channel, ChannelRef, Chapter, Thumbnail, Video, VideoPage, VideoPlaylist, VideoSource,
+    best_thumbnail,
+};
 
 /// A video on the wire.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -40,6 +43,31 @@ pub struct ApiVideo {
     pub api_source: ApiSource,
     /// Its ids in every source that has it.
     pub sources: ApiSources,
+    /// When it was published as the source words it relative to now (see
+    /// [`Video::published_text`]).
+    #[serde(default)]
+    pub published_text: Option<String>,
+    /// How many likes it has.
+    #[serde(default)]
+    pub like_count: Option<u64>,
+    /// Whether it is a live stream or premiere that hasn't started.
+    #[serde(default)]
+    pub is_upcoming: bool,
+    /// Whether it is a short.
+    #[serde(default)]
+    pub is_short: bool,
+    /// Whether only the channel's members can watch it.
+    #[serde(default)]
+    pub members_only: bool,
+    /// Its tags.
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// Its category.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Its chapters, in order.
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
 }
 
 impl ApiVideo {
@@ -71,6 +99,14 @@ impl From<Video> for ApiVideo {
             source: value.source,
             api_source: value.api_source,
             sources: value.sources,
+            published_text: value.published_text,
+            like_count: value.like_count,
+            is_upcoming: value.is_upcoming,
+            is_short: value.is_short,
+            members_only: value.members_only,
+            keywords: value.keywords,
+            category: value.category,
+            chapters: value.chapters,
         }
     }
 }
@@ -90,6 +126,14 @@ impl From<ApiVideo> for Video {
             source: value.source,
             api_source: value.api_source,
             sources: value.sources,
+            published_text: value.published_text,
+            like_count: value.like_count,
+            is_upcoming: value.is_upcoming,
+            is_short: value.is_short,
+            members_only: value.members_only,
+            keywords: value.keywords,
+            category: value.category,
+            chapters: value.chapters,
         }
     }
 }
@@ -119,6 +163,9 @@ pub struct ApiChannel {
     pub api_source: ApiSource,
     /// Its ids in every source that has it.
     pub sources: ApiSources,
+    /// How many videos it has published.
+    #[serde(default)]
+    pub video_count: Option<u64>,
 }
 
 impl ApiChannel {
@@ -142,6 +189,7 @@ impl From<Channel> for ApiChannel {
             source: value.source,
             api_source: value.api_source,
             sources: value.sources,
+            video_count: value.video_count,
         }
     }
 }
@@ -159,6 +207,7 @@ impl From<ApiChannel> for Channel {
             source: value.source,
             api_source: value.api_source,
             sources: value.sources,
+            video_count: value.video_count,
         }
     }
 }
@@ -228,6 +277,39 @@ impl From<ApiVideoPlaylist> for VideoPlaylist {
     }
 }
 
+/// A video's page on the wire (see [`VideoPage`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiVideoPage {
+    /// The video.
+    pub video: ApiVideo,
+    /// How many subscribers its channel has.
+    pub channel_subscriber_count: Option<u64>,
+    /// Videos related to it.
+    pub related: Vec<ApiVideo>,
+}
+
+impl From<VideoPage> for ApiVideoPage {
+    fn from(value: VideoPage) -> Self {
+        Self {
+            video: value.video.into(),
+            channel_subscriber_count: value.channel_subscriber_count,
+            related: value.related.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<ApiVideoPage> for VideoPage {
+    fn from(value: ApiVideoPage) -> Self {
+        Self {
+            video: value.video.into(),
+            channel_subscriber_count: value.channel_subscriber_count,
+            related: value.related.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use moosicbox_date_utils::chrono::parse_date_time;
@@ -268,10 +350,7 @@ mod tests {
             id: Id::String("abc".into()),
             title: "A Video".into(),
             duration: 61.5,
-            channel: Some(ChannelRef {
-                id: Id::String("UC1".into()),
-                name: "A Channel".into(),
-            }),
+            channel: Some(ChannelRef::new("UC1", "A Channel")),
             published_at: Some(parse_date_time("2024-10-24T12:30:45Z").unwrap()),
             description: None,
             thumbnails: vec![Thumbnail::new("t").with_size(320, 180)],
@@ -280,10 +359,22 @@ mod tests {
             source: VideoSource::Api(source.clone()),
             api_source: source.clone(),
             sources: ApiSources::default().with_source(source, Id::String("abc".into())),
+            published_text: Some("2 months ago".into()),
+            like_count: Some(3),
+            is_upcoming: false,
+            is_short: true,
+            members_only: true,
+            keywords: vec!["k".into()],
+            category: Some("Gaming".into()),
+            chapters: vec![Chapter::new("Start", 0.0)],
         };
         let api = ApiVideo::from(video.clone());
         let json = serde_json::to_value(&api).unwrap();
         assert_eq!(json["videoId"], "abc");
+        assert_eq!(json["publishedText"], "2 months ago");
+        assert_eq!(json["isShort"], true);
+        assert_eq!(json["membersOnly"], true);
+        assert_eq!(json["chapters"][0]["title"], "Start");
         assert_eq!(json["publishedAt"], "2024-10-24T12:30:45");
         assert_eq!(json["isLive"], true);
         assert!(json.get("id").is_none());
@@ -308,11 +399,13 @@ mod tests {
             source: VideoSource::Api(source.clone()),
             api_source: source,
             sources: ApiSources::default(),
+            video_count: Some(12),
         };
         let api = ApiChannel::from(channel.clone());
         let json = serde_json::to_value(&api).unwrap();
         assert_eq!(json["channelId"], "UC1");
         assert_eq!(json["subscriberCount"], 7);
+        assert_eq!(json["videoCount"], 12);
         assert_eq!(serde_json::from_value::<ApiChannel>(json).unwrap(), api);
         assert_eq!(Channel::from(api), channel);
 
@@ -336,5 +429,28 @@ mod tests {
             api
         );
         assert_eq!(VideoPlaylist::from(api), playlist);
+    }
+
+    #[test_log::test]
+    fn a_video_page_converts_both_ways() {
+        let page = VideoPage {
+            video: Video {
+                id: Id::String("v".into()),
+                chapters: vec![Chapter::new("A", 0.0)],
+                ..Video::default()
+            },
+            channel_subscriber_count: Some(1_260_000),
+            related: vec![Video {
+                id: Id::String("r".into()),
+                ..Video::default()
+            }],
+        };
+        let api = ApiVideoPage::from(page.clone());
+        let json = serde_json::to_value(&api).unwrap();
+        assert_eq!(json["video"]["videoId"], "v");
+        assert_eq!(json["channelSubscriberCount"], 1_260_000);
+        assert_eq!(json["related"][0]["videoId"], "r");
+        assert_eq!(serde_json::from_value::<ApiVideoPage>(json).unwrap(), api);
+        assert_eq!(VideoPage::from(api), page);
     }
 }

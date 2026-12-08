@@ -151,10 +151,8 @@ async fn library_channel(
 ) -> Result<ChannelRef, LibraryVideoError> {
     let source = api.source();
     if let Some(id) = find_library_id(db, VideoItemKind::Channel, source, &channel.id).await? {
-        return Ok(ChannelRef {
-            id: Id::Number(id),
-            name: channel.name.clone(),
-        });
+        return Ok(ChannelRef::new(Id::Number(id), channel.name.clone())
+            .with_thumbnails(channel.thumbnails.clone()));
     }
     if source.is_library() {
         // A library video's channel that was removed from the library.
@@ -169,10 +167,7 @@ async fn library_channel(
         ..Channel::default()
     });
     let id = db::add_channel(db, &fetched, false).await?;
-    Ok(ChannelRef {
-        id: Id::Number(id),
-        name: fetched.title,
-    })
+    Ok(ChannelRef::new(Id::Number(id), fetched.title).with_thumbnails(fetched.thumbnails))
 }
 
 /// The library id of `video` of `api`'s source, added to the library unsaved (with its

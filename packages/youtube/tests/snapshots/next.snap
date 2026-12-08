@@ -9,7 +9,24 @@ expression: page
     "channel": {
       "id": "UCSMOQeBJ2RAnuFungnQOxLg",
       "name": "Blender",
-      "handle": "@BlenderOfficial"
+      "handle": "@BlenderOfficial",
+      "thumbnails": [
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s48-c-k-c0x00ffffff-no-rj",
+          "width": 48,
+          "height": 48
+        },
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s88-c-k-c0x00ffffff-no-rj",
+          "width": 88,
+          "height": 88
+        },
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s176-c-k-c0x00ffffff-no-rj",
+          "width": 176,
+          "height": 176
+        }
+      ]
     },
     "durationSecs": null,
     "thumbnails": [],
@@ -22,6 +39,8 @@ expression: page
   },
   "publishedAt": "2016-01-29T00:00:00",
   "channelSubscriberCount": 1260000,
+  "likeCount": 13345,
+  "chapters": [],
   "related": {
     "items": [
       {
@@ -30,7 +49,14 @@ expression: page
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 147,
         "thumbnails": [
@@ -58,7 +84,14 @@ expression: page
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/YbwH7a-sj1obL4iayp8McKsoU7xSWmcI5T-V6UMAokamhlm0WOtWsSVnlaC6uv5l0BCWzZbodA=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 61,
         "thumbnails": [
@@ -86,7 +119,14 @@ expression: page
         "channel": {
           "id": "UCkkTPLg7Up0Bz-r0M881LTA",
           "name": "FILMINUTE",
-          "handle": "@FILMINUTE"
+          "handle": "@FILMINUTE",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/VjYIfsiDBntUVXnHeg3kKqXYW0lFfwTrnufWSnNE9fonuzNF8mpZM_jX7Y7qn1R49zNqvHlxGA=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 61,
         "thumbnails": [
@@ -114,7 +154,14 @@ expression: page
         "channel": {
           "id": "UCKy1dAqELo0zrOtPkf0eTMw",
           "name": "IGN",
-          "handle": "@IGN"
+          "handle": "@IGN",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/4jRpju9vRtgoIA6SxuIomVcCmjub6ydA1TzGRHts853ZzxRITi41gxP50jTuGBdUlvAgehZJK8Y=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 143,
         "thumbnails": [
@@ -142,7 +189,14 @@ expression: page
         "channel": {
           "id": "UCLC7QPZL2blsJRJ9hiUFOBg",
           "name": "Angus Macnaughton",
-          "handle": "@AngusMacnaughtonGames"
+          "handle": "@AngusMacnaughtonGames",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/_AAS4aQJzQkuBGirXjTsz5w7jWp2gdi5cMaj-jJP-3nmkmX53xon3lfxfV_tny7mrCBmqCdV=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 164,
         "thumbnails": [
@@ -170,7 +224,14 @@ expression: page
         "channel": {
           "id": "UCfzh7Y26wtYpOd4VXHqfdVw",
           "name": "Filmbilder & Friends",
-          "handle": "@filmbilder"
+          "handle": "@filmbilder",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/ytc/AIdro_nhHsKCBFC9Ga_vDh5lkqUVBbEHXr1SdEZS0oQTecZU7w=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 253,
         "thumbnails": [

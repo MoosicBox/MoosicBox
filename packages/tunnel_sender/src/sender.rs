@@ -2705,10 +2705,7 @@ mod tests {
                 .with_videos(vec![Video {
                     id: Id::String("v1".to_string()),
                     title: "A video".to_string(),
-                    channel: Some(ChannelRef {
-                        id: Id::String("c".to_string()),
-                        name: "The Channel".to_string(),
-                    }),
+                    channel: Some(ChannelRef::new(Id::String("c".to_string()), "The Channel")),
                     source: VideoSource::Api(tube.clone()),
                     api_source: tube.clone(),
                     ..Video::default()

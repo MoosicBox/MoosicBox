@@ -28,10 +28,7 @@ fn id(id: &str) -> Id {
 }
 
 fn channel_ref(channel: &str) -> ChannelRef {
-    ChannelRef {
-        id: id(channel),
-        name: format!("Channel {channel}"),
-    }
+    ChannelRef::new(id(channel), format!("Channel {channel}"))
 }
 
 fn video(video: &str, channel: &str) -> Video {

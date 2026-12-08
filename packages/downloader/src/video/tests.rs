@@ -46,10 +46,10 @@ fn video(id: &str, thumbnails: Vec<Thumbnail>) -> Video {
         id: Id::String(id.to_string()),
         title: "Sine Sweep (20 Hz - 20 kHz)".to_string(),
         duration: 7.7,
-        channel: Some(ChannelRef {
-            id: Id::String("UCacoustics".to_string()),
-            name: "Musical Acoustics".to_string(),
-        }),
+        channel: Some(ChannelRef::new(
+            Id::String("UCacoustics".to_string()),
+            "Musical Acoustics",
+        )),
         published_at: Some(parse_date_time("2014-09-25T07:45:03").unwrap()),
         description: None,
         thumbnails,
@@ -58,6 +58,7 @@ fn video(id: &str, thumbnails: Vec<Thumbnail>) -> Video {
         source: VideoSource::Api(tube()),
         api_source: tube(),
         sources: ApiSources::default(),
+        ..Video::default()
     }
 }
 

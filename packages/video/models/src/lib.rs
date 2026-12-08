@@ -311,7 +311,8 @@ impl utoipa::ToSchema for VideoSource {
     }
 }
 
-/// A reference to a channel: enough to name it and link to it.
+/// A reference to a channel: enough to name it, link to it, and show its
+/// avatar.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -320,6 +321,136 @@ pub struct ChannelRef {
     pub id: Id,
     /// The channel's name.
     pub name: String,
+    /// The channel's avatar in the sizes the source offers, when the source
+    /// shows it next to the video.
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
+}
+
+impl ChannelRef {
+    /// A reference to the channel `id` named `name`, without an avatar.
+    #[must_use]
+    pub fn new(id: impl Into<Id>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            thumbnails: vec![],
+        }
+    }
+
+    /// This reference with the channel's avatar.
+    #[must_use]
+    pub fn with_thumbnails(mut self, thumbnails: Vec<Thumbnail>) -> Self {
+        self.thumbnails = thumbnails;
+        self
+    }
+
+    /// The avatar to show (see [`best_thumbnail`]).
+    #[must_use]
+    pub fn thumbnail(&self) -> Option<&Thumbnail> {
+        best_thumbnail(&self.thumbnails)
+    }
+}
+
+/// A chapter of a video: a titled part starting `start` seconds in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Chapter {
+    /// Its title.
+    pub title: String,
+    /// Where it starts, in seconds from the video's start.
+    pub start: f64,
+    /// A frame of it in the sizes the source offers, when it has one.
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
+}
+
+impl Chapter {
+    /// A chapter titled `title` starting `start` seconds in, without a
+    /// thumbnail.
+    #[must_use]
+    pub fn new(title: impl Into<String>, start: f64) -> Self {
+        Self {
+            title: title.into(),
+            start,
+            thumbnails: vec![],
+        }
+    }
+}
+
+/// The fewest timestamps a description lists for them to be chapters, as
+/// video sites require.
+pub const MIN_DESCRIPTION_CHAPTERS: usize = 3;
+
+/// Seconds from a clock time: `7:45`, `01:23:31` (the first part one or
+/// two digits, the rest two). `None` for anything else.
+fn clock_seconds(text: &str) -> Option<u64> {
+    let parts = text.split(':').collect::<Vec<_>>();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    parts
+        .iter()
+        .enumerate()
+        .try_fold(0_u64, |total, (index, part)| {
+            let digits = if index == 0 { 1..=2 } else { 2..=2 };
+            if !digits.contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(total * 60 + part.parse::<u64>().ok()?)
+        })
+}
+
+/// The chapter a description line names: a clock time (optionally in
+/// brackets) at the start or the end of the line, and the rest of the line
+/// as the title, without the punctuation that separates them.
+fn description_chapter(line: &str) -> Option<Chapter> {
+    const SEPARATORS: &[char] = &['-', '–', '—', ':', '|', '·', '•', ' ', '\t'];
+    let unbracket = |word: &str| {
+        word.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']'))
+            .to_string()
+    };
+    let line = line.trim();
+    let (first, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let (start, title) = if let Some(start) = clock_seconds(&unbracket(first)) {
+        (start, rest)
+    } else {
+        let (rest, last) = line.rsplit_once(char::is_whitespace)?;
+        (clock_seconds(&unbracket(last))?, rest)
+    };
+    let title = title.trim_matches(SEPARATORS);
+    #[allow(clippy::cast_precision_loss)]
+    (!title.is_empty()).then(|| Chapter::new(title, start as f64))
+}
+
+/// The chapters a description lists, one per line as `0:00 Intro` (or
+/// `Intro - 0:00`), the way video sites read them.
+///
+/// They count only when there are at least [`MIN_DESCRIPTION_CHAPTERS`],
+/// the first starts at `0:00`, and each starts after the one before: a
+/// description that merely mentions some times has no chapters.
+#[must_use]
+pub fn chapters_from_description(description: &str) -> Vec<Chapter> {
+    let chapters = description
+        .lines()
+        .filter_map(description_chapter)
+        .collect::<Vec<_>>();
+    let valid = chapters.len() >= MIN_DESCRIPTION_CHAPTERS
+        && chapters[0].start == 0.0
+        && chapters
+            .windows(2)
+            .all(|pair| pair[0].start < pair[1].start);
+    if valid { chapters } else { vec![] }
+}
+
+/// The chapter of `chapters` (in order) that `position` seconds is in.
+#[must_use]
+pub fn chapter_at(chapters: &[Chapter], position: f64) -> Option<&Chapter> {
+    chapters
+        .iter()
+        .take_while(|chapter| chapter.start <= position)
+        .last()
 }
 
 /// A video.
@@ -354,6 +485,33 @@ pub struct Video {
     pub api_source: ApiSource,
     /// Its ids in every source that has it.
     pub sources: ApiSources,
+    /// When it was published as the source words it relative to now ("3
+    /// weeks ago"), when that is all a list says. [`Video::published_at`] is
+    /// then the approximate date it works out to.
+    #[serde(default)]
+    pub published_text: Option<String>,
+    /// How many likes it has, when the source says.
+    #[serde(default)]
+    pub like_count: Option<u64>,
+    /// Whether it is a live stream or premiere that hasn't started.
+    #[serde(default)]
+    pub is_upcoming: bool,
+    /// Whether it is a short (vertical, under a few minutes).
+    #[serde(default)]
+    pub is_short: bool,
+    /// Whether only the channel's members can watch it.
+    #[serde(default)]
+    pub members_only: bool,
+    /// Its tags.
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// Its category ("Film & Animation"), when the source says.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Its chapters, in order; empty when it has none or the source didn't
+    /// say.
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
 }
 
 impl Video {
@@ -361,6 +519,12 @@ impl Video {
     #[must_use]
     pub fn thumbnail(&self) -> Option<&Thumbnail> {
         best_thumbnail(&self.thumbnails)
+    }
+
+    /// The chapter `position` seconds is in (see [`chapter_at`]).
+    #[must_use]
+    pub fn chapter_at(&self, position: f64) -> Option<&Chapter> {
+        chapter_at(&self.chapters, position)
     }
 
     /// The channel's name, if the video has a channel.
@@ -394,16 +558,17 @@ pub struct Channel {
     pub api_source: ApiSource,
     /// Its ids in every source that has it.
     pub sources: ApiSources,
+    /// How many videos it has published, when the source says.
+    #[serde(default)]
+    pub video_count: Option<u64>,
 }
 
 impl Channel {
-    /// A reference to this channel.
+    /// A reference to this channel, with its avatar.
     #[must_use]
     pub fn channel_ref(&self) -> ChannelRef {
-        ChannelRef {
-            id: self.id.clone(),
-            name: self.title.clone(),
-        }
+        ChannelRef::new(self.id.clone(), self.title.clone())
+            .with_thumbnails(self.thumbnails.clone())
     }
 
     /// The avatar to show (see [`best_thumbnail`]).
@@ -442,6 +607,40 @@ impl VideoPlaylist {
     #[must_use]
     pub fn thumbnail(&self) -> Option<&Thumbnail> {
         best_thumbnail(&self.thumbnails)
+    }
+}
+
+/// What a video's page shows: the video in full (with its chapters), how
+/// many subscribers its channel has, and the videos related to it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPage {
+    /// The video.
+    pub video: Video,
+    /// How many subscribers its channel has, when the source says.
+    pub channel_subscriber_count: Option<u64>,
+    /// Videos related to it, as the source suggests them; empty when the
+    /// source suggests none.
+    pub related: Vec<Video>,
+}
+
+impl VideoPage {
+    /// The page of `video` alone: its chapters are the ones it has, else the
+    /// ones its description lists ([`chapters_from_description`]).
+    #[must_use]
+    pub fn of(mut video: Video) -> Self {
+        if video.chapters.is_empty() {
+            video.chapters = video
+                .description
+                .as_deref()
+                .map(chapters_from_description)
+                .unwrap_or_default();
+        }
+        Self {
+            video,
+            channel_subscriber_count: None,
+            related: vec![],
+        }
     }
 }
 
@@ -681,10 +880,10 @@ mod tests {
             id: Id::String("dQw4w9WgXcQ".into()),
             title: "A Video".into(),
             duration: 212.0,
-            channel: Some(ChannelRef {
-                id: Id::String("UCuAXFkgsw1L7xaCfnd5JJOw".into()),
-                name: "A Channel".into(),
-            }),
+            channel: Some(
+                ChannelRef::new("UCuAXFkgsw1L7xaCfnd5JJOw", "A Channel")
+                    .with_thumbnails(vec![Thumbnail::new("avatar").with_size(68, 68)]),
+            ),
             published_at: Some(
                 moosicbox_date_utils::chrono::parse_date_time("2009-10-25T06:57:33Z").unwrap(),
             ),
@@ -698,6 +897,14 @@ mod tests {
             source: VideoSource::Api(source.clone()),
             api_source: source.clone(),
             sources: ApiSources::default().with_source(source, Id::String("dQw4w9WgXcQ".into())),
+            published_text: Some("16 years ago".into()),
+            like_count: Some(18_000_000),
+            is_upcoming: false,
+            is_short: false,
+            members_only: false,
+            keywords: vec!["music".into()],
+            category: Some("Music".into()),
+            chapters: vec![Chapter::new("Intro", 0.0), Chapter::new("Chorus", 43.0)],
         }
     }
 
@@ -711,7 +918,11 @@ mod tests {
                 "id": "dQw4w9WgXcQ",
                 "title": "A Video",
                 "duration": 212.0,
-                "channel": {"id": "UCuAXFkgsw1L7xaCfnd5JJOw", "name": "A Channel"},
+                "channel": {
+                    "id": "UCuAXFkgsw1L7xaCfnd5JJOw",
+                    "name": "A Channel",
+                    "thumbnails": [{"url": "avatar", "width": 68, "height": 68}],
+                },
                 "publishedAt": "2009-10-25T06:57:33",
                 "description": "About it",
                 "thumbnails": [
@@ -723,9 +934,24 @@ mod tests {
                 "source": "API:VideoModelsYouTube",
                 "apiSource": "VideoModelsYouTube",
                 "sources": [{"source": "VideoModelsYouTube", "id": "dQw4w9WgXcQ"}],
+                "publishedText": "16 years ago",
+                "likeCount": 18_000_000_u64,
+                "isUpcoming": false,
+                "isShort": false,
+                "membersOnly": false,
+                "keywords": ["music"],
+                "category": "Music",
+                "chapters": [
+                    {"title": "Intro", "start": 0.0, "thumbnails": []},
+                    {"title": "Chorus", "start": 43.0, "thumbnails": []},
+                ],
             })
         );
         assert_eq!(serde_json::from_value::<Video>(json).unwrap(), video);
+        assert_eq!(
+            video.channel.as_ref().unwrap().thumbnail().unwrap().url,
+            "avatar"
+        );
         assert_eq!(video.thumbnail().unwrap().width, Some(1280));
         assert_eq!(video.channel_name(), Some("A Channel"));
         assert_eq!(Video::default().channel_name(), None);
@@ -746,15 +972,15 @@ mod tests {
             source: VideoSource::Api(source.clone()),
             api_source: source.clone(),
             sources: ApiSources::default(),
+            video_count: Some(145),
         };
         let json = serde_json::to_string(&channel).unwrap();
+        assert!(json.contains("\"videoCount\":145"), "{json}");
         assert_eq!(serde_json::from_str::<Channel>(&json).unwrap(), channel);
         assert_eq!(
             channel.channel_ref(),
-            ChannelRef {
-                id: Id::String("UC1".into()),
-                name: "A Channel".into()
-            }
+            ChannelRef::new("UC1", "A Channel")
+                .with_thumbnails(vec![Thumbnail::new("avatar").with_size(88, 88)])
         );
         assert_eq!(channel.thumbnail().unwrap().url, "avatar");
 
@@ -788,5 +1014,111 @@ mod tests {
         assert_eq!(VideoOrId::from(&video).id(), &video.id);
         assert_eq!(VideoOrId::from(&video).video(), Some(&video));
         assert_eq!(VideoOrId::from(video.clone()).into_video(), Some(video));
+    }
+
+    #[test_log::test]
+    fn older_wire_forms_without_the_newer_fields_still_read() {
+        let video = serde_json::from_value::<Video>(serde_json::json!({
+            "id": "abc",
+            "title": "Old",
+            "duration": 1.0,
+            "channel": {"id": "UC1", "name": "A Channel"},
+            "publishedAt": null,
+            "description": null,
+            "thumbnails": [],
+            "viewCount": null,
+            "isLive": false,
+            "source": "LOCAL",
+            "apiSource": "Library",
+            "sources": [],
+        }))
+        .unwrap();
+        assert_eq!(video.channel, Some(ChannelRef::new("UC1", "A Channel")));
+        assert_eq!(video.chapters, vec![]);
+        assert_eq!(video.published_text, None);
+        assert!(!video.is_short && !video.is_upcoming && !video.members_only);
+    }
+
+    fn starts(chapters: &[Chapter]) -> Vec<(&str, f64)> {
+        chapters
+            .iter()
+            .map(|chapter| (chapter.title.as_str(), chapter.start))
+            .collect()
+    }
+
+    #[test_log::test]
+    fn descriptions_list_chapters_one_per_line() {
+        let description = "Join us!\n\n--\n\n00:00 Intro\n00:11 User Interface\n\
+                           2:21 - Modeling\n(1:03:15) Geometry Nodes\nRigging | 1:05:04\n\n\
+                           Follow us: https://example.com/a:b 12:00pm";
+        assert_eq!(
+            starts(&chapters_from_description(description)),
+            [
+                ("Intro", 0.0),
+                ("User Interface", 11.0),
+                ("Modeling", 141.0),
+                ("Geometry Nodes", 3795.0),
+                ("Rigging", 3904.0),
+            ]
+        );
+    }
+
+    #[test_log::test]
+    fn descriptions_that_merely_mention_times_have_no_chapters() {
+        // Too few
+        assert_eq!(chapters_from_description("0:00 Intro\n1:00 End"), vec![]);
+        // Not from the start
+        assert_eq!(chapters_from_description("0:05 A\n1:00 B\n2:00 C"), vec![]);
+        // Out of order
+        assert_eq!(chapters_from_description("0:00 A\n2:00 B\n1:00 C"), vec![]);
+        // A time without a title isn't a chapter
+        assert_eq!(chapters_from_description("0:00\n1:00 B\n2:00 C"), vec![]);
+        // Not clock times
+        assert_eq!(
+            chapters_from_description("0:00 A\n1:0 B\n123:00 C\n2:00 D"),
+            vec![]
+        );
+        assert_eq!(chapters_from_description(""), vec![]);
+    }
+
+    #[test_log::test]
+    fn the_chapter_at_a_position_is_the_last_one_started() {
+        let video = Video {
+            chapters: vec![
+                Chapter::new("Intro", 0.0),
+                Chapter::new("Middle", 30.0),
+                Chapter::new("End", 90.0),
+            ],
+            ..Video::default()
+        };
+        assert_eq!(video.chapter_at(0.0).unwrap().title, "Intro");
+        assert_eq!(video.chapter_at(29.9).unwrap().title, "Intro");
+        assert_eq!(video.chapter_at(30.0).unwrap().title, "Middle");
+        assert_eq!(video.chapter_at(500.0).unwrap().title, "End");
+        assert_eq!(chapter_at(&video.chapters[1..], 10.0), None);
+        assert_eq!(Video::default().chapter_at(10.0), None);
+    }
+
+    #[test_log::test]
+    fn a_video_page_of_a_video_alone_reads_its_descriptions_chapters() {
+        let page = VideoPage::of(Video {
+            description: Some("0:00 A\n0:10 B\n0:20 C".into()),
+            ..Video::default()
+        });
+        assert_eq!(
+            starts(&page.video.chapters),
+            [("A", 0.0), ("B", 10.0), ("C", 20.0)]
+        );
+        assert_eq!(page.related, vec![]);
+        assert_eq!(page.channel_subscriber_count, None);
+
+        // Chapters the video has win over its description's.
+        let page = VideoPage::of(Video {
+            description: Some("0:00 A\n0:10 B\n0:20 C".into()),
+            chapters: vec![Chapter::new("Own", 0.0)],
+            ..Video::default()
+        });
+        assert_eq!(starts(&page.video.chapters), [("Own", 0.0)]);
+        assert_eq!(VideoPage::of(Video::default()).video.chapters, vec![]);
     }
 }

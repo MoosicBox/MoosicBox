@@ -6,6 +6,7 @@
 
 use std::{collections::BTreeSet, path::PathBuf};
 
+use moosicbox_video_models::Chapter;
 use moosicbox_youtube::innertube::parse;
 use moosicbox_youtube_models::innertube::{
     ChannelTab, LiveStatus, Playability, PlaylistKind, SearchItem, Visibility, YtChannelRef,
@@ -43,6 +44,7 @@ const PARSED: &[&str] = &[
     "browse_playlist_continuation",
     "next",
     "next_playlist",
+    "next_chapters",
     "player",
     "player_reload_required",
     "player_age_restricted",
@@ -85,7 +87,27 @@ fn blender() -> YtChannelRef {
         id: "UCSMOQeBJ2RAnuFungnQOxLg".into(),
         name: "Blender".into(),
         handle: Some("@BlenderOfficial".into()),
+        thumbnails: vec![],
     }
+}
+
+/// `channel` without its avatar, to compare what names it.
+fn named(channel: Option<&YtChannelRef>) -> Option<YtChannelRef> {
+    channel.map(|channel| YtChannelRef {
+        thumbnails: vec![],
+        ..channel.clone()
+    })
+}
+
+/// Whether `channel` has an avatar from `YouTube`'s image host.
+fn has_avatar(channel: Option<&YtChannelRef>) -> bool {
+    channel.is_some_and(|channel| {
+        !channel.thumbnails.is_empty()
+            && channel
+                .thumbnails
+                .iter()
+                .all(|thumbnail| thumbnail.url.starts_with("https://yt3."))
+    })
 }
 
 #[test]
@@ -158,13 +180,16 @@ fn mixed_search_results_keep_every_known_kind_and_skip_the_rest() {
     };
     assert_eq!(spring.title, "Spring - Blender Open Movie");
     assert_eq!(
-        spring.channel,
+        named(spring.channel.as_ref()),
         Some(YtChannelRef {
             id: "UCz75RVbH8q2jdBJ4SnwuZZQ".into(),
             name: "Blender Studio".into(),
             handle: Some("@BlenderStudio".into()),
+            thumbnails: vec![],
         })
     );
+    // A search result shows its channel's avatar.
+    assert!(has_avatar(spring.channel.as_ref()), "{spring:?}");
     assert_eq!(spring.duration_secs, Some(465));
     assert_eq!(spring.view_count, Some(11_035_888));
     assert_eq!(spring.published_text.as_deref(), Some("7 years ago"));
@@ -348,8 +373,10 @@ fn channel_tabs_parse() {
     assert_eq!(first.duration_secs, Some(28 * 60 + 1));
     assert_eq!(first.view_count, Some(348_000));
     assert_eq!(first.published_text.as_deref(), Some("3 weeks ago"));
-    // A channel's own uploads don't name the channel; the parser fills it in.
-    assert_eq!(first.channel, Some(blender()));
+    // A channel's own uploads don't name the channel; the parser fills it
+    // in, with the header's avatar.
+    assert_eq!(named(first.channel.as_ref()), Some(blender()));
+    assert!(has_avatar(first.channel.as_ref()));
     assert!(uploads.page.continuation.is_some());
 
     let playlists =
@@ -362,8 +389,9 @@ fn channel_tabs_parse() {
     assert_eq!(conference.title, "Blender Conference 2026");
     assert_eq!(conference.video_count, Some(95));
     // The byline is just "Playlist", linking to the channel: the owner is
-    // the page's channel.
-    assert_eq!(conference.owner, Some(blender()));
+    // the page's channel (with the header's avatar).
+    assert_eq!(named(conference.owner.as_ref()), Some(blender()));
+    assert!(has_avatar(conference.owner.as_ref()));
     assert!(playlists.page.items.iter().any(|item| matches!(
         item,
         SearchItem::Playlist(playlist) if playlist.kind == PlaylistKind::Podcast
@@ -430,7 +458,11 @@ fn playlists_parse() {
         first.title,
         "PAINT features + Bye 2026! | Blender Today LIVE #294"
     );
-    assert_eq!(first.channel, Some(blender()));
+    assert_eq!(named(first.channel.as_ref()), Some(blender()));
+    assert!(
+        has_avatar(first.channel.as_ref()),
+        "a playlist entry's avatar"
+    );
     assert_eq!(first.duration_secs, Some(5_011));
     assert_eq!(first.view_count, Some(19_000));
     assert_eq!(
@@ -462,8 +494,14 @@ fn watch_pages_parse() {
 
     assert_eq!(page.video.id, "SkVqJ1SGeL0");
     assert_eq!(page.video.title, "Caminandes 3: Llamigos");
-    assert_eq!(page.video.channel, Some(blender()));
+    assert_eq!(named(page.video.channel.as_ref()), Some(blender()));
+    assert!(
+        has_avatar(page.video.channel.as_ref()),
+        "the owner's avatar"
+    );
+    assert_eq!(page.video.channel.as_ref().unwrap().thumbnails.len(), 3);
     assert_eq!(page.video.view_count, Some(1_086_112));
+    assert_eq!(page.like_count, Some(13_345));
     assert_eq!(page.video.published_text.as_deref(), Some("10 years ago"));
     assert!(
         page.video
@@ -485,7 +523,13 @@ fn watch_pages_parse() {
         Some("13y ago")
     );
     // Related videos' bylines aren't links; the avatar links the channel.
-    assert_eq!(page.related.items[0].channel, Some(blender()));
+    assert_eq!(
+        named(page.related.items[0].channel.as_ref()),
+        Some(blender())
+    );
+    assert!(has_avatar(page.related.items[0].channel.as_ref()));
+    // Caminandes has no chapters: neither markers nor description timestamps.
+    assert_eq!(page.chapters, vec![]);
     assert!(page.related.continuation.is_some());
     assert_eq!(page.playlist, None);
 
@@ -508,6 +552,68 @@ fn watch_pages_parse() {
             .map(|channel| channel.name.as_str()),
         Some("Blender Studio")
     );
+}
+
+/// The chapters `chapters` lists, as `(title, start)`.
+fn chapter_starts(chapters: &[Chapter]) -> Vec<(&str, f64)> {
+    chapters
+        .iter()
+        .map(|chapter| (chapter.title.as_str(), chapter.start))
+        .collect()
+}
+
+const BLENDER_4_CHAPTERS: [(&str, f64); 8] = [
+    ("Intro", 0.0),
+    ("User Interface", 11.0),
+    ("Modeling", 141.0),
+    ("Geometry Nodes", 195.0),
+    ("Rigging & Animation", 304.0),
+    ("Shading", 439.0),
+    ("Rendering", 522.0),
+    ("Video & Compositing", 628.0),
+];
+
+#[test]
+fn a_watch_pages_chapters_are_its_macro_markers() {
+    let page = parse::watch(&fixture("next_chapters")).unwrap();
+    settings().bind(|| insta::assert_json_snapshot!("next_chapters", page));
+
+    assert_eq!(page.video.id, "LcQkk7NbOoY");
+    assert_eq!(chapter_starts(&page.chapters), BLENDER_4_CHAPTERS);
+    // Each marker has its frame (YouTube's image host, at two sizes).
+    for chapter in &page.chapters {
+        assert_eq!(chapter.thumbnails.len(), 2, "{chapter:?}");
+        assert!(
+            chapter.thumbnails[0]
+                .url
+                .starts_with("https://i.ytimg.com/")
+        );
+    }
+    assert!(has_avatar(page.video.channel.as_ref()));
+    assert!(page.like_count.is_some());
+}
+
+#[test]
+fn without_markers_a_watch_pages_chapters_are_its_descriptions_timestamps() {
+    let mut response = fixture("next_chapters");
+    response["engagementPanels"] = Value::Array(vec![]);
+    response["playerOverlays"] = Value::Null;
+    let page = parse::watch(&response).unwrap();
+    // The same chapters, from the description's `00:00 Intro` lines,
+    // without frames.
+    assert_eq!(chapter_starts(&page.chapters), BLENDER_4_CHAPTERS);
+    assert!(page.chapters.iter().all(|x| x.thumbnails.is_empty()));
+
+    // Without timestamps in the description either, there are none.
+    let description =
+        response["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find_map(|item| item.get_mut("videoSecondaryInfoRenderer"))
+            .unwrap();
+    description["attributedDescription"] = serde_json::json!({"content": "No chapters here"});
+    assert_eq!(parse::watch(&response).unwrap().chapters, vec![]);
 }
 
 #[test]

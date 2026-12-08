@@ -14,7 +14,8 @@ expression: response
       "channel": {
         "id": "UC1yoRdFoFJaCY-AGfD9W0wQ",
         "name": "Projekt Melody",
-        "handle": "@ProjektMelody"
+        "handle": "@ProjektMelody",
+        "thumbnails": []
       },
       "durationSecs": 106,
       "thumbnails": [

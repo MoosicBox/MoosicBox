@@ -1388,6 +1388,7 @@ fn channel_ref(channel: &YtChannel) -> YtChannelRef {
         id: channel.id.clone(),
         name: channel.title.clone(),
         handle: channel.handle.clone(),
+        thumbnails: channel.thumbnails.clone(),
     }
 }
 

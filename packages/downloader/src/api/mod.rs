@@ -1059,10 +1059,10 @@ mod tests {
         let video = |id: &str| moosicbox_video_models::Video {
             id: Id::from(id),
             title: format!("Video {id}"),
-            channel: Some(moosicbox_video_models::ChannelRef {
-                id: Id::from("UC1"),
-                name: "A Channel".to_string(),
-            }),
+            channel: Some(moosicbox_video_models::ChannelRef::new(
+                Id::from("UC1"),
+                "A Channel",
+            )),
             api_source: tube.clone(),
             ..Default::default()
         };

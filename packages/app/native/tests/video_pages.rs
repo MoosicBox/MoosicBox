@@ -32,10 +32,7 @@ fn id(id: &str) -> Id {
 }
 
 fn channel_ref() -> ChannelRef {
-    ChannelRef {
-        id: id("chan"),
-        name: "The Channel".to_string(),
-    }
+    ChannelRef::new(id("chan"), "The Channel")
 }
 
 fn video(number: usize) -> Video {

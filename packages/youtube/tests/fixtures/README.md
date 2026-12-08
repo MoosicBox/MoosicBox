@@ -79,6 +79,7 @@ its playlists, and its Creative Commons open movies.
 | `browse_playlist_continuation.json` | its continuation | cut to 10 + continuation |
 | `next.json` | `next {videoId: SkVqJ1SGeL0}` | Watch page: primary/secondary info, related `lockupViewModel`s (cut to 6), comments continuation |
 | `next_playlist.json` | same + `playlistId: PL6B3937A5D230E335` | Adds the playlist panel |
+| `next_chapters.json` | `next {videoId: LcQkk7NbOoY}` (captured 2026-12-07, `clientVersion` `2.20261206.00.00`) | A video with chapters: the `engagement-panel-macro-markers-description-chapters` panel's `macroMarkersListItemRenderer`s, the player bar's `DESCRIPTION_CHAPTERS` `chapterRenderer`s, and the same chapters as `00:00 Intro` lines in the description; the like button's exact count. Related cut to 6 |
 | `player.json` | `player {videoId, contentCheckOk, racyCheckOk, playbackContext.contentPlaybackContext.signatureTimestamp}` | `OK`. `videoDetails` + `microformat` for metadata. `streamingData` has **no `url` and no `signatureCipher`** on any format, only `serverAbrStreamingUrl` (SABR): the WEB client can't be played without SABR, which is why streams come from yt-dlp |
 | `player_reload_required.json` | `player {videoId}` without `signatureTimestamp` | `UNPLAYABLE` "The page needs to be reloaded.", but `videoDetails` is complete |
 | `player_age_restricted.json` | `Tq92D6wQ1mg` | `LOGIN_REQUIRED` "Sign in to confirm your age" |

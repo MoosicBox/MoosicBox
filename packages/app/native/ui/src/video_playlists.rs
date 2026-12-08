@@ -298,10 +298,7 @@ mod tests {
             playlist_id: Id::String("PL1".into()),
             title: "A Playlist".into(),
             description: Some("Some videos".into()),
-            owner: Some(ChannelRef {
-                id: Id::String("UC1".into()),
-                name: "A Channel".into(),
-            }),
+            owner: Some(ChannelRef::new("UC1", "A Channel")),
             item_count: Some(2),
             thumbnails: vec![Thumbnail::new("https://i.example/pl.jpg")],
             api_source: ApiSource::library(),
@@ -314,10 +311,7 @@ mod tests {
             video_id: Id::String(id.into()),
             title: format!("Video {id}"),
             duration,
-            channel: Some(ChannelRef {
-                id: Id::String("UC1".into()),
-                name: "A Channel".into(),
-            }),
+            channel: Some(ChannelRef::new("UC1", "A Channel")),
             published_at: moosicbox_date_utils::chrono::parse_date_time("2023-11-02").ok(),
             thumbnails: vec![Thumbnail::new(format!("https://i.example/{id}.jpg"))],
             api_source: ApiSource::library(),

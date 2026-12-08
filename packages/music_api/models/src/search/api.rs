@@ -371,10 +371,7 @@ mod tests {
     }
 
     fn channel_ref() -> ChannelRef {
-        ChannelRef {
-            id: Id::String("UC1".to_string()),
-            name: "A Channel".to_string(),
-        }
+        ChannelRef::new(Id::String("UC1".to_string()), "A Channel")
     }
 
     fn video() -> ApiVideo {

@@ -973,10 +973,7 @@ mod served_format_tests {
             id: "v1".into(),
             title: "A video".to_string(),
             duration: 61.2,
-            channel: Some(ChannelRef {
-                id: "chan".into(),
-                name: "The Channel".to_string(),
-            }),
+            channel: Some(ChannelRef::new("chan", "The Channel")),
             thumbnails: vec![Thumbnail {
                 url: "https://img.example/a.jpg".to_string(),
                 width: Some(480),

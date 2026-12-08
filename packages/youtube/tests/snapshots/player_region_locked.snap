@@ -17,7 +17,8 @@ expression: response
       "channel": {
         "id": "UCXq19VXLNkTtVE9LfRBKd5Q",
         "name": "西野カナ Official YouTube Channel",
-        "handle": "@kananishinoSMEJ"
+        "handle": "@kananishinoSMEJ",
+        "thumbnails": []
       },
       "durationSecs": 128,
       "thumbnails": [

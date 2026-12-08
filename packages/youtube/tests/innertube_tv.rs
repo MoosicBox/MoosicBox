@@ -58,6 +58,7 @@ fn blender() -> YtChannelRef {
         id: "UCSMOQeBJ2RAnuFungnQOxLg".into(),
         name: "Blender".into(),
         handle: Some("@BlenderOfficial".into()),
+        thumbnails: vec![],
     }
 }
 

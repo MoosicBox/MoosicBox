@@ -12,7 +12,8 @@ expression: page
       "owner": {
         "id": "UC9_ssRj9mNJe0ocwcfEdzvQ",
         "name": "yusuf ulufer",
-        "handle": "@yusufulufer4441"
+        "handle": "@yusufulufer4441",
+        "thumbnails": []
       },
       "videoCount": 8,
       "thumbnails": [
@@ -37,7 +38,8 @@ expression: page
       "owner": {
         "id": "UC2d070ms7sZpqGvxbesmkMg",
         "name": "Christopher Parker (Chris)",
-        "handle": "@cparker15"
+        "handle": "@cparker15",
+        "thumbnails": []
       },
       "videoCount": 11,
       "thumbnails": [
@@ -62,7 +64,8 @@ expression: page
       "owner": {
         "id": "UCC2Si9xX_Um-4aMXvVe2VHw",
         "name": "0x0EB0DA10",
-        "handle": "@0x0EB0DA10"
+        "handle": "@0x0EB0DA10",
+        "thumbnails": []
       },
       "videoCount": 13,
       "thumbnails": [
@@ -87,7 +90,8 @@ expression: page
       "owner": {
         "id": "UCqJmaNxTf362yR_QIlOMZ8Q",
         "name": "Daniel Schorr",
-        "handle": "@danielschorrfilms"
+        "handle": "@danielschorrfilms",
+        "thumbnails": []
       },
       "videoCount": 14,
       "thumbnails": [
@@ -112,7 +116,8 @@ expression: page
       "owner": {
         "id": "UCrqdrfrVoqSnm_nC-EInJVw",
         "name": "bokorugro",
-        "handle": "@bokorugro"
+        "handle": "@bokorugro",
+        "thumbnails": []
       },
       "videoCount": 8,
       "thumbnails": [
@@ -137,7 +142,8 @@ expression: page
       "owner": {
         "id": "UCfJRqVv6V7m-Y-zEj71CygA",
         "name": "Eduardo Martinez",
-        "handle": "@ejmvar"
+        "handle": "@ejmvar",
+        "thumbnails": []
       },
       "videoCount": 8,
       "thumbnails": [
@@ -162,7 +168,8 @@ expression: page
       "owner": {
         "id": "UCMPFD5zjdSTD_Hb8ZlE4qTA",
         "name": "Talking Technically",
-        "handle": "@talkingtechnically"
+        "handle": "@talkingtechnically",
+        "thumbnails": []
       },
       "videoCount": 11,
       "thumbnails": [
@@ -187,7 +194,8 @@ expression: page
       "owner": {
         "id": "UC84guXD0JtGpOnCIuUlnElg",
         "name": "Junior Argemiro",
-        "handle": "@TosccoMotion"
+        "handle": "@TosccoMotion",
+        "thumbnails": []
       },
       "videoCount": 11,
       "thumbnails": [
@@ -212,7 +220,8 @@ expression: page
       "owner": {
         "id": "UCK7GuoO_swsonYOT-Tjv-Bw",
         "name": "Antelope Friend",
-        "handle": "@AntelopeFriend"
+        "handle": "@AntelopeFriend",
+        "thumbnails": []
       },
       "videoCount": 11,
       "thumbnails": [
@@ -237,7 +246,8 @@ expression: page
       "owner": {
         "id": "UCBox-nDDC2coZ7nFb1hH2bQ",
         "name": "Robaiatul Islam",
-        "handle": "@robaiatulislam2604"
+        "handle": "@robaiatulislam2604",
+        "thumbnails": []
       },
       "videoCount": 12,
       "thumbnails": [
@@ -262,7 +272,8 @@ expression: page
       "owner": {
         "id": "UCf7Ak0onUp5pucLGnpltaNA",
         "name": "K.O. Munley",
-        "handle": "@kylemunley"
+        "handle": "@kylemunley",
+        "thumbnails": []
       },
       "videoCount": 6,
       "thumbnails": [
@@ -282,7 +293,8 @@ expression: page
       "owner": {
         "id": "UC7U2wb4zjEYh6TCznHORu1w",
         "name": "Craig Taylor",
-        "handle": "@CraigTaylor01"
+        "handle": "@CraigTaylor01",
+        "thumbnails": []
       },
       "videoCount": 11,
       "thumbnails": [
@@ -307,7 +319,8 @@ expression: page
       "owner": {
         "id": "UCCs9tvthnGDOxQOaHfCIuYA",
         "name": "Josie Calderone",
-        "handle": "@josiecalderone1886"
+        "handle": "@josiecalderone1886",
+        "thumbnails": []
       },
       "videoCount": 10,
       "thumbnails": [
@@ -332,7 +345,8 @@ expression: page
       "owner": {
         "id": "UC0vq7T7rvIgs6891sasXiGg",
         "name": "Freelancer Joe",
-        "handle": "@freelancerjoe3910"
+        "handle": "@freelancerjoe3910",
+        "thumbnails": []
       },
       "videoCount": 11,
       "thumbnails": [
@@ -352,7 +366,8 @@ expression: page
       "owner": {
         "id": "UCYjodfTaptmF5jUJJwPLujA",
         "name": "Alex Swavely",
-        "handle": "@AlexSwavely"
+        "handle": "@AlexSwavely",
+        "thumbnails": []
       },
       "videoCount": 10,
       "thumbnails": [
@@ -377,7 +392,8 @@ expression: page
       "owner": {
         "id": "UCZ-tjXh0y8Db4WNgutdzpcQ",
         "name": "VertexPolygon",
-        "handle": "@VertexPolygon"
+        "handle": "@VertexPolygon",
+        "thumbnails": []
       },
       "videoCount": 8,
       "thumbnails": [
@@ -402,7 +418,8 @@ expression: page
       "owner": {
         "id": "UCvEs5ELzPHB_A1y2Kwhnk-w",
         "name": "Brett P. S.",
-        "handle": "@BrettPostScript"
+        "handle": "@BrettPostScript",
+        "thumbnails": []
       },
       "videoCount": 9,
       "thumbnails": [
@@ -427,7 +444,8 @@ expression: page
       "owner": {
         "id": "UCSMOQeBJ2RAnuFungnQOxLg",
         "name": "Blender",
-        "handle": "@BlenderOfficial"
+        "handle": "@BlenderOfficial",
+        "thumbnails": []
       },
       "videoCount": 32,
       "thumbnails": [
@@ -447,7 +465,8 @@ expression: page
       "owner": {
         "id": "UCabJTaZwYmR-aVH3gg4nfUA",
         "name": "Mixed Bag",
-        "handle": "@Mixed_BaG_Everything"
+        "handle": "@Mixed_BaG_Everything",
+        "thumbnails": []
       },
       "videoCount": 30,
       "thumbnails": [
@@ -467,7 +486,8 @@ expression: page
       "owner": {
         "id": "UCjoUiyNThzLGPLEP7y62q8Q",
         "name": "TheKenneth5th",
-        "handle": "@TheKenneth5th"
+        "handle": "@TheKenneth5th",
+        "thumbnails": []
       },
       "videoCount": 6,
       "thumbnails": [

@@ -9,7 +9,24 @@ expression: with_playlist
     "channel": {
       "id": "UCSMOQeBJ2RAnuFungnQOxLg",
       "name": "Blender",
-      "handle": "@BlenderOfficial"
+      "handle": "@BlenderOfficial",
+      "thumbnails": [
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s48-c-k-c0x00ffffff-no-rj",
+          "width": 48,
+          "height": 48
+        },
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s88-c-k-c0x00ffffff-no-rj",
+          "width": 88,
+          "height": 88
+        },
+        {
+          "url": "https://yt3.ggpht.com/ytc/AIdro_nqhez5E1j4YzrCvzTAAB6z_KDFFZznqWv0x-vfY2gsXdY=s176-c-k-c0x00ffffff-no-rj",
+          "width": 176,
+          "height": 176
+        }
+      ]
     },
     "durationSecs": null,
     "thumbnails": [],
@@ -22,6 +39,8 @@ expression: with_playlist
   },
   "publishedAt": "2016-01-29T00:00:00",
   "channelSubscriberCount": 1260000,
+  "likeCount": 13345,
+  "chapters": [],
   "related": {
     "items": [
       {
@@ -30,7 +49,14 @@ expression: with_playlist
         "channel": {
           "id": "UCgyF5jKdbVP3-uT7ABHIqqg",
           "name": "ARA animation studios",
-          "handle": "@ARAstudioskz"
+          "handle": "@ARAstudioskz",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/jG-YJTNGFHLqUmR0EDXbH9cRpoN1bxxa8Ul8MBHZOLuoy9ssubkZumHKYZkFpPqdoGNhJQeM3Q=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 1487,
         "thumbnails": [
@@ -58,7 +84,14 @@ expression: with_playlist
         "channel": {
           "id": "UC_rb1bXxqOfbgFYet_z_RKw",
           "name": "Cnews.cz",
-          "handle": "@CnewsCz"
+          "handle": "@CnewsCz",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/LmQcJabXJc4ovTW8IhQ2MICI0v0-D_kMIHgLxgG1_w8Ho8RdnGzq8puqsTTG572Okfhl1PdS=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 635,
         "thumbnails": [
@@ -86,7 +119,14 @@ expression: with_playlist
         "channel": {
           "id": "UCzNPMB4DFUux8Jm60rugykg",
           "name": "HEROmation",
-          "handle": "@heromation"
+          "handle": "@heromation",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/MnD9rTqscBAMRYFuU8MX-2w4eWVlunGuMjAI5BRWSklZiRErbjGSnOiqoZKyhvJc37Bx2iB7sQ=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 875,
         "thumbnails": [
@@ -114,7 +154,14 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/YbwH7a-sj1obL4iayp8McKsoU7xSWmcI5T-V6UMAokamhlm0WOtWsSVnlaC6uv5l0BCWzZbodA=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 151,
         "thumbnails": [
@@ -142,7 +189,14 @@ expression: with_playlist
         "channel": {
           "id": "UCLC7QPZL2blsJRJ9hiUFOBg",
           "name": "Angus Macnaughton",
-          "handle": "@AngusMacnaughtonGames"
+          "handle": "@AngusMacnaughtonGames",
+          "thumbnails": [
+            {
+              "url": "https://yt3.ggpht.com/_AAS4aQJzQkuBGirXjTsz5w7jWp2gdi5cMaj-jJP-3nmkmX53xon3lfxfV_tny7mrCBmqCdV=s68-c-k-c0x00ffffff-no-rj",
+              "width": 68,
+              "height": 68
+            }
+          ]
         },
         "durationSecs": 164,
         "thumbnails": [
@@ -175,7 +229,8 @@ expression: with_playlist
       "owner": {
         "id": "UCSMOQeBJ2RAnuFungnQOxLg",
         "name": "Blender",
-        "handle": "@BlenderOfficial"
+        "handle": "@BlenderOfficial",
+        "thumbnails": []
       },
       "videoCount": 17,
       "thumbnails": [],
@@ -188,7 +243,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": null
+          "handle": null,
+          "thumbnails": []
         },
         "durationSecs": 391,
         "thumbnails": [
@@ -226,7 +282,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "durationSecs": 238,
         "thumbnails": [
@@ -264,7 +321,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "durationSecs": 263,
         "thumbnails": [
@@ -302,7 +360,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "durationSecs": 630,
         "thumbnails": [
@@ -340,7 +399,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "durationSecs": 185,
         "thumbnails": [
@@ -378,7 +438,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "durationSecs": 465,
         "thumbnails": [
@@ -416,7 +477,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 237,
         "thumbnails": [
@@ -454,7 +516,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "durationSecs": 61,
         "thumbnails": [
@@ -492,7 +555,8 @@ expression: with_playlist
         "channel": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "durationSecs": 232,
         "thumbnails": [
@@ -530,7 +594,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 151,
         "thumbnails": [
@@ -568,7 +633,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 194,
         "thumbnails": [
@@ -606,7 +672,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 731,
         "thumbnails": [
@@ -644,7 +711,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 147,
         "thumbnails": [
@@ -682,7 +750,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 735,
         "thumbnails": [
@@ -720,7 +789,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 888,
         "thumbnails": [
@@ -758,7 +828,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 597,
         "thumbnails": [
@@ -796,7 +867,8 @@ expression: with_playlist
         "channel": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "durationSecs": 655,
         "thumbnails": [

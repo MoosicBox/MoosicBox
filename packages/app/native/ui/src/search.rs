@@ -629,10 +629,7 @@ mod tests {
             ApiVideo {
                 video_id: Id::String("v1".into()),
                 title: "A Video".into(),
-                channel: channel.then(|| ChannelRef {
-                    id: Id::String("c1".into()),
-                    name: "A Channel".into(),
-                }),
+                channel: channel.then(|| ChannelRef::new("c1", "A Channel")),
                 thumbnails: vec![Thumbnail::new("https://i.example/v1.jpg")],
                 api_source: ApiSource::library(),
                 ..ApiVideo::default()
@@ -692,10 +689,7 @@ mod tests {
             let playlist = ApiVideoPlaylist {
                 playlist_id: Id::String("p1".into()),
                 title: "A Playlist".into(),
-                owner: Some(ChannelRef {
-                    id: Id::String("c1".into()),
-                    name: "A Channel".into(),
-                }),
+                owner: Some(ChannelRef::new("c1", "A Channel")),
                 api_source: ApiSource::library(),
                 ..ApiVideoPlaylist::default()
             };

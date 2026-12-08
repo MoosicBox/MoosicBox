@@ -1429,10 +1429,10 @@ mod tests {
             video_id: moosicbox_music_models::id::Id::String("dQw4w9WgXcQ".into()),
             title: "A Video".to_string(),
             duration: 212.5,
-            channel: Some(ChannelRef {
-                id: moosicbox_music_models::id::Id::String("UC1".into()),
-                name: "The Channel".into(),
-            }),
+            channel: Some(ChannelRef::new(
+                moosicbox_music_models::id::Id::String("UC1".into()),
+                "The Channel",
+            )),
             thumbnails: vec![Thumbnail {
                 url: "https://img.example/v.jpg".into(),
                 width: Some(480),

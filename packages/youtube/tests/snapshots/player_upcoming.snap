@@ -15,7 +15,8 @@ expression: response
       "channel": {
         "id": "UCp503rE3hcYN1MOrBc_3w0Q",
         "name": "My Sweet Perspective",
-        "handle": "@mysweetperspective"
+        "handle": "@mysweetperspective",
+        "thumbnails": []
       },
       "durationSecs": null,
       "thumbnails": [

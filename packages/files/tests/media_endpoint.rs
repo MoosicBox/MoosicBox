@@ -65,10 +65,10 @@ fn video(id: &str) -> Video {
         id: Id::String(id.to_string()),
         title: format!("Video {id}"),
         duration: 2.0,
-        channel: Some(ChannelRef {
-            id: Id::String("chan".to_string()),
-            name: "The Channel".to_string(),
-        }),
+        channel: Some(ChannelRef::new(
+            Id::String("chan".to_string()),
+            "The Channel",
+        )),
         thumbnails: vec![Thumbnail {
             url: format!("https://img.example/{id}.jpg"),
             width: Some(480),

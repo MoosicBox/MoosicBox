@@ -395,10 +395,7 @@ mod tests {
         let video = ApiVideo {
             video_id: Id::String("abc".into()),
             title: "Clip".into(),
-            channel: Some(moosicbox_video_models::ChannelRef {
-                id: Id::String("chan".into()),
-                name: "A Channel".into(),
-            }),
+            channel: Some(moosicbox_video_models::ChannelRef::new("chan", "A Channel")),
             api_source: ApiSource::library(),
             ..ApiVideo::default()
         };

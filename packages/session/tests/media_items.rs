@@ -53,10 +53,7 @@ fn video(id: &str) -> ApiMediaItem {
         video_id: Id::String(id.into()),
         title: format!("Video {id}"),
         duration: 301.25,
-        channel: Some(ChannelRef {
-            id: Id::String("UC1".into()),
-            name: "Channel".into(),
-        }),
+        channel: Some(ChannelRef::new("UC1", "Channel")),
         api_source: youtube(),
         ..ApiVideo::default()
     }

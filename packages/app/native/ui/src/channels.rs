@@ -396,10 +396,7 @@ mod tests {
             video_id: Id::String(id.into()),
             title: format!("Video {id}"),
             duration: 125.0,
-            channel: Some(ChannelRef {
-                id: chan(),
-                name: "A Channel".into(),
-            }),
+            channel: Some(ChannelRef::new(chan(), "A Channel")),
             published_at: moosicbox_date_utils::chrono::parse_date_time("2024-03-09").ok(),
             thumbnails: vec![Thumbnail::new(format!("https://i.example/{id}.jpg"))],
             api_source: ApiSource::library(),

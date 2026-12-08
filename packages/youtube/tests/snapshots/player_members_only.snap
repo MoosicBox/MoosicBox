@@ -14,7 +14,8 @@ expression: response
       "channel": {
         "id": "UCXuqSBlHAE6Xw-yeJA0Tunw",
         "name": "Linus Tech Tips",
-        "handle": "@LinusTechTips"
+        "handle": "@LinusTechTips",
+        "thumbnails": []
       },
       "durationSecs": 5201,
       "thumbnails": [

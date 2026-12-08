@@ -14,7 +14,8 @@ expression: results
         "owner": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "videoCount": 17,
         "thumbnails": [
@@ -39,7 +40,8 @@ expression: results
         "owner": {
           "id": "UCz75RVbH8q2jdBJ4SnwuZZQ",
           "name": "Blender Studio",
-          "handle": "@BlenderStudio"
+          "handle": "@BlenderStudio",
+          "thumbnails": []
         },
         "videoCount": 18,
         "thumbnails": [
@@ -64,7 +66,8 @@ expression: results
         "owner": {
           "id": "UCtXhv6J4ziy9w8gZFaOruEQ",
           "name": "Blender Creators",
-          "handle": "@blendercreators"
+          "handle": "@blendercreators",
+          "thumbnails": []
         },
         "videoCount": 19,
         "thumbnails": [
@@ -89,7 +92,8 @@ expression: results
         "owner": {
           "id": "UCeuaaRiseT8g_z6zOlR_89g",
           "name": "syndic3d",
-          "handle": "@syndic3d"
+          "handle": "@syndic3d",
+          "thumbnails": []
         },
         "videoCount": 14,
         "thumbnails": [
@@ -114,7 +118,8 @@ expression: results
         "owner": {
           "id": "UCSMOQeBJ2RAnuFungnQOxLg",
           "name": "Blender",
-          "handle": "@BlenderOfficial"
+          "handle": "@BlenderOfficial",
+          "thumbnails": []
         },
         "videoCount": 10,
         "thumbnails": [
@@ -139,7 +144,8 @@ expression: results
         "owner": {
           "id": "UCOOmTjuGS9VwH3rziflB7Xg",
           "name": "AgenZasBrothers",
-          "handle": "@AgenzasbrothersDe"
+          "handle": "@AgenzasbrothersDe",
+          "thumbnails": []
         },
         "videoCount": 25,
         "thumbnails": [
@@ -164,7 +170,8 @@ expression: results
         "owner": {
           "id": "UCJ37x7kQ18a96vcxL2Uz9_A",
           "name": "carmen cotton",
-          "handle": "@carmencotton1802"
+          "handle": "@carmencotton1802",
+          "thumbnails": []
         },
         "videoCount": 8,
         "thumbnails": [
@@ -189,7 +196,8 @@ expression: results
         "owner": {
           "id": "UCVpx0-B2rcvy7VFAdAs6SmQ",
           "name": "CGI Guru",
-          "handle": "@cgi_guru"
+          "handle": "@cgi_guru",
+          "thumbnails": []
         },
         "videoCount": 6,
         "thumbnails": [
@@ -209,7 +217,8 @@ expression: results
         "owner": {
           "id": "UCjm9ko--0xWhUwj2fEv7VOg",
           "name": "Hafij Khan",
-          "handle": "@hafijkhan"
+          "handle": "@hafijkhan",
+          "thumbnails": []
         },
         "videoCount": 9,
         "thumbnails": [
@@ -234,7 +243,8 @@ expression: results
         "owner": {
           "id": "UClSz1b3dIL5w7zN_FzUm3nA",
           "name": "Antiestudio",
-          "handle": "@Antiestudio"
+          "handle": "@Antiestudio",
+          "thumbnails": []
         },
         "videoCount": 7,
         "thumbnails": [
@@ -259,7 +269,8 @@ expression: results
         "owner": {
           "id": "UCZ69Fk6yOk-I0MM6YfAw--A",
           "name": "A.L shAn",
-          "handle": "@ALshAn-et1zv"
+          "handle": "@ALshAn-et1zv",
+          "thumbnails": []
         },
         "videoCount": 7,
         "thumbnails": [
@@ -284,7 +295,8 @@ expression: results
         "owner": {
           "id": "UCzaDaIPDw7STfgUlm7AZ7sg",
           "name": "UbuntoonArt",
-          "handle": "@UbuntoonArt"
+          "handle": "@UbuntoonArt",
+          "thumbnails": []
         },
         "videoCount": 6,
         "thumbnails": [
@@ -309,7 +321,8 @@ expression: results
         "owner": {
           "id": "UCH-ZplS_DiIJ83SHW8ywWZQ",
           "name": "DESIGN GRAPHICS TUTORIALS",
-          "handle": "@JOARM77"
+          "handle": "@JOARM77",
+          "thumbnails": []
         },
         "videoCount": 7,
         "thumbnails": [
@@ -334,7 +347,8 @@ expression: results
         "owner": {
           "id": "UCkR-JoU404tQTYp-GPNn4mA",
           "name": "WiseSageBum",
-          "handle": "@WiseSageBum"
+          "handle": "@WiseSageBum",
+          "thumbnails": []
         },
         "videoCount": 16,
         "thumbnails": [
@@ -359,7 +373,8 @@ expression: results
         "owner": {
           "id": "UCALHgh1KYZnHzNMhzgk1PDg",
           "name": "Masterpiet98",
-          "handle": "@Masterpiet98"
+          "handle": "@Masterpiet98",
+          "thumbnails": []
         },
         "videoCount": 16,
         "thumbnails": [
@@ -384,7 +399,8 @@ expression: results
         "owner": {
           "id": "UCYnl5oK38iFUTIwusZRZk2g",
           "name": "Sound Drop",
-          "handle": "@sounddrop6616"
+          "handle": "@sounddrop6616",
+          "thumbnails": []
         },
         "videoCount": 11,
         "thumbnails": [
@@ -409,7 +425,8 @@ expression: results
         "owner": {
           "id": "UCN_CX3Hh58PFqwIy7wmZKhw",
           "name": "gojohnniegogo",
-          "handle": "@gojohnniegogo"
+          "handle": "@gojohnniegogo",
+          "thumbnails": []
         },
         "videoCount": 8,
         "thumbnails": [
@@ -434,7 +451,8 @@ expression: results
         "owner": {
           "id": "UCuOw1qw30kRyArpQT6aXdNQ",
           "name": "NETT MPD / Multimedia & 3D",
-          "handle": "@nettmpdmultimedia3d771"
+          "handle": "@nettmpdmultimedia3d771",
+          "thumbnails": []
         },
         "videoCount": 9,
         "thumbnails": [
@@ -459,7 +477,8 @@ expression: results
         "owner": {
           "id": "UC7C7L-YNUkxMgafqE4HQhMg",
           "name": "Norhan Tharwat",
-          "handle": "@norhantharwat"
+          "handle": "@norhantharwat",
+          "thumbnails": []
         },
         "videoCount": 11,
         "thumbnails": [
@@ -484,7 +503,8 @@ expression: results
         "owner": {
           "id": "UCkuj6JFOOG8i66jIESzo01Q",
           "name": "Darcy Mugliston (Nestori)",
-          "handle": "@Sytrok"
+          "handle": "@Sytrok",
+          "thumbnails": []
         },
         "videoCount": 9,
         "thumbnails": [

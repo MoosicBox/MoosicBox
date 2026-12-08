@@ -13,7 +13,8 @@ expression: response
       "channel": {
         "id": "UCSJ4gkVC6NrvII8umztf0Ow",
         "name": "Lofi Girl",
-        "handle": "@LofiGirl"
+        "handle": "@LofiGirl",
+        "thumbnails": []
       },
       "durationSecs": null,
       "thumbnails": [

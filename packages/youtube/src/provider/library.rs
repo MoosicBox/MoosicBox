@@ -73,7 +73,7 @@ impl<'a> Channels<'a> {
         }
         Ok(self.known[&channel.id].clone().map(|id| ChannelRef {
             id,
-            name: channel.name.clone(),
+            ..channel.clone()
         }))
     }
 }

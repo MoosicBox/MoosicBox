@@ -81,10 +81,10 @@ fn api_sources(row: &Row) -> Result<ApiSources, ParseError> {
 fn channel_ref(row: &Row, id: &str, name: &str) -> Result<Option<ChannelRef>, ParseError> {
     row.to_value::<Option<Id>>(id)?
         .map(|id| -> Result<_, ParseError> {
-            Ok(ChannelRef {
+            Ok(ChannelRef::new(
                 id,
-                name: row.to_value::<Option<String>>(name)?.unwrap_or_default(),
-            })
+                row.to_value::<Option<String>>(name)?.unwrap_or_default(),
+            ))
         })
         .transpose()
 }
@@ -112,6 +112,9 @@ impl ToValueType<Video> for &Row {
             source: self.to_value("source")?,
             api_source: ApiSource::library(),
             sources: api_sources(self)?,
+            // A source's metadata the library doesn't store: its relative
+            // publish text, likes, flags, tags, and chapters.
+            ..Video::default()
         })
     }
 }
@@ -137,6 +140,7 @@ impl ToValueType<Channel> for &Row {
             source: self.to_value("source")?,
             api_source: ApiSource::library(),
             sources: api_sources(self)?,
+            video_count: None,
         })
     }
 }
@@ -299,10 +303,7 @@ mod tests {
                     id: Id::Number(1),
                     title: "A Video".into(),
                     duration: 212.5,
-                    channel: Some(ChannelRef {
-                        id: Id::String("UC1".into()),
-                        name: "A Channel".into()
-                    }),
+                    channel: Some(ChannelRef::new("UC1", "A Channel")),
                     published_at: Some(parse_date_time("2009-10-25T06:57:33").unwrap()),
                     description: Some("About".into()),
                     thumbnails: vec![Thumbnail::new("t").with_size(120, 90)],
@@ -311,6 +312,7 @@ mod tests {
                     source: VideoSource::Api(source.clone()),
                     api_source: ApiSource::library(),
                     sources: ApiSources::default().with_source(source, Id::String("abc".into())),
+                    ..Video::default()
                 },
                 Video {
                     id: Id::Number(2),
@@ -357,6 +359,7 @@ mod tests {
                 source: VideoSource::Api(source),
                 api_source: ApiSource::library(),
                 sources: ApiSources::default(),
+                video_count: None,
             }
         );
 
@@ -370,10 +373,7 @@ mod tests {
                 title: "A Playlist".into(),
                 description: None,
                 // A missing title column value leaves the name empty.
-                owner: Some(ChannelRef {
-                    id: Id::String("UC1".into()),
-                    name: String::new()
-                }),
+                owner: Some(ChannelRef::new("UC1", "")),
                 item_count: Some(3),
                 thumbnails: vec![],
                 source: VideoSource::Local,
