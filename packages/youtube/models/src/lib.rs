@@ -46,6 +46,13 @@ pub mod status;
 pub mod sync;
 pub mod ytdlp;
 
+/// The id of `YouTube`'s API source (`ApiSource`): its videos, channels,
+/// and playlists' `source`.
+pub const API_SOURCE_ID: &str = "Youtube";
+
+/// How `YouTube`'s API source is shown.
+pub const API_SOURCE_NAME: &str = "YouTube";
+
 /// Implements `utoipa`'s schema traits for a type that (de)serializes as a
 /// string.
 #[cfg(feature = "openapi")]

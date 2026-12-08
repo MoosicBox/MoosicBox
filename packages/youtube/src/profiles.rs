@@ -61,6 +61,15 @@ pub const INNERTUBE_URL_ENV: &str = "YOUTUBE_INNERTUBE_URL";
 /// screenshot tests' seeded server.
 pub const OAUTH_URL_ENV: &str = "YOUTUBE_OAUTH_URL";
 
+/// The environment variable naming another place `YouTube`'s video
+/// thumbnails are kept (`{url}/vi/{id}/{name}.jpg`) for every profile's
+/// provider.
+///
+/// Unset, it's [`crate::provider::DEFAULT_THUMBNAIL_URL`]. Like
+/// [`INNERTUBE_URL_ENV`], it is for a proxy or a stand-in, like the
+/// screenshot tests' seeded server.
+pub const THUMBNAIL_URL_ENV: &str = "YOUTUBE_THUMBNAIL_URL";
+
 /// The value of the environment variable `name`, trimmed, when it is set and
 /// not empty.
 fn env_url(name: &str) -> Option<String> {
@@ -124,6 +133,7 @@ pub struct YoutubeProfiles {
     apis: YoutubeVideoApis,
     apply_lock: Arc<switchy_async::sync::Mutex<()>>,
     innertube_url: Option<String>,
+    thumbnail_url: Option<String>,
 }
 
 impl YoutubeProfiles {
@@ -208,6 +218,7 @@ impl YoutubeProfiles {
             apis,
             apply_lock: Arc::default(),
             innertube_url: None,
+            thumbnail_url: None,
         }
     }
 
@@ -237,6 +248,34 @@ impl YoutubeProfiles {
     #[must_use]
     pub fn innertube_url(&self) -> Option<&str> {
         self.innertube_url.as_deref()
+    }
+
+    /// The same setup, with every profile's provider finding video
+    /// thumbnails at `url` instead of `YouTube`'s own place.
+    #[must_use]
+    pub fn with_thumbnail_url(mut self, url: impl Into<String>) -> Self {
+        self.thumbnail_url = Some(url.into());
+        self
+    }
+
+    /// The setup with the thumbnail place [`THUMBNAIL_URL_ENV`] names, when
+    /// it's set and not empty.
+    #[must_use]
+    pub fn with_thumbnail_url_from_env(self) -> Self {
+        match env_url(THUMBNAIL_URL_ENV) {
+            Some(url) => {
+                log::info!("YouTube's video thumbnails are at {url} ({THUMBNAIL_URL_ENV})");
+                self.with_thumbnail_url(url)
+            }
+            None => self,
+        }
+    }
+
+    /// Where the providers find video thumbnails, when it isn't `YouTube`'s
+    /// own place.
+    #[must_use]
+    pub fn thumbnail_url(&self) -> Option<&str> {
+        self.thumbnail_url.as_deref()
     }
 
     /// The yt-dlp provisioner.
@@ -319,6 +358,9 @@ impl YoutubeProfiles {
         let mut builder = YoutubeVideoApi::builder(auth, cache);
         if let Some(url) = &self.innertube_url {
             builder = builder.base_url(url.clone());
+        }
+        if let Some(url) = &self.thumbnail_url {
+            builder = builder.thumbnail_url(url.clone());
         }
         let api = configure(builder).build().await?;
 

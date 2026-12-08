@@ -76,6 +76,15 @@ impl YoutubeAuth {
         account
     }
 
+    /// The account of the current sign-in, when a lookup
+    /// ([`Self::account`]) has found it already. Never asks `YouTube`.
+    #[must_use]
+    pub fn current_account(&self) -> Option<YoutubeAccount> {
+        self.known_account()
+            .filter(|known| known.epoch == self.session_epoch())
+            .and_then(|known| known.account)
+    }
+
     fn known_account(&self) -> Option<KnownAccount> {
         self.inner
             .account

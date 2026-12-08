@@ -10,6 +10,11 @@ user's library (`videos`, `channels`, `video_playlists`, `add_*`/`remove_*`)
 and search are optional (`supports_library`, `supports_search`). Sign-in goes
 through `moosicbox_api_auth`.
 
+`artwork(kind, id)` gives a video's, channel's, or playlist's artwork in
+every size the source offers it (by default by looking the item up), for
+the server to serve resized. `CachedVideoApi` answers it from what it has
+listed, looked up, or found in a search.
+
 Sources are registered per profile in `moosicbox_media_api`'s `MediaApis`,
 which also dispatches stream resolution by media kind.
 

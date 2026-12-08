@@ -385,7 +385,10 @@ async fn a_stream_is_answered_once_its_url_works() {
     let started = std::time::Instant::now();
     let source = setup
         .api
-        .video_source(sid(NOT_YET_AVAILABLE).into(), audio(AudioQualityTier::Highest))
+        .video_source(
+            sid(NOT_YET_AVAILABLE).into(),
+            audio(AudioQualityTier::Highest),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -878,4 +881,126 @@ async fn the_cached_wrapper_keeps_lookups_but_never_streams() {
     // Adding through the wrapper reaches the library.
     cached.add_video(&sid(VIDEO)).await.unwrap();
     assert_eq!(setup.count("videos").await, 1);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_videos_thumbnails_are_known_from_its_id_and_the_rest_are_looked_up() {
+    use moosicbox_video_models::{Thumbnail, VideoArtworkKind};
+    use moosicbox_youtube::provider::{DEFAULT_THUMBNAIL_URL, video_thumbnails};
+
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    // A video's 16:9 thumbnails, without asking YouTube.
+    let thumbnails = api
+        .artwork(VideoArtworkKind::Video, &sid(VIDEO))
+        .await
+        .unwrap();
+    assert_eq!(
+        thumbnails,
+        [
+            Thumbnail::new(format!("https://i.ytimg.com/vi/{VIDEO}/mqdefault.jpg"))
+                .with_size(320, 180),
+            Thumbnail::new(format!("https://i.ytimg.com/vi/{VIDEO}/hq720.jpg"))
+                .with_size(1280, 720),
+            Thumbnail::new(format!("https://i.ytimg.com/vi/{VIDEO}/maxresdefault.jpg"))
+                .with_size(1280, 720),
+        ]
+    );
+    assert_eq!(thumbnails, video_thumbnails(DEFAULT_THUMBNAIL_URL, VIDEO));
+    // Ids that aren't video ids have none.
+    for id in [sid("not-an-id"), Id::Number(5)] {
+        assert_eq!(
+            api.artwork(VideoArtworkKind::Video, &id).await.unwrap(),
+            vec![]
+        );
+    }
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+
+    // A channel's avatar and a playlist's thumbnail come from their pages.
+    let channel = api.channel(&sid(CHANNEL)).await.unwrap().unwrap();
+    let playlist = api.video_playlist(&sid(PLAYLIST)).await.unwrap().unwrap();
+    setup.innertube.clear();
+    assert_eq!(
+        api.artwork(VideoArtworkKind::Channel, &sid(CHANNEL))
+            .await
+            .unwrap(),
+        channel.thumbnails
+    );
+    assert!(!channel.thumbnails.is_empty());
+    assert_eq!(
+        api.artwork(VideoArtworkKind::VideoPlaylist, &sid(PLAYLIST))
+            .await
+            .unwrap(),
+        playlist.thumbnails
+    );
+    assert!(!playlist.thumbnails.is_empty());
+    assert_eq!(
+        setup.innertube.calls(),
+        [format!("browse:{CHANNEL}"), format!("browse:VL{PLAYLIST}")]
+    );
+
+    // A lookup's failure is the artwork's.
+    setup
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("browse".into(), 500);
+    assert!(matches!(
+        api.artwork(VideoArtworkKind::Channel, &sid(CHANNEL)).await,
+        Err(Error::Other(_))
+    ));
+}
+
+#[test_log::test]
+fn video_thumbnails_are_kept_where_the_provider_is_told() {
+    use moosicbox_youtube::provider::video_thumbnails;
+
+    let urls = video_thumbnails("http://127.0.0.1:9/img/i.ytimg.com/", "abcdefghijk")
+        .into_iter()
+        .map(|thumbnail| thumbnail.url)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        urls,
+        [
+            "http://127.0.0.1:9/img/i.ytimg.com/vi/abcdefghijk/mqdefault.jpg",
+            "http://127.0.0.1:9/img/i.ytimg.com/vi/abcdefghijk/hq720.jpg",
+            "http://127.0.0.1:9/img/i.ytimg.com/vi/abcdefghijk/maxresdefault.jpg",
+        ]
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_accounts_avatar_is_its_photo_once_looked_up() {
+    use moosicbox_video_models::Thumbnail;
+    use moosicbox_youtube_models::innertube::YoutubeAccount;
+
+    let setup = Setup::new().await;
+    assert_eq!(setup.api.account_artwork().await.unwrap(), vec![]);
+
+    setup.sign_in().await;
+    // Not looked up yet: none, and YouTube isn't asked
+    setup.innertube.clear();
+    assert_eq!(setup.api.account_artwork().await.unwrap(), vec![]);
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+
+    let account = YoutubeAccount {
+        name: Some("Me".into()),
+        handle: None,
+        photo_url: Some("https://yt3.ggpht.com/me=s88".into()),
+    };
+    let found = setup
+        .auth
+        .account(async { Ok::<_, String>(Some(account.clone())) })
+        .await;
+    assert_eq!(found, Some(account));
+    assert_eq!(
+        setup.api.account_artwork().await.unwrap(),
+        [Thumbnail::new("https://yt3.ggpht.com/me=s88")]
+    );
+
+    // Signed out, it's someone else's no more
+    setup.auth.logout().await.unwrap();
+    assert_eq!(setup.api.account_artwork().await.unwrap(), vec![]);
 }

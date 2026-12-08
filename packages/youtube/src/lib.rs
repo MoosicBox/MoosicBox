@@ -116,8 +116,12 @@ pub use provider::{YoutubeVideoApi, YoutubeVideoApis};
 
 /// The API source of `YouTube` videos, channels, and playlists: id `Youtube`,
 /// shown as `YouTube`.
-pub static API_SOURCE: LazyLock<ApiSource> =
-    LazyLock::new(|| ApiSource::register("Youtube", "YouTube"));
+pub static API_SOURCE: LazyLock<ApiSource> = LazyLock::new(|| {
+    ApiSource::register(
+        moosicbox_youtube_models::API_SOURCE_ID,
+        moosicbox_youtube_models::API_SOURCE_NAME,
+    )
+});
 
 #[cfg(test)]
 mod tests {

@@ -33,6 +33,8 @@ moosicbox_music_models = { workspace = true, optional = true, features = [
 moosicbox_stream_utils = { workspace = true, optional = true, features = [
     "http-range-source",
 ] }
+moosicbox_video_api = { workspace = true, optional = true }
+moosicbox_video_models = { workspace = true, optional = true }
 
 switchy_async = { workspace = true, features = [
     "io",
@@ -73,11 +75,13 @@ tokio-util          = { workspace = true, optional = true }
 [dev-dependencies]
 actix-web         = { workspace = true }
 criterion         = { workspace = true }
+image             = { workspace = true }
 moosicbox_audio_decoder = { workspace = true, features = ["all-formats"] }
 moosicbox_audio_encoder = { workspace = true, features = ["flac", "mp3"] }
 moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
 moosicbox_media_api = { workspace = true, features = ["test-utils"] }
 moosicbox_ogg_opus = { workspace = true }
+moosicbox_paging = { workspace = true }
 moosicbox_profiles = { workspace = true, features = ["api"] }
 moosicbox_video_models = { workspace = true }
 moosicbox_stream_utils_models = { workspace = true }
@@ -110,6 +114,8 @@ fail-on-warnings = [
     "moosicbox_music_api?/fail-on-warnings",
     "moosicbox_music_models?/fail-on-warnings",
     "moosicbox_stream_utils?/fail-on-warnings",
+    "moosicbox_video_api?/fail-on-warnings",
+    "moosicbox_video_models?/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_database?/fail-on-warnings",
     "switchy_fs/fail-on-warnings",
@@ -148,6 +154,8 @@ files = [
     "dep:moosicbox_music_api",
     "dep:moosicbox_music_models",
     "dep:moosicbox_stream_utils",
+    "dep:moosicbox_video_api",
+    "dep:moosicbox_video_models",
     "dep:strum",
     "dep:strum_macros",
     "dep:switchy_database",
@@ -162,6 +170,7 @@ openapi = [
     "moosicbox_media_models?/openapi",
     "moosicbox_music_api?/openapi",
     "moosicbox_music_models?/openapi",
+    "moosicbox_video_models?/openapi",
 ]
 range = []
 track-range = []

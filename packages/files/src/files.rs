@@ -1,4 +1,4 @@
-//! Core file handling operations for tracks, albums, and artists.
+//! Core file handling operations for tracks, albums, artists, and video artwork.
 //!
 //! This module provides functionality for managing track files, cover images, and audio
 //! visualization data. It includes submodules for album covers, artist covers, track
@@ -12,6 +12,8 @@ pub mod album;
 pub mod artist;
 /// Track audio streaming, metadata, and visualization.
 pub mod track;
+/// Video thumbnails, channel avatars, and video playlist thumbnails.
+pub mod video_artwork;
 
 /// Remote sources whose URLs expire or get refused, renewed by resolving them again.
 pub mod remote;

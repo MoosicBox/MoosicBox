@@ -34,7 +34,9 @@ use moosicbox_music_api_models::{
 use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::{Error, VideoApi};
-use moosicbox_video_models::{Channel, Video, VideoOrId, VideoPlaylist};
+use moosicbox_video_models::{
+    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPlaylist,
+};
 use moosicbox_youtube_models::{
     auth::CookieSource,
     config::{PreferredAudioFormat, YoutubeConfig, YoutubeConfigLayer},
@@ -66,6 +68,32 @@ pub mod sync;
 /// How many items a list's window holds when the caller doesn't say.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
 
+/// Where `YouTube` keeps video thumbnails (`{base}/vi/{id}/{name}.jpg`).
+pub const DEFAULT_THUMBNAIL_URL: &str = "https://i.ytimg.com";
+
+/// The thumbnails `YouTube` keeps for every video, by name, with their
+/// sizes: only its 16:9 ones (the `hqdefault` and `sddefault` sizes are 4:3,
+/// with the picture letterboxed). `mqdefault` always exists; a video
+/// uploaded in low resolution has no `hq720` or `maxresdefault`.
+const VIDEO_THUMBNAILS: [(&str, u32, u32); 3] = [
+    ("mqdefault", 320, 180),
+    ("hq720", 1280, 720),
+    ("maxresdefault", 1280, 720),
+];
+
+/// The thumbnails of the video `id`, kept at `base` (see
+/// [`DEFAULT_THUMBNAIL_URL`]), known without asking `YouTube`.
+#[must_use]
+pub fn video_thumbnails(base: &str, id: &str) -> Vec<Thumbnail> {
+    let base = base.trim_end_matches('/');
+    VIDEO_THUMBNAILS
+        .iter()
+        .map(|(name, width, height)| {
+            Thumbnail::new(format!("{base}/vi/{id}/{name}.jpg")).with_size(*width, *height)
+        })
+        .collect()
+}
+
 /// The setting that picks the preferred audio-only format.
 pub const PREFERRED_AUDIO_FORMAT_SETTING: &str = "preferredAudioFormat";
 
@@ -93,9 +121,18 @@ pub struct YoutubeVideoApiBuilder {
     context: Option<ClientContext>,
     sizer: Option<Arc<dyn StreamSizer>>,
     sync_sleeper: Option<Arc<dyn Sleeper>>,
+    thumbnail_url: Option<String>,
 }
 
 impl YoutubeVideoApiBuilder {
+    /// Where video thumbnails are kept, instead of
+    /// [`DEFAULT_THUMBNAIL_URL`].
+    #[must_use]
+    pub fn thumbnail_url(mut self, thumbnail_url: impl Into<String>) -> Self {
+        self.thumbnail_url = Some(thumbnail_url.into());
+        self
+    }
+
     /// Sends `InnerTube` requests through `transport` instead of
     /// `switchy_http`.
     #[must_use]
@@ -196,6 +233,9 @@ impl YoutubeVideoApiBuilder {
                     .sync_sleeper
                     .unwrap_or_else(|| Arc::new(crate::innertube::pacing::RuntimeSleeper)),
                 periodic_sync: Mutex::new(None),
+                thumbnail_url: self
+                    .thumbnail_url
+                    .unwrap_or_else(|| DEFAULT_THUMBNAIL_URL.to_string()),
             }),
         })
     }
@@ -212,6 +252,8 @@ pub(crate) struct Inner {
     stream_context: Mutex<Option<(u64, ExtractContext)>>,
     sync_sleeper: Arc<dyn Sleeper>,
     periodic_sync: Mutex<Option<sync::PeriodicSync>>,
+    /// Where video thumbnails are kept (see [`DEFAULT_THUMBNAIL_URL`]).
+    thumbnail_url: String,
 }
 
 /// `YouTube` as a `VideoApi` source (source `Youtube`). Cheap to clone:
@@ -384,6 +426,7 @@ impl YoutubeVideoApi {
             context: None,
             sizer: None,
             sync_sleeper: None,
+            thumbnail_url: None,
         }
     }
 
@@ -688,6 +731,39 @@ impl VideoApi for YoutubeVideoApi {
         limit: Option<u32>,
     ) -> PagingResult<VideoPlaylist, Error> {
         library::video_playlists(self, offset, limit).await
+    }
+
+    /// The signed-in account's photo, once the settings looked the account
+    /// up (never asks `YouTube`).
+    async fn account_artwork(&self) -> Result<Vec<Thumbnail>, Error> {
+        Ok(self
+            .inner
+            .auth
+            .current_account()
+            .and_then(|account| account.photo_url)
+            .map(|url| vec![Thumbnail::new(url)])
+            .unwrap_or_default())
+    }
+
+    /// A video's thumbnails are known from its id (see [`video_thumbnails`]);
+    /// a channel's avatar and a playlist's thumbnail are looked up.
+    async fn artwork(&self, kind: VideoArtworkKind, id: &Id) -> Result<Vec<Thumbnail>, Error> {
+        match kind {
+            VideoArtworkKind::Video => Ok(youtube_id(id)
+                .filter(|id| is_video_id(id))
+                .map(|id| video_thumbnails(&self.inner.thumbnail_url, id))
+                .unwrap_or_default()),
+            VideoArtworkKind::Channel => Ok(self
+                .channel(id)
+                .await?
+                .map(|channel| channel.thumbnails)
+                .unwrap_or_default()),
+            VideoArtworkKind::VideoPlaylist => Ok(self
+                .video_playlist(id)
+                .await?
+                .map(|playlist| playlist.thumbnails)
+                .unwrap_or_default()),
+        }
     }
 
     async fn video_playlist_items(

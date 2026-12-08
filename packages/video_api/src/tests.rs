@@ -7,10 +7,14 @@ use std::{
 };
 
 use async_trait::async_trait;
+use moosicbox_music_api_models::search::api::{ApiGlobalSearchResult, ApiSearchResultsResponse};
 use moosicbox_music_api_models::{MediaQualityRequest, MediaRef, MediaStreamSource, StreamFormat};
 use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
-use moosicbox_video_models::{Channel, Video, VideoOrId, VideoPlaylist, VideoSource};
+use moosicbox_video_models::{
+    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPlaylist, VideoSource,
+    api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
+};
 use pretty_assertions::assert_eq;
 
 use crate::{CachedVideoApi, Error, VideoApi};
@@ -19,10 +23,16 @@ fn source() -> ApiSource {
     ApiSource::register("VideoApiTestSource", "Video API Test Source")
 }
 
+/// The artwork every fixture item has: one image named after it.
+fn thumbnails(id: &str) -> Vec<Thumbnail> {
+    vec![Thumbnail::new(format!("https://img.example/{id}.jpg")).with_size(320, 180)]
+}
+
 fn video(id: &str) -> Video {
     Video {
         id: Id::String(id.to_string()),
         title: format!("Video {id}"),
+        thumbnails: thumbnails(id),
         source: VideoSource::Api(source()),
         api_source: source(),
         ..Video::default()
@@ -33,6 +43,7 @@ fn channel(id: &str) -> Channel {
     Channel {
         id: Id::String(id.to_string()),
         title: format!("Channel {id}"),
+        thumbnails: thumbnails(id),
         source: VideoSource::Api(source()),
         api_source: source(),
         ..Channel::default()
@@ -43,6 +54,7 @@ fn playlist(id: &str) -> VideoPlaylist {
     VideoPlaylist {
         id: Id::String(id.to_string()),
         title: format!("Playlist {id}"),
+        thumbnails: thumbnails(id),
         source: VideoSource::Api(source()),
         api_source: source(),
         ..VideoPlaylist::default()
@@ -89,6 +101,7 @@ struct FakeVideoApi {
     channel_calls: Arc<AtomicU32>,
     playlist_calls: Arc<AtomicU32>,
     source_calls: Arc<AtomicU32>,
+    artwork_calls: Arc<AtomicU32>,
     removed: Arc<std::sync::Mutex<Vec<Id>>>,
     added: Arc<std::sync::Mutex<Vec<Id>>>,
 }
@@ -198,6 +211,38 @@ impl VideoApi for FakeVideoApi {
             offset.unwrap_or(0),
             limit.unwrap_or(1),
         ))
+    }
+
+    fn supports_search(&self) -> bool {
+        true
+    }
+
+    /// Finds a video, a channel, and a playlist this source has no lookups
+    /// for (`s1`, `UCs`, and `PLs`).
+    async fn search(
+        &self,
+        _query: &str,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+    ) -> Result<ApiSearchResultsResponse, Error> {
+        Ok(vec![
+            ApiGlobalSearchResult::Video(ApiVideo::from(video("s1"))),
+            ApiGlobalSearchResult::Channel(ApiChannel::from(channel("UCs"))),
+            ApiGlobalSearchResult::VideoPlaylist(ApiVideoPlaylist::from(playlist("PLs"))),
+        ]
+        .into())
+    }
+
+    /// Counts the lookups that reach it, then looks the item up as the
+    /// trait's default does.
+    async fn artwork(&self, kind: VideoArtworkKind, id: &Id) -> Result<Vec<Thumbnail>, Error> {
+        self.artwork_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(match kind {
+            VideoArtworkKind::Video => self.video(id).await?.map(|x| x.thumbnails),
+            VideoArtworkKind::Channel => self.channel(id).await?.map(|x| x.thumbnails),
+            VideoArtworkKind::VideoPlaylist => self.video_playlist(id).await?.map(|x| x.thumbnails),
+        }
+        .unwrap_or_default())
     }
 
     async fn video_source(
@@ -612,4 +657,142 @@ fn errors_say_what_failed() {
         Error::from(moosicbox_api_auth::Error::Unauthorized).to_string(),
         "Unauthorized"
     );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn artwork_is_looked_up_with_the_item_by_default() {
+    let api = MinimalVideoApi;
+    assert_eq!(api.account_artwork().await.unwrap(), vec![]);
+    assert_eq!(
+        CachedVideoApi::new(MinimalVideoApi)
+            .account_artwork()
+            .await
+            .unwrap(),
+        vec![]
+    );
+    for kind in VideoArtworkKind::ALL {
+        assert_eq!(api.artwork(kind, &id("x")).await.unwrap(), vec![]);
+    }
+
+    let fake = FakeVideoApi::default();
+    let video_calls = fake.video_calls.clone();
+    // FakeVideoApi's artwork counts, then defers to the same lookups.
+    assert_eq!(
+        fake.artwork(VideoArtworkKind::Video, &id("v1"))
+            .await
+            .unwrap(),
+        thumbnails("v1")
+    );
+    assert_eq!(
+        fake.artwork(VideoArtworkKind::Channel, &id("UC1"))
+            .await
+            .unwrap(),
+        thumbnails("UC1")
+    );
+    assert_eq!(
+        fake.artwork(VideoArtworkKind::VideoPlaylist, &id("PL1"))
+            .await
+            .unwrap(),
+        thumbnails("PL1")
+    );
+    assert_eq!(
+        fake.artwork(VideoArtworkKind::Video, &id("missing"))
+            .await
+            .unwrap(),
+        vec![]
+    );
+    assert_eq!(video_calls.load(Ordering::SeqCst), 2);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_artwork_of_search_results_needs_no_lookup() {
+    let fake = FakeVideoApi::default();
+    let artwork_calls = fake.artwork_calls.clone();
+    let api = CachedVideoApi::new(fake);
+
+    api.search("anything", None, None).await.unwrap();
+
+    for (kind, item) in [
+        (VideoArtworkKind::Video, "s1"),
+        (VideoArtworkKind::Channel, "UCs"),
+        (VideoArtworkKind::VideoPlaylist, "PLs"),
+    ] {
+        assert_eq!(
+            api.artwork(kind, &id(item)).await.unwrap(),
+            thumbnails(item)
+        );
+    }
+    assert_eq!(artwork_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_artwork_of_cached_items_needs_no_lookup() {
+    let fake = FakeVideoApi::default();
+    let artwork_calls = fake.artwork_calls.clone();
+    let video_calls = fake.video_calls.clone();
+    let api = CachedVideoApi::new(fake);
+
+    api.channel_videos(&id("UC1"), Some(0), Some(2))
+        .await
+        .unwrap();
+    api.channel(&id("UC1")).await.unwrap();
+    api.video_playlist(&id("PL1")).await.unwrap();
+    // A lookup of an item the source doesn't have is remembered too.
+    api.video(&id("missing")).await.unwrap();
+
+    assert_eq!(
+        api.artwork(VideoArtworkKind::Video, &id("v2"))
+            .await
+            .unwrap(),
+        thumbnails("v2")
+    );
+    assert_eq!(
+        api.artwork(VideoArtworkKind::Channel, &id("UC1"))
+            .await
+            .unwrap(),
+        thumbnails("UC1")
+    );
+    assert_eq!(
+        api.artwork(VideoArtworkKind::VideoPlaylist, &id("PL1"))
+            .await
+            .unwrap(),
+        thumbnails("PL1")
+    );
+    assert_eq!(
+        api.artwork(VideoArtworkKind::Video, &id("missing"))
+            .await
+            .unwrap(),
+        vec![]
+    );
+    assert_eq!(artwork_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(video_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn artwork_the_cache_lacks_is_asked_for_once() {
+    let fake = FakeVideoApi::default();
+    let artwork_calls = fake.artwork_calls.clone();
+    let api = CachedVideoApi::new(fake);
+
+    for _ in 0..2 {
+        assert_eq!(
+            api.artwork(VideoArtworkKind::Video, &id("v1"))
+                .await
+                .unwrap(),
+            thumbnails("v1")
+        );
+        assert_eq!(
+            api.artwork(VideoArtworkKind::Channel, &id("nobody"))
+                .await
+                .unwrap(),
+            vec![]
+        );
+    }
+    assert_eq!(artwork_calls.load(Ordering::SeqCst), 2);
+
+    VideoApi::clear_cache(&api).await;
+    api.artwork(VideoArtworkKind::Video, &id("v1"))
+        .await
+        .unwrap();
+    assert_eq!(artwork_calls.load(Ordering::SeqCst), 3);
 }

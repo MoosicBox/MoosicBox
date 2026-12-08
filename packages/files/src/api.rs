@@ -1,7 +1,8 @@
 //! HTTP API endpoints for file services using Actix-web.
 //!
 //! Provides REST endpoints for streaming media items (tracks and videos, named by `type`, `id`,
-//! and `source`), fetching cover images (albums and artists), retrieving media metadata, and
+//! and `source`), fetching cover images (albums, artists, and video artwork: video thumbnails,
+//! channel avatars, and video playlist thumbnails), retrieving media metadata, and
 //! accessing visualization data. All endpoints support both HEAD and GET requests where
 //! applicable, with byte range support for audio streaming.
 
@@ -45,6 +46,9 @@ use crate::files::{
         get_or_init_track_visualization, get_silence_bytes, parse_api_source, parse_media_ref,
         stream_track_visualization,
     },
+    video_artwork::{
+        VideoArtworkError, VideoArtworkRequest, get_account_artwork, get_video_artwork,
+    },
 };
 
 /// Binds all file service endpoints to the provided Actix web scope.
@@ -77,6 +81,10 @@ pub fn bind_services<
         .service(artist_cover_endpoint)
         .service(album_source_artwork_endpoint)
         .service(album_artwork_endpoint)
+        .service(video_artwork_endpoint)
+        .service(channel_artwork_endpoint)
+        .service(video_playlist_artwork_endpoint)
+        .service(account_artwork_endpoint)
 }
 
 /// Segmented streaming endpoints: tracks as HLS and MPEG-DASH.
@@ -105,6 +113,10 @@ pub mod segmented;
         artist_source_artwork_endpoint,
         album_artwork_endpoint,
         album_source_artwork_endpoint,
+        video_artwork_endpoint,
+        channel_artwork_endpoint,
+        video_playlist_artwork_endpoint,
+        account_artwork_endpoint,
     ),
     components(schemas(
         GetMediaVisualizationQuery,
@@ -117,6 +129,7 @@ pub mod segmented;
         GetMediaUrlsQuery,
         ArtistCoverQuery,
         AlbumCoverQuery,
+        VideoArtworkQuery,
         MediaInfo,
         MediaKind,
         AudioFormat,
@@ -1212,6 +1225,282 @@ pub async fn album_artwork_endpoint(
     resize_image_path(album.id, IdType::Album, source, &path, width, height)
         .await
         .map_err(|e| ErrorInternalServerError(format!("Failed to resize image: {e:?}")))
+}
+
+/// How long a client may keep artwork: 14 days.
+const ARTWORK_MAX_AGE: u32 = 86400 * 14;
+
+impl From<VideoArtworkError> for actix_web::Error {
+    fn from(err: VideoArtworkError) -> Self {
+        use actix_web::error::{ErrorBadGateway, ErrorUnauthorized};
+
+        match err {
+            VideoArtworkError::InvalidSize { .. } => ErrorBadRequest(err.to_string()),
+            VideoArtworkError::NotFound { .. }
+            | VideoArtworkError::NoAccountArtwork { .. }
+            | VideoArtworkError::VideoApi(moosicbox_video_api::Error::VideoApiNotFound(_)) => {
+                ErrorNotFound(err.to_string())
+            }
+            VideoArtworkError::VideoApi(moosicbox_video_api::Error::Unauthorized) => {
+                ErrorUnauthorized(err.to_string())
+            }
+            VideoArtworkError::VideoApi(_) | VideoArtworkError::Fetch { .. } => {
+                ErrorBadGateway(err.to_string())
+            }
+            VideoArtworkError::NoImageResizeFeaturesEnabled | VideoArtworkError::IO(_) => {
+                ErrorInternalServerError(err.to_string())
+            }
+        }
+    }
+}
+
+/// Query parameters for retrieving video artwork.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VideoArtworkQuery {
+    /// The source the id belongs to (the library when not given)
+    pub source: Option<ApiSource>,
+}
+
+/// Parses a `{width}x{height}` size.
+fn parse_size(size: &str) -> Result<(u32, u32)> {
+    size.split_once('x')
+        .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)))
+        .ok_or_else(|| ErrorBadRequest(format!("Invalid size '{size}' (expected WIDTHxHEIGHT)")))
+}
+
+/// Serves the `kind` artwork of the item and size in `path`.
+async fn video_artwork_response(
+    kind: moosicbox_video_models::VideoArtworkKind,
+    path: (String, String),
+    query: &VideoArtworkQuery,
+    media_apis: &MediaApis,
+) -> Result<HttpResponse> {
+    let (id, size) = path;
+    let source = query.source.clone().unwrap_or_else(ApiSource::library);
+    let id = Id::try_from_str(&id, &source)
+        .map_err(|e| ErrorBadRequest(format!("Invalid id '{id}': {e:?}")))?;
+    let (width, height) = parse_size(&size)?;
+    let api = media_apis
+        .video(&source)
+        .ok_or_else(|| ErrorNotFound(format!("{source} has no videos")))?;
+    let cache_dir = moosicbox_config::get_cache_dir_path()
+        .ok_or_else(|| ErrorInternalServerError("No cache directory"))?;
+    let request = VideoArtworkRequest {
+        kind,
+        id,
+        source,
+        width,
+        height,
+    };
+
+    Ok(artwork_response(
+        get_video_artwork(&**api, &request, &cache_dir).await?,
+    ))
+}
+
+/// `artwork`, cacheable for [`ARTWORK_MAX_AGE`].
+fn artwork_response(artwork: crate::files::video_artwork::VideoArtwork) -> HttpResponse {
+    use actix_web::http::header::{CacheControl, CacheDirective};
+
+    HttpResponse::Ok()
+        .insert_header(CacheControl(vec![
+            CacheDirective::Public,
+            CacheDirective::MaxAge(ARTWORK_MAX_AGE),
+        ]))
+        .content_type(artwork.content_type)
+        .body(artwork.bytes)
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        method(head, get),
+        path = "/account/{size}",
+        description = "Get the avatar of the account a source is signed in as, covering the specified dimensions",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("size" = String, Path, description = "The {width}x{height} the image covers"),
+            ("source" = ApiSource, Query, description = "The source signed in to"),
+        ),
+        responses(
+            (status = 200, description = "The avatar, as WebP or JPEG"),
+            (status = 400, description = "The size is invalid"),
+            (status = 404, description = "The source isn't signed in, or knows no avatar"),
+            (status = 502, description = "The source or its images failed"),
+        )
+    )
+)]
+#[route("/account/{size}", method = "GET", method = "HEAD")]
+/// Returns the signed-in account's avatar covering a `{width}x{height}` box.
+///
+/// The server scales it down (never up), and caches it.
+///
+/// # Errors
+///
+/// * 400 if the size is invalid
+/// * 404 if the source isn't signed in, knows no avatar, or has no videos
+/// * 502 if the source or every one of its images fails
+/// * 500 if the image can't be cached or resized
+pub async fn account_artwork_endpoint(
+    path: web::Path<String>,
+    query: web::Query<VideoArtworkQuery>,
+    media_apis: MediaApis,
+) -> Result<HttpResponse> {
+    let source = query.source.clone().unwrap_or_else(ApiSource::library);
+    let (width, height) = parse_size(&path)?;
+    let api = media_apis
+        .video(&source)
+        .ok_or_else(|| ErrorNotFound(format!("{source} has no videos")))?;
+    let cache_dir = moosicbox_config::get_cache_dir_path()
+        .ok_or_else(|| ErrorInternalServerError("No cache directory"))?;
+
+    Ok(artwork_response(
+        get_account_artwork(&**api, &source, width, height, &cache_dir).await?,
+    ))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        method(head, get),
+        path = "/videos/{videoId}/{size}",
+        description = "Get a video's thumbnail covering the specified dimensions",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("videoId" = String, Path, description = "The video's id in its source"),
+            ("size" = String, Path, description = "The {width}x{height} the image covers"),
+            ("source" = Option<ApiSource>, Query, description = "The video's source"),
+        ),
+        responses(
+            (status = 200, description = "The thumbnail, as WebP or JPEG"),
+            (status = 400, description = "The id or size is invalid"),
+            (status = 404, description = "The video has no thumbnail, or the source no videos"),
+            (status = 502, description = "The source or its images failed"),
+        )
+    )
+)]
+#[route("/videos/{videoId}/{size}", method = "GET", method = "HEAD")]
+/// Returns a video's thumbnail covering a `{width}x{height}` box.
+///
+/// The server scales it down (never up), and caches it.
+///
+/// # Errors
+///
+/// * 400 if the id or the size is invalid
+/// * 401 if the source needs signing in to find the thumbnail
+/// * 404 if the video has no thumbnail, or the source has no videos
+/// * 502 if the source or every one of its images fails
+/// * 500 if the image can't be cached or resized
+pub async fn video_artwork_endpoint(
+    path: web::Path<(String, String)>,
+    query: web::Query<VideoArtworkQuery>,
+    media_apis: MediaApis,
+) -> Result<HttpResponse> {
+    video_artwork_response(
+        moosicbox_video_models::VideoArtworkKind::Video,
+        path.into_inner(),
+        &query,
+        &media_apis,
+    )
+    .await
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        method(head, get),
+        path = "/channels/{channelId}/{size}",
+        description = "Get a channel's avatar covering the specified dimensions",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Path, description = "The channel's id in its source"),
+            ("size" = String, Path, description = "The {width}x{height} the image covers"),
+            ("source" = Option<ApiSource>, Query, description = "The channel's source"),
+        ),
+        responses(
+            (status = 200, description = "The avatar, as WebP or JPEG"),
+            (status = 400, description = "The id or size is invalid"),
+            (status = 404, description = "The channel has no avatar, or the source no videos"),
+            (status = 502, description = "The source or its images failed"),
+        )
+    )
+)]
+#[route("/channels/{channelId}/{size}", method = "GET", method = "HEAD")]
+/// Returns a channel's avatar covering a `{width}x{height}` box.
+///
+/// The server scales it down (never up), and caches it.
+///
+/// # Errors
+///
+/// * 400 if the id or the size is invalid
+/// * 401 if the source needs signing in to find the avatar
+/// * 404 if the channel has no avatar, or the source has no videos
+/// * 502 if the source or every one of its images fails
+/// * 500 if the image can't be cached or resized
+pub async fn channel_artwork_endpoint(
+    path: web::Path<(String, String)>,
+    query: web::Query<VideoArtworkQuery>,
+    media_apis: MediaApis,
+) -> Result<HttpResponse> {
+    video_artwork_response(
+        moosicbox_video_models::VideoArtworkKind::Channel,
+        path.into_inner(),
+        &query,
+        &media_apis,
+    )
+    .await
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        method(head, get),
+        path = "/video-playlists/{playlistId}/{size}",
+        description = "Get a video playlist's thumbnail covering the specified dimensions",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("playlistId" = String, Path, description = "The playlist's id in its source"),
+            ("size" = String, Path, description = "The {width}x{height} the image covers"),
+            ("source" = Option<ApiSource>, Query, description = "The playlist's source"),
+        ),
+        responses(
+            (status = 200, description = "The thumbnail, as WebP or JPEG"),
+            (status = 400, description = "The id or size is invalid"),
+            (status = 404, description = "The playlist has no thumbnail, or the source no videos"),
+            (status = 502, description = "The source or its images failed"),
+        )
+    )
+)]
+#[route(
+    "/video-playlists/{playlistId}/{size}",
+    method = "GET",
+    method = "HEAD"
+)]
+/// Returns a video playlist's thumbnail covering a `{width}x{height}` box.
+///
+/// The server scales it down (never up), and caches it.
+///
+/// # Errors
+///
+/// * 400 if the id or the size is invalid
+/// * 401 if the source needs signing in to find the thumbnail
+/// * 404 if the playlist has no thumbnail, or the source has no videos
+/// * 502 if the source or every one of its images fails
+/// * 500 if the image can't be cached or resized
+pub async fn video_playlist_artwork_endpoint(
+    path: web::Path<(String, String)>,
+    query: web::Query<VideoArtworkQuery>,
+    media_apis: MediaApis,
+) -> Result<HttpResponse> {
+    video_artwork_response(
+        moosicbox_video_models::VideoArtworkKind::VideoPlaylist,
+        path.into_inner(),
+        &query,
+        &media_apis,
+    )
+    .await
 }
 
 /// Errors that can occur when resizing images.

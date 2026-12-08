@@ -90,6 +90,77 @@ pub fn best_thumbnail(thumbnails: &[Thumbnail]) -> Option<&Thumbnail> {
         .map(|(_, thumbnail)| thumbnail)
 }
 
+/// `thumbnails` in the order to try them for a `width` x `height` box.
+///
+/// The smallest that covers the box (at least `width` wide and `height`
+/// tall) comes first, so it is shrunk rather than enlarged. The rest follow
+/// largest first, those of unknown size last, so a thumbnail that fails to
+/// load falls back to the next best. Equal sizes keep the source's order.
+#[must_use]
+pub fn thumbnails_for_size(thumbnails: &[Thumbnail], width: u32, height: u32) -> Vec<&Thumbnail> {
+    let covers = |thumbnail: &Thumbnail| {
+        thumbnail.width.is_some_and(|w| w >= width) && thumbnail.height.is_some_and(|h| h >= height)
+    };
+    let mut ordered = thumbnails.iter().collect::<Vec<_>>();
+    // Stable: equal sizes keep the source's order.
+    ordered.sort_by_key(|thumbnail| std::cmp::Reverse(thumbnail.area()));
+    let smallest = ordered
+        .iter()
+        .filter(|thumbnail| covers(thumbnail))
+        .map(|thumbnail| thumbnail.area())
+        .min();
+    let index = smallest.and_then(|area| {
+        ordered
+            .iter()
+            .position(|thumbnail| covers(thumbnail) && thumbnail.area() == area)
+    });
+    if let Some(index) = index {
+        let smallest = ordered.remove(index);
+        ordered.insert(0, smallest);
+    }
+    ordered
+}
+
+/// What a piece of video artwork belongs to: a video (its thumbnail), a
+/// channel (its avatar), or a video playlist (its thumbnail).
+///
+/// The server serves each under its own path: `/files/videos/{id}/...`,
+/// `/files/channels/{id}/...`, and `/files/video-playlists/{id}/...`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum VideoArtworkKind {
+    /// A video's thumbnail.
+    Video,
+    /// A channel's avatar.
+    Channel,
+    /// A video playlist's thumbnail.
+    VideoPlaylist,
+}
+
+impl VideoArtworkKind {
+    /// Every kind.
+    pub const ALL: [Self; 3] = [Self::Video, Self::Channel, Self::VideoPlaylist];
+
+    /// The segment of the server's `/files` path its artwork is under:
+    /// `videos`, `channels`, or `video-playlists`.
+    #[must_use]
+    pub const fn path_segment(self) -> &'static str {
+        match self {
+            Self::Video => "videos",
+            Self::Channel => "channels",
+            Self::VideoPlaylist => "video-playlists",
+        }
+    }
+}
+
+impl std::fmt::Display for VideoArtworkKind {
+    /// Its path segment (see [`VideoArtworkKind::path_segment`]).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.path_segment())
+    }
+}
+
 /// Where a video, channel, or video playlist comes from.
 ///
 /// Serialized as `"LOCAL"` or `"API:<source id>"`, the same as a track's source.
@@ -526,6 +597,82 @@ mod tests {
         assert_eq!(best_thumbnail(&[]), None);
         assert_eq!(unknown.area(), 0);
         assert_eq!(large.area(), 921_600);
+    }
+
+    fn urls<'a>(thumbnails: &[&'a Thumbnail]) -> Vec<&'a str> {
+        thumbnails
+            .iter()
+            .map(|thumbnail| thumbnail.url.as_str())
+            .collect()
+    }
+
+    #[test_log::test]
+    fn the_smallest_thumbnail_covering_the_box_comes_first() {
+        let thumbnails = [
+            Thumbnail::new("unknown"),
+            Thumbnail::new("small").with_size(120, 90),
+            Thumbnail::new("wide").with_size(1280, 720),
+            Thumbnail::new("medium").with_size(320, 180),
+            Thumbnail::new("large").with_size(640, 360),
+        ];
+        // 160x160 needs 160 rows: the medium one (320x180) is the smallest
+        // that covers it; the rest follow largest first.
+        assert_eq!(
+            urls(&thumbnails_for_size(&thumbnails, 160, 160)),
+            ["medium", "wide", "large", "small", "unknown"]
+        );
+        // Exactly the box's size covers it.
+        assert_eq!(
+            urls(&thumbnails_for_size(&thumbnails, 640, 360))[0],
+            "large"
+        );
+        // A tall box needs a thumbnail tall enough, not just wide enough.
+        assert_eq!(urls(&thumbnails_for_size(&thumbnails, 300, 400))[0], "wide");
+    }
+
+    #[test_log::test]
+    fn without_a_covering_thumbnail_the_largest_comes_first() {
+        let thumbnails = [
+            Thumbnail::new("small").with_size(120, 90),
+            Thumbnail::new("large").with_size(640, 360),
+            Thumbnail::new("unknown"),
+        ];
+        assert_eq!(
+            urls(&thumbnails_for_size(&thumbnails, 2000, 2000)),
+            ["large", "small", "unknown"]
+        );
+        // Of unknown sizes only, the source's order stays.
+        let unknown = [Thumbnail::new("a"), Thumbnail::new("b")];
+        assert_eq!(urls(&thumbnails_for_size(&unknown, 10, 10)), ["a", "b"]);
+        assert_eq!(thumbnails_for_size(&[], 10, 10), Vec::<&Thumbnail>::new());
+    }
+
+    #[test_log::test]
+    fn equal_covering_sizes_keep_the_sources_order() {
+        let thumbnails = [
+            Thumbnail::new("first").with_size(320, 180),
+            Thumbnail::new("second").with_size(320, 180),
+        ];
+        assert_eq!(
+            urls(&thumbnails_for_size(&thumbnails, 100, 100)),
+            ["first", "second"]
+        );
+    }
+
+    #[test_log::test]
+    fn video_artwork_kinds_name_their_files_paths() {
+        assert_eq!(
+            VideoArtworkKind::ALL.map(VideoArtworkKind::path_segment),
+            ["videos", "channels", "video-playlists"]
+        );
+        assert_eq!(
+            VideoArtworkKind::VideoPlaylist.to_string(),
+            "video-playlists"
+        );
+        assert_eq!(
+            serde_json::to_string(&VideoArtworkKind::VideoPlaylist).unwrap(),
+            "\"VIDEO_PLAYLIST\""
+        );
     }
 
     fn video() -> Video {

@@ -35,6 +35,23 @@ library when not given):
 | `GET /files/medias/url` | Several items' source URLs at a `quality` (and `video`) |
 | `GET /files/media/visualization` | The item's waveform points (`/stream` for them as it decodes) |
 
+### Serving artwork
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /files/albums/{id}/{w}x{h}` | An album's cover, resized |
+| `GET /files/artists/{id}/{w}x{h}` | An artist's cover, resized |
+| `GET /files/videos/{id}/{w}x{h}` | A video's thumbnail, covering the box |
+| `GET /files/channels/{id}/{w}x{h}` | A channel's avatar, covering the box |
+| `GET /files/video-playlists/{id}/{w}x{h}` | A video playlist's thumbnail, covering the box |
+
+Each takes `source` (the library when not given). Video artwork
+(`files::video_artwork`) comes from the source's `VideoApi::artwork`: the
+smallest of its sizes that covers the box is fetched (falling back to the
+next best when one fails), scaled down without cropping or enlarging,
+encoded as WebP, and cached under the cache directory's `covers/`. Clients
+never fetch a source's image hosts themselves.
+
 The source is resolved at `quality` (`LOW`, `STANDARD`, `LOSSLESS`, `HI_RES`, `HIGHEST`) and
 `video` (`NONE`, `BEST`, `MAX_HEIGHT:<pixels>`), through `MediaApis`: a library item added
 from a source plays from that source. A remote source's URL is cached until shortly before

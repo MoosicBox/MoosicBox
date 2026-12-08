@@ -6,7 +6,8 @@
 //! directory's `youtube/secret.key`), and each profile's provider. A
 //! profile's config file (`services.youtube`) is its lowest settings layer.
 //! `YOUTUBE_INNERTUBE_URL` points every provider at another `InnerTube`
-//! endpoint.
+//! endpoint, and `YOUTUBE_THUMBNAIL_URL` at another place for video
+//! thumbnails.
 
 use std::path::{Path, PathBuf};
 
@@ -57,9 +58,9 @@ pub fn init(app_type: AppType) -> Result<YoutubeProfiles, YoutubeInitError> {
             Some(key) => key,
             None => SecretKey::generate()?,
         };
-        return Ok(
-            YoutubeProfiles::for_data_dir_with_key(&dir, Some(key))?.with_innertube_url_from_env()
-        );
+        return Ok(YoutubeProfiles::for_data_dir_with_key(&dir, Some(key))?
+            .with_innertube_url_from_env()
+            .with_thumbnail_url_from_env());
     }
 
     let dir = data_dir(app_type).ok_or(YoutubeInitError::NoDataDir)?;
@@ -68,7 +69,9 @@ pub fn init(app_type: AppType) -> Result<YoutubeProfiles, YoutubeInitError> {
 
 /// Sets `YouTube` up for a server whose data directory is `dir`.
 fn init_in(dir: &Path) -> Result<YoutubeProfiles, YoutubeInitError> {
-    let profiles = YoutubeProfiles::for_data_dir(dir)?.with_innertube_url_from_env();
+    let profiles = YoutubeProfiles::for_data_dir(dir)?
+        .with_innertube_url_from_env()
+        .with_thumbnail_url_from_env();
     log::debug!(
         "YouTube: yt-dlp managed under {}, credentials encrypted",
         dir.join(moosicbox_youtube::extract::ytdlp::provision::DATA_SUBDIR)

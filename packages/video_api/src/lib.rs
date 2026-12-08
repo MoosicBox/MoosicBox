@@ -20,11 +20,15 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use moosicbox_api_auth::ApiAuth;
 use moosicbox_music_api_models::{
-    MediaQualityRequest, MediaStreamSource, SourceSetting, search::api::ApiSearchResultsResponse,
+    MediaQualityRequest, MediaStreamSource, SourceSetting,
+    search::api::{ApiGlobalSearchResult, ApiSearchResultsResponse},
 };
 use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{PagingResponse, PagingResult};
-use moosicbox_video_models::{Channel, Video, VideoOrId, VideoPlaylist};
+use moosicbox_video_models::{
+    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPlaylist,
+    api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
+};
 use switchy_async::sync::{Mutex, RwLock};
 
 /// Errors that can occur when using a video API.
@@ -339,6 +343,41 @@ pub trait VideoApi: Send + Sync {
         Err(Error::UnsupportedAction("search"))
     }
 
+    /// The artwork of the video, channel, or video playlist `id` (as
+    /// `kind` says), in every size the source offers it. Empty when it has
+    /// none, or no such item exists.
+    ///
+    /// By default the item is looked up ([`Self::video`],
+    /// [`Self::channel`], or [`Self::video_playlist`]) for its thumbnails.
+    /// A source that knows its artwork's URLs without a lookup overrides
+    /// this.
+    ///
+    /// # Errors
+    ///
+    /// * If the item could not be looked up
+    async fn artwork(&self, kind: VideoArtworkKind, id: &Id) -> Result<Vec<Thumbnail>, Error> {
+        Ok(match kind {
+            VideoArtworkKind::Video => self.video(id).await?.map(|video| video.thumbnails),
+            VideoArtworkKind::Channel => self.channel(id).await?.map(|channel| channel.thumbnails),
+            VideoArtworkKind::VideoPlaylist => self
+                .video_playlist(id)
+                .await?
+                .map(|playlist| playlist.thumbnails),
+        }
+        .unwrap_or_default())
+    }
+
+    /// The avatar of the account this source is signed in as, in every size
+    /// the source offers it. Empty when it isn't signed in, doesn't know
+    /// the account yet, or has no accounts (the default).
+    ///
+    /// # Errors
+    ///
+    /// * If the account's avatar could not be retrieved
+    async fn account_artwork(&self) -> Result<Vec<Thumbnail>, Error> {
+        Ok(vec![])
+    }
+
     /// Forgets any videos, channels, and playlists this API keeps in memory.
     /// Without a cache it does nothing.
     async fn clear_cache(&self) {}
@@ -355,10 +394,15 @@ pub trait VideoApi: Send + Sync {
 
 type Cache<T> = Arc<RwLock<BTreeMap<Id, Option<T>>>>;
 
+/// Artwork remembered by what it belongs to and its id.
+type ArtworkCache = Arc<RwLock<BTreeMap<(VideoArtworkKind, Id), Vec<Thumbnail>>>>;
+
 /// A caching wrapper for video API implementations.
 ///
 /// Remembers videos, channels, and video playlists by id (including ids the
-/// source doesn't have), from lookups and from the pages it lists. Adding
+/// source doesn't have), from lookups and from the pages it lists, and the
+/// artwork of everything it has listed or found (search results included),
+/// so serving an item's artwork never looks it up again. Adding
 /// one to or removing one from the user's library forgets it, so a source
 /// whose lookups depend on the library (the library source itself) is asked
 /// again. Streams are never cached: they
@@ -368,6 +412,7 @@ pub struct CachedVideoApi<T: VideoApi> {
     videos: Cache<Video>,
     channels: Cache<Channel>,
     playlists: Cache<VideoPlaylist>,
+    artwork: ArtworkCache,
 }
 
 impl<T: VideoApi> CachedVideoApi<T> {
@@ -379,6 +424,7 @@ impl<T: VideoApi> CachedVideoApi<T> {
             videos: Arc::new(RwLock::new(BTreeMap::new())),
             channels: Arc::new(RwLock::new(BTreeMap::new())),
             playlists: Arc::new(RwLock::new(BTreeMap::new())),
+            artwork: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }
 
@@ -393,6 +439,66 @@ impl<T: VideoApi> CachedVideoApi<T> {
         self.videos.write().await.clear();
         self.channels.write().await.clear();
         self.playlists.write().await.clear();
+        self.artwork.write().await.clear();
+    }
+
+    /// The artwork of `kind` `id` this cache already has: remembered from a
+    /// search, or from a video, channel, or playlist it holds.
+    async fn known_artwork(&self, kind: VideoArtworkKind, id: &Id) -> Option<Vec<Thumbnail>> {
+        if let Some(thumbnails) = self.artwork.read().await.get(&(kind, id.clone())) {
+            return Some(thumbnails.clone());
+        }
+        match kind {
+            VideoArtworkKind::Video => self.videos.read().await.get(id).map(|video| {
+                video
+                    .as_ref()
+                    .map(|x| x.thumbnails.clone())
+                    .unwrap_or_default()
+            }),
+            VideoArtworkKind::Channel => self.channels.read().await.get(id).map(|channel| {
+                channel
+                    .as_ref()
+                    .map(|x| x.thumbnails.clone())
+                    .unwrap_or_default()
+            }),
+            VideoArtworkKind::VideoPlaylist => {
+                self.playlists.read().await.get(id).map(|playlist| {
+                    playlist
+                        .as_ref()
+                        .map(|x| x.thumbnails.clone())
+                        .unwrap_or_default()
+                })
+            }
+        }
+    }
+
+    /// Remembers the artwork of the videos, channels, and playlists in
+    /// search `results`.
+    async fn remember_artwork(&self, results: &ApiSearchResultsResponse) {
+        let mut artwork = self.artwork.write().await;
+        for result in &results.results {
+            let (key, thumbnails) = match result {
+                ApiGlobalSearchResult::Video(ApiVideo {
+                    video_id,
+                    thumbnails,
+                    ..
+                }) => ((VideoArtworkKind::Video, video_id), thumbnails),
+                ApiGlobalSearchResult::Channel(ApiChannel {
+                    channel_id,
+                    thumbnails,
+                    ..
+                }) => ((VideoArtworkKind::Channel, channel_id), thumbnails),
+                ApiGlobalSearchResult::VideoPlaylist(ApiVideoPlaylist {
+                    playlist_id,
+                    thumbnails,
+                    ..
+                }) => ((VideoArtworkKind::VideoPlaylist, playlist_id), thumbnails),
+                ApiGlobalSearchResult::Artist(_)
+                | ApiGlobalSearchResult::Album(_)
+                | ApiGlobalSearchResult::Track(_) => continue,
+            };
+            artwork.insert((key.0, key.1.clone()), thumbnails.clone());
+        }
     }
 
     async fn cached<V: Clone + Send + Sync, F, Fut>(
@@ -634,7 +740,25 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
         offset: Option<u32>,
         limit: Option<u32>,
     ) -> Result<ApiSearchResultsResponse, Error> {
-        self.inner.search(query, offset, limit).await
+        let results = self.inner.search(query, offset, limit).await?;
+        self.remember_artwork(&results).await;
+        Ok(results)
+    }
+
+    async fn artwork(&self, kind: VideoArtworkKind, id: &Id) -> Result<Vec<Thumbnail>, Error> {
+        if let Some(thumbnails) = self.known_artwork(kind, id).await {
+            return Ok(thumbnails);
+        }
+        let thumbnails = self.inner.artwork(kind, id).await?;
+        self.artwork
+            .write()
+            .await
+            .insert((kind, id.clone()), thumbnails.clone());
+        Ok(thumbnails)
+    }
+
+    async fn account_artwork(&self) -> Result<Vec<Thumbnail>, Error> {
+        self.inner.account_artwork().await
     }
 
     async fn clear_cache(&self) {

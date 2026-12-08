@@ -1604,6 +1604,50 @@ fn the_innertube_endpoint_comes_from_the_environment() {
     switchy_env::simulator::remove_var(env);
 }
 
+#[::core::prelude::v1::test]
+fn the_thumbnail_place_comes_from_the_environment() {
+    let provisioner = Arc::new(YtDlpProvisioner::new(PathBuf::from("/nonexistent")).unwrap());
+    let profiles = || server_profiles(&provisioner).with_thumbnail_url_from_env();
+    let env = moosicbox_youtube::profiles::THUMBNAIL_URL_ENV;
+
+    switchy_env::simulator::remove_var(env);
+    assert_eq!(profiles().thumbnail_url(), None);
+
+    switchy_env::simulator::set_var(env, " ");
+    assert_eq!(profiles().thumbnail_url(), None, "a blank one is unset");
+
+    switchy_env::simulator::set_var(env, " http://127.0.0.1:9/img/i.ytimg.com ");
+    assert_eq!(
+        profiles().thumbnail_url(),
+        Some("http://127.0.0.1:9/img/i.ytimg.com")
+    );
+    switchy_env::simulator::remove_var(env);
+}
+
+#[actix_web::test]
+async fn profiles_find_video_thumbnails_where_they_are_told() {
+    use moosicbox_video_api::VideoApi as _;
+    use moosicbox_video_models::VideoArtworkKind;
+
+    let setup = Setup::new("youtube-api-thumbnail-url").await;
+    let profiles = server_profiles(&setup.provisioner).with_thumbnail_url("http://127.0.0.1:9/t");
+    assert_eq!(profiles.thumbnail_url(), Some("http://127.0.0.1:9/t"));
+
+    let api = profiles.add(&setup.profile, &setup.db, None).await.unwrap();
+    let thumbnails = api
+        .artwork(
+            VideoArtworkKind::Video,
+            &moosicbox_music_models::id::Id::String("abcdefghijk".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        thumbnails[0].url,
+        "http://127.0.0.1:9/t/vi/abcdefghijk/mqdefault.jpg"
+    );
+    profiles.remove(&setup.profile).await;
+}
+
 /// A stand-in YouTube on a local port for the sign-in: the account menu
 /// answers signed in as the fixture's account to a jar whose `SAPISID` is
 /// `signed-in`, signed out to any other; the OAuth device flow hands out a
