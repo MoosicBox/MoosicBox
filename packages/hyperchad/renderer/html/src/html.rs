@@ -115,6 +115,10 @@ pub fn element_defaults_css(defaults: &hyperchad_renderer::ElementDefaults) -> S
                 "font-size:inherit;font-weight:inherit;margin:0;",
             ),
             ElementKind::List => ("ul,ol", "list-style:none;margin:0;padding:0;"),
+            ElementKind::TextField => (
+                "input[type=text],input[type=password],textarea,select",
+                "font:inherit;color:inherit;background:none;border:none;padding:0;",
+            ),
         };
         if plain {
             write!(css, "{selector}{{{chrome}}}").unwrap();

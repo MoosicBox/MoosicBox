@@ -24,6 +24,9 @@ pub enum ElementKind {
     Heading,
     /// Ordered and unordered lists (`ul`, `ol`).
     List,
+    /// Fields people type in or pick from: text and password inputs,
+    /// textareas and selects.
+    TextField,
 }
 
 impl ElementKind {
@@ -34,8 +37,39 @@ impl ElementKind {
             Element::Anchor { .. } => Some(Self::Anchor),
             Element::Heading { .. } => Some(Self::Heading),
             Element::UnorderedList | Element::OrderedList => Some(Self::List),
+            Element::Input {
+                input: crate::Input::Text { .. } | crate::Input::Password { .. },
+                ..
+            }
+            | Element::Textarea { .. }
+            | Element::Select { .. } => Some(Self::TextField),
             _ => None,
         }
+    }
+}
+
+/// What a plain [`ElementKind::TextField`] authors: no padding or border.
+fn plain_field() -> Container {
+    let zero = Some(crate::Number::Integer(0));
+    let none = Some((
+        hyperchad_color::Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: Some(0),
+        },
+        crate::Number::Integer(0),
+    ));
+    Container {
+        padding_left: zero.clone(),
+        padding_right: zero.clone(),
+        padding_top: zero.clone(),
+        padding_bottom: zero,
+        border_left: none.clone(),
+        border_right: none.clone(),
+        border_top: none.clone(),
+        border_bottom: none,
+        ..Default::default()
     }
 }
 
@@ -70,6 +104,8 @@ impl ElementDefaults {
     /// * [`ElementKind::Heading`]: no native size, weight or margins; a
     ///   heading's text looks like the text around it.
     /// * [`ElementKind::List`]: no item markers, indent or margins.
+    /// * [`ElementKind::TextField`]: no native fill, border or padding; a
+    ///   field's text looks like the text around it.
     ///
     /// Styles set with [`Self::style`] and authored on the element still apply.
     #[must_use]
@@ -119,10 +155,17 @@ impl ElementDefaults {
     /// Fills in the default styles `container` and its descendants leave
     /// unset, for renderers that draw the container tree themselves.
     pub fn apply(&self, container: &mut Container) {
-        if self.kinds.values().all(|kind| kind.style.is_none()) {
-            return;
+        if self.changes_nodes() {
+            self.apply_styles(container);
         }
-        self.apply_styles(container);
+    }
+
+    /// Whether [`Self::apply_to_node`] changes any node: a kind has styles,
+    /// or fields are plain.
+    #[must_use]
+    pub fn changes_nodes(&self) -> bool {
+        self.is_plain(ElementKind::TextField)
+            || self.kinds.values().any(|kind| kind.style.is_some())
     }
 
     /// Fills in the default styles `container` (but not its descendants)
@@ -132,6 +175,13 @@ impl ElementDefaults {
             ElementKind::of(&container.element).and_then(|kind| self.style_of(kind))
         {
             container.fill_unset_style(style);
+        }
+        // A plain field authors no padding or border, so no renderer adds
+        // its native ones
+        if self.is_plain(ElementKind::TextField)
+            && ElementKind::of(&container.element) == Some(ElementKind::TextField)
+        {
+            container.fill_unset_style(&plain_field());
         }
     }
 
@@ -200,6 +250,43 @@ mod tests {
         assert_eq!(container.children[0].color, Some(white));
         assert_eq!(container.children[1].color, Some(red), "authored wins");
         assert!(container.children[1].text_decoration.is_some());
+    }
+
+    #[test]
+    fn plain_fields_author_no_padding_or_border() {
+        let field = || Container {
+            element: Element::Input {
+                input: crate::Input::Text {
+                    value: None,
+                    placeholder: None,
+                },
+                name: None,
+                autofocus: None,
+            },
+            ..Default::default()
+        };
+        let mut padded = field();
+        padded.padding_left = Some(crate::Number::Integer(8));
+        let mut root = Container {
+            children: vec![field(), padded],
+            ..Default::default()
+        };
+
+        ElementDefaults::new()
+            .plain(ElementKind::TextField)
+            .apply(&mut root);
+
+        assert_eq!(
+            root.children[0].padding_top,
+            Some(crate::Number::Integer(0))
+        );
+        assert!(root.children[0].border_bottom.is_some());
+        assert_eq!(
+            root.children[1].padding_left,
+            Some(crate::Number::Integer(8)),
+            "authored wins"
+        );
+        assert_eq!(root.padding_top, None, "only fields are plain fields");
     }
 
     #[test]

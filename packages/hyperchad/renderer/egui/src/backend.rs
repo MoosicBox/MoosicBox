@@ -1660,6 +1660,22 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                             if !painter.allows_node(key) || geometry.visible_bounds().is_none() {
                                 break 'node;
                             }
+                            // Widgets read their authored style: give them
+                            // the app's element defaults too
+                            let defaulted;
+                            let authored = if self.element_defaults.changes_nodes()
+                                && hyperchad_transformer::element_defaults::ElementKind::of(
+                                    &authored.element,
+                                )
+                                .is_some()
+                            {
+                                let mut node = authored.clone_without_children();
+                                self.element_defaults.apply_to_node(&mut node);
+                                defaulted = node;
+                                &defaulted
+                            } else {
+                                authored
+                            };
                             let mut builder = egui::UiBuilder::new()
                                 .id_salt(key)
                                 .max_rect(geometry.border_box);
