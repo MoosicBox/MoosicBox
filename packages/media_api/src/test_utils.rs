@@ -25,7 +25,10 @@ use moosicbox_music_api::{
 use moosicbox_music_models::{Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::VideoApi;
-use moosicbox_video_models::{Channel, Thumbnail, Video, VideoOrId, VideoPage, VideoPlaylist};
+use moosicbox_video_models::{
+    Channel, ChannelAbout, ChannelItem, ChannelLink, ChannelShelf, ChannelSort, ChannelTab,
+    ChannelTabs, Thumbnail, Video, VideoOrId, VideoPage, VideoPlaylist,
+};
 
 /// Pages through `items`.
 fn paged<T: Clone + Send + Sync + 'static, E: Send + 'static>(
@@ -413,6 +416,7 @@ pub struct FakeVideoApi {
     settings: Vec<SourceSetting>,
     search: Option<Result<Vec<ApiGlobalSearchResult>, ()>>,
     account_artwork: Vec<Thumbnail>,
+    channel_pages: bool,
     /// Every settings save, in order.
     pub saved_settings: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
     /// What it was asked to add and remove.
@@ -437,6 +441,7 @@ impl FakeVideoApi {
             settings: vec![],
             search: None,
             account_artwork: vec![],
+            channel_pages: false,
             saved_settings: Arc::new(Mutex::new(vec![])),
             changes: Arc::new(Mutex::new(LibraryChanges::default())),
             kept: Arc::new(Mutex::new(BTreeSet::new())),
@@ -525,10 +530,124 @@ impl FakeVideoApi {
         self
     }
 
+    /// Gives its channels pages like `YouTube`'s (without it, they have
+    /// the trait's default Videos and Playlists tabs):
+    ///
+    /// * the tabs Home, Videos, Shorts, Live, and Playlists, a search, and an
+    ///   about
+    /// * Videos are its channel's videos that aren't Shorts or live, Shorts
+    ///   its Shorts, and Live its live videos; each sorts Latest and Oldest
+    ///   (by publish date) and Popular (by views)
+    /// * the home page is a "Videos" shelf of the first four videos and a
+    ///   "Playlists" shelf of its playlists (the ones not empty)
+    /// * a search finds the videos whose titles have the query (ignoring
+    ///   case)
+    /// * the about is what the channel says of itself, with its videos'
+    ///   views summed, a link to `https://example.com/<id>`, and joined when
+    ///   its first video was published
+    #[must_use]
+    pub const fn with_channel_pages(mut self) -> Self {
+        self.channel_pages = true;
+        self
+    }
+
     /// Boxes this API the way registries hold it.
     #[must_use]
     pub fn boxed(self) -> Arc<Box<dyn VideoApi>> {
         Arc::new(Box::new(self))
+    }
+
+    /// The videos of the channel `channel_id`.
+    fn channel_videos_of(&self, channel_id: &Id) -> Vec<Video> {
+        self.videos
+            .iter()
+            .filter(|x| x.channel.as_ref().is_some_and(|c| &c.id == channel_id))
+            .cloned()
+            .collect()
+    }
+
+    /// The playlists the channel `channel_id` owns.
+    fn channel_playlists_of(&self, channel_id: &Id) -> Vec<VideoPlaylist> {
+        self.playlists
+            .iter()
+            .map(|(playlist, _)| playlist)
+            .filter(|x| x.owner.as_ref().is_some_and(|o| &o.id == channel_id))
+            .cloned()
+            .collect()
+    }
+
+    /// The channel's `tab` (see [`FakeVideoApi::with_channel_pages`]),
+    /// sorted.
+    fn channel_tab_of(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+        sort: Option<ChannelSort>,
+    ) -> Result<Vec<ChannelItem>, moosicbox_video_api::Error> {
+        let videos = self.channel_videos_of(channel_id);
+        let mut tab_videos = match tab {
+            ChannelTab::Videos => videos
+                .into_iter()
+                .filter(|x| !x.is_short && !x.is_live)
+                .collect::<Vec<_>>(),
+            ChannelTab::Shorts => videos.into_iter().filter(|x| x.is_short).collect(),
+            ChannelTab::Live => videos.into_iter().filter(|x| x.is_live).collect(),
+            ChannelTab::Playlists if sort.is_none() => {
+                return Ok(self
+                    .channel_playlists_of(channel_id)
+                    .into_iter()
+                    .map(ChannelItem::VideoPlaylist)
+                    .collect());
+            }
+            ChannelTab::Home if sort.is_none() => {
+                return Ok(self
+                    .channel_shelves_of(channel_id)
+                    .into_iter()
+                    .flat_map(|shelf| shelf.items)
+                    .collect());
+            }
+            ChannelTab::Home | ChannelTab::Playlists | ChannelTab::Podcasts => {
+                return Err(moosicbox_video_api::Error::UnsupportedAction(
+                    "channel_tab_items",
+                ));
+            }
+        };
+        match sort {
+            None => {}
+            Some(ChannelSort::Latest) => {
+                tab_videos.sort_by_key(|a| std::cmp::Reverse(a.published_at));
+            }
+            Some(ChannelSort::Oldest) => {
+                tab_videos.sort_by_key(|a| a.published_at);
+            }
+            Some(ChannelSort::Popular) => {
+                tab_videos.sort_by_key(|a| std::cmp::Reverse(a.view_count));
+            }
+        }
+        Ok(tab_videos.into_iter().map(ChannelItem::Video).collect())
+    }
+
+    /// The channel's home page (see [`FakeVideoApi::with_channel_pages`]).
+    fn channel_shelves_of(&self, channel_id: &Id) -> Vec<ChannelShelf> {
+        let videos = self
+            .channel_videos_of(channel_id)
+            .into_iter()
+            .take(4)
+            .map(ChannelItem::Video)
+            .collect::<Vec<_>>();
+        let playlists = self
+            .channel_playlists_of(channel_id)
+            .into_iter()
+            .map(ChannelItem::VideoPlaylist)
+            .collect::<Vec<_>>();
+        [("Videos", videos), ("Playlists", playlists)]
+            .into_iter()
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(title, items)| ChannelShelf {
+                title: Some(title.to_string()),
+                items,
+            })
+            .collect()
     }
 
     const fn require_library(
@@ -697,6 +816,152 @@ impl VideoApi for FakeVideoApi {
             .cloned()
             .collect();
         Ok(paged(playlists, offset, limit))
+    }
+
+    async fn channel_tabs(
+        &self,
+        channel_id: &Id,
+    ) -> Result<ChannelTabs, moosicbox_video_api::Error> {
+        if !self.channel_pages {
+            return Ok(ChannelTabs {
+                tabs: vec![ChannelTab::Videos, ChannelTab::Playlists],
+                search: false,
+                about: false,
+            });
+        }
+        let _ = channel_id;
+        Ok(ChannelTabs {
+            tabs: vec![
+                ChannelTab::Home,
+                ChannelTab::Videos,
+                ChannelTab::Shorts,
+                ChannelTab::Live,
+                ChannelTab::Playlists,
+            ],
+            search: true,
+            about: true,
+        })
+    }
+
+    async fn channel_tab_items(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+        sort: Option<ChannelSort>,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, moosicbox_video_api::Error> {
+        if !self.channel_pages {
+            return match (tab, sort) {
+                (ChannelTab::Videos, None) => Ok(self
+                    .channel_videos(channel_id, offset, limit)
+                    .await?
+                    .map(ChannelItem::Video)),
+                (ChannelTab::Playlists, None) => Ok(self
+                    .channel_playlists(channel_id, offset, limit)
+                    .await?
+                    .map(ChannelItem::VideoPlaylist)),
+                _ => Err(moosicbox_video_api::Error::UnsupportedAction(
+                    "channel_tab_items",
+                )),
+            };
+        }
+        Ok(paged(
+            self.channel_tab_of(channel_id, tab, sort)?,
+            offset,
+            limit,
+        ))
+    }
+
+    async fn channel_sorts(
+        &self,
+        _channel_id: &Id,
+        tab: ChannelTab,
+    ) -> Result<Vec<ChannelSort>, moosicbox_video_api::Error> {
+        Ok(
+            if self.channel_pages
+                && matches!(
+                    tab,
+                    ChannelTab::Videos | ChannelTab::Shorts | ChannelTab::Live
+                )
+            {
+                ChannelSort::ALL.to_vec()
+            } else {
+                vec![]
+            },
+        )
+    }
+
+    async fn channel_shelves(
+        &self,
+        channel_id: &Id,
+    ) -> Result<Vec<ChannelShelf>, moosicbox_video_api::Error> {
+        if !self.channel_pages {
+            return Err(moosicbox_video_api::Error::UnsupportedAction(
+                "channel_shelves",
+            ));
+        }
+        Ok(self.channel_shelves_of(channel_id))
+    }
+
+    async fn channel_search(
+        &self,
+        channel_id: &Id,
+        query: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, moosicbox_video_api::Error> {
+        if !self.channel_pages {
+            return Err(moosicbox_video_api::Error::UnsupportedAction(
+                "channel_search",
+            ));
+        }
+        let query = query.to_lowercase();
+        let found = self
+            .channel_videos_of(channel_id)
+            .into_iter()
+            .filter(|x| x.title.to_lowercase().contains(&query))
+            .map(ChannelItem::Video)
+            .collect();
+        Ok(paged(found, offset, limit))
+    }
+
+    async fn channel_about(
+        &self,
+        channel_id: &Id,
+    ) -> Result<Option<ChannelAbout>, moosicbox_video_api::Error> {
+        let Some(channel) = self.channel(channel_id).await? else {
+            return Ok(None);
+        };
+        if !self.channel_pages {
+            return Ok(Some(ChannelAbout::of(&channel)));
+        }
+        Ok(Some(ChannelAbout {
+            links: vec![ChannelLink {
+                title: "Website".into(),
+                url: format!("https://example.com/{channel_id}"),
+            }],
+            joined_at: self
+                .channel_videos_of(channel_id)
+                .iter()
+                .filter_map(|x| x.published_at)
+                .min(),
+            view_count: Some(
+                self.channel_videos_of(channel_id)
+                    .iter()
+                    .filter_map(|x| x.view_count)
+                    .sum(),
+            ),
+            ..ChannelAbout::of(&channel)
+        }))
+    }
+
+    fn supports_channel_search(&self) -> bool {
+        self.channel_pages
+    }
+
+    fn supports_channel_about(&self) -> bool {
+        self.channel_pages
     }
 
     async fn video_playlist(

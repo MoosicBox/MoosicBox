@@ -12,6 +12,8 @@
 //! * [`Channel`] - A channel (the "artist" when videos are shown as audio)
 //! * [`VideoPlaylist`] - A playlist of videos
 //! * [`VideoSource`] - Where a video comes from: local storage or a source API
+//! * [`channel`] - What a channel's page shows: its tabs ([`ChannelTab`]), sorts
+//!   ([`ChannelSort`]), items, home shelves, and about
 //! * [`api`] - The wire forms ([`api::ApiVideo`], [`api::ApiChannel`],
 //!   [`api::ApiVideoPlaylist`])
 //!
@@ -33,6 +35,14 @@ use serde::{Deserialize, Serialize};
 
 /// Wire forms of the video types.
 pub mod api;
+
+/// A channel's tabs, sorts, items, shelves, and about.
+pub mod channel;
+
+pub use channel::{
+    ChannelAbout, ChannelItem, ChannelLink, ChannelShelf, ChannelSort, ChannelTab, ChannelTabs,
+    ParseChannelError,
+};
 
 /// Conversions from `switchy_database` values and rows.
 #[cfg(feature = "db")]
@@ -122,10 +132,11 @@ pub fn thumbnails_for_size(thumbnails: &[Thumbnail], width: u32, height: u32) ->
 }
 
 /// What a piece of video artwork belongs to: a video (its thumbnail), a
-/// channel (its avatar), or a video playlist (its thumbnail).
+/// channel (its avatar or its banner), or a video playlist (its thumbnail).
 ///
 /// The server serves each under its own path: `/files/videos/{id}/...`,
-/// `/files/channels/{id}/...`, and `/files/video-playlists/{id}/...`.
+/// `/files/channels/{id}/...`, `/files/channel-banners/{id}/...`, and
+/// `/files/video-playlists/{id}/...`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -136,20 +147,28 @@ pub enum VideoArtworkKind {
     Channel,
     /// A video playlist's thumbnail.
     VideoPlaylist,
+    /// A channel's banner: the wide image across the top of its page.
+    ChannelBanner,
 }
 
 impl VideoArtworkKind {
     /// Every kind.
-    pub const ALL: [Self; 3] = [Self::Video, Self::Channel, Self::VideoPlaylist];
+    pub const ALL: [Self; 4] = [
+        Self::Video,
+        Self::Channel,
+        Self::VideoPlaylist,
+        Self::ChannelBanner,
+    ];
 
     /// The segment of the server's `/files` path its artwork is under:
-    /// `videos`, `channels`, or `video-playlists`.
+    /// `videos`, `channels`, `video-playlists`, or `channel-banners`.
     #[must_use]
     pub const fn path_segment(self) -> &'static str {
         match self {
             Self::Video => "videos",
             Self::Channel => "channels",
             Self::VideoPlaylist => "video-playlists",
+            Self::ChannelBanner => "channel-banners",
         }
     }
 }
@@ -872,7 +891,7 @@ mod tests {
     fn video_artwork_kinds_name_their_files_paths() {
         assert_eq!(
             VideoArtworkKind::ALL.map(VideoArtworkKind::path_segment),
-            ["videos", "channels", "video-playlists"]
+            ["videos", "channels", "video-playlists", "channel-banners"]
         );
         assert_eq!(
             VideoArtworkKind::VideoPlaylist.to_string(),

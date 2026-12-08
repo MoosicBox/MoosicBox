@@ -1,11 +1,12 @@
 //! Video artwork the server serves, resized to the size a client asks for.
 //!
-//! Video artwork is video thumbnails, channel avatars, and video playlist
-//! thumbnails.
+//! Video artwork is video thumbnails, channel avatars and banners, and video
+//! playlist thumbnails.
 //!
 //! A source keeps each piece of artwork in several sizes at its own URLs
 //! (`YouTube`'s `i.ytimg.com` and `yt3.ggpht.com`). Clients never fetch them:
-//! they ask the server for `/files/{videos|channels|video-playlists}/{id}/{w}x{h}`,
+//! they ask the server for
+//! `/files/{videos|channels|channel-banners|video-playlists}/{id}/{w}x{h}`,
 //! and [`get_video_artwork`] answers from its disk cache, or picks the
 //! smallest of the source's sizes that covers the box (see
 //! [`thumbnails_for_size`]), fetches it, scales it down to cover the box

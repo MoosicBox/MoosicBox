@@ -282,12 +282,14 @@ async fn channels_and_playlists_are_resolved_through_the_source() {
     let host = ImageHost::new(vec![
         ("/avatar.png", 200, png(176, 176)),
         ("/playlist.png", 200, png(336, 188)),
+        ("/banner.png", 200, png(1060, 175)),
     ]);
     let api = Counting::new(
         FakeVideoApi::new(tube())
             .with_channels(vec![Channel {
                 id: Id::String("UC1".into()),
                 thumbnails: vec![Thumbnail::new(host.url("/avatar.png")).with_size(176, 176)],
+                banner: Some(Thumbnail::new(host.url("/banner.png")).with_size(1060, 175)),
                 api_source: tube(),
                 ..Channel::default()
             }])
@@ -319,12 +321,26 @@ async fn channels_and_playlists_are_resolved_through_the_source() {
     .await
     .unwrap();
     assert_eq!(size(&playlist.bytes), (179, 100));
+    // A channel's banner keeps its wide shape
+    let banner = get_video_artwork(
+        &api,
+        &request(VideoArtworkKind::ChannelBanner, "UC1", 530, 80),
+        &dir,
+    )
+    .await
+    .unwrap();
+    assert_eq!(size(&banner.bytes), (530, 88));
     assert_eq!(
         *api.artwork_calls.lock().unwrap(),
         [
             (VideoArtworkKind::Channel, Id::String("UC1".into())),
             (VideoArtworkKind::VideoPlaylist, Id::String("PL1".into())),
+            (VideoArtworkKind::ChannelBanner, Id::String("UC1".into())),
         ]
+    );
+    assert!(
+        dir.join("covers/VideoArtworkTube/channel-banners/UC1_530x80.webp")
+            .is_file()
     );
     assert!(
         dir.join("covers/VideoArtworkTube/channels/UC1_88x88.webp")

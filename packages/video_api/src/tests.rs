@@ -12,7 +12,8 @@ use moosicbox_music_api_models::{MediaQualityRequest, MediaRef, MediaStreamSourc
 use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_models::{
-    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPlaylist, VideoSource,
+    Channel, ChannelAbout, ChannelItem, ChannelShelf, ChannelSort, ChannelTab, ChannelTabs,
+    Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPlaylist, VideoSource,
     api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
 };
 use pretty_assertions::assert_eq;
@@ -44,6 +45,9 @@ fn channel(id: &str) -> Channel {
         id: Id::String(id.to_string()),
         title: format!("Channel {id}"),
         thumbnails: thumbnails(id),
+        banner: Some(Thumbnail::new(format!(
+            "https://img.example/{id}-banner.jpg"
+        ))),
         source: VideoSource::Api(source()),
         api_source: source(),
         ..Channel::default()
@@ -241,8 +245,44 @@ impl VideoApi for FakeVideoApi {
             VideoArtworkKind::Video => self.video(id).await?.map(|x| x.thumbnails),
             VideoArtworkKind::Channel => self.channel(id).await?.map(|x| x.thumbnails),
             VideoArtworkKind::VideoPlaylist => self.video_playlist(id).await?.map(|x| x.thumbnails),
+            VideoArtworkKind::ChannelBanner => self
+                .channel(id)
+                .await?
+                .map(|x| x.banner.into_iter().collect()),
         }
         .unwrap_or_default())
+    }
+
+    /// One shelf of a video, a playlist, and a channel this source has no
+    /// lookups for (`h1`, `PLh`, and `UCh`).
+    async fn channel_shelves(&self, _channel_id: &Id) -> Result<Vec<ChannelShelf>, Error> {
+        Ok(vec![ChannelShelf {
+            title: Some("Featured".into()),
+            items: vec![
+                video("h1").into(),
+                playlist("PLh").into(),
+                channel("UCh").into(),
+            ],
+        }])
+    }
+
+    fn supports_channel_search(&self) -> bool {
+        true
+    }
+
+    /// Finds a video this source has no lookup for (`q1`).
+    async fn channel_search(
+        &self,
+        _channel_id: &Id,
+        _query: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, Error> {
+        Ok(paged(
+            vec![video("q1").into()],
+            offset.unwrap_or(0),
+            limit.unwrap_or(1),
+        ))
     }
 
     async fn video_source(
@@ -927,4 +967,179 @@ async fn a_cached_video_page_is_asked_again_but_remembers_the_video() {
     assert_eq!(api.video_page(&id("missing")).await.unwrap(), None);
     assert_eq!(api.video(&id("missing")).await.unwrap(), None);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_channel_has_a_videos_and_a_playlists_tab_and_nothing_more_by_default() {
+    let api = MinimalVideoApi;
+    let some = id("UC1");
+
+    assert_eq!(
+        api.channel_tabs(&some).await.unwrap(),
+        ChannelTabs {
+            tabs: vec![ChannelTab::Videos, ChannelTab::Playlists],
+            search: false,
+            about: false,
+        }
+    );
+    assert_eq!(
+        api.channel_sorts(&some, ChannelTab::Videos).await.unwrap(),
+        vec![]
+    );
+    for tab in [
+        ChannelTab::Home,
+        ChannelTab::Shorts,
+        ChannelTab::Live,
+        ChannelTab::Podcasts,
+    ] {
+        assert_eq!(
+            unsupported(api.channel_tab_items(&some, tab, None, None, None).await),
+            Some("channel_tab_items"),
+            "{tab}"
+        );
+    }
+    assert_eq!(
+        unsupported(
+            api.channel_tab_items(
+                &some,
+                ChannelTab::Videos,
+                Some(ChannelSort::Popular),
+                None,
+                None
+            )
+            .await
+        ),
+        Some("channel_tab_items sorted")
+    );
+    assert_eq!(
+        unsupported(api.channel_shelves(&some).await),
+        Some("channel_shelves")
+    );
+    assert_eq!(
+        unsupported(api.channel_search(&some, "query", None, None).await),
+        Some("channel_search")
+    );
+    assert_eq!(api.channel_about(&some).await.unwrap(), None);
+    assert!(!api.supports_channel_search());
+    assert!(!api.supports_channel_about());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_default_tabs_are_the_channels_videos_and_playlists_and_its_about_its_own() {
+    let fake = FakeVideoApi::default();
+    let uc1 = id("UC1");
+
+    let videos = fake
+        .channel_tab_items(&uc1, ChannelTab::Videos, None, Some(0), Some(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        videos.items(),
+        [video("v1").into(), video("v2").into()] as [ChannelItem; 2]
+    );
+    let playlists = fake
+        .channel_tab_items(&uc1, ChannelTab::Playlists, None, Some(0), Some(2))
+        .await
+        .unwrap();
+    assert_eq!(playlists.items(), [ChannelItem::from(playlist("PL1"))]);
+
+    // The source searches, so its tabs say so
+    assert!(fake.channel_tabs(&uc1).await.unwrap().search);
+    assert_eq!(
+        fake.channel_about(&uc1).await.unwrap(),
+        Some(ChannelAbout::of(&channel("UC1")))
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_cached_api_remembers_what_channel_tabs_shelves_and_searches_list() {
+    let fake = FakeVideoApi::default();
+    let video_calls = fake.video_calls.clone();
+    let channel_calls = fake.channel_calls.clone();
+    let playlist_calls = fake.playlist_calls.clone();
+    let artwork_calls = fake.artwork_calls.clone();
+    let api = CachedVideoApi::new(fake);
+    let uc1 = id("UC1");
+
+    let first = api
+        .channel_tab_items(&uc1, ChannelTab::Videos, None, Some(0), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(first.items(), [ChannelItem::from(video("v1"))]);
+    // A later page fills the cache too
+    let next = (first.fetch.lock().await)(1, 1).await.unwrap();
+    assert_eq!(next.items(), [ChannelItem::from(video("v2"))]);
+    let shelves = api.channel_shelves(&uc1).await.unwrap();
+    assert_eq!(shelves[0].items.len(), 3);
+    let found = api.channel_search(&uc1, "q", None, None).await.unwrap();
+    assert_eq!(found.items(), [ChannelItem::from(video("q1"))]);
+
+    for video_id in ["v1", "v2", "h1", "q1"] {
+        assert_eq!(
+            api.video(&id(video_id)).await.unwrap(),
+            Some(video(video_id))
+        );
+    }
+    assert_eq!(
+        api.video_playlist(&id("PLh")).await.unwrap(),
+        Some(playlist("PLh"))
+    );
+    assert_eq!(api.channel(&id("UCh")).await.unwrap(), Some(channel("UCh")));
+    assert_eq!(
+        api.artwork(VideoArtworkKind::Video, &id("h1"))
+            .await
+            .unwrap(),
+        thumbnails("h1")
+    );
+    assert_eq!(video_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(channel_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(playlist_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(artwork_calls.load(Ordering::SeqCst), 0);
+
+    // What it can't cache passes through
+    assert!(api.supports_channel_search());
+    assert!(!api.supports_channel_about());
+    assert_eq!(
+        api.channel_tabs(&uc1).await.unwrap().tabs,
+        [ChannelTab::Videos, ChannelTab::Playlists]
+    );
+    assert_eq!(
+        api.channel_sorts(&uc1, ChannelTab::Videos).await.unwrap(),
+        vec![]
+    );
+    assert_eq!(
+        api.channel_about(&uc1).await.unwrap(),
+        Some(ChannelAbout::of(&channel("UC1")))
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_channels_banner_is_its_artwork_too() {
+    let fake = FakeVideoApi::default();
+    let banner = vec![Thumbnail::new("https://img.example/UC1-banner.jpg")];
+    assert_eq!(
+        fake.artwork(VideoArtworkKind::ChannelBanner, &id("UC1"))
+            .await
+            .unwrap(),
+        banner
+    );
+
+    // A looked up channel's banner needs no lookup of its own
+    let artwork_calls = fake.artwork_calls.clone();
+    let api = CachedVideoApi::new(fake);
+    api.channel(&id("UC1")).await.unwrap();
+    assert_eq!(
+        api.artwork(VideoArtworkKind::ChannelBanner, &id("UC1"))
+            .await
+            .unwrap(),
+        banner
+    );
+    assert_eq!(artwork_calls.load(Ordering::SeqCst), 1);
+
+    // A channel without one has none
+    let banner_of_minimal = MinimalVideoApi
+        .artwork(VideoArtworkKind::ChannelBanner, &id("UC1"))
+        .await
+        .unwrap();
+    assert_eq!(banner_of_minimal, vec![]);
 }

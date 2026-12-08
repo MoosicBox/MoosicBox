@@ -9,8 +9,8 @@ use moosicbox_music_models::{ApiSource, ApiSources, id::Id};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Channel, ChannelRef, Chapter, Thumbnail, Video, VideoPage, VideoPlaylist, VideoSource,
-    best_thumbnail,
+    Channel, ChannelItem, ChannelRef, ChannelShelf, Chapter, Thumbnail, Video, VideoPage,
+    VideoPlaylist, VideoSource, best_thumbnail,
 };
 
 /// A video on the wire.
@@ -319,6 +319,80 @@ impl From<ApiVideoPage> for VideoPage {
     }
 }
 
+/// One item of a channel's tab, search, or home shelf on the wire (see
+/// [`ChannelItem`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum ApiChannelItem {
+    /// A video.
+    Video(ApiVideo),
+    /// A video playlist.
+    VideoPlaylist(ApiVideoPlaylist),
+    /// A channel.
+    Channel(ApiChannel),
+}
+
+impl ApiChannelItem {
+    /// The video, if it's one.
+    #[must_use]
+    pub const fn as_video(&self) -> Option<&ApiVideo> {
+        match self {
+            Self::Video(video) => Some(video),
+            Self::VideoPlaylist(_) | Self::Channel(_) => None,
+        }
+    }
+}
+
+impl From<ChannelItem> for ApiChannelItem {
+    fn from(value: ChannelItem) -> Self {
+        match value {
+            ChannelItem::Video(video) => Self::Video(video.into()),
+            ChannelItem::VideoPlaylist(playlist) => Self::VideoPlaylist(playlist.into()),
+            ChannelItem::Channel(channel) => Self::Channel(channel.into()),
+        }
+    }
+}
+
+impl From<ApiChannelItem> for ChannelItem {
+    fn from(value: ApiChannelItem) -> Self {
+        match value {
+            ApiChannelItem::Video(video) => Self::Video(video.into()),
+            ApiChannelItem::VideoPlaylist(playlist) => Self::VideoPlaylist(playlist.into()),
+            ApiChannelItem::Channel(channel) => Self::Channel(channel.into()),
+        }
+    }
+}
+
+/// A shelf of a channel's home page on the wire (see [`ChannelShelf`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiChannelShelf {
+    /// Its title, when it has one.
+    pub title: Option<String>,
+    /// Its items.
+    pub items: Vec<ApiChannelItem>,
+}
+
+impl From<ChannelShelf> for ApiChannelShelf {
+    fn from(value: ChannelShelf) -> Self {
+        Self {
+            title: value.title,
+            items: value.items.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<ApiChannelShelf> for ChannelShelf {
+    fn from(value: ApiChannelShelf) -> Self {
+        Self {
+            title: value.title,
+            items: value.items.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use moosicbox_date_utils::chrono::parse_date_time;
@@ -392,6 +466,46 @@ mod tests {
         assert_eq!(api.channel_name(), Some("A Channel"));
         assert_eq!(Video::from(api), video);
         assert_eq!(ApiVideo::default().channel_name(), None);
+    }
+
+    #[test_log::test]
+    fn channel_items_and_shelves_go_over_the_wire_by_kind_and_come_back() {
+        let video = Video {
+            id: Id::String("v1".into()),
+            title: "A Video".into(),
+            ..Video::default()
+        };
+        let shelf = ChannelShelf {
+            title: Some("Featured".into()),
+            items: vec![
+                ChannelItem::Video(video.clone()),
+                ChannelItem::VideoPlaylist(VideoPlaylist {
+                    id: Id::String("PL1".into()),
+                    ..VideoPlaylist::default()
+                }),
+                ChannelItem::Channel(Channel {
+                    id: Id::String("UC1".into()),
+                    ..Channel::default()
+                }),
+            ],
+        };
+
+        let api = ApiChannelShelf::from(shelf.clone());
+        let json = serde_json::to_value(&api).unwrap();
+        assert_eq!(json["title"], "Featured");
+        assert_eq!(json["items"][0]["type"], "VIDEO");
+        assert_eq!(json["items"][0]["videoId"], "v1");
+        assert_eq!(json["items"][1]["type"], "VIDEO_PLAYLIST");
+        assert_eq!(json["items"][1]["playlistId"], "PL1");
+        assert_eq!(json["items"][2]["type"], "CHANNEL");
+        assert_eq!(json["items"][2]["channelId"], "UC1");
+        assert_eq!(
+            serde_json::from_value::<ApiChannelShelf>(json).unwrap(),
+            api
+        );
+        assert_eq!(api.items[0].as_video(), Some(&ApiVideo::from(video)));
+        assert_eq!(api.items[1].as_video(), None);
+        assert_eq!(ChannelShelf::from(api), shelf);
     }
 
     #[test_log::test]

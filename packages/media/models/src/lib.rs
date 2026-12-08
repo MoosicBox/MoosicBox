@@ -331,8 +331,9 @@ pub enum ArtworkRef {
         /// The source the album id belongs to.
         api_source: ApiSource,
     },
-    /// A video's thumbnail, a channel's avatar, or a video playlist's
-    /// thumbnail (`/files/videos/{id}/...`, `/files/channels/{id}/...`, or
+    /// A video's thumbnail, a channel's avatar or banner, or a video
+    /// playlist's thumbnail (`/files/videos/{id}/...`,
+    /// `/files/channels/{id}/...`, `/files/channel-banners/{id}/...`, or
     /// `/files/video-playlists/{id}/...`).
     #[serde(rename_all = "camelCase")]
     Video {
@@ -381,6 +382,25 @@ impl ArtworkRef {
             id: id.into(),
             api_source: api_source.into(),
         }
+    }
+
+    /// The banner of the channel `id` from `api_source`.
+    #[must_use]
+    pub fn channel_banner(id: impl Into<Id>, api_source: impl Into<ApiSource>) -> Self {
+        Self::Video {
+            kind: VideoArtworkKind::ChannelBanner,
+            id: id.into(),
+            api_source: api_source.into(),
+        }
+    }
+
+    /// `channel`'s banner, if it has one.
+    #[must_use]
+    pub fn of_channel_banner(channel: &ApiChannel) -> Option<Self> {
+        channel
+            .banner
+            .as_ref()
+            .map(|_| Self::channel_banner(channel.channel_id.clone(), channel.api_source.clone()))
     }
 
     /// `channel`'s avatar, if it has one.
@@ -1223,6 +1243,23 @@ mod tests {
         assert_eq!(
             ArtworkRef::channel("UC1", youtube.clone()).server_path(88, 88),
             format!("/files/channels/UC1/88x88?source={youtube}")
+        );
+        assert_eq!(
+            ArtworkRef::channel_banner("UC1", youtube.clone()).server_path(1060, 176),
+            format!("/files/channel-banners/UC1/1060x176?source={youtube}")
+        );
+        let channel = ApiChannel {
+            channel_id: Id::String("UC1".into()),
+            api_source: youtube.clone(),
+            ..ApiChannel::default()
+        };
+        assert_eq!(ArtworkRef::of_channel_banner(&channel), None);
+        assert_eq!(
+            ArtworkRef::of_channel_banner(&ApiChannel {
+                banner: Some(moosicbox_video_models::Thumbnail::new("https://banner")),
+                ..channel
+            }),
+            Some(ArtworkRef::channel_banner("UC1", youtube.clone()))
         );
         assert_eq!(
             ArtworkRef::Account {

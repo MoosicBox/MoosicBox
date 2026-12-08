@@ -85,6 +85,7 @@ pub fn bind_services<
         .service(video_artwork_endpoint)
         .service(channel_artwork_endpoint)
         .service(video_playlist_artwork_endpoint)
+        .service(channel_banner_artwork_endpoint)
         .service(account_artwork_endpoint)
 }
 
@@ -117,6 +118,7 @@ pub mod segmented;
         video_artwork_endpoint,
         channel_artwork_endpoint,
         video_playlist_artwork_endpoint,
+        channel_banner_artwork_endpoint,
         account_artwork_endpoint,
     ),
     components(schemas(
@@ -1512,6 +1514,54 @@ pub async fn video_playlist_artwork_endpoint(
 ) -> Result<HttpResponse> {
     video_artwork_response(
         moosicbox_video_models::VideoArtworkKind::VideoPlaylist,
+        path.into_inner(),
+        &query,
+        &media_apis,
+    )
+    .await
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Files"],
+        method(head, get),
+        path = "/channel-banners/{channelId}/{size}",
+        description = "Get a channel's banner covering the specified dimensions",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("channelId" = String, Path, description = "The channel's id in its source"),
+            ("size" = String, Path, description = "The {width}x{height} the image covers"),
+            ("source" = Option<ApiSource>, Query, description = "The channel's source"),
+        ),
+        responses(
+            (status = 200, description = "The banner, as WebP or JPEG"),
+            (status = 400, description = "The id or size is invalid"),
+            (status = 404, description = "The channel has no banner, or the source no videos"),
+            (status = 502, description = "The source or its images failed"),
+        )
+    )
+)]
+#[route("/channel-banners/{channelId}/{size}", method = "GET", method = "HEAD")]
+/// Returns a channel's banner (the wide image across the top of its page)
+/// covering a `{width}x{height}` box.
+///
+/// The server scales it down (never up), and caches it.
+///
+/// # Errors
+///
+/// * 400 if the id or the size is invalid
+/// * 401 if the source needs signing in to find the banner
+/// * 404 if the channel has no banner (none of the source's images exists), or the
+///   source has no videos
+/// * 502 if the source or every one of its images fails
+/// * 500 if the image can't be cached or resized
+pub async fn channel_banner_artwork_endpoint(
+    path: web::Path<(String, String)>,
+    query: web::Query<VideoArtworkQuery>,
+    media_apis: MediaApis,
+) -> Result<HttpResponse> {
+    video_artwork_response(
+        moosicbox_video_models::VideoArtworkKind::ChannelBanner,
         path.into_inner(),
         &query,
         &media_apis,

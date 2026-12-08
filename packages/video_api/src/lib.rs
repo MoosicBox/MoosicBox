@@ -26,7 +26,8 @@ use moosicbox_music_api_models::{
 use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{PagingResponse, PagingResult};
 use moosicbox_video_models::{
-    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPage, VideoPlaylist,
+    Channel, ChannelAbout, ChannelItem, ChannelShelf, ChannelSort, ChannelTab, ChannelTabs,
+    Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPage, VideoPlaylist,
     api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
 };
 use switchy_async::sync::{Mutex, RwLock};
@@ -60,6 +61,18 @@ pub enum Error {
 /// playlists, and search are optional: their defaults fail with
 /// [`Error::UnsupportedAction`], and [`VideoApi::supports_library`] and
 /// [`VideoApi::supports_search`] say whether a source offers them.
+///
+/// A channel's page is its tabs ([`VideoApi::channel_tabs`]), each a list
+/// ([`VideoApi::channel_tab_items`]) a source may sort
+/// ([`VideoApi::channel_sorts`]), its home page's shelves
+/// ([`VideoApi::channel_shelves`]), a search of its videos
+/// ([`VideoApi::channel_search`]), and its about
+/// ([`VideoApi::channel_about`]). By default a channel has a Videos and a
+/// Playlists tab (its [`VideoApi::channel_videos`] and
+/// [`VideoApi::channel_playlists`]) in one order, no home page, no search,
+/// and an about of what the channel says of itself; a source opts into more
+/// by overriding them and [`VideoApi::supports_channel_search`] and
+/// [`VideoApi::supports_channel_about`].
 #[async_trait]
 pub trait VideoApi: Send + Sync {
     /// Returns the API source for this implementation.
@@ -215,6 +228,141 @@ pub trait VideoApi: Send + Sync {
     ) -> PagingResult<VideoPlaylist, Error> {
         let _ = (channel_id, offset, limit);
         Err(Error::UnsupportedAction("channel_playlists"))
+    }
+
+    /// What the page of the channel `channel_id` can show: its tabs, in
+    /// order, and whether it can be searched and has an about.
+    ///
+    /// By default it's a Videos and a Playlists tab, with search and about
+    /// as [`Self::supports_channel_search`] and
+    /// [`Self::supports_channel_about`] say. A source whose channels have
+    /// other tabs, or tabs that differ from one channel to the next,
+    /// overrides it.
+    ///
+    /// # Errors
+    ///
+    /// * If the channel's tabs could not be retrieved
+    async fn channel_tabs(&self, channel_id: &Id) -> Result<ChannelTabs, Error> {
+        let _ = channel_id;
+        Ok(ChannelTabs {
+            tabs: vec![ChannelTab::Videos, ChannelTab::Playlists],
+            search: self.supports_channel_search(),
+            about: self.supports_channel_about(),
+        })
+    }
+
+    /// Retrieves the `offset`/`limit` window of a channel's `tab`, sorted as
+    /// `sort` says (the tab's own order when `None`).
+    ///
+    /// By default the Videos tab is [`Self::channel_videos`] and the
+    /// Playlists tab [`Self::channel_playlists`], in their own order.
+    ///
+    /// # Errors
+    ///
+    /// * If the source doesn't have the tab, or can't sort it as asked
+    /// * If the tab's items could not be retrieved
+    async fn channel_tab_items(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+        sort: Option<ChannelSort>,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, Error> {
+        if sort.is_some() {
+            return Err(Error::UnsupportedAction("channel_tab_items sorted"));
+        }
+        match tab {
+            ChannelTab::Videos => Ok(self
+                .channel_videos(channel_id, offset, limit)
+                .await?
+                .map(ChannelItem::Video)),
+            ChannelTab::Playlists => Ok(self
+                .channel_playlists(channel_id, offset, limit)
+                .await?
+                .map(ChannelItem::VideoPlaylist)),
+            ChannelTab::Home | ChannelTab::Shorts | ChannelTab::Live | ChannelTab::Podcasts => {
+                Err(Error::UnsupportedAction("channel_tab_items"))
+            }
+        }
+    }
+
+    /// The orders a channel's `tab` can be sorted in; empty (the default)
+    /// when it has only its own.
+    ///
+    /// # Errors
+    ///
+    /// * If the tab's sorts could not be retrieved
+    async fn channel_sorts(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+    ) -> Result<Vec<ChannelSort>, Error> {
+        let _ = (channel_id, tab);
+        Ok(vec![])
+    }
+
+    /// Retrieves the shelves of a channel's home page.
+    ///
+    /// # Errors
+    ///
+    /// * If the source has no channel home pages (the default)
+    /// * If the shelves could not be retrieved
+    async fn channel_shelves(&self, channel_id: &Id) -> Result<Vec<ChannelShelf>, Error> {
+        let _ = channel_id;
+        Err(Error::UnsupportedAction("channel_shelves"))
+    }
+
+    /// Searches a channel's videos (and playlists) for `query`: the
+    /// `offset`/`limit` window of what it finds.
+    ///
+    /// # Errors
+    ///
+    /// * If the source can't search channels (the default; see
+    ///   [`Self::supports_channel_search`])
+    /// * If the search failed
+    async fn channel_search(
+        &self,
+        channel_id: &Id,
+        query: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, Error> {
+        let _ = (channel_id, query, offset, limit);
+        Err(Error::UnsupportedAction("channel_search"))
+    }
+
+    /// Retrieves what a channel's about says. `None` when there's no such
+    /// channel.
+    ///
+    /// By default it's what the channel says of itself
+    /// ([`ChannelAbout::of`]); a source with more to say (links, when it
+    /// joined, its views) overrides it, and
+    /// [`Self::supports_channel_about`].
+    ///
+    /// # Errors
+    ///
+    /// * If the channel could not be retrieved
+    async fn channel_about(&self, channel_id: &Id) -> Result<Option<ChannelAbout>, Error> {
+        Ok(self
+            .channel(channel_id)
+            .await?
+            .as_ref()
+            .map(ChannelAbout::of))
+    }
+
+    /// Returns whether this API searches channels
+    /// ([`Self::channel_search`]).
+    #[must_use]
+    fn supports_channel_search(&self) -> bool {
+        false
+    }
+
+    /// Returns whether this API's channels have an about worth a tab of its
+    /// own ([`Self::channel_about`]).
+    #[must_use]
+    fn supports_channel_about(&self) -> bool {
+        false
     }
 
     /// Retrieves a video playlist by ID.
@@ -382,7 +530,8 @@ pub trait VideoApi: Send + Sync {
     /// none, or no such item exists.
     ///
     /// By default the item is looked up ([`Self::video`],
-    /// [`Self::channel`], or [`Self::video_playlist`]) for its thumbnails.
+    /// [`Self::channel`], or [`Self::video_playlist`]) for its thumbnails
+    /// (a channel's banner for [`VideoArtworkKind::ChannelBanner`]).
     /// A source that knows its artwork's URLs without a lookup overrides
     /// this.
     ///
@@ -397,6 +546,10 @@ pub trait VideoApi: Send + Sync {
                 .video_playlist(id)
                 .await?
                 .map(|playlist| playlist.thumbnails),
+            VideoArtworkKind::ChannelBanner => self
+                .channel(id)
+                .await?
+                .map(|channel| channel.banner.into_iter().collect()),
         }
         .unwrap_or_default())
     }
@@ -443,9 +596,7 @@ type ArtworkCache = Arc<RwLock<BTreeMap<(VideoArtworkKind, Id), Vec<Thumbnail>>>
 /// expire, and file serving keeps them only as long as they last.
 pub struct CachedVideoApi<T: VideoApi> {
     inner: T,
-    videos: Cache<Video>,
-    channels: Cache<Channel>,
-    playlists: Cache<VideoPlaylist>,
+    caches: Caches,
     artwork: ArtworkCache,
 }
 
@@ -455,9 +606,11 @@ impl<T: VideoApi> CachedVideoApi<T> {
     pub fn new(api: T) -> Self {
         Self {
             inner: api,
-            videos: Arc::new(RwLock::new(BTreeMap::new())),
-            channels: Arc::new(RwLock::new(BTreeMap::new())),
-            playlists: Arc::new(RwLock::new(BTreeMap::new())),
+            caches: Caches {
+                videos: Arc::new(RwLock::new(BTreeMap::new())),
+                channels: Arc::new(RwLock::new(BTreeMap::new())),
+                playlists: Arc::new(RwLock::new(BTreeMap::new())),
+            },
             artwork: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }
@@ -470,9 +623,9 @@ impl<T: VideoApi> CachedVideoApi<T> {
 
     /// Clears all cached data.
     pub async fn clear_cache(&self) {
-        self.videos.write().await.clear();
-        self.channels.write().await.clear();
-        self.playlists.write().await.clear();
+        self.caches.videos.write().await.clear();
+        self.caches.channels.write().await.clear();
+        self.caches.playlists.write().await.clear();
         self.artwork.write().await.clear();
     }
 
@@ -483,24 +636,33 @@ impl<T: VideoApi> CachedVideoApi<T> {
             return Some(thumbnails.clone());
         }
         match kind {
-            VideoArtworkKind::Video => self.videos.read().await.get(id).map(|video| {
+            VideoArtworkKind::Video => self.caches.videos.read().await.get(id).map(|video| {
                 video
                     .as_ref()
                     .map(|x| x.thumbnails.clone())
                     .unwrap_or_default()
             }),
-            VideoArtworkKind::Channel => self.channels.read().await.get(id).map(|channel| {
+            VideoArtworkKind::Channel => self.caches.channels.read().await.get(id).map(|channel| {
                 channel
                     .as_ref()
                     .map(|x| x.thumbnails.clone())
                     .unwrap_or_default()
             }),
             VideoArtworkKind::VideoPlaylist => {
-                self.playlists.read().await.get(id).map(|playlist| {
+                self.caches.playlists.read().await.get(id).map(|playlist| {
                     playlist
                         .as_ref()
                         .map(|x| x.thumbnails.clone())
                         .unwrap_or_default()
+                })
+            }
+            VideoArtworkKind::ChannelBanner => {
+                self.caches.channels.read().await.get(id).map(|channel| {
+                    channel
+                        .as_ref()
+                        .and_then(|x| x.banner.clone())
+                        .into_iter()
+                        .collect()
                 })
             }
         }
@@ -559,47 +721,113 @@ impl<T: VideoApi> CachedVideoApi<T> {
     }
 }
 
+/// The caches a [`CachedVideoApi`] fills from the pages it lists.
+#[derive(Clone)]
+struct Caches {
+    videos: Cache<Video>,
+    channels: Cache<Channel>,
+    playlists: Cache<VideoPlaylist>,
+}
+
+/// An item a listed page fills the caches with.
+trait Remembered: Clone + Send + Sync + 'static {
+    /// Remembers `items` in `caches`, each by its id.
+    fn remember<'a>(
+        caches: &'a Caches,
+        items: &'a [Self],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+}
+
+impl Remembered for Video {
+    fn remember<'a>(
+        caches: &'a Caches,
+        items: &'a [Self],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let mut videos = caches.videos.write().await;
+            for video in items {
+                videos.insert(video.id.clone(), Some(video.clone()));
+            }
+        })
+    }
+}
+
+impl Remembered for Channel {
+    fn remember<'a>(
+        caches: &'a Caches,
+        items: &'a [Self],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let mut channels = caches.channels.write().await;
+            for channel in items {
+                channels.insert(channel.id.clone(), Some(channel.clone()));
+            }
+        })
+    }
+}
+
+impl Remembered for VideoPlaylist {
+    fn remember<'a>(
+        caches: &'a Caches,
+        items: &'a [Self],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let mut playlists = caches.playlists.write().await;
+            for playlist in items {
+                playlists.insert(playlist.id.clone(), Some(playlist.clone()));
+            }
+        })
+    }
+}
+
+impl Remembered for ChannelItem {
+    /// Remembers each item as its kind's: a channel's tab or a shelf
+    /// mixes them.
+    fn remember<'a>(
+        caches: &'a Caches,
+        items: &'a [Self],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let mut videos = vec![];
+            let mut playlists = vec![];
+            let mut channels = vec![];
+            for item in items {
+                match item {
+                    Self::Video(video) => videos.push(video.clone()),
+                    Self::VideoPlaylist(playlist) => playlists.push(playlist.clone()),
+                    Self::Channel(channel) => channels.push(channel.clone()),
+                }
+            }
+            Video::remember(caches, &videos).await;
+            VideoPlaylist::remember(caches, &playlists).await;
+            Channel::remember(caches, &channels).await;
+        })
+    }
+}
+
 /// Wraps a page of items so that it, and every page fetched after it, fills
-/// `cache` by each item's id.
-fn caching_pages<V: Clone + Send + Sync + 'static>(
+/// `caches` by each item's id.
+fn caching_pages<V: Remembered>(
     response: PagingResponse<V, Error>,
-    cache: Cache<V>,
-    id: fn(&V) -> &Id,
+    caches: Caches,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PagingResponse<V, Error>> + Send>> {
     Box::pin(async move {
-        {
-            let mut entries = cache.write().await;
-            for item in response.items() {
-                entries.insert(id(item).clone(), Some(item.clone()));
-            }
-        }
+        V::remember(&caches, response.items()).await;
 
         let fetch = response.fetch;
         PagingResponse {
             page: response.page,
             fetch: Arc::new(Mutex::new(Box::new(move |offset, limit| {
                 let fetch = fetch.clone();
-                let cache = cache.clone();
+                let caches = caches.clone();
 
                 Box::pin(async move {
                     let page = (fetch.lock().await)(offset, limit).await?;
-                    Ok(caching_pages(page, cache, id).await)
+                    Ok(caching_pages(page, caches).await)
                 })
             }))),
         }
     })
-}
-
-const fn video_id(video: &Video) -> &Id {
-    &video.id
-}
-
-const fn channel_id(channel: &Channel) -> &Id {
-    &channel.id
-}
-
-const fn playlist_id(playlist: &VideoPlaylist) -> &Id {
-    &playlist.id
 }
 
 #[async_trait]
@@ -609,12 +837,12 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
     }
 
     async fn video(&self, video_id: &Id) -> Result<Option<Video>, Error> {
-        Self::cached(&self.videos, video_id, || self.inner.video(video_id)).await
+        Self::cached(&self.caches.videos, video_id, || self.inner.video(video_id)).await
     }
 
     async fn lookup_videos(&self, video_ids: &[Id]) -> Result<Vec<Video>, Error> {
         let missing = {
-            let cache = self.videos.read().await;
+            let cache = self.caches.videos.read().await;
             video_ids
                 .iter()
                 .filter(|id| !cache.contains_key(id))
@@ -623,7 +851,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
         };
         if !missing.is_empty() {
             let found = self.inner.lookup_videos(&missing).await?;
-            let mut cache = self.videos.write().await;
+            let mut cache = self.caches.videos.write().await;
             for id in &missing {
                 cache.insert(id.clone(), None);
             }
@@ -631,7 +859,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
                 cache.insert(video.id.clone(), Some(video));
             }
         }
-        let cache = self.videos.read().await;
+        let cache = self.caches.videos.read().await;
         Ok(video_ids
             .iter()
             .filter_map(|id| cache.get(id).cloned().flatten())
@@ -643,7 +871,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
     async fn video_page(&self, video_id: &Id) -> Result<Option<VideoPage>, Error> {
         let page = self.inner.video_page(video_id).await?;
         {
-            let mut cache = self.videos.write().await;
+            let mut cache = self.caches.videos.write().await;
             cache.insert(
                 video_id.clone(),
                 page.as_ref().map(|page| page.video.clone()),
@@ -664,21 +892,21 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
         limit: Option<u32>,
     ) -> PagingResult<Video, Error> {
         let videos = self.inner.videos(video_ids, offset, limit).await?;
-        Ok(caching_pages(videos, self.videos.clone(), video_id).await)
+        Ok(caching_pages(videos, self.caches.clone()).await)
     }
 
     async fn add_video(&self, video_id: &Id) -> Result<(), Error> {
-        Self::forget(&self.videos, video_id).await;
+        Self::forget(&self.caches.videos, video_id).await;
         self.inner.add_video(video_id).await
     }
 
     async fn remove_video(&self, video_id: &Id) -> Result<(), Error> {
-        Self::forget(&self.videos, video_id).await;
+        Self::forget(&self.caches.videos, video_id).await;
         self.inner.remove_video(video_id).await
     }
 
     async fn channel(&self, channel_id: &Id) -> Result<Option<Channel>, Error> {
-        Self::cached(&self.channels, channel_id, || {
+        Self::cached(&self.caches.channels, channel_id, || {
             self.inner.channel(channel_id)
         })
         .await
@@ -690,16 +918,16 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
         limit: Option<u32>,
     ) -> PagingResult<Channel, Error> {
         let channels = self.inner.channels(offset, limit).await?;
-        Ok(caching_pages(channels, self.channels.clone(), channel_id).await)
+        Ok(caching_pages(channels, self.caches.clone()).await)
     }
 
     async fn add_channel(&self, channel_id: &Id) -> Result<(), Error> {
-        Self::forget(&self.channels, channel_id).await;
+        Self::forget(&self.caches.channels, channel_id).await;
         self.inner.add_channel(channel_id).await
     }
 
     async fn remove_channel(&self, channel_id: &Id) -> Result<(), Error> {
-        Self::forget(&self.channels, channel_id).await;
+        Self::forget(&self.caches.channels, channel_id).await;
         self.inner.remove_channel(channel_id).await
     }
 
@@ -710,7 +938,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
         limit: Option<u32>,
     ) -> PagingResult<Video, Error> {
         let videos = self.inner.channel_videos(channel_id, offset, limit).await?;
-        Ok(caching_pages(videos, self.videos.clone(), video_id).await)
+        Ok(caching_pages(videos, self.caches.clone()).await)
     }
 
     async fn channel_playlists(
@@ -723,11 +951,75 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
             .inner
             .channel_playlists(channel_id, offset, limit)
             .await?;
-        Ok(caching_pages(playlists, self.playlists.clone(), playlist_id).await)
+        Ok(caching_pages(playlists, self.caches.clone()).await)
+    }
+
+    /// Not cached: a source answers it from what it knows of the channel.
+    async fn channel_tabs(&self, channel_id: &Id) -> Result<ChannelTabs, Error> {
+        self.inner.channel_tabs(channel_id).await
+    }
+
+    async fn channel_tab_items(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+        sort: Option<ChannelSort>,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, Error> {
+        let items = self
+            .inner
+            .channel_tab_items(channel_id, tab, sort, offset, limit)
+            .await?;
+        Ok(caching_pages(items, self.caches.clone()).await)
+    }
+
+    async fn channel_sorts(
+        &self,
+        channel_id: &Id,
+        tab: ChannelTab,
+    ) -> Result<Vec<ChannelSort>, Error> {
+        self.inner.channel_sorts(channel_id, tab).await
+    }
+
+    /// Not cached (a channel's home page changes), but its items are
+    /// remembered like a listing's.
+    async fn channel_shelves(&self, channel_id: &Id) -> Result<Vec<ChannelShelf>, Error> {
+        let shelves = self.inner.channel_shelves(channel_id).await?;
+        for shelf in &shelves {
+            ChannelItem::remember(&self.caches, &shelf.items).await;
+        }
+        Ok(shelves)
+    }
+
+    async fn channel_search(
+        &self,
+        channel_id: &Id,
+        query: &str,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> PagingResult<ChannelItem, Error> {
+        let items = self
+            .inner
+            .channel_search(channel_id, query, offset, limit)
+            .await?;
+        Ok(caching_pages(items, self.caches.clone()).await)
+    }
+
+    async fn channel_about(&self, channel_id: &Id) -> Result<Option<ChannelAbout>, Error> {
+        self.inner.channel_about(channel_id).await
+    }
+
+    fn supports_channel_search(&self) -> bool {
+        self.inner.supports_channel_search()
+    }
+
+    fn supports_channel_about(&self) -> bool {
+        self.inner.supports_channel_about()
     }
 
     async fn video_playlist(&self, playlist_id: &Id) -> Result<Option<VideoPlaylist>, Error> {
-        Self::cached(&self.playlists, playlist_id, || {
+        Self::cached(&self.caches.playlists, playlist_id, || {
             self.inner.video_playlist(playlist_id)
         })
         .await
@@ -739,7 +1031,7 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
         limit: Option<u32>,
     ) -> PagingResult<VideoPlaylist, Error> {
         let playlists = self.inner.video_playlists(offset, limit).await?;
-        Ok(caching_pages(playlists, self.playlists.clone(), playlist_id).await)
+        Ok(caching_pages(playlists, self.caches.clone()).await)
     }
 
     async fn video_playlist_items(
@@ -752,16 +1044,16 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
             .inner
             .video_playlist_items(playlist_id, offset, limit)
             .await?;
-        Ok(caching_pages(videos, self.videos.clone(), video_id).await)
+        Ok(caching_pages(videos, self.caches.clone()).await)
     }
 
     async fn add_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
-        Self::forget(&self.playlists, playlist_id).await;
+        Self::forget(&self.caches.playlists, playlist_id).await;
         self.inner.add_video_playlist(playlist_id).await
     }
 
     async fn remove_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
-        Self::forget(&self.playlists, playlist_id).await;
+        Self::forget(&self.caches.playlists, playlist_id).await;
         self.inner.remove_video_playlist(playlist_id).await
     }
 
