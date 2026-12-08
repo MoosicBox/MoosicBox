@@ -13076,10 +13076,10 @@ mod test {
                 container.children[1].calculated_y,
                 Some(15.0 + 43.0 + 15.0)
             );
-            // It's still sized for when it shows
+            // It's still sized for when it shows: three rows and two gaps
             pretty_assertions::assert_eq!(
                 size.children[1].calculated_preferred_height,
-                Some(20.0 * 3.0 + 3.0 * 2.0)
+                Some(66.0)
             );
         }
 
