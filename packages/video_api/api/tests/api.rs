@@ -127,7 +127,10 @@ async fn gets_a_video_by_id() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["videoId"], "v1");
     assert_eq!(body["title"], "Video v1");
-    assert_eq!(body["channel"], json!({"id": "UC1", "name": "Channel UC1"}));
+    assert_eq!(
+        body["channel"],
+        json!({"id": "UC1", "name": "Channel UC1", "thumbnails": []})
+    );
     assert_eq!(body["apiSource"], "VideoApiApiSource");
 }
 
@@ -172,17 +175,73 @@ async fn an_unknown_source_is_a_bad_request() {
 }
 
 #[actix_web::test]
-async fn lists_the_videos_with_some_ids() {
-    register("video-api-api-video-ids", true);
+async fn looks_the_videos_with_some_ids_up_at_once_in_order() {
+    // A source without a library answers a batch lookup too.
+    register("video-api-api-video-ids", false);
 
     let (status, body) = get(
         "video-api-api-video-ids",
-        &format!("/video-api/videos?videoIds=v3,v1&apiSource={}", source()),
+        &format!(
+            "/video-api/videos?videoIds=v3,missing,v1&apiSource={}",
+            source()
+        ),
     )
     .await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(titles(&body), vec!["Video v1", "Video v3"]);
+    assert_eq!(titles(&body), vec!["Video v3", "Video v1"]);
+    assert_eq!(body["total"], 2);
+
+    let (status, body) = get(
+        "video-api-api-video-ids",
+        &format!(
+            "/video-api/videos?videoIds=v1,v2,v3&offset=1&limit=1&apiSource={}",
+            source()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(titles(&body), vec!["Video v2"]);
+
+    let (status, body) = get(
+        "video-api-api-video-ids",
+        &format!("/video-api/videos?videoIds=&apiSource={}", source()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(titles(&body), Vec::<String>::new());
+}
+
+#[actix_web::test]
+async fn gets_a_videos_page() {
+    register("video-api-api-video-page", false);
+
+    let (status, body) = get(
+        "video-api-api-video-page",
+        &format!("/video-api/video/page?videoId=v2&apiSource={}", source()),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["video"]["videoId"], "v2");
+    assert_eq!(body["video"]["title"], "Video v2");
+    // The fake source has no watch page: the video alone.
+    assert_eq!(body["related"], json!([]));
+    assert_eq!(body["channelSubscriberCount"], Value::Null);
+
+    let (status, _) = get(
+        "video-api-api-video-page",
+        &format!("/video-api/video/page?videoId=nope&apiSource={}", source()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = get(
+        "video-api-api-video-page",
+        "/video-api/video/page?videoId=v1&apiSource=Nowhere",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[actix_web::test]

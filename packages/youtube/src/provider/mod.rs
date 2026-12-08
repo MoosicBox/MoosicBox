@@ -35,7 +35,7 @@ use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::{Error, VideoApi};
 use moosicbox_video_models::{
-    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPlaylist,
+    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPage, VideoPlaylist,
 };
 use moosicbox_youtube_models::{
     auth::CookieSource,
@@ -71,39 +71,82 @@ pub const DEFAULT_PAGE_SIZE: u32 = 50;
 /// Where `YouTube` keeps video thumbnails (`{base}/vi/{id}/{name}.jpg`).
 pub const DEFAULT_THUMBNAIL_URL: &str = "https://i.ytimg.com";
 
-/// How many channels' and playlists' artwork a provider remembers (see
-/// [`KnownArtwork`]) before it starts over.
-const MAX_KNOWN_ARTWORK: usize = 10_000;
+/// How many items a provider remembers of each kind (see [`Known`]) before
+/// it starts over.
+const MAX_KNOWN: usize = 10_000;
+
+/// What a provider remembers of what it has listed, found, or looked up, by
+/// key.
+///
+/// It is bounded by [`MAX_KNOWN`]: past it, it starts over (a forgotten
+/// item is looked up again).
+#[derive(Debug)]
+struct Known<K, V>(Mutex<BTreeMap<K, V>>);
+
+impl<K, V> Default for Known<K, V> {
+    fn default() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+}
+
+impl<K: Ord, V: Clone> Known<K, V> {
+    /// Remembers `value` for `key`.
+    fn remember(&self, key: K, value: V) {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.len() >= MAX_KNOWN && !known.contains_key(&key) {
+            known.clear();
+        }
+        known.insert(key, value);
+    }
+
+    /// What is remembered for `key`.
+    fn get(&self, key: &K) -> Option<V> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+}
+
+/// The videos a provider has listed or found (search results, a channel's
+/// or playlist's videos, related videos), by `YouTube` id, so a batch
+/// lookup of them ([`VideoApi::lookup_videos`]) needs no request.
+#[derive(Debug, Default)]
+struct KnownVideos(Known<String, Video>);
+
+impl KnownVideos {
+    /// Remembers `videos`.
+    fn remember<'a>(&self, videos: impl IntoIterator<Item = &'a Video>) {
+        for video in videos {
+            if let Some(id) = youtube_id(&video.id) {
+                self.0.remember(id.to_string(), video.clone());
+            }
+        }
+    }
+
+    /// The video `id`, when it is remembered.
+    fn get(&self, id: &Id) -> Option<Video> {
+        self.0.get(&youtube_id(id)?.to_string())
+    }
+}
 
 /// The artwork of the channels and playlists a provider has listed, found,
 /// or looked up, so serving it never looks the item up again.
-///
-/// It is bounded by [`MAX_KNOWN_ARTWORK`]: past it, it starts over (a
-/// forgotten item's artwork is looked up again).
 #[derive(Debug, Default)]
-struct KnownArtwork(Mutex<BTreeMap<(VideoArtworkKind, String), Vec<Thumbnail>>>);
+struct KnownArtwork(Known<(VideoArtworkKind, String), Vec<Thumbnail>>);
 
 impl KnownArtwork {
     /// Remembers that the `kind` item `id` has `thumbnails`.
     fn remember(&self, kind: VideoArtworkKind, id: &Id, thumbnails: &[Thumbnail]) {
-        let Some(id) = youtube_id(id) else {
-            return;
-        };
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if known.len() >= MAX_KNOWN_ARTWORK && !known.contains_key(&(kind, id.to_string())) {
-            known.clear();
+        if let Some(id) = youtube_id(id) {
+            self.0.remember((kind, id.to_string()), thumbnails.to_vec());
         }
-        known.insert((kind, id.to_string()), thumbnails.to_vec());
     }
 
     /// The artwork of the `kind` item `id`, when it is remembered.
     fn get(&self, kind: VideoArtworkKind, id: &Id) -> Option<Vec<Thumbnail>> {
-        let id = youtube_id(id)?;
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(kind, id.to_string()))
-            .cloned()
+        self.0.get(&(kind, youtube_id(id)?.to_string()))
     }
 
     /// Remembers the artwork of `channels`.
@@ -291,6 +334,7 @@ impl YoutubeVideoApiBuilder {
                     .thumbnail_url
                     .unwrap_or_else(|| DEFAULT_THUMBNAIL_URL.to_string()),
                 known_artwork: KnownArtwork::default(),
+                known_videos: KnownVideos::default(),
             }),
         })
     }
@@ -312,6 +356,8 @@ pub(crate) struct Inner {
     /// The artwork of the channels and playlists listed, found, or looked
     /// up so far.
     known_artwork: KnownArtwork,
+    /// The videos listed or found so far.
+    known_videos: KnownVideos,
 }
 
 /// `YouTube` as a `VideoApi` source (source `Youtube`). Cheap to clone:
@@ -659,22 +705,68 @@ impl VideoApi for YoutubeVideoApi {
         }
     }
 
+    /// The videos this provider has listed or found are answered as they
+    /// were listed; the rest are looked up (`player`), all at once.
+    async fn lookup_videos(&self, video_ids: &[Id]) -> Result<Vec<Video>, Error> {
+        let lookups = video_ids.iter().map(|id| async move {
+            match self.inner.known_videos.get(id) {
+                Some(video) => Ok(Some(video)),
+                None => self.video(id).await,
+            }
+        });
+        switchy_async::future::join_all(lookups)
+            .await
+            .into_iter()
+            .filter_map(Result::transpose)
+            .collect()
+    }
+
+    /// The watch page (`next`) and the video's metadata (`player`), asked
+    /// for at once: the watch page has the chapters, likes, channel, and
+    /// related videos, the metadata the duration, thumbnails, exact publish
+    /// time, tags, and category (see [`convert::video_page`]). Without the
+    /// metadata the watch page alone is the page.
+    async fn video_page(&self, video_id: &Id) -> Result<Option<VideoPage>, Error> {
+        let Some(id) = youtube_id(video_id).filter(|id| is_video_id(id)) else {
+            return Ok(None);
+        };
+        let (watch, player) = switchy_async::futures::future::join(
+            self.inner.client.watch(id, None),
+            self.inner.client.player(id),
+        )
+        .await;
+        let details = match player {
+            Ok(response) => match (response.playability, response.details) {
+                (Playability::Unavailable { .. }, None) => return Ok(None),
+                (_, details) => details,
+            },
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => {
+                log::warn!("video_page: YouTube video {id}'s metadata failed: {e}");
+                None
+            }
+        };
+        let page = match watch {
+            Ok(watch) => convert::video_page(&watch, details.as_ref()),
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(innertube_error(e)),
+        };
+        self.inner
+            .known_videos
+            .remember(std::iter::once(&page.video).chain(&page.related));
+        Ok(Some(page))
+    }
+
     async fn videos(
         &self,
         video_ids: Option<&[Id]>,
         offset: Option<u32>,
         limit: Option<u32>,
     ) -> PagingResult<Video, Error> {
-        let Some(video_ids) = video_ids else {
-            return library::videos(self, offset, limit).await;
-        };
-        let mut videos = Vec::with_capacity(video_ids.len());
-        for id in video_ids {
-            if let Some(video) = self.video(id).await? {
-                videos.push(video);
-            }
+        match video_ids {
+            Some(video_ids) => Ok(page_of(self.lookup_videos(video_ids).await?, offset, limit)),
+            None => library::videos(self, offset, limit).await,
         }
-        Ok(page_of(videos, offset, limit))
     }
 
     async fn add_video(&self, video_id: &Id) -> Result<(), Error> {
@@ -748,14 +840,16 @@ impl VideoApi for YoutubeVideoApi {
             return Ok(page_of(vec![], offset, limit));
         };
         let (offset, limit) = window(offset, limit);
-        Ok(self
+        let videos = self
             .inner
             .client
             .channel_videos_paged(id, offset, limit)
             .await
             .map_err(innertube_error)?
             .map(|video| convert::video(&video))
-            .map_err(innertube_error))
+            .map_err(innertube_error);
+        self.inner.known_videos.remember(videos.items());
+        Ok(videos)
     }
 
     async fn channel_playlists(
@@ -859,14 +953,16 @@ impl VideoApi for YoutubeVideoApi {
             return Ok(page_of(vec![], offset, limit));
         };
         let (offset, limit) = window(offset, limit);
-        Ok(self
+        let videos = self
             .inner
             .client
             .playlist_videos_paged(id, offset, limit)
             .await
             .map_err(innertube_error)?
             .map(|video| convert::video(&video))
-            .map_err(innertube_error))
+            .map_err(innertube_error);
+        self.inner.known_videos.remember(videos.items());
+        Ok(videos)
     }
 
     async fn add_video_playlist(&self, playlist_id: &Id) -> Result<(), Error> {
@@ -1004,7 +1100,9 @@ impl VideoApi for YoutubeVideoApi {
             .into_iter()
             .map(|item| match item {
                 SearchItem::Video(video) => {
-                    ApiGlobalSearchResult::Video(convert::video(&video).into())
+                    let video = convert::video(&video);
+                    self.inner.known_videos.remember([&video]);
+                    ApiGlobalSearchResult::Video(video.into())
                 }
                 SearchItem::Channel(channel) => {
                     let channel = convert::channel(&channel);

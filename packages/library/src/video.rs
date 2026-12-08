@@ -21,6 +21,8 @@
 //! ([`db::set_video_file`]), whose source becomes local, and the library plays the file
 //! from then on.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_music_api_models::{
@@ -728,6 +730,24 @@ impl VideoApi for LibraryVideoApi {
         Ok(db::get_video(&self.db, id)
             .await
             .map_err(LibraryVideoError::from)?)
+    }
+
+    /// One query for every id, answered in the ids' order.
+    async fn lookup_videos(
+        &self,
+        video_ids: &[Id],
+    ) -> Result<Vec<Video>, moosicbox_video_api::Error> {
+        let ids = video_ids.iter().filter_map(library_id).collect::<Vec<_>>();
+        let found = db::get_videos_by_ids(&self.db, &ids)
+            .await
+            .map_err(LibraryVideoError::from)?
+            .into_iter()
+            .filter_map(|video| Some((library_id(&video.id)?, video)))
+            .collect::<BTreeMap<_, _>>();
+        Ok(video_ids
+            .iter()
+            .filter_map(|id| found.get(&library_id(id)?).cloned())
+            .collect())
     }
 
     async fn videos(

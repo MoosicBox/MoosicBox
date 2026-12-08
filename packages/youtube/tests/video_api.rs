@@ -11,8 +11,8 @@ mod common;
 use std::{collections::BTreeMap, time::Duration};
 
 use common::{
-    CHANNEL, LIVE, MISSING_VIDEO, NOT_YET_AVAILABLE, NOT_YET_AVAILABLE_FOR, PLAYLIST,
-    SIGNED_IN_JAR, Setup, VIDEO, extraction, innertube, token_of,
+    CHANNEL, CHAPTERS_VIDEO, LIVE, MISSING_VIDEO, NOT_YET_AVAILABLE, NOT_YET_AVAILABLE_FOR,
+    PLAYLIST, SIGNED_IN_JAR, Setup, VIDEO, extraction, innertube, token_of,
 };
 use moosicbox_library::video::{self as library, LibraryVideoApi};
 use moosicbox_media_models::{
@@ -96,6 +96,163 @@ async fn videos_come_from_the_player_endpoint() {
         .unwrap();
     assert_eq!(page.total(), Some(1));
     assert_eq!(page.items(), [expected]);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_videos_page_is_its_watch_page_and_metadata_asked_for_at_once() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    let page = api.video_page(&sid(VIDEO)).await.unwrap().unwrap();
+    let expected = convert::video_page(
+        &parse::watch(&innertube("next")).unwrap(),
+        parse::player(&innertube("player"), "US")
+            .unwrap()
+            .details
+            .as_ref(),
+    );
+    // Related videos' publish dates count from now: compare without them.
+    let undated = |mut page: moosicbox_video_models::VideoPage| {
+        for video in std::iter::once(&mut page.video).chain(&mut page.related) {
+            video.published_at = video.published_at.map(|_| Default::default());
+        }
+        page
+    };
+    assert_eq!(undated(page.clone()), undated(expected));
+    assert_eq!(page.video.title, "Caminandes 3: Llamigos");
+    assert!((page.video.duration - 150.0).abs() < f64::EPSILON);
+    assert_eq!(page.video.like_count, Some(13_345));
+    assert_eq!(page.channel_subscriber_count, Some(1_260_000));
+    assert!(!page.video.channel.as_ref().unwrap().thumbnails.is_empty());
+    assert_eq!(page.related.len(), 6);
+    let mut calls = setup.innertube.calls();
+    calls.sort();
+    assert_eq!(calls, [format!("next:{VIDEO}"), format!("player:{VIDEO}")]);
+
+    // Its related videos are known now: looking them up asks nothing.
+    setup.innertube.clear();
+    let related = page
+        .related
+        .iter()
+        .map(|video| video.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(api.lookup_videos(&related).await.unwrap(), page.related);
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_videos_page_has_its_chapters() {
+    let setup = Setup::new().await;
+    let page = setup
+        .api
+        .video_page(&sid(CHAPTERS_VIDEO))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        page.video.title,
+        "Blender 4.0 New Features Official Overview"
+    );
+    assert!((page.video.duration - 690.0).abs() < f64::EPSILON);
+    assert_eq!(
+        page.video
+            .chapters
+            .iter()
+            .map(|chapter| (chapter.title.as_str(), chapter.start))
+            .collect::<Vec<_>>(),
+        [
+            ("Intro", 0.0),
+            ("User Interface", 11.0),
+            ("Modeling", 141.0),
+            ("Geometry Nodes", 195.0),
+            ("Rigging & Animation", 304.0),
+            ("Shading", 439.0),
+            ("Rendering", 522.0),
+            ("Video & Compositing", 628.0),
+        ]
+    );
+    assert_eq!(
+        page.video.chapter_at(200.0).unwrap().title,
+        "Geometry Nodes"
+    );
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_missing_videos_page_is_none_and_a_failed_one_an_error() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+    assert_eq!(api.video_page(&sid(MISSING_VIDEO)).await.unwrap(), None);
+    setup.innertube.clear();
+    assert_eq!(api.video_page(&sid("not-an-id")).await.unwrap(), None);
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
+
+    // Without the metadata, the watch page alone is the page.
+    setup
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("player".into(), 500);
+    let page = api.video_page(&sid(VIDEO)).await.unwrap().unwrap();
+    assert_eq!(page.video.title, "Caminandes 3: Llamigos");
+    assert!(page.video.duration.abs() < f64::EPSILON);
+    assert_eq!(page.related.len(), 6);
+
+    // Without the watch page, it fails.
+    setup
+        .innertube
+        .failing
+        .lock()
+        .unwrap()
+        .insert("next".into(), 500);
+    assert!(matches!(
+        api.video_page(&sid(VIDEO)).await,
+        Err(Error::Other(_))
+    ));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_batch_lookup_asks_only_for_videos_not_listed_yet() {
+    let setup = Setup::new().await;
+    let api = &setup.api;
+
+    let results = api.search("blender open movie", None, None).await.unwrap();
+    let listed = results
+        .results
+        .iter()
+        .filter_map(|result| match result {
+            ApiGlobalSearchResult::Video(video) => Some(video.video_id.clone()),
+            _ => None,
+        })
+        .take(3)
+        .collect::<Vec<_>>();
+    assert_eq!(listed.len(), 3);
+
+    setup.innertube.clear();
+    let ids = [
+        listed[0].clone(),
+        sid(VIDEO),
+        listed[1].clone(),
+        sid(MISSING_VIDEO),
+        listed[2].clone(),
+    ];
+    let videos = api.lookup_videos(&ids).await.unwrap();
+    assert_eq!(
+        videos.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
+        [
+            listed[0].clone(),
+            sid(VIDEO),
+            listed[1].clone(),
+            listed[2].clone()
+        ]
+    );
+    // One `player` request for each video the search didn't list.
+    let mut calls = setup.innertube.calls();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [format!("player:{MISSING_VIDEO}"), format!("player:{VIDEO}")]
+    );
 }
 
 #[test_log::test(switchy_async::test)]

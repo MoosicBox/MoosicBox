@@ -9,8 +9,8 @@
 //! Every endpoint names its source with `apiSource` and asks that source's
 //! `VideoApi` (from the profile's `MediaApis`), whatever the source is:
 //!
-//! * `GET /video`, `GET /videos`, `POST /video`, `DELETE /video`,
-//!   `GET /video/stream-format`
+//! * `GET /video`, `GET /video/page`, `GET /videos`, `POST /video`,
+//!   `DELETE /video`, `GET /video/stream-format`
 //! * `GET /channel`, `GET /channels`, `POST /channel`, `DELETE /channel`,
 //!   `GET /channel/videos`, `GET /channel/playlists`
 //! * `GET /playlist`, `GET /playlists`, `POST /playlist`, `DELETE /playlist`,
@@ -18,6 +18,7 @@
 //!
 //! The plural listings and the `POST`/`DELETE` endpoints are the user's
 //! library on that source; a source that doesn't keep one answers 400.
+//! `GET /videos` with `videoIds` is a batch lookup any source answers.
 
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ use moosicbox_paging::Page;
 use moosicbox_video_api::VideoApi;
 use moosicbox_video_models::{
     VideoOrId,
-    api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
+    api::{ApiChannel, ApiVideo, ApiVideoPage, ApiVideoPlaylist},
 };
 use serde::Deserialize;
 
@@ -51,6 +52,7 @@ pub fn bind_services<
 ) -> Scope<T> {
     scope
         .service(video_endpoint)
+        .service(video_page_endpoint)
         .service(video_stream_format_endpoint)
         .service(videos_endpoint)
         .service(add_video_endpoint)
@@ -75,6 +77,7 @@ pub fn bind_services<
     tags((name = "VideoApi")),
     paths(
         video_endpoint,
+        video_page_endpoint,
         video_stream_format_endpoint,
         videos_endpoint,
         add_video_endpoint,
@@ -91,7 +94,7 @@ pub fn bind_services<
         remove_playlist_endpoint,
         playlist_videos_endpoint,
     ),
-    components(schemas(ApiVideo, ApiChannel, ApiVideoPlaylist, StreamFormat))
+    components(schemas(ApiVideo, ApiVideoPage, ApiChannel, ApiVideoPlaylist, StreamFormat))
 )]
 pub struct Api;
 
@@ -270,6 +273,45 @@ pub async fn video_endpoint(
     feature = "openapi", utoipa::path(
         tags = ["VideoApi"],
         get,
+        path = "/video/page",
+        description = "Get what a video's page shows: the video in full with its chapters, its \
+            channel's subscriber count, and related videos",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("videoId" = String, Query, description = "The video's id"),
+            ("apiSource" = String, Query, description = "The video's source"),
+        ),
+        responses((status = 200, description = "The video's page", body = ApiVideoPage))
+    )
+)]
+#[route("/video/page", method = "GET")]
+/// Gets what a video's page shows: the video in full (with its chapters),
+/// its channel's subscriber count, and related videos.
+///
+/// # Errors
+///
+/// * 404 if the source has no video API or no such video
+/// * 400 if the id is invalid for the source
+/// * 401 if the source needs signing in
+/// * 500 if the source fails
+pub async fn video_page_endpoint(
+    query: web::Query<VideoQuery>,
+    media_apis: MediaApis,
+) -> Result<Json<ApiVideoPage>> {
+    let (source, api) = video_api(&media_apis, &query.api_source)?;
+    let id = parse_id(&query.video_id, &source, "videoId")?;
+
+    api.video_page(&id)
+        .await
+        .map_err(error)?
+        .map(|page| Json(page.into()))
+        .ok_or_else(|| ErrorNotFound(format!("Video '{id}' not found")))
+}
+
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["VideoApi"],
+        get,
         path = "/video/stream-format",
         description = "Get the format of the stream a video plays from: its source's best audio, \
             as the video is played when no quality is asked for",
@@ -315,7 +357,8 @@ pub async fn video_stream_format_endpoint(
         tags = ["VideoApi"],
         get,
         path = "/videos",
-        description = "Get the videos in a source's library, or the videos with some ids",
+        description = "Get the videos in a source's library, or look the videos with some ids up \
+            at once (in that order, leaving out ids the source doesn't have)",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("apiSource" = String, Query, description = "The source"),
@@ -327,12 +370,16 @@ pub async fn video_stream_format_endpoint(
     )
 )]
 #[route("/videos", method = "GET")]
-/// Lists the videos in a source's library, or the videos with `videoIds`.
+/// Lists the videos in a source's library or, with `videoIds`, looks those
+/// videos up at once (any source answers that; see
+/// `VideoApi::lookup_videos`): the ones it has, in that order, `offset` and
+/// `limit` (every one by default) at a time.
 ///
 /// # Errors
 ///
 /// * 404 if the source has no video API
-/// * 400 if the source keeps no library, or an id is invalid
+/// * 400 if the source keeps no library (without `videoIds`), or an id is
+///   invalid
 /// * 401 if the source needs signing in
 /// * 500 if the source fails
 pub async fn videos_endpoint(
@@ -340,26 +387,38 @@ pub async fn videos_endpoint(
     media_apis: MediaApis,
 ) -> Result<Json<Page<ApiVideo>>> {
     let (source, api) = video_api(&media_apis, &query.api_source)?;
-    let ids = query
-        .video_ids
-        .as_deref()
-        .map(|ids| {
-            ids.split(',')
-                .map(|id| parse_id(id, &source, "videoIds"))
-                .collect::<Result<Vec<_>>>()
-        })
-        .transpose()?;
+    let Some(ids) = query.video_ids.as_deref() else {
+        let videos = api
+            .videos(
+                None,
+                Some(query.offset.unwrap_or(0)),
+                Some(query.limit.unwrap_or(DEFAULT_LIMIT)),
+            )
+            .await
+            .map_err(error)?;
+        return Ok(page(videos, ApiVideo::from));
+    };
+    let ids = ids
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(|id| parse_id(id, &source, "videoIds"))
+        .collect::<Result<Vec<_>>>()?;
 
-    let videos = api
-        .videos(
-            ids.as_deref(),
-            Some(query.offset.unwrap_or(0)),
-            Some(query.limit.unwrap_or(DEFAULT_LIMIT)),
-        )
-        .await
-        .map_err(error)?;
-
-    Ok(page(videos, ApiVideo::from))
+    let videos = api.lookup_videos(&ids).await.map_err(error)?;
+    let total = u32::try_from(videos.len()).unwrap_or(u32::MAX);
+    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.unwrap_or(total);
+    Ok(Json(Page::WithTotal {
+        items: videos
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .map(ApiVideo::from)
+            .collect(),
+        offset,
+        limit,
+        total,
+    }))
 }
 
 #[cfg_attr(

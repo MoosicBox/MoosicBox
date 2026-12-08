@@ -26,7 +26,7 @@ use moosicbox_music_api_models::{
 use moosicbox_music_models::{ApiSource, PlaybackQuality, id::Id};
 use moosicbox_paging::{PagingResponse, PagingResult};
 use moosicbox_video_models::{
-    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPlaylist,
+    Channel, Thumbnail, Video, VideoArtworkKind, VideoOrId, VideoPage, VideoPlaylist,
     api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
 };
 use switchy_async::sync::{Mutex, RwLock};
@@ -72,6 +72,40 @@ pub trait VideoApi: Send + Sync {
     ///
     /// * If the video could not be retrieved
     async fn video(&self, video_id: &Id) -> Result<Option<Video>, Error>;
+
+    /// Retrieves several videos by ID at once: the ones of `video_ids` the
+    /// source has, in that order (an id it doesn't have is left out).
+    ///
+    /// This is the batch lookup the play and queue actions use. By default
+    /// each is looked up with [`Self::video`], all at once; a source that
+    /// can answer several in one request, or already knows them, overrides
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// * If a video could not be retrieved
+    async fn lookup_videos(&self, video_ids: &[Id]) -> Result<Vec<Video>, Error> {
+        switchy_async::future::join_all(video_ids.iter().map(|id| self.video(id)))
+            .await
+            .into_iter()
+            .filter_map(Result::transpose)
+            .collect()
+    }
+
+    /// Retrieves what a video's page shows: the video in full (with its
+    /// chapters), its channel's subscriber count, and related videos.
+    /// `None` when there's no such video.
+    ///
+    /// By default it is the video alone ([`VideoPage::of`]: its chapters, or
+    /// the ones its description lists, and no related videos); a source that
+    /// has a watch page of its own overrides it.
+    ///
+    /// # Errors
+    ///
+    /// * If the video could not be retrieved
+    async fn video_page(&self, video_id: &Id) -> Result<Option<VideoPage>, Error> {
+        Ok(self.video(video_id).await?.map(VideoPage::of))
+    }
 
     /// Retrieves the videos the user keeps, or the ones with `video_ids`.
     ///
@@ -576,6 +610,53 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
 
     async fn video(&self, video_id: &Id) -> Result<Option<Video>, Error> {
         Self::cached(&self.videos, video_id, || self.inner.video(video_id)).await
+    }
+
+    async fn lookup_videos(&self, video_ids: &[Id]) -> Result<Vec<Video>, Error> {
+        let missing = {
+            let cache = self.videos.read().await;
+            video_ids
+                .iter()
+                .filter(|id| !cache.contains_key(id))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if !missing.is_empty() {
+            let found = self.inner.lookup_videos(&missing).await?;
+            let mut cache = self.videos.write().await;
+            for id in &missing {
+                cache.insert(id.clone(), None);
+            }
+            for video in found {
+                cache.insert(video.id.clone(), Some(video));
+            }
+        }
+        let cache = self.videos.read().await;
+        Ok(video_ids
+            .iter()
+            .filter_map(|id| cache.get(id).cloned().flatten())
+            .collect())
+    }
+
+    /// Not cached (related videos and counts change), but the video and its
+    /// related videos are remembered like a listing's.
+    async fn video_page(&self, video_id: &Id) -> Result<Option<VideoPage>, Error> {
+        let page = self.inner.video_page(video_id).await?;
+        let mut cache = self.videos.write().await;
+        match &page {
+            Some(page) => {
+                cache.insert(video_id.clone(), Some(page.video.clone()));
+                for related in &page.related {
+                    cache
+                        .entry(related.id.clone())
+                        .or_insert_with(|| Some(related.clone()));
+                }
+            }
+            None => {
+                cache.insert(video_id.clone(), None);
+            }
+        }
+        Ok(page)
     }
 
     async fn videos(

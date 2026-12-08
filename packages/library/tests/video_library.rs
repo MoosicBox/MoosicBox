@@ -944,6 +944,33 @@ async fn the_library_api_pages_by_library_id_and_has_no_streams_on(db: LibraryDa
         vec!["One"]
     );
 
+    // A batch lookup answers in the ids' order (a library id as a number or
+    // a string), leaving out the ones the library lacks.
+    let all = library
+        .videos(None, None, None)
+        .await
+        .unwrap()
+        .page
+        .into_items();
+    let (first, last) = (all[3].id.clone(), all[0].id.clone());
+    let looked_up = library
+        .lookup_videos(&[
+            first.clone(),
+            sid("v1"),
+            Id::Number(999),
+            sid(&last.to_string()),
+            first,
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        looked_up
+            .iter()
+            .map(|x| x.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["One", "Four", "One"]
+    );
+
     // Ids that aren't library ids find nothing.
     assert_eq!(library.video(&sid("v1")).await.unwrap(), None);
     assert_eq!(library.channel(&sid("UC1")).await.unwrap(), None);

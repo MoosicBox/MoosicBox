@@ -49,6 +49,9 @@ pub const MISSING_VIDEO: &str = "AAAAAAAAAAA";
 pub const NOT_YET_AVAILABLE: &str = "dQw4w9WgXcQ";
 /// How long [`NOT_YET_AVAILABLE`]'s URLs don't work after an extraction.
 pub const NOT_YET_AVAILABLE_FOR: Duration = Duration::from_millis(300);
+/// Blender 4.0 New Features: the `next_chapters` fixture's video, which has
+/// chapters.
+pub const CHAPTERS_VIDEO: &str = "LcQkk7NbOoY";
 /// Blender's channel: the channel fixtures'.
 pub const CHANNEL: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
 /// The playlist fixture's playlist.
@@ -164,6 +167,15 @@ pub fn playlist_lockup(id: &str) -> Value {
         .unwrap()
         .replace(&original, id);
     serde_json::from_str(&text).unwrap()
+}
+
+/// The `player` fixture's answer as if it were for the video `id`,
+/// `length_secs` long.
+pub fn player_of(id: &str, length_secs: u64) -> Value {
+    let mut player = innertube("player");
+    player["videoDetails"]["videoId"] = json!(id);
+    player["videoDetails"]["lengthSeconds"] = json!(length_secs.to_string());
+    player
 }
 
 /// A `player` answer for a video that doesn't exist.
@@ -312,9 +324,13 @@ impl FakeInnerTube {
             // The fixtures stop after one continuation: later pages are
             // empty, which ends the list.
             ("search" | "browse", Some(_)) => ok(json!({})),
-            ("next", None) => fixture("next"),
+            ("next", None) => match body["videoId"].as_str().unwrap() {
+                CHAPTERS_VIDEO => fixture("next_chapters"),
+                _ => fixture("next"),
+            },
             ("player", None) => match body["videoId"].as_str().unwrap() {
                 VIDEO => fixture("player"),
+                CHAPTERS_VIDEO => ok(player_of(CHAPTERS_VIDEO, 690)),
                 _ => ok(missing_player()),
             },
             ("guide", None) => fixture("guide_anonymous"),

@@ -796,3 +796,135 @@ async fn artwork_the_cache_lacks_is_asked_for_once() {
         .unwrap();
     assert_eq!(artwork_calls.load(Ordering::SeqCst), 3);
 }
+
+#[test_log::test(switchy_async::test)]
+async fn a_batch_lookup_finds_each_video_in_order_and_leaves_out_missing_ones() {
+    let fake = FakeVideoApi::default();
+    let calls = fake.video_calls.clone();
+    let videos = fake
+        .lookup_videos(&[id("v2"), id("missing"), id("v1")])
+        .await
+        .unwrap();
+    assert_eq!(videos, vec![video("v2"), video("v1")]);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(fake.lookup_videos(&[]).await.unwrap(), vec![]);
+}
+
+/// A video API whose video lookups fail.
+struct FailingVideoApi;
+
+#[async_trait]
+impl VideoApi for FailingVideoApi {
+    fn source(&self) -> &ApiSource {
+        static SOURCE: std::sync::LazyLock<ApiSource> = std::sync::LazyLock::new(source);
+        &SOURCE
+    }
+
+    async fn video(&self, _video_id: &Id) -> Result<Option<Video>, Error> {
+        Err(Error::Other("the source is down".into()))
+    }
+
+    async fn channel(&self, _channel_id: &Id) -> Result<Option<Channel>, Error> {
+        Ok(None)
+    }
+
+    async fn channel_videos(
+        &self,
+        _channel_id: &Id,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+    ) -> PagingResult<Video, Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn video_playlist(&self, _playlist_id: &Id) -> Result<Option<VideoPlaylist>, Error> {
+        Ok(None)
+    }
+
+    async fn video_playlist_items(
+        &self,
+        _playlist_id: &Id,
+        _offset: Option<u32>,
+        _limit: Option<u32>,
+    ) -> PagingResult<Video, Error> {
+        Ok(PagingResponse::empty())
+    }
+
+    async fn video_source(
+        &self,
+        _video: VideoOrId,
+        _quality: MediaQualityRequest,
+    ) -> Result<Option<MediaStreamSource>, Error> {
+        Ok(None)
+    }
+
+    async fn video_size(
+        &self,
+        _video: VideoOrId,
+        _source: &MediaStreamSource,
+        _quality: PlaybackQuality,
+    ) -> Result<Option<u64>, Error> {
+        Ok(None)
+    }
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_failed_lookup_fails_the_batch_and_the_page() {
+    let error = FailingVideoApi
+        .lookup_videos(&[id("v1"), id("v2")])
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the source is down");
+    assert!(FailingVideoApi.video_page(&id("v1")).await.is_err());
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_cached_batch_lookup_asks_the_source_only_for_what_it_lacks() {
+    let fake = FakeVideoApi::default();
+    let calls = fake.video_calls.clone();
+    let api = CachedVideoApi::new(fake);
+
+    // v1 is known from a lookup; missing is known not to exist.
+    api.video(&id("v1")).await.unwrap();
+    api.video(&id("missing")).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    let videos = api
+        .lookup_videos(&[id("v2"), id("missing"), id("v1")])
+        .await
+        .unwrap();
+    assert_eq!(videos, vec![video("v2"), video("v1")]);
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "only v2 was looked up");
+
+    // Everything is known now.
+    api.lookup_videos(&[id("v1"), id("v2")]).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_video_page_is_the_video_alone_by_default() {
+    let fake = FakeVideoApi::default();
+    let page = fake.video_page(&id("v1")).await.unwrap().unwrap();
+    assert_eq!(page.video, video("v1"));
+    assert_eq!(page.related, vec![]);
+    assert_eq!(page.channel_subscriber_count, None);
+    assert_eq!(fake.video_page(&id("missing")).await.unwrap(), None);
+}
+
+#[test_log::test(switchy_async::test)]
+async fn a_cached_video_page_is_asked_again_but_remembers_the_video() {
+    let fake = FakeVideoApi::default();
+    let calls = fake.video_calls.clone();
+    let api = CachedVideoApi::new(fake);
+
+    assert!(api.video_page(&id("v1")).await.unwrap().is_some());
+    assert!(api.video_page(&id("v1")).await.unwrap().is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "pages aren't cached");
+    // ...but the video it showed is.
+    assert_eq!(api.video(&id("v1")).await.unwrap(), Some(video("v1")));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    assert_eq!(api.video_page(&id("missing")).await.unwrap(), None);
+    assert_eq!(api.video(&id("missing")).await.unwrap(), None);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}

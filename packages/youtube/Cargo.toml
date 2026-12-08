@@ -196,6 +196,7 @@ video-api = [
     "dep:moosicbox_library",
     "dep:moosicbox_music_api_models",
     "dep:moosicbox_video_api",
+    "switchy_async/futures",
 ]
 # The yt-dlp stream extractor backend
 ytdlp = [
