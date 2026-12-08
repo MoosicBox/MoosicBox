@@ -3194,6 +3194,12 @@ harness's launcher: search "blender", YouTube tab.
 - The renderer's image entry budget fix (root cause 1) is in
   `hyperchad_renderer_egui`, outside the phase's file list.
 - Spec PNGs are stored in Git LFS (`.gitattributes`: `spec/**/*.png`).
+- Android (AGENTS.md): the debug APK built, installed and launched on the
+  `moosicbox-dev` emulator, connected to its bundled server, and its home
+  page rendered (screenshot looked at). The YouTube search couldn't be
+  reached there: at phone width the search button lays out at (0, 0)
+  (`android.sh ui`), a pre-existing layout problem outside this phase, so
+  the thumbnails were verified live on the desktop app instead (above).
 
 ## Phase 19: Metadata Fidelity, Cursor Cache, Fast Play 🔴 **NOT STARTED**
 
