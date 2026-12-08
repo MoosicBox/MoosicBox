@@ -3550,7 +3550,8 @@ async fn search_api_source(
         log::debug!("search_api_source: dropping {api_source} results for a superseded query");
         return Ok(());
     }
-    let markup = results_content(host, api_source, &results.results);
+    let downloads = crate::downloads::video_downloads(host).await;
+    let markup = results_content(host, api_source, &results.results, &downloads);
 
     let Some(renderer) = RENDERER.get() else {
         log::debug!("search_api_source: no renderer to show results");
@@ -3567,17 +3568,31 @@ async fn search_api_source(
 /// don't make one overlong URL.
 const VIDEO_DOWNLOAD_BATCH: usize = 50;
 
+/// What the server answers a download request with: the tasks it queued
+/// (none from a server too old to say).
+#[derive(serde::Deserialize)]
+struct QueuedDownloads {
+    #[serde(default)]
+    tasks: Vec<ApiDownloadTask>,
+}
+
 /// Handles downloading an album (`albumId`), a track (`trackId`), a video
-/// (`videoId`), or every video of a video playlist (`videoPlaylistId`).
+/// (`videoId`), every video of a video playlist (`videoPlaylistId`), or every
+/// video of a channel's tab (`channelId`, `tab` and `sort`).
+///
+/// It answers with a toast saying what's downloading (linking to the
+/// downloads), the videos' download controls showing them queued, and
+/// closes the dialog that confirmed downloading many.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not POST
 /// * [`RouteError::MissingQueryParam`] if required query parameters are missing
 /// * [`RouteError::MissingConnection`] if no server connection is configured
-/// * [`RouteError::RouteFailed`] if the API source is invalid or download fails
+/// * [`RouteError::RouteFailed`] if the API source, tab or sort is invalid, or
+///   the download fails
 /// * [`RouteError::Reqwest`] if the HTTP request to the server fails
-pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
+pub async fn download(req: RouteRequest) -> Result<Content, RouteError> {
     if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
     }
@@ -3594,9 +3609,8 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
     let album_id = req.query.get("albumId").map(String::as_str);
     let track_id = req.query.get("trackId").map(String::as_str);
     let video_id = req.query.get("videoId").map(String::as_str);
-    let video_playlist_id = req.query.get("videoPlaylistId");
-    if album_id.is_none() && track_id.is_none() && video_id.is_none() && video_playlist_id.is_none()
-    {
+    let many = crate::videos::DownloadAll::from_request(&req, &source)?;
+    if album_id.is_none() && track_id.is_none() && video_id.is_none() && many.is_none() {
         return Err(RouteError::MissingQueryParam("albumId"));
     }
 
@@ -3620,32 +3634,77 @@ pub async fn download(req: RouteRequest) -> Result<(), RouteError> {
             .query_param_opt("locationId", location_id.as_deref())
             .query_param("source", source.as_ref())
     };
+    let mut queued = vec![];
 
-    if let Some(playlist_id) = video_playlist_id {
-        let playlist_id = moosicbox_music_models::id::Id::try_from_str(playlist_id, &source)?;
-        let videos = crate::videos::fetch_video_playlist_videos(&source, &playlist_id).await?;
+    if let Some(many) = many {
+        let counted = many.take_video_ids().await?;
         // Comma-separated, never ranges: a video id may hold a `-`
-        for batch in videos.chunks(VIDEO_DOWNLOAD_BATCH) {
+        for batch in counted.ids.chunks(VIDEO_DOWNLOAD_BATCH) {
             let ids = batch
                 .iter()
-                .map(|video| video.video_id.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
-            server_ok(request().query_param("videoIds", &ids)).await?;
+            let answer: QueuedDownloads =
+                server_json(request().query_param("videoIds", &ids)).await?;
+            queued.extend(answer.tasks);
         }
     }
 
     if album_id.is_some() || track_id.is_some() || video_id.is_some() {
-        server_ok(
+        let answer: QueuedDownloads = server_json(
             request()
                 .query_param_opt("albumId", album_id)
                 .query_param_opt("trackId", track_id)
                 .query_param_opt("videoId", video_id),
         )
         .await?;
+        queued.extend(answer.tasks);
     }
 
-    Ok(())
+    let mut answer = moosicbox_app_native_ui::downloads::downloading_toast(&queued);
+    answer.extend(moosicbox_app_native_ui::dialog_slot());
+    answer.extend(crate::downloads::record_queued(&queued));
+    Ok(Content::builder().with_fragments(answer).build())
+}
+
+/// Handles asking to confirm downloading every video of a video playlist
+/// (`videoPlaylistId`) or of a channel's tab (`channelId`, `tab` and
+/// `sort`), saying how many; confirmed, it downloads them (see
+/// [`download`]). While the videos are counted, the dialog says so.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingQueryParam`] if `source`, or what to download, is
+///   missing
+/// * [`RouteError::RouteFailed`] if the API source, tab or sort is invalid,
+///   or the server returns an error response
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if an HTTP request to the server fails
+pub async fn confirm_download_route(req: RouteRequest) -> Result<Content, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let Some(source) = req.query.get("source") else {
+        return Err(RouteError::MissingQueryParam("source"));
+    };
+    let source = ApiSource::from_str(source).map_err(|e| RouteError::RouteFailed(e.into()))?;
+    let many = crate::videos::DownloadAll::from_request(&req, &source)?
+        .ok_or(RouteError::MissingQueryParam("videoPlaylistId"))?;
+
+    crate::downloads::render(moosicbox_app_native_ui::downloads::counting_dialog()).await;
+    let what = many.describe().await?;
+    let counted = many.video_ids().await?;
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::downloads::confirm_download_all(
+            &what,
+            counted.ids.len(),
+            counted.more,
+            &many.query(),
+        ))
+        .build())
 }
 
 /// Handles re-queueing a failed download task.

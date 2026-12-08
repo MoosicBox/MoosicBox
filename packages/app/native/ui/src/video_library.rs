@@ -1,5 +1,6 @@
 //! Adding videos, channels and video playlists from a video source to the
-//! library, and removing them again.
+//! library, removing them again, and the library's videos (Library →
+//! Videos), all of them or only the downloaded ones.
 //!
 //! A video source's items join the library by their id on the source (the
 //! server's `/video-api` `POST` and `DELETE` endpoints). A button adds or
@@ -11,9 +12,14 @@
 
 use hyperchad::template::{Containers, container};
 use moosicbox_music_models::{ApiSource, id::Id};
+use moosicbox_paging::Page;
+use moosicbox_video_models::api::ApiVideo;
 use strum::{AsRefStr, EnumString};
 
-use crate::albums::encode_query_value;
+use crate::{
+    DARK_BACKGROUND, albums::encode_query_value, downloads::VideoDownloads, media, page,
+    state::State, tab_link,
+};
 
 /// The URL of the route that adds an item to the library (`POST`) or
 /// removes it (`DELETE`).
@@ -121,6 +127,149 @@ pub fn video_library_button(
             }
         }
     }
+}
+
+/// The page of the videos the library keeps (Library → Videos); with
+/// `?downloaded=true`, only the downloaded ones ([`DOWNLOADED_VIDEOS_URL`]).
+pub const LIBRARY_VIDEOS_URL: &str = "/library-videos";
+
+/// The page of the library's downloaded videos.
+pub const DOWNLOADED_VIDEOS_URL: &str = "/library-videos?downloaded=true";
+
+/// The route that renders a page of the rows of the library's videos (see
+/// [`LibraryVideosFilter::page_url`]).
+pub const LIBRARY_VIDEOS_PAGE_URL: &str = "/library-videos/page";
+
+/// How many of the library's videos each page of its videos loads.
+pub const LIBRARY_VIDEOS_PAGE_SIZE: u32 = 30;
+
+/// DOM element ID of the list of the library's videos.
+pub const LIBRARY_VIDEOS_ID: &str = "library-videos";
+
+/// Which of the library's videos its page lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryVideosFilter {
+    /// Every video it keeps.
+    All,
+    /// The downloaded ones, which play from their files.
+    Downloaded,
+}
+
+impl LibraryVideosFilter {
+    /// The filter a `downloaded` query value asks for.
+    #[must_use]
+    pub fn from_query(downloaded: Option<&str>) -> Self {
+        if downloaded == Some("true") {
+            Self::Downloaded
+        } else {
+            Self::All
+        }
+    }
+
+    /// The URL of the route that renders the page of the videos it lists at
+    /// `offset`, of at most `limit` videos.
+    #[must_use]
+    pub fn page_url(self, offset: u32, limit: u32) -> String {
+        let downloaded = match self {
+            Self::All => "",
+            Self::Downloaded => "downloaded=true&",
+        };
+        format!("{LIBRARY_VIDEOS_PAGE_URL}?{downloaded}offset={offset}&limit={limit}")
+    }
+}
+
+/// Renders the page of the library's videos (`videos`' first page, listed
+/// as `filter` says): tabs for all of them and the downloaded ones, and a
+/// row for each, showing where its download is (from `downloads`).
+#[must_use]
+pub fn library_videos_page_content(
+    host: &str,
+    videos: &Page<ApiVideo>,
+    filter: LibraryVideosFilter,
+    downloads: &VideoDownloads,
+) -> Containers {
+    container! {
+        div padding-x=30 padding-y=15 background=(DARK_BACKGROUND) {
+            h1 { "Videos" }
+        }
+        div padding-x=30 padding-y=5 {
+            div direction=row gap=5 {
+                (tab_link(LIBRARY_VIDEOS_URL, "All", filter == LibraryVideosFilter::All))
+                (tab_link(DOWNLOADED_VIDEOS_URL, "Downloaded", filter == LibraryVideosFilter::Downloaded))
+            }
+            div
+                id=(LIBRARY_VIDEOS_ID)
+                background=#333
+                gap=10
+                padding=10
+                border-radius=10
+                border-top-left-radius=0
+            {
+                @if videos.is_empty() {
+                    div color=#aaa padding-y=10 {
+                        @match filter {
+                            LibraryVideosFilter::All => {
+                                "No videos yet. Add one to the library from its page or its menu."
+                            }
+                            LibraryVideosFilter::Downloaded => {
+                                "No downloaded videos yet. Download one with the download button on its row or its page."
+                            }
+                        }
+                    }
+                } @else {
+                    (library_video_rows(host, videos, filter, downloads))
+                }
+            }
+        }
+    }
+}
+
+/// Renders a page of the library's `videos` (listed as `filter` says): a
+/// row each (see [`media::video_row`]), and while there are more, a last
+/// row that loads the next page once revealed, replaced by its rows.
+#[must_use]
+pub fn library_video_rows(
+    host: &str,
+    videos: &Page<ApiVideo>,
+    filter: LibraryVideosFilter,
+    downloads: &VideoDownloads,
+) -> Containers {
+    let offset = videos.offset();
+    let next = offset.saturating_add(u32::try_from(videos.len()).unwrap_or(u32::MAX));
+    let more = videos.has_more() && !videos.is_empty() && next > offset;
+
+    container! {
+        @for video in videos.iter() {
+            (media::video_row(host, video, downloads))
+        }
+        @if more {
+            div
+                hx-get=(filter.page_url(next, videos.limit().clamp(1, LIBRARY_VIDEOS_PAGE_SIZE)))
+                hx-trigger="revealed"
+                hx-swap="this"
+                color=#888
+                padding=10
+            {
+                "…"
+            }
+        }
+    }
+}
+
+/// Renders the complete page of the library's videos within the
+/// application layout (see [`library_videos_page_content`]).
+#[must_use]
+pub fn library_videos(
+    state: &State,
+    host: &str,
+    videos: &Page<ApiVideo>,
+    filter: LibraryVideosFilter,
+    downloads: &VideoDownloads,
+) -> Containers {
+    page(
+        state,
+        &library_videos_page_content(host, videos, filter, downloads),
+    )
 }
 
 #[cfg(test)]

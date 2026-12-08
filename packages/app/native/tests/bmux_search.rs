@@ -449,6 +449,7 @@ fn search_modal_open_type_and_click_search_emits_query() {
                 },
             ),
         ],
+        &moosicbox_app_native_ui::downloads::VideoDownloads::default(),
     );
     surface
         .program

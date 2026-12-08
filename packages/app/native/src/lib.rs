@@ -235,6 +235,7 @@ pub fn init() -> Router {
             routes::handle_route_result(routes::setup_music_route(&req))
         })
         .with_library_routes()
+        .with_video_routes()
         .with_playback_routes()
         .with_settings_routes()
         .with_sign_in_routes()
@@ -249,6 +250,8 @@ pub fn init() -> Router {
 trait AppRoutes {
     /// Albums, artists, search and the library.
     fn with_library_routes(self) -> Self;
+    /// Videos, channels, video playlists, and the library's videos.
+    fn with_video_routes(self) -> Self;
     /// Playback targets, audio zones and playback sessions.
     fn with_playback_routes(self) -> Self;
     /// Settings, connections and music service accounts.
@@ -282,38 +285,6 @@ impl AppRoutes for Router {
         .with_route_result("/liked-items", |req| async move {
             routes::answer(req, playlists::liked_items_route).await
         })
-        .with_route_result("/videos", |req| async move {
-            routes::answer(req, videos::video_route).await
-        })
-        .with_route_result("/channels", |req| async move {
-            routes::answer(req, videos::channel_route).await
-        })
-        .with_route_result("/channels/tab", |req| async move {
-            routes::answer(req, videos::channel_tab_route).await
-        })
-        .with_route_result("/channels/home", |req| async move {
-            routes::answer(req, videos::channel_home_route).await
-        })
-        .with_route_result("/channels/about", |req| async move {
-            routes::answer(req, videos::channel_about_route).await
-        })
-        .with_route_result("/channels/search", |req| async move {
-            routes::answer(req, videos::channel_search_route).await
-        })
-        .with_route_result("/video-playlists", |req| async move {
-            routes::answer(req, videos::video_playlist_route).await
-        })
-        .with_route_result("/video-playlists/videos", |req| async move {
-            routes::answer(req, videos::video_playlist_videos_route).await
-        })
-        .with_route_result(
-            moosicbox_app_native_ui::video_library::VIDEO_LIBRARY_URL,
-            |req| async move { routes::answer(req, videos::video_library_route).await },
-        )
-        .with_route_result(
-            moosicbox_app_native_ui::media::VIDEO_QUALITY_URL,
-            |req| async move { routes::answer(req, videos::video_quality_route).await },
-        )
         .with_route_result("/hidden", |req| async move {
             routes::answer(req, hidden::hidden_route).await
         })
@@ -361,6 +332,49 @@ impl AppRoutes for Router {
         .with_route_result("/library", |req| async move {
             routes::answer(req, routes::library_route).await
         })
+    }
+
+    fn with_video_routes(self) -> Self {
+        self.with_route_result("/videos", |req| async move {
+            routes::answer(req, videos::video_route).await
+        })
+        .with_route_result("/channels", |req| async move {
+            routes::answer(req, videos::channel_route).await
+        })
+        .with_route_result("/channels/tab", |req| async move {
+            routes::answer(req, videos::channel_tab_route).await
+        })
+        .with_route_result("/channels/home", |req| async move {
+            routes::answer(req, videos::channel_home_route).await
+        })
+        .with_route_result("/channels/about", |req| async move {
+            routes::answer(req, videos::channel_about_route).await
+        })
+        .with_route_result("/channels/search", |req| async move {
+            routes::answer(req, videos::channel_search_route).await
+        })
+        .with_route_result("/video-playlists", |req| async move {
+            routes::answer(req, videos::video_playlist_route).await
+        })
+        .with_route_result("/video-playlists/videos", |req| async move {
+            routes::answer(req, videos::video_playlist_videos_route).await
+        })
+        .with_route_result(
+            moosicbox_app_native_ui::video_library::VIDEO_LIBRARY_URL,
+            |req| async move { routes::answer(req, videos::video_library_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::video_library::LIBRARY_VIDEOS_URL,
+            |req| async move { routes::answer(req, videos::library_videos_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::video_library::LIBRARY_VIDEOS_PAGE_URL,
+            |req| async move { routes::answer(req, videos::library_videos_page_route).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::media::VIDEO_QUALITY_URL,
+            |req| async move { routes::answer(req, videos::video_quality_route).await },
+        )
     }
 
     fn with_playback_routes(self) -> Self {
@@ -617,9 +631,13 @@ impl AppRoutes for Router {
         self.with_route_result("/downloads", |req| async {
             routes::answer(req, routes::downloads_route).await
         })
-        .with_no_content_result(
-            "/download",
-            |req| async move { routes::download(req).await },
+        .with_route_result(
+            moosicbox_app_native_ui::downloads::DOWNLOAD_URL,
+            |req| async move { routes::answer(req, routes::download).await },
+        )
+        .with_route_result(
+            moosicbox_app_native_ui::downloads::CONFIRM_DOWNLOAD_URL,
+            |req| async move { routes::answer(req, routes::confirm_download_route).await },
         )
         .with_no_content_result("/downloads/retry", |req| async move {
             routes::retry_download_route(req).await

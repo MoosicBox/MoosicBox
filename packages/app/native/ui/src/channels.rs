@@ -28,6 +28,10 @@ use moosicbox_video_models::{
 use crate::{
     Action, action_button,
     albums::encode_query_value,
+    downloads::{
+        ROW_DOWNLOAD_ICON_SIZE, VideoDownloads, channel_tab_download_query, confirm_download_url,
+        video_download_icon_for,
+    },
     formatting::{TimeFormat as _, counted, format_date},
     media, menus, public_img,
     state::State,
@@ -473,6 +477,7 @@ fn cards_grid(cards: &Containers) -> Containers {
 fn cards_page(
     host: &str,
     items: &Page<ApiChannelItem>,
+    downloads: &VideoDownloads,
     before: &Containers,
     empty: &str,
     next: impl FnOnce(u32, u32) -> String,
@@ -484,7 +489,7 @@ fn cards_page(
     let more = items.has_more() && !items.is_empty() && offset > items.offset();
     let cards = container! {
         @for item in items.iter() {
-            (channel_item_card(host, item))
+            (channel_item_card(host, item, downloads))
         }
         @if more {
             button
@@ -548,10 +553,47 @@ fn sort_chips(
     }
 }
 
+/// Renders the button that downloads every video of the channel's `tab`,
+/// sorted as `sort` says, once confirmed (saying how many).
+fn download_tab_button(
+    channel_id: &Id,
+    source: &ApiSource,
+    tab: ChannelTab,
+    sort: Option<ChannelSort>,
+) -> Containers {
+    let url = confirm_download_url(&channel_tab_download_query(channel_id, source, tab, sort));
+
+    container! {
+        button
+            id=(DOWNLOAD_TAB_ID)
+            direction=row
+            align-items=center
+            gap=6
+            padding-x=12
+            padding-y=6
+            border-radius=8
+            background=#282828
+            hx-get=(url)
+        {
+            image width=(ROW_DOWNLOAD_ICON_SIZE) height=(ROW_DOWNLOAD_ICON_SIZE) src=(public_img!("download-white.svg"));
+            "Download all in this tab"
+        }
+    }
+}
+
+/// DOM element ID of the button that downloads every video of a channel's
+/// open tab.
+pub const DOWNLOAD_TAB_ID: &str = "channel-download-tab";
+
 /// Renders a page of a channel's `tab`, sorted as `sort` says: a card for
-/// each item. The first page brings the tab's sort chips (`sorts`); the
-/// next loads once revealed.
+/// each item.
+///
+/// Each video's card shows where its download is (from `downloads`). The
+/// first page brings the tab's sort chips (`sorts`) and, for a tab of
+/// videos, the button that downloads all of them; the next loads once
+/// revealed.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn channel_tab_items(
     host: &str,
     channel_id: &Id,
@@ -560,19 +602,25 @@ pub fn channel_tab_items(
     sort: Option<ChannelSort>,
     sorts: &[ChannelSort],
     items: &Page<ApiChannelItem>,
+    downloads: &VideoDownloads,
 ) -> Containers {
     let empty = if tab.lists_playlists() {
         format!("No {} here.", tab_label(tab).to_lowercase())
     } else {
         "No videos here.".to_string()
     };
-    cards_page(
-        host,
-        items,
-        &sort_chips(channel_id, source, tab, sorts, sort),
-        &empty,
-        |offset, limit| channel_tab_url(channel_id, source, tab, sort, offset, limit),
-    )
+    let downloadable = !tab.lists_playlists() && tab != ChannelTab::Home && !items.is_empty();
+    let before = container! {
+        div direction=row align-items=center gap=8 overflow-x=(LayoutOverflow::Wrap { grid: false }) {
+            (sort_chips(channel_id, source, tab, sorts, sort))
+            @if downloadable {
+                (download_tab_button(channel_id, source, tab, sort))
+            }
+        }
+    };
+    cards_page(host, items, downloads, &before, &empty, |offset, limit| {
+        channel_tab_url(channel_id, source, tab, sort, offset, limit)
+    })
 }
 
 /// Renders a page of what a search of a channel's videos for `query` found.
@@ -584,10 +632,12 @@ pub fn channel_search_results(
     source: &ApiSource,
     query: &str,
     items: &Page<ApiChannelItem>,
+    downloads: &VideoDownloads,
 ) -> Containers {
     cards_page(
         host,
         items,
+        downloads,
         &container! { h2 { "Results for \u{201c}" (query) "\u{201d}" } },
         &format!("Nothing on this channel matches \u{201c}{query}\u{201d}."),
         |offset, limit| channel_search_url(channel_id, source, Some(query), offset, limit),
@@ -605,7 +655,11 @@ pub fn channel_search_prompt() -> Containers {
 /// Renders a channel's home page: each shelf's cards under its title (a
 /// featured video has none).
 #[must_use]
-pub fn channel_shelves(host: &str, shelves: &[ApiChannelShelf]) -> Containers {
+pub fn channel_shelves(
+    host: &str,
+    shelves: &[ApiChannelShelf],
+    downloads: &VideoDownloads,
+) -> Containers {
     if shelves.is_empty() {
         return container! {
             div color=#aaa padding-y=20 { "This channel features nothing yet." }
@@ -621,7 +675,7 @@ pub fn channel_shelves(host: &str, shelves: &[ApiChannelShelf]) -> Containers {
                     }
                     (cards_grid(&container! {
                         @for item in &shelf.items {
-                            (channel_item_card(host, item))
+                            (channel_item_card(host, item, downloads))
                         }
                     }))
                 }
@@ -719,11 +773,16 @@ fn about_line(line: &str) -> Containers {
     }
 }
 
-/// Renders an item of a channel's tab, search, or shelf as its card.
+/// Renders an item of a channel's tab, search, or shelf as its card, a
+/// video's showing where its download is (from `downloads`).
 #[must_use]
-pub fn channel_item_card(host: &str, item: &ApiChannelItem) -> Containers {
+pub fn channel_item_card(
+    host: &str,
+    item: &ApiChannelItem,
+    downloads: &VideoDownloads,
+) -> Containers {
     match item {
-        ApiChannelItem::Video(video) => video_card(host, video),
+        ApiChannelItem::Video(video) => video_card(host, video, downloads),
         ApiChannelItem::VideoPlaylist(playlist) => video_playlist_card(host, playlist),
         ApiChannelItem::Channel(channel) => channel_card(host, channel),
     }
@@ -742,9 +801,11 @@ fn card_text(content: &Containers) -> Containers {
 /// when it was published, how long it is).
 ///
 /// The thumbnail and the title open the video's page, and buttons over the
-/// thumbnail while it's hovered play it or open its menu.
+/// thumbnail while it's hovered play it or open its menu. Beside its
+/// numbers is its download control (where its download is, from
+/// `downloads`).
 #[must_use]
-pub fn video_card(host: &str, video: &ApiVideo) -> Containers {
+pub fn video_card(host: &str, video: &ApiVideo, downloads: &VideoDownloads) -> Containers {
     let url = media::video_url(video);
     let height = media::wide_height(CARD_SIZE);
     let thumbnail = crate::artwork_with_controls(
@@ -772,8 +833,9 @@ pub fn video_card(host: &str, video: &ApiVideo) -> Containers {
             anchor href=(url) width=(CARD_SIZE) height=(height) { (thumbnail) }
             (card_text(&container! {
                 anchor href=(url) { (video.title) }
-                @if !numbers.is_empty() {
-                    div color=#aaa { (numbers.join(" · ")) }
+                div direction=row align-items=center gap=8 {
+                    div flex=1 color=#aaa { (numbers.join(" · ")) }
+                    (video_download_icon_for(video, downloads, ROW_DOWNLOAD_ICON_SIZE))
                 }
             }))
         }
@@ -1208,6 +1270,7 @@ mod tests {
             None,
             &ChannelSort::ALL,
             &page(items, 0, true),
+            &VideoDownloads::default(),
         ));
 
         // The chips link to the tab sorted their way; without a sort, the
@@ -1271,6 +1334,7 @@ mod tests {
             Some(ChannelSort::Oldest),
             &[],
             &page(vec![ApiChannelItem::Video(video("v31"))], 30, true),
+            &VideoDownloads::default(),
         ));
         assert!(sorted.contains("Video v31"), "{sorted}");
         assert!(!sorted.contains(CHANNEL_SORTS_ID), "{sorted}");
@@ -1287,6 +1351,7 @@ mod tests {
             None,
             &[],
             &page(vec![ApiChannelItem::Video(video("v60"))], 60, false),
+            &VideoDownloads::default(),
         ));
         assert!(!last.contains("revealed"), "{last}");
 
@@ -1299,6 +1364,7 @@ mod tests {
             Some(ChannelSort::Popular),
             &ChannelSort::ALL,
             &page(vec![], 0, false),
+            &VideoDownloads::default(),
         ));
         assert!(
             chosen.contains("sort=POPULAR\" sx-background=\"#FFFFFF\""),
@@ -1308,6 +1374,73 @@ mod tests {
             chosen.contains("sort=LATEST\" sx-background=\"#282828\""),
             "{chosen}"
         );
+    }
+
+    /// A tab of videos downloads all of them, asking to confirm how many
+    /// first, and each card shows where its video's download is; a tab of
+    /// playlists, or an empty one, has nothing to download.
+    #[test_log::test]
+    fn a_tab_of_videos_downloads_them_all_and_each_card_its_own() {
+        let downloads = std::iter::once((
+            crate::downloads::video_download_key(&youtube(), &Id::from("v2")),
+            crate::downloads::VideoDownloadState::Downloaded,
+        ))
+        .collect::<VideoDownloads>();
+        let videos = html(&channel_tab_items(
+            HOST,
+            &chan(),
+            &youtube(),
+            ChannelTab::Videos,
+            Some(ChannelSort::Popular),
+            &ChannelSort::ALL,
+            &page(
+                vec![
+                    ApiChannelItem::Video(video("v1")),
+                    ApiChannelItem::Video(video("v2")),
+                ],
+                0,
+                false,
+            ),
+            &downloads,
+        ));
+        assert!(
+            videos.contains(&format!("id=\"{DOWNLOAD_TAB_ID}\"")),
+            "{videos}"
+        );
+        assert!(videos.contains("Download all in this tab"), "{videos}");
+        assert!(
+            videos.contains(
+                "hx-get=\"/download/confirm?source=Youtube&amp;channelId=UC%201&amp;tab=VIDEOS&amp;sort=POPULAR\""
+            ),
+            "{videos}"
+        );
+        assert!(
+            videos.contains("hx-post=\"/download?source=Youtube&amp;videoId=v1\""),
+            "{videos}"
+        );
+        assert!(
+            videos.contains(
+                "href=\"/library-videos?downloaded=true\" id=\"download-video-youtube-v2\""
+            ),
+            "{videos}"
+        );
+
+        for (tab, items) in [
+            (ChannelTab::Playlists, page(vec![], 0, false)),
+            (ChannelTab::Shorts, page(vec![], 0, false)),
+        ] {
+            let html = html(&channel_tab_items(
+                HOST,
+                &chan(),
+                &youtube(),
+                tab,
+                None,
+                &[],
+                &items,
+                &downloads,
+            ));
+            assert!(!html.contains(DOWNLOAD_TAB_ID), "{tab}: {html}");
+        }
     }
 
     #[test_log::test]
@@ -1320,6 +1453,7 @@ mod tests {
             None,
             &[],
             &page(vec![], 0, false),
+            &VideoDownloads::default(),
         ));
         assert!(videos.contains("No videos here."), "{videos}");
         let podcasts = html(&channel_tab_items(
@@ -1330,6 +1464,7 @@ mod tests {
             None,
             &[],
             &page(vec![], 0, false),
+            &VideoDownloads::default(),
         ));
         assert!(podcasts.contains("No podcasts here."), "{podcasts}");
 
@@ -1339,6 +1474,7 @@ mod tests {
             &youtube(),
             "zzz",
             &page(vec![], 0, false),
+            &VideoDownloads::default(),
         ));
         assert!(none.contains("Nothing on this channel matches"), "{none}");
     }
@@ -1351,6 +1487,7 @@ mod tests {
             &youtube(),
             "geometry nodes",
             &page(vec![ApiChannelItem::Video(video("v1"))], 0, true),
+            &VideoDownloads::default(),
         ));
         assert!(html.contains("Results for"), "{html}");
         assert!(html.contains("geometry nodes"), "{html}");
@@ -1380,6 +1517,7 @@ mod tests {
                     ],
                 },
             ],
+            &VideoDownloads::default(),
         ));
         assert!(html.contains("Video featured"), "{html}");
         assert!(html.contains("<h2>Made with it</h2>"), "{html}");
@@ -1390,7 +1528,7 @@ mod tests {
             "{html}"
         );
 
-        let empty = self::html(&channel_shelves(HOST, &[]));
+        let empty = self::html(&channel_shelves(HOST, &[], &VideoDownloads::default()));
         assert!(empty.contains("features nothing yet"), "{empty}");
     }
 

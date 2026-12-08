@@ -613,7 +613,7 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                         }
                     }
                     li {
-                        anchor href="/downloads" {
+                        anchor href=(downloads::DOWNLOADS_URL) {
                             "Downloads"
                         }
                     }
@@ -635,6 +635,11 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                     li {
                         anchor href="/playlists" {
                             "Playlists"
+                        }
+                    }
+                    li {
+                        anchor href=(video_library::LIBRARY_VIDEOS_URL) {
+                            "Videos"
                         }
                     }
                     li {
@@ -1668,6 +1673,31 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
     }
 }
 
+/// Renders a white link with an icon and a label, looking like an
+/// [`action_button`], like a video's "Downloaded" that opens the downloads.
+#[must_use]
+pub fn action_link(label: &str, icon: &str, href: &str) -> Containers {
+    let icon_size = 14;
+
+    container! {
+        anchor
+            href=(href)
+            direction=row
+            width=130
+            height=40
+            background=#fff
+            color=#000
+            border-radius=5
+            justify-content=center
+            align-items=center
+            gap=8
+        {
+            image width=(icon_size) height=(icon_size) src=(icon);
+            (label)
+        }
+    }
+}
+
 /// The screen pixel densities cover art is offered at. Screens denser than
 /// 1x get the 2x art.
 const COVER_DENSITIES: [f32; 2] = [1.0, 2.0];
@@ -1905,6 +1935,12 @@ pub fn scan_status(progress: Option<ScanProgress>) -> Containers {
 /// Renders a notice floating at the top of the app, `top` pixels down,
 /// fading out after a few seconds when `fade` is set.
 fn notice(id: &str, message: &str, top: u16, fade: bool) -> Containers {
+    notice_of(id, &container! { (message) }, top, fade)
+}
+
+/// Renders a notice of `content` floating at the top of the app (see
+/// [`notice`]).
+fn notice_of(id: &str, content: &Containers, top: u16, fade: bool) -> Containers {
     let banner = container! {
         div
             position=fixed
@@ -1917,7 +1953,7 @@ fn notice(id: &str, message: &str, top: u16, fade: bool) -> Containers {
             border="2, #222"
             text-align=center
         {
-            (message)
+            (content)
         }
     };
 
@@ -1946,6 +1982,25 @@ pub fn toast_slot() -> Containers {
 #[must_use]
 pub fn toast(message: &str) -> Containers {
     notice(TOAST_ID, message, 60, true)
+}
+
+/// Renders a toast saying `message` with a link to `href` labelled `label`,
+/// like "Downloading “X” · View downloads", which fades out after a few
+/// seconds.
+#[must_use]
+pub fn toast_with_link(message: &str, label: &str, href: &str) -> Containers {
+    notice_of(
+        TOAST_ID,
+        &container! {
+            div direction=row justify-content=center gap=6 {
+                span { (message) }
+                span color=#888 { "\u{b7}" }
+                anchor href=(href) font-weight=bold { (label) }
+            }
+        },
+        60,
+        true,
+    )
 }
 
 /// DOM element ID of the page's dialog slot, which routes and actions fill

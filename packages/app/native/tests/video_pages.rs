@@ -6,14 +6,19 @@
 //! album's) and its later pages, where each of them links a video, the
 //! fetches the play and queue actions use, the chapters the player learns,
 //! the autoplay switch and the related video it queues, liking and unliking a video, adding a source's items
-//! to the library, downloading videos and whole playlists, and what a video
-//! plays as.
+//! to the library, downloading videos, whole playlists and channel tabs (the
+//! toast, the count to confirm, and where each video's download is), the
+//! library's videos and its downloaded ones, and what a video plays as.
 use std::sync::{LazyLock, Mutex};
 
 use actix_web::{HttpResponse, web};
 use hyperchad::{renderer::Content, router::RouteRequest};
 use moosicbox_app_models::Connection;
 use moosicbox_app_native_ui::ActionVideos;
+use moosicbox_downloader::{
+    AudioQualityTier, DownloadApiSource,
+    api::models::{ApiDownloadItem, ApiDownloadTask, ApiDownloadTaskState},
+};
 use moosicbox_media_api::{
     MediaApis,
     test_utils::{FakeVideoApi, LibraryChanges},
@@ -145,6 +150,69 @@ static CHANGES: std::sync::OnceLock<std::sync::Arc<Mutex<LibraryChanges>>> =
 /// The query strings of the downloads the server was asked for, in order.
 static DOWNLOADS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 
+/// The download tasks the server queued, newest last.
+static TASKS: LazyLock<Mutex<Vec<ApiDownloadTask>>> = LazyLock::new(Mutex::default);
+
+/// The download tasks queued for `query`'s videos (its `videoId` and
+/// `videoIds`), as the server answers them.
+fn queue_download_tasks(query: &str) -> Vec<ApiDownloadTask> {
+    // The tests' ids and sources need no decoding but the commas between ids
+    let query = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name, value.replace("%2C", ",")))
+        .collect::<Vec<_>>();
+    let source = query
+        .iter()
+        .find(|(name, _)| *name == "source")
+        .map(|(_, source)| source.parse::<ApiSource>().unwrap())
+        .unwrap();
+    let ids = query
+        .iter()
+        .filter(|(name, _)| *name == "videoId" || *name == "videoIds")
+        .flat_map(|(_, ids)| ids.split(',').map(ToString::to_string).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let mut tasks = TASKS.lock().unwrap();
+    let queued = ids
+        .into_iter()
+        .map(|video_id| ApiDownloadTask {
+            id: u64::try_from(tasks.len()).unwrap() + 1,
+            state: ApiDownloadTaskState::Pending,
+            item: ApiDownloadItem::Video {
+                source: DownloadApiSource::Api(source.clone()),
+                title: format!("Downloaded {video_id}"),
+                video_id: Id::String(video_id),
+                quality: AudioQualityTier::Highest,
+                channel_id: None,
+                channel: None,
+                contains_cover: true,
+            },
+            file_path: String::new(),
+            progress: 0.0,
+            bytes: 0,
+            total_bytes: None,
+            speed: None,
+            error: None,
+        })
+        .collect::<Vec<_>>();
+    tasks.extend(queued.iter().cloned());
+    queued
+}
+
+/// The library's video `v120` of the tube, downloaded: a local file.
+fn downloaded_library_video() -> Video {
+    Video {
+        id: Id::Number(1),
+        title: "A downloaded video".to_string(),
+        duration: 42.0,
+        channel: Some(channel_ref()),
+        source: VideoSource::Local,
+        api_source: ApiSource::library(),
+        sources: moosicbox_music_models::ApiSources::default().with_source(tube(), id("v120")),
+        ..Video::default()
+    }
+}
+
 /// The paths of the video API requests the server answered, in order.
 static VIDEO_API_REQUESTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 
@@ -244,7 +312,19 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
     moosicbox_profiles::PROFILES.add(PROFILE.to_string());
     moosicbox_media_api::profiles::PROFILES.upsert(
         PROFILE.to_string(),
-        MediaApis::from_apis([], [api.boxed(), rich_api().boxed()]),
+        MediaApis::from_apis(
+            [],
+            [
+                api.boxed(),
+                rich_api().boxed(),
+                // The library keeps one video, downloaded
+                FakeVideoApi::new(ApiSource::library())
+                    .with_videos(vec![downloaded_library_video()])
+                    .with_library()
+                    .with_downloads()
+                    .boxed(),
+            ],
+        ),
     );
 
     let (address_tx, address_rx) = std::sync::mpsc::channel();
@@ -275,7 +355,22 @@ static SERVER: LazyLock<String> = LazyLock::new(|| {
                                 .lock()
                                 .unwrap()
                                 .push(req.query_string().to_string());
-                            HttpResponse::Ok().json(serde_json::json!([]))
+                            let tasks = queue_download_tasks(req.query_string());
+                            HttpResponse::Ok()
+                                .json(serde_json::json!({ "success": true, "tasks": tasks }))
+                        }),
+                    )
+                    .route(
+                        "/downloader/download-tasks",
+                        web::get().to(|| async {
+                            let tasks = TASKS.lock().unwrap().clone();
+                            let total = u32::try_from(tasks.len()).unwrap();
+                            HttpResponse::Ok().json(moosicbox_paging::Page::WithTotal {
+                                items: tasks,
+                                offset: 0,
+                                limit: total.max(1),
+                                total,
+                            })
                         }),
                     )
                     .route(
@@ -1186,23 +1281,24 @@ fn source_items_are_added_to_and_removed_from_the_library() {
     });
 }
 
+async fn post(router: &hyperchad::router::Router, path: &str) -> String {
+    navigate(router, switchy::http::models::Method::Post, path).await
+}
+
 #[test]
 fn videos_and_whole_video_playlists_are_downloaded() {
     run(|router| async move {
         DOWNLOADS.lock().unwrap().clear();
-        let mut request = RouteRequest::from_path(
+        post(
+            router,
             &format!("/download?{}&videoId=v-1_x", source_query()),
-            Default::default(),
-        );
-        request.method = switchy::http::models::Method::Post;
-        router.navigate(request).await.unwrap();
-
-        let mut request = RouteRequest::from_path(
+        )
+        .await;
+        post(
+            router,
             &format!("/download?{}&videoPlaylistId=pl", source_query()),
-            Default::default(),
-        );
-        request.method = switchy::http::models::Method::Post;
-        router.navigate(request).await.unwrap();
+        )
+        .await;
 
         let downloads = DOWNLOADS.lock().unwrap().clone();
         assert_eq!(downloads[0], "source=VideoPagesTube&videoId=v-1_x");
@@ -1224,6 +1320,183 @@ fn videos_and_whole_video_playlists_are_downloaded() {
         );
         assert_eq!(batches[0][0], format!("v{}", VIDEOS - 1));
         assert_eq!(batches[2][29], "v0");
+    });
+}
+
+/// Downloading a video says so in a toast that links to the downloads, and
+/// its row and its page show it queued.
+#[test]
+fn a_download_says_so_and_shows_it_queued() {
+    run(|router| async move {
+        let answer = post(router, &format!("/download?{}&videoId=v4", source_query())).await;
+
+        assert!(
+            answer.contains("Downloading \u{201c}Downloaded v4\u{201d}"),
+            "{answer}"
+        );
+        assert!(answer.contains("View downloads"), "{answer}");
+        assert!(answer.contains("\"/downloads\""), "{answer}");
+        // Its controls show it queued, wherever they are
+        assert!(
+            answer.contains("download-video-videopagestube-v4"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("download-button-video-videopagestube-v4"),
+            "{answer}"
+        );
+        assert!(answer.contains("\"Queued\""), "{answer}");
+
+        let page = get(router, &format!("/videos?videoId=v4&{}", source_query())).await;
+        assert!(
+            page.contains("download-button-video-videopagestube-v4"),
+            "{page}"
+        );
+        assert!(page.contains("\"Queued\""), "{page}");
+        assert!(
+            !page.contains("/download?source=VideoPagesTube&videoId=v4"),
+            "it's not offered again: {page}"
+        );
+    });
+}
+
+/// Downloading a whole playlist asks to confirm how many first, and the
+/// confirmed download is of the videos it counted.
+#[test]
+fn downloading_a_whole_playlist_confirms_how_many() {
+    run(|router| async move {
+        let dialog = get(
+            router,
+            &format!("/download/confirm?{}&videoPlaylistId=pl", source_query()),
+        )
+        .await;
+        assert!(
+            dialog.contains("Download all 130 videos of \u{201c}The Playlist\u{201d}?"),
+            "{dialog}"
+        );
+        assert!(dialog.contains("Download 130 videos"), "{dialog}");
+        assert!(dialog.contains("\"Cancel\""), "{dialog}");
+        assert!(
+            dialog.contains("/download?source=VideoPagesTube&videoPlaylistId=pl"),
+            "{dialog}"
+        );
+
+        DOWNLOADS.lock().unwrap().clear();
+        let requests = video_api_requests(async {
+            let answer = post(
+                router,
+                &format!("/download?{}&videoPlaylistId=pl", source_query()),
+            )
+            .await;
+            assert!(answer.contains("Downloading 130 videos"), "{answer}");
+            // The dialog closes
+            assert!(
+                answer.contains("id: Some(\"dialog\")") || answer.contains("\"dialog\""),
+                "{answer}"
+            );
+        })
+        .await;
+        assert_eq!(DOWNLOADS.lock().unwrap().len(), 3);
+        assert!(
+            !requests
+                .iter()
+                .any(|path| path.starts_with("/video-api/playlist")),
+            "the counted videos are downloaded, not fetched again: {requests:?}"
+        );
+    });
+}
+
+/// "Download all in this tab" asks to confirm how many of the tab (in its
+/// sort) first, then downloads them in that order.
+#[test]
+fn downloading_a_channels_tab_confirms_how_many() {
+    run(|router| async move {
+        let query = format!("{}&channelId=rich&tab=VIDEOS&sort=POPULAR", rich_query());
+        let tab = get(
+            router,
+            &format!(
+                "/channels/tab?{}&channelId=rich&tab=VIDEOS&sort=POPULAR",
+                rich_query()
+            ),
+        )
+        .await;
+        assert!(tab.contains("Download all in this tab"), "{tab}");
+        assert!(tab.contains(&format!("/download/confirm?{query}")), "{tab}");
+
+        let dialog = get(router, &format!("/download/confirm?{query}")).await;
+        assert!(
+            dialog.contains(&format!(
+                "Download all {RICH_VIDEOS} videos of \u{201c}The Rich Channel\u{201d}\u{2019}s Videos tab (Popular)?"
+            )),
+            "{dialog}"
+        );
+
+        DOWNLOADS.lock().unwrap().clear();
+        let answer = post(router, &format!("/download?{query}")).await;
+        assert!(
+            answer.contains(&format!("Downloading {RICH_VIDEOS} videos")),
+            "{answer}"
+        );
+        let downloads = DOWNLOADS.lock().unwrap().clone();
+        assert_eq!(downloads.len(), 2, "{downloads:?}");
+        // Most viewed first
+        assert!(
+            downloads[0].starts_with(&format!(
+                "source=VideoPagesRich&videoIds=r{}%2Cr{}",
+                RICH_VIDEOS - 1,
+                RICH_VIDEOS - 2
+            )),
+            "{downloads:?}"
+        );
+
+        // A tab of playlists has nothing to download
+        let playlists = get(
+            router,
+            &format!(
+                "/channels/tab?{}&channelId=rich&tab=PLAYLISTS",
+                rich_query()
+            ),
+        )
+        .await;
+        assert!(
+            !playlists.contains("Download all in this tab"),
+            "{playlists}"
+        );
+    });
+}
+
+/// Library → Videos lists the library's videos, all or only the downloaded
+/// ones, and a downloaded video shows downloaded wherever it's listed.
+#[test]
+fn the_librarys_videos_list_the_downloaded_ones() {
+    run(|router| async move {
+        let downloaded = get(router, "/library-videos?downloaded=true").await;
+        assert!(downloaded.contains("A downloaded video"), "{downloaded}");
+        assert!(downloaded.contains("checkmark-white.svg"), "{downloaded}");
+        // Its tabs: all of them, and the downloaded ones
+        assert!(downloaded.contains("\"/library-videos\""), "{downloaded}");
+        assert!(
+            downloaded.contains("\"/library-videos?downloaded=true\""),
+            "{downloaded}"
+        );
+
+        // The fake library keeps no video it wasn't asked to, so all of
+        // them is none yet
+        let all = get(router, "/library-videos").await;
+        assert!(all.contains("No videos yet"), "{all}");
+        assert!(!all.contains("A downloaded video"), "{all}");
+
+        // Its source's video is downloaded too
+        let page = get(router, &format!("/videos?videoId=v120&{}", source_query())).await;
+        assert!(
+            page.contains("download-button-video-videopagestube-v120"),
+            "{page}"
+        );
+        assert!(page.contains("\"Downloaded\""), "{page}");
+        assert!(
+            page.contains("/library-videos?downloaded=true"),
+            "it opens the downloaded videos: {page}"
+        );
     });
 }
 

@@ -670,7 +670,12 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
             false,
             "",
         ),
-        search::results_content("http://example.invalid", &source, &[]),
+        search::results_content(
+            "http://example.invalid",
+            &source,
+            &[],
+            &moosicbox_app_native_ui::downloads::VideoDownloads::default(),
+        ),
         settings::download_settings_content(
             &moosicbox_app_models::DownloadSettings {
                 download_locations: vec![],

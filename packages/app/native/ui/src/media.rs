@@ -17,7 +17,12 @@ use moosicbox_video_models::{
     api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
 };
 
-use crate::{Action, albums, artists, menus};
+use crate::{
+    Action, albums, artists,
+    downloads::{ROW_DOWNLOAD_ICON_SIZE, VideoDownloads, video_download_icon_for},
+    formatting::TimeFormat as _,
+    menus,
+};
 
 /// The URL of the page of the channel with `channel_id` from `source`.
 #[must_use]
@@ -236,6 +241,56 @@ pub fn video_playlist_thumbnail_img(
     size: u16,
 ) -> Containers {
     artwork_ref_img(host, ArtworkRef::of_video_playlist(playlist).as_ref(), size)
+}
+
+/// Width of the thumbnail of a video's row ([`video_row`]).
+pub const VIDEO_ROW_THUMBNAIL_WIDTH: u16 = 160;
+
+/// Renders a video's row: its thumbnail (with buttons that play it or open
+/// its menu while hovered) and title, opening its page, its channel, its
+/// numbers, its length, and its download (from `downloads`).
+#[must_use]
+pub fn video_row(host: &str, video: &ApiVideo, downloads: &VideoDownloads) -> Containers {
+    let url = video_url(video);
+    let channel_url = video_channel_url(video);
+    let width = VIDEO_ROW_THUMBNAIL_WIDTH;
+    let height = wide_height(width);
+    let published = [
+        video
+            .view_count
+            .map(|views| crate::formatting::counted(views, "view", "views")),
+        video_published(video),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+
+    container! {
+        div direction=row gap=10 fx-context-menu=(menus::show_video_menu(video)) {
+            anchor href=(url) width=(width) height=(height) {
+                (crate::artwork_with_controls(
+                    width,
+                    height,
+                    &wide_thumbnail_img(host, video, width),
+                    Action::PlayVideos { videos: video.into() },
+                    menus::show_video_menu(video),
+                ))
+            }
+            div flex=1 gap=3 {
+                anchor href=(url) { (video.title) }
+                @if let Some(channel) = video.channel_name() {
+                    div color=#aaa { (optional_link(channel, channel_url.as_deref())) }
+                }
+                @if !published.is_empty() {
+                    div color=#888 { (published.join(" \u{b7} ")) }
+                }
+            }
+            div align-items=end gap=8 {
+                div color=#888 { (video.duration.into_formatted()) }
+                (video_download_icon_for(video, downloads, ROW_DOWNLOAD_ICON_SIZE))
+            }
+        }
+    }
 }
 
 /// The page its title and artwork open: a track's album (in the track's

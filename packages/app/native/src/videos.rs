@@ -23,9 +23,10 @@ use hyperchad::{
 use moosicbox_app_native_ui::{
     ActionVideos,
     channels::{self, ChannelPage, ChannelSection},
+    downloads,
     formatting::format_stream_quality,
     media,
-    video_library::{VideoLibraryKind, video_library_button},
+    video_library::{self, LibraryVideosFilter, VideoLibraryKind, video_library_button},
     video_page, video_playlists,
 };
 use moosicbox_media_models::{ApiMediaItem, MediaRef, Playable as _, StreamFormat};
@@ -363,6 +364,221 @@ pub async fn fetch_video_playlist_videos(
     Ok(videos)
 }
 
+/// The most videos of a channel's tab downloaded at once: walking a tab is
+/// a page of a few dozen at a time, so its count is known in seconds.
+const MAX_DOWNLOAD_ALL_CHANNEL_VIDEOS: usize = 500;
+
+/// How long the videos counted to confirm downloading them all are kept for
+/// the download that follows.
+const COUNTED_DOWNLOAD_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Videos counted to confirm downloading them all, and when.
+struct CountedDownload {
+    at: std::time::Instant,
+    videos: CountedVideos,
+}
+
+/// The videos last counted to confirm downloading them all, by the query
+/// naming them.
+static COUNTED_DOWNLOADS: LazyLock<Mutex<BTreeMap<String, CountedDownload>>> =
+    LazyLock::new(Mutex::default);
+
+/// Every video of a video playlist, or of a channel's tab, downloaded at
+/// once once confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadAll {
+    /// The video playlist `id` of `source`.
+    VideoPlaylist {
+        /// Its source
+        source: ApiSource,
+        /// Its id there
+        id: Id,
+    },
+    /// The channel `id`'s `tab` of `source`, sorted as `sort` says.
+    ChannelTab {
+        /// Its source
+        source: ApiSource,
+        /// The channel's id there
+        id: Id,
+        /// The tab
+        tab: ChannelTab,
+        /// How it's sorted
+        sort: Option<ChannelSort>,
+    },
+}
+
+/// The ids of the videos to download, and whether there are more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountedVideos {
+    /// The videos' ids, in their list's order
+    pub ids: Vec<Id>,
+    /// Whether the list has more than these (more than are downloaded at
+    /// once)
+    pub more: bool,
+}
+
+impl DownloadAll {
+    /// What a request names to download all of, from `source`: a video
+    /// playlist (`videoPlaylistId`), or a channel's tab (`channelId`, `tab`,
+    /// and `sort`). `None` when it names neither.
+    ///
+    /// # Errors
+    ///
+    /// * [`RouteError::MissingQueryParam`] if a `channelId` has no `tab`
+    /// * [`RouteError::RouteFailed`] if the `tab` or `sort` isn't one
+    /// * [`RouteError::ParseInt`] if an id isn't the source's
+    pub fn from_request(
+        req: &RouteRequest,
+        source: &ApiSource,
+    ) -> Result<Option<Self>, RouteError> {
+        if let Some(id) = req.query.get("videoPlaylistId") {
+            return Ok(Some(Self::VideoPlaylist {
+                source: source.clone(),
+                id: Id::try_from_str(id, source)?,
+            }));
+        }
+        let Some(id) = req.query.get("channelId") else {
+            return Ok(None);
+        };
+        let tab = param(req, "tab")?
+            .parse::<ChannelTab>()
+            .map_err(|e| RouteError::RouteFailed(e.into()))?;
+        Ok(Some(Self::ChannelTab {
+            source: source.clone(),
+            id: Id::try_from_str(id, source)?,
+            tab,
+            sort: sort_param(req)?,
+        }))
+    }
+
+    /// The query naming it to the download routes.
+    #[must_use]
+    pub fn query(&self) -> String {
+        match self {
+            Self::VideoPlaylist { source, id } => {
+                downloads::video_playlist_download_query(id, source)
+            }
+            Self::ChannelTab {
+                source,
+                id,
+                tab,
+                sort,
+            } => downloads::channel_tab_download_query(id, source, *tab, *sort),
+        }
+    }
+
+    /// What it is, as a person names it: the playlist's title, or the
+    /// channel's name and the tab (and its sort).
+    ///
+    /// # Errors
+    ///
+    /// * [`RouteError::MissingConnection`] if no server connection is
+    ///   configured
+    /// * [`RouteError::Reqwest`] if the request to the server fails
+    /// * [`RouteError::RouteFailed`] if the server returns an error response
+    pub async fn describe(&self) -> Result<String, RouteError> {
+        let host = server_host().await?;
+        Ok(match self {
+            Self::VideoPlaylist { source, id } => {
+                let playlist = fetch_video_playlist(&host, source, &id.to_string()).await?;
+                format!("\u{201c}{}\u{201d}", playlist.title)
+            }
+            Self::ChannelTab {
+                source,
+                id,
+                tab,
+                sort,
+            } => {
+                let channel = fetch_channel(&host, source, &id.to_string()).await?;
+                let sort = sort
+                    .map(|sort| format!(" ({})", channels::sort_label(sort)))
+                    .unwrap_or_default();
+                format!(
+                    "\u{201c}{}\u{201d}\u{2019}s {} tab{sort}",
+                    channel.title,
+                    channels::tab_label(*tab)
+                )
+            }
+        })
+    }
+
+    /// Counts its videos, keeping them for the download a confirmation
+    /// asks for ([`Self::take_video_ids`]).
+    ///
+    /// # Errors
+    ///
+    /// * [`RouteError::MissingConnection`] if no server connection is
+    ///   configured
+    /// * [`RouteError::Reqwest`] if a request to the server fails
+    /// * [`RouteError::RouteFailed`] if the server returns an error response
+    pub async fn video_ids(&self) -> Result<CountedVideos, RouteError> {
+        let counted = match self {
+            Self::VideoPlaylist { source, id } => {
+                let videos = fetch_video_playlist_videos(source, id).await?;
+                CountedVideos {
+                    more: videos.len() >= MAX_PLAYLIST_VIDEOS as usize,
+                    ids: videos.into_iter().map(|video| video.video_id).collect(),
+                }
+            }
+            Self::ChannelTab {
+                source,
+                id,
+                tab,
+                sort,
+            } => {
+                let mut ids = vec![];
+                let more = loop {
+                    let offset = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+                    let (videos, more) =
+                        fetch_channel_tab_videos(source, id, *tab, *sort, offset, PAGE_LIMIT)
+                            .await?;
+                    let empty = videos.is_empty();
+                    ids.extend(videos.into_iter().map(|video| video.video_id));
+                    if ids.len() >= MAX_DOWNLOAD_ALL_CHANNEL_VIDEOS {
+                        let more = more || ids.len() > MAX_DOWNLOAD_ALL_CHANNEL_VIDEOS;
+                        ids.truncate(MAX_DOWNLOAD_ALL_CHANNEL_VIDEOS);
+                        break more;
+                    }
+                    if !more || empty {
+                        break false;
+                    }
+                };
+                CountedVideos { ids, more }
+            }
+        };
+        COUNTED_DOWNLOADS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                self.query(),
+                CountedDownload {
+                    at: std::time::Instant::now(),
+                    videos: counted.clone(),
+                },
+            );
+        Ok(counted)
+    }
+
+    /// Its videos as last counted to confirm downloading them (within
+    /// [`COUNTED_DOWNLOAD_TTL`]), else counted now (see
+    /// [`Self::video_ids`]).
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::video_ids`]
+    pub async fn take_video_ids(&self) -> Result<CountedVideos, RouteError> {
+        let counted = COUNTED_DOWNLOADS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.query())
+            .filter(|counted| counted.at.elapsed() < COUNTED_DOWNLOAD_TTL);
+        match counted {
+            Some(counted) => Ok(counted.videos),
+            None => self.video_ids().await,
+        }
+    }
+}
+
 /// `videos` as queue items.
 #[must_use]
 pub fn items(videos: Vec<ApiVideo>) -> Vec<ApiMediaItem> {
@@ -476,6 +692,7 @@ pub async fn video_route(req: RouteRequest) -> Result<View, RouteError> {
     let id = Id::try_from_str(param(&req, "videoId")?, &source)?;
     let page = fetch_video_page(&source, &id).await?;
     let liked = liked_items("video_route").await.contains(&page.video);
+    let downloads = crate::downloads::video_downloads(&host).await;
     let autoplay_related = STATE.autoplay_related().await.unwrap_or_else(|e| {
         log::warn!("video_route: couldn't read the autoplay setting: {e:?}");
         false
@@ -488,6 +705,7 @@ pub async fn video_route(req: RouteRequest) -> Result<View, RouteError> {
             &page,
             liked,
             autoplay_related,
+            &downloads,
         ),
         &page.video.title,
     ))
@@ -611,7 +829,12 @@ pub async fn channel_tab_route(req: RouteRequest) -> Result<View, RouteError> {
         vec![]
     };
 
-    Ok(channels::channel_tab_items(&host, &id, &source, tab, sort, &sorts, &items).into())
+    let downloads = crate::downloads::video_downloads(&host).await;
+
+    Ok(
+        channels::channel_tab_items(&host, &id, &source, tab, sort, &sorts, &items, &downloads)
+            .into(),
+    )
 }
 
 /// Handles a channel's home page: the shelves of the channel `channelId`
@@ -640,7 +863,9 @@ pub async fn channel_home_route(req: RouteRequest) -> Result<View, RouteError> {
     )
     .await?;
 
-    Ok(channels::channel_shelves(&host, &shelves).into())
+    let downloads = crate::downloads::video_downloads(&host).await;
+
+    Ok(channels::channel_shelves(&host, &shelves, &downloads).into())
 }
 
 /// Handles a channel's about: what the channel `channelId` from `source`
@@ -713,7 +938,8 @@ pub async fn channel_search_route(req: RouteRequest) -> Result<Content, RouteErr
             .query_param("limit", &limit.to_string()),
     )
     .await?;
-    let results = channels::channel_search_results(&host, &id, &source, &query, &items);
+    let downloads = crate::downloads::video_downloads(&host).await;
+    let results = channels::channel_search_results(&host, &id, &source, &query, &items, &downloads);
     let mut content = Content::builder();
     content.primary(results);
     if offset == 0 {
@@ -812,6 +1038,7 @@ pub async fn video_playlist_route(req: RouteRequest) -> Result<View, RouteError>
     )
     .await?;
     let liked = liked_items("video_playlist_route").await;
+    let downloads = crate::downloads::video_downloads(&host).await;
 
     Ok(titled(
         video_playlists::video_playlist(
@@ -820,6 +1047,7 @@ pub async fn video_playlist_route(req: RouteRequest) -> Result<View, RouteError>
             &playlist,
             &videos,
             &liked,
+            &downloads,
         ),
         &playlist.title,
     ))
@@ -855,7 +1083,84 @@ pub async fn video_playlist_videos_route(req: RouteRequest) -> Result<View, Rout
         ..ApiVideoPlaylist::default()
     };
 
-    Ok(video_playlists::video_playlist_rows(&host, &playlist, &videos, &liked).into())
+    let downloads = crate::downloads::video_downloads(&host).await;
+
+    Ok(video_playlists::video_playlist_rows(&host, &playlist, &videos, &liked, &downloads).into())
+}
+
+/// Fetches a page of the library's videos at `offset`, of at most `limit`
+/// videos: every one it keeps, or the downloaded ones, as `filter` says.
+async fn fetch_library_videos(
+    host: &str,
+    filter: LibraryVideosFilter,
+    offset: u32,
+    limit: u32,
+) -> Result<Page<ApiVideo>, RouteError> {
+    let request = CLIENT
+        .get(&format!("{host}/video-api/videos"))
+        .query_param("apiSource", ApiSource::library().as_ref())
+        .query_param("offset", &offset.to_string())
+        .query_param("limit", &limit.to_string());
+    server_json(match filter {
+        LibraryVideosFilter::All => request,
+        LibraryVideosFilter::Downloaded => request.query_param("downloaded", "true"),
+    })
+    .await
+}
+
+/// Handles the page of the library's videos (Library → Videos): every one
+/// it keeps, or with `downloaded=true` the downloaded ones, which play from
+/// their files.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn library_videos_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let host = server_host().await?;
+    let filter = LibraryVideosFilter::from_query(req.query.get("downloaded").map(String::as_str));
+    let videos =
+        fetch_library_videos(&host, filter, 0, video_library::LIBRARY_VIDEOS_PAGE_SIZE).await?;
+    let downloads = crate::downloads::video_downloads(&host).await;
+
+    Ok(titled(
+        video_library::library_videos(
+            &convert_state(&STATE).await,
+            &host,
+            &videos,
+            filter,
+            &downloads,
+        ),
+        "Videos",
+    ))
+}
+
+/// Handles a page of the rows of the library's videos (see
+/// [`library_videos_route`]) at `offset`, of at most `limit` videos.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not GET
+/// * [`RouteError::ParseInt`] if a page number is invalid
+/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::Reqwest`] if a request to the server fails
+/// * [`RouteError::RouteFailed`] if the server returns an error response
+pub async fn library_videos_page_route(req: RouteRequest) -> Result<View, RouteError> {
+    if !matches!(req.method, Method::Get) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+    let host = server_host().await?;
+    let filter = LibraryVideosFilter::from_query(req.query.get("downloaded").map(String::as_str));
+    let (offset, limit) = page_params(&req, video_library::LIBRARY_VIDEOS_PAGE_SIZE)?;
+    let videos = fetch_library_videos(&host, filter, offset, limit).await?;
+    let downloads = crate::downloads::video_downloads(&host).await;
+
+    Ok(video_library::library_video_rows(&host, &videos, filter, &downloads).into())
 }
 
 /// Handles adding (`POST`) the `kind` item `id` from `source` to the

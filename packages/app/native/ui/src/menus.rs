@@ -124,10 +124,7 @@ pub fn track_menu(track: &ApiTrack, liked: bool, hidden: bool) -> Containers {
 pub fn video_menu(video: &ApiVideo, liked: bool) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
     let download = media::video_origin(video).map(|(source, id)| {
-        format!(
-            "/download?source={source}&videoId={}",
-            albums::encode_query_value(&id.to_string()),
-        )
+        crate::downloads::video_download_url(&crate::downloads::video_download_key(&source, &id))
     });
 
     menu(

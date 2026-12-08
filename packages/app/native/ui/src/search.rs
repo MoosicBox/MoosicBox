@@ -21,8 +21,13 @@ use moosicbox_music_models::ApiSource;
 use moosicbox_video_models::api::{ApiChannel, ApiVideo, ApiVideoPlaylist};
 
 use crate::{
-    Action, BACKGROUND, albums::album_cover_url, artists::artist_cover_url,
-    formatting::classify_name, media, menus, public_img, state::State,
+    Action, BACKGROUND,
+    albums::album_cover_url,
+    artists::artist_cover_url,
+    downloads::{ROW_DOWNLOAD_ICON_SIZE, VideoDownloads, video_download_icon_for},
+    formatting::classify_name,
+    media, menus, public_img,
+    state::State,
 };
 
 /// Renders the global search interface.
@@ -236,6 +241,7 @@ pub fn results_content(
     host: &str,
     api_source: &ApiSource,
     results: &[ApiGlobalSearchResult],
+    downloads: &VideoDownloads,
 ) -> Containers {
     let videos = results
         .iter()
@@ -290,7 +296,7 @@ pub fn results_content(
             @if !videos.is_empty() {
                 (section_heading("Videos"))
                 @for video in videos {
-                    (video_result(host, video))
+                    (video_result(host, video, downloads))
                 }
             }
             @if !channels.is_empty() {
@@ -422,8 +428,9 @@ fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
 }
 
 /// Renders a search result for a video, opening its page, with buttons to
-/// play it, play it next, add it to the queue, or open its menu.
-fn video_result(host: &str, video: &ApiVideo) -> Containers {
+/// play it, play it next, add it to the queue, download it (or where its
+/// download is, from `downloads`), or open its menu.
+fn video_result(host: &str, video: &ApiVideo, downloads: &VideoDownloads) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
     let cover = media::artwork_img(host, video, RESULT_COVER_SIZE);
     let href = media::item_page_url(&item);
@@ -452,6 +459,7 @@ fn video_result(host: &str, video: &ApiVideo) -> Containers {
             (result_action(public_img!("play-button-white.svg"), play))
             (result_action(public_img!("next-button-white.svg"), media::queue_item(&item, true)))
             (result_action(public_img!("plus-white.svg"), media::queue_item(&item, false)))
+            (video_download_icon_for(video, downloads, ROW_DOWNLOAD_ICON_SIZE))
             (result_action(public_img!("more-options-white.svg"), menus::show_video_menu(video)))
         },
     )
@@ -647,7 +655,11 @@ mod tests {
 
         #[test_log::test]
         fn a_video_result_shows_its_thumbnail_title_and_kind_and_plays() {
-            let markup = markup(video_result("http://host", &video(true)));
+            let markup = markup(video_result(
+                "http://host",
+                &video(true),
+                &VideoDownloads::default(),
+            ));
 
             // Its thumbnail and title open its page, its channel the channel's
             assert_eq!(
@@ -678,9 +690,44 @@ mod tests {
             assert!(markup.contains("ShowVideoMenu"), "{markup}");
         }
 
+        /// A source's video downloads from its row, which then shows
+        /// where its download is.
+        #[test_log::test]
+        fn a_video_result_downloads_and_shows_its_download() {
+            let youtube = ApiSource::register("Youtube", "YouTube");
+            let video = ApiVideo {
+                api_source: youtube.clone(),
+                source: moosicbox_video_models::VideoSource::Api(youtube.clone()),
+                ..video(true)
+            };
+            let html = markup(video_result(
+                "http://host",
+                &video,
+                &VideoDownloads::default(),
+            ));
+            assert!(
+                html.contains("/download?source=Youtube&videoId=v1"),
+                "{html}"
+            );
+            assert!(html.contains("download-video-youtube-v1"), "{html}");
+
+            let downloads = std::iter::once((
+                crate::downloads::video_download_key(&youtube, &Id::String("v1".into())),
+                crate::downloads::VideoDownloadState::Downloading { percent: Some(30) },
+            ))
+            .collect::<VideoDownloads>();
+            let html = markup(video_result("http://host", &video, &downloads));
+            assert!(html.contains("30%"), "{html}");
+            assert!(!html.contains("/download?"), "{html}");
+        }
+
         #[test_log::test]
         fn a_video_without_a_channel_links_only_to_its_page() {
-            let markup = markup(video_result("http://host", &video(false)));
+            let markup = markup(video_result(
+                "http://host",
+                &video(false),
+                &VideoDownloads::default(),
+            ));
 
             assert!(markup.contains("A Video"), "{markup}");
             assert!(!markup.contains("/channels"), "{markup}");
@@ -777,6 +824,7 @@ mod tests {
                 "http://host",
                 &ApiSource::library(),
                 &results,
+                &VideoDownloads::default(),
             ));
 
             let song = markup.find("A Song").unwrap();
@@ -795,6 +843,7 @@ mod tests {
                 "http://host",
                 &ApiSource::library(),
                 &[ApiGlobalSearchResult::Track(track("A Song"))],
+                &VideoDownloads::default(),
             ));
 
             for section in ["Videos", "Channels", "Playlists"] {

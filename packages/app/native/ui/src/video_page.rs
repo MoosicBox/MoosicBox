@@ -24,10 +24,11 @@ use moosicbox_video_models::{
 
 use crate::{
     Action, ActionVideos, OnClick, action_button,
-    albums::{album_layout, encode_query_value, media_table_with_columns},
+    albums::{album_layout, media_table_with_columns},
     channels::subscribers,
+    downloads::{VideoDownloads, video_download_button, video_download_target},
     formatting::{TimeFormat as _, counted},
-    media, menus,
+    media,
     playlists::like_button,
     public_img,
     settings::setting_switch,
@@ -39,7 +40,7 @@ use crate::{
 pub const VIDEO_THUMBNAIL_WIDTH: u16 = 360;
 
 /// Width of a related video's thumbnail.
-pub const RELATED_THUMBNAIL_WIDTH: u16 = 160;
+pub const RELATED_THUMBNAIL_WIDTH: u16 = media::VIDEO_ROW_THUMBNAIL_WIDTH;
 
 /// Edge length of the avatar of the video's channel.
 const CHANNEL_AVATAR_SIZE: u16 = 48;
@@ -74,14 +75,16 @@ pub const AUTOPLAY_RELATED_ID: &str = "autoplay-related";
 ///
 /// That's its thumbnail, title, numbers and channel, the buttons that act
 /// on it, its description, its chapters and the videos related to it.
-/// `liked` is whether it's liked, and `autoplay_related` whether related
-/// videos play when the queue ends.
+/// `liked` is whether it's liked, `autoplay_related` whether related videos
+/// play when the queue ends, and `downloads` where its and the related
+/// videos' downloads are.
 #[must_use]
 pub fn video_page_content(
     host: &str,
     page: &ApiVideoPage,
     liked: bool,
     autoplay_related: bool,
+    downloads: &VideoDownloads,
 ) -> Containers {
     let video = &page.video;
     let width = VIDEO_THUMBNAIL_WIDTH;
@@ -104,20 +107,21 @@ pub fn video_page_content(
             }
         },
         &details,
-        &actions(video, liked),
+        &actions(video, liked, downloads),
         &container! {
             (description(video))
             (chapters(video))
-            (related(host, &page.related, autoplay_related))
+            (related(host, &page.related, autoplay_related, downloads))
         },
     )
 }
 
 /// Renders the buttons that act on `video`: play or queue it, download it
-/// from where it comes from, add it to a playlist or (a source's) to the
-/// library, and like it (`liked` is whether it's liked). There are more
-/// than an album's, so they wrap onto more rows.
-fn actions(video: &ApiVideo, liked: bool) -> Containers {
+/// from where it comes from (showing where its download is, from
+/// `downloads`), add it to a playlist or (a source's) to the library, and
+/// like it (`liked` is whether it's liked). There are more than an album's,
+/// so they wrap onto more rows.
+fn actions(video: &ApiVideo, liked: bool, downloads: &VideoDownloads) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
     let play = Action::PlayVideos {
         videos: video.into(),
@@ -129,8 +133,8 @@ fn actions(video: &ApiVideo, liked: bool) -> Containers {
             (action_button("Play", public_img!("play-button.svg"), play))
             (action_button("Play next", public_img!("next-button.svg"), media::queue_item(&item, true)))
             (action_button("Add to queue", public_img!("plus.svg"), media::queue_item(&item, false)))
-            @if let Some(download) = download_url(video) {
-                (action_button("Download", public_img!("download.svg"), OnClick::Post(download)))
+            @if let Some(key) = video_download_target(video) {
+                (video_download_button(&key, downloads.state(video)))
             }
             (action_button("Add to playlist", public_img!("playlist.svg"), OnClick::Get(add_to_playlist)))
             @if !video.api_source.is_library() {
@@ -151,10 +155,11 @@ pub fn video_page(
     page: &ApiVideoPage,
     liked: bool,
     autoplay_related: bool,
+    downloads: &VideoDownloads,
 ) -> Containers {
     crate::page(
         state,
-        &video_page_content(host, page, liked, autoplay_related),
+        &video_page_content(host, page, liked, autoplay_related, downloads),
     )
 }
 
@@ -186,17 +191,6 @@ pub fn numbers(video: &ApiVideo) -> Option<String> {
         )
         .collect::<Vec<_>>();
     (!numbers.is_empty()).then(|| numbers.join(" · "))
-}
-
-/// Where `video` is downloaded from, if it can be: the source it comes
-/// from (see [`media::video_origin`]).
-fn download_url(video: &ApiVideo) -> Option<String> {
-    media::video_origin(video).map(|(source, id)| {
-        format!(
-            "/download?source={source}&videoId={}",
-            encode_query_value(&id.to_string()),
-        )
-    })
 }
 
 /// Renders the card of `video`'s `channel`: its avatar, its name and how
@@ -468,7 +462,12 @@ pub fn autoplay_related_switch(on: bool) -> Containers {
 
 /// Renders the videos related to a video, with the switch that plays them
 /// when the queue ends (`autoplay_related`). Nothing when there are none.
-fn related(host: &str, videos: &[ApiVideo], autoplay_related: bool) -> Containers {
+fn related(
+    host: &str,
+    videos: &[ApiVideo],
+    autoplay_related: bool,
+    downloads: &VideoDownloads,
+) -> Containers {
     if videos.is_empty() {
         return container! {};
     }
@@ -480,52 +479,8 @@ fn related(host: &str, videos: &[ApiVideo], autoplay_related: bool) -> Container
                 (autoplay_related_switch(autoplay_related))
             }
             @for video in videos {
-                (related_video(host, video))
+                (media::video_row(host, video, downloads))
             }
-        }
-    }
-}
-
-/// Renders a related video: its thumbnail (with buttons that play it or
-/// open its menu while hovered) and title, opening its page, its channel,
-/// its numbers, and its length.
-#[must_use]
-pub fn related_video(host: &str, video: &ApiVideo) -> Containers {
-    let url = media::video_url(video);
-    let channel_url = media::video_channel_url(video);
-    let width = RELATED_THUMBNAIL_WIDTH;
-    let height = media::wide_height(width);
-    let published = [
-        video
-            .view_count
-            .map(|views| counted(views, "view", "views")),
-        media::video_published(video),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-
-    container! {
-        div direction=row gap=10 fx-context-menu=(menus::show_video_menu(video)) {
-            anchor href=(url) width=(width) height=(height) {
-                (crate::artwork_with_controls(
-                    width,
-                    height,
-                    &media::wide_thumbnail_img(host, video, width),
-                    Action::PlayVideos { videos: video.into() },
-                    menus::show_video_menu(video),
-                ))
-            }
-            div flex=1 gap=3 {
-                anchor href=(url) { (video.title) }
-                @if let Some(channel) = video.channel_name() {
-                    div color=#aaa { (media::optional_link(channel, channel_url.as_deref())) }
-                }
-                @if !published.is_empty() {
-                    div color=#888 { (published.join(" · ")) }
-                }
-            }
-            div color=#888 { (video.duration.into_formatted()) }
         }
     }
 }
@@ -589,7 +544,13 @@ mod tests {
 
     #[test_log::test]
     fn the_page_shows_the_video_its_numbers_and_its_channel() {
-        let html = html(&video_page_content(HOST, &page(), false, false));
+        let html = html(&video_page_content(
+            HOST,
+            &page(),
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
 
         assert!(html.contains("Video main"), "{html}");
         assert!(
@@ -618,9 +579,51 @@ mod tests {
         );
     }
 
+    /// Its Download button shows where its download is, as do its related
+    /// videos' rows.
+    #[test_log::test]
+    fn the_page_shows_where_its_download_is() {
+        let downloads = [
+            (
+                crate::downloads::video_download_key(&youtube(), &Id::String("main".into())),
+                crate::downloads::VideoDownloadState::Downloaded,
+            ),
+            (
+                crate::downloads::video_download_key(&youtube(), &Id::String("r1".into())),
+                crate::downloads::VideoDownloadState::Queued,
+            ),
+        ]
+        .into_iter()
+        .collect::<VideoDownloads>();
+        let html = html(&video_page_content(HOST, &page(), false, false, &downloads));
+
+        assert!(html.contains(">Downloaded<"), "{html}");
+        assert!(
+            html.contains("id=\"download-button-video-youtube-main\""),
+            "{html}"
+        );
+        assert!(
+            !html.contains("hx-post=\"/download?source=Youtube&amp;videoId=main\""),
+            "{html}"
+        );
+        // The related videos: one queued, the other downloads from its row
+        assert!(html.contains("id=\"download-video-youtube-r1\""), "{html}");
+        assert!(html.contains(">Queued<"), "{html}");
+        assert!(
+            html.contains("hx-post=\"/download?source=Youtube&amp;videoId=r2\""),
+            "{html}"
+        );
+    }
+
     #[test_log::test]
     fn the_page_acts_on_the_video() {
-        let html = html(&video_page_content(HOST, &page(), false, false));
+        let html = html(&video_page_content(
+            HOST,
+            &page(),
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
 
         for label in [
             "Play",
@@ -643,8 +646,14 @@ mod tests {
         );
         assert!(html.contains("heart-white.svg"), "not liked yet: {html}");
         assert!(
-            self::html(&video_page_content(HOST, &page(), true, false))
-                .contains("heart-filled-white.svg")
+            self::html(&video_page_content(
+                HOST,
+                &page(),
+                true,
+                false,
+                &VideoDownloads::default()
+            ))
+            .contains("heart-filled-white.svg")
         );
     }
 
@@ -653,7 +662,13 @@ mod tests {
         let mut page = page();
         page.video.api_source = ApiSource::library();
         page.video.source = moosicbox_video_models::VideoSource::Local;
-        let html = html(&video_page_content(HOST, &page, false, false));
+        let html = html(&video_page_content(
+            HOST,
+            &page,
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
 
         assert!(!html.contains(">Download<"), "{html}");
         assert!(!html.contains(">Add to Library<"), "{html}");
@@ -709,7 +724,13 @@ mod tests {
 
     #[test_log::test]
     fn the_description_opens_links_and_plays_from_its_moments() {
-        let html = html(&video_page_content(HOST, &page(), false, false));
+        let html = html(&video_page_content(
+            HOST,
+            &page(),
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
 
         assert!(
             html.contains("href=\"https://example.com/more\"") && html.contains("_blank"),
@@ -729,20 +750,38 @@ mod tests {
     fn a_short_description_shows_whole() {
         let mut page = page();
         page.video.description = Some("Just this.".into());
-        let html = html(&video_page_content(HOST, &page, false, false));
+        let html = html(&video_page_content(
+            HOST,
+            &page,
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
 
         assert!(html.contains("Just this."), "{html}");
         assert!(!html.contains(DESCRIPTION_PREVIEW_ID), "{html}");
         assert!(!html.contains("Show more"), "{html}");
 
         page.video.description = None;
-        let html = self::html(&video_page_content(HOST, &page, false, false));
+        let html = self::html(&video_page_content(
+            HOST,
+            &page,
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
         assert!(!html.contains(DESCRIPTION_ID), "{html}");
     }
 
     #[test_log::test]
     fn chapters_are_a_track_list_that_plays_from_each() {
-        let html = html(&video_page_content(HOST, &page(), false, false));
+        let html = html(&video_page_content(
+            HOST,
+            &page(),
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
 
         assert!(html.contains(CHAPTERS_ID), "{html}");
         for (title, start, length) in [
@@ -763,13 +802,25 @@ mod tests {
 
         let mut page = page();
         page.video.chapters.clear();
-        let html = self::html(&video_page_content(HOST, &page, false, false));
+        let html = self::html(&video_page_content(
+            HOST,
+            &page,
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
         assert!(!html.contains(CHAPTERS_ID), "{html}");
     }
 
     #[test_log::test]
     fn related_videos_open_their_pages_and_play_with_the_switch_for_autoplay() {
-        let html = html(&video_page_content(HOST, &page(), false, false));
+        let html = html(&video_page_content(
+            HOST,
+            &page(),
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
 
         assert!(html.contains(RELATED_ID), "{html}");
         for id in ["r1", "r2"] {
@@ -789,7 +840,13 @@ mod tests {
             html.contains("hx-post=\"/settings/autoplay-related?on=true\""),
             "off, so it turns it on: {html}"
         );
-        let on = self::html(&video_page_content(HOST, &page(), false, true));
+        let on = self::html(&video_page_content(
+            HOST,
+            &page(),
+            false,
+            true,
+            &VideoDownloads::default(),
+        ));
         assert!(
             on.contains("hx-post=\"/settings/autoplay-related?on=false\""),
             "{on}"
@@ -797,7 +854,13 @@ mod tests {
 
         let mut page = page();
         page.related.clear();
-        let html = self::html(&video_page_content(HOST, &page, false, false));
+        let html = self::html(&video_page_content(
+            HOST,
+            &page,
+            false,
+            false,
+            &VideoDownloads::default(),
+        ));
         assert!(!html.contains(RELATED_ID), "{html}");
     }
 

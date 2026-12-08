@@ -22,6 +22,10 @@ use moosicbox_video_models::api::{ApiVideo, ApiVideoPlaylist};
 use crate::{
     Action, OnClick, action_button,
     albums::{album_layout, encode_query_value, media_table_with_columns},
+    downloads::{
+        ROW_DOWNLOAD_ICON_SIZE, VideoDownloads, confirm_download_url, video_download_icon_for,
+        video_playlist_download_query,
+    },
     formatting::TimeFormat as _,
     media, menus, page,
     playlists::{LikedItems, like_button},
@@ -62,15 +66,19 @@ pub fn videos_summary(count: u32) -> String {
     }
 }
 
-/// Renders a video playlist's page content: its thumbnail, title, owner and
-/// summary, the buttons that play, queue, save or download it, and the
-/// first page of its `videos`.
+/// Renders a video playlist's page content.
+///
+/// That's its thumbnail, title, owner and summary, the buttons that play,
+/// queue, save or download all of it (confirming how many), and the first
+/// page of its `videos`, each showing where its download is (from
+/// `downloads`).
 #[must_use]
 pub fn video_playlist_page_content(
     host: &str,
     playlist: &ApiVideoPlaylist,
     videos: &Page<ApiVideo>,
     liked: &LikedItems,
+    downloads: &VideoDownloads,
 ) -> Containers {
     let size = crate::ALBUM_ART_SIZE;
     let owner_url = playlist
@@ -115,11 +123,12 @@ pub fn video_playlist_page_content(
             (action_button("Play next", public_img!("next-button.svg"), queue(true)))
             (action_button("Add to queue", public_img!("playlist.svg"), queue(false)))
             @if from_source {
-                (action_button("Download", public_img!("download.svg"), OnClick::Post(format!(
-                    "/download?source={}&videoPlaylistId={}",
-                    playlist.api_source,
-                    encode_query_value(&playlist.playlist_id.to_string()),
-                ))))
+                (action_button("Download all", public_img!("download.svg"), OnClick::Get(
+                    confirm_download_url(&video_playlist_download_query(
+                        &playlist.playlist_id,
+                        &playlist.api_source,
+                    )),
+                )))
                 (video_library_button(
                     VideoLibraryKind::VideoPlaylist,
                     &playlist.api_source,
@@ -130,7 +139,7 @@ pub fn video_playlist_page_content(
         },
         &media_table_with_columns(
             &["#", "Title", "Channel", "Published", "Time", ""],
-            &video_playlist_rows(host, playlist, videos, liked),
+            &video_playlist_rows(host, playlist, videos, liked, downloads),
         ),
     )
 }
@@ -143,10 +152,11 @@ pub fn video_playlist(
     playlist: &ApiVideoPlaylist,
     videos: &Page<ApiVideo>,
     liked: &LikedItems,
+    downloads: &VideoDownloads,
 ) -> Containers {
     page(
         state,
-        &video_playlist_page_content(host, playlist, videos, liked),
+        &video_playlist_page_content(host, playlist, videos, liked, downloads),
     )
 }
 
@@ -163,6 +173,7 @@ pub fn video_playlist_rows(
     playlist: &ApiVideoPlaylist,
     videos: &Page<ApiVideo>,
     liked: &LikedItems,
+    downloads: &VideoDownloads,
 ) -> Containers {
     let offset = videos.offset();
     let next = offset.saturating_add(u32::try_from(videos.len()).unwrap_or(u32::MAX));
@@ -170,7 +181,7 @@ pub fn video_playlist_rows(
 
     container! {
         @for (position, video) in (offset..).zip(videos.iter()) {
-            (video_row(host, playlist, u16::try_from(position).unwrap_or(u16::MAX), video, liked.contains(video)))
+            (video_row(host, playlist, u16::try_from(position).unwrap_or(u16::MAX), video, liked.contains(video), downloads))
         }
         @if more {
             tr
@@ -196,6 +207,7 @@ fn video_row(
     position: u16,
     video: &ApiVideo,
     liked: bool,
+    downloads: &VideoDownloads,
 ) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
     let channel_url = media::subtitle_page_url(&item);
@@ -245,16 +257,18 @@ fn video_row(
                 (video.duration.into_formatted())
             }
             td padding-x=10 min-height=50 {
-                (video_actions(&item, liked))
+                (video_actions(video, liked, downloads))
             }
         }
     }
 }
 
 /// Renders a video row's actions: like it, play it next, add it to the queue
-/// or a playlist, or open its menu.
-fn video_actions(item: &ApiMediaItem, liked: bool) -> Containers {
-    let icon_size = 16;
+/// or a playlist, download it (or where its download is, from
+/// `downloads`), or open its menu.
+fn video_actions(video: &ApiVideo, liked: bool, downloads: &VideoDownloads) -> Containers {
+    let item = &ApiMediaItem::Video(video.clone());
+    let icon_size = ROW_DOWNLOAD_ICON_SIZE;
 
     container! {
         div direction=row gap=10 justify-content=end {
@@ -272,6 +286,7 @@ fn video_actions(item: &ApiMediaItem, liked: bool) -> Containers {
             {
                 image width=(icon_size) height=(icon_size) src=(public_img!("playlist-white.svg"));
             }
+            (video_download_icon_for(video, downloads, icon_size))
             button width=(icon_size) height=(icon_size) fx-click=(media::show_item_menu(item)) {
                 image width=(icon_size) height=(icon_size) src=(public_img!("more-options-white.svg"));
             }
@@ -333,6 +348,7 @@ mod tests {
             &playlist(),
             &page(videos, 0, false),
             &liked,
+            &VideoDownloads::default(),
         ));
 
         assert!(html.contains("A Playlist") && html.contains("Some videos"));
@@ -377,6 +393,7 @@ mod tests {
             &playlist(),
             &page(vec![video("a", 61.0)], 0, false),
             &LikedItems::default(),
+            &VideoDownloads::default(),
         ));
 
         assert!(
@@ -396,6 +413,7 @@ mod tests {
             &playlist(),
             &page(vec![video("a", 1.0), video("b", 1.0)], 0, true),
             &LikedItems::default(),
+            &VideoDownloads::default(),
         ));
         assert!(
             first.contains(
@@ -411,6 +429,7 @@ mod tests {
             &playlist(),
             &page(vec![video("c", 1.0)], 2, false),
             &LikedItems::default(),
+            &VideoDownloads::default(),
         ));
         assert!(later.contains("position\\&quot;:2}"), "{later}");
         assert!(later.contains(">3<"), "{later}");
@@ -429,16 +448,19 @@ mod tests {
             },
             &page(vec![], 0, false),
             &LikedItems::default(),
+            &VideoDownloads::default(),
         ));
 
         assert!(
             html.contains("/video-library?kind=VIDEO_PLAYLIST&amp;source=Youtube&amp;id=PL-1"),
             "{html}"
         );
+        // Downloading all of it asks to confirm how many first
         assert!(
-            html.contains("hx-post=\"/download?source=Youtube&amp;videoPlaylistId=PL-1\""),
+            html.contains("hx-get=\"/download/confirm?source=Youtube&amp;videoPlaylistId=PL-1\""),
             "{html}"
         );
+        assert!(html.contains("Download all"), "{html}");
     }
 
     #[test_log::test]
@@ -453,6 +475,7 @@ mod tests {
             },
             &page(vec![], 0, false),
             &LikedItems::default(),
+            &VideoDownloads::default(),
         ));
 
         assert!(html.contains("A Playlist"));
