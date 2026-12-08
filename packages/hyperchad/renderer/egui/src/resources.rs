@@ -43,7 +43,12 @@ use crate::{
 /// Hard resource admission budgets, including cancelled jobs not yet released.
 #[derive(Clone, Copy, Debug)]
 pub struct ResourceLimits {
-    /// Maximum current-document image nodes; overflow invalidates readiness.
+    /// Maximum current-document image nodes; overflow invalidates readiness
+    /// and paints no image at all.
+    ///
+    /// Entries are bookkeeping only (textures have their own budget), so
+    /// this is generous: a real page easily holds hundreds of images (a
+    /// `YouTube` search's 50 results with their action icons hold about 270).
     pub max_entries: usize,
     /// Maximum admitted jobs, including cancelled but unreleased jobs.
     pub max_inflight: usize,
@@ -60,7 +65,7 @@ pub struct ResourceLimits {
 impl Default for ResourceLimits {
     fn default() -> Self {
         Self {
-            max_entries: 256,
+            max_entries: 4096,
             max_inflight: 4,
             max_encoded_bytes: 8 * 1024 * 1024,
             max_decoded_bytes: 16 * 1024 * 1024,
@@ -308,9 +313,18 @@ impl Load {
             }
             Admission::Full => {}
             Admission::Disconnected => {
+                log::warn!("hyperchad egui: image worker disconnected");
                 self.status = ResourceStatus::Failed("image worker disconnected".into());
             }
         }
+    }
+
+    /// Fails this load of `source` with `error`, logged at warn level so a
+    /// missing image always says why.
+    fn fail(&mut self, source: &str, error: impl Into<String>) {
+        let error = error.into();
+        log::warn!("hyperchad egui: image {source} failed: {error}");
+        self.status = ResourceStatus::Failed(error);
     }
 
     /// Whether `request` is this load's current, live request.
@@ -336,7 +350,7 @@ impl Load {
         let Decoded { image, vector } = match result {
             Ok(decoded) => decoded,
             Err(error) => {
-                self.status = ResourceStatus::Failed(error);
+                self.fail(&request.source, error);
                 return false;
             }
         };
@@ -346,11 +360,11 @@ impl Load {
             .max_texture_bytes
             .saturating_sub(used.saturating_sub(self.bytes));
         if image.size.iter().any(|side| *side > max_side) {
-            self.status = ResourceStatus::Failed("image exceeds GPU texture dimensions".into());
+            self.fail(&request.source, "image exceeds GPU texture dimensions");
             return false;
         }
         if bytes > available {
-            self.status = ResourceStatus::Failed("image texture budget exhausted".into());
+            self.fail(&request.source, "image texture budget exhausted");
             return false;
         }
         let natural = image.source_size;
@@ -668,7 +682,9 @@ impl ImageResources {
             Err(error) => {
                 entry.load.cancel();
                 entry.source = None;
-                entry.load.status = ResourceStatus::Failed(error);
+                entry
+                    .load
+                    .fail(source.as_deref().unwrap_or("(no source)"), error);
             }
         }
         let lazy = *loading == Some(ImageLoading::Lazy);
@@ -703,7 +719,8 @@ impl ImageResources {
                         .get_mut(&stamp.key)
                         .ok_or("image state missing")?;
                     entry.load.cancel();
-                    entry.load.status = ResourceStatus::Failed(error);
+                    let source = entry.source.clone().unwrap_or_default();
+                    entry.load.fail(&source, error);
                 }
             }
         }
@@ -1282,6 +1299,116 @@ mod tests {
         resources.reconcile(&Document::new(), &[]).unwrap();
         assert_eq!(resources.snapshot().texture_bytes, 0);
         assert!(resources.entries.is_empty());
+    }
+
+    /// The log lines this thread logged since the last call.
+    fn take_logs() -> Vec<(log::Level, String)> {
+        thread_local! {
+            static LOGS: std::cell::RefCell<Vec<(log::Level, String)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        struct Capture;
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                LOGS.with(|logs| {
+                    logs.borrow_mut()
+                        .push((record.level(), record.args().to_string()));
+                });
+            }
+            fn flush(&self) {}
+        }
+        static CAPTURE: Capture = Capture;
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            log::set_logger(&CAPTURE).expect("the only logger in these tests");
+            log::set_max_level(log::LevelFilter::Trace);
+        });
+        LOGS.with(|logs| logs.borrow_mut().drain(..).collect())
+    }
+
+    #[test]
+    fn every_failed_image_is_logged_at_warn_level_with_its_source() {
+        let (document, key, mut resources, worker) = fixture(ResourceLimits {
+            max_texture_bytes: 4,
+            ..ResourceLimits::default()
+        });
+        let context = egui::Context::default();
+        take_logs();
+
+        // A fetch that failed, bytes that aren't an image, and an image
+        // too big for what's left of the texture budget.
+        resources.queue(key, [8, 4]).unwrap();
+        submit(
+            &worker,
+            worker.try_request().unwrap().fail("image HTTP status 404"),
+            &context,
+        );
+        resources.install_completions(&document, &context);
+        for bytes in [b"not an image".as_slice(), SVG] {
+            resources.retry(key);
+            resources.queue(key, [8, 4]).unwrap();
+            submit(
+                &worker,
+                worker.try_request().unwrap().decode(bytes),
+                &context,
+            );
+            resources.install_completions(&document, &context);
+        }
+
+        let warnings = take_logs()
+            .into_iter()
+            .filter(|(level, _)| *level == log::Level::Warn)
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(
+            warnings[0],
+            "hyperchad egui: image fixture.svg failed: image HTTP status 404"
+        );
+        assert!(
+            warnings[1].starts_with("hyperchad egui: image fixture.svg failed: "),
+            "{warnings:?}"
+        );
+        assert_eq!(
+            warnings[2],
+            "hyperchad egui: image fixture.svg failed: image texture budget exhausted"
+        );
+    }
+
+    #[test]
+    fn a_page_with_hundreds_of_images_loads_them() {
+        let image = Container {
+            element: Element::Image {
+                source: Some("fixture.svg".into()),
+                alt: None,
+                fit: None,
+                source_set: None,
+                sizes: None,
+                loading: None,
+                placeholder: None,
+            },
+            ..Container::default()
+        };
+        let mut document = Document::new();
+        document
+            .apply_view(
+                View {
+                    primary: Some(Container {
+                        children: vec![image; 300],
+                        ..Container::default()
+                    }),
+                    ..View::default()
+                },
+                ViewOrigin::Navigation,
+            )
+            .unwrap();
+        let (mut resources, _worker) = ImageResources::new(ResourceLimits::default());
+
+        resources.reconcile(&document, &[]).unwrap();
+        assert_eq!(resources.entries.len(), 300);
     }
 
     #[test]
