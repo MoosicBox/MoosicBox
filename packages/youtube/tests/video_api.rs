@@ -77,6 +77,10 @@ async fn videos_come_from_the_player_endpoint() {
     assert_eq!(video, expected);
     assert_eq!(video.title, "Caminandes 3: Llamigos");
     assert!(video.published_at.is_some());
+    // The player's metadata the catalog keeps
+    assert_eq!(video.like_count, Some(13_345));
+    assert_eq!(video.category.as_deref(), Some("Film & Animation"));
+    assert!(video.keywords.iter().any(|keyword| keyword == "blender"), "{:?}", video.keywords);
     assert_eq!(video.channel.as_ref().unwrap().id, sid(CHANNEL));
     assert_eq!(video.api_source, *API_SOURCE);
     assert_eq!(video.source, VideoSource::Api(API_SOURCE.clone()));
@@ -378,6 +382,7 @@ async fn channels_and_their_videos_and_playlists_page_through_continuations() {
 
     let channel = api.channel(&sid(CHANNEL)).await.unwrap().unwrap();
     assert_eq!(channel.title, "Blender");
+    assert_eq!(channel.video_count, Some(1_500));
     assert_eq!(channel.id, sid(CHANNEL));
     assert_eq!(channel.api_source, *API_SOURCE);
     assert_eq!(api.channel(&sid("UCnope")).await.unwrap(), None);
@@ -527,6 +532,21 @@ async fn search_lists_videos_channels_and_playlists() {
     }
     let request = &setup.innertube.requests()[0];
     assert_eq!(request.body["query"], "blender open movie");
+
+    // A result's relative publish time is kept, with the date it works out
+    // to, and its channel's avatar.
+    let ApiGlobalSearchResult::Video(spring) = &results.results[1] else {
+        panic!("not a video: {:?}", results.results[1]);
+    };
+    assert_eq!(spring.published_text.as_deref(), Some("7 years ago"));
+    let published = spring.published_at.unwrap();
+    let now = moosicbox_date_utils::chrono::DateTime::<moosicbox_date_utils::chrono::Utc>::from(
+        switchy_time::now(),
+    )
+    .naive_utc();
+    let years = (now - published).num_days() / 365;
+    assert_eq!(years, 7, "{published}");
+    assert!(!spring.channel.as_ref().unwrap().thumbnails.is_empty());
 
     // A window past the first page follows the continuation.
     let count = u32::try_from(expected.len()).unwrap();
