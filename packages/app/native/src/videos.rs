@@ -572,10 +572,16 @@ impl DownloadAll {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.query())
             .filter(|counted| counted.at.elapsed() < COUNTED_DOWNLOAD_TTL);
-        match counted {
-            Some(counted) => Ok(counted.videos),
-            None => self.video_ids().await,
+        if let Some(counted) = counted {
+            return Ok(counted.videos);
         }
+        let counted = self.video_ids().await?;
+        // Counted for this download, not kept for another
+        COUNTED_DOWNLOADS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.query());
+        Ok(counted)
     }
 }
 

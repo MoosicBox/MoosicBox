@@ -415,6 +415,9 @@ pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionS
         // may have failed or rendered before API sources were registered.
         refresh_search_results().await;
         crate::routes::refresh_zones_and_sessions_from_server().await;
+        // Download events sent while the app wasn't listening are missed,
+        // so where videos' downloads are is loaded again
+        crate::downloads::forget_video_downloads();
         // Whether the profile's YouTube sign-in needs the user
         #[cfg(feature = "youtube")]
         crate::youtube::refresh_health().await;

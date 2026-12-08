@@ -233,8 +233,8 @@ pub const ROW_DOWNLOAD_ICON_SIZE: u16 = 16;
 /// buttons, for the video `key` names.
 ///
 /// It's `size` pixels tall and shows where its download is: a button that
-/// downloads it, "Queued", how far it is, a check that opens the downloaded
-/// videos, or a button that tries again.
+/// downloads it, "Queued" or how far it is (opening the downloads), a check
+/// that opens the downloaded videos, or a button that tries again.
 #[must_use]
 pub fn video_download_icon(
     key: &MediaRef,
@@ -249,14 +249,15 @@ pub fn video_download_icon(
                 image width=(size) height=(size) src=(public_img!("download-white.svg"));
             }
         },
-        Some(VideoDownloadState::Queued) => container! {
-            div id=(id) height=(size) justify-content=center color=#aaa font-size=12 { "Queued" }
-        },
-        Some(VideoDownloadState::Downloading { percent }) => container! {
-            div id=(id) height=(size) justify-content=center color=#aaa font-size=12 {
-                (percent.map_or_else(|| "Downloading".to_string(), |percent| format!("{percent}%")))
-            }
-        },
+        Some(VideoDownloadState::Queued) => row_download_link(&id, size, "Queued"),
+        Some(VideoDownloadState::Downloading { percent }) => row_download_link(
+            &id,
+            size,
+            &percent.map_or_else(
+                || "Downloading".to_string(),
+                |percent| format!("{percent}%"),
+            ),
+        ),
         Some(VideoDownloadState::Downloaded) => container! {
             anchor id=(id) href=(DOWNLOADED_VIDEOS_URL) width=(size) height=(size) {
                 image width=(size) height=(size) src=(public_img!("checkmark-white.svg"));
@@ -273,6 +274,16 @@ pub fn video_download_icon(
                 "Retry"
             }
         },
+    }
+}
+
+/// Renders a row's download control while its download is waiting or
+/// running: `label` (where it is), opening the downloads.
+fn row_download_link(id: &str, size: u16, label: &str) -> Containers {
+    container! {
+        anchor id=(id) href=(DOWNLOADS_URL) height=(size) justify-content=center color=#aaa font-size=12 {
+            (label)
+        }
     }
 }
 
@@ -974,12 +985,15 @@ mod tests {
             "{queued}"
         );
         assert!(!queued.contains("hx-post"), "{queued}");
+        // Waiting or running, it opens the downloads
+        assert!(queued.contains("href=\"/downloads\""), "{queued}");
 
         let running = icon(Some(&VideoDownloadState::Downloading { percent: Some(42) }));
         assert!(
             running.contains(id) && running.contains(">42%<"),
             "{running}"
         );
+        assert!(running.contains("href=\"/downloads\""), "{running}");
         let starting = icon(Some(&VideoDownloadState::Downloading { percent: None }));
         assert!(starting.contains(">Downloading<"), "{starting}");
 
