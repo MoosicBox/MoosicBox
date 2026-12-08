@@ -98,6 +98,13 @@ pub enum VideoArtworkError {
         /// The source
         api_source: ApiSource,
     },
+    /// The source says none of the images it offers exists (each answered
+    /// HTTP 404 or 410), like the thumbnails of a video that doesn't exist
+    #[error("No artwork for {what} exists")]
+    Missing {
+        /// What the artwork belongs to, like `videos 'abc'`
+        what: String,
+    },
     /// Every image the source offers failed to load
     #[error("No artwork for {what} could be loaded: {errors}")]
     Fetch {
@@ -125,6 +132,7 @@ pub enum VideoArtworkError {
 /// * [`VideoArtworkError::InvalidSize`] if a side is 0 or over [`MAX_DIMENSION`]
 /// * [`VideoArtworkError::VideoApi`] if the source can't say what artwork the item has
 /// * [`VideoArtworkError::NotFound`] if the item has no artwork, or doesn't exist
+/// * [`VideoArtworkError::Missing`] if the source says none of its images exists
 /// * [`VideoArtworkError::Fetch`] if every image the source offers fails to
 ///   load or isn't an image
 /// * [`VideoArtworkError::NoImageResizeFeaturesEnabled`] if the server can't resize images
@@ -179,6 +187,7 @@ pub async fn get_video_artwork(
 /// * [`VideoArtworkError::InvalidSize`] if a side is 0 or over [`MAX_DIMENSION`]
 /// * [`VideoArtworkError::VideoApi`] if the source can't say what the avatar is
 /// * [`VideoArtworkError::NoAccountArtwork`] if it isn't signed in, or knows no avatar
+/// * [`VideoArtworkError::Missing`] if the source says none of its images exists
 /// * [`VideoArtworkError::Fetch`] if every image fails to load or isn't an image
 /// * [`VideoArtworkError::NoImageResizeFeaturesEnabled`] if the server can't resize images
 /// * [`VideoArtworkError::IO`] if the disk cache can't be read or written
@@ -265,10 +274,12 @@ async fn load(
     what: &str,
 ) -> Result<VideoArtwork, VideoArtworkError> {
     let mut errors = vec![];
+    // Whether the source said every image it offers doesn't exist
+    let mut all_missing = true;
     for thumbnail in thumbnails_for_size(thumbnails, width, height) {
         let resized = match fetch_image(&thumbnail.url).await {
             Ok(bytes) => resize(bytes, width, height).await,
-            Err(error) => Err(ArtworkImageError::Fetch(error)),
+            Err(error) => Err(error),
         };
         match resized {
             Ok((bytes, encoding)) => {
@@ -288,9 +299,15 @@ async fn load(
             }
             Err(error) => {
                 log::warn!("{what}: image {} failed: {error}", describe(thumbnail));
+                all_missing &= matches!(error, ArtworkImageError::Missing(_));
                 errors.push(format!("{}: {error}", thumbnail.url));
             }
         }
+    }
+    if all_missing {
+        return Err(VideoArtworkError::Missing {
+            what: what.to_string(),
+        });
     }
     Err(VideoArtworkError::Fetch {
         what: what.to_string(),
@@ -398,6 +415,9 @@ async fn cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Why one source image couldn't become artwork.
 #[derive(Debug, Error)]
 enum ArtworkImageError {
+    /// The source says the image doesn't exist (HTTP 404 or 410)
+    #[error("HTTP {0}")]
+    Missing(u16),
     #[error("{0}")]
     Fetch(String),
     #[error("not an image: {0}")]
@@ -419,7 +439,7 @@ enum ArtworkImageError {
 /// `url` is an `http`/`https` URL, or one starting with `//`, which is
 /// `https`. Up to [`MAX_SOURCE_IMAGE_BYTES`] are fetched, within
 /// [`FETCH_TIMEOUT`].
-async fn fetch_image(url: &str) -> Result<Bytes, String> {
+async fn fetch_image(url: &str) -> Result<Bytes, ArtworkImageError> {
     static CLIENT: LazyLock<switchy_http::Client> = LazyLock::new(switchy_http::Client::new);
 
     let url = if url.starts_with("//") {
@@ -428,14 +448,17 @@ async fn fetch_image(url: &str) -> Result<Bytes, String> {
         url.to_string()
     };
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("not an http(s) URL".to_string());
+        return Err(ArtworkImageError::Fetch("not an http(s) URL".to_string()));
     }
 
-    switchy_async::time::timeout(FETCH_TIMEOUT, async {
+    let fetch = switchy_async::time::timeout(FETCH_TIMEOUT, async {
         let response = CLIENT.get(&url).send().await.map_err(|e| e.to_string())?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!("HTTP {}", u16::from(status)));
+        let status = u16::from(response.status());
+        if matches!(status, 404 | 410) {
+            return Ok(Err(ArtworkImageError::Missing(status)));
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}"));
         }
         let mut stream = response.bytes_stream();
         let mut bytes = BytesMut::new();
@@ -446,10 +469,14 @@ async fn fetch_image(url: &str) -> Result<Bytes, String> {
             }
             bytes.extend_from_slice(&chunk);
         }
-        Ok(bytes.freeze())
+        Ok(Ok(bytes.freeze()))
     })
     .await
-    .map_err(|_| format!("timed out after {}s", FETCH_TIMEOUT.as_secs()))?
+    .map_err(|_| format!("timed out after {}s", FETCH_TIMEOUT.as_secs()));
+    match fetch {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) | Err(error) => Err(ArtworkImageError::Fetch(error)),
+    }
 }
 
 /// Scales `bytes` down to cover `width` x `height` and encodes it.

@@ -23,6 +23,11 @@ fn tube() -> ApiSource {
     ApiSource::register("ArtworkTube", "Artwork Tube")
 }
 
+/// A source signed in as an account with an avatar.
+fn signed_in_tube() -> ApiSource {
+    ApiSource::register("SignedInArtworkTube", "Signed In Artwork Tube")
+}
+
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(width, height, image::Rgb([10, 200, 90]))
@@ -31,8 +36,8 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes.into_inner()
 }
 
-/// A stand-in image host: `/thumb.png` (640x360) and `/avatar.png` (176x176), a 404 for
-/// anything else, recording each path asked for.
+/// A stand-in image host: `/thumb.png` (640x360), `/avatar.png` (176x176), and
+/// `/broken.png` (not an image), a 404 for anything else, recording each path asked for.
 struct ImageHost {
     url: String,
     requests: Arc<Mutex<Vec<String>>>,
@@ -42,6 +47,7 @@ static HOST: LazyLock<ImageHost> = LazyLock::new(|| {
     let routes = BTreeMap::from([
         ("/thumb.png".to_string(), png(640, 360)),
         ("/avatar.png".to_string(), png(176, 176)),
+        ("/broken.png".to_string(), b"not an image".to_vec()),
     ]);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -111,6 +117,7 @@ fn setup() {
                 video("v1", vec![thumbnail("/thumb.png", 640, 360)]),
                 video("bare", vec![]),
                 video("gone", vec![thumbnail("/gone.png", 640, 360)]),
+                video("broken", vec![thumbnail("/broken.png", 640, 360)]),
             ])
             .with_channels(vec![Channel {
                 id: Id::String("UC1".into()),
@@ -128,8 +135,15 @@ fn setup() {
                 vec![],
             );
         moosicbox_profiles::PROFILES.add(PROFILE.to_string());
-        moosicbox_media_api::profiles::PROFILES
-            .upsert(PROFILE.to_string(), MediaApis::from_apis([], [api.boxed()]));
+        let signed_in = FakeVideoApi::new(signed_in_tube()).with_account_artwork(vec![thumbnail(
+            "/avatar.png",
+            176,
+            176,
+        )]);
+        moosicbox_media_api::profiles::PROFILES.upsert(
+            PROFILE.to_string(),
+            MediaApis::from_apis([], [api.boxed(), signed_in.boxed()]),
+        );
     });
 }
 
@@ -222,6 +236,26 @@ async fn video_channel_and_playlist_artwork_is_served_resized_with_cache_headers
 }
 
 #[actix_web::test]
+async fn the_accounts_avatar_is_served_resized_and_kept_briefly() {
+    setup();
+    let app = app!();
+
+    let (status, headers, body) = send!(
+        app,
+        test::TestRequest::get(),
+        "/files/account/96x96?source=SignedInArtworkTube"
+    );
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(header(&headers, "content-type"), Some("image/webp"));
+    // Its URL stays the same when another account signs in.
+    assert_eq!(
+        header(&headers, "cache-control"),
+        Some("private, max-age=300")
+    );
+    assert_eq!(size(&body), (96, 96));
+}
+
+#[actix_web::test]
 async fn missing_artwork_and_bad_requests_say_why() {
     setup();
     let app = app!();
@@ -242,9 +276,14 @@ async fn missing_artwork_and_bad_requests_say_why() {
         ),
         // A source without videos (the library has none in this profile)
         ("/files/videos/1/10x10", StatusCode::NOT_FOUND),
-        // Every image failing to load
+        // Every image the source offers answering 404: none exists
         (
             "/files/videos/gone/10x10?source=ArtworkTube",
+            StatusCode::NOT_FOUND,
+        ),
+        // Every image failing to load
+        (
+            "/files/videos/broken/10x10?source=ArtworkTube",
             StatusCode::BAD_GATEWAY,
         ),
         // Sizes that aren't WIDTHxHEIGHT, or out of range

@@ -25,7 +25,7 @@ use moosicbox_music_api::{
 use moosicbox_music_models::{Album, AlbumType, ApiSource, Artist, PlaybackQuality, Track, id::Id};
 use moosicbox_paging::{Page, PagingResponse, PagingResult};
 use moosicbox_video_api::VideoApi;
-use moosicbox_video_models::{Channel, Video, VideoOrId, VideoPlaylist};
+use moosicbox_video_models::{Channel, Thumbnail, Video, VideoOrId, VideoPlaylist};
 
 /// Pages through `items`.
 fn paged<T: Clone + Send + Sync + 'static, E: Send + 'static>(
@@ -411,6 +411,7 @@ pub struct FakeVideoApi {
     auth: Option<ApiAuth>,
     settings: Vec<SourceSetting>,
     search: Option<Result<Vec<ApiGlobalSearchResult>, ()>>,
+    account_artwork: Vec<Thumbnail>,
     /// Every settings save, in order.
     pub saved_settings: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
     /// What it was asked to add and remove.
@@ -433,11 +434,19 @@ impl FakeVideoApi {
             auth: None,
             settings: vec![],
             search: None,
+            account_artwork: vec![],
             saved_settings: Arc::new(Mutex::new(vec![])),
             changes: Arc::new(Mutex::new(LibraryChanges::default())),
             kept: Arc::new(Mutex::new(BTreeSet::new())),
             streams: FakeStreams::default(),
         }
+    }
+
+    /// Is signed in as an account whose avatar is `thumbnails`.
+    #[must_use]
+    pub fn with_account_artwork(mut self, thumbnails: Vec<Thumbnail>) -> Self {
+        self.account_artwork = thumbnails;
+        self
     }
 
     /// Resolves video `id` to `streams`, one per resolution (the last one
@@ -794,5 +803,9 @@ impl VideoApi for FakeVideoApi {
             Some(Err(())) => Err(moosicbox_video_api::Error::Other(search_failure())),
             None => Err(moosicbox_video_api::Error::UnsupportedAction("search")),
         }
+    }
+
+    async fn account_artwork(&self) -> Result<Vec<Thumbnail>, moosicbox_video_api::Error> {
+        Ok(self.account_artwork.clone())
     }
 }

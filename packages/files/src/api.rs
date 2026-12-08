@@ -14,6 +14,7 @@ use actix_web::{
     HttpRequest, HttpResponse, Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
     error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound},
+    http::header::CacheDirective,
     route,
     web::{self, Json},
 };
@@ -1230,6 +1231,12 @@ pub async fn album_artwork_endpoint(
 /// How long a client may keep artwork: 14 days.
 const ARTWORK_MAX_AGE: u32 = 86400 * 14;
 
+/// How long a client may keep the signed-in account's avatar: 5 minutes.
+///
+/// Its URL stays the same when another account signs in, so it is kept
+/// briefly (the server's own cache is keyed by the avatar itself).
+const ACCOUNT_ARTWORK_MAX_AGE: u32 = 60 * 5;
+
 impl From<VideoArtworkError> for actix_web::Error {
     fn from(err: VideoArtworkError) -> Self {
         use actix_web::error::{ErrorBadGateway, ErrorUnauthorized};
@@ -1237,6 +1244,7 @@ impl From<VideoArtworkError> for actix_web::Error {
         match err {
             VideoArtworkError::InvalidSize { .. } => ErrorBadRequest(err.to_string()),
             VideoArtworkError::NotFound { .. }
+            | VideoArtworkError::Missing { .. }
             | VideoArtworkError::NoAccountArtwork { .. }
             | VideoArtworkError::VideoApi(moosicbox_video_api::Error::VideoApiNotFound(_)) => {
                 ErrorNotFound(err.to_string())
@@ -1297,18 +1305,21 @@ async fn video_artwork_response(
 
     Ok(artwork_response(
         get_video_artwork(&**api, &request, &cache_dir).await?,
+        CacheDirective::Public,
+        ARTWORK_MAX_AGE,
     ))
 }
 
-/// `artwork`, cacheable for [`ARTWORK_MAX_AGE`].
-fn artwork_response(artwork: crate::files::video_artwork::VideoArtwork) -> HttpResponse {
-    use actix_web::http::header::{CacheControl, CacheDirective};
+/// `artwork`, cacheable (`scope` is public or private) for `max_age` seconds.
+fn artwork_response(
+    artwork: crate::files::video_artwork::VideoArtwork,
+    scope: CacheDirective,
+    max_age: u32,
+) -> HttpResponse {
+    use actix_web::http::header::CacheControl;
 
     HttpResponse::Ok()
-        .insert_header(CacheControl(vec![
-            CacheDirective::Public,
-            CacheDirective::MaxAge(ARTWORK_MAX_AGE),
-        ]))
+        .insert_header(CacheControl(vec![scope, CacheDirective::MaxAge(max_age)]))
         .content_type(artwork.content_type)
         .body(artwork.bytes)
 }
@@ -1358,6 +1369,8 @@ pub async fn account_artwork_endpoint(
 
     Ok(artwork_response(
         get_account_artwork(&**api, &source, width, height, &cache_dir).await?,
+        CacheDirective::Private,
+        ACCOUNT_ARTWORK_MAX_AGE,
     ))
 }
 
@@ -1390,7 +1403,8 @@ pub async fn account_artwork_endpoint(
 ///
 /// * 400 if the id or the size is invalid
 /// * 401 if the source needs signing in to find the thumbnail
-/// * 404 if the video has no thumbnail, or the source has no videos
+/// * 404 if the video has no thumbnail (none of the source's images exists), or the
+///   source has no videos
 /// * 502 if the source or every one of its images fails
 /// * 500 if the image can't be cached or resized
 pub async fn video_artwork_endpoint(
@@ -1436,7 +1450,8 @@ pub async fn video_artwork_endpoint(
 ///
 /// * 400 if the id or the size is invalid
 /// * 401 if the source needs signing in to find the avatar
-/// * 404 if the channel has no avatar, or the source has no videos
+/// * 404 if the channel has no avatar (none of the source's images exists), or the
+///   source has no videos
 /// * 502 if the source or every one of its images fails
 /// * 500 if the image can't be cached or resized
 pub async fn channel_artwork_endpoint(
@@ -1486,7 +1501,8 @@ pub async fn channel_artwork_endpoint(
 ///
 /// * 400 if the id or the size is invalid
 /// * 401 if the source needs signing in to find the thumbnail
-/// * 404 if the playlist has no thumbnail, or the source has no videos
+/// * 404 if the playlist has no thumbnail (none of the source's images exists), or
+///   the source has no videos
 /// * 502 if the source or every one of its images fails
 /// * 500 if the image can't be cached or resized
 pub async fn video_playlist_artwork_endpoint(

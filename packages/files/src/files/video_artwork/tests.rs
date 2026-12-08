@@ -403,6 +403,39 @@ async fn artwork_none_of_whose_images_load_is_an_error_and_not_cached() {
 }
 
 #[test_log::test(switchy_async::test(real_time))]
+async fn artwork_whose_every_image_does_not_exist_is_missing() {
+    // Like the thumbnails of a video id that doesn't exist: the source
+    // answers 404 (or 410) for each.
+    let host = ImageHost::new(vec![("/gone.png", 410, vec![])]);
+    let api = Counting::new(FakeVideoApi::new(tube()).with_videos(vec![video(
+        "v1",
+        vec![
+            Thumbnail::new(host.url("/missing.png")).with_size(320, 180),
+            Thumbnail::new(host.url("/gone.png")).with_size(1280, 720),
+        ],
+    )]));
+    let dir = cache_dir("missing");
+
+    let error = get_video_artwork(
+        &api,
+        &request(VideoArtworkKind::Video, "v1", 100, 100),
+        &dir,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, VideoArtworkError::Missing { what } if what == "videos 'v1' from VideoArtworkTube"),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "No artwork for videos 'v1' from VideoArtworkTube exists"
+    );
+    assert_eq!(host.requests(), ["/missing.png", "/gone.png"]);
+    assert!(!dir.exists());
+}
+
+#[test_log::test(switchy_async::test(real_time))]
 async fn items_without_artwork_or_that_do_not_exist_are_not_found() {
     let api = Counting::new(FakeVideoApi::new(tube()).with_videos(vec![video("bare", vec![])]));
     let dir = cache_dir("not-found");
