@@ -14,10 +14,8 @@ use std::{
 };
 
 use clap::Parser;
-use moosicbox_image::Encoding;
+use moosicbox_image::{Encoding, image};
 use thiserror::Error;
-
-mod image;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]

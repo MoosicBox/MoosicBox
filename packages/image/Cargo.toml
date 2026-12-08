@@ -33,6 +33,9 @@ switchy_fs    = { workspace = true, features = ["std"], optional = true }
 thiserror     = { workspace = true, features = ["std"] }
 webp          = { workspace = true, optional = true }
 
+[dev-dependencies]
+test-log = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]

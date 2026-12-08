@@ -149,3 +149,29 @@ pub fn resize_bytes(width: u32, height: u32, bytes: &[u8]) -> Result<Bytes, libv
 
     Ok(buffer.into())
 }
+
+/// Scales the image in `bytes` down to cover a `width` x `height` box (see
+/// [`crate::covering_size`]: never cropped, never enlarged) using libvips,
+/// and encodes it as JPEG.
+///
+/// # Errors
+///
+/// * [`libvips::error::Error`] - If the image buffer cannot be decoded
+/// * [`libvips::error::Error`] - If the thumbnail generation fails
+/// * [`libvips::error::Error`] - If the image encoding to JPEG fails
+///
+/// # Panics
+///
+/// Panics if the libvips library cannot be initialized on first access.
+pub fn resize_bytes_covering(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+) -> Result<Bytes, libvips::error::Error> {
+    let _app = &VIPS;
+    let image = VipsImage::new_from_buffer(bytes, "")?;
+    #[allow(clippy::cast_sign_loss)]
+    let source = (image.get_width() as u32, image.get_height() as u32);
+    let (width, height) = crate::covering_size(source, (width, height));
+    resize_bytes(width, height, bytes)
+}

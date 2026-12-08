@@ -81,18 +81,31 @@ let bytes = try_resize_local_file_async(
 ).await?;
 ```
 
+To scale an image held in memory down to cover a box (keeping its aspect
+ratio, never cropping or enlarging it, see `covering_size`):
+
+```rust
+use moosicbox_image::{Encoding, covering_size, image::try_resize_bytes_covering};
+
+assert_eq!(covering_size((1280, 720), (160, 160)), (285, 160));
+let thumbnail = try_resize_bytes_covering(160, 160, &bytes, Encoding::Webp, 80)?;
+```
+
 ### Using the libvips Module
 
 The `libvips` module provides high-performance processing (Linux/macOS only):
 
 ```rust
-use moosicbox_image::libvips::{get_error, resize_local_file, resize_bytes};
+use moosicbox_image::libvips::{get_error, resize_bytes, resize_bytes_covering, resize_local_file};
 
 // Resize from file path
 let bytes = resize_local_file(800, 600, "input.jpg")?;
 
 // Resize from bytes
 let resized = resize_bytes(800, 600, &image_bytes)?;
+
+// Cover a box from bytes, never cropping or enlarging
+let thumbnail = resize_bytes_covering(160, 160, &image_bytes)?;
 
 // Read and clear the backend error buffer after failures
 let last_error = get_error();
