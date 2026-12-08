@@ -7,6 +7,7 @@
 
 use hyperchad::template::{Containers, container};
 use moosicbox_downloader::api::models::{ApiDownloadItem, ApiDownloadTask, ApiDownloadTaskState};
+use moosicbox_media_models::ArtworkRef;
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_paging::Page;
 use strum::{AsRefStr, EnumString};
@@ -16,7 +17,7 @@ use crate::{
     albums::{album_cover_url, album_page_url},
     artists::artist_cover_url,
     formatting::format_size,
-    media::{channel_page_url, thumbnail_img},
+    media::{artwork_ref_img, channel_page_url},
     page,
     state::State,
     tab_link,
@@ -107,6 +108,19 @@ fn album_cover_img(
     )
 }
 
+/// Renders the thumbnail of the video `video_id` from `source` `size`
+/// pixels wide, from the server, when it has one. See [`crate::cover_img`].
+fn video_thumbnail_img(
+    host: &str,
+    video_id: &Id,
+    source: ApiSource,
+    contains_cover: bool,
+    size: u16,
+) -> Containers {
+    let artwork = contains_cover.then(|| ArtworkRef::video(video_id.clone(), source));
+    artwork_ref_img(host, artwork.as_ref(), size)
+}
+
 /// Renders an artist's cover `size` pixels wide. See [`crate::cover_img`].
 fn artist_cover_img(
     host: &str,
@@ -184,14 +198,15 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
                         }
                     }
                 }
-                ApiDownloadItem::Video { source, video_id, channel_id, channel, title, .. } => {
+                ApiDownloadItem::Video { source, video_id, channel_id, channel, title, contains_cover, .. } => {
                     div {
+                        @let thumbnail = video_thumbnail_img(host, video_id, source.into(), *contains_cover, cover_size);
                         @if let Some(channel_id) = channel_id {
                             anchor href=(channel_page_url(channel_id, &source.into())) {
-                                (thumbnail_img(None, cover_size))
+                                (thumbnail)
                             }
                         } @else {
-                            (thumbnail_img(None, cover_size))
+                            (thumbnail)
                         }
                     }
                     div gap=5 {
@@ -401,6 +416,20 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(&download_progress_id(4)), "{html}");
+        // Its thumbnail comes from the server.
+        assert!(
+            html.contains("http://host/files/videos/dQw4w9WgXcQ/80x80?source=DownloadsUiTube&amp;"),
+            "{html}"
+        );
+
+        // Without a thumbnail, the placeholder.
+        let mut bare = video_task(None);
+        if let ApiDownloadItem::Video { contains_cover, .. } = &mut bare.item {
+            *contains_cover = false;
+        }
+        let html = render(&download_task("http://host", &bare));
+        assert!(!html.contains("/files/videos/"), "{html}");
+        assert!(html.contains("album.svg"), "{html}");
 
         // Without a channel, there's nothing to link to.
         let html = render(&download_task("http://host", &video_task(None)));

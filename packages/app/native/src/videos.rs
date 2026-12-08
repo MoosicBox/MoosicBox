@@ -260,7 +260,7 @@ pub async fn channel_route(req: RouteRequest) -> Result<View, RouteError> {
     let channel = fetch_channel(&host, &source, id).await?;
 
     Ok(titled(
-        channels::channel(&convert_state(&STATE).await, &channel),
+        channels::channel(&convert_state(&STATE).await, &host, &channel),
         &channel.title,
     ))
 }
@@ -281,13 +281,14 @@ pub async fn channel_videos_route(req: RouteRequest) -> Result<View, RouteError>
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
+    let host = server_host().await?;
     let source = source_param(&req)?;
     let id = Id::try_from_str(param(&req, "channelId")?, &source)?;
     let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
     let videos =
         fetch_channel_page::<ApiVideo>(&source, &id.to_string(), "videos", offset, limit).await?;
 
-    Ok(channels::channel_videos(&id, &source, &videos).into())
+    Ok(channels::channel_videos(&host, &id, &source, &videos).into())
 }
 
 /// Handles a page of a channel page's playlists section, for the channel
@@ -307,6 +308,7 @@ pub async fn channel_playlists_route(req: RouteRequest) -> Result<View, RouteErr
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
     }
+    let host = server_host().await?;
     let source = source_param(&req)?;
     let id = Id::try_from_str(param(&req, "channelId")?, &source)?;
     let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
@@ -319,7 +321,7 @@ pub async fn channel_playlists_route(req: RouteRequest) -> Result<View, RouteErr
     )
     .await?;
 
-    Ok(channels::channel_playlists(&id, &source, &playlists).into())
+    Ok(channels::channel_playlists(&host, &id, &source, &playlists).into())
 }
 
 /// Handles what a video plays as, like "`YouTube` Opus 160k".
@@ -407,7 +409,13 @@ pub async fn video_playlist_route(req: RouteRequest) -> Result<View, RouteError>
     let liked = liked_items("video_playlist_route").await;
 
     Ok(titled(
-        video_playlists::video_playlist(&convert_state(&STATE).await, &playlist, &videos, &liked),
+        video_playlists::video_playlist(
+            &convert_state(&STATE).await,
+            &host,
+            &playlist,
+            &videos,
+            &liked,
+        ),
         &playlist.title,
     ))
 }
@@ -442,7 +450,7 @@ pub async fn video_playlist_videos_route(req: RouteRequest) -> Result<View, Rout
         ..ApiVideoPlaylist::default()
     };
 
-    Ok(video_playlists::video_playlist_rows(&playlist, &videos, &liked).into())
+    Ok(video_playlists::video_playlist_rows(&host, &playlist, &videos, &liked).into())
 }
 
 /// Handles adding (`POST`) the `kind` item `id` from `source` to the

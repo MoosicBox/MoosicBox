@@ -43,7 +43,6 @@ use std::{
 use moosicbox_app_state::{AppStateError, UPNP_LISTENER_HANDLE};
 use moosicbox_mdns::scanner::service::Commander;
 use moosicbox_media_models::{ArtworkRef, Playable as _};
-use moosicbox_music_models::ApiSource;
 use moosicbox_player::{Playback, PlayerError};
 use moosicbox_session::models::{ApiSession, ApiUpdateSession, UpdateSession};
 use moosicbox_ws::models::{
@@ -250,19 +249,13 @@ async fn propagate_state_to_plugin(update: ApiUpdateSession) {
     }
 }
 
-/// Constructs the album cover URL for a given album.
-///
-/// Generates a URL to fetch the album cover image at 300x300 resolution
-/// from the configured `MoosicBox` server.
-#[must_use]
-fn album_cover_url(album_id: &str, source: &ApiSource, url: &str, query: &str) -> String {
-    format!("{url}/files/albums/{album_id}/300x300?source={source}{query}")
-}
+/// The size the OS media session shows an item's artwork at.
+const ARTWORK_SIZE: u16 = 300;
 
 /// The player plugin's (the OS media session's) entry for a queued item, read
 /// through [`Playable`]: its title, its subtitle as the artist (a track's
 /// artist, a video's channel) and its artwork as the cover (a track's album
-/// cover from the server, a video's thumbnail). A track also has its album
+/// cover, a video's thumbnail, both from the server). A track also has its album
 /// and number.
 ///
 /// The entry's id is the item's [`MediaRef`](moosicbox_media_models::MediaRef)
@@ -292,17 +285,16 @@ fn convert_item(
     }
 }
 
-/// The URL of `artwork`: an album cover from the server, or an image where
-/// its source keeps it.
+/// The URL of `artwork` from the server at `url` (`query` adds the
+/// profile): an album cover, or a video's thumbnail. The server serves every
+/// kind of artwork, so the OS media session never fetches an image from where
+/// a source keeps it.
 #[must_use]
 fn artwork_url(artwork: &ArtworkRef, url: &str, query: &str) -> String {
-    match artwork {
-        ArtworkRef::AlbumCover {
-            album_id,
-            api_source,
-        } => album_cover_url(&album_id.to_string(), api_source, url, query),
-        ArtworkRef::Image(thumbnail) => thumbnail.url.clone(),
-    }
+    format!(
+        "{url}{}{query}",
+        artwork.server_path(ARTWORK_SIZE, ARTWORK_SIZE)
+    )
 }
 
 /// Handles a command from the media keys, the desktop's now playing controls
@@ -1280,6 +1272,7 @@ mod native_app {
 mod tests {
     use super::*;
     use hyperchad::template::container;
+    use moosicbox_music_models::ApiSource;
     use moosicbox_music_models::api::ApiTrack;
     use moosicbox_video_models::{ChannelRef, Thumbnail, api::ApiVideo};
 
@@ -1320,7 +1313,11 @@ mod tests {
 
     #[test_log::test]
     fn test_album_cover_url_generates_correct_format() {
-        let result = album_cover_url("123", &ApiSource::default(), "http://localhost:8080", "");
+        let cover = ArtworkRef::AlbumCover {
+            album_id: 123.into(),
+            api_source: ApiSource::default(),
+        };
+        let result = artwork_url(&cover, "http://localhost:8080", "");
         assert_eq!(
             result,
             "http://localhost:8080/files/albums/123/300x300?source=Library"
@@ -1329,9 +1326,12 @@ mod tests {
 
     #[test_log::test]
     fn test_album_cover_url_with_query_string() {
-        let result = album_cover_url(
-            "456",
-            &ApiSource::default(),
+        let cover = ArtworkRef::AlbumCover {
+            album_id: 456.into(),
+            api_source: ApiSource::default(),
+        };
+        let result = artwork_url(
+            &cover,
             "https://api.example.com",
             "&clientId=abc&signature=xyz",
         );
@@ -1448,9 +1448,10 @@ mod tests {
         assert_eq!(result.title, "A Video");
         assert_eq!(result.artist, "The Channel");
         assert_eq!(result.album, "");
+        // From the server, never from where the source keeps it.
         assert_eq!(
             result.album_cover.as_deref(),
-            Some("https://img.example/v.jpg")
+            Some("http://localhost/files/videos/dQw4w9WgXcQ/300x300?source=Library")
         );
         assert!(result.artist_cover.is_none());
         assert!((result.duration - 212.5).abs() < f64::EPSILON);

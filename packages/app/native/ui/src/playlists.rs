@@ -467,7 +467,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("https://i.example/v.jpg"),
+            html.contains("http://host/files/videos/v/") && !html.contains("i.example"),
             "its thumbnail: {html}"
         );
         assert!(

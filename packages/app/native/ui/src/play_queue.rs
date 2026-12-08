@@ -350,7 +350,10 @@ mod tests {
             html.contains("A Video") && html.contains("A Channel"),
             "{html}"
         );
-        assert!(html.contains("https://i.example/v.jpg"), "{html}");
+        assert!(
+            html.contains("http://host/files/videos/v/") && !html.contains("i.example"),
+            "{html}"
+        );
         assert!(html.contains(&queue_item_id(1)), "the video can be dragged");
 
         // Playing the video, it plays from its channel

@@ -29,7 +29,10 @@ use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
 
 use hyperchad::template::{Containers, container};
 use moosicbox_date_utils::chrono::DateTime;
+use moosicbox_media_models::ArtworkRef;
+use moosicbox_music_models::ApiSource;
 use moosicbox_youtube_models::{
+    API_SOURCE_ID, API_SOURCE_NAME,
     auth::{AuthMode, BrowserCookies, PoTokenConfig},
     detect::{BrowserLogin, DetectedBrowser},
     extract::ExtractorStatus,
@@ -135,6 +138,8 @@ pub fn youtube_sign_in_page_content() -> Containers {
 /// What the `YouTube` settings section shows.
 #[derive(Debug, Clone, Copy)]
 pub struct YoutubeSettings<'a> {
+    /// The server's URL, which serves the account's avatar
+    pub host: &'a str,
     /// The provider's state: yt-dlp, its provisioning, and the sign-in
     pub status: &'a YoutubeStatus,
     /// The account sync, when the profile has a provider
@@ -212,7 +217,7 @@ pub fn youtube_settings(settings: &YoutubeSettings<'_>) -> Containers {
             @if let Some(error) = settings.error {
                 div color=#c66 { (error) }
             }
-            (sign_in_section(&status.auth, settings.browsers))
+            (sign_in_section(settings.host, &status.auth, settings.browsers))
             @if let Some(sync) = settings.sync {
                 (sync_section(sync))
             }
@@ -301,7 +306,11 @@ const AUTH_MODES: [AuthMode; 4] = [
 /// what stopped working when it needs a reconnect, and the one-click ways
 /// in (by phone, or with a browser that's signed in) when it isn't signed
 /// in, needs a reconnect, or one is under way.
-fn sign_in_section(auth: &AuthStatus, browsers: Option<DetectedBrowsers<'_>>) -> Containers {
+fn sign_in_section(
+    host: &str,
+    auth: &AuthStatus,
+    browsers: Option<DetectedBrowsers<'_>>,
+) -> Containers {
     let signed_in = auth.is_signed_in();
     let offers_ways_in = !signed_in
         || auth.health.needs_reconnect()
@@ -318,7 +327,7 @@ fn sign_in_section(auth: &AuthStatus, browsers: Option<DetectedBrowsers<'_>>) ->
                 (reconnect_notice(reason))
             }
             @if signed_in {
-                (account_card(auth))
+                (account_card(host, auth))
             }
             @if offers_ways_in {
                 (phone_sign_in(auth))
@@ -338,9 +347,13 @@ fn reconnect_notice(reason: ReconnectReason) -> Containers {
     }
 }
 
-/// Renders the signed-in account: its avatar and name or handle when
-/// `YouTube` named it, how it signed in, and the way out.
-fn account_card(auth: &AuthStatus) -> Containers {
+/// The size of the signed-in account's avatar.
+const AVATAR_SIZE: u16 = 48;
+
+/// Renders the signed-in account: its avatar (from the server at `host`)
+/// and name or handle when `YouTube` named it, how it signed in, and the
+/// way out.
+fn account_card(host: &str, auth: &AuthStatus) -> Containers {
     let account = auth.account.as_ref();
     let name = account
         .and_then(|account| account.name.as_deref().or(account.handle.as_deref()))
@@ -349,12 +362,17 @@ fn account_card(auth: &AuthStatus) -> Containers {
     let handle = account
         .filter(|account| account.name.is_some())
         .and_then(|account| account.handle.as_deref());
-    let photo = account.and_then(|account| account.photo_url.as_deref());
+    let avatar = ArtworkRef::Account {
+        api_source: ApiSource::register(API_SOURCE_ID, API_SOURCE_NAME),
+    };
+    let photo = account
+        .and_then(|account| account.photo_url.as_ref())
+        .map(|_| crate::media::artwork_url(host, &avatar, AVATAR_SIZE * 2));
 
     container! {
         div direction=row gap=12 align-items=center padding=10 border-radius=8 background=#181818 border="1, #222" {
             @if let Some(photo) = photo {
-                image src=(photo) width=48 height=48 border-radius=24;
+                image src=(photo) width=(AVATAR_SIZE) height=(AVATAR_SIZE) border-radius=(AVATAR_SIZE / 2);
             }
             div gap=2 flex=1 {
                 div font-weight=bold { (name) }
@@ -1150,6 +1168,7 @@ mod tests {
 
     fn settings(status: &YoutubeStatus) -> YoutubeSettings<'_> {
         YoutubeSettings {
+            host: "http://host",
             status,
             sync: None,
             can_upload_cookies: false,
@@ -1334,7 +1353,12 @@ mod tests {
 
         assert!(markup.contains("Me Myself"), "{markup}");
         assert!(markup.contains("@me"), "{markup}");
-        assert!(markup.contains("https://yt3.ggpht.com/me=s88"), "{markup}");
+        // The avatar comes from the server, never from YouTube's image host.
+        assert!(
+            markup.contains("http://host/files/account/96x96?source=Youtube&amp;"),
+            "{markup}"
+        );
+        assert!(!markup.contains("ggpht"), "{markup}");
         assert!(
             markup.contains("Signed in with a browser's cookies"),
             "{markup}"

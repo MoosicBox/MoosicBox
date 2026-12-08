@@ -528,7 +528,16 @@ async fn the_info_routes_describe_tracks_and_videos_alike() {
     assert_eq!(info["title"], "Video webm");
     assert_eq!(info["subtitle"], "The Channel");
     assert_eq!(info["duration"], 2.0);
-    assert_eq!(info["artwork"]["url"], "https://img.example/webm.jpg");
+    // The thumbnail, named by its video: the server serves it
+    assert_eq!(
+        info["artwork"],
+        serde_json::json!({
+            "type": "VIDEO",
+            "kind": "VIDEO",
+            "id": "webm",
+            "apiSource": "FilesTube",
+        })
+    );
     assert_eq!(info["format"], serde_json::Value::Null);
     assert_eq!(info["item"]["type"], "VIDEO");
 

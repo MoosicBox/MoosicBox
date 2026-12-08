@@ -171,7 +171,10 @@ mod tests {
             .collect();
         assert!(html.contains("5 tracks queued"), "{html}");
         assert!(html.contains("A Video"), "{html}");
-        assert!(html.contains("https://i.example/v.jpg"), "{html}");
+        assert!(
+            html.contains("http://host/files/videos/0/") && !html.contains("i.example"),
+            "{html}"
+        );
         assert_eq!(html.matches("A Song").count(), 3, "four upcoming: {html}");
     }
 }

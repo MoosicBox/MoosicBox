@@ -783,35 +783,21 @@ fn didl_item(item: &MediaItem, transport_uri: &str) -> DidlItem {
     }
 }
 
-/// Where a renderer fetches `artwork`: a thumbnail's own URL, or an album's cover from the
-/// server serving `transport_uri` (`/files/albums/{id}/{size}`, with the same profile).
+/// Where a renderer fetches `artwork`: from the server serving `transport_uri`, with the
+/// same profile (`/files/albums/{id}/{size}`, `/files/videos/{id}/{size}`, ...), so a
+/// renderer never fetches an image from where a source keeps it.
 fn artwork_uri(artwork: &ArtworkRef, transport_uri: &str) -> Option<String> {
-    match artwork {
-        ArtworkRef::Image(thumbnail) => Some(thumbnail.url.clone()),
-        ArtworkRef::AlbumCover {
-            album_id,
-            api_source,
-        } => {
-            let (base, query) = transport_uri.split_once("/files/")?;
-            let query = query.split_once('?').map_or("", |(_, query)| query);
-            let profile = query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("moosicboxProfile="));
-            let mut uri = format!("{base}/files/albums/{album_id}/600x600");
-            let mut params = vec![];
-            if !api_source.is_library() {
-                params.push(format!("source={api_source}"));
-            }
-            if let Some(profile) = profile {
-                params.push(format!("moosicboxProfile={profile}"));
-            }
-            if !params.is_empty() {
-                uri.push('?');
-                uri.push_str(&params.join("&"));
-            }
-            Some(uri)
-        }
+    let (base, query) = transport_uri.split_once("/files/")?;
+    let query = query.split_once('?').map_or("", |(_, query)| query);
+    let profile = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("moosicboxProfile="));
+    let mut uri = format!("{base}{}", artwork.server_path(600, 600));
+    if let Some(profile) = profile {
+        uri.push_str("&moosicboxProfile=");
+        uri.push_str(profile);
     }
+    Some(uri)
 }
 
 /// The MIME type and DLNA features (`protocolInfo`'s fourth field) of what the server serves
@@ -984,6 +970,7 @@ mod served_format_tests {
     fn a_videos_didl_has_its_channel_and_thumbnail() {
         let tube = ApiSource::register("UpnpTube", "Upnp Tube");
         let video = MediaItem::Video(Video {
+            id: "v1".into(),
             title: "A video".to_string(),
             duration: 61.2,
             channel: Some(ChannelRef {
@@ -1008,7 +995,11 @@ mod served_format_tests {
                 album: None,
                 original_track_number: None,
                 duration: Some(62),
-                album_art_uri: Some("https://img.example/a.jpg".to_string()),
+                // From the server, never from where the source keeps it
+                album_art_uri: Some(
+                    "http://192.168.1.2:8001/files/videos/v1/600x600?source=UpnpTube&moosicboxProfile=master"
+                        .to_string()
+                ),
             }
         );
     }
@@ -1037,7 +1028,7 @@ mod served_format_tests {
                 original_track_number: Some(3),
                 duration: Some(180),
                 album_art_uri: Some(
-                    "http://192.168.1.2:8001/files/albums/7/600x600?moosicboxProfile=master"
+                    "http://192.168.1.2:8001/files/albums/7/600x600?source=Library&moosicboxProfile=master"
                         .to_string()
                 ),
             }

@@ -260,6 +260,7 @@ async fn section_markup(outcome: &Outcome) -> Result<hyperchad::template::Contai
 
     note_health(status.auth.health);
     Ok(ui::youtube_settings(&YoutubeSettings {
+        host: &host,
         status: &status,
         sync: sync.as_ref(),
         can_upload_cookies: crate::host::can_pick_files(),

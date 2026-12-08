@@ -67,6 +67,7 @@ pub fn videos_summary(count: u32) -> String {
 /// first page of its `videos`.
 #[must_use]
 pub fn video_playlist_page_content(
+    host: &str,
     playlist: &ApiVideoPlaylist,
     videos: &Page<ApiVideo>,
     liked: &LikedItems,
@@ -106,7 +107,7 @@ pub fn video_playlist_page_content(
     album_layout(
         &crate::back_link("/", "Home"),
         &container! {
-            div width=(size) { (media::thumbnail_img(playlist.thumbnail(), size)) }
+            div width=(size) { (media::video_playlist_thumbnail_img(host, playlist, size)) }
         },
         &details,
         &container! {
@@ -129,7 +130,7 @@ pub fn video_playlist_page_content(
         },
         &media_table_with_columns(
             &["#", "Title", "Channel", "Published", "Time", ""],
-            &video_playlist_rows(playlist, videos, liked),
+            &video_playlist_rows(host, playlist, videos, liked),
         ),
     )
 }
@@ -138,11 +139,15 @@ pub fn video_playlist_page_content(
 #[must_use]
 pub fn video_playlist(
     state: &State,
+    host: &str,
     playlist: &ApiVideoPlaylist,
     videos: &Page<ApiVideo>,
     liked: &LikedItems,
 ) -> Containers {
-    page(state, &video_playlist_page_content(playlist, videos, liked))
+    page(
+        state,
+        &video_playlist_page_content(host, playlist, videos, liked),
+    )
 }
 
 /// Renders the rows of a page of a video playlist's `videos`, like an
@@ -154,6 +159,7 @@ pub fn video_playlist(
 /// revealed, and is replaced by its rows.
 #[must_use]
 pub fn video_playlist_rows(
+    host: &str,
     playlist: &ApiVideoPlaylist,
     videos: &Page<ApiVideo>,
     liked: &LikedItems,
@@ -164,7 +170,7 @@ pub fn video_playlist_rows(
 
     container! {
         @for (position, video) in (offset..).zip(videos.iter()) {
-            (video_row(playlist, u16::try_from(position).unwrap_or(u16::MAX), video, liked.contains(video)))
+            (video_row(host, playlist, u16::try_from(position).unwrap_or(u16::MAX), video, liked.contains(video)))
         }
         @if more {
             tr
@@ -185,6 +191,7 @@ pub fn video_playlist_rows(
 
 /// Renders the row of `video`, at `position` in `playlist`.
 fn video_row(
+    host: &str,
     playlist: &ApiVideoPlaylist,
     position: u16,
     video: &ApiVideo,
@@ -229,7 +236,7 @@ fn video_row(
             td padding-x=10 min-height=50 {
                 div direction=row gap=10 align-items=center {
                     div width=(ROW_THUMBNAIL_SIZE) height=(ROW_THUMBNAIL_SIZE) {
-                        (media::thumbnail_img(video.thumbnail(), ROW_THUMBNAIL_SIZE))
+                        (media::artwork_img(host, video, ROW_THUMBNAIL_SIZE))
                     }
                     (video.title)
                 }
@@ -332,13 +339,18 @@ mod tests {
         let videos = vec![video("a", 60.0), video("b", 90.0)];
         let liked = LikedItems::new(&[videos[1].clone().into()]);
         let html = html(&video_playlist_page_content(
+            "http://host",
             &playlist(),
             &page(videos, 0, false),
             &liked,
         ));
 
         assert!(html.contains("A Playlist") && html.contains("Some videos"));
-        assert!(html.contains("https://i.example/pl.jpg"), "{html}");
+        assert!(
+            html.contains("http://host/files/video-playlists/PL1/200x200?source=Library&amp;"),
+            "the thumbnail from the server: {html}"
+        );
+        assert!(!html.contains("i.example"), "{html}");
         assert!(
             html.contains("/channels?channelId=UC1&amp;source=Library"),
             "{html}"
@@ -371,12 +383,17 @@ mod tests {
     #[test_log::test]
     fn rows_show_each_videos_thumbnail_channel_date_and_length() {
         let html = html(&video_playlist_rows(
+            "http://host",
             &playlist(),
             &page(vec![video("a", 61.0)], 0, false),
             &LikedItems::default(),
         ));
 
-        assert!(html.contains("https://i.example/a.jpg"), "{html}");
+        assert!(
+            html.contains("http://host/files/videos/a/40x40?source=Library&amp;"),
+            "the thumbnail from the server: {html}"
+        );
+        assert!(!html.contains("i.example"), "{html}");
         assert!(html.contains("A Channel"), "{html}");
         assert!(html.contains("November 02, 2023"), "{html}");
         assert!(html.contains("1:01"), "{html}");
@@ -385,6 +402,7 @@ mod tests {
     #[test_log::test]
     fn a_page_with_more_loads_the_next_once_revealed() {
         let first = html(&video_playlist_rows(
+            "http://host",
             &playlist(),
             &page(vec![video("a", 1.0), video("b", 1.0)], 0, true),
             &LikedItems::default(),
@@ -399,6 +417,7 @@ mod tests {
 
         // A later page numbers its rows on from where it starts
         let later = html(&video_playlist_rows(
+            "http://host",
             &playlist(),
             &page(vec![video("c", 1.0)], 2, false),
             &LikedItems::default(),
@@ -412,6 +431,7 @@ mod tests {
     fn a_source_playlist_can_be_saved_and_downloaded() {
         let youtube = ApiSource::register("Youtube", "YouTube");
         let html = html(&video_playlist_page_content(
+            "http://host",
             &ApiVideoPlaylist {
                 playlist_id: Id::String("PL-1".into()),
                 api_source: youtube,
@@ -434,6 +454,7 @@ mod tests {
     #[test_log::test]
     fn a_playlist_without_an_owner_links_to_no_channel() {
         let html = html(&video_playlist_page_content(
+            "http://host",
             &ApiVideoPlaylist {
                 owner: None,
                 item_count: None,

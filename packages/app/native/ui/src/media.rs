@@ -11,7 +11,10 @@
 use hyperchad::template::{Containers, container};
 use moosicbox_media_models::{ApiMediaItem, ArtworkRef, MediaKind, MediaRef, Playable};
 use moosicbox_music_models::{ApiSource, id::Id};
-use moosicbox_video_models::{Thumbnail, VideoSource, api::ApiVideo};
+use moosicbox_video_models::{
+    VideoSource,
+    api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
+};
 
 use crate::{Action, albums, artists, menus};
 
@@ -86,39 +89,53 @@ pub fn video_origin(video: &ApiVideo) -> Option<(ApiSource, Id)> {
     }
 }
 
-/// The URL of `artwork` at `pixels` square: an album cover from the server,
-/// or a thumbnail where its source keeps it.
+/// The URL of `artwork` covering `pixels` square, from the server at `host`.
+///
+/// It is an album cover, a video's thumbnail, a channel's avatar, or a video
+/// playlist's thumbnail (see [`ArtworkRef::server_path`]). Clients never
+/// fetch artwork from where a source keeps it.
 #[must_use]
 pub fn artwork_url(host: &str, artwork: &ArtworkRef, pixels: u16) -> String {
-    match artwork {
-        ArtworkRef::AlbumCover {
-            album_id,
-            api_source,
-        } => albums::album_cover_url(host, album_id, api_source, true, pixels, pixels),
-        ArtworkRef::Image(thumbnail) => thumbnail.url.clone(),
-    }
+    format!(
+        "{host}{}&{}",
+        artwork.server_path(pixels, pixels),
+        crate::server::files_query(),
+    )
 }
 
-/// Renders `item`'s artwork `size` pixels wide, or the placeholder when it
-/// has none. See [`crate::cover_img`].
+/// Renders `artwork` `size` pixels wide, at each screen density (see
+/// [`crate::cover_img`]), or the placeholder without any.
+#[must_use]
+pub fn artwork_ref_img(host: &str, artwork: Option<&ArtworkRef>, size: u16) -> Containers {
+    crate::cover_img(
+        size,
+        artwork.map(|artwork| move |pixels| artwork_url(host, artwork, pixels)),
+    )
+}
+
+/// Renders `item`'s artwork (a track's album cover, a video's thumbnail)
+/// `size` pixels wide, or the placeholder when it has none.
 #[must_use]
 pub fn artwork_img(host: &str, item: &impl Playable, size: u16) -> Containers {
-    let artwork = item.artwork();
-    crate::cover_img(
-        size,
-        artwork
-            .as_ref()
-            .map(|artwork| move |pixels| artwork_url(host, artwork, pixels)),
-    )
+    artwork_ref_img(host, item.artwork().as_ref(), size)
 }
 
-/// Renders `thumbnail` `size` pixels wide, or the placeholder without one.
+/// Renders `channel`'s avatar `size` pixels wide, or the placeholder when
+/// it has none.
 #[must_use]
-pub fn thumbnail_img(thumbnail: Option<&Thumbnail>, size: u16) -> Containers {
-    crate::cover_img(
-        size,
-        thumbnail.map(|thumbnail| move |_pixels| thumbnail.url.clone()),
-    )
+pub fn channel_avatar_img(host: &str, channel: &ApiChannel, size: u16) -> Containers {
+    artwork_ref_img(host, ArtworkRef::of_channel(channel).as_ref(), size)
+}
+
+/// Renders `playlist`'s thumbnail `size` pixels wide, or the placeholder
+/// when it has none.
+#[must_use]
+pub fn video_playlist_thumbnail_img(
+    host: &str,
+    playlist: &ApiVideoPlaylist,
+    size: u16,
+) -> Containers {
+    artwork_ref_img(host, ArtworkRef::of_video_playlist(playlist).as_ref(), size)
 }
 
 /// The page `item` belongs to: a track's album (in the track's version), or
@@ -274,7 +291,7 @@ pub fn optional_link_to(content: &Containers, url: Option<&str>) -> Containers {
 #[cfg(test)]
 mod tests {
     use moosicbox_music_models::{TrackApiSource, api::ApiTrack};
-    use moosicbox_video_models::ChannelRef;
+    use moosicbox_video_models::{ChannelRef, Thumbnail};
 
     use super::*;
 
@@ -425,22 +442,97 @@ mod tests {
         assert_eq!(details_line(&item), "");
         let markup = html(&artwork_link("http://host", &item, 40));
         assert!(!markup.contains("href"), "{markup}");
-        assert!(markup.contains("https://i.example/v1.jpg"), "{markup}");
+        assert!(
+            markup.contains("http://host/files/videos/v%201/40x40?source=Library&amp;"),
+            "{markup}"
+        );
     }
 
     #[test_log::test]
-    fn artwork_is_the_album_cover_or_the_thumbnail() {
+    fn artwork_is_the_album_cover_or_the_thumbnail_from_the_server() {
         let track = html(&artwork_img("http://host", &track(), 50));
         assert!(
-            track.contains("http://host/files/albums/2/"),
+            track.contains("http://host/files/albums/2/50x50?source=Library&amp;"),
             "the album cover from the server: {track}"
         );
 
         let video = html(&artwork_img("http://host", &video(true), 50));
-        assert!(video.contains("https://i.example/v1.jpg"), "{video}");
+        assert!(
+            video.contains("http://host/files/videos/v%201/50x50?source=Library&amp;"),
+            "the thumbnail from the server: {video}"
+        );
+        assert!(
+            !video.contains("i.example"),
+            "never the source's own: {video}"
+        );
 
         let none = html(&artwork_img("http://host", &ApiVideo::default(), 50));
         assert!(none.contains("album.svg"), "the placeholder: {none}");
+    }
+
+    #[test_log::test]
+    fn artwork_urls_name_the_size_and_the_profile() {
+        let youtube = youtube();
+        let url = artwork_url(
+            "http://host",
+            &ArtworkRef::channel(Id::String("UC1".into()), youtube),
+            88,
+        );
+        assert_eq!(
+            url,
+            format!(
+                "http://host/files/channels/UC1/88x88?source=Youtube&{}",
+                crate::server::files_query()
+            )
+        );
+    }
+
+    #[test_log::test]
+    fn artwork_is_offered_at_one_and_two_times_its_size() {
+        let markup = html(&artwork_img("http://host", &video(true), 80));
+        for size in ["80x80", "160x160"] {
+            assert!(
+                markup.contains(&format!(
+                    "http://host/files/videos/v%201/{size}?source=Library"
+                )),
+                "{size}: {markup}"
+            );
+        }
+    }
+
+    #[test_log::test]
+    fn channels_and_playlists_show_their_artwork_from_the_server() {
+        let channel = ApiChannel {
+            channel_id: Id::String("UC1".into()),
+            thumbnails: vec![Thumbnail::new("https://i.example/avatar.jpg")],
+            api_source: youtube(),
+            ..ApiChannel::default()
+        };
+        let avatar = html(&channel_avatar_img("http://host", &channel, 60));
+        assert!(
+            avatar.contains("http://host/files/channels/UC1/60x60?source=Youtube&amp;"),
+            "{avatar}"
+        );
+        let bare = html(&channel_avatar_img(
+            "http://host",
+            &ApiChannel::default(),
+            60,
+        ));
+        assert!(!bare.contains("/files/"), "{bare}");
+        assert!(bare.contains("album.svg"), "{bare}");
+
+        let playlist = ApiVideoPlaylist {
+            playlist_id: Id::String("PL1".into()),
+            thumbnails: vec![Thumbnail::new("https://i.example/pl.jpg")],
+            api_source: youtube(),
+            ..ApiVideoPlaylist::default()
+        };
+        let thumbnail = html(&video_playlist_thumbnail_img("http://host", &playlist, 60));
+        assert!(
+            thumbnail.contains("http://host/files/video-playlists/PL1/60x60?source=Youtube&amp;"),
+            "{thumbnail}"
+        );
+        assert!(!thumbnail.contains("i.example"), "{thumbnail}");
     }
 
     #[test_log::test]

@@ -314,7 +314,12 @@ fn a_channel_page_is_laid_out_like_an_artists_and_loads_its_sections() {
             !videos.contains("Video number 30"),
             "a page at a time: {videos}"
         );
-        assert!(videos.contains("https://i.example/v0.jpg"), "{videos}");
+        // Each card's thumbnail comes from the server, never from the source
+        assert!(
+            videos.contains("/files/videos/v0/200x200?source=VideoPagesTube"),
+            "{videos}"
+        );
+        assert!(!videos.contains("i.example"), "{videos}");
         assert!(videos.contains("PlayVideos"), "{videos}");
         assert!(
             videos.contains(

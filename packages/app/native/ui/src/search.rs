@@ -290,19 +290,19 @@ pub fn results_content(
             @if !videos.is_empty() {
                 (section_heading("Videos"))
                 @for video in videos {
-                    (video_result(video))
+                    (video_result(host, video))
                 }
             }
             @if !channels.is_empty() {
                 (section_heading("Channels"))
                 @for channel in channels {
-                    (channel_result(channel))
+                    (channel_result(host, channel))
                 }
             }
             @if !playlists.is_empty() {
                 (section_heading("Playlists"))
                 @for playlist in playlists {
-                    (video_playlist_result(playlist))
+                    (video_playlist_result(host, playlist))
                 }
             }
         }
@@ -423,9 +423,9 @@ fn track_result(host: &str, track: &ApiGlobalTrackSearchResult) -> Containers {
 
 /// Renders a search result for a video, linking to its channel, with
 /// buttons to play it, play it next, add it to the queue, or open its menu.
-fn video_result(video: &ApiVideo) -> Containers {
+fn video_result(host: &str, video: &ApiVideo) -> Containers {
     let item = ApiMediaItem::Video(video.clone());
-    let cover = media::thumbnail_img(video.thumbnail(), RESULT_COVER_SIZE);
+    let cover = media::artwork_img(host, video, RESULT_COVER_SIZE);
     let href = media::item_page_url(&item);
     let play = Action::PlayVideos {
         video_ids: vec![video.video_id.clone()],
@@ -452,8 +452,8 @@ fn video_result(video: &ApiVideo) -> Containers {
 
 /// Renders a search result for a channel, linking to its page, with buttons
 /// to play its latest videos or add them to the queue.
-fn channel_result(channel: &ApiChannel) -> Containers {
-    let cover = media::thumbnail_img(channel.thumbnail(), RESULT_COVER_SIZE);
+fn channel_result(host: &str, channel: &ApiChannel) -> Containers {
+    let cover = media::channel_avatar_img(host, channel, RESULT_COVER_SIZE);
     let href = media::channel_page_url(&channel.channel_id, &channel.api_source);
     let play = Action::PlayChannel {
         channel_id: channel.channel_id.clone(),
@@ -480,8 +480,8 @@ fn channel_result(channel: &ApiChannel) -> Containers {
 
 /// Renders a search result for a video playlist, linking to its page, with
 /// buttons to play it or add it to the queue.
-fn video_playlist_result(playlist: &ApiVideoPlaylist) -> Containers {
-    let cover = media::thumbnail_img(playlist.thumbnail(), RESULT_COVER_SIZE);
+fn video_playlist_result(host: &str, playlist: &ApiVideoPlaylist) -> Containers {
+    let cover = media::video_playlist_thumbnail_img(host, playlist, RESULT_COVER_SIZE);
     let href = media::video_playlist_page_url(&playlist.playlist_id, &playlist.api_source);
     let play = Action::PlayVideoPlaylist {
         playlist_id: playlist.playlist_id.clone(),
@@ -641,9 +641,14 @@ mod tests {
 
         #[test_log::test]
         fn a_video_result_shows_its_thumbnail_title_and_kind_and_plays() {
-            let markup = markup(video_result(&video(true)));
+            let markup = markup(video_result("http://host", &video(true)));
 
-            assert!(markup.contains("https://i.example/v1.jpg"), "{markup}");
+            // The thumbnail comes from the server, never from the source.
+            assert!(
+                markup.contains("http://host/files/videos/v1/70x70?source=Library"),
+                "{markup}"
+            );
+            assert!(!markup.contains("i.example"), "{markup}");
             assert!(markup.contains("A Video"), "{markup}");
             assert!(markup.contains("Video by A Channel"), "{markup}");
             assert!(
@@ -657,7 +662,7 @@ mod tests {
 
         #[test_log::test]
         fn a_video_without_a_channel_links_nowhere() {
-            let markup = markup(video_result(&video(false)));
+            let markup = markup(video_result("http://host", &video(false)));
 
             assert!(markup.contains("A Video"), "{markup}");
             assert!(!markup.contains("/channels"), "{markup}");
@@ -671,7 +676,7 @@ mod tests {
                 api_source: ApiSource::library(),
                 ..ApiChannel::default()
             };
-            let markup = markup(channel_result(&channel));
+            let markup = markup(channel_result("http://host", &channel));
 
             assert!(markup.contains("A Channel"), "{markup}");
             assert!(
@@ -694,7 +699,7 @@ mod tests {
                 api_source: ApiSource::library(),
                 ..ApiVideoPlaylist::default()
             };
-            let markup = markup(video_playlist_result(&playlist));
+            let markup = markup(video_playlist_result("http://host", &playlist));
 
             assert!(markup.contains("Playlist by A Channel"), "{markup}");
             assert!(
@@ -702,6 +707,39 @@ mod tests {
                 "{markup}"
             );
             assert!(markup.contains("PlayVideoPlaylist") && markup.contains("QueueVideoPlaylist"));
+            assert!(markup.contains("album.svg"), "no thumbnail: {markup}");
+
+            let with_thumbnail = self::markup(video_playlist_result(
+                "http://host",
+                &ApiVideoPlaylist {
+                    thumbnails: vec![Thumbnail::new("https://i.example/p1.jpg")],
+                    ..playlist
+                },
+            ));
+            assert!(
+                with_thumbnail
+                    .contains("http://host/files/video-playlists/p1/70x70?source=Library"),
+                "{with_thumbnail}"
+            );
+            assert!(!with_thumbnail.contains("i.example"), "{with_thumbnail}");
+        }
+
+        #[test_log::test]
+        fn a_channel_result_shows_its_avatar_from_the_server() {
+            let channel = ApiChannel {
+                channel_id: Id::String("c1".into()),
+                title: "A Channel".into(),
+                thumbnails: vec![Thumbnail::new("https://i.example/c1.jpg")],
+                api_source: ApiSource::library(),
+                ..ApiChannel::default()
+            };
+            let markup = markup(channel_result("http://host", &channel));
+
+            assert!(
+                markup.contains("http://host/files/channels/c1/70x70?source=Library"),
+                "{markup}"
+            );
+            assert!(!markup.contains("i.example"), "{markup}");
         }
 
         #[test_log::test]

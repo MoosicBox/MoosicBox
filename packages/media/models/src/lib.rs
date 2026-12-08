@@ -31,7 +31,10 @@ use moosicbox_json_utils::{ParseError, ToValueType};
 use moosicbox_music_models::{
     ApiSource, FromStringApiSourceError, Track, TrackApiSource, api::ApiTrack, id::Id,
 };
-use moosicbox_video_models::{Thumbnail, Video, VideoSource, api::ApiVideo};
+use moosicbox_video_models::{
+    Video, VideoArtworkKind, VideoSource,
+    api::{ApiChannel, ApiVideo, ApiVideoPlaylist},
+};
 use serde::{Deserialize, Serialize};
 use strum_macros::{AsRefStr, EnumString};
 
@@ -313,12 +316,14 @@ impl std::fmt::Display for MediaRef {
     }
 }
 
-/// An item's artwork.
+/// An item's artwork, named by what it belongs to. The server serves every
+/// kind (see [`ArtworkRef::server_path`]), so clients never fetch an image
+/// from where a source keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ArtworkRef {
-    /// The cover of an album, which the server serves (`/files/albums/{id}/...`).
+    /// The cover of an album (`/files/albums/{id}/...`).
     #[serde(rename_all = "camelCase")]
     AlbumCover {
         /// The album's id in `api_source`.
@@ -326,8 +331,116 @@ pub enum ArtworkRef {
         /// The source the album id belongs to.
         api_source: ApiSource,
     },
-    /// An image at a URL, such as a video thumbnail.
-    Image(Thumbnail),
+    /// A video's thumbnail, a channel's avatar, or a video playlist's
+    /// thumbnail (`/files/videos/{id}/...`, `/files/channels/{id}/...`, or
+    /// `/files/video-playlists/{id}/...`).
+    #[serde(rename_all = "camelCase")]
+    Video {
+        /// What the artwork belongs to.
+        kind: VideoArtworkKind,
+        /// Its id in `api_source`.
+        id: Id,
+        /// The source the id belongs to.
+        api_source: ApiSource,
+    },
+    /// The avatar of the account `api_source` is signed in as
+    /// (`/files/account/...`).
+    #[serde(rename_all = "camelCase")]
+    Account {
+        /// The source signed in to.
+        api_source: ApiSource,
+    },
+}
+
+impl ArtworkRef {
+    /// The thumbnail of the video `id` from `api_source`.
+    #[must_use]
+    pub fn video(id: impl Into<Id>, api_source: impl Into<ApiSource>) -> Self {
+        Self::Video {
+            kind: VideoArtworkKind::Video,
+            id: id.into(),
+            api_source: api_source.into(),
+        }
+    }
+
+    /// The avatar of the channel `id` from `api_source`.
+    #[must_use]
+    pub fn channel(id: impl Into<Id>, api_source: impl Into<ApiSource>) -> Self {
+        Self::Video {
+            kind: VideoArtworkKind::Channel,
+            id: id.into(),
+            api_source: api_source.into(),
+        }
+    }
+
+    /// The thumbnail of the video playlist `id` from `api_source`.
+    #[must_use]
+    pub fn video_playlist(id: impl Into<Id>, api_source: impl Into<ApiSource>) -> Self {
+        Self::Video {
+            kind: VideoArtworkKind::VideoPlaylist,
+            id: id.into(),
+            api_source: api_source.into(),
+        }
+    }
+
+    /// `channel`'s avatar, if it has one.
+    #[must_use]
+    pub fn of_channel(channel: &ApiChannel) -> Option<Self> {
+        (!channel.thumbnails.is_empty())
+            .then(|| Self::channel(channel.channel_id.clone(), channel.api_source.clone()))
+    }
+
+    /// `playlist`'s thumbnail, if it has one.
+    #[must_use]
+    pub fn of_video_playlist(playlist: &ApiVideoPlaylist) -> Option<Self> {
+        (!playlist.thumbnails.is_empty()).then(|| {
+            Self::video_playlist(playlist.playlist_id.clone(), playlist.api_source.clone())
+        })
+    }
+
+    /// Where the server serves this artwork at `width` x `height` pixels:
+    /// its path from the server's root, with the `source` query, like
+    /// `/files/videos/abc/160x160?source=Youtube`. A client adds its own
+    /// query (its profile) after it with `&`.
+    #[must_use]
+    pub fn server_path(&self, width: u16, height: u16) -> String {
+        let (segment, id, api_source) = match self {
+            Self::AlbumCover {
+                album_id,
+                api_source,
+            } => ("albums", Some(album_id), api_source),
+            Self::Video {
+                kind,
+                id,
+                api_source,
+            } => (kind.path_segment(), Some(id), api_source),
+            Self::Account { api_source } => ("account", None, api_source),
+        };
+        let id = id.map_or_else(String::new, |id| {
+            format!("{}/", encode_path_segment(&id.to_string()))
+        });
+        format!(
+            "/files/{segment}/{id}{width}x{height}?source={}",
+            encode_path_segment(api_source.as_ref()),
+        )
+    }
+}
+
+/// `value` with every byte but URL-safe ones (letters, digits, `-`, `.`,
+/// `_`, and `~`) percent-encoded, so it is one path segment or query value.
+fn encode_path_segment(value: &str) -> String {
+    use std::fmt::Write as _;
+
+    value
+        .bytes()
+        .fold(String::with_capacity(value.len()), |mut encoded, byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                encoded.push(char::from(byte));
+            } else {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+            encoded
+        })
 }
 
 /// What every playback path reads from an item, whatever its kind.
@@ -462,7 +575,8 @@ impl Playable for Video {
     }
 
     fn artwork(&self) -> Option<ArtworkRef> {
-        self.thumbnail().cloned().map(ArtworkRef::Image)
+        self.thumbnail()
+            .map(|_| ArtworkRef::video(self.id.clone(), self.api_source.clone()))
     }
 
     fn stream_format(&self) -> Option<StreamFormat> {
@@ -488,7 +602,8 @@ impl Playable for ApiVideo {
     }
 
     fn artwork(&self) -> Option<ArtworkRef> {
-        self.thumbnail().cloned().map(ArtworkRef::Image)
+        self.thumbnail()
+            .map(|_| ArtworkRef::video(self.video_id.clone(), self.api_source.clone()))
     }
 
     fn stream_format(&self) -> Option<StreamFormat> {
@@ -731,7 +846,7 @@ impl From<Video> for ApiMediaItem {
 mod tests {
     #[cfg(feature = "flac")]
     use moosicbox_music_models::{ApiSources, AudioFormat};
-    use moosicbox_video_models::ChannelRef;
+    use moosicbox_video_models::{ChannelRef, Thumbnail};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -964,9 +1079,7 @@ mod tests {
             assert_eq!(playable.subtitle(), Some("Channel"));
             assert_eq!(
                 playable.artwork(),
-                Some(ArtworkRef::Image(
-                    Thumbnail::new("large").with_size(1280, 720)
-                ))
+                Some(ArtworkRef::video("abc", youtube()))
             );
             assert_eq!(playable.stream_format(), None);
         }
@@ -1096,6 +1209,66 @@ mod tests {
     }
 
     #[test_log::test]
+    fn artwork_is_served_by_the_server_under_what_it_belongs_to() {
+        let youtube = youtube();
+        assert_eq!(
+            ArtworkRef::AlbumCover {
+                album_id: Id::Number(7),
+                api_source: ApiSource::library(),
+            }
+            .server_path(160, 160),
+            "/files/albums/7/160x160?source=Library"
+        );
+        assert_eq!(
+            ArtworkRef::video("a-b_c", youtube.clone()).server_path(320, 180),
+            format!("/files/videos/a-b_c/320x180?source={youtube}")
+        );
+        assert_eq!(
+            ArtworkRef::channel("UC1", youtube.clone()).server_path(88, 88),
+            format!("/files/channels/UC1/88x88?source={youtube}")
+        );
+        assert_eq!(
+            ArtworkRef::Account {
+                api_source: youtube.clone()
+            }
+            .server_path(96, 96),
+            format!("/files/account/96x96?source={youtube}")
+        );
+        // Ids are one path segment, whatever they hold.
+        assert_eq!(
+            ArtworkRef::video_playlist("a/b c?", youtube.clone()).server_path(1, 2),
+            format!("/files/video-playlists/a%2Fb%20c%3F/1x2?source={youtube}")
+        );
+    }
+
+    #[test_log::test]
+    fn channels_and_playlists_have_artwork_only_with_thumbnails() {
+        let youtube = youtube();
+        let mut channel = ApiChannel {
+            channel_id: Id::String("UC1".into()),
+            api_source: youtube.clone(),
+            ..ApiChannel::default()
+        };
+        assert_eq!(ArtworkRef::of_channel(&channel), None);
+        channel.thumbnails = vec![Thumbnail::new("avatar")];
+        assert_eq!(
+            ArtworkRef::of_channel(&channel),
+            Some(ArtworkRef::channel("UC1", youtube.clone()))
+        );
+        let mut playlist = ApiVideoPlaylist {
+            playlist_id: Id::String("PL1".into()),
+            api_source: youtube.clone(),
+            ..ApiVideoPlaylist::default()
+        };
+        assert_eq!(ArtworkRef::of_video_playlist(&playlist), None);
+        playlist.thumbnails = vec![Thumbnail::new("thumbnail")];
+        assert_eq!(
+            ArtworkRef::of_video_playlist(&playlist),
+            Some(ArtworkRef::video_playlist("PL1", youtube))
+        );
+    }
+
+    #[test_log::test]
     fn artwork_refs_are_tagged() {
         let cover = ArtworkRef::AlbumCover {
             album_id: Id::Number(7),
@@ -1107,12 +1280,20 @@ mod tests {
             serde_json::json!({"type": "ALBUM_COVER", "albumId": 7, "apiSource": "Library"})
         );
         assert_eq!(serde_json::from_value::<ArtworkRef>(json).unwrap(), cover);
-        let image = ArtworkRef::Image(Thumbnail::new("u").with_size(1, 2));
-        let json = serde_json::to_value(&image).unwrap();
+        let thumbnail = ArtworkRef::video_playlist("PL1", ApiSource::library());
+        let json = serde_json::to_value(&thumbnail).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"type": "IMAGE", "url": "u", "width": 1, "height": 2})
+            serde_json::json!({
+                "type": "VIDEO",
+                "kind": "VIDEO_PLAYLIST",
+                "id": "PL1",
+                "apiSource": "Library",
+            })
         );
-        assert_eq!(serde_json::from_value::<ArtworkRef>(json).unwrap(), image);
+        assert_eq!(
+            serde_json::from_value::<ArtworkRef>(json).unwrap(),
+            thumbnail
+        );
     }
 }
