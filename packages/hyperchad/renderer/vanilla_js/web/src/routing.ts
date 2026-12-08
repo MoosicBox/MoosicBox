@@ -1,6 +1,7 @@
 import {
     SwapStrategy,
     appendQueryParams,
+    claimAutomaticRoute,
     createEventDelegator,
     elementFetch,
     methods,
@@ -237,8 +238,20 @@ const revealedObserver = new IntersectionObserver((entries) => {
     }
 });
 
+// What an element's automatic route requests: its trigger and hx-* routes
+function automaticRoute(element: HTMLElement, trigger: string): string {
+    const routes = METHODS.map((method) =>
+        element.getAttribute(`hx-${method.toLowerCase()}`),
+    );
+
+    return JSON.stringify([trigger, ...routes]);
+}
+
 onAttr('hx-trigger', ({ element, attr }) => {
     const { event, delay } = parseTrigger(attr);
+    if (event !== 'load' && event !== 'revealed') return;
+    if (!claimAutomaticRoute(element, automaticRoute(element, attr))) return;
+
     switch (event) {
         case 'load':
             if (delay === undefined) return processRoute(element);

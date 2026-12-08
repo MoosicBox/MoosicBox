@@ -1,4 +1,9 @@
-import { on, triggerHandlers, clearProcessedElements } from './core';
+import {
+    on,
+    triggerHandlers,
+    clearProcessedElements,
+    renewDelivered,
+} from './core';
 import { Idiomorph } from './vendored/idiomorph.esm';
 import {
     captureReadingPosition,
@@ -25,6 +30,7 @@ on('swapDom', ({ html, url, replace }) => {
     Idiomorph.morph(document.documentElement, html, {
         head: { style: 'morph' },
     });
+    renewDelivered(document.documentElement, true);
 
     triggerHandlers('domLoad', {
         initial: false,
@@ -89,6 +95,7 @@ on('swapHtml', ({ target, html, strategy }) => {
         ? resolvedTarget
         : undefined;
     if (morphedTarget) {
+        renewDelivered(morphedTarget, strategy !== 'children');
         clearProcessedElements();
         triggerHandlers('domLoad', {
             initial: false,

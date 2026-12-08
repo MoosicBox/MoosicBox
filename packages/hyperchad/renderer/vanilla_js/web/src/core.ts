@@ -243,6 +243,36 @@ export function clearProcessedElements() {
     processedElements = new WeakSet<HTMLElement>();
 }
 
+// The automatic route (`load`, `revealed`) each element last fired, as a
+// render delivered it. Re-scanning a morphed subtree reprocesses retained
+// elements, but must not repeat their automatic routes: those fire once each
+// time a render delivers the element, or when its route changes.
+const automaticRoutes = new WeakMap<HTMLElement, string>();
+
+/** Whether `element` should fire its automatic `route` now, recording that it did */
+export function claimAutomaticRoute(
+    element: HTMLElement,
+    route: string,
+): boolean {
+    if (automaticRoutes.get(element) === route) return false;
+
+    automaticRoutes.set(element, route);
+    return true;
+}
+
+/**
+ * Marks the elements a render just delivered, so their automatic routes fire
+ * again. A `children` swap delivers only the target's descendants; a swap of
+ * the target itself, or of the whole document, delivers the root too.
+ */
+export function renewDelivered(root: HTMLElement, includeRoot: boolean) {
+    if (includeRoot) automaticRoutes.delete(root);
+
+    root.querySelectorAll<HTMLElement>('*').forEach((element) =>
+        automaticRoutes.delete(element),
+    );
+}
+
 onElement(({ element }) => {
     for (const key in attrHandlers) {
         const attr = element.getAttribute(key);

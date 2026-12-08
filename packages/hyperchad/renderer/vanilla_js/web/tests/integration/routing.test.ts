@@ -179,6 +179,84 @@ describe('routing', () => {
         });
     });
 
+    describe('hx-trigger="load" across swaps', () => {
+        test('a children swap does not reload its own target', async ({
+            worker,
+        }) => {
+            let requests = 0;
+
+            worker.use(
+                http.get('/api/list', () => {
+                    requests++;
+                    return new HttpResponse(
+                        '<div>Item</div><button hx-get="/api/more" hx-trigger="revealed">More</button>',
+                        { headers: { 'content-type': 'text/html' } },
+                    );
+                }),
+            );
+
+            const { processElement } = await import('../../src/core');
+            await import('../../src/idiomorph');
+            await import('../../src/routing');
+
+            const list = document.createElement('div');
+            list.id = 'list';
+            list.setAttribute('hx-get', '/api/list');
+            list.setAttribute('hx-trigger', 'load');
+            list.setAttribute('hx-swap', 'children');
+            document.body.appendChild(list);
+
+            processElement(list, true);
+
+            await vi.waitFor(() => expect(list.textContent).toContain('Item'), {
+                timeout: 3000,
+            });
+            await new Promise((resolve) => setTimeout(resolve, 500));
+
+            expect(requests).toBe(1);
+        });
+
+        test('a swap that delivers the element again loads it again', async ({
+            worker,
+        }) => {
+            let requests = 0;
+
+            worker.use(
+                http.get('/api/poll', () => {
+                    requests++;
+                    return new HttpResponse(
+                        requests < 3
+                            ? '<div id="poll" hx-get="/api/poll" hx-trigger="load delay:50ms" hx-swap="this">Waiting</div>'
+                            : '<div id="poll">Done</div>',
+                        { headers: { 'content-type': 'text/html' } },
+                    );
+                }),
+            );
+
+            const { processElement } = await import('../../src/core');
+            await import('../../src/idiomorph');
+            await import('../../src/routing');
+
+            const poll = document.createElement('div');
+            poll.id = 'poll';
+            poll.setAttribute('hx-get', '/api/poll');
+            poll.setAttribute('hx-trigger', 'load delay:50ms');
+            poll.setAttribute('hx-swap', 'this');
+            document.body.appendChild(poll);
+
+            processElement(poll, true);
+
+            await vi.waitFor(
+                () =>
+                    expect(document.getElementById('poll')?.textContent).toBe(
+                        'Done',
+                    ),
+                { timeout: 3000 },
+            );
+            expect(requests).toBe(3);
+        });
+    });
+
     describe('hx-trigger="load delay:…"', () => {
         test('loads after the delay', async ({ worker }) => {
             let requests = 0;
