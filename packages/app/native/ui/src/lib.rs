@@ -2081,6 +2081,33 @@ mod tests {
     use moosicbox_music_models::id::Id;
 
     #[test]
+    fn the_player_bar_shows_a_playing_videos_thumbnail_from_the_server() {
+        let video = moosicbox_video_models::api::ApiVideo {
+            video_id: Id::String("v1".into()),
+            title: "A Video".into(),
+            thumbnails: vec![moosicbox_video_models::Thumbnail::new(
+                "https://i.example/v1.jpg",
+            )],
+            api_source: moosicbox_music_models::ApiSource::library(),
+            ..Default::default()
+        };
+        let html = player_current_item("http://host", &video.into(), CURRENT_ALBUM_SIZE)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<String>();
+
+        for size in ["70x70", "140x140"] {
+            assert!(
+                html.contains(&format!(
+                    "http://host/files/videos/v1/{size}?source=Library"
+                )),
+                "{size}: {html}"
+            );
+        }
+        assert!(!html.contains("i.example"), "{html}");
+    }
+
+    #[test]
     fn shared_ui_has_no_backend_specific_configuration() {
         // Keep presentation decisions out of this package, including Cargo
         // feature variants that would unify across renderers in one build.
