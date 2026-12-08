@@ -62,22 +62,22 @@ div [0 0 1000x600]
           canvas#visualization [0 480 1000x35]
         div [0 510 1000x80]
           div [0 510 344x80]
-            div#player-current-playing [0 519 320x63]
+            div#player-current-playing [0 522 320x56]
               anchor href=/now-playing [12 522 56x56]
                 image [12 522 56x56]
-              div [80 519 240x63]
-                div [80 519 240x16]
-                  div [80 519 240x16]
-                    anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [80 519 109x16]
-                      text [80 519 109x16] "Second Harmonic"
-                div [80 537 240x45]
-                  div [80 537 240x15]
-                    anchor href=/artists?artistId=1&source=Library [80 537 83x15]
-                      text [80 537 83x15] "Aurora Fixture"
-                  div [80 552 240x30]
-                    text [80 552 79x15] "Playing from:"
-                    anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [80 567 100x15]
-                      text [80 567 100x15] "Sine Waves Vol. 1"
+              div [80 526 240x48]
+                div [80 526 240x16]
+                  div [80 526 240x16]
+                    anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [80 526 109x16]
+                      text [80 526 109x16] "Second Harmonic"
+                div [80 544 240x30]
+                  div [80 544 240x15]
+                    anchor href=/artists?artistId=1&source=Library [80 544 83x15]
+                      text [80 544 83x15] "Aurora Fixture"
+                  div [80 559 240x15]
+                    text [80 559 79x15] "Playing from:"
+                    anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [159 559 100x15]
+                      text [159 559 100x15] "Sine Waves Vol. 1"
             div [320 542 24x16]
               div hidden
               button#signal-path-trigger [328 542 16x16]

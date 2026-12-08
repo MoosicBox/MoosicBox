@@ -82,7 +82,7 @@ pub(crate) fn inline_level(node: &Container) -> bool {
 // The calculator expresses that as a wrapping, centered row; the HTML renderer
 // emits the same markup as a plain block, so the browser does the same.
 mod inline_formatting {
-    use hyperchad_transformer_models::{AlignItems, LayoutDirection, LayoutOverflow};
+    use hyperchad_transformer_models::{AlignItems, LayoutDirection, LayoutOverflow, WhiteSpace};
 
     use crate::{Container, Element};
 
@@ -93,23 +93,34 @@ mod inline_formatting {
 
     fn block_of_inline_content(node: &Container) -> bool {
         !node.is_flex_container()
-            && node.overflow_x == LayoutOverflow::Expand
-            && node.overflow_y == LayoutOverflow::Expand
             && !super::table_layout::structural(node)
             && node.relative_positioned_elements().count() > 1
             && node.relative_positioned_elements().all(inline_content)
     }
 
+    fn expands(node: &Container) -> bool {
+        node.overflow_x == LayoutOverflow::Expand && node.overflow_y == LayoutOverflow::Expand
+    }
+
     pub(super) fn line_boxes(root: &mut Container) {
-        let mut stack = vec![root];
-        while let Some(node) = stack.pop() {
+        let mut stack = vec![(root, WhiteSpace::Normal)];
+        while let Some((node, inherited)) = stack.pop() {
+            let white_space = node.white_space.unwrap_or(inherited);
             if block_of_inline_content(node) {
-                node.direction = LayoutDirection::Row;
-                node.overflow_x = LayoutOverflow::Wrap { grid: false };
-                node.align_items = Some(AlignItems::Center);
-                node.calculated_line_boxes = true;
+                if expands(node) {
+                    node.direction = LayoutDirection::Row;
+                    node.overflow_x = LayoutOverflow::Wrap { grid: false };
+                    node.align_items = Some(AlignItems::Center);
+                    node.calculated_line_boxes = true;
+                } else if white_space == WhiteSpace::Preserve {
+                    // Its one line never wraps, so it keeps its own
+                    // overflow: a clipped line stays clipped.
+                    node.direction = LayoutDirection::Row;
+                    node.align_items = Some(AlignItems::Center);
+                    node.calculated_line_boxes = true;
+                }
             }
-            stack.extend(node.children.iter_mut());
+            stack.extend(node.children.iter_mut().map(|child| (child, white_space)));
         }
     }
 }
@@ -15697,6 +15708,30 @@ mod test {
             );
             let x: Vec<_> = row.children.iter().map(|x| x.calculated_x).collect();
             pretty_assertions::assert_eq!(x, vec![Some(17.5), Some(250.0), Some(482.5)]);
+        }
+
+        #[test_log::test]
+        fn a_clipped_line_that_never_wraps_keeps_its_inline_items_on_it() {
+            // Like the browser: overflow doesn't change inline layout, and
+            // `white-space: pre` keeps the text and the link on one line,
+            // clipped where it's too long.
+            let row = row_text(
+                html! {
+                    div sx-width=(60) sx-overflow-x="hidden" sx-white-space="preserve" {
+                        "aa "
+                        a href="/" { "bbbb cccc" }
+                    }
+                }
+                .into_string(),
+            );
+            let (text, link) = (&row.children[0], &row.children[1]);
+            pretty_assertions::assert_eq!(row.calculated_line_boxes, true);
+            pretty_assertions::assert_eq!(link.calculated_y, text.calculated_y);
+            assert!(
+                link.calculated_x.unwrap() > 0.0,
+                "beside the text: {:?}",
+                link.calculated_x
+            );
         }
 
         #[test_log::test]
