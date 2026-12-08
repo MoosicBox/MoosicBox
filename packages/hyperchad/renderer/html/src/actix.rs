@@ -166,6 +166,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> HtmlApp
             .add_responsive_trigger(name, trigger);
     }
 
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        self.processor.tag_renderer.set_element_defaults(defaults);
+    }
+
     fn with_viewport(mut self, viewport: Option<String>) -> Self {
         self.processor.viewport = viewport;
         self

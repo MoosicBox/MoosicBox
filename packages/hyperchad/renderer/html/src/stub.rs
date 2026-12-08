@@ -57,6 +57,10 @@ impl<T: HtmlTagRenderer> HtmlApp for StubApp<T> {
         self.tag_renderer.add_responsive_trigger(name, trigger);
     }
 
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        self.tag_renderer.set_element_defaults(defaults);
+    }
+
     #[cfg(feature = "assets")]
     fn with_static_asset_routes(
         mut self,

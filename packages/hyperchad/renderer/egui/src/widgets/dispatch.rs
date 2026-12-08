@@ -55,7 +55,9 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
             let Some(node) = document.get(key) else {
                 continue;
             };
-            if matches!(node.element, Element::OrderedList | Element::UnorderedList) {
+            if !self.plain_lists
+                && matches!(node.element, Element::OrderedList | Element::UnorderedList)
+            {
                 let ordered = matches!(node.element, Element::OrderedList);
                 let mut ordinal = 0;
                 for child in document.children(key) {
@@ -99,6 +101,18 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         self.forms.select_all(ctx, stamp)
     }
 
+    fn set_element_defaults(
+        &mut self,
+        defaults: &hyperchad_transformer::element_defaults::ElementDefaults,
+    ) {
+        use hyperchad_transformer::element_defaults::ElementKind;
+
+        self.plain_headings = defaults.is_plain(ElementKind::Heading);
+        self.plain_lists = defaults.is_plain(ElementKind::List);
+        // List markers derive from these; collect them again.
+        self.reconciled = None;
+    }
+
     fn take_changes(&mut self) -> Vec<(ElementStamp, crate::events::EventValue)> {
         let mut changes = self.forms.take_changes();
         changes.extend(self.resources.take_changes());
@@ -118,7 +132,9 @@ impl<F: WidgetAdapter, R: WidgetAdapter, C: WidgetAdapter> FramePainter for Widg
         roots: &mut [Container],
     ) -> Result<(), String> {
         self.calculated_text_paths.clear();
-        crate::text_layout::apply_user_agent_weights(roots);
+        if !self.plain_headings {
+            crate::text_layout::apply_user_agent_weights(roots);
+        }
         Self::prepare_layout(self, document, roots)?;
         apply_intrinsic_sizes(document, &document.root_keys(), roots, &self.resources);
         Ok(())

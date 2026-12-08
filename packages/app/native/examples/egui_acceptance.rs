@@ -63,6 +63,8 @@ impl Calc for AcceptanceCalc {
             h6_font_size: 14.0,
             h6_font_margin_top: 0.0,
             h6_font_margin_bottom: 0.0,
+            plain_headings: false,
+            plain_lists: false,
         };
         Calculator::new(
             EguiFontMetrics::new(self.0.clone().expect("initialized context")),

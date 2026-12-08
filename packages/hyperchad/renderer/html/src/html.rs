@@ -90,6 +90,50 @@ pub fn write_css_attr_important(
     Ok(())
 }
 
+/// CSS for an app's element defaults (see [`hyperchad_renderer::ElementDefaults`]).
+///
+/// For each kind, a rule that drops the browser's native chrome when the kind
+/// is plain, then one with the kind's default styles. Element selectors have
+/// the lowest specificity, so styles authored on an element still win.
+///
+/// Empty without defaults, which keeps the browser's native look.
+///
+/// # Panics
+///
+/// * If writing to an in-memory buffer fails (should never happen)
+#[must_use]
+pub fn element_defaults_css(defaults: &hyperchad_renderer::ElementDefaults) -> String {
+    use hyperchad_renderer::ElementKind;
+    use std::fmt::Write as _;
+
+    let mut css = String::new();
+    for (kind, plain, style) in defaults.iter() {
+        let (selector, chrome) = match kind {
+            ElementKind::Anchor => ("a", "color:inherit;text-decoration:none;"),
+            ElementKind::Heading => (
+                "h1,h2,h3,h4,h5,h6",
+                "font-size:inherit;font-weight:inherit;margin:0;",
+            ),
+            ElementKind::List => ("ul,ol", "list-style:none;margin:0;padding:0;"),
+        };
+        if plain {
+            write!(css, "{selector}{{{chrome}}}").unwrap();
+        }
+        if let Some(style) = style {
+            let mut attr = vec![];
+            element_style_to_html(&mut attr, style, false).unwrap();
+            let attr = String::from_utf8(attr).unwrap();
+            if let Some(declarations) = attr
+                .strip_prefix(" style=\"")
+                .and_then(|attr| attr.strip_suffix('"'))
+            {
+                write!(css, "{selector}{{{declarations}}}").unwrap();
+            }
+        }
+    }
+    css
+}
+
 /// Converts a number to an HTML/CSS string representation.
 ///
 /// When `px` is true, numeric values are suffixed with `px` for CSS pixel units.
@@ -1792,6 +1836,37 @@ mod tests {
     }
 
     #[test_log::test]
+    fn element_defaults_css_keeps_native_look_without_defaults() {
+        assert_eq!(
+            element_defaults_css(&hyperchad_renderer::ElementDefaults::new()),
+            ""
+        );
+    }
+
+    #[test]
+    fn element_defaults_css_drops_plain_chrome_and_writes_styles() {
+        use hyperchad_renderer::{ElementDefaults, ElementKind};
+
+        let defaults = ElementDefaults::new()
+            .plain(ElementKind::Anchor)
+            .plain(ElementKind::List)
+            .style(
+                ElementKind::Heading,
+                [Container {
+                    color: Some(Color::from_hex("#ff0000")),
+                    ..Default::default()
+                }],
+            );
+
+        assert_eq!(
+            element_defaults_css(&defaults),
+            "a{color:inherit;text-decoration:none;}\
+             h1,h2,h3,h4,h5,h6{color:rgb(255,0,0);}\
+             ul,ol{list-style:none;margin:0;padding:0;}"
+        );
+    }
+
+    #[test]
     fn test_write_attr() {
         let mut buffer = Vec::new();
         write_attr(&mut buffer, b"id", b"test-id").unwrap();

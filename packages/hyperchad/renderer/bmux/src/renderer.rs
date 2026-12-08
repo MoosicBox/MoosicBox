@@ -294,6 +294,12 @@ impl Renderer for BmuxRenderer {
         }
     }
 
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        if let Err(error) = self.sender.try_send(Message::ElementDefaults(defaults)) {
+            log::error!("unable to admit element defaults: {error}");
+        }
+    }
+
     async fn emit_event(
         &self,
         event_name: String,

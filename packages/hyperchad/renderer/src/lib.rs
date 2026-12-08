@@ -50,6 +50,7 @@ pub mod viewport;
 use async_trait::async_trait;
 use bytes::Bytes;
 pub use hyperchad_color::Color;
+pub use hyperchad_transformer::element_defaults::{ElementDefaults, ElementKind};
 use hyperchad_transformer::{Container, ResponsiveTrigger, html::ParseError, models::Selector};
 pub use switchy_async::runtime::Handle;
 
@@ -756,6 +757,10 @@ pub trait Renderer: ToRenderRunner + Send + Sync {
     /// Register a responsive trigger for media queries and breakpoint handling.
     fn add_responsive_trigger(&mut self, name: String, trigger: ResponsiveTrigger);
 
+    /// Give elements the app's default styles. Without any, the renderer keeps
+    /// its target's native look (see [`ElementDefaults`]).
+    fn set_element_defaults(&mut self, defaults: ElementDefaults);
+
     /// Emit a custom event to the renderer's event system.
     ///
     /// # Errors
@@ -813,6 +818,9 @@ pub trait Renderer: ToRenderRunner + Send + Sync {
 pub trait HtmlTagRenderer {
     /// Add a responsive trigger for media queries
     fn add_responsive_trigger(&mut self, name: String, trigger: ResponsiveTrigger);
+
+    /// Give elements the app's default styles (see [`Renderer::set_element_defaults`])
+    fn set_element_defaults(&mut self, defaults: ElementDefaults);
 
     /// Render element attributes to HTML output.
     ///

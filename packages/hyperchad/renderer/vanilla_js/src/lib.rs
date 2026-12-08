@@ -845,6 +845,10 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
         self.default.responsive_triggers.insert(name, trigger);
     }
 
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        self.default.element_defaults = defaults;
+    }
+
     /// Renders HTML attributes for a container element.
     ///
     /// Generates HTML attributes including standard styling, interactive event handlers
@@ -1118,6 +1122,8 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
             .reactive_conditions_to_css(&mut responsive_css, container)
             .unwrap();
         let responsive_css = std::str::from_utf8(&responsive_css).unwrap();
+        let element_defaults_css =
+            hyperchad_renderer_html::html::element_defaults_css(&self.default.element_defaults);
 
         let background = background.map(|x| format!("background:rgb({},{},{})", x.r, x.g, x.b));
         let background = background.as_deref().unwrap_or("");
@@ -1175,6 +1181,9 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
                     "))}
                     (script)
                     (PreEscaped(responsive_css))
+                    @if !element_defaults_css.is_empty() {
+                        style {(PreEscaped(&element_defaults_css))}
+                    }
                     @for css in inline_css {
                         style {(PreEscaped(css))}
                     }

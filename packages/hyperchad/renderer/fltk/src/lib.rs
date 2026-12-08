@@ -82,32 +82,31 @@ static DEBUG: LazyLock<RwLock<bool>> = LazyLock::new(|| {
 });
 
 const DELTA: f32 = 14.0f32 / 16.0;
-static FLTK_CALCULATOR: Calculator<font_metrics::FltkFontMetrics> = Calculator::new(
-    font_metrics::FltkFontMetrics,
-    CalculatorDefaults {
-        font_size: 16.0 * DELTA,
-        font_margin_top: 0.0 * DELTA,
-        font_margin_bottom: 0.0 * DELTA,
-        h1_font_size: 32.0 * DELTA,
-        h1_font_margin_top: 21.44 * DELTA,
-        h1_font_margin_bottom: 21.44 * DELTA,
-        h2_font_size: 24.0 * DELTA,
-        h2_font_margin_top: 19.92 * DELTA,
-        h2_font_margin_bottom: 19.92 * DELTA,
-        h3_font_size: 18.72 * DELTA,
-        h3_font_margin_top: 18.72 * DELTA,
-        h3_font_margin_bottom: 18.72 * DELTA,
-        h4_font_size: 16.0 * DELTA,
-        h4_font_margin_top: 21.28 * DELTA,
-        h4_font_margin_bottom: 21.28 * DELTA,
-        h5_font_size: 13.28 * DELTA,
-        h5_font_margin_top: 22.1776 * DELTA,
-        h5_font_margin_bottom: 22.1776 * DELTA,
-        h6_font_size: 10.72 * DELTA,
-        h6_font_margin_top: 24.9776 * DELTA,
-        h6_font_margin_bottom: 24.9776 * DELTA,
-    },
-);
+const FLTK_CALCULATOR_DEFAULTS: CalculatorDefaults = CalculatorDefaults {
+    font_size: 16.0 * DELTA,
+    font_margin_top: 0.0 * DELTA,
+    font_margin_bottom: 0.0 * DELTA,
+    h1_font_size: 32.0 * DELTA,
+    h1_font_margin_top: 21.44 * DELTA,
+    h1_font_margin_bottom: 21.44 * DELTA,
+    h2_font_size: 24.0 * DELTA,
+    h2_font_margin_top: 19.92 * DELTA,
+    h2_font_margin_bottom: 19.92 * DELTA,
+    h3_font_size: 18.72 * DELTA,
+    h3_font_margin_top: 18.72 * DELTA,
+    h3_font_margin_bottom: 18.72 * DELTA,
+    h4_font_size: 16.0 * DELTA,
+    h4_font_margin_top: 21.28 * DELTA,
+    h4_font_margin_bottom: 21.28 * DELTA,
+    h5_font_size: 13.28 * DELTA,
+    h5_font_margin_top: 22.1776 * DELTA,
+    h5_font_margin_bottom: 22.1776 * DELTA,
+    h6_font_size: 10.72 * DELTA,
+    h6_font_margin_top: 24.9776 * DELTA,
+    h6_font_margin_bottom: 24.9776 * DELTA,
+    plain_headings: false,
+    plain_lists: false,
+};
 
 /// Errors that can occur when loading an image.
 #[derive(Debug, Error)]
@@ -197,6 +196,7 @@ pub struct FltkRenderer {
     receiver: Receiver<String>,
     #[allow(unused)]
     request_action: Sender<(String, Option<Value>)>,
+    element_defaults: Arc<RwLock<hyperchad_renderer::ElementDefaults>>,
 }
 
 impl FltkRenderer {
@@ -249,6 +249,7 @@ impl FltkRenderer {
             sender: tx,
             receiver: rx,
             request_action,
+            element_defaults: Arc::default(),
         }
     }
 
@@ -507,7 +508,9 @@ impl FltkRenderer {
                 container.calculated_width.replace(window_width);
                 container.calculated_height.replace(window_height);
 
-                FLTK_CALCULATOR.calc(container);
+                let defaults = FLTK_CALCULATOR_DEFAULTS
+                    .with_element_defaults(&self.element_defaults.read().unwrap());
+                Calculator::new(font_metrics::FltkFontMetrics, defaults).calc(container);
             } else {
                 log::debug!("perform_render: Container had same size, not recalculating");
             }
@@ -1197,14 +1200,21 @@ impl FltkRenderer {
             }
             Element::Heading { size } => {
                 context = context.with_container(container);
-                context.size = match size {
-                    HeaderSize::H1 => 36,
-                    HeaderSize::H2 => 30,
-                    HeaderSize::H3 => 24,
-                    HeaderSize::H4 => 20,
-                    HeaderSize::H5 => 16,
-                    HeaderSize::H6 => 12,
-                };
+                if !self
+                    .element_defaults
+                    .read()
+                    .unwrap()
+                    .is_plain(hyperchad_renderer::ElementKind::Heading)
+                {
+                    context.size = match size {
+                        HeaderSize::H1 => 36,
+                        HeaderSize::H2 => 30,
+                        HeaderSize::H3 => 24,
+                        HeaderSize::H4 => 20,
+                        HeaderSize::H5 => 16,
+                        HeaderSize::H6 => 12,
+                    };
+                }
                 flex_element =
                     Some(self.draw_elements(viewport, container, depth, context, event_sender)?);
             }
@@ -1432,6 +1442,10 @@ impl Renderer for FltkRenderer {
     /// Currently a no-op implementation for the FLTK renderer.
     fn add_responsive_trigger(&mut self, _name: String, _trigger: ResponsiveTrigger) {}
 
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        *self.element_defaults.write().unwrap() = defaults;
+    }
+
     /// Initializes the FLTK application window and sets up the rendering environment.
     ///
     /// Creates and configures the application window with the specified dimensions, position,
@@ -1603,7 +1617,9 @@ impl Renderer for FltkRenderer {
     ) -> Result<(), Box<dyn std::error::Error + Send + 'static>> {
         log::debug!("render: {:?}", elements.primary.as_ref());
 
-        *self.elements.write().unwrap() = elements.primary.unwrap();
+        let mut primary = elements.primary.unwrap();
+        self.element_defaults.read().unwrap().apply(&mut primary);
+        *self.elements.write().unwrap() = primary;
 
         let renderer = self.clone();
 

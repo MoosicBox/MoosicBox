@@ -308,6 +308,13 @@ pub trait FramePainter {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// The app's element defaults, installed before the first frame and
+    /// whenever they change; painters drop the native chrome they mark plain.
+    fn set_element_defaults(
+        &mut self,
+        _defaults: &hyperchad_transformer::element_defaults::ElementDefaults,
+    ) {
+    }
     /// Participation policy shared by paint, events and accessibility.
     fn allows_node(&self, _key: ElementKey) -> bool {
         true
@@ -763,6 +770,20 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
     ) {
         self.responsive.insert(name, trigger);
     }
+    /// Elements get the app's default styles from the first frame; set them
+    /// before the window runs (the app builder does).
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        if let Some(frame) = self
+            .bootstrap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            frame.set_element_defaults(defaults);
+        } else {
+            log::warn!("Element defaults set after the window started are ignored");
+        }
+    }
     /// Waits for room in the bounded input queue rather than dropping the
     /// event, waking the UI first so a full queue drains.
     async fn emit_event(
@@ -957,6 +978,9 @@ pub struct BackendFrame<C> {
     /// the current projection resolved.
     responsive: ResponsiveTriggers,
     triggers: (u64, TriggerMap),
+    /// The app's element defaults, and whether the painter has them yet.
+    element_defaults: hyperchad_transformer::element_defaults::ElementDefaults,
+    element_defaults_installed: bool,
 }
 
 impl<C: EguiCalc + Clone> BackendFrame<C> {
@@ -1015,8 +1039,21 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 touch_scroll: crate::scrollbar::TouchScroll::default(),
                 responsive: ResponsiveTriggers::default(),
                 triggers: (0, BTreeMap::new()),
+                element_defaults: hyperchad_transformer::element_defaults::ElementDefaults::new(),
+                element_defaults_installed: false,
             },
         )
+    }
+
+    /// Gives elements the app's default styles (see
+    /// `Renderer::set_element_defaults`); the painter gets them on the next frame.
+    pub fn set_element_defaults(
+        &mut self,
+        defaults: hyperchad_transformer::element_defaults::ElementDefaults,
+    ) {
+        self.calculator = self.calculator.clone().with_element_defaults(&defaults);
+        self.element_defaults = defaults;
+        self.element_defaults_installed = false;
     }
 
     /// Persist a terminal native-host failure for the runner to return after UI exit.
@@ -1200,9 +1237,11 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
     /// targets them. The next document, action or viewport change retries.
     fn project(&mut self, painter: &mut impl FramePainter, viewport: GeometryViewport) {
         let triggers = &self.triggers.1;
+        let element_defaults = &self.element_defaults;
         let size = viewport.logical_size().unwrap_or_default();
         let mut roots = self.actions.projected_roots_with(&self.document, |node| {
             node.apply_responsive(triggers, size.x, size.y);
+            element_defaults.apply_to_node(node);
         });
         hide_dropdown_options(&mut roots);
         let overrides = self.actions.style_overrides();
@@ -1313,6 +1352,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 self.document.get(*key).map(|node| {
                     let mut node = node.clone_without_children();
                     node.apply_responsive(&self.triggers.1, size.x, size.y);
+                    self.element_defaults.apply_to_node(&mut node);
                     node.background
                 })
             });
@@ -1347,6 +1387,9 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         painter: &mut impl FramePainter,
         root_ui: Option<&mut egui::Ui>,
     ) {
+        if !std::mem::replace(&mut self.element_defaults_installed, true) {
+            painter.set_element_defaults(&self.element_defaults);
+        }
         // Snapshot before TextEdit can consume/reorder IME input. Never mutate the
         // widget stream: editing and committed text remain egui's responsibility.
         let raw_events = ctx.input(|input| input.events.clone());

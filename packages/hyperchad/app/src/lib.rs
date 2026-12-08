@@ -236,6 +236,7 @@ pub struct AppBuilder {
     css_paths: Vec<String>,
     #[cfg(feature = "html")]
     inline_css: Vec<String>,
+    element_defaults: hyperchad_renderer::ElementDefaults,
 }
 
 impl std::fmt::Debug for AppBuilder {
@@ -253,7 +254,8 @@ impl std::fmt::Debug for AppBuilder {
             .field("viewport", &self.viewport)
             .field("width", &self.width)
             .field("height", &self.height)
-            .field("runtime", &self.runtime_handle);
+            .field("runtime", &self.runtime_handle)
+            .field("element_defaults", &self.element_defaults);
 
         #[cfg(feature = "assets")]
         {
@@ -295,6 +297,7 @@ impl AppBuilder {
             width: None,
             height: None,
             runtime_handle: None,
+            element_defaults: hyperchad_renderer::ElementDefaults::new(),
             #[cfg(feature = "logic")]
             action_handlers: vec![],
             #[cfg(all(
@@ -463,6 +466,17 @@ impl AppBuilder {
     #[must_use]
     pub const fn with_background(mut self, color: Color) -> Self {
         self.background.replace(color);
+        self
+    }
+
+    /// Gives elements default styles on every renderer (builder pattern).
+    ///
+    /// Without any, each renderer keeps its target's native look: a browser's
+    /// blue underlined links, egui's list bullets. See
+    /// [`hyperchad_renderer::ElementDefaults`].
+    #[must_use]
+    pub fn with_element_defaults(mut self, defaults: hyperchad_renderer::ElementDefaults) -> Self {
+        self.element_defaults = defaults;
         self
     }
 
@@ -847,9 +861,10 @@ impl AppBuilder {
     /// * [`BuilderError::MissingRouter`] if the `AppBuilder` is missing a router
     pub fn build<R: Renderer + ToRenderRunner + Generator + Cleaner + Clone + 'static>(
         self,
-        renderer: R,
+        mut renderer: R,
     ) -> Result<App<R>, BuilderError> {
         let router = self.router.ok_or(BuilderError::MissingRouter)?;
+        renderer.set_element_defaults(self.element_defaults);
 
         Ok(App {
             renderer,

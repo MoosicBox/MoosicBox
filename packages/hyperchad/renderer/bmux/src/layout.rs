@@ -69,6 +69,8 @@ pub struct LayoutOptions {
     pub max_depth: usize,
     /// Limit on source containers and table grid slots.
     pub max_nodes: usize,
+    /// Headings drop their native bold (see `ElementDefaults::plain`).
+    pub plain_headings: bool,
 }
 
 impl Default for LayoutOptions {
@@ -81,6 +83,7 @@ impl Default for LayoutOptions {
             tab_width: 8,
             max_depth: 256,
             max_nodes: 100_000,
+            plain_headings: false,
         }
     }
 }
@@ -646,7 +649,10 @@ fn layout_passes(
         viewport,
         Some(viewport.width),
         Some(viewport.height),
-        &TextStyle::default(),
+        &TextStyle {
+            plain_headings: options.plain_headings,
+            ..TextStyle::default()
+        },
         0,
     )?;
     let root_key = node_key(root, &[]);

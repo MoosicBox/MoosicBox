@@ -116,6 +116,33 @@ let app = AppBuilder::new()
     .build_default()?;
 ```
 
+### Element Defaults
+
+HyperChad is semantic: an element you don't style looks however each renderer's
+target natively draws it (a browser's blue underlined links, egui's list
+bullets). To get one look on every renderer, declare it once:
+
+```rust
+use hyperchad::renderer::{ElementDefaults, ElementKind};
+
+let app = AppBuilder::new()
+    .with_router(router)
+    .with_element_defaults(
+        ElementDefaults::new()
+            // No link color or underline: links look like the text around them
+            .plain(ElementKind::Anchor)
+            // No bullets, indent or margins
+            .plain(ElementKind::List)
+            // Styles for every heading that doesn't author its own
+            .style(ElementKind::Heading, container! { h1 color=#fff }),
+    )
+    .build_default()?;
+```
+
+Each renderer applies them its own way, like responsive triggers: the HTML
+renderers write them into the page's base styles, and egui, FLTK and bmux
+apply them to the tree they lay out and draw.
+
 ### Action Handling
 
 Note: Action handling requires the `logic` feature (enabled by default).

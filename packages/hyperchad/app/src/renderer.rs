@@ -988,11 +988,14 @@ pub mod egui {
 
     /// The shared `HyperChad` layout calculator with egui font metrics.
     ///
-    /// Create it as `EguiCalculator(None)`: the renderer initializes it with its
-    /// egui context through
+    /// Create it with `EguiCalculator::default()`: the renderer initializes it
+    /// with its egui context through
     /// [`EguiCalc::with_context`](hyperchad_renderer_egui::layout::EguiCalc::with_context).
-    #[derive(Clone)]
-    pub struct EguiCalculator(pub Option<Arc<Calculator<EguiFontMetrics>>>);
+    #[derive(Clone, Default)]
+    pub struct EguiCalculator(
+        pub Option<Arc<Calculator<EguiFontMetrics>>>,
+        hyperchad_renderer::ElementDefaults,
+    );
 
     /// Type alias for the egui renderer with custom calculator.
     pub type EguiRenderer = hyperchad_renderer_egui::EguiRenderer<EguiCalculator>;
@@ -1062,11 +1065,19 @@ pub mod egui {
                     h6_font_size: 10.72 * DELTA,
                     h6_font_margin_top: 24.9776 * DELTA,
                     h6_font_margin_bottom: 24.9776 * DELTA,
-                },
+                    plain_headings: false,
+                    plain_lists: false,
+                }
+                .with_element_defaults(&self.1),
             );
             self.0 = Some(Arc::new(calculator.with_scrollbar_size(
                 hyperchad_renderer_egui::scrollbar::SCROLLBAR_GUTTER_WIDTH,
             )));
+            self
+        }
+
+        fn with_element_defaults(mut self, defaults: &hyperchad_renderer::ElementDefaults) -> Self {
+            self.1 = defaults.clone();
             self
         }
     }
@@ -1100,7 +1111,7 @@ pub mod egui {
         /// builder's action handlers and its resizes the resize listeners.
         ///
         /// Pass it to [`Self::build_egui`]. [`Self::build_default_egui`] is this
-        /// with `EguiCalculator(None)` and the default client info.
+        /// with `EguiCalculator::default()` and the default client info.
         ///
         /// # Errors
         ///
@@ -1218,7 +1229,8 @@ pub mod egui {
         pub fn build_default_egui(self) -> Result<App<EguiRenderer>, BuilderError> {
             log::debug!("build_default_egui");
 
-            let renderer = self.egui_renderer(EguiCalculator(None), DEFAULT_CLIENT_INFO.clone())?;
+            let renderer =
+                self.egui_renderer(EguiCalculator::default(), DEFAULT_CLIENT_INFO.clone())?;
             self.build_egui(renderer)
         }
     }
@@ -1275,7 +1287,7 @@ pub mod egui {
                 action_tx,
                 resize_tx,
                 DEFAULT_CLIENT_INFO.clone(),
-                EguiCalculator(None),
+                EguiCalculator::default(),
             );
 
             let _app = builder.build_egui(renderer).unwrap();
@@ -1292,7 +1304,9 @@ pub mod egui {
         #[test]
         fn uninitialized_calculator_rejects_checked_layout() {
             let mut container = hyperchad_router::Container::default();
-            let error = EguiCalculator(None).try_calc(&mut container).unwrap_err();
+            let error = EguiCalculator::default()
+                .try_calc(&mut container)
+                .unwrap_err();
             assert_eq!(error.kind, LayoutErrorKind::CheckedLayoutUnsupported);
             assert_eq!(error.path, [] as [usize; 0]);
         }
@@ -1300,7 +1314,7 @@ pub mod egui {
         #[test]
         fn initialized_calculator_forwards_checked_layout_errors() {
             let calculator = hyperchad_renderer_egui::layout::EguiCalc::with_context(
-                EguiCalculator(None),
+                EguiCalculator::default(),
                 egui::Context::default(),
             );
             // A root without a seeded viewport size is a checked layout error.
@@ -2132,6 +2146,9 @@ pub mod stub {
 
         /// No-op method for adding responsive triggers (stub implementation).
         fn add_responsive_trigger(&mut self, _name: String, _trigger: ResponsiveTrigger) {}
+
+        /// No-op: the stub renders nothing to style.
+        fn set_element_defaults(&mut self, _defaults: hyperchad_renderer::ElementDefaults) {}
 
         /// # Errors
         ///

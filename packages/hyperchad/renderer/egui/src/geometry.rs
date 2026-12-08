@@ -931,6 +931,8 @@ mod tests {
             h6_font_size: 10.0,
             h6_font_margin_top: 0.0,
             h6_font_margin_bottom: 0.0,
+            plain_headings: false,
+            plain_lists: false,
         };
         Calculator::new(NoText, defaults)
             .with_scrollbar_size(crate::scrollbar::SCROLLBAR_GUTTER_WIDTH)

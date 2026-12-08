@@ -56,10 +56,20 @@ pub fn calculate_layout(
 /// Layout calculation trait for egui renderer.
 ///
 /// Extends the `Calc` trait with egui-specific context handling.
-pub trait EguiCalc: Calc {
+pub trait EguiCalc: Calc + Sized {
     /// Associates this calculator with an egui context.
     #[must_use]
     fn with_context(self, context: egui::Context) -> Self;
+    /// Drops the native layout chrome (heading sizes and margins, list
+    /// indents and margins) the app's element defaults mark plain. Called
+    /// before [`Self::with_context`].
+    #[must_use]
+    fn with_element_defaults(
+        self,
+        _defaults: &hyperchad_transformer::element_defaults::ElementDefaults,
+    ) -> Self {
+        self
+    }
 }
 
 #[cfg(test)]

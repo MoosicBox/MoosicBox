@@ -118,6 +118,11 @@ impl Renderer for MyRenderer {
     fn add_responsive_trigger(&mut self, name: String, trigger: hyperchad_transformer::ResponsiveTrigger) {
         // Add responsive breakpoint trigger
     }
+
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        // Drop the native chrome of the kinds marked plain, and give elements
+        // the default styles they leave unset
+    }
 }
 ```
 
@@ -159,6 +164,10 @@ struct MyHtmlRenderer {
 impl HtmlTagRenderer for MyHtmlRenderer {
     fn add_responsive_trigger(&mut self, name: String, trigger: hyperchad_transformer::ResponsiveTrigger) {
         self.responsive_triggers.insert(name, trigger);
+    }
+
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        // Written into the page's base styles
     }
 
     fn element_attrs_to_html(

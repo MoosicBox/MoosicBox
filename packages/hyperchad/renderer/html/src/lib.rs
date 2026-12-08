@@ -114,6 +114,8 @@ pub fn encode_title_header(title: &str) -> String {
 pub struct DefaultHtmlTagRenderer {
     /// Map of responsive trigger names to their trigger conditions.
     pub responsive_triggers: BTreeMap<String, ResponsiveTrigger>,
+    /// The app's element defaults, written into each page's base styles.
+    pub element_defaults: hyperchad_renderer::ElementDefaults,
 }
 
 impl DefaultHtmlTagRenderer {
@@ -135,6 +137,10 @@ impl DefaultHtmlTagRenderer {
 impl HtmlTagRenderer for DefaultHtmlTagRenderer {
     fn add_responsive_trigger(&mut self, name: String, trigger: ResponsiveTrigger) {
         self.responsive_triggers.insert(name, trigger);
+    }
+
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        self.element_defaults = defaults;
     }
 
     /// Writes HTML element attributes for a container to the output.
@@ -577,6 +583,7 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
         self.reactive_conditions_to_css(&mut responsive_css, container)
             .unwrap();
         let responsive_css = std::str::from_utf8(&responsive_css).unwrap();
+        let element_defaults_css = crate::html::element_defaults_css(&self.element_defaults);
 
         html! {
             (DOCTYPE)
@@ -626,6 +633,9 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
                         }}
                     "))}
                     (PreEscaped(responsive_css))
+                    @if !element_defaults_css.is_empty() {
+                        style {(PreEscaped(&element_defaults_css))}
+                    }
                     @for css in inline_css {
                         style {(PreEscaped(css))}
                     }
@@ -715,6 +725,9 @@ pub trait HtmlApp {
     fn with_responsive_trigger(self, _name: String, _trigger: ResponsiveTrigger) -> Self;
     /// Adds a responsive trigger to the app.
     fn add_responsive_trigger(&mut self, _name: String, _trigger: ResponsiveTrigger);
+
+    /// Gives elements the app's default styles.
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults);
 
     /// Adds static asset routes and returns the modified app.
     #[cfg(feature = "assets")]
@@ -1035,6 +1048,10 @@ impl<T: HtmlApp + ToRenderRunner + Send + Sync> Renderer for HtmlRenderer<T> {
         self.app.add_responsive_trigger(name, trigger);
     }
 
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        self.app.set_element_defaults(defaults);
+    }
+
     /// Initializes the renderer with dimensions and page metadata.
     ///
     /// Sets up the renderer's initial state including viewport dimensions,
@@ -1234,6 +1251,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         let container = Container {
@@ -1272,6 +1290,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         let container = Container {
@@ -1307,6 +1326,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         let container = Container {
@@ -1347,6 +1367,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         // Container without str_id should be skipped
@@ -1379,6 +1400,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         let container = Container {
@@ -1429,6 +1451,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         let container = Container {
@@ -1679,6 +1702,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         for (user_select, expected_css) in [
@@ -1723,6 +1747,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         for (overflow_wrap, expected_css) in [
@@ -1769,6 +1794,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         for (text_overflow, expected_css) in [
@@ -1811,6 +1837,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         for (align_items, expected_css) in [
@@ -1854,6 +1881,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         for (text_align, expected_css) in [
@@ -1898,6 +1926,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         for (white_space, expected_css) in [
@@ -1941,6 +1970,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         let container = Container {
@@ -2039,6 +2069,7 @@ mod tests {
 
         let tag_renderer = DefaultHtmlTagRenderer {
             responsive_triggers,
+            ..Default::default()
         };
 
         // Test that overrides in nested children are also rendered

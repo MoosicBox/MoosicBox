@@ -130,6 +130,7 @@ pub enum Message {
     Canvas(CanvasUpdate),
     Emit(String, Option<String>),
     Responsive(String, ResponsiveTrigger),
+    ElementDefaults(hyperchad_renderer::ElementDefaults),
     Background(Option<Color>),
     Shutdown,
     /// Immediate user quit, independent of network work.
@@ -428,6 +429,7 @@ pub struct BmuxProgram {
     pointer: Option<(f32, f32)>,
     http_headers: Option<BTreeMap<String, String>>,
     responsive: BTreeMap<String, ResponsiveTrigger>,
+    element_defaults: hyperchad_renderer::ElementDefaults,
     background: Option<Color>,
     styles_changed: bool,
     revealed_routes: revealed::RevealedRoutes,
@@ -561,6 +563,7 @@ impl BmuxProgram {
             pointer: None,
             http_headers: None,
             responsive: BTreeMap::new(),
+            element_defaults: hyperchad_renderer::ElementDefaults::new(),
             background: None,
             styles_changed: false,
             revealed_routes: revealed::RevealedRoutes::default(),
@@ -872,6 +875,7 @@ impl BmuxProgram {
         self.options.open_details = self.controls.details_open();
         let mut effective = self.state.root().clone();
         resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
+        self.element_defaults.apply(&mut effective);
         let inputs = self.layout_inputs();
         let changes = match (&self.layout_base_inputs, self.effective.as_mut()) {
             (Some(base), Some(old)) if *base == inputs => {
@@ -2567,6 +2571,7 @@ impl BmuxProgram {
             options.open_details = self.controls.details_open();
             let mut effective = self.state.root().clone();
             resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
+            self.element_defaults.apply(&mut effective);
             Some(layout::layout(
                 &effective,
                 &options,
@@ -4044,6 +4049,11 @@ impl BmuxProgram {
         Ok(())
     }
 
+    fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        self.options.plain_headings = defaults.is_plain(hyperchad_renderer::ElementKind::Heading);
+        self.element_defaults = defaults;
+    }
+
     fn message(&mut self, message: Message) -> Result<(), Error> {
         // New canvas pixels are painted into the committed layout, like a
         // resource; see `update_canvas`
@@ -4131,6 +4141,7 @@ impl BmuxProgram {
             Message::Responsive(name, trigger) => {
                 self.responsive.insert(name, trigger);
             }
+            Message::ElementDefaults(defaults) => self.set_element_defaults(defaults),
             Message::Background(color) => self.background = color,
             Message::Advance => {
                 let now = self.now_ms();
@@ -4949,6 +4960,7 @@ const fn keeps_measurements(event: &RuntimeEvent<Message>) -> bool {
                 | Message::Canvas(_)
                 | Message::Emit(..)
                 | Message::Responsive(..)
+                | Message::ElementDefaults(_)
                 | Message::Background(_)
                 | Message::Advance
                 | Message::AbortRequest(_)

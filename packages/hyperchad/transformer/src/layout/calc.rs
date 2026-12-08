@@ -165,7 +165,9 @@ impl<'a, F: FontMetrics> TextMeasurements<'a, F> {
             }
             if let Some(size) = &node.font_size {
                 style.size = size.calc(style.size, vw, vh);
-            } else if let crate::Element::Heading { size } = node.element {
+            } else if !defaults.plain_headings
+                && let crate::Element::Heading { size } = node.element
+            {
                 style.size = match size {
                     crate::HeaderSize::H1 => defaults.h1_font_size,
                     crate::HeaderSize::H2 => defaults.h2_font_size,
@@ -1401,6 +1403,27 @@ pub struct CalculatorDefaults {
     pub h6_font_margin_top: f32,
     /// Bottom margin for H6 heading elements.
     pub h6_font_margin_bottom: f32,
+    /// Headings get no native size or margins (see
+    /// [`crate::element_defaults::ElementDefaults::plain`]).
+    pub plain_headings: bool,
+    /// Lists get no native indent or margins (see
+    /// [`crate::element_defaults::ElementDefaults::plain`]).
+    pub plain_lists: bool,
+}
+
+impl CalculatorDefaults {
+    /// These defaults with the native chrome `element_defaults` drops removed.
+    #[must_use]
+    pub fn with_element_defaults(
+        mut self,
+        element_defaults: &crate::element_defaults::ElementDefaults,
+    ) -> Self {
+        use crate::element_defaults::ElementKind;
+
+        self.plain_headings = element_defaults.is_plain(ElementKind::Heading);
+        self.plain_lists = element_defaults.is_plain(ElementKind::List);
+        self
+    }
 }
 
 /// Layout calculator that computes container dimensions and positions.
@@ -2921,7 +2944,7 @@ mod pass_widths {
             self.calculated_font_size = self.font_size.as_ref().map_or_else(
                 || {
                     match self.element {
-                        Element::Heading { size } => {
+                        Element::Heading { size } if !defaults.plain_headings => {
                             Some(default_heading_prop!(size, font_size))
                         }
                         _ => {
@@ -2950,7 +2973,7 @@ mod pass_widths {
             // `padding-left: 40px`.
             let font_size = self.calculated_font_size.unwrap_or_default();
             let (margin_top, margin_bottom) = match self.element {
-                Element::Heading { size } => {
+                Element::Heading { size } if !defaults.plain_headings => {
                     let default_size = default_heading_prop!(size, font_size);
                     let scale = if default_size > 0.0 && self.font_size.is_some() {
                         font_size / default_size
@@ -2962,7 +2985,7 @@ mod pass_widths {
                         Some(default_heading_prop!(size, font_margin_bottom) * scale),
                     )
                 }
-                Element::UnorderedList | Element::OrderedList => {
+                Element::UnorderedList | Element::OrderedList if !defaults.plain_lists => {
                     if self.padding_left.is_none() {
                         self.calculated_padding_left = Some(LIST_PADDING_LEFT);
                     }
@@ -4293,6 +4316,8 @@ mod test {
                 h6_font_size: Default::default(),
                 h6_font_margin_top: Default::default(),
                 h6_font_margin_bottom: Default::default(),
+                plain_headings: false,
+                plain_lists: false,
             }
         }
     }
@@ -4324,6 +4349,8 @@ mod test {
             h6_font_size: 10.72,
             h6_font_margin_top: 0.0,
             h6_font_margin_bottom: 0.0,
+            plain_headings: false,
+            plain_lists: false,
         },
     )
     .with_scrollbar_size(SCROLLBAR_SIZE);
@@ -13033,6 +13060,69 @@ mod test {
             pretty_assertions::assert_eq!(authored.calculated_margin_top, Some(2.0));
             pretty_assertions::assert_eq!(authored.calculated_margin_bottom, Some(14.0));
             pretty_assertions::assert_eq!(authored.calculated_y, Some(14.0 + 28.0 + 14.0));
+        }
+
+        #[test_log::test]
+        fn plain_lists_drop_the_native_margins_and_indent() {
+            let mut container: Container = html! {
+                ul { li { "a" } }
+                ol sx-padding-left=(5) { li { "b" } }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            Calculator::new(
+                DefaultFontMetrics,
+                CalculatorDefaults {
+                    font_size: 14.0,
+                    plain_lists: true,
+                    ..Default::default()
+                },
+            )
+            .calc(&mut container);
+
+            let list = &container.children[0];
+            pretty_assertions::assert_eq!(list.calculated_padding_left, None);
+            pretty_assertions::assert_eq!(list.calculated_margin_top, None);
+            pretty_assertions::assert_eq!(list.calculated_margin_bottom, None);
+            pretty_assertions::assert_eq!(list.calculated_width, Some(400.0));
+            let authored = &container.children[1];
+            pretty_assertions::assert_eq!(authored.calculated_padding_left, Some(5.0));
+        }
+
+        #[test_log::test]
+        fn plain_headings_look_like_the_text_around_them() {
+            let mut container: Container = html! {
+                h1 { "aoeu" }
+                h2 sx-font-size=(15) { "aoeu" }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(100.0);
+
+            Calculator::new(
+                DefaultFontMetrics,
+                CalculatorDefaults {
+                    font_size: 20.0,
+                    h1_font_size: 30.0,
+                    h1_font_margin_top: 20.0,
+                    h1_font_margin_bottom: 10.0,
+                    plain_headings: true,
+                    ..Default::default()
+                },
+            )
+            .calc(&mut container);
+
+            let heading = &container.children[0];
+            pretty_assertions::assert_eq!(heading.calculated_font_size, Some(20.0));
+            pretty_assertions::assert_eq!(heading.calculated_margin_top, None);
+            pretty_assertions::assert_eq!(heading.calculated_margin_bottom, None);
+            pretty_assertions::assert_eq!(container.children[1].calculated_font_size, Some(15.0));
         }
     }
 

@@ -138,6 +138,8 @@ fn env_flag(name: &str) -> bool {
 #[cfg(test)]
 /// Arbitrary value generation for property-based testing with proptest.
 pub mod arb;
+/// Default styles an app gives each kind of element.
+pub mod element_defaults;
 #[cfg(any(test, feature = "html"))]
 /// HTML parsing and generation utilities (requires `html` feature).
 pub mod html;
@@ -3379,6 +3381,29 @@ impl Container {
             PaddingRight => padding_right, PaddingTop => padding_top,
             PaddingBottom => padding_bottom, FontSize => font_size, Color => color,
             Hidden => hidden, Visibility => visibility,
+        }
+    }
+
+    /// Copies each style `style` authors that this container leaves unset,
+    /// as an app's element defaults do (see [`element_defaults`]).
+    pub fn fill_unset_style(&mut self, style: &Self) {
+        macro_rules! fill {
+            ($($field:ident),* $(,)?) => {
+                $(if self.$field.is_none() {
+                    self.$field.clone_from(&style.$field);
+                })*
+            };
+        }
+        fill! {
+            grid_cell_size, justify_content, align_items, text_align, white_space,
+            text_decoration, font_family, font_weight, width, min_width, max_width, height,
+            min_height, max_height, flex, column_gap, row_gap, opacity, left, right, top,
+            bottom, translate_x, translate_y, cursor, user_select, overflow_wrap,
+            text_overflow, position, background, border_top, border_right, border_bottom,
+            border_left, border_top_left_radius, border_top_right_radius,
+            border_bottom_left_radius, border_bottom_right_radius, margin_left, margin_right,
+            margin_top, margin_bottom, padding_left, padding_right, padding_top,
+            padding_bottom, font_size, color, hidden, visibility,
         }
     }
 

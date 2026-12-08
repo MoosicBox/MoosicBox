@@ -232,6 +232,9 @@ pub struct WidgetPainter<F, R, C> {
     debug_logged: std::collections::BTreeMap<ElementKey, u64>,
     /// Document revision the tree-derived state above was reconciled with.
     reconciled: Option<u64>,
+    /// Native chrome the app's element defaults drop.
+    plain_headings: bool,
+    plain_lists: bool,
     /// Whether a disclosure was toggled since the last layout: its content
     /// shows or hides, so the document must be laid out again.
     disclosure_toggled: bool,
@@ -301,6 +304,8 @@ impl<F, R, C> WidgetPainter<F, R, C> {
             cursors: std::collections::BTreeMap::new(),
             debug_logged: std::collections::BTreeMap::new(),
             reconciled: None,
+            plain_headings: false,
+            plain_lists: false,
             disclosure_toggled: false,
         }
     }

@@ -295,6 +295,8 @@ pub struct TextStyle {
     pub text_overflow: TextOverflow,
     pub text_align: TextAlign,
     pub visible: bool,
+    /// Headings drop their native bold (see `ElementDefaults::plain`).
+    pub plain_headings: bool,
 }
 
 impl Default for TextStyle {
@@ -308,6 +310,7 @@ impl Default for TextStyle {
             text_overflow: TextOverflow::Clip,
             text_align: TextAlign::Start,
             visible: true,
+            plain_headings: false,
         }
     }
 }
@@ -376,7 +379,9 @@ impl TextStyle {
             } else {
                 result.style.modifiers.difference(Modifier::BOLD)
             };
-        } else if matches!(node.element, Element::Heading { .. } | Element::TH { .. }) {
+        } else if matches!(node.element, Element::TH { .. })
+            || (!self.plain_headings && matches!(node.element, Element::Heading { .. }))
+        {
             result.style.modifiers = result.style.modifiers.union(Modifier::BOLD);
         }
         if let Some(decoration) = &node.text_decoration {

@@ -86,6 +86,8 @@ impl EguiCalc for AppCalc {
                     h6_font_size: 10.72 * DELTA,
                     h6_font_margin_top: 24.9776 * DELTA,
                     h6_font_margin_bottom: 24.9776 * DELTA,
+                    plain_headings: false,
+                    plain_lists: false,
                 },
             )
             .with_scrollbar_size(hyperchad_renderer_egui::scrollbar::SCROLLBAR_GUTTER_WIDTH),

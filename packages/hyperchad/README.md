@@ -197,6 +197,8 @@ pub trait Renderer: ToRenderRunner + Send + Sync {
         -> Result<(), Box<dyn std::error::Error>>;
 
     fn add_responsive_trigger(&mut self, name: String, trigger: ResponsiveTrigger);
+
+    fn set_element_defaults(&mut self, defaults: ElementDefaults);
 }
 ```
 
