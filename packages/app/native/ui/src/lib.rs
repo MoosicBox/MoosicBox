@@ -316,6 +316,18 @@ pub enum Action {
         /// Whether to queue them right after the current item.
         next: bool,
     },
+    /// Downloads what `query` names, as posting it to the downloads route
+    /// does (`/download?<query>`), and shows the answer: the toast saying
+    /// what's downloading and its download controls.
+    ///
+    /// Unlike a request from the button, the answer shows whatever became
+    /// of the button meanwhile: a download that starts (or fails) at once
+    /// redraws its controls, that button among them, before the answer
+    /// arrives.
+    Download {
+        /// The downloads route's query (`source=..&videoId=..`).
+        query: String,
+    },
     /// Opens a video's menu.
     ShowVideoMenu {
         /// The video's ID.
@@ -758,6 +770,11 @@ pub fn player(state: &State) -> Containers {
     }
 }
 
+/// How wide the player bar shows what's playing: room for its artwork and
+/// a title, artist and album of common length; a longer one is cut short
+/// rather than pushing the controls past the window's edge.
+const PLAYING_WIDTH: u16 = 320;
+
 /// Whether the current session is playing.
 fn is_playing(state: &State) -> bool {
     state.player.playback.as_ref().is_some_and(|x| x.playing)
@@ -1097,7 +1114,14 @@ fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers
     let subtitle_url = media::subtitle_page_url(item);
 
     container! {
-        div #player-current-playing flex=1 direction=row align-items=center overflow-x=hidden overflow-y=hidden {
+        div
+            #player-current-playing
+            width=(PLAYING_WIDTH)
+            direction=row
+            align-items=center
+            overflow-x=hidden
+            overflow-y=hidden
+        {
             div width=(size) padding-x=20 align-items=center justify-content=center {
                 anchor href=(now_playing::NOW_PLAYING_URL) width=(size) height=(size) {
                     (media::artwork_img(host, item, size))
@@ -1116,16 +1140,21 @@ fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers
     }
 }
 
+/// What's playing, when there's a connection to play it from.
+fn current_item(state: &State) -> Option<(&str, &ApiMediaItem)> {
+    let connection = state.connection.as_ref()?;
+    let item = state
+        .player
+        .playback
+        .as_ref()
+        .and_then(state::PlaybackState::current_item)?;
+    Some((&connection.api_url, item))
+}
+
 /// Renders what's playing from application state.
 fn player_current_item_from_state(state: &State, size: u16) -> Containers {
-    if let Some(connection) = &state.connection
-        && let Some(item) = state
-            .player
-            .playback
-            .as_ref()
-            .and_then(state::PlaybackState::current_item)
-    {
-        return player_current_item(&connection.api_url, item, size);
+    if let Some((host, item)) = current_item(state) {
+        return player_current_item(host, item, size);
     }
 
     container! {
@@ -2499,6 +2528,27 @@ mod tests {
 
     fn markup(containers: &Containers) -> String {
         containers.iter().map(ToString::to_string).collect()
+    }
+
+    /// What's playing keeps its room in the player bar but no more, so a
+    /// long title can't push the controls out of the window.
+    #[test]
+    fn whats_playing_keeps_its_room_and_no_more() {
+        let html = markup(&player_current_item(
+            "http://host",
+            &moosicbox_video_models::api::ApiVideo {
+                title: "A video whose title goes on and on and on, as YouTube titles do".into(),
+                ..chaptered_video()
+            }
+            .into(),
+            CURRENT_ALBUM_SIZE,
+        ));
+        assert!(
+            html.contains(&format!("sx-width=\"{PLAYING_WIDTH}\"")),
+            "{html}"
+        );
+        assert!(html.contains("sx-overflow-x=\"hidden\""), "{html}");
+        assert!(html.contains("A video whose title goes on"), "{html}");
     }
 
     #[test]

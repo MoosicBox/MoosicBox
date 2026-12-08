@@ -702,6 +702,7 @@ pub async fn init_app_state(
         .with_on_connections_updated_listener(events::connections_updated)
         .with_on_connection_status_updated_listener(events::connection_status_updated)
         .with_on_after_handle_playback_update_listener(events::handle_playback_update)
+        .with_on_before_handle_ws_message_listener(downloads::track_ws_message)
         .with_on_after_handle_ws_message_listener(downloads::handle_ws_message)
         .with_on_after_handle_ws_message_listener(scans::handle_ws_message)
         .with_persistence(persistence_db)

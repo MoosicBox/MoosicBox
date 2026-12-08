@@ -964,7 +964,7 @@ fn a_video_page_shows_the_video_its_chapters_description_and_related_videos() {
         for action in [
             "PlayVideos",
             "QueueVideos",
-            "/download?source=VideoPagesTube&videoId=v5",
+            "\\\"type\\\":\\\"Download\\\",\\\"query\\\":\\\"source=VideoPagesTube&videoId=v5\\\"",
             "/playlists/add?source=VideoPagesTube&videoId=v5",
             "/video-library?kind=VIDEO&source=VideoPagesTube&id=v5",
             "/liked-items?type=VIDEO&source=VideoPagesTube&id=v5",
@@ -1357,6 +1357,46 @@ fn a_download_says_so_and_shows_it_queued() {
             !page.contains("/download?source=VideoPagesTube&videoId=v4"),
             "it's not offered again: {page}"
         );
+    });
+}
+
+/// A row's or a page's Download button downloads by action, not by a
+/// request of its own: the download can start (or fail) and redraw that
+/// button before the answer arrives, which would drop a request's answer.
+/// The action shows the same answer, and its controls say it's queued.
+#[test]
+fn a_download_buttons_action_downloads_and_shows_it_queued() {
+    run(|router| async move {
+        DOWNLOADS.lock().unwrap().clear();
+        moosicbox_app_native::actions::handle_action(
+            moosicbox_app_native_ui::Action::Download {
+                query: format!("{}&videoId=v6", source_query()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            DOWNLOADS.lock().unwrap().clone(),
+            ["source=VideoPagesTube&videoId=v6"]
+        );
+        let page = get(router, &format!("/videos?videoId=v6&{}", source_query())).await;
+        assert!(
+            page.contains("download-button-video-videopagestube-v6"),
+            "{page}"
+        );
+        assert!(page.contains("\"Queued\""), "{page}");
+
+        // What it can't download, it says it can't
+        let unknown = moosicbox_app_native::actions::handle_action(
+            moosicbox_app_native_ui::Action::Download {
+                query: "source=NoSuchSource&videoId=v6".to_string(),
+            },
+            None,
+        )
+        .await;
+        assert!(unknown.is_err(), "{unknown:?}");
     });
 }
 

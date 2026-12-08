@@ -603,14 +603,18 @@ mod tests {
             "{html}"
         );
         assert!(
-            !html.contains("hx-post=\"/download?source=Youtube&amp;videoId=main\""),
+            !html.contains(&crate::downloads::rendered_download_action(
+                "source=Youtube&videoId=main"
+            )),
             "{html}"
         );
         // The related videos: one queued, the other downloads from its row
         assert!(html.contains("id=\"download-video-youtube-r1\""), "{html}");
         assert!(html.contains(">Queued<"), "{html}");
         assert!(
-            html.contains("hx-post=\"/download?source=Youtube&amp;videoId=r2\""),
+            html.contains(&crate::downloads::rendered_download_action(
+                "source=Youtube&videoId=r2"
+            )),
             "{html}"
         );
     }
@@ -637,7 +641,9 @@ mod tests {
         }
         assert!(html.contains("QueueVideos"), "{html}");
         assert!(
-            html.contains("hx-post=\"/download?source=Youtube&amp;videoId=main\""),
+            html.contains(&crate::downloads::rendered_download_action(
+                "source=Youtube&videoId=main"
+            )),
             "{html}"
         );
         assert!(

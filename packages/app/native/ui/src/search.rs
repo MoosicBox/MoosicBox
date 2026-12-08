@@ -706,7 +706,7 @@ mod tests {
                 &VideoDownloads::default(),
             ));
             assert!(
-                html.contains("/download?source=Youtube&videoId=v1"),
+                html.contains("Download") && html.contains("source=Youtube&videoId=v1"),
                 "{html}"
             );
             assert!(html.contains("download-video-youtube-v1"), "{html}");
@@ -718,7 +718,7 @@ mod tests {
             .collect::<VideoDownloads>();
             let html = markup(video_result("http://host", &video, &downloads));
             assert!(html.contains("30%"), "{html}");
-            assert!(!html.contains("/download?"), "{html}");
+            assert!(!html.contains("source=Youtube&videoId=v1"), "{html}");
         }
 
         #[test_log::test]

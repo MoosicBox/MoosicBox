@@ -66,17 +66,18 @@ div [0 0 1000x600]
                   image [298 171 80x80]
               div [398 182 392x58]
                 div [398 182 392x16]
-                  text [398 182 41x16] "Track ("
-                  text [439 182 8x16] "1"
-                  text [446 182 15x16] ") -"
-                  text [461 182 88x16] "Opening Tone"
-                  text [549 182 10x16] "-"
-                  text [559 182 45x16] "started"
-                  text [604 182 10x16] "-"
-                  text [615 182 21x16] "API"
-                  button [635 182 41x16]
-                    text [635 182 41x16] "Cancel"
-                div [398 203 392x16]
+                  div [398 182 237x16]
+                    text [398 182 41x16] "Track ("
+                    text [439 182 8x16] "1"
+                    text [446 182 15x16] ") -"
+                    text [461 182 88x16] "Opening Tone"
+                    text [549 182 10x16] "-"
+                    text [559 182 45x16] "started"
+                    text [604 182 10x16] "-"
+                    text [615 182 21x16] "API"
+                  button [645 182 41x16]
+                    text [645 182 41x16] "Cancel"
+                div#download-task-1-file [398 203 392x16]
                   text [398 203 392x16] "/music/Aurora Fixture/Sine Waves Vol. 1/…"
                 div#download-task-1-progress [398 224 392x16]
                   text [398 224 238x16] "53.7 KiB of 128.3 KiB · 41% · 19.5 KiB/s"

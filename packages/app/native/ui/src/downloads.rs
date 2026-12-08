@@ -19,7 +19,7 @@ use moosicbox_video_models::{ChannelSort, ChannelTab, VideoSource, api::ApiVideo
 use strum::{AsRefStr, EnumString};
 
 use crate::{
-    DARK_BACKGROUND, DialogChoice, OnClick, action_button, action_link,
+    Action, DARK_BACKGROUND, DialogChoice, OnClick, action_button, action_link,
     albums::{album_cover_url, album_page_url, encode_query_value},
     artists::artist_cover_url,
     confirm_dialog_with_details,
@@ -166,10 +166,34 @@ impl FromIterator<(MediaRef, VideoDownloadState)> for VideoDownloads {
 /// The URL that downloads the video `key` names.
 #[must_use]
 pub fn video_download_url(key: &MediaRef) -> String {
+    format!("{DOWNLOAD_URL}?{}", video_download_query(key))
+}
+
+/// The query naming the video `key` names to [`DOWNLOAD_URL`].
+#[must_use]
+pub fn video_download_query(key: &MediaRef) -> String {
     format!(
-        "{DOWNLOAD_URL}?source={}&videoId={}",
+        "source={}&videoId={}",
         key.api_source(),
         encode_query_value(&key.id.to_string()),
+    )
+}
+
+/// The action that downloads the video `key` names ([`Action::Download`]).
+#[must_use]
+pub fn video_download_action(key: &MediaRef) -> Action {
+    Action::Download {
+        query: video_download_query(key),
+    }
+}
+
+/// How the action downloading `query` ([`Action::Download`]) appears in
+/// rendered HTML.
+#[cfg(test)]
+pub(crate) fn rendered_download_action(query: &str) -> String {
+    format!(
+        r"\&quot;type\&quot;:\&quot;Download\&quot;,\&quot;query\&quot;:\&quot;{}\&quot;",
+        query.replace('&', "&amp;")
     )
 }
 
@@ -245,7 +269,7 @@ pub fn video_download_icon(
 
     match state {
         None => container! {
-            button id=(id) width=(size) height=(size) hx-post=(video_download_url(key)) {
+            button id=(id) width=(size) height=(size) fx-click=(video_download_action(key)) {
                 image width=(size) height=(size) src=(public_img!("download-white.svg"));
             }
         },
@@ -312,7 +336,7 @@ pub fn video_download_icon_for(
 pub fn video_download_button(key: &MediaRef, state: Option<&VideoDownloadState>) -> Containers {
     let icon = public_img!("download.svg");
     let button = match state {
-        None => action_button("Download", icon, OnClick::Post(video_download_url(key))),
+        None => action_button("Download", icon, video_download_action(key)),
         Some(VideoDownloadState::Queued) => action_link("Queued", icon, DOWNLOADS_URL),
         Some(VideoDownloadState::Downloading { percent }) => {
             let label = percent.map_or_else(
@@ -475,6 +499,12 @@ fn task_button(task: &ApiDownloadTask) -> Containers {
             (label)
         }
     }
+}
+
+/// DOM element ID for where a download task's file is saved, on its card.
+#[must_use]
+pub fn download_file_id(task_id: u64) -> String {
+    format!("download-task-{task_id}-file")
 }
 
 /// DOM element ID for a download task's progress line.
@@ -700,11 +730,11 @@ fn download_task(host: &str, task: &ApiDownloadTask) -> Containers {
         {
             (task_cover(host, &task.item))
             div gap=5 {
-                div {
-                    (task_title(task))
+                div direction=row align-items=center gap=10 {
+                    div { (task_title(task)) }
                     (task_button(task))
                 }
-                div { (task.file_path) }
+                div id=(download_file_id(task.id)) { (task.file_path) }
                 (task_status(task))
             }
         }
@@ -876,7 +906,15 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("/downloads/Rick_Astley/Never_Gonna_Give_You_Up_dQw4w9WgXcQ.opus"),
+            html.contains(&format!(
+                r#"id="{}">/downloads/Rick_Astley/Never_Gonna_Give_You_Up_dQw4w9WgXcQ.opus<"#,
+                download_file_id(4)
+            )),
+            "{html}"
+        );
+        // Its Cancel button sits beside what it downloads
+        assert!(
+            html.contains("hx-post=\"/downloads/cancel?taskId=4\""),
             "{html}"
         );
         assert!(
@@ -974,9 +1012,12 @@ mod tests {
         let download = icon(None);
         assert!(download.contains(id), "{download}");
         assert!(
-            download.contains("hx-post=\"/download?source=DownloadsUiTube&amp;videoId=v%201\""),
+            download.contains(&rendered_download_action(
+                "source=DownloadsUiTube&videoId=v%201"
+            )),
             "{download}"
         );
+        assert!(!download.contains("hx-post"), "{download}");
         assert!(download.contains("download-white.svg"), "{download}");
 
         let queued = icon(Some(&VideoDownloadState::Queued));
@@ -1031,7 +1072,9 @@ mod tests {
             "{download}"
         );
         assert!(
-            download.contains("hx-post=\"/download?source=DownloadsUiTube&amp;videoId=v%201\""),
+            download.contains(&rendered_download_action(
+                "source=DownloadsUiTube&videoId=v%201"
+            )),
             "{download}"
         );
 

@@ -243,6 +243,9 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
             show(menus::track_menu(&track, liked, hidden)).await;
             Ok(())
         }
+        Action::Download { query } => crate::routes::download_query(query)
+            .await
+            .map_err(route_error),
         Action::ShowVideoMenu {
             video_id,
             api_source,
@@ -363,6 +366,7 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
                 Action::RefreshVisualization
                 | Action::ShowSpectrum { .. }
                 | Action::ShowTrackMenu { .. }
+                | Action::Download { .. }
                 | Action::ShowVideoMenu { .. }
                 | Action::ShowAlbumMenu { .. }
                 | Action::ShowArtistMenu { .. }

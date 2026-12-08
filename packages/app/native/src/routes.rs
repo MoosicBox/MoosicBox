@@ -3597,6 +3597,45 @@ pub async fn download(req: RouteRequest) -> Result<Content, RouteError> {
         return Err(RouteError::UnsupportedMethod);
     }
 
+    let queued = queue_download(&req).await?;
+    let mut answer = downloading_answer(&queued);
+    answer.extend(crate::downloads::record_queued(&queued));
+    Ok(Content::builder().with_fragments(answer).build())
+}
+
+/// Downloads what `query` names, as posting it to the [`download`] route
+/// does, and shows what that route answers
+/// (`moosicbox_app_native_ui::Action::Download`): its toast, and the queued
+/// videos' download controls as they are by then.
+///
+/// # Errors
+///
+/// * As [`download`]'s, but for the request method
+pub async fn download_query(query: &str) -> Result<(), RouteError> {
+    let req = RouteRequest::from_path(
+        &format!(
+            "{}?{query}",
+            moosicbox_app_native_ui::downloads::DOWNLOAD_URL
+        ),
+        hyperchad::router::RequestInfo::default(),
+    );
+    let queued = queue_download(&req).await?;
+    crate::downloads::render(downloading_answer(&queued)).await;
+    crate::downloads::show_queued(&queued).await;
+    Ok(())
+}
+
+/// The toast saying `queued` are downloading, and the dialog slot (closing
+/// the dialog that confirmed downloading many).
+fn downloading_answer(queued: &[ApiDownloadTask]) -> Containers {
+    let mut answer = moosicbox_app_native_ui::downloads::downloading_toast(queued);
+    answer.extend(moosicbox_app_native_ui::dialog_slot());
+    answer
+}
+
+/// Queues the downloads `req`'s query names (see [`download`]), answering
+/// with the tasks queued.
+async fn queue_download(req: &RouteRequest) -> Result<Vec<ApiDownloadTask>, RouteError> {
     let Some(source) = req.query.get("source") else {
         return Err(RouteError::MissingQueryParam("source"));
     };
@@ -3609,7 +3648,7 @@ pub async fn download(req: RouteRequest) -> Result<Content, RouteError> {
     let album_id = req.query.get("albumId").map(String::as_str);
     let track_id = req.query.get("trackId").map(String::as_str);
     let video_id = req.query.get("videoId").map(String::as_str);
-    let many = crate::videos::DownloadAll::from_request(&req, &source)?;
+    let many = crate::videos::DownloadAll::from_request(req, &source)?;
     if album_id.is_none() && track_id.is_none() && video_id.is_none() && many.is_none() {
         return Err(RouteError::MissingQueryParam("albumId"));
     }
@@ -3662,10 +3701,7 @@ pub async fn download(req: RouteRequest) -> Result<Content, RouteError> {
         queued.extend(answer.tasks);
     }
 
-    let mut answer = moosicbox_app_native_ui::downloads::downloading_toast(&queued);
-    answer.extend(moosicbox_app_native_ui::dialog_slot());
-    answer.extend(crate::downloads::record_queued(&queued));
-    Ok(Content::builder().with_fragments(answer).build())
+    Ok(queued)
 }
 
 /// Handles asking to confirm downloading every video of a video playlist

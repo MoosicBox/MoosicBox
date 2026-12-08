@@ -1415,7 +1415,9 @@ mod tests {
             "{videos}"
         );
         assert!(
-            videos.contains("hx-post=\"/download?source=Youtube&amp;videoId=v1\""),
+            videos.contains(&crate::downloads::rendered_download_action(
+                "source=Youtube&videoId=v1"
+            )),
             "{videos}"
         );
         assert!(

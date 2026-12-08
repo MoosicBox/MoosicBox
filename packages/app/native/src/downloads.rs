@@ -10,7 +10,7 @@
 //! as it changes.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -273,6 +273,12 @@ impl DownloadTracker {
 
     /// Keeps `tracked` as the download of the video `key` names, answering
     /// whether that shows.
+    /// Where the download of the video `key` names is, if it's known.
+    #[must_use]
+    pub fn state_of(&self, key: &MediaRef) -> Option<VideoDownloadState> {
+        self.videos.get(key).map(|tracked| tracked.state.clone())
+    }
+
     fn track(&mut self, key: MediaRef, tracked: TrackedVideo) -> Applied {
         let state = tracked.state.clone();
         match self.videos.insert(key.clone(), tracked) {
@@ -304,6 +310,13 @@ struct Tracked {
 }
 
 static TRACKED: LazyLock<Mutex<Tracked>> = LazyLock::new(Mutex::default);
+
+/// Held while videos' download controls are redrawn, so redraws land in the
+/// order they read the tracker: events arrive on tasks of their own, and a
+/// download that fails at once can have its "started" and "failed" redrawn
+/// together.
+static REDRAWING: LazyLock<switchy_async::sync::Mutex<()>> =
+    LazyLock::new(|| switchy_async::sync::Mutex::new(()));
 
 /// The server and profile videos' downloads are kept for.
 fn server_key(host: &str) -> String {
@@ -416,21 +429,64 @@ pub fn record_queued(tasks: &[ApiDownloadTask]) -> Containers {
         .collect()
 }
 
-/// Handles a message from the server, acting on download events.
+/// Records `tasks`, just queued (see [`DownloadTracker::queued`]), and
+/// redraws their videos' download controls as they are now.
+pub async fn show_queued(tasks: &[ApiDownloadTask]) {
+    let changed = TRACKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .tracker
+        .queued(tasks);
+    redraw_controls(changed.into_iter().map(|(key, _)| key)).await;
+}
+
+/// Redraws the download controls of the videos `keys` name, as the tracker
+/// has them when they're drawn (see [`REDRAWING`]).
+async fn redraw_controls(keys: impl IntoIterator<Item = MediaRef>) {
+    let mut keys = keys.into_iter().peekable();
+    if keys.peek().is_none() {
+        return;
+    }
+    let _redrawing = REDRAWING.lock().await;
+    let markup = {
+        let tracked = TRACKED.lock().unwrap_or_else(PoisonError::into_inner);
+        keys.flat_map(|key| {
+            let state = tracked.tracker.state_of(&key);
+            video_download_controls(&key, state.as_ref())
+        })
+        .collect::<Containers>()
+    };
+    if !markup.is_empty() {
+        render(markup).await;
+    }
+}
+
+/// The download event `message` carries, if it carries one.
+fn download_event(message: OutboundPayload) -> Option<ApiProgressEvent> {
+    let OutboundPayload::DownloadEvent(event) = message else {
+        return None;
+    };
+    serde_json::from_value(event.payload)
+        .inspect_err(|e| log::warn!("downloads: unreadable download event: {e:?}"))
+        .ok()
+}
+
+/// Videos whose download controls an event changed, until they're redrawn
+/// ([`handle_ws_message`]).
+static CHANGED: LazyLock<Mutex<BTreeSet<MediaRef>>> = LazyLock::new(Mutex::default);
+
+/// Notes a message from the server as it arrives, in the order the server
+/// sent it: where its download event leaves a video's download, and a
+/// running download's progress. (Messages are then handled on tasks of
+/// their own, in no set order: a download that starts and fails at once
+/// would otherwise be heard failing, then starting.)
 ///
 /// # Panics
 ///
 /// * If the progress lock is poisoned
-pub async fn handle_ws_message(message: OutboundPayload) {
-    let OutboundPayload::DownloadEvent(event) = message else {
+pub async fn track_ws_message(message: OutboundPayload) {
+    let Some(event) = download_event(message) else {
         return;
-    };
-    let event: ApiProgressEvent = match serde_json::from_value(event.payload) {
-        Ok(event) => event,
-        Err(e) => {
-            log::warn!("downloads: unreadable download event: {e:?}");
-            return;
-        }
     };
 
     let applied = TRACKED
@@ -439,15 +495,19 @@ pub async fn handle_ws_message(message: OutboundPayload) {
         .tracker
         .apply(&event);
     match applied {
-        Applied::Changed(key, state) => render(video_download_controls(&key, state.as_ref())).await,
+        Applied::Changed(key, _) => {
+            CHANGED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key);
+        }
         Applied::Unknown => forget_video_downloads(),
         Applied::Unchanged => {}
     }
 
-    let task_id = match event {
+    match event {
         ApiProgressEvent::Size { task_id, bytes } => {
             update(task_id, |progress| progress.total_bytes = bytes);
-            task_id
         }
         ApiProgressEvent::Speed {
             task_id,
@@ -457,15 +517,33 @@ pub async fn handle_ws_message(message: OutboundPayload) {
             update(task_id, |progress| {
                 progress.speed = Some(bytes_per_second as u64);
             });
-            task_id
         }
         // `read` is the latest chunk; `total` is how much is read so far
         ApiProgressEvent::BytesRead { task_id, total, .. } => {
             update(task_id, |progress| progress.bytes = total as u64);
-            task_id
         }
         ApiProgressEvent::State { task_id, .. } => {
             PROGRESS.lock().unwrap().remove(&task_id);
+        }
+    }
+}
+
+/// Handles a message from the server once [`track_ws_message`] noted it:
+/// redraws the download controls it changed (as they are by now), the
+/// downloads list when a task changed state, and a running task's progress.
+pub async fn handle_ws_message(message: OutboundPayload) {
+    let Some(event) = download_event(message) else {
+        return;
+    };
+
+    let changed = core::mem::take(&mut *CHANGED.lock().unwrap_or_else(PoisonError::into_inner));
+    redraw_controls(changed).await;
+
+    let task_id = match event {
+        ApiProgressEvent::Size { task_id, .. }
+        | ApiProgressEvent::Speed { task_id, .. }
+        | ApiProgressEvent::BytesRead { task_id, .. } => task_id,
+        ApiProgressEvent::State { .. } => {
             refresh_downloads().await;
             return;
         }
@@ -813,5 +891,24 @@ mod tests {
             tracker.downloads().get(&key("h")),
             Some(&VideoDownloadState::Downloading { percent: None })
         );
+    }
+
+    /// A download that starts and fails at once, its answer arriving last:
+    /// what's redrawn is where it is now (failed), never an earlier state.
+    #[test]
+    fn what_is_redrawn_is_where_the_download_is_now() {
+        let mut tracker = DownloadTracker::default();
+        tracker.apply(&state_event(5, Some("e"), ApiDownloadTaskState::Started));
+        tracker.apply(&state_event(5, Some("e"), ApiDownloadTaskState::Error));
+        assert_eq!(
+            tracker.queued(&[task(5, "e", ApiDownloadTaskState::Pending)]),
+            vec![]
+        );
+
+        assert!(matches!(
+            tracker.state_of(&key("e")),
+            Some(VideoDownloadState::Failed { task_id: 5, .. })
+        ));
+        assert_eq!(tracker.state_of(&key("unknown")), None);
     }
 }
