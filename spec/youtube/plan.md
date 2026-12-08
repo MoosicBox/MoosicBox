@@ -3614,12 +3614,59 @@ An adversarial pass over the phase found and fixed:
 - **The stand-in YouTube answers the first "blender" video's watch page
   with the captured chapters page** (`fake_youtube.CHAPTERED_VIDEO`,
   `next_chapters`), so the seeded harness shows a page with chapters; its
-  player metadata stays the other capture's (2:30 long), so chapters past
-  2:30 show no length there.
+  player metadata stays the other capture's (2:30 long), so the last
+  chapter shows no length there, and the description's moments past 2:30
+  aren't links.
 - **Android** (AGENTS.md): not run. At phone width the YouTube search still
   can't be reached (Phase 18's finding), so the video page isn't reachable
   there; the shared UI is covered by the UI and route tests and the seeded
   egui runs above.
+
+### Phase 20 verification fixes
+
+An adversarial pass over the phase found and fixed:
+
+- **Description links went nowhere.** A watch page's description
+  (`attributedDescription.content`) shortens long links
+  ("https://www.blender.org/download/rele...") and replaces profile links
+  with "/ blender", keeping the address in the run over it. The page linked
+  the shortened text (`https://www.blender.org/download/rele`, a broken
+  address) and showed "X: / blender" as plain text. The parser now puts
+  each link run's address in its place (YouTube's `/redirect?q=` target,
+  or the link itself made absolute), counting the runs' UTF-16 offsets.
+  PROOF: `linked_text`/`link_target` (`packages/youtube/src/innertube/parse.rs`,
+  tests `a_descriptions_links_show_where_they_go`,
+  `a_link_run_goes_to_its_own_address_or_nowhere`,
+  `runs_outside_or_over_each_other_leave_the_text_as_it_is`), the
+  `next_chapters` snapshot (full addresses), and the live
+  `live_watch_page_and_player_metadata` (no "..." in the chaptered video's
+  description) against the real YouTube. Seen in the seeded app: the
+  release notes and fund links show their whole addresses.
+- **Autoplay's queueing wasn't tested past its parts.** `autoplay::follow`
+  is now `related_to_queue` (which related video, if any) and the action
+  that queues it; the route test
+  `autoplay_queues_a_related_video_once_when_the_queue_is_ending_on_a_video`
+  (`packages/app/native/tests/video_pages.rs`) checks it against the fake
+  source: nothing (and no request) while off, nothing before the last item
+  or while repeating, the first related video not queued, once per video,
+  and nothing when every related video is queued or there are none.
+- **Chapters could be fetched twice.** Two session updates arriving
+  together could both find a video's chapters unknown before either marked
+  them; checking and marking are one step now (`videos::claim_chapters`).
+- Seen in the seeded app (an unbaselined run): search "blender", open the
+  first video: its header and wrapped actions with **Download** in the
+  first row, the description's Show more/Show less, the chapters track
+  list, and the related videos with their channels and numbers. Clicking
+  the "User Interface" chapter played the video from 0:11 (the app log's
+  playback progress 11.0).
+- Re-run after the fixes: `moosicbox_youtube` (all features, every test
+  target), `moosicbox_app_native` (lib 66, `video_pages` 15,
+  `youtube_settings` 21), `moosicbox_app_native_ui` 303,
+  `moosicbox_app_state`, `moosicbox_video_models`, `moosicbox_media_api`,
+  `moosicbox_video_api_api`; clippy `-D warnings` on `moosicbox_youtube`
+  (all features) and `moosicbox_app_native`; `run-visual-suite
+  'seeded-youtube-*' settings-disconnected seeded-queue seeded-now-playing
+  seeded-search seeded-downloads seeded-playlists seeded-album`: all match.
 
 ## Phase 21: Channel Page 🔴 **NOT STARTED**
 
