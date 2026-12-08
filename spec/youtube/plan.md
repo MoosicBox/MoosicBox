@@ -4097,27 +4097,193 @@ Not fixed (not this phase's): a row's control is wider while it says
 while it downloads; and live YouTube search rows can carry a byline as the
 channel name (e.g. "TopX English • 6.5B views • 5 seconds ago …").
 
-## Phase 23: Visual and End-to-End Coverage 🔴 **NOT STARTED**
+## Phase 23: Visual and End-to-End Coverage ✅ **COMPLETE**
 
-- [ ] Seeded scenarios and baselines:
+- [x] Seeded scenarios and baselines:
     * the video page (with chapters, description expanded, related)
     * each channel tab, sorting, channel search, About
     * download states (row badge, toast, downloads page)
     * artwork everywhere
 
   Commit the PNGs inside the Nix shell.
-- [ ] Live smoke additions: video page fetch, channel tabs/sort/search, and a
+      PROOF: `packages/hyperchad/renderer/egui/scripts/scenarios/`
+      `seeded-youtube-video-page.json` (captures `video-page`,
+      `description-expanded`, `chapters`, `related`),
+      `seeded-youtube-chapter-play.json` (a chapter clicked plays the video
+      from it: `player-chapter`, `queue`, `now-playing`, each with the
+      video's artwork and "User Interface"),
+      `seeded-youtube-channel-videos.json` (`videos`, `popular`, `oldest`,
+      with "Download all in this tab"), `seeded-youtube-channel-tabs.json`
+      (`shorts`, `live`, `podcasts`, `playlists`),
+      `seeded-youtube-channel-search-about.json` (`search` for "geometry",
+      `about`), `seeded-youtube-download.json` (`rows` with each row's
+      download button, `failed`: a video that's gone failing at once with
+      Retry and the toast still saying it started, `downloaded`: a video
+      downloading to its check mark with its toast, `downloads`: both on
+      the Downloads page with the readable reason),
+      `seeded-youtube-downloaded.json` (`video-page-downloaded`: the page's
+      button turned Downloaded, `library-downloaded`: Library → Videos →
+      Downloaded), `seeded-youtube-download-all.json` (`confirm`: the
+      counted confirmation, Cancel closes it). Artwork: every capture's
+      images come from the server's `/files/...` (the suite's
+      `direct_image_sources` check fails a scenario otherwise), and the
+      captures show it on search rows, cards, the video page and its related
+      videos, the channel header and tabs, the player bar, the queue, now
+      playing, Downloads and Library → Videos. Baselines under
+      `baselines/seeded-youtube-*/`, committed inside the Nix shell (LFS).
+      The stand-in YouTube now plays and downloads: the stand-in yt-dlp
+      extracts every video as one Opus-in-WebM stream it serves with byte
+      ranges (`fake_youtube.STREAM`, `media/video_stream.webm`, 2:30 like
+      the captured player), except `UNAVAILABLE_VIDEO` ("Sprite Fright"),
+      which fails as YouTube's "This video is unavailable"; each video's
+      player is the captured one under its own id and listed title
+      (`as_video`, `video_titles`). Contract tests in `test_visual_suite.py`
+      (`test_the_fake_yt_dlp_extracts_the_fakes_stream_but_one_gone_video`,
+      `test_the_stream_is_two_and_a_half_minutes_of_opus_in_webm`,
+      `test_byte_ranges`,
+      `test_each_video_is_the_captured_player_under_its_own_id_and_title`,
+      `test_the_fake_streams_byte_ranges_and_records_each_request`,
+      `IgnoredRegions`).
+- [x] Live smoke additions: video page fetch, channel tabs/sort/search, and a
       thumbnail through the proxy
-- [ ] Live run of the real app against real YouTube: search → open a video →
+      PROOF: `packages/youtube/tests/live_smoke.rs`:
+      `live_a_videos_page_has_its_chapters_related_videos_and_metadata`
+      (Phase 20's, the provider's `video_page`),
+      `live_channel_tabs_sorts_search_and_about_as_the_channel_page_asks`
+      (tabs, home shelves, the Videos sorts, Popular in two windows past the
+      first continuation in view order with no repeats, Oldest before
+      Latest, Shorts are shorts, a channel search, the about's join date,
+      views and links), `live_artwork_comes_through_the_server` (a video's
+      thumbnail from `/files/videos/{id}/320x180`, WebP covering the box and
+      cached on disk under a temporary config root; a channel's avatar from
+      `/files/channels/{id}/88x88`; a 404 for a video that doesn't exist).
+      All six `live_smoke` tests pass against the real YouTube (2026-12-08,
+      14.5 s, in `nix develop`).
+- [x] Live run of the real app against real YouTube: search → open a video →
       play → chapter seek → download → find it in the library, with
       screenshots recorded here
+      PROOF: the debug `moosicbox_server` (with the encoders, as `cargo
+      server` builds it) on a fresh HOME against the real YouTube and the
+      nix yt-dlp, and the native app (egui, llvmpipe) driven by the visual
+      harness's launcher at 1280x900, twice (the second after the download
+      finished), 2026-12-08:
+      `spec/youtube/screenshots/phase-23-live-search.png` (search "Blender
+      4.0 New Features Official Overview", real thumbnails through the
+      server), `phase-23-live-video-page.png` (its page: thumbnail, numbers,
+      the Blender avatar, the actions with Download, the description),
+      `phase-23-live-chapter-seek.png` (played, then the "Geometry Nodes"
+      chapter clicked: the player bar at 3:18 / 11:34 · Geometry Nodes,
+      paused), `phase-23-live-downloaded.png` (Download clicked: the toast
+      "Downloading “Blender 4.0 New Features Official Overview” · View
+      downloads" and the button turned Downloaded; the task finished at
+      11 466 664 bytes), `phase-23-live-library-downloaded.png` (Library →
+      Videos → Downloaded lists it with its check),
+      `phase-23-live-playing-downloaded.png` (its library page, played from
+      the file: 0:02 / 11:34 · Intro; the server then served it as Ogg Opus
+      of the file's 11 466 664 bytes) and `phase-23-live-downloads.png`
+      (Downloads → History: finished, 10.9 MiB).
 
 #### Phase 23 Verification Checklist
 
-- [ ] `cargo fmt`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] Visual suite passes
+- [x] `cargo fmt`
+      `cargo fmt --all` changes nothing; `black --check` passes on the
+      harness scripts.
+- [x] `cargo clippy --all-targets -- -D warnings`
+      Clean, per touched package: `moosicbox_app_native_ui` (default and
+      `--all-features`), `moosicbox_app_native`, `moosicbox_app_ws`,
+      `moosicbox_opus`, `hyperchad_transformer`, `moosicbox_youtube`
+      (`--all-features`, in `nix develop`). Tests: `moosicbox_app_native`
+      125 (lib 79, `video_pages` 25, `youtube_settings` 21),
+      `moosicbox_app_native_ui` 326 (lib 320, `egui_layout` 4; the
+      play queue and downloads snapshots re-blessed for the player bar and
+      the task card), `moosicbox_app_ws` 22, `moosicbox_opus` 112,
+      `hyperchad_transformer` 538 + 9, `hyperchad_renderer_egui` 295,
+      `moosicbox_youtube --all-features` (in `nix develop`, every test
+      binary), `test_visual_suite.py` 29.
+- [x] Visual suite passes
+      `run-visual-suite` (`target/egui-visual/p23-final`): 56 scenarios
+      pass; `seeded-volume-drag`'s drag assertion failed there (the
+      Phase 22 flake in the volume slider, which this phase doesn't touch;
+      it passed when re-blessed and in `p23-volw` together with
+      `wayland-seeded-volume-drag`). Re-blessed for intended changes (the
+      player bar keeps what's playing to 320 px, moving the transport 12 px
+      while something plays): `seeded-album-menu`, `seeded-drag-seek`,
+      `seeded-ime-search`, `seeded-now-playing-scroll`, `seeded-play-album`,
+      `seeded-play-from-grid`, `seeded-queue-reorder`, `seeded-shortcuts`,
+      `seeded-track-menu`, `seeded-volume-drag` (diffs reviewed: only the
+      player bar's controls moved).
 - [ ] Manual (user): the same flow on their machine
+      Not done by the agent: it needs the user's machine and account.
+
+### Phase 23 deviations and fixes
+
+Coverage of the real flow found these, fixed here:
+
+- **A download's toast never showed in the egui app when the download
+  started (or failed) at once.** The row's and the page's Download buttons
+  were requests of their own (`hx-post`); the download's first event
+  redraws its controls, that button among them, and the egui renderer drops
+  (and cancels) a request whose source was replaced, so the answer (the
+  toast and the queued state) was lost. With the stand-in's quick
+  extraction every download lost its toast. The buttons now run
+  `Action::Download { query }` (`ui/src/lib.rs`;
+  `downloads::video_download_action`), which the app handles off any
+  element (`routes::download_query`), showing the same toast. Test:
+  `a_download_buttons_action_downloads_and_shows_it_queued`
+  (`tests/video_pages.rs`). The confirm dialog's "Download N" and the
+  menus keep their requests (nothing redraws them).
+- **Download events arrived out of order.** The app's WebSocket client
+  forwarded each frame from a task of its own, so "started" could arrive
+  after "failed" (seen: PENDING, ERROR, STARTED), leaving a failed video
+  saying "Downloading" for good. Frames are forwarded in order now
+  (`packages/app/tauri/ws/src/lib.rs`, test
+  `test_messages_arrive_in_the_order_they_were_sent`, which fails three
+  runs in three without the fix); the app notes download events as they
+  arrive (`downloads::track_ws_message`, a before-listener, since handling
+  itself runs on a task per message) and redraws controls from the tracker
+  as it is then, one redraw at a time (`downloads::redraw_controls`,
+  `DownloadTracker::state_of`, test
+  `what_is_redrawn_is_where_the_download_is_now`).
+- **Playing from a chapter hung on "Loading…".** Playing from a position
+  is the server transcoding from there (Ogg Opus for a YouTube stream),
+  sent as it encodes with no length. The Ogg Opus reader read any seekable
+  stream to its end for its duration before playing, so it waited for the
+  whole transcode, and asked for it again from the start. It now scans
+  only a stream whose length is known (`packages/opus/src/format.rs`; test
+  `a_stream_of_unknown_length_plays_without_being_read_to_its_end_first`).
+  The seeded server is now built with the encoders (`visual_suite.py`
+  `TARGETS["server"]`), as `cargo server` builds it; without them a time
+  seek of an Opus source picked an encoder the build doesn't have.
+- **A long title pushed the player bar's queue and sessions buttons out of
+  the window.** What's playing is 320 px wide and clips what's longer
+  (`ui/src/lib.rs` `PLAYING_WIDTH`, test
+  `whats_playing_keeps_its_room_and_no_more`). The layout calculator
+  counted a clipped box's content toward its parent's minimum width anyway;
+  a fixed-width box that clips (overflow hidden, auto or scroll) now
+  contributes only its width (`hyperchad_transformer` `calc.rs`
+  `minimum`; test `a_clipping_fixed_width_box_contributes_only_its_width`).
+- **Downloads cards:** the Retry/Cancel button sat against the line
+  ("APIRetry"); it's spaced beside it now, and the file path has an id
+  (`downloads::download_file_id`).
+- **The harness's comparison can leave out machine-specific elements**
+  (`"ignore": [{"id", "reason"}]`, `visual_suite.ignored_rects`,
+  `visual_compare.compare(..., ignore)`): a download's absolute server path
+  differs on every machine and run. Only `seeded-youtube-download` uses it,
+  for its two tasks' paths.
+- **The stand-in's chaptered video keeps two titles**: its watch page is
+  the chaptered capture ("Blender 4.0 New Features Official Overview")
+  while search lists it as "Spring", so its toast and page say the former
+  and Library → Videos the latter.
+
+Not fixed (not this phase's): a library video's page shows a placeholder
+avatar for its channel (the library copy keeps no channel thumbnail);
+the Downloads card's path runs past the card's edge (no wrapping); and the
+player bar's clipped title is cut without an ellipsis. Android (AGENTS.md):
+built and installed on the headless emulator (`android.sh
+start/install/launch`); the home page and the idle player bar render as
+before. Something playing (the 320 px item) wasn't reachable there: the
+emulator's bundled server has no library, and YouTube search still can't be
+reached at phone width (Phase 18).
 
 ## Future Work (out of scope)
 
