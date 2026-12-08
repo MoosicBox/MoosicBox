@@ -3501,8 +3501,19 @@ mod pass_positioning {
                     // content both ways (the browser's button layout).
                     let button = matches!(parent.element, crate::Element::Button { .. })
                         && crate::layout::calc::authored_block_flow(parent);
+                    // A table cell that isn't a flex container centers its
+                    // content vertically (the browser's `vertical-align: middle`).
+                    let table_cell = matches!(
+                        parent.element,
+                        crate::Element::TD { .. } | crate::Element::TH { .. }
+                    ) && direction == LayoutDirection::Column
+                        && crate::layout::calc::authored_block_flow(parent);
                     let justify_content = parent.justify_content.unwrap_or_else(|| {
-                        if button { JustifyContent::Center } else { JustifyContent::default() }
+                        if button || table_cell {
+                            JustifyContent::Center
+                        } else {
+                            JustifyContent::default()
+                        }
                     });
                     let align_items = parent.align_items.unwrap_or_else(|| {
                         if button { AlignItems::Center } else { AlignItems::default() }
@@ -4867,6 +4878,35 @@ mod test {
             pretty_assertions::assert_eq!(tracks, vec![40.0, 15.0]);
             crate::layout::calc::table_layout::distribute(&mut tracks, &[40.0, 10.0], 20.0);
             pretty_assertions::assert_eq!(tracks, vec![40.0, 10.0]);
+        }
+
+        #[test_log::test]
+        fn cells_center_their_content_vertically_like_the_browser() {
+            let mut root = fixture(
+                html! { table {
+                    tbody {
+                        tr {
+                            td sx-min-height=(50) { div sx-height=(10) {} }
+                            td sx-min-height=(50) sx-justify-content="start" { div sx-height=(10) {} }
+                        }
+                    }
+                } }
+                .into_string(),
+                100.0,
+            );
+            CALCULATOR.try_calc(&mut root).unwrap();
+            let row = &root.children[0].children[0].children[0];
+            pretty_assertions::assert_eq!(row.children[0].calculated_height, Some(50.0));
+            pretty_assertions::assert_eq!(
+                row.children[0].children[0].calculated_y,
+                Some(20.0),
+                "centered in its row"
+            );
+            pretty_assertions::assert_eq!(
+                row.children[1].children[0].calculated_y,
+                Some(0.0),
+                "an authored justify-content wins"
+            );
         }
 
         #[test_log::test]
