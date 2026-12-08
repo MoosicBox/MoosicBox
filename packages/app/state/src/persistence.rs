@@ -73,6 +73,8 @@ pub enum PersistenceKey {
     ShowAllAudioOutputs,
     /// This app's sign-in to each server it paired with, by server address
     DeviceCredentials,
+    /// Whether related videos play when the queue ends on a video
+    AutoplayRelated,
 }
 
 impl From<PersistenceKey> for String {
@@ -677,6 +679,34 @@ impl AppState {
         self.rescan_outputs().await
     }
 
+    /// Whether related videos play when the queue ends on a video. Off
+    /// until it's turned on.
+    ///
+    /// # Errors
+    ///
+    /// * If reading the persisted setting fails
+    pub async fn autoplay_related(&self) -> Result<bool, AppStateError> {
+        let persistence = self.persistence().await;
+        Ok(persistence
+            .get(PersistenceKey::AutoplayRelated)
+            .await?
+            .unwrap_or(false))
+    }
+
+    /// Sets whether related videos play when the queue ends on a video,
+    /// and remembers it.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn set_autoplay_related(&self, on: bool) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        persistence
+            .set(PersistenceKey::AutoplayRelated, &on)
+            .await?;
+        Ok(())
+    }
+
     /// Forgets everything the app saved: its connections and settings. The
     /// settings it keeps in memory go back to their defaults. The app's
     /// identity (see [`Self::get_or_init_connection_id`]) is kept, so a server
@@ -1044,6 +1074,24 @@ mod tests {
             .expect("Failed to create in-memory persistence");
 
         assert!(state.persistence.read().await.is_some());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn autoplaying_related_videos_is_off_until_turned_on_and_remembered() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+
+        assert!(!state.autoplay_related().await.unwrap());
+        state.set_autoplay_related(true).await.unwrap();
+        assert!(state.autoplay_related().await.unwrap());
+        state.set_autoplay_related(false).await.unwrap();
+        assert!(!state.autoplay_related().await.unwrap());
+
+        state.set_autoplay_related(true).await.unwrap();
+        state.forget_saved_state().await.unwrap();
+        assert!(!state.autoplay_related().await.unwrap(), "forgotten");
     }
 
     #[test_log::test(switchy_async::test)]
