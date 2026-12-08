@@ -1674,11 +1674,13 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
         (label)
     };
 
+    // Labels stay on one line: a row of buttons wraps whole buttons
     match on_click.into() {
         OnClick::Action(action) => container! {
             button
                 direction=row
                 min-width=110
+                white-space=preserve
                 padding-x=16
                 height=38
                 background=#fff
@@ -1696,6 +1698,7 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
             button
                 direction=row
                 min-width=110
+                white-space=preserve
                 padding-x=16
                 height=38
                 background=#fff
@@ -1713,6 +1716,7 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
             button
                 direction=row
                 min-width=110
+                white-space=preserve
                 padding-x=16
                 height=38
                 background=#fff
@@ -1740,6 +1744,7 @@ pub fn action_link(label: &str, icon: &str, href: &str) -> Containers {
             href=(href)
             direction=row
             min-width=110
+            white-space=preserve
             padding-x=16
             height=38
             background=#fff

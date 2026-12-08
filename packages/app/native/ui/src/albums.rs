@@ -290,6 +290,7 @@ pub fn album_page_content(
                     button
                         direction=row
                         min-width=110
+                        white-space=preserve
                         padding-x=16
                         height=38
                         background=#fff
@@ -351,7 +352,7 @@ pub fn album_layout(
                     (details)
                 }
             }
-            div direction=row padding-y=20 gap=8 overflow-x=(LayoutOverflow::default()) {
+            div direction=row padding-y=20 gap=8 overflow-x=(LayoutOverflow::Wrap { grid: false }) {
                 (actions)
             }
             (list)
@@ -796,6 +797,7 @@ pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) 
             button
                 direction=row
                 min-width=110
+                white-space=preserve
                 padding-x=16
                 height=38
                 background=#fff
@@ -812,6 +814,7 @@ pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) 
             button
                 direction=row
                 min-width=110
+                white-space=preserve
                 padding-x=16
                 height=38
                 background=#fff
