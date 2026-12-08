@@ -2052,10 +2052,18 @@ macro_rules! calc_size_on_axis {
                     }
 
                     paste!(child.[<calculated_preferred_ $size>]) = Some(preferred);
-                    handle_auto_sizing!(preferred, preferred_size);
-
                     if let Some(size) = min {
                         paste!(child.[<calculated_child_min_ $size>]) = Some(size);
+                    }
+
+                    // A hidden child (`display: none`) is sized for when it
+                    // shows, but takes no room in its parent meanwhile
+                    if child.is_hidden() {
+                        continue;
+                    }
+
+                    handle_auto_sizing!(preferred, preferred_size);
+                    if let Some(size) = min {
                         handle_auto_sizing!(size, min_size);
                     }
                 }
@@ -13035,6 +13043,46 @@ mod test {
         /// to its share whatever it holds: a long title is cut off rather
         /// than pushing the next columns out. One that doesn't clip still
         /// widens its column to what it holds.
+        #[test_log::test]
+        fn a_hidden_child_takes_no_room_in_its_parent() {
+            // A description's preview and its hidden full text: the box is
+            // as tall as what shows, and what follows it comes right after
+            let mut container: Container = html! {
+                div sx-gap=(3) sx-padding=(15) {
+                    div sx-gap=(3) {
+                        div sx-height=(20) {}
+                        div sx-height=(20) {}
+                    }
+                    div sx-gap=(3) sx-hidden=(true) {
+                        div sx-height=(20) {}
+                        div sx-height=(20) {}
+                        div sx-height=(20) {}
+                    }
+                }
+                div sx-height=(10) {}
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            container.calculated_width = Some(500.0);
+            container.calculated_height = Some(1000.0);
+
+            CALCULATOR.calc(&mut container);
+            log::trace!("container:\n{container}");
+
+            let size = &container.children[0];
+            pretty_assertions::assert_eq!(size.calculated_height, Some(20.0 + 3.0 + 20.0));
+            pretty_assertions::assert_eq!(
+                container.children[1].calculated_y,
+                Some(15.0 + 43.0 + 15.0)
+            );
+            // It's still sized for when it shows
+            pretty_assertions::assert_eq!(
+                size.children[1].calculated_preferred_height,
+                Some(20.0 * 3.0 + 3.0 * 2.0)
+            );
+        }
+
         #[test_log::test]
         fn a_clipping_fixed_width_box_contributes_only_its_width() {
             let column = |overflow: &str| {
