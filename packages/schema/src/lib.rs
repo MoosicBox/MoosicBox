@@ -2114,6 +2114,45 @@ mod sqlite_tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn test_download_task_errors_are_kept_and_dropped_with_their_column() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some("2026-12-07-210000_add_youtube_account_client"))
+            .await
+            .unwrap();
+        assert!(!db.column_exists("download_tasks", "error").await.unwrap());
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        assert!(db.column_exists("download_tasks", "error").await.unwrap());
+        db.insert("download_tasks")
+            .value("type", "VIDEO")
+            .value("file_path", "/v/1.opus")
+            .value("error", "No audio-only stream")
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-08-120000_add_download_task_errors")
+            .expect("download task errors migration is registered");
+        migration.down(&*db).await.unwrap();
+        assert!(!db.column_exists("download_tasks", "error").await.unwrap());
+        // The task itself stays
+        assert_eq!(
+            db.select("download_tasks")
+                .execute(&*db)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        migration.up(&*db).await.unwrap();
+        assert!(db.column_exists("download_tasks", "error").await.unwrap());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_legacy_track_rows_migrate_to_tagged_media_items() {
         items::register_sources();
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
