@@ -271,14 +271,13 @@ impl DownloadTracker {
             .filter(|tracked| tracked.task_id == Some(task_id))
     }
 
-    /// Keeps `tracked` as the download of the video `key` names, answering
-    /// whether that shows.
     /// Where the download of the video `key` names is, if it's known.
-    #[must_use]
     pub fn state_of(&self, key: &MediaRef) -> Option<VideoDownloadState> {
         self.videos.get(key).map(|tracked| tracked.state.clone())
     }
 
+    /// Keeps `tracked` as the download of the video `key` names, answering
+    /// whether that shows.
     fn track(&mut self, key: MediaRef, tracked: TrackedVideo) -> Applied {
         let state = tracked.state.clone();
         match self.videos.insert(key.clone(), tracked) {
