@@ -3502,12 +3502,13 @@ mod pass_positioning {
                     let button = matches!(parent.element, crate::Element::Button { .. })
                         && crate::layout::calc::authored_block_flow(parent);
                     // A table cell that isn't a flex container centers its
-                    // content vertically (the browser's `vertical-align: middle`).
-                    let table_cell = matches!(
+                    // content, blocks or lines, vertically (the browser's
+                    // `vertical-align: middle`).
+                    let middle_cell = matches!(
                         parent.element,
                         crate::Element::TD { .. } | crate::Element::TH { .. }
-                    ) && direction == LayoutDirection::Column
-                        && crate::layout::calc::authored_block_flow(parent);
+                    ) && crate::layout::calc::authored_block_flow(parent);
+                    let table_cell = middle_cell && direction == LayoutDirection::Column;
                     let justify_content = parent.justify_content.unwrap_or_else(|| {
                         if button || table_cell {
                             JustifyContent::Center
@@ -3695,9 +3696,10 @@ mod pass_positioning {
                         }
 
                         let mut x = first_gap(gap) + line_offset(0);
-                        // A button centers its lines vertically too.
+                        // A button, and a table cell, center their lines
+                        // vertically too.
                         #[allow(clippy::cast_precision_loss)]
-                        let mut y = if button && !line_heights.is_empty() {
+                        let mut y = if (button || middle_cell) && !line_heights.is_empty() {
                             let lines = row_gap.mul_add(
                                 (line_heights.len() - 1) as f32,
                                 line_heights.iter().sum::<f32>(),
@@ -4907,6 +4909,30 @@ mod test {
                 Some(0.0),
                 "an authored justify-content wins"
             );
+        }
+
+        #[test_log::test]
+        fn cells_center_their_lines_of_inline_content_too() {
+            let mut root = fixture(
+                html! { table {
+                    tbody {
+                        tr {
+                            td sx-min-height=(50) {
+                                span sx-height=(10) sx-width=(10) {}
+                                span sx-height=(10) sx-width=(10) {}
+                            }
+                        }
+                    }
+                } }
+                .into_string(),
+                100.0,
+            );
+            CALCULATOR.try_calc(&mut root).unwrap();
+            let cell = &root.children[0].children[0].children[0].children[0];
+            pretty_assertions::assert_eq!(cell.calculated_line_boxes, true);
+            pretty_assertions::assert_eq!(cell.children[0].calculated_y, Some(20.0));
+            pretty_assertions::assert_eq!(cell.children[1].calculated_y, Some(20.0));
+            pretty_assertions::assert_eq!(cell.children[1].calculated_x, Some(10.0));
         }
 
         #[test_log::test]

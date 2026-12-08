@@ -100,11 +100,10 @@ div [0 0 1000x600]
               tbody [273 394 685x78]
                 tr [273 394 685x50]
                   td [273 394 93x50]
-                    div [283 411 73x16]
-                      span [283 411 8x16]
-                        text [283 411 8x16] "1"
-                      span hidden
-                      button hidden
+                    span [283 411 8x16]
+                      text [283 411 8x16] "1"
+                    span hidden
+                    button hidden
                   td [365 394 170x50]
                     div [375 411 150x16]
                       text [375 411 88x16] "Opening Tone"
@@ -127,11 +126,10 @@ div [0 0 1000x600]
                         image [931 411 16x16]
                 tr [273 444 685x28]
                   td [273 444 93x28]
-                    div [283 461 73x11]
-                      span [283 461 8x11]
-                        text [283 461 8x11] "2"
-                      span hidden
-                      button hidden
+                    span [283 461 8x11]
+                      text [283 461 8x11] "2"
+                    span hidden
+                    button hidden
                   td [365 444 170x28]
                     div [375 461 150x11]
                       text [375 461 109x11] "Second Harmonic"

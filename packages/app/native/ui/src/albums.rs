@@ -510,42 +510,39 @@ pub fn album_page_tracks_table_body(
                 background=[if current_track { Some("#333") } else { None }]
             {
                 td padding-x=10 min-height=50 {
-                    // One of these shows at a time, in the same place
-                    div direction=row align-items=center {
-                        span
-                            .track-number
-                            visibility=(if current_track { Visibility::Hidden } else { Visibility::Visible })
-                        {
-                            (track.number)
-                        }
-                        span
-                            .track-playing
-                            visibility=(if current_track { Visibility::Visible } else { Visibility::Hidden })
-                        {
-                            @let icon_size = 12;
-                            image
-                                width=(icon_size)
-                                height=(icon_size)
-                                src=(public_img!("audio-white.svg"));
-                        }
-                        button
-                            .play-button
-                            visibility=hidden
-                            fx-click=(Action::PlayAlbumStartingAtTrackId {
-                                album_id: track.album_id.clone(),
-                                start_track_id: track.track_id.clone(),
-                                api_source: track.api_source.clone(),
-                                version_source: Some(version.source.clone()),
-                                sample_rate: version.sample_rate,
-                                bit_depth: version.bit_depth,
-                            })
-                        {
-                            @let icon_size = 12;
-                            image
-                                width=(icon_size)
-                                height=(icon_size)
-                                src=(public_img!("play-button-white.svg"));
-                        }
+                    span
+                        .track-number
+                        visibility=(if current_track { Visibility::Hidden } else { Visibility::Visible })
+                    {
+                        (track.number)
+                    }
+                    span
+                        .track-playing
+                        visibility=(if current_track { Visibility::Visible } else { Visibility::Hidden })
+                    {
+                        @let icon_size = 12;
+                        image
+                            width=(icon_size)
+                            height=(icon_size)
+                            src=(public_img!("audio-white.svg"));
+                    }
+                    button
+                        .play-button
+                        visibility=hidden
+                        fx-click=(Action::PlayAlbumStartingAtTrackId {
+                            album_id: track.album_id.clone(),
+                            start_track_id: track.track_id.clone(),
+                            api_source: track.api_source.clone(),
+                            version_source: Some(version.source.clone()),
+                            sample_rate: version.sample_rate,
+                            bit_depth: version.bit_depth,
+                        })
+                    {
+                        @let icon_size = 12;
+                        image
+                            width=(icon_size)
+                            height=(icon_size)
+                            src=(public_img!("play-button-white.svg"));
                     }
                 }
                 td padding-x=10 min-height=50 {
