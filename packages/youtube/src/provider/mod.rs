@@ -955,7 +955,8 @@ impl VideoApi for YoutubeVideoApi {
     }
 
     /// The tabs the channel's home page lists (the ones `ChannelTab`
-    /// names), its search, and its about when its header links to one.
+    /// names), its search, and its about (what its header's "more" opens,
+    /// else what its header says: see [`Self::channel_about`]).
     async fn channel_tabs(&self, channel_id: &Id) -> Result<ChannelTabs, Error> {
         Ok(self
             .channel_home(channel_id)
