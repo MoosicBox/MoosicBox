@@ -185,8 +185,8 @@ fn scheduled_start_form(start_url: &str) -> Containers {
                 button
                     type=submit
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {

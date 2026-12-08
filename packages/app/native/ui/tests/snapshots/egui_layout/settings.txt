@@ -1,10 +1,10 @@
 # 1000x600 logical, 1 pixel per point
 div [0 0 1000x600]
   div#root [0 0 1000x600]
-    section [0 0 1000x452]
-      aside [0 0 240x452]
-        div [0 0 240x366]
-          div [20 20 200x36]
+    section [0 0 1000x472]
+      aside [0 0 240x472]
+        div [0 0 240x478]
+          div [10 20 220x36]
             anchor href=/ [20 20 129x36]
               image [20 20 36x36]
               heading [62 28 87x21]
@@ -14,130 +14,131 @@ div [0 0 1000x600]
                 image [166 27 22x22]
               div [198 27 22x22]
                 image [198 27 22x22]
-          unorderedlist [20 80 200x48]
-            listitem [60 80 160x16]
-              anchor href=/ [60 80 38x16]
-                text [60 80 38x16] "Home"
-            listitem [60 96 160x16]
-              anchor href=/new-releases [60 96 86x16]
-                text [60 96 86x16] "New Releases"
-            listitem [60 112 160x16]
-              anchor href=/downloads [60 112 70x16]
-                text [60 112 70x16] "Downloads"
-          heading [20 165 200x23]
-            text [20 165 121x23] "My Collection"
-          unorderedlist [20 226 200x80]
-            listitem [60 226 160x16]
-              anchor href=/albums [60 226 47x16]
-                text [60 226 47x16] "Albums"
-            listitem [60 242 160x16]
-              anchor href=/artists [60 242 40x16]
-                text [60 242 40x16] "Artists"
-            listitem [60 258 160x16]
-              anchor href=/playlists [60 258 50x16]
-                text [60 258 50x16] "Playlists"
-            listitem [60 274 160x16]
-              anchor href=/library-videos [60 274 42x16]
-                text [60 274 42x16] "Videos"
-            listitem [60 290 160x16]
-              anchor href=/liked-items [60 290 75x16]
-                text [60 290 75x16] "Liked Tracks"
-          div#connection-indicator [20 330 200x16]
-            div [20 334 8x8]
-            text [36 330 68x16] "Connected"
+          unorderedlist [10 86 220x94]
+            listitem [50 86 180x30]
+              anchor href=/ [50 86 180x30]
+                text [60 93 38x16] "Home"
+            listitem [50 118 180x30]
+              anchor href=/new-releases [50 118 180x30]
+                text [60 125 86x16] "New Releases"
+            listitem [50 150 180x30]
+              anchor href=/downloads [50 150 180x30]
+                text [60 157 70x16] "Downloads"
+          heading [10 210 220x14]
+            text [20 210 73x14] "My Collection"
+          unorderedlist [10 254 220x158]
+            listitem [50 254 180x30]
+              anchor href=/albums [50 254 180x30]
+                text [60 261 47x16] "Albums"
+            listitem [50 286 180x30]
+              anchor href=/artists [50 286 180x30]
+                text [60 293 40x16] "Artists"
+            listitem [50 318 180x30]
+              anchor href=/playlists [50 318 180x30]
+                text [60 325 50x16] "Playlists"
+            listitem [50 350 180x30]
+              anchor href=/library-videos [50 350 180x30]
+                text [60 357 42x16] "Videos"
+            listitem [50 382 180x30]
+              anchor href=/liked-items [50 382 180x30]
+                text [60 389 75x16] "Liked Tracks"
+          div [10 442 220x16]
+            div#connection-indicator [20 442 200x16]
+              div [20 446 8x8]
+              text [36 442 68x16] "Connected"
           div#youtube-reconnect-banner hidden
-      main [240 0 760x452]
-        div [240 0 750x452]
-          div [260 20 710x298]
+      main [240 0 760x472]
+        div [240 0 750x472]
+          div [260 20 710x421]
             div#profile-prompt hidden
-            section [260 20 710x298]
-              div [260 20 222x298]
-                form [260 20 222x57]
-                  div [273 20 209x22]
-                    text [273 23 43x16] "Name:"
-                    input [316 20 166x22]
-                  button [429 47 53x30]
-                    text [441 54 29x16] "Save"
-                div [260 87 222x59]
-                  heading [260 104 222x24]
-                    text [260 104 116x24] "Connections"
-                div#settings-connections [260 156 222x122]
-                  form [260 156 222x122]
-                    div [260 156 222x16]
-                      text [260 156 62x16] "(Selected)"
-                    div [260 177 222x66]
-                      div [260 177 222x22]
-                        text [273 180 43x16] "Name:"
-                        input#connection-name-5365656465642066697874757265 [316 177 166x22]
-                      div [260 199 222x22]
-                        text [260 202 56x16] "API URL:"
-                        input#connection-api-url-5365656465642066697874757265 [316 199 166x22]
-                      div [260 221 222x22]
-                        text [266 224 45x16] "Profile:"
-                        div#connection-profile-field-5365656465642066697874757265 [316 221 166x22]
-                          input#connection-profile-5365656465642066697874757265 [316 221 166x22]
-                      div#connection-sign-in-5365656465642066697874757265 hidden
-                    div [260 248 222x30]
-                      button [358 248 66x30]
-                        text [370 255 42x16] "Delete"
-                      button [429 248 53x30]
-                        text [441 255 29x16] "Save"
-                div [260 288 222x30]
-                  button [307 288 127x30]
-                    text [319 295 103x16] "New Connection"
+            section [260 20 710x421]
+              div [260 20 710x421]
+                form [260 20 710x40]
+                  div [260 20 651x40]
+                    div [260 20 651x40]
+                      div [260 20 651x14]
+                        text [260 20 32x14] "Name"
+                      input [260 38 651x22]
+                  button [919 32 51x28]
+                    text [930 38 29x16] "Save"
+                div [260 76 710x59]
+                  heading [260 93 710x24]
+                    text [260 93 116x24] "Connections"
+                div#settings-connections [260 151 710x246]
+                  form [260 151 710x246]
+                    div [277 168 676x14]
+                      text [277 168 46x14] "Selected"
+                    div [277 192 676x40]
+                      div [277 192 676x14]
+                        text [277 192 32x14] "Name"
+                      input#connection-name-5365656465642066697874757265 [277 210 676x22]
+                    div [277 242 676x40]
+                      div [277 242 676x14]
+                        text [277 242 42x14] "API URL"
+                      input#connection-api-url-5365656465642066697874757265 [277 260 676x22]
+                    div [277 292 676x40]
+                      div [277 292 676x14]
+                        text [277 292 36x14] "Profile"
+                      div [277 310 676x22]
+                        div#connection-profile-field-5365656465642066697874757265 hidden
+                    div#connection-sign-in-5365656465642066697874757265 hidden
+                    div [277 352 676x28]
+                      button [833 352 64x28]
+                        text [844 358 42x16] "Delete"
+                      button [902 352 51x28]
+                        text [913 358 29x16] "Save"
+                div [260 413 710x28]
+                  button [260 413 125x28]
+                    text [271 419 103x16] "New Connection"
           section hidden
           section hidden
           section hidden
           section hidden
           section hidden
           section hidden
-          section#settings-hidden [260 388 710x64]
-            heading [260 405 710x24]
-              text [260 405 67x24] "Hidden"
-            div hidden
-            div hidden
+          section#settings-hidden hidden
           section hidden
           section hidden
           section#settings-reset hidden
           section#settings-about hidden
-    footer [0 452 1000x148]
-      div [0 452 1000x148]
-        div [0 455 1000x35]
-          canvas#visualization [0 460 1000x35]
-        div [0 490 1000x100]
-          div [0 490 245x100]
+    footer [0 472 1000x128]
+      div [0 472 1000x128]
+        div [0 475 1000x35]
+          canvas#visualization [0 480 1000x35]
+        div [0 510 1000x80]
+          div [0 510 245x80]
             div#player-current-playing hidden
-            div [221 532 24x16]
+            div [221 542 24x16]
               div hidden
-              button#signal-path-trigger [229 532 16x16]
-                div#signal-path-dot [229 532 16x16]
-          div [245 490 490x100]
-            div [375 505 230x40]
-              button#shuffle-button [380 505 30x30]
-                image [386 511 18x18]
-              button [420 505 40x40]
-                image [431 516 18x18]
-              button#player-play-button [470 505 40x40]
-                image [482 517 16x16]
-              button [520 505 40x40]
-                image [531 516 18x18]
-              button#repeat-button [570 505 30x30]
-                image [576 511 18x18]
+              button#signal-path-trigger [229 542 16x16]
+                div#signal-path-dot [229 542 16x16]
+          div [245 510 490x80]
+            div [375 515 230x40]
+              button#shuffle-button [380 515 30x30]
+                image [386 521 18x18]
+              button [420 515 40x40]
+                image [431 526 18x18]
+              button#player-play-button [470 515 40x40]
+                image [482 527 16x16]
+              button [520 515 40x40]
+                image [531 526 18x18]
+              button#repeat-button [570 515 30x30]
+                image [576 521 18x18]
             div hidden
-          div [735 490 265x100]
-            div#volume-slider-container [810 528 25x25]
-              button#mute-button [810 528 25x25]
-                image [810 528 25x25]
+          div [735 510 265x80]
+            div#volume-slider-container [810 538 25x25]
+              button#mute-button [810 538 25x25]
+                image [810 538 25x25]
               div#volume-slider hidden
-            button [845 528 30x25]
-              image [845 528 25x25]
+            button [845 538 30x25]
+              image [845 538 25x25]
               div#playing-on hidden
-            button [885 528 25x25]
-              image [885 528 25x25]
-            button#playback-sessions-button [920 528 25x25]
-              image [920 528 25x25]
-            button#play-queue-button [955 528 25x25]
-              image [955 528 25x25]
+            button [885 538 25x25]
+              image [885 538 25x25]
+            button#playback-sessions-button [920 538 25x25]
+              image [920 538 25x25]
+            button#play-queue-button [955 538 25x25]
+              image [955 538 25x25]
     div#play-queue hidden
     div#audio-zones hidden
     div#playback-sessions hidden

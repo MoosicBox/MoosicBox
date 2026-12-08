@@ -191,8 +191,8 @@ fn zone_card(zone: &ApiAudioZoneWithSession, view: &OutputsView<'_>) -> Containe
                 button
                     hx-get=(format!("/audio-zones/edit-players?id={}", zone.id))
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {
@@ -246,8 +246,8 @@ fn offline_devices(offline: &[&ApiConnection]) -> Containers {
                                 ),
                             ))
                             border-radius=5
-                            background=#111
-                            border="2, #222"
+                            background=#26292b
+                            border="1, #3a3d40"
                             padding-x=10
                             padding-y=5
                         {

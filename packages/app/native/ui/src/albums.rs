@@ -204,14 +204,14 @@ pub fn album_page_content(
             (album.title)
             (explicit_badge(album.explicit, 20))
         }
-        anchor href={"/artists?artistId="(album.artist_id)"&source="(album.api_source)} {
-            h2 { (album.artist) }
+        anchor href={"/artists?artistId="(album.artist_id)"&source="(album.api_source)} font-size=18 font-weight=600 {
+            (album.artist)
         }
         @if let Some(date_released) = &album.date_released{
-            h2 { (format_date_string(date_released, "%B %d, %Y")) }
+            div color=(crate::MUTED_TEXT) margin-top=4 { (format_date_string(date_released, "%B %d, %Y")) }
         }
         @if let Some(version) = selected_version {
-            div color=#aaa { (tracks_summary(
+            div color=(crate::MUTED_TEXT) { (tracks_summary(
                 version.tracks.len(),
                 version.tracks.iter().map(|track| track.duration).sum(),
             )) }
@@ -289,8 +289,9 @@ pub fn album_page_content(
                 @if let Some(album_id) = album_id {
                     button
                         direction=row
-                        width=130
-                        height=40
+                        min-width=110
+                        padding-x=16
+                        height=38
                         background=#fff
                         color=#000
                         border-radius=5
@@ -509,39 +510,42 @@ pub fn album_page_tracks_table_body(
                 background=[if current_track { Some("#333") } else { None }]
             {
                 td padding-x=10 min-height=50 {
-                    span
-                        .track-number
-                        visibility=(if current_track { Visibility::Hidden } else { Visibility::Visible })
-                    {
-                        (track.number)
-                    }
-                    span
-                        .track-playing
-                        visibility=(if current_track { Visibility::Visible } else { Visibility::Hidden })
-                    {
-                        @let icon_size = 12;
-                        image
-                            width=(icon_size)
-                            height=(icon_size)
-                            src=(public_img!("audio-white.svg"));
-                    }
-                    button
-                        .play-button
-                        visibility=hidden
-                        fx-click=(Action::PlayAlbumStartingAtTrackId {
-                            album_id: track.album_id.clone(),
-                            start_track_id: track.track_id.clone(),
-                            api_source: track.api_source.clone(),
-                            version_source: Some(version.source.clone()),
-                            sample_rate: version.sample_rate,
-                            bit_depth: version.bit_depth,
-                        })
-                    {
-                        @let icon_size = 12;
-                        image
-                            width=(icon_size)
-                            height=(icon_size)
-                            src=(public_img!("play-button-white.svg"));
+                    // One of these shows at a time, in the same place
+                    div direction=row align-items=center {
+                        span
+                            .track-number
+                            visibility=(if current_track { Visibility::Hidden } else { Visibility::Visible })
+                        {
+                            (track.number)
+                        }
+                        span
+                            .track-playing
+                            visibility=(if current_track { Visibility::Visible } else { Visibility::Hidden })
+                        {
+                            @let icon_size = 12;
+                            image
+                                width=(icon_size)
+                                height=(icon_size)
+                                src=(public_img!("audio-white.svg"));
+                        }
+                        button
+                            .play-button
+                            visibility=hidden
+                            fx-click=(Action::PlayAlbumStartingAtTrackId {
+                                album_id: track.album_id.clone(),
+                                start_track_id: track.track_id.clone(),
+                                api_source: track.api_source.clone(),
+                                version_source: Some(version.source.clone()),
+                                sample_rate: version.sample_rate,
+                                bit_depth: version.bit_depth,
+                            })
+                        {
+                            @let icon_size = 12;
+                            image
+                                width=(icon_size)
+                                height=(icon_size)
+                                src=(public_img!("play-button-white.svg"));
+                        }
                     }
                 }
                 td padding-x=10 min-height=50 {
@@ -794,8 +798,9 @@ pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) 
         @if in_library {
             button
                 direction=row
-                width=130
-                height=40
+                min-width=110
+                padding-x=16
+                height=38
                 background=#fff
                 color=#000
                 border-radius=5
@@ -809,8 +814,9 @@ pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) 
         } @else {
             button
                 direction=row
-                width=130
-                height=40
+                min-width=110
+                padding-x=16
+                height=38
                 background=#fff
                 color=#000
                 border-radius=5
@@ -823,6 +829,21 @@ pub fn library_button(api_source: &ApiSource, album_id: &str, in_library: bool) 
             }
         }
     }
+}
+
+/// An album card's last line: its year and qualities, such as
+/// "2017 · FLAC 44.1 kHz 16-bit (+2)".
+fn album_card_meta(album: &ApiAlbum) -> String {
+    let year = album
+        .date_released
+        .as_deref()
+        .map(|date| format_date_string(date, "%Y"));
+    let qualities = display_album_version_qualities(album.versions.iter().cloned(), Some(25));
+
+    year.into_iter()
+        .chain(Some(qualities).filter(|qualities| !qualities.is_empty()))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Renders a single album card with cover art and optional details.
@@ -854,24 +875,13 @@ pub fn album_display(
         );
 
         container! {
-            div align-items=center text-align=center white-space=(hyperchad::transformer::models::WhiteSpace::Normal) text-overflow=ellipsis {
-                div {
-                    anchor href=(album_page_url) direction=row gap=5 justify-content=center align-items=center {
-                        (album.title)
-                        (explicit_badge(album.explicit, 14))
-                    }
+            div gap=2 margin-top=4 white-space=(hyperchad::transformer::models::WhiteSpace::Normal) {
+                anchor href=(album_page_url) direction=row gap=5 align-items=center font-weight=600 {
+                    (album.title)
+                    (explicit_badge(album.explicit, 14))
                 }
-                div {
-                    anchor href=(artist_page_url) { (album.artist) }
-                }
-                @if let Some(date_released) = &album.date_released {
-                    div {
-                        (format_date_string(date_released, "%Y"))
-                    }
-                }
-                div {
-                    (display_album_version_qualities(album.versions.iter().cloned(), Some(25)))
-                }
+                anchor href=(artist_page_url) color=(crate::MUTED_TEXT) { (album.artist) }
+                div color=(crate::MUTED_TEXT) font-size=12 { (album_card_meta(album)) }
             }
         }
     } else {

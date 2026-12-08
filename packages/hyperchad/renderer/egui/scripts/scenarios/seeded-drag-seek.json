@@ -12,7 +12,7 @@
       {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": true}},
       {"op": "click", "selector": {"tag": "button", "text": "New", "inside": {"id": "playback-sessions"}}},
       {"op": "assert", "expect": {"selector": {"id": "playback-sessions-content"}, "text_matches": "(?s)(?!.*No playback sessions).+"}},
-      {"op": "click", "selector": {"tag": "button", "inside": {"id": "playback-sessions"}, "nth": 1}},
+      {"op": "click", "selector": {"tag": "button", "containing": {"tag": "image", "src": "/public/img/cross-white.svg", "inside": {"id": "playback-sessions"}}}},
       {"op": "assert", "expect": {"selector": {"id": "playback-sessions"}, "visible": false}},
       {"op": "click", "selector": {"tag": "anchor", "href": "/albums"}},
       {"op": "assert", "expect": {"route": "/albums"}},

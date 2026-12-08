@@ -43,19 +43,25 @@ pub fn settings_page_content(
             div {
                 (crate::profile::profile_prompt_loader())
                 section align-items=start {
-                    div align-items=end gap=10 {
+                    div gap=16 width=100% {
                         form
                             hx-post="/settings/connection-name"
                             width=100%
+                            max-width=560
+                            direction=row
                             align-items=end
-                            gap=5
+                            gap=8
                         {
-                            div { "Name: " input type=text name="name" value=(connection_name); }
+                            div flex=1 {
+                                (labeled("Name", &container! {
+                                    input type=text name="name" value=(connection_name) width=100%;
+                                }))
+                            }
                             button
                                 type=submit
                                 border-radius=5
-                                background=#111
-                                border="2, #222"
+                                background=#26292b
+                                border="1, #3a3d40"
                                 padding-x=10
                                 padding-y=5
                             {
@@ -71,14 +77,14 @@ pub fn settings_page_content(
 
                         div
                             direction=row
-                            justify-content=center
+                            justify-content=start
                             width=100%
                             gap=5
                         {
                             button
                                 border-radius=5
-                                background=#111
-                                border="2, #222"
+                                background=#26292b
+                                border="1, #3a3d40"
                                 padding-x=10
                                 padding-y=5
                                 hx-post="/settings/new-connection"
@@ -143,8 +149,8 @@ fn hidden_items() -> Containers {
                 anchor
                     href=(crate::hidden::HIDDEN_ROUTE)
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {
@@ -456,8 +462,8 @@ pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Co
                                 button
                                     type=submit
                                     border-radius=5
-                                    background=#111
-                                    border="2, #222"
+                                    background=#26292b
+                                    border="1, #3a3d40"
                                     padding-x=10
                                     padding-y=5
                                 {
@@ -628,8 +634,8 @@ pub(crate) fn settings_button(label: &str, route: Option<&str>) -> Containers {
                 button
                     type=submit
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {
@@ -643,8 +649,8 @@ pub(crate) fn settings_button(label: &str, route: Option<&str>) -> Containers {
                     type=button
                     hx-post=(route)
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {
@@ -663,8 +669,8 @@ pub(crate) fn settings_delete_button(label: &str, route: &str) -> Containers {
             type=button
             hx-delete=(route)
             border-radius=5
-            background=#111
-            border="2, #222"
+            background=#26292b
+            border="1, #3a3d40"
             padding-x=10
             padding-y=5
         {
@@ -717,8 +723,8 @@ pub fn download_settings_content(
                                 button
                                     type=submit
                                     border-radius=5
-                                    background=#111
-                                    border="2, #222"
+                                    background=#26292b
+                                    border="1, #3a3d40"
                                     padding-x=10
                                     padding-y=5
                                 {
@@ -731,8 +737,8 @@ pub fn download_settings_content(
                                     button
                                         type=submit
                                         border-radius=5
-                                        background=#111
-                                        border="2, #222"
+                                        background=#26292b
+                                        border="1, #3a3d40"
                                         padding-x=10
                                         padding-y=5
                                     {
@@ -886,8 +892,8 @@ fn signed_in(settings: &MusicApiSettings, id: &str) -> Containers {
                         hx-delete={"/media-api/auth?apiSource="(settings.id)}
                         hx-target=(Selector::Id(id.to_string()))
                         border-radius=5
-                        background=#111
-                        border="2, #222"
+                        background=#26292b
+                        border="1, #3a3d40"
                         padding-x=10
                         padding-y=5
                     {
@@ -984,8 +990,8 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                                 hx-target=(Selector::Id(id.clone()))
                                 id=(scan_button_id)
                                 border-radius=5
-                                background=#111
-                                border="2, #222"
+                                background=#26292b
+                                border="1, #3a3d40"
                                 padding-x=10
                                 padding-y=5
                             {
@@ -998,8 +1004,8 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                                 hx-target=(Selector::Id(id.clone()))
                                 id=(scan_button_id)
                                 border-radius=5
-                                background=#111
-                                border="2, #222"
+                                background=#26292b
+                                border="1, #3a3d40"
                                 padding-x=10
                                 padding-y=5
                             {
@@ -1022,8 +1028,8 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                             button
                                 type=submit
                                 border-radius=5
-                                background=#111
-                                border="2, #222"
+                                background=#26292b
+                                border="1, #3a3d40"
                                 padding-x=10
                                 padding-y=5
                             {
@@ -1038,8 +1044,8 @@ pub fn music_api_settings_content(settings: &MusicApiSettings, error: Option<&st
                             button
                                 type=submit
                                 border-radius=5
-                                background=#111
-                                border="2, #222"
+                                background=#26292b
+                                border="1, #3a3d40"
                                 padding-x=10
                                 padding-y=5
                             {
@@ -1108,8 +1114,8 @@ fn secret_auth_fields(
                 button
                     type=submit
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {
@@ -1160,8 +1166,8 @@ fn source_settings_form(settings: &MusicApiSettings, id: &str) -> Containers {
                 button
                     type=submit
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {
@@ -1235,8 +1241,8 @@ fn awaiting_pasted_url(settings: &MusicApiSettings, url: &str, id: &str) -> Cont
                     button
                         type=submit
                         border-radius=5
-                        background=#111
-                        border="2, #222"
+                        background=#26292b
+                        border="1, #3a3d40"
                         padding-x=10
                         padding-y=5
                     {
@@ -1296,20 +1302,24 @@ pub fn connections_content(
                     hx-patch={"/settings/connections?name="(connection.name)}
                     hx-target=(Selector::Id("settings-connections".to_string()))
                     width=100%
-                    gap=5
+                    gap=10
+                    padding=16
+                    border-radius=10
+                    background=#1f2224
+                    max-width=560
+                    border=((1, if current_connection { "#4c4" } else { "#2c2f31" }))
                 {
                     @if current_connection {
-                        div { "(Selected)" }
+                        div color=#4c4 font-size=12 font-weight=600 { "Selected" }
                     }
-                    div text-align=end {
-                        div { "Name: " (connection_input(ConnectionInput::Name, Some("New connection"))) }
-                        div { "API URL: " (connection_input(ConnectionInput::ApiUrl, None)) }
-                        div direction=row justify-content=end align-items=center gap=5 {
-                            "Profile:"
+                    (labeled("Name", &connection_input(ConnectionInput::Name, Some("New connection"))))
+                    (labeled("API URL", &connection_input(ConnectionInput::ApiUrl, None)))
+                    (labeled("Profile", &container! {
+                        div direction=row align-items=center gap=5 {
                             (connection_profile_field(connection, ServerProfiles::Unknown))
                         }
-                        (connection_sign_in(connection, None))
-                    }
+                    }))
+                    (connection_sign_in(connection, None))
                     div
                         direction=row
                         justify-content=end
@@ -1319,8 +1329,8 @@ pub fn connections_content(
                         @if !current_connection {
                             button
                                 border-radius=5
-                                background=#111
-                                border="2, #222"
+                                background=#26292b
+                                border="1, #3a3d40"
                                 padding-x=10
                                 padding-y=5
                                 hx-post={"/settings/select-connection?name="(connection.name)}
@@ -1331,8 +1341,8 @@ pub fn connections_content(
                         }
                         button
                             border-radius=5
-                            background=#111
-                            border="2, #222"
+                            background=#26292b
+                            border="1, #3a3d40"
                             padding-x=10
                             padding-y=5
                             hx-get=(crate::confirm_delete_url(
@@ -1345,8 +1355,8 @@ pub fn connections_content(
                         button
                             type=submit
                             border-radius=5
-                            background=#111
-                            border="2, #222"
+                            background=#26292b
+                            border="1, #3a3d40"
                             padding-x=10
                             padding-y=5
                         {
@@ -1355,6 +1365,16 @@ pub fn connections_content(
                     }
                 }
             }
+        }
+    }
+}
+
+/// `field` under its `label`, the way the settings forms lay out a field.
+fn labeled(label: &str, field: &Containers) -> Containers {
+    container! {
+        div gap=4 {
+            div color=(crate::MUTED_TEXT) font-size=12 { (label) }
+            (field)
         }
     }
 }
@@ -1534,8 +1554,8 @@ pub fn connection_sign_in(connection: &Connection, state: Option<SignIn>) -> Con
                     type=button
                     hx-delete=(url)
                     border-radius=5
-                    background=#111
-                    border="2, #222"
+                    background=#26292b
+                    border="1, #3a3d40"
                     padding-x=10
                     padding-y=5
                 {
@@ -1596,7 +1616,8 @@ fn connection_input(
             placeholder=[placeholder]
             value=(value)
             id=(id)
-            name=(name);
+            name=(name)
+            width=100%;
     }
 }
 

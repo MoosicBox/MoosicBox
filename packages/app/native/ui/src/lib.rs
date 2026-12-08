@@ -67,11 +67,14 @@ pub const VIZ_PADDING: u16 = 5;
 /// Border size of the footer in pixels.
 pub const FOOTER_BORDER_SIZE: u16 = 3;
 /// Total height of the footer including visualization and padding.
-pub const FOOTER_HEIGHT: u16 = 100 + VIZ_HEIGHT + VIZ_PADDING * 2 + FOOTER_BORDER_SIZE;
+pub const FOOTER_HEIGHT: u16 =
+    PLAYER_ROW_HEIGHT + VIZ_HEIGHT + VIZ_PADDING * 2 + FOOTER_BORDER_SIZE;
+/// Height of the player's row of controls, below the visualization.
+const PLAYER_ROW_HEIGHT: u16 = 80;
 /// Size of icons in the footer in pixels.
 pub const FOOTER_ICON_SIZE: u16 = 25;
 /// Size of the current album artwork in the player in pixels.
-pub const CURRENT_ALBUM_SIZE: u16 = 70;
+pub const CURRENT_ALBUM_SIZE: u16 = 56;
 
 /// Artwork extent for the selected presentation.
 pub const ALBUM_ART_SIZE: u16 = 200;
@@ -80,6 +83,8 @@ pub const ALBUM_ART_SIZE: u16 = 200;
 pub const DARK_BACKGROUND: &str = "#080a0b";
 /// Standard background color used in the UI.
 pub const BACKGROUND: &str = "#181a1b";
+/// Color of secondary text, such as an album's artist and year under its title.
+pub const MUTED_TEXT: &str = "#a0a0a0";
 
 /// Constructs a path to a public image asset.
 ///
@@ -583,9 +588,9 @@ impl<'a> TryFrom<&'a str> for Action {
 pub fn sidebar_navigation(state: &State) -> Containers {
     container! {
         aside width=calc(max(240, min(280, 15%))) height=100% background=(DARK_BACKGROUND) {
-            div .navigation-bar padding=20 gap=10 {
+            div .navigation-bar padding-x=10 padding-y=20 gap=6 {
                 @let size = 36;
-                div .navigation-bar-header direction=row align-items=center gap=8 height=(size) {
+                div .navigation-bar-header direction=row align-items=center gap=8 height=(size) padding-x=10 margin-bottom=10 {
                     @let icon_size = 36;
                     anchor href="/" direction=row align-items=center gap=6 height=(icon_size) {
                         image
@@ -613,55 +618,44 @@ pub fn sidebar_navigation(state: &State) -> Containers {
                         }
                     }
                 }
-                ul {
-                    li {
-                        anchor href="/" {
-                            "Home"
-                        }
-                    }
-                    li {
-                        anchor href=(new_releases::NEW_RELEASES_URL) {
-                            "New Releases"
-                        }
-                    }
-                    li {
-                        anchor href=(downloads::DOWNLOADS_URL) {
-                            "Downloads"
-                        }
-                    }
+                ul gap=2 {
+                    (nav_link("/", "Home"))
+                    (nav_link(new_releases::NEW_RELEASES_URL, "New Releases"))
+                    (nav_link(downloads::DOWNLOADS_URL, "Downloads"))
                 }
-                h1 .my-collection-header font-size=20 {
+                h2 .my-collection-header font-size=12 font-weight=600 color=(MUTED_TEXT) margin-top=10 padding-x=10 {
                     "My Collection"
                 }
-                ul {
-                    li {
-                        anchor href="/albums" {
-                            "Albums"
-                        }
-                    }
-                    li {
-                        anchor href="/artists" {
-                            "Artists"
-                        }
-                    }
-                    li {
-                        anchor href="/playlists" {
-                            "Playlists"
-                        }
-                    }
-                    li {
-                        anchor href=(video_library::LIBRARY_VIDEOS_URL) {
-                            "Videos"
-                        }
-                    }
-                    li {
-                        anchor href="/liked-items" {
-                            "Liked Tracks"
-                        }
-                    }
+                ul gap=2 {
+                    (nav_link("/albums", "Albums"))
+                    (nav_link("/artists", "Artists"))
+                    (nav_link("/playlists", "Playlists"))
+                    (nav_link(video_library::LIBRARY_VIDEOS_URL, "Videos"))
+                    (nav_link("/liked-items", "Liked Tracks"))
                 }
-                (connection_indicator(&state.connection_status))
+                div padding-x=10 margin-top=10 {
+                    (connection_indicator(&state.connection_status))
+                }
                 (youtube_reconnect_banner(state))
+            }
+        }
+    }
+}
+
+/// One of the sidebar's navigation links: a row that lights up while hovered.
+fn nav_link(href: &str, label: &str) -> Containers {
+    container! {
+        li {
+            anchor
+                href=(href)
+                direction=row
+                padding-x=10
+                padding-y=7
+                border-radius=6
+                font-weight=500
+                fx-hover=fx { set_background_self("#1f2224") }
+            {
+                (label)
             }
         }
     }
@@ -710,7 +704,7 @@ pub fn player(state: &State) -> Containers {
     container! {
         div height=(FOOTER_HEIGHT) border-top=((FOOTER_BORDER_SIZE, "#222")) {
             (seek_bar())
-            div height=100 direction=row {
+            div height=(PLAYER_ROW_HEIGHT) direction=row {
                 div flex=1 direction=row align-items=center {
                     (player_current_item_from_state(state, CURRENT_ALBUM_SIZE))
                     (signal_path::signal_path_dot_slot(is_playing(state)))
@@ -1122,19 +1116,25 @@ fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers
             overflow-x=hidden
             overflow-y=hidden
         {
-            div width=(size) padding-x=20 align-items=center justify-content=center {
-                anchor href=(now_playing::NOW_PLAYING_URL) width=(size) height=(size) {
-                    (media::artwork_img(host, item, size))
-                }
+            anchor
+                href=(now_playing::NOW_PLAYING_URL)
+                direction=row
+                width=(size)
+                height=(size)
+                margin-x=12
+            {
+                (media::artwork_img(host, item, size))
             }
             // Takes the room beside the artwork and no more, so its lines
             // are cut short there rather than squeezing the artwork
-            div flex=1 justify-content=center gap=3 white-space=preserve overflow-x=hidden {
-                (one_line(&media::inline_link(item.title(), title_url.as_deref())))
-                (one_line(&media::inline_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref())))
-                @if let Some((name, url)) = media::playing_from(item) {
-                    div direction=row {
-                        "Playing from: " anchor href=(url) { (name) }
+            div flex=1 justify-content=center gap=2 white-space=preserve overflow-x=hidden {
+                div font-weight=600 {
+                    (one_line(&media::inline_link(item.title(), title_url.as_deref())))
+                }
+                div color=(MUTED_TEXT) font-size=13 {
+                    (one_line(&media::inline_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref())))
+                    @if let Some((name, url)) = media::playing_from(item) {
+                        (one_line(&container! { "Playing from: " anchor href=(url) { (name) } }))
                     }
                 }
             }
@@ -1542,6 +1542,7 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             position=relative
             color=#fff
             font-family="Inter, system-ui, sans-serif"
+            font-size=14
         {
             (content)
             (audio_zones())
@@ -1619,8 +1620,19 @@ pub fn playback_sessions() -> Containers {
     modal(
         PLAYBACK_SESSIONS_ID,
         &container! {
-            h1 { "Playback Sessions" }
-            button hx-post="/playback-sessions" { "New" }
+            div direction=row align-items=center gap=16 {
+                h1 { "Playback Sessions" }
+                button
+                    hx-post="/playback-sessions"
+                    border-radius=5
+                    background=#26292b
+                    border="1, #3a3d40"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "New"
+                }
+            }
         },
         &container! {
             div id=(PLAYBACK_SESSIONS_CONTENT_ID) hx-get="/playback-sessions" hx-trigger="load" {
@@ -1666,8 +1678,9 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
         OnClick::Action(action) => container! {
             button
                 direction=row
-                width=130
-                height=40
+                min-width=110
+                padding-x=16
+                height=38
                 background=#fff
                 color=#000
                 border-radius=5
@@ -1682,8 +1695,9 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
         OnClick::Get(route) => container! {
             button
                 direction=row
-                width=130
-                height=40
+                min-width=110
+                padding-x=16
+                height=38
                 background=#fff
                 color=#000
                 border-radius=5
@@ -1698,8 +1712,9 @@ pub fn action_button(label: &str, icon: &str, on_click: impl Into<OnClick>) -> C
         OnClick::Post(route) => container! {
             button
                 direction=row
-                width=130
-                height=40
+                min-width=110
+                padding-x=16
+                height=38
                 background=#fff
                 color=#000
                 border-radius=5
@@ -1724,8 +1739,9 @@ pub fn action_link(label: &str, icon: &str, href: &str) -> Containers {
         anchor
             href=(href)
             direction=row
-            width=130
-            height=40
+            min-width=110
+            padding-x=16
+            height=38
             background=#fff
             color=#000
             border-radius=5
@@ -2157,8 +2173,8 @@ pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
         DialogChoice::Action(label, action) => container! {
             button
                 border-radius=5
-                background=#111
-                border="2, #222"
+                background=#26292b
+                border="1, #3a3d40"
                 padding-x=15
                 padding-y=8
                 fx-click=(action)
@@ -2194,8 +2210,8 @@ pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
         DialogChoice::Post(label, url) => container! {
             button
                 border-radius=5
-                background=#111
-                border="2, #222"
+                background=#26292b
+                border="1, #3a3d40"
                 padding-x=15
                 padding-y=8
                 hx-post=(url)
@@ -2206,8 +2222,8 @@ pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
         DialogChoice::Get(label, url) => container! {
             button
                 border-radius=5
-                background=#111
-                border="2, #222"
+                background=#26292b
+                border="1, #3a3d40"
                 padding-x=15
                 padding-y=8
                 hx-get=(url)
@@ -2218,8 +2234,8 @@ pub(crate) fn dialog_button(choice: DialogChoice<'_>) -> Containers {
         DialogChoice::Dismiss(label) => container! {
             button
                 border-radius=5
-                background=#111
-                border="2, #222"
+                background=#26292b
+                border="1, #3a3d40"
                 padding-x=15
                 padding-y=8
                 fx-click=fx { element_by_id(DIALOG_ID).hide() }
@@ -2428,9 +2444,9 @@ mod tests {
 
     #[test]
     fn presentation_tokens_are_explicit_and_keep_desktop_defaults() {
-        assert_eq!(super::FOOTER_HEIGHT, 148);
+        assert_eq!(super::FOOTER_HEIGHT, 128);
         assert_eq!(super::ALBUM_ART_SIZE, 200);
-        assert_eq!(super::CURRENT_ALBUM_SIZE, 70);
+        assert_eq!(super::CURRENT_ALBUM_SIZE, 56);
     }
 
     fn cover_image(cover: &super::Containers) -> &hyperchad::transformer::Element {
@@ -2493,7 +2509,7 @@ mod tests {
             .map(ToString::to_string)
             .collect::<String>();
 
-        for size in ["70x70", "140x140"] {
+        for size in ["56x56", "112x112"] {
             assert!(
                 html.contains(&format!(
                     "http://host/files/videos/v1/{size}?source=Library"

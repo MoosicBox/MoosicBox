@@ -48,7 +48,7 @@ pub fn search(_state: &State, api_sources: &[ApiSource], searched: bool, open: b
             left=0
             right=0
             bottom=0
-            background=#00000088
+            background=#000000e6
         {
             section
                 align-items=start
@@ -91,8 +91,8 @@ pub fn search(_state: &State, api_sources: &[ApiSource], searched: bool, open: b
                         button
                             type=submit
                             border-radius=5
-                            background=#111
-                            border="2, #222"
+                            background=#26292b
+                            border="1, #3a3d40"
                             padding-x=10
                             padding-y=5
                         {

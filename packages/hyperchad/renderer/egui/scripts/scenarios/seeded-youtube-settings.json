@@ -16,7 +16,7 @@
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
       {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Sign in with your phone"}, "visible": true}},
       {"op": "capture", "name": "signed-out"},
-      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 5},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 9},
       {"op": "assert", "expect": {"selector": {"tag": "text", "text": "yt-dlp 2026.11.23", "inside": {"id": "settings-youtube-provider"}}, "visible": true}},
       {"op": "capture", "name": "youtube-yt-dlp"},
       {"op": "click", "selector": {"tag": "summary", "inside": {"id": "settings-youtube-advanced"}}},

@@ -376,7 +376,7 @@ pub fn artist_card(host: &str, artist: &ApiArtist) -> Containers {
                     },
                     menus::show_artist_menu(&artist.artist_id, &artist.api_source),
                 ))
-                (artist.title)
+                div font-weight=600 margin-top=6 { (artist.title) }
             }
         }
     }

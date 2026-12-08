@@ -224,21 +224,23 @@ fn video_row(
             }
         {
             td padding-x=10 min-height=50 {
-                span .track-number { (u32::from(position) + 1) }
-                button
-                    .play-button
-                    visibility=hidden
-                    fx-click=(Action::PlayVideoPlaylist {
-                        playlist_id: playlist.playlist_id.clone(),
-                        api_source: playlist.api_source.clone(),
-                        position,
-                    })
-                {
-                    @let icon_size = 12;
-                    image
-                        width=(icon_size)
-                        height=(icon_size)
-                        src=(public_img!("play-button-white.svg"));
+                div direction=row align-items=center {
+                    span .track-number { (u32::from(position) + 1) }
+                    button
+                        .play-button
+                        visibility=hidden
+                        fx-click=(Action::PlayVideoPlaylist {
+                            playlist_id: playlist.playlist_id.clone(),
+                            api_source: playlist.api_source.clone(),
+                            position,
+                        })
+                    {
+                        @let icon_size = 12;
+                        image
+                            width=(icon_size)
+                            height=(icon_size)
+                            src=(public_img!("play-button-white.svg"));
+                    }
                 }
             }
             td padding-x=10 min-height=50 {

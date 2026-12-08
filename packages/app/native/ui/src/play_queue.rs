@@ -14,7 +14,7 @@ use hyperchad::{
 };
 use moosicbox_media_models::{ApiMediaItem, Playable as _};
 
-use crate::{Action, OnClick, media, public_img, state::State};
+use crate::{Action, FOOTER_HEIGHT, OnClick, media, public_img, state::State};
 
 /// Renders a single item in the play queue: its artwork, its title (with a
 /// track's album) and its subtitle (a track's artist, a video's channel).
@@ -57,9 +57,11 @@ fn render_play_queue_item(
             {
                 (media::artwork_img(&connection.api_url, item, cover_size))
             }
-            div flex=1 {
-                (media::optional_link_to(&title, title_url.as_deref()))
-                (media::optional_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref()))
+            div flex=1 gap=2 {
+                div font-weight=500 { (media::optional_link_to(&title, title_url.as_deref())) }
+                div color=(crate::MUTED_TEXT) font-size=13 {
+                    (media::optional_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref()))
+                }
             }
             @if position > current + 1 {
                 (move_button(public_img!("chevron-up-white.svg"), position, position - 1))
@@ -132,14 +134,14 @@ pub fn play_queue(state: &State) -> Containers {
     container! {
         div
             #play-queue
-            width=calc(min(500, 30%))
-            height=calc(100% - 200)
+            width=calc(min(500, 35%))
+            height=calc(100% - FOOTER_HEIGHT - 80)
             visibility=hidden
             background=#282a2b
             border-top-left-radius=10
             border-bottom-left-radius=10
             position=absolute
-            bottom=170
+            bottom=(FOOTER_HEIGHT + 10)
             right=0
             fx-click-outside=fx { hide_self() }
         {
@@ -167,11 +169,11 @@ pub fn play_queue_content(state: &State) -> Containers {
     let last = u16::try_from(queue.len().saturating_sub(1)).unwrap_or(u16::MAX);
 
     container! {
-        div id=(PLAY_QUEUE_CONTENT_ID) overflow-y=auto {
+        div id=(PLAY_QUEUE_CONTENT_ID) height=100% overflow-y=auto {
             div padding=20 gap=10 {
                 // The buttons wrap below the title: the panel is narrow.
                 div gap=10 {
-                    h1 { "Play queue" }
+                    h1 font-size=24 { "Play queue" }
                     div direction=row overflow-x=(LayoutOverflow::Wrap { grid: false }) gap=5 {
                         @if current_item.is_some() {
                             (queue_button("Now playing", ActionType::scroll_into_view_by_id(Target::literal(PLAY_QUEUE_CURRENT_ID))))
@@ -189,7 +191,7 @@ pub fn play_queue_content(state: &State) -> Containers {
                     (render_play_queue_item(state, item, position, current, last))
                 }
                 @if let Some(item) = current_item {
-                    div id=(PLAY_QUEUE_CURRENT_ID) direction=row {
+                    div id=(PLAY_QUEUE_CURRENT_ID) direction=row white-space=preserve color=(crate::MUTED_TEXT) font-size=13 margin-top=6 {
                         @if let Some((name, url)) = media::playing_from(item) {
                             "Playing from: "
                             anchor href=(url) { (name) }
@@ -214,10 +216,11 @@ fn queue_button(label: &str, on_click: impl Into<OnClick>) -> Containers {
         OnClick::Action(action) => container! {
             button
                 border-radius=5
-                background=#111
-                border="2, #222"
-                padding-x=10
-                padding-y=5
+                background=#26292b
+                border="1, #3a3d40"
+                padding-x=8
+                padding-y=4
+                font-size=13
                 fx-click=(action)
             {
                 (label)
@@ -226,10 +229,11 @@ fn queue_button(label: &str, on_click: impl Into<OnClick>) -> Containers {
         OnClick::Get(route) => container! {
             button
                 border-radius=5
-                background=#111
-                border="2, #222"
-                padding-x=10
-                padding-y=5
+                background=#26292b
+                border="1, #3a3d40"
+                padding-x=8
+                padding-y=4
+                font-size=13
                 hx-get=(route)
             {
                 (label)
@@ -238,10 +242,11 @@ fn queue_button(label: &str, on_click: impl Into<OnClick>) -> Containers {
         OnClick::Post(route) => container! {
             button
                 border-radius=5
-                background=#111
-                border="2, #222"
-                padding-x=10
-                padding-y=5
+                background=#26292b
+                border="1, #3a3d40"
+                padding-x=8
+                padding-y=4
+                font-size=13
                 hx-post=(route)
             {
                 (label)
