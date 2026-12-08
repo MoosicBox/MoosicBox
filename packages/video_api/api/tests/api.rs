@@ -414,9 +414,10 @@ async fn a_channels_page_is_its_tabs_sorts_shelves_search_and_about() {
         })
     );
 
+    // Its own order: the newest first
     let (status, body) = get(profile, &channel_uri("tab", "&tab=VIDEOS")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(titles(&body), ["Video v1", "Video v2"]);
+    assert_eq!(titles(&body), ["Video v2", "Video v1"]);
     assert_eq!(body["items"][0]["type"], "VIDEO");
     for (sort, expected) in [
         ("LATEST", ["Video v2", "Video v1"]),

@@ -287,8 +287,9 @@ pub trait VideoApi: Send + Sync {
         }
     }
 
-    /// The orders a channel's `tab` can be sorted in; empty (the default)
-    /// when it has only its own.
+    /// The orders a channel's `tab` can be sorted in, the first being the
+    /// order it has without a sort; empty (the default) when it has only its
+    /// own.
     ///
     /// # Errors
     ///

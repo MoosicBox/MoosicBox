@@ -536,8 +536,8 @@ impl FakeVideoApi {
     /// * the tabs Home, Videos, Shorts, Live, and Playlists, a search, and an
     ///   about
     /// * Videos are its channel's videos that aren't Shorts or live, Shorts
-    ///   its Shorts, and Live its live videos; each sorts Latest and Oldest
-    ///   (by publish date) and Popular (by views)
+    ///   its Shorts, and Live its live videos; each sorts Latest (its own
+    ///   order) and Oldest (by publish date) and Popular (by views)
     /// * the home page is a "Videos" shelf of the first four videos and a
     ///   "Playlists" shelf of its playlists (the ones not empty)
     /// * a search finds the videos whose titles have the query (ignoring
@@ -612,9 +612,9 @@ impl FakeVideoApi {
                 ));
             }
         };
+        // Its own order is its first sort's, Latest
         match sort {
-            None => {}
-            Some(ChannelSort::Latest) => {
+            None | Some(ChannelSort::Latest) => {
                 tab_videos.sort_by_key(|a| std::cmp::Reverse(a.published_at));
             }
             Some(ChannelSort::Oldest) => {
