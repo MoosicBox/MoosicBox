@@ -3871,6 +3871,26 @@ An adversarial pass over the phase found and fixed:
   reachable there; the shared UI is covered by the UI and route tests and
   the seeded egui runs above.
 
+### Phase 21 verification fixes
+
+An adversarial pass over the phase (every touched package's fmt, clippy and
+tests, the live channel tests against the real YouTube, and a seeded egui run
+through Home, Videos, Popular, About, a search and Shorts at 1280x900) found
+and fixed:
+
+- **Back links between channels looped.** Opening a channel B that channel
+  A's home features, then going back to A, made A's back link return to B
+  (and B's to A). `navigation.rs` now knows the key of the page shown last,
+  and a page returned to from a page it opened keeps where it was opened
+  from (`back_from_a_page_it_opened_a_page_still_returns_where_it_was_opened_from`).
+- **A blank channel search did nothing.** Submitting the empty search form
+  failed the route (the server answers a blank query with a 400), so the
+  section stayed as it was with no word why. The route now answers with
+  "Type what to search this channel for." (`channels::channel_search_prompt`;
+  route test `a_channel_search_shows_what_it_found_and_marks_itself_in_the_tabs`).
+- `YoutubeVideoApi::channel_tabs` said the about was offered only when the
+  header links to one; it always is (falling back to what the header says).
+
 ## Phase 22: Downloads You Can Find 🔴 **NOT STARTED**
 
 - [ ] Download actions on every surface (B5), with "Download all" confirming
