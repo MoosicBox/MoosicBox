@@ -30,16 +30,16 @@ use moosicbox_audiotags::{MimeType, Picture, Tag, TagType};
 use moosicbox_files::{
     SaveBytesStreamToFileError, fetch_bytes_from_remote_url,
     files::track::{
-        GetTrackBytesError, MediaSourceError, get_media_source, media_source_refresher,
-        passthrough_bytes,
+        GetTrackBytesError, MediaSourceError, forget_media_sources, get_media_source,
+        media_source_refresher, passthrough_bytes,
     },
     sanitize_filename, save_bytes_stream_to_file_with_speed_listener,
 };
 use moosicbox_library::{db::video::VideoItemKind, video::LibraryVideoError};
 use moosicbox_media_api::MediaApis;
 use moosicbox_music_api::models::{
-    AudioCodec, AudioQualityTier, ContainerFormat, MediaQualityRequest, MediaStreamSource,
-    Playable as _, StreamFormat,
+    AudioCodec, AudioQualityTier, ContainerFormat, MediaQualityRequest, MediaRef,
+    MediaStreamSource, Playable as _, StreamFormat,
 };
 use moosicbox_music_models::{ApiSource, AudioFormat, PlaybackQuality, id::Id};
 use moosicbox_ogg_opus::OpusTags;
@@ -413,6 +413,13 @@ pub async fn download_video_id(
         .ok_or(DownloadVideoError::NotFound)?;
     let media = video.media_ref();
     let request = MediaQualityRequest::audio_only(quality);
+
+    // A video already downloaded (with its file there) is done: its file plays
+    if let Some(saved) = downloaded_file(media_apis, &media, request).await? {
+        return already_downloaded(&**api, db, &video.id, saved, &on_progress, path).await;
+    }
+    // Resolved afresh: a cached source may be a file that's gone since
+    forget_media_sources(&media);
     let stream = get_media_source(media_apis, &media, Some(request)).await?;
     let file = VideoAudioFile::for_stream(&stream.format())?;
 
@@ -425,22 +432,13 @@ pub async fn download_video_id(
     };
     announce_path(&on_progress, &fetched, path).await;
 
-    let size = match media_apis
-        .media_size(&stream, PlaybackQuality::new(AudioFormat::Source))
-        .await
-    {
-        Ok(size) => size,
-        Err(e) => {
-            log::warn!("download_video_id: failed to size video {video_id}: {e}");
-            None
-        }
-    };
+    let size = stream_size(media_apis, &stream).await;
     (on_progress.lock().await)(GenericProgressEvent::Size { bytes: size }).await;
 
     if let Some(parent) = fetched.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    let refresher = media_source_refresher(media_apis.clone(), media, Some(request));
+    let refresher = media_source_refresher(media_apis.clone(), media.clone(), Some(request));
     loop {
         let start = switchy_fs::unsync::metadata(&fetched)
             .await
@@ -499,10 +497,71 @@ pub async fn download_video_id(
     );
 
     let video = link_library_video(&**api, db, &video.id, &saved).await?;
+    // It plays from its file now, not from where it was cached as playing from
+    forget_media_sources(&media);
     Ok(DownloadedVideo {
         video,
         path: saved.to_string_lossy().into_owned(),
     })
+}
+
+/// How big `stream` is, if its source says.
+async fn stream_size(media_apis: &MediaApis, stream: &MediaStreamSource) -> Option<u64> {
+    media_apis
+        .media_size(stream, PlaybackQuality::new(AudioFormat::Source))
+        .await
+        .inspect_err(|e| {
+            log::warn!("download_video_id: failed to size {}: {e}", stream.media());
+        })
+        .ok()
+        .flatten()
+}
+
+/// Finishes downloading video `video_id` of `api`'s source, already downloaded to
+/// `saved`: its library video is linked to it again, and it's saved there rather than
+/// at `path`.
+async fn already_downloaded(
+    api: &dyn VideoApi,
+    db: &LibraryDatabase,
+    video_id: &Id,
+    saved: String,
+    on_progress: &switchy_async::sync::Mutex<ProgressListener>,
+    path: &str,
+) -> Result<DownloadedVideo, DownloadVideoError> {
+    log::debug!("download_video_id: video {video_id} is already downloaded at {saved}");
+    announce_path(on_progress, Path::new(&saved), path).await;
+    let video = link_library_video(api, db, video_id, Path::new(&saved)).await?;
+    Ok(DownloadedVideo { video, path: saved })
+}
+
+/// The file `media` (a source's video) is already downloaded to, if it is and the file
+/// is there (see [`MediaApis::downloaded_copy`]).
+///
+/// # Errors
+///
+/// * [`DownloadVideoError::MediaSource`] if looking the download up fails
+async fn downloaded_file(
+    media_apis: &MediaApis,
+    media: &MediaRef,
+    request: MediaQualityRequest,
+) -> Result<Option<String>, DownloadVideoError> {
+    let Some(copy) = media_apis
+        .downloaded_copy(media)
+        .await
+        .map_err(MediaSourceError::from)?
+    else {
+        return Ok(None);
+    };
+    Ok(
+        match media_apis
+            .resolve_item_source(&copy, request)
+            .await
+            .map_err(MediaSourceError::from)?
+        {
+            Some(MediaStreamSource::LocalFilePath { path, .. }) => Some(path),
+            Some(_) | None => None,
+        },
+    )
 }
 
 /// Tells `on_progress` the download is saved at `path` when that isn't `previous`.

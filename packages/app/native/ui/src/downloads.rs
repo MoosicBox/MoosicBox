@@ -393,6 +393,7 @@ mod tests {
             progress: 50.0,
             bytes: 1024 * 1024,
             total_bytes: Some(2 * 1024 * 1024),
+            error: None,
             speed: None,
         }
     }

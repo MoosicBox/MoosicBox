@@ -228,6 +228,9 @@ fn music_api_from_source(
     })
 }
 
+/// Creates the download tasks a request asks for and queues them, returning
+/// the tasks (each one pending, as its listeners hear).
+///
 /// # Errors
 ///
 /// * If there is a database error
@@ -271,7 +274,7 @@ pub async fn download(
     request: DownloadRequest,
     db: LibraryDatabase,
     media_apis: MediaApis,
-) -> Result<(), DownloadError> {
+) -> Result<Vec<DownloadTask>, DownloadError> {
     let mut tasks = vec![];
 
     let has_music = request.track_id.is_some()
@@ -336,19 +339,19 @@ pub async fn download(
     let queue = get_default_download_queue(db.clone(), media_apis).await;
     let mut download_queue = queue.write().await;
 
-    download_queue.add_tasks_to_queue(tasks).await;
+    download_queue.add_tasks_to_queue(tasks.clone()).await;
     download_queue.process();
 
     drop(download_queue);
 
-    Ok(())
+    Ok(tasks)
 }
 
 /// Gets or initializes the global download queue with database and downloader.
 ///
 /// If the global queue doesn't have a database or downloader configured, this function
 /// will initialize them with the provided parameters.
-async fn get_default_download_queue(
+pub(crate) async fn get_default_download_queue(
     db: LibraryDatabase,
     media_apis: MediaApis,
 ) -> Arc<RwLock<DownloadQueue>> {

@@ -58,6 +58,13 @@ pub enum ApiProgressEvent {
         task_id: u64,
         /// New task state
         state: ApiDownloadTaskState,
+        /// What the task downloads, so a client that didn't queue it knows
+        /// what changed
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<Box<ApiDownloadItem>>,
+        /// Why it failed, once it has (see [`ApiDownloadTask::error`])
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
 }
 
@@ -89,6 +96,8 @@ impl From<&ProgressEvent> for ApiProgressEvent {
             ProgressEvent::State { task, state } => Self::State {
                 task_id: task.id,
                 state: (*state).into(),
+                item: Some(Box::new(task.item.clone().into())),
+                error: task.error.clone(),
             },
         }
     }
@@ -592,20 +601,34 @@ pub struct ApiDownloadTask {
     pub total_bytes: Option<u64>,
     /// Current download speed in bytes per second
     pub speed: Option<u64>,
+    /// Why the task failed, in words a person can act on (`None` unless it
+    /// failed)
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 impl From<DownloadTask> for ApiDownloadTask {
+    /// The task as stored. A finished task is all there: its progress is
+    /// 100% and its bytes are its size (the size of the file it saved). A
+    /// running task's progress is what its file holds so far, which only the
+    /// download queue knows.
     fn from(value: DownloadTask) -> Self {
-        #[allow(unreachable_code)]
+        let state: ApiDownloadTaskState = value.state.into();
+        let finished = state == ApiDownloadTaskState::Finished;
         Self {
             id: value.id,
-            state: value.state.into(),
+            state,
             item: value.item.into(),
             file_path: value.file_path,
-            progress: 0.0,
-            bytes: 0,
+            progress: if finished { 100.0 } else { 0.0 },
+            bytes: if finished {
+                value.total_bytes.unwrap_or(0)
+            } else {
+                0
+            },
             total_bytes: value.total_bytes,
             speed: None,
+            error: value.error,
         }
     }
 }
@@ -633,28 +656,49 @@ impl ToValueType<ApiDownloadTask> for &serde_json::Value {
             bytes: 0,
             total_bytes: self.to_value("total_bytes")?,
             speed: None,
+            error: self.to_value("error")?,
         }))
     }
 }
 
-/// Calculates download progress for a task by reading the current file size.
-///
-/// Updates the `bytes` and `progress` fields based on the actual file size on disk
-/// compared to the total expected size.
-fn calc_progress_for_task(mut task: ApiDownloadTask) -> ApiDownloadTask {
-    task.bytes = std::fs::File::open(&task.file_path)
+/// Calculates download progress for a task by reading the current file size
+/// (see [`ApiDownloadTask::measured`]).
+fn calc_progress_for_task(task: ApiDownloadTask) -> ApiDownloadTask {
+    let len = std::fs::File::open(&task.file_path)
         .ok()
         .and_then(|file| file.metadata().ok().map(|metadata| metadata.len()))
         .unwrap_or(0);
+    task.measured(len)
+}
 
-    #[allow(clippy::cast_precision_loss)]
-    if let Some(total_bytes) = task.total_bytes {
-        task.progress = 100.0_f64.min((task.bytes as f64) / (total_bytes as f64) * 100.0);
-    } else if task.state == ApiDownloadTaskState::Finished {
-        task.progress = 100.0;
+impl ApiDownloadTask {
+    /// The task with its progress measured by `file_len`, the length of its
+    /// file on disk so far.
+    ///
+    /// A finished task is 100% done, and its size is its file's (the one it
+    /// saved, which may differ from the stream it fetched); with its file
+    /// gone, the size it saved stays. Any other task's progress is how much
+    /// of its total its file holds.
+    #[must_use]
+    pub fn measured(mut self, file_len: u64) -> Self {
+        if self.state == ApiDownloadTaskState::Finished {
+            self.progress = 100.0;
+            if file_len > 0 {
+                self.bytes = file_len;
+                self.total_bytes = Some(file_len);
+            } else {
+                self.bytes = self.total_bytes.unwrap_or(0);
+            }
+            return self;
+        }
+
+        self.bytes = file_len;
+        #[allow(clippy::cast_precision_loss)]
+        if let Some(total_bytes) = self.total_bytes.filter(|total| *total > 0) {
+            self.progress = 100.0_f64.min((file_len as f64) / (total_bytes as f64) * 100.0);
+        }
+        self
     }
-
-    task
 }
 
 #[cfg(test)]
@@ -874,6 +918,7 @@ mod tests {
             },
             file_path: "/test".to_string(),
             total_bytes: None,
+            error: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -911,6 +956,7 @@ mod tests {
             },
             file_path: "/test".to_string(),
             total_bytes: None,
+            error: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -951,6 +997,7 @@ mod tests {
             },
             file_path: "/test/path".to_string(),
             total_bytes: Some(2048),
+            error: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -984,6 +1031,7 @@ mod tests {
             },
             file_path: "/test/path".to_string(),
             total_bytes: Some(2048),
+            error: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1014,6 +1062,7 @@ mod tests {
             },
             file_path: "/test".to_string(),
             total_bytes: None,
+            error: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1057,6 +1106,7 @@ mod tests {
             },
             file_path: "/test".to_string(),
             total_bytes: None,
+            error: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1068,9 +1118,20 @@ mod tests {
         let api_event: ApiProgressEvent = event.into();
 
         match api_event {
-            ApiProgressEvent::State { task_id, state } => {
+            ApiProgressEvent::State {
+                task_id,
+                state,
+                item,
+                error,
+            } => {
                 assert_eq!(task_id, 42);
                 assert_eq!(state, ApiDownloadTaskState::Finished);
+                // What it downloads goes with it, for a client that didn't queue it
+                assert!(
+                    matches!(item.as_deref(), Some(ApiDownloadItem::Track { .. })),
+                    "{item:?}"
+                );
+                assert_eq!(error, None);
             }
             _ => panic!("Expected State variant"),
         }
@@ -1094,6 +1155,7 @@ mod tests {
             },
             file_path: "/test".to_string(),
             total_bytes: None,
+            error: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1137,6 +1199,7 @@ mod tests {
             progress: 0.0,
             bytes: 0,
             total_bytes: Some(1024),
+            error: None,
             speed: None,
         };
 
@@ -1166,6 +1229,7 @@ mod tests {
             progress: 0.0,
             bytes: 0,
             total_bytes: None,
+            error: None,
             speed: None,
         };
 
@@ -1428,6 +1492,7 @@ mod tests {
             bytes: 0,
             // Set total_bytes to a very small number so actual bytes will exceed it
             total_bytes: Some(1),
+            error: None,
             speed: None,
         };
 
@@ -1437,5 +1502,108 @@ mod tests {
         assert!((result.progress - 100.0).abs() < f64::EPSILON);
         // Bytes should reflect actual file size (greater than 1)
         assert!(result.bytes > 1);
+    }
+
+    fn video_task(state: DownloadTaskState, total_bytes: Option<u64>) -> DownloadTask {
+        DownloadTask {
+            id: 3,
+            state,
+            item: DownloadItem::Video {
+                source: DownloadApiSource::Api(TEST_API_SOURCE.clone()),
+                video_id: "v1".into(),
+                quality: AudioQualityTier::Highest,
+                channel_id: None,
+                channel: None,
+                title: "Title".into(),
+                contains_cover: false,
+            },
+            file_path: "/nowhere/title_v1.opus".into(),
+            total_bytes,
+            error: None,
+            created: String::new(),
+            updated: String::new(),
+        }
+    }
+
+    /// A finished task is all there: 100% of the size it saved, never 0
+    /// bytes of nothing.
+    #[test_log::test]
+    fn a_finished_task_is_done_at_the_size_it_saved() {
+        let finished = ApiDownloadTask::from(video_task(DownloadTaskState::Finished, Some(5000)));
+        assert!((finished.progress - 100.0).abs() < f64::EPSILON);
+        assert_eq!(finished.bytes, 5000);
+        assert_eq!(finished.total_bytes, Some(5000));
+
+        // Its file on disk is its size, whatever it fetched
+        let measured = finished.clone().measured(4200);
+        assert_eq!((measured.bytes, measured.total_bytes), (4200, Some(4200)));
+        assert!((measured.progress - 100.0).abs() < f64::EPSILON);
+        // With its file gone, the size it saved stays
+        let gone = finished.measured(0);
+        assert_eq!((gone.bytes, gone.total_bytes), (5000, Some(5000)));
+
+        // Unknown size, still done
+        let unknown_size = ApiDownloadTask::from(video_task(DownloadTaskState::Finished, None));
+        assert!((unknown_size.progress - 100.0).abs() < f64::EPSILON);
+        assert_eq!(unknown_size.bytes, 0);
+    }
+
+    #[test_log::test]
+    fn a_running_task_is_as_far_as_its_file() {
+        let started = ApiDownloadTask::from(video_task(DownloadTaskState::Started, Some(1000)));
+        assert_eq!(started.bytes, 0);
+        let measured = started.measured(250);
+        assert_eq!(measured.bytes, 250);
+        assert!((measured.progress - 25.0).abs() < f64::EPSILON);
+
+        // Without a total there's no percentage to give
+        let unknown_size =
+            ApiDownloadTask::from(video_task(DownloadTaskState::Started, None)).measured(9);
+        assert_eq!(unknown_size.bytes, 9);
+        assert!(unknown_size.progress.abs() < f64::EPSILON);
+    }
+
+    #[test_log::test]
+    fn a_failed_task_and_its_state_event_say_why() {
+        let task = DownloadTask {
+            error: Some("The video isn't available to download".into()),
+            ..video_task(DownloadTaskState::Error, None)
+        };
+        assert_eq!(
+            ApiDownloadTask::from(task.clone()).error.as_deref(),
+            Some("The video isn't available to download")
+        );
+
+        let event = ApiProgressEvent::from(ProgressEvent::State {
+            task,
+            state: DownloadTaskState::Error,
+        });
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["error"], "The video isn't available to download");
+        assert_eq!(json["item"]["type"], "VIDEO");
+        assert_eq!(json["item"]["videoId"], "v1");
+        // And it reads back
+        let read: ApiProgressEvent = serde_json::from_value(json).unwrap();
+        let ApiProgressEvent::State { error, item, .. } = read else {
+            panic!("not a state event: {read:?}");
+        };
+        assert!(error.is_some());
+        assert!(matches!(
+            item.as_deref(),
+            Some(ApiDownloadItem::Video { .. })
+        ));
+        // An event without them (from an older server) still reads
+        let bare: ApiProgressEvent = serde_json::from_value(serde_json::json!({
+            "type": "STATE", "taskId": 3, "state": "FINISHED"
+        }))
+        .unwrap();
+        assert!(matches!(
+            bare,
+            ApiProgressEvent::State {
+                item: None,
+                error: None,
+                ..
+            }
+        ));
     }
 }

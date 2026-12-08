@@ -491,8 +491,13 @@ pub struct DownloadTask {
     pub item: DownloadItem,
     /// Destination filesystem path
     pub file_path: String,
-    /// Total size of the download in bytes, if known
+    /// Total size of the download in bytes, if known. A finished task's is
+    /// the size of the file it saved.
     pub total_bytes: Option<u64>,
+    /// Why the task failed, in words a person can act on (`None` unless it
+    /// failed)
+    #[serde(default)]
+    pub error: Option<String>,
     /// Timestamp when the task was created
     pub created: String,
     /// Timestamp when the task was last updated
@@ -507,6 +512,7 @@ impl ToValueType<DownloadTask> for &switchy_database::Row {
             item: self.to_value_type()?,
             file_path: self.to_value("file_path")?,
             total_bytes: self.to_value("total_bytes")?,
+            error: self.to_value("error")?,
             created: self.to_value("created")?,
             updated: self.to_value("updated")?,
         })
@@ -521,6 +527,7 @@ impl ToValueType<DownloadTask> for &serde_json::Value {
             item: self.to_value_type()?,
             file_path: self.to_value("file_path")?,
             total_bytes: self.to_value("total_bytes")?,
+            error: self.to_value("error")?,
             created: self.to_value("created")?,
             updated: self.to_value("updated")?,
         })
@@ -999,6 +1006,7 @@ mod tests {
             item: create_test_track_item(),
             file_path: "/test/path".to_string(),
             total_bytes: None,
+            error: None,
             created: String::new(),
             updated: String::new(),
         };

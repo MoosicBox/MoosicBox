@@ -478,6 +478,86 @@ async fn a_youtube_opus_stream_is_saved_as_a_tagged_ogg_opus_linked_to_the_libra
     assert_eq!(format, StreamFormat::from_extension("opus").unwrap());
 }
 
+/// Once downloaded, a source's video plays from its file wherever it's played from
+/// (by its id at the source too), and downloading it again is done at once, without
+/// fetching it again.
+#[test_log::test(switchy_async::test)]
+async fn a_downloaded_video_plays_its_file_and_isnt_fetched_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let id = "dl_local_001";
+    let api = FakeVideoApi::new(tube())
+        .with_videos(vec![video(id, vec![])])
+        .with_streams(
+            id,
+            vec![local_stream(
+                id,
+                fixture("sine_sweep_251.webm"),
+                webm_opus(),
+            )],
+        );
+    let db = library().await;
+    let apis = MediaApis::from_apis(
+        [],
+        [
+            api.clone().boxed(),
+            Arc::new(Box::new(LibraryVideoApi::new(db.clone())) as Box<dyn VideoApi>),
+        ],
+    );
+    let media = MediaRef::video(Id::from(id), tube());
+    let quality = MediaQualityRequest::audio_only(AudioQualityTier::Highest);
+    let path = video_download_path(
+        directory.path(),
+        &api.video(&Id::from(id)).await.unwrap().unwrap(),
+    );
+    let fetch = |path: std::path::PathBuf| {
+        let apis = apis.clone();
+        let db = db.clone();
+        async move {
+            let (on_progress, events) = listener();
+            let result = download_video_id(
+                &apis,
+                &db,
+                path.to_str().unwrap(),
+                &tube(),
+                &Id::from(id),
+                AudioQualityTier::Highest,
+                on_progress,
+                Arc::new(AtomicF64::new(0.0)),
+                Some(Duration::from_secs(30)),
+            )
+            .await;
+            let events = events.lock().unwrap().clone();
+            (result.unwrap(), events)
+        }
+    };
+
+    // Before it's downloaded, it plays from its source
+    assert!(apis.downloaded_copy(&media).await.unwrap().is_none());
+    let Some(MediaStreamSource::LocalFilePath { path: from, .. }) =
+        apis.resolve_source(&media, quality).await.unwrap()
+    else {
+        panic!("not the fake source's stream");
+    };
+    assert!(from.ends_with("sine_sweep_251.webm"), "{from}");
+
+    let (downloaded, events) = fetch(path.clone()).await;
+    assert!(events.contains(&"read".to_string()), "{events:?}");
+
+    // Its id at the source plays the file now
+    let Some(MediaStreamSource::LocalFilePath { path: playing, .. }) =
+        apis.resolve_source(&media, quality).await.unwrap()
+    else {
+        panic!("not a local file");
+    };
+    assert_eq!(playing, downloaded.path);
+
+    // Downloading it again is done with the file it has
+    let (again, events) = fetch(path).await;
+    assert_eq!(again.path, downloaded.path);
+    assert_eq!(again.video.id, downloaded.video.id);
+    assert!(!events.contains(&"read".to_string()), "{events:?}");
+}
+
 #[test_log::test(switchy_async::test)]
 async fn a_youtube_aac_stream_is_kept_as_a_tagged_m4a_linked_to_the_library() {
     let directory = tempfile::tempdir().unwrap();

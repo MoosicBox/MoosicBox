@@ -9,7 +9,7 @@ use std::{path::PathBuf, str::FromStr as _};
 
 use crate::{
     CreateDownloadTasksError, DOWNLOAD_QUEUE, DownloadApiSource, DownloadError, DownloadRequest,
-    GetCreateDownloadTasksError, GetDownloadPathError, MoosicboxDownloader,
+    GetCreateDownloadTasksError, GetDownloadPathError,
     api::models::{
         ApiDownloadLocation, ApiDownloadTask, ApiDownloadTaskState, ApiDownloaderSettings,
     },
@@ -18,8 +18,8 @@ use crate::{
         delete_download_task, get_download_locations, get_download_tasks, get_downloader_settings,
         models::DownloadTaskState, set_downloader_settings,
     },
-    download, get_download_path,
-    queue::{DownloadQueue, ProcessDownloadQueueError, ProgressListenerRef},
+    download, get_default_download_queue, get_download_path,
+    queue::{ProcessDownloadQueueError, ProgressListenerRef},
 };
 use actix_web::{
     Result, Scope,
@@ -193,7 +193,7 @@ impl From<DownloadError> for actix_web::Error {
         responses(
             (
                 status = 200,
-                description = "The download has successfully started",
+                description = "The download tasks queued, as `tasks`",
                 body = Value,
             ),
             (status = 400, description = "Videos asked of a MoosicBox server or a source without videos"),
@@ -315,9 +315,13 @@ pub async fn download_endpoint(
         source,
     };
 
-    download(request, db, media_apis).await?;
+    let tasks = download(request, db, media_apis)
+        .await?
+        .into_iter()
+        .map(ApiDownloadTask::from)
+        .collect::<Vec<_>>();
 
-    Ok(Json(serde_json::json!({"success": true})))
+    Ok(Json(serde_json::json!({"success": true, "tasks": tasks})))
 }
 
 /// Query parameters for the retry download endpoint.
@@ -367,11 +371,12 @@ pub async fn retry_download_endpoint(
         .find(|x| x.id == query.task_id)
         .ok_or_else(|| ErrorNotFound(format!("Task not found with ID {}", query.task_id)))?;
 
-    let mut download_queue = DownloadQueue::new()
-        .with_database(db.clone())
-        .with_downloader(Box::new(MoosicboxDownloader::new(db, media_apis)));
+    // The default queue, whose listeners tell clients how it goes
+    let queue = get_default_download_queue(db, media_apis).await;
+    let mut download_queue = queue.write().await;
     download_queue.add_tasks_to_queue(vec![task]).await;
     download_queue.process();
+    drop(download_queue);
 
     Ok(Json(serde_json::json!({"success": true})))
 }
@@ -619,21 +624,30 @@ pub async fn download_tasks_endpoint(
         .collect::<Vec<ApiDownloadTask>>();
 
     for task in &mut tasks {
-        if task.state == ApiDownloadTaskState::Started {
-            let queue = DOWNLOAD_QUEUE.read().await;
-            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-            task.speed.replace(queue.speed().unwrap_or(0.0) as u64);
-            if let Some(current_task) = queue.current_task().await {
-                let bytes = downloaded_len(&current_task.file_path)
-                    .await
-                    .map_err(ErrorInternalServerError)?;
-                task.bytes = bytes;
-
-                #[allow(clippy::cast_precision_loss)]
-                if let Some(total_bytes) = task.total_bytes {
-                    task.progress = 100.0_f64.min((bytes as f64 / total_bytes as f64) * 100.0);
+        match task.state {
+            ApiDownloadTaskState::Started => {
+                let queue = DOWNLOAD_QUEUE.read().await;
+                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                task.speed.replace(queue.speed().unwrap_or(0.0) as u64);
+                if let Some(current_task) = queue.current_task().await {
+                    let bytes = downloaded_len(&current_task.file_path)
+                        .await
+                        .map_err(ErrorInternalServerError)?;
+                    *task = task.clone().measured(bytes);
                 }
             }
+            // Its size is the file it saved, while that's there
+            ApiDownloadTaskState::Finished => {
+                let bytes = downloaded_len(&task.file_path).await.unwrap_or_else(|e| {
+                    log::debug!("No size for finished task {}: {e:?}", task.id);
+                    0
+                });
+                *task = task.clone().measured(bytes);
+            }
+            ApiDownloadTaskState::Pending
+            | ApiDownloadTaskState::Paused
+            | ApiDownloadTaskState::Cancelled
+            | ApiDownloadTaskState::Error => {}
         }
     }
 
@@ -1101,6 +1115,26 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
+        // The tasks it queued come back, so a client can follow them
+        let body: Value = test::read_body_json(response).await;
+        let mut answered = body["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| {
+                (
+                    task["item"]["videoId"].as_str().unwrap().to_string(),
+                    task["state"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        answered.sort();
+        assert_eq!(
+            answered,
+            ["a-1", "b_2", "c3"]
+                .map(|id| (id.to_string(), "PENDING".to_string()))
+                .to_vec()
+        );
         let mut tasks = get_download_tasks(&db)
             .await
             .unwrap()
@@ -1150,6 +1184,78 @@ mod tests {
 
         PROFILES.remove(PROFILE);
         moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
+    }
+
+    /// A finished task is listed as done at the size of the file it saved,
+    /// not as 0 bytes at 0%.
+    #[actix_web::test]
+    async fn finished_tasks_are_listed_done_at_the_size_of_their_file() {
+        const PROFILE: &str = "finished_task_stats";
+        let db = profile(PROFILE).await;
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("1.jpg");
+        std::fs::write(&saved, [0_u8; 4321]).unwrap();
+        task(&db, 1, DownloadTaskState::Finished).await;
+        task(&db, 2, DownloadTaskState::Finished).await;
+        task(&db, 3, DownloadTaskState::Error).await;
+        // The first's file is there; the second's is gone, with the size it saved
+        db.update("download_tasks")
+            .where_eq("artist_id", 1)
+            .value("file_path", saved.to_str().unwrap())
+            .execute(&*db)
+            .await
+            .unwrap();
+        db.update("download_tasks")
+            .where_eq("artist_id", 2)
+            .value("total_bytes", 777)
+            .execute(&*db)
+            .await
+            .unwrap();
+        db.update("download_tasks")
+            .where_eq("artist_id", 3)
+            .value("error", "The download folder's disk is full")
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/downloader")))).await;
+        let response = test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/downloader/download-tasks?state=FINISHED,ERROR")
+                .insert_header(("moosicbox-profile", PROFILE))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: Page<ApiDownloadTask> = test::read_body_json(response).await;
+        let stats = page
+            .iter()
+            .map(|task| {
+                (
+                    task.bytes,
+                    task.total_bytes,
+                    task.progress,
+                    task.error.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stats,
+            vec![
+                (
+                    0,
+                    None,
+                    0.0,
+                    Some("The download folder's disk is full".to_string())
+                ),
+                (777, Some(777), 100.0, None),
+                (4321, Some(4321), 100.0, None),
+            ]
+        );
+
+        PROFILES.remove(PROFILE);
     }
 
     #[actix_web::test]

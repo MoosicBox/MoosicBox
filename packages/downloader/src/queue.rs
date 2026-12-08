@@ -89,6 +89,106 @@ pub enum ProcessDownloadQueueError {
     Cancelled,
 }
 
+impl ProcessDownloadQueueError {
+    /// Why the task failed, in words a person can act on: what went wrong
+    /// for them rather than where in the code, with the cause's own words
+    /// where they help.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::DownloadVideo(e) => describe_video_error(e),
+            Self::DownloadTrack(e) => describe_track_error(e),
+            Self::DownloadAlbum(e) => match e {
+                DownloadAlbumError::NotFound => "The album isn't available anymore".to_string(),
+                DownloadAlbumError::InvalidSource => {
+                    "The album can't be downloaded from its source".to_string()
+                }
+                DownloadAlbumError::DownloadTrack(e) => describe_track_error(e),
+                DownloadAlbumError::IO(e) => describe_io_error(e),
+                e => format!("The cover couldn't be downloaded: {e}"),
+            },
+            Self::IO(e) => describe_io_error(e),
+            Self::LocalScan(e) => format!("It was saved, but scanning it failed: {e}"),
+            Self::Cancelled => "Cancelled".to_string(),
+            e @ (Self::DatabaseFetch(_)
+            | Self::Database(_)
+            | Self::UpdateTask(_)
+            | Self::Join(_)
+            | Self::NoDatabase
+            | Self::NoDownloader) => format!("The server couldn't download it: {e}"),
+        }
+    }
+}
+
+/// Why downloading a video failed (see [`ProcessDownloadQueueError::describe`]).
+fn describe_video_error(error: &DownloadVideoError) -> String {
+    match error {
+        DownloadVideoError::ApiNotFound(source) => {
+            format!("{source} isn't available on this server")
+        }
+        DownloadVideoError::InvalidSource(_) => "Videos can't be downloaded from there".to_string(),
+        DownloadVideoError::NotFound
+        | DownloadVideoError::MediaSource(
+            moosicbox_files::files::track::MediaSourceError::NotFound(_),
+        ) => "The video isn't available to download".to_string(),
+        DownloadVideoError::VideoApi(moosicbox_video_api::Error::Unauthorized) => {
+            "The video's source needs you to sign in again".to_string()
+        }
+        DownloadVideoError::VideoApi(e) => format!("The video's source failed: {e}"),
+        DownloadVideoError::MediaSource(e) => format!("The video's audio couldn't be found: {e}"),
+        DownloadVideoError::NotAudioOnly(_) => {
+            "The video has no audio-only stream to download".to_string()
+        }
+        DownloadVideoError::UnsupportedFormat(format) => format!(
+            "The video's audio ({}) can't be saved as a file",
+            format.container
+        ),
+        DownloadVideoError::GetTrackBytes(e) => format!("The download was interrupted: {e}"),
+        DownloadVideoError::SaveBytesStreamToFile(e) => {
+            format!("The download couldn't be saved: {e}")
+        }
+        DownloadVideoError::Remux(e) => format!("The audio couldn't be made into a file: {e}"),
+        DownloadVideoError::Tag(e) => format!("The file couldn't be tagged: {e}"),
+        DownloadVideoError::Library(e) => format!("It couldn't be added to the library: {e}"),
+        DownloadVideoError::DatabaseFetch(e) => {
+            format!("It couldn't be added to the library: {e}")
+        }
+        DownloadVideoError::IO(e) => describe_io_error(e),
+        DownloadVideoError::Join(_) => "The download stopped unexpectedly".to_string(),
+    }
+}
+
+/// Why downloading a track failed (see [`ProcessDownloadQueueError::describe`]).
+fn describe_track_error(error: &DownloadTrackError) -> String {
+    match error {
+        DownloadTrackError::NotFound
+        | DownloadTrackError::MediaSource(
+            moosicbox_files::files::track::MediaSourceError::NotFound(_),
+        ) => "The track isn't available to download".to_string(),
+        DownloadTrackError::InvalidSource => {
+            "The track can't be downloaded from its source".to_string()
+        }
+        DownloadTrackError::IO(e) => describe_io_error(e),
+        DownloadTrackError::GetTrackBytes(e) => format!("The download was interrupted: {e}"),
+        DownloadTrackError::SaveBytesStreamToFile(e) => {
+            format!("The download couldn't be saved: {e}")
+        }
+        e => format!("The track couldn't be downloaded: {e}"),
+    }
+}
+
+/// Why a file couldn't be written or read, in a person's words.
+fn describe_io_error(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            "The download folder can't be written to (permission denied)".to_string()
+        }
+        std::io::ErrorKind::StorageFull => "The download folder's disk is full".to_string(),
+        std::io::ErrorKind::NotFound => format!("A file or folder is missing: {error}"),
+        _ => format!("A file couldn't be written: {error}"),
+    }
+}
+
 /// Cancellation tokens of the tasks waiting in or running in any download
 /// queue, by task ID.
 static CANCELLATIONS: LazyLock<std::sync::Mutex<BTreeMap<u64, CancellationToken>>> =
@@ -141,12 +241,19 @@ impl DownloadQueueState {
         }
     }
 
-    fn add_task_to_queue(&mut self, task: DownloadTask) {
-        self.tasks.push(task);
-    }
-
-    fn add_tasks_to_queue(&mut self, tasks: Vec<DownloadTask>) {
-        self.tasks.extend(tasks);
+    /// Queues `tasks`, leaving out any already queued (by id). Returns the
+    /// ones queued.
+    fn add_tasks_to_queue(&mut self, tasks: Vec<DownloadTask>) -> Vec<DownloadTask> {
+        let mut added = vec![];
+        for task in tasks {
+            if self.tasks.iter().any(|queued| queued.id == task.id) {
+                log::debug!("Download task {} is already queued", task.id);
+                continue;
+            }
+            self.tasks.push(task.clone());
+            added.push(task);
+        }
+        added
     }
 
     /// Removes `task` (queued at its `file_path`, and saved at `saved_path`) and any
@@ -336,18 +443,33 @@ impl DownloadQueue {
             .and_then(|downloader| downloader.speed())
     }
 
-    /// Adds a task to the download queue.
+    /// Adds a task to the download queue (see [`Self::add_tasks_to_queue`]).
     pub async fn add_task_to_queue(&mut self, task: DownloadTask) {
-        cancellation(task.id);
-        self.state.write().await.add_task_to_queue(task);
+        self.add_tasks_to_queue(vec![task]).await;
     }
 
-    /// Adds multiple tasks to the download queue.
+    /// Adds multiple tasks to the download queue, leaving out any already in
+    /// it.
+    ///
+    /// Each one queued is pending again (a task downloaded or failed before
+    /// is downloaded afresh, its error forgotten), and its listeners hear so.
     pub async fn add_tasks_to_queue(&mut self, tasks: Vec<DownloadTask>) {
         for task in &tasks {
             cancellation(task.id);
         }
-        self.state.write().await.add_tasks_to_queue(tasks);
+        let added = self.state.write().await.add_tasks_to_queue(tasks);
+        for mut task in added {
+            task.error = None;
+            if self.database.is_none() {
+                task.state = DownloadTaskState::Pending;
+                self.notify_state(&task).await;
+            } else if let Err(e) = self
+                .update_task_state(&mut task, DownloadTaskState::Pending)
+                .await
+            {
+                log::error!("Failed to set download task {} pending: {e:?}", task.id);
+            }
+        }
     }
 
     /// Starts processing the download queue.
@@ -444,6 +566,7 @@ impl DownloadQueue {
                 }
                 Err(err) => {
                     log::error!("Encountered error when processing task in DownloadQueue: {err:?}");
+                    task.error = Some(err.describe());
                     self.update_task_state(&mut task, DownloadTaskState::Error)
                         .await?;
                 }
@@ -461,33 +584,65 @@ impl DownloadQueue {
         Ok(())
     }
 
+    /// Moves `task` to `state`, stored with its error (only a failed task
+    /// keeps one), and tells the listeners.
     async fn update_task_state(
         &self,
         task: &mut DownloadTask,
         state: DownloadTaskState,
     ) -> Result<Row, UpdateTaskError> {
         task.state = state;
+        if state != DownloadTaskState::Error {
+            task.error = None;
+        }
 
         let row = self
             .update_task(
                 task.id,
-                &[(
-                    "state",
-                    DatabaseValue::String(task.state.as_ref().to_string()),
-                )],
+                &[
+                    (
+                        "state",
+                        DatabaseValue::String(task.state.as_ref().to_string()),
+                    ),
+                    ("error", DatabaseValue::StringOpt(task.error.clone())),
+                ],
             )
             .await;
 
+        self.notify_state(task).await;
+
+        row
+    }
+
+    /// Tells the listeners `task` is in its state.
+    async fn notify_state(&self, task: &DownloadTask) {
         for listener in &self.progress_listeners {
-            #[allow(unreachable_code)]
             listener(&ProgressEvent::State {
                 task: task.clone(),
-                state,
+                state: task.state,
             })
             .await;
         }
+    }
 
-        row
+    /// Records the size of the file a finished `task` saved as its size,
+    /// which may differ from the stream it fetched (a video's audio is
+    /// remuxed). The size it fetched stays when the file can't be measured.
+    async fn record_saved_size(&self, task: &mut DownloadTask) {
+        let size = match tokio::fs::metadata(&task.file_path).await {
+            Ok(metadata) => metadata.len(),
+            Err(e) => {
+                log::debug!("No saved size for task {}: {e:?}", task.id);
+                return;
+            }
+        };
+        task.total_bytes = Some(size);
+        if let Err(e) = self
+            .update_task(task.id, &[("total_bytes", DatabaseValue::UInt64(size))])
+            .await
+        {
+            log::error!("Failed to set DownloadTask total_bytes: {e:?}");
+        }
     }
 
     async fn update_task(
@@ -747,6 +902,7 @@ impl DownloadQueue {
         if let Some(size) = task_size {
             task.total_bytes.replace(size);
         }
+        self.record_saved_size(task).await;
 
         self.update_task_state(task, DownloadTaskState::Finished)
             .await?;
@@ -844,6 +1000,10 @@ mod tests {
         stall: bool,
     }
 
+    /// The id of a video [`TestDownloader`] fails to download, as one with
+    /// no audio-only stream.
+    const NO_AUDIO_ONLY_VIDEO: &str = "no-audio-only";
+
     static TIDAL_API_SOURCE: LazyLock<ApiSource> =
         LazyLock::new(|| ApiSource::register("Tidal", "Tidal"));
 
@@ -916,6 +1076,12 @@ mod tests {
             mut on_progress: ProgressListener,
             _timeout_duration: Option<Duration>,
         ) -> Result<crate::video::DownloadedVideo, crate::video::DownloadVideoError> {
+            // A video with only a muxed stream, which isn't downloaded
+            if *video_id == Id::from(NO_AUDIO_ONLY_VIDEO) {
+                return Err(crate::video::DownloadVideoError::NotAudioOnly(
+                    moosicbox_music_api::models::StreamFormat::default(),
+                ));
+            }
             let path = self.extension.map_or_else(
                 || path.to_string(),
                 |extension| {
@@ -1139,6 +1305,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         }
     }
 
@@ -1199,6 +1366,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         }
     }
 
@@ -1280,6 +1448,7 @@ mod tests {
                 created: String::new(),
                 updated: String::new(),
                 total_bytes: None,
+                error: None,
             })
             .await;
 
@@ -1408,6 +1577,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
 
         queue.add_tasks_to_queue(vec![task(9001), task(9002)]).await;
@@ -1464,6 +1634,7 @@ mod tests {
                     created: String::new(),
                     updated: String::new(),
                     total_bytes: None,
+                    error: None,
                 },
                 DownloadTask {
                     id: 2,
@@ -1483,6 +1654,7 @@ mod tests {
                     created: String::new(),
                     updated: String::new(),
                     total_bytes: None,
+                    error: None,
                 },
             ])
             .await;
@@ -1539,6 +1711,7 @@ mod tests {
                     created: String::new(),
                     updated: String::new(),
                     total_bytes: None,
+                    error: None,
                 },
                 DownloadTask {
                     id: 1,
@@ -1558,6 +1731,7 @@ mod tests {
                     created: String::new(),
                     updated: String::new(),
                     total_bytes: None,
+                    error: None,
                 },
             ])
             .await;
@@ -1610,6 +1784,7 @@ mod tests {
                 created: String::new(),
                 updated: String::new(),
                 total_bytes: None,
+                error: None,
             })
             .await;
 
@@ -1634,6 +1809,7 @@ mod tests {
                 created: String::new(),
                 updated: String::new(),
                 total_bytes: None,
+                error: None,
             })
             .await;
 
@@ -1689,9 +1865,10 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
 
-        state.add_task_to_queue(task);
+        state.add_tasks_to_queue(vec![task]);
 
         assert_eq!(state.tasks.len(), 1);
         assert!(state.current_task().is_some());
@@ -1719,6 +1896,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
         let task2 = DownloadTask {
             id: 2,
@@ -1735,6 +1913,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
 
         state.add_tasks_to_queue(vec![task1, task2]);
@@ -1764,9 +1943,10 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
 
-        state.add_task_to_queue(task.clone());
+        state.add_tasks_to_queue(vec![task.clone()]);
         assert_eq!(state.tasks.len(), 1);
 
         state.finish_task(&task, &task.file_path);
@@ -1794,6 +1974,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
         let task2 = DownloadTask {
             id: 2,
@@ -1813,10 +1994,11 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
 
-        state.add_task_to_queue(task1.clone());
-        state.add_task_to_queue(task2);
+        state.add_tasks_to_queue(vec![task1.clone()]);
+        state.add_tasks_to_queue(vec![task2]);
 
         state.finish_task(&task1, &task1.file_path);
         assert_eq!(state.tasks.len(), 1);
@@ -1844,6 +2026,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
         let cover_task = DownloadTask {
             id: 2,
@@ -1860,10 +2043,11 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
 
-        state.add_task_to_queue(track_task.clone());
-        state.add_task_to_queue(cover_task);
+        state.add_tasks_to_queue(vec![track_task.clone()]);
+        state.add_tasks_to_queue(vec![cover_task]);
 
         // Finishing track_task should only remove the track, not the album cover
         state.finish_task(&track_task, &track_task.file_path);
@@ -1933,6 +2117,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             total_bytes: None,
+            error: None,
         };
 
         queue.add_task_to_queue(task).await;
@@ -1963,5 +2148,205 @@ mod tests {
         let queue = DownloadQueue::new().with_scan(false).with_scan(true);
 
         assert!(queue.scan);
+    }
+
+    /// A task's state as a listener heard it: (id, state, size, error).
+    type HeardState = (u64, DownloadTaskState, Option<u64>, Option<String>);
+
+    /// Listens to a queue's task states.
+    fn state_listener() -> (ProgressListenerRef, Arc<std::sync::Mutex<Vec<HeardState>>>) {
+        let states = Arc::new(std::sync::Mutex::new(vec![]));
+        let listener: ProgressListenerRef = Box::new({
+            let states = states.clone();
+            move |event| {
+                if let ProgressEvent::State { task, state } = event {
+                    states.lock().unwrap().push((
+                        task.id,
+                        *state,
+                        task.total_bytes,
+                        task.error.clone(),
+                    ));
+                }
+                Box::pin(async {})
+            }
+        });
+        (listener, states)
+    }
+
+    /// A task is pending once queued, then started, then finished with the
+    /// size of the file it saved (not the stream it fetched), which is
+    /// stored.
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn a_finished_task_is_the_size_of_the_file_it_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("title_id.opus");
+        std::fs::write(&path, vec![0_u8; 1234]).unwrap();
+        let database = TestDatabase::default();
+        let updates = database.updates.clone();
+        let (listener, states) = state_listener();
+        let mut queue = DownloadQueue::new()
+            .with_scan(false)
+            .with_database(LibraryDatabase {
+                database: Arc::new(Box::new(database)),
+            })
+            .with_downloader(Box::new(TestDownloader::default()))
+            .add_progress_listener(listener);
+
+        queue
+            .add_task_to_queue(DownloadTask {
+                total_bytes: Some(99_999),
+                ..video_task(5, path.to_str().unwrap().to_string())
+            })
+            .await;
+        queue.process().await.unwrap().unwrap();
+        queue.shutdown().await.unwrap();
+
+        assert_eq!(
+            states.lock().unwrap().clone(),
+            vec![
+                (5, DownloadTaskState::Pending, Some(99_999), None),
+                (5, DownloadTaskState::Started, Some(99_999), None),
+                (5, DownloadTaskState::Finished, Some(1234), None),
+            ]
+        );
+        assert!(
+            updates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(table, columns)| table == "download_tasks"
+                    && columns.iter().any(|c| c == "total_bytes")),
+            "the saved size is stored"
+        );
+    }
+
+    /// A task that fails says why in words a person can act on, and keeps
+    /// it (stored with its state) until it's queued again.
+    #[test_log::test(switchy_async::test)]
+    async fn a_failed_task_says_why_until_it_is_queued_again() {
+        let database = TestDatabase::default();
+        let updates = database.updates.clone();
+        let (listener, states) = state_listener();
+        let mut queue = DownloadQueue::new()
+            .with_scan(false)
+            .with_database(LibraryDatabase {
+                database: Arc::new(Box::new(database)),
+            })
+            .with_downloader(Box::new(TestDownloader::default()))
+            .add_progress_listener(listener);
+        let mut task = video_task(6, "/videos/channel/title_id.opus".into());
+        if let DownloadItem::Video { video_id, .. } = &mut task.item {
+            *video_id = Id::from(NO_AUDIO_ONLY_VIDEO);
+        }
+
+        queue.add_task_to_queue(task.clone()).await;
+        queue.process().await.unwrap().unwrap();
+        queue.shutdown().await.unwrap();
+
+        let reason = "The video has no audio-only stream to download".to_string();
+        assert_eq!(
+            states.lock().unwrap().last().cloned(),
+            Some((6, DownloadTaskState::Error, None, Some(reason.clone())))
+        );
+        assert!(
+            updates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(table, columns)| table == "download_tasks"
+                    && columns.iter().any(|c| c == "error")),
+            "the reason is stored"
+        );
+
+        // Queued again, it's pending with no reason
+        states.lock().unwrap().clear();
+        queue
+            .add_task_to_queue(DownloadTask {
+                state: DownloadTaskState::Error,
+                error: Some(reason),
+                ..task
+            })
+            .await;
+        assert_eq!(
+            states.lock().unwrap().first().cloned(),
+            Some((6, DownloadTaskState::Pending, None, None))
+        );
+    }
+
+    /// A task already waiting isn't queued twice, so it isn't downloaded
+    /// twice.
+    #[test_log::test(switchy_async::test)]
+    async fn a_task_already_queued_is_not_queued_again() {
+        let (listener, states) = state_listener();
+        let mut queue = DownloadQueue::new().add_progress_listener(listener);
+        let task = video_task(7, "/videos/channel/title_id.opus".into());
+
+        queue.add_task_to_queue(task.clone()).await;
+        queue
+            .add_tasks_to_queue(vec![task, video_task(8, "/videos/other.opus".into())])
+            .await;
+
+        let queued = queue
+            .state
+            .read()
+            .await
+            .tasks
+            .iter()
+            .map(|task| task.id)
+            .collect::<Vec<_>>();
+        assert_eq!(queued, vec![7, 8]);
+        // Each was heard as pending once
+        assert_eq!(
+            states
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(id, state, ..)| (*id, *state))
+                .collect::<Vec<_>>(),
+            vec![
+                (7, DownloadTaskState::Pending),
+                (8, DownloadTaskState::Pending)
+            ]
+        );
+    }
+
+    #[test_log::test]
+    fn failures_are_described_in_words_a_person_can_act_on() {
+        let described = |e: DownloadVideoError| ProcessDownloadQueueError::from(e).describe();
+        assert_eq!(
+            described(DownloadVideoError::NotFound),
+            "The video isn't available to download"
+        );
+        assert_eq!(
+            described(DownloadVideoError::VideoApi(
+                moosicbox_video_api::Error::Unauthorized
+            )),
+            "The video's source needs you to sign in again"
+        );
+        assert_eq!(
+            described(DownloadVideoError::IO(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied
+            ))),
+            "The download folder can't be written to (permission denied)"
+        );
+        assert_eq!(
+            ProcessDownloadQueueError::IO(std::io::Error::from(std::io::ErrorKind::StorageFull))
+                .describe(),
+            "The download folder's disk is full"
+        );
+        assert_eq!(
+            ProcessDownloadQueueError::from(DownloadTrackError::NotFound).describe(),
+            "The track isn't available to download"
+        );
+        assert_eq!(
+            ProcessDownloadQueueError::from(DownloadAlbumError::NotFound).describe(),
+            "The album isn't available anymore"
+        );
+        // Others keep their cause's own words
+        assert!(
+            ProcessDownloadQueueError::NoDownloader
+                .describe()
+                .ends_with("No downloader"),
+        );
     }
 }
