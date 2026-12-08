@@ -601,6 +601,13 @@ pub fn element_style_to_html(
             b"min-height",
             number_to_html_string(height, true).as_bytes()
         );
+        // Browsers ignore `min-height` on table cells, where `height` is
+        // already a minimum: the row still grows to fit its content
+        if container.height.is_none()
+            && matches!(container.element, Element::TD { .. } | Element::TH { .. })
+        {
+            write_css_attr!(b"height", number_to_html_string(height, true).as_bytes());
+        }
     }
     if let Some(height) = &container.max_height {
         write_css_attr!(
@@ -1837,6 +1844,24 @@ mod tests {
             Box::new(Calculation::Number(Box::new(Number::Integer(10)))),
         );
         assert_eq!(calc_to_css_string(&calc, true), "50% * 2 + 10px");
+    }
+
+    #[test_log::test]
+    fn table_cell_min_height_is_written_as_height() {
+        let cell = Container {
+            element: Element::TD {
+                rows: None,
+                columns: None,
+            },
+            min_height: Some(Number::Integer(50)),
+            ..Default::default()
+        };
+        let mut html = vec![];
+        element_style_to_html(&mut html, &cell, false).unwrap();
+        let html = String::from_utf8(html).unwrap();
+
+        assert!(html.contains("min-height:50px;"), "{html}");
+        assert!(html.contains(";height:50px;"), "{html}");
     }
 
     #[test_log::test]
