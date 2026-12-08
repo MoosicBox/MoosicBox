@@ -50,7 +50,7 @@ use hyperchad::{
 use moosicbox_media_models::{ApiMediaItem, Playable as _};
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, id::Id};
 use moosicbox_session_models::{ApiSession, ApiUpdateSession, RepeatMode};
-use moosicbox_video_models::{ChannelRef, Chapter, api::ApiVideo};
+use moosicbox_video_models::{ChannelRef, Chapter, Thumbnail, api::ApiVideo};
 use play_queue::play_queue;
 use playback_quality::PLAYBACK_QUALITY_ID;
 use search::search;
@@ -403,8 +403,13 @@ impl ActionVideos {
     /// `videos` as an action carries them: without what playing and the
     /// queue don't use, which would make every action on a page of videos
     /// long. That's their descriptions and tags, and their (and their
-    /// channels') image URLs: the server serves every image by the item's
-    /// id, and the app never loads a source's images itself.
+    /// channels' and chapters') image URLs: the server serves every image by
+    /// the item's id, and the app never loads a source's images itself. A
+    /// video keeps its best thumbnail's size without its URL, to say it has
+    /// one, so the queue, the player, and the OS media session show its
+    /// artwork from the server ([`Playable::artwork`]).
+    ///
+    /// [`Playable::artwork`]: moosicbox_media_models::Playable::artwork
     #[must_use]
     pub fn of<'a>(videos: impl IntoIterator<Item = &'a ApiVideo>) -> Self {
         Self::Videos {
@@ -413,7 +418,14 @@ impl ActionVideos {
                 .map(|video| ApiVideo {
                     description: None,
                     keywords: vec![],
-                    thumbnails: vec![],
+                    thumbnails: video
+                        .thumbnail()
+                        .map(|thumbnail| Thumbnail {
+                            url: String::new(),
+                            ..thumbnail.clone()
+                        })
+                        .into_iter()
+                        .collect(),
                     channel: video.channel.as_ref().map(|channel| ChannelRef {
                         thumbnails: vec![],
                         ..channel.clone()
@@ -2117,7 +2129,11 @@ mod tests {
                         .with_thumbnails(vec![Thumbnail::new("https://yt3/avatar")]),
                 ),
                 description: Some("A long description".into()),
-                thumbnails: vec![Thumbnail::new("https://i/thumb.jpg")],
+                thumbnails: vec![
+                    Thumbnail::new("https://i/small.jpg").with_size(120, 90),
+                    Thumbnail::new("https://i/best.jpg").with_size(1280, 720),
+                    Thumbnail::new("https://i/medium.jpg").with_size(320, 180),
+                ],
                 keywords: vec!["tag".into()],
                 chapters: vec![Chapter {
                     title: "Intro".into(),
@@ -2125,6 +2141,7 @@ mod tests {
                     thumbnails: vec![Thumbnail::new("https://i/chapter.jpg")],
                 }],
                 view_count: Some(3),
+                api_source: ApiSource::library(),
                 ..ApiVideo::default()
             }
         }
@@ -2135,7 +2152,15 @@ mod tests {
                 videos: (&video()).into(),
             };
             let json = action.to_string();
-            for unused in ["long description", "tag", "https://"] {
+            for unused in [
+                "long description",
+                "tag",
+                "avatar",
+                "chapter.jpg",
+                "small.jpg",
+                "medium.jpg",
+                "best.jpg",
+            ] {
                 assert!(!json.contains(unused), "{unused}: {json}");
             }
             let Action::PlayVideos {
@@ -2149,12 +2174,37 @@ mod tests {
                 vec![ApiVideo {
                     channel: Some(ChannelRef::new("UC1", "A channel")),
                     description: None,
-                    thumbnails: vec![],
+                    thumbnails: vec![Thumbnail::new("").with_size(1280, 720)],
                     keywords: vec![],
                     chapters: vec![Chapter::new("Intro", 0.0)],
                     ..video()
                 }]
             );
+        }
+
+        #[test]
+        fn carried_videos_keep_their_artwork() {
+            use moosicbox_media_models::{ArtworkRef, Playable as _};
+
+            let ActionVideos::Videos { videos } = ActionVideos::of([&video()]) else {
+                panic!("not the videos themselves");
+            };
+            assert_eq!(
+                videos[0].artwork(),
+                Some(ArtworkRef::video(
+                    Id::String("v1".into()),
+                    ApiSource::library()
+                ))
+            );
+
+            let bare = ApiVideo {
+                thumbnails: vec![],
+                ..video()
+            };
+            let ActionVideos::Videos { videos } = ActionVideos::of([&bare]) else {
+                panic!("not the videos themselves");
+            };
+            assert_eq!(videos[0].artwork(), None, "no artwork to show");
         }
 
         #[test]

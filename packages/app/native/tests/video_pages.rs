@@ -561,14 +561,23 @@ fn play_actions_carry_their_videos_and_ask_the_server_nothing() {
         let videos = [video(3), video(8)].map(moosicbox_video_models::api::ApiVideo::from);
         let carried = ActionVideos::of(&videos);
         // Carried without what playing doesn't use: no description, tags, or
-        // image URLs (the server serves images by id).
+        // image URLs (the server serves images by id): the best thumbnail
+        // is kept without its URL, saying there's artwork to show.
         let ActionVideos::Videos { videos: kept } = &carried else {
             panic!("not the videos themselves: {carried:?}");
         };
         assert!(kept.iter().all(|x| x.description.is_none()
             && x.keywords.is_empty()
-            && x.thumbnails.is_empty()
+            && x.thumbnails.len() == 1
+            && x.thumbnails[0].url.is_empty()
             && x.channel.as_ref().unwrap().thumbnails.is_empty()));
+        assert!(kept.iter().all(|x| {
+            moosicbox_media_models::Playable::artwork(x)
+                == Some(moosicbox_media_models::ArtworkRef::video(
+                    x.video_id.clone(),
+                    tube(),
+                ))
+        }));
         assert_eq!(kept[0].title, "Video number 3");
         assert!(!carried_markup(&carried).contains("i.example"));
 
