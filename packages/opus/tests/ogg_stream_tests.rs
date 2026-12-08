@@ -1,6 +1,12 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
-use std::io::Cursor;
+use std::{
+    io::{Cursor, Read, Seek, SeekFrom},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use moosicbox_opus::{OpusDecoder, create_opus_registry};
 use symphonia::core::{
@@ -9,7 +15,7 @@ use symphonia::core::{
     errors::Error,
     formats::probe::Hint,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream},
     meta::MetadataOptions,
 };
 
@@ -316,5 +322,88 @@ fn native_integer_pcm_matches_checked_in_c_reference() {
     assert_eq!(
         actual[PRE_SKIP as usize..actual.len() - END_TRIM as usize].len(),
         2457
+    );
+}
+
+/// A stream still arriving: it seeks, but its length isn't known yet (a
+/// server transcoding from a position sends it as it encodes). It counts
+/// its seeks.
+struct Arriving {
+    bytes: Cursor<Vec<u8>>,
+    seeks: Arc<AtomicUsize>,
+}
+
+impl Read for Arriving {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        self.bytes.read(output)
+    }
+}
+
+impl Seek for Arriving {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.seeks.fetch_add(1, Ordering::SeqCst);
+        self.bytes.seek(position)
+    }
+}
+
+impl MediaSource for Arriving {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
+#[test]
+fn a_stream_of_unknown_length_plays_without_being_read_to_its_end_first() {
+    let seeks = Arc::new(AtomicUsize::new(0));
+    let source = MediaSourceStream::new(
+        Box::new(Arriving {
+            bytes: Cursor::new(stream(&vec![SILENCE.to_vec(); 3], 0)),
+            seeks: seeks.clone(),
+        }),
+        Default::default(),
+    );
+    let mut hint = Hint::new();
+    hint.with_extension("opus");
+    let mut format = moosicbox_opus::create_opus_probe()
+        .probe(
+            &hint,
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .unwrap();
+
+    // Not scanned for its duration (which seeks back to its start)
+    assert_eq!(seeks.load(Ordering::SeqCst), 0);
+    let track = format
+        .default_track(symphonia::core::formats::TrackType::Audio)
+        .unwrap();
+    assert_eq!(track.duration, None);
+    // and it plays all the same
+    let params = track
+        .codec_params
+        .as_ref()
+        .unwrap()
+        .audio()
+        .unwrap()
+        .clone();
+    let mut decoder = create_opus_registry()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .unwrap();
+    let (pcm, _) = decode_remaining(&mut *format, &mut *decoder);
+    assert_eq!(pcm.len(), 2457);
+
+    // A stream of known length still has its duration
+    let known = open(stream(&vec![SILENCE.to_vec(); 3], 0));
+    assert!(
+        known
+            .default_track(symphonia::core::formats::TrackType::Audio)
+            .unwrap()
+            .duration
+            .is_some()
     );
 }

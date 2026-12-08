@@ -161,7 +161,11 @@ impl ProbeableFormat<'_> for OggOpusFormatReader<'_> {
         mss: MediaSourceStream<'_>,
         opts: FormatOptions,
     ) -> Result<Box<dyn FormatReader + '_>> {
-        let seekable = mss.is_seekable();
+        // Only a stream of known length is read to its end for its duration
+        // (and seeking): one whose length isn't known yet, like a server
+        // transcoding from a position as it goes, would keep the probe
+        // waiting for all of it.
+        let seekable = mss.is_seekable() && mss.byte_len().is_some();
         let mut reader = OggOpusChainReader::new(mss)?;
         let Some(ChainEvent::SectionStart(section)) = reader.next_event()? else {
             return Err(Error::DecodeError("missing Opus chain section"));
