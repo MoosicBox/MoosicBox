@@ -383,9 +383,11 @@ impl Chapter {
 /// video sites require.
 pub const MIN_DESCRIPTION_CHAPTERS: usize = 3;
 
-/// Seconds from a clock time: `7:45`, `01:23:31` (the first part one or
-/// two digits, the rest two). `None` for anything else.
-fn clock_seconds(text: &str) -> Option<u64> {
+/// Seconds from a clock time, the way descriptions write a moment of a
+/// video: `7:45`, `01:23:31` (the first part one or two digits, the rest
+/// two and under 60). `None` for anything else.
+#[must_use]
+pub fn clock_seconds(text: &str) -> Option<u64> {
     let parts = text.split(':').collect::<Vec<_>>();
     if !(2..=3).contains(&parts.len()) {
         return None;
@@ -398,7 +400,12 @@ fn clock_seconds(text: &str) -> Option<u64> {
             if !digits.contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            Some(total * 60 + part.parse::<u64>().ok()?)
+            let value = part.parse::<u64>().ok()?;
+            // Minutes after hours, and seconds, are under 60
+            if index > 0 && value >= 60 {
+                return None;
+            }
+            Some(total * 60 + value)
         })
 }
 
@@ -1100,6 +1107,32 @@ mod tests {
         assert_eq!(video.chapter_at(500.0).unwrap().title, "End");
         assert_eq!(chapter_at(&video.chapters[1..], 10.0), None);
         assert_eq!(Video::default().chapter_at(10.0), None);
+
+        // A video on the wire knows its chapter the same way
+        let api = api::ApiVideo::from(video);
+        assert_eq!(api.chapter_at(45.0).unwrap().title, "Middle");
+        assert_eq!(api::ApiVideo::default().chapter_at(45.0), None);
+    }
+
+    #[test_log::test]
+    fn clock_times_are_minutes_or_hours_and_two_digit_parts() {
+        assert_eq!(clock_seconds("0:00"), Some(0));
+        assert_eq!(clock_seconds("7:45"), Some(465));
+        assert_eq!(clock_seconds("01:23:31"), Some(5011));
+        for not_a_time in [
+            "7",
+            "7:5",
+            "123:45",
+            "1:2:3",
+            "a:bc",
+            "1:23:45:67",
+            "",
+            ":",
+            "9:99",
+            "1:60:00",
+        ] {
+            assert_eq!(clock_seconds(not_a_time), None, "{not_a_time}");
+        }
     }
 
     #[test_log::test]

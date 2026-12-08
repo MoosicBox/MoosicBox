@@ -85,6 +85,12 @@ impl ApiVideo {
     pub fn channel_name(&self) -> Option<&str> {
         self.channel.as_ref().map(|channel| channel.name.as_str())
     }
+
+    /// The chapter `position` seconds is in (see [`crate::chapter_at`]).
+    #[must_use]
+    pub fn chapter_at(&self, position: f64) -> Option<&Chapter> {
+        crate::chapter_at(&self.chapters, position)
+    }
 }
 
 impl From<Video> for ApiVideo {
