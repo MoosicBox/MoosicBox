@@ -1,7 +1,7 @@
 //! `InnerTube` models → `moosicbox_video_models` catalog types, with the
 //! `Youtube` API source and string ids.
 
-use moosicbox_date_utils::chrono::{DateTime, NaiveDateTime, Utc};
+use moosicbox_date_utils::chrono::{DateTime, NaiveDateTime, Timelike as _, Utc};
 use moosicbox_music_models::{ApiSources, id::Id};
 use moosicbox_video_models::{
     Channel, ChannelRef, Video, VideoPage, VideoPlaylist, VideoSource, best_thumbnail,
@@ -16,9 +16,11 @@ fn sources(id: &str) -> ApiSources {
     ApiSources::default().with_source(API_SOURCE.clone(), Id::String(id.to_string()))
 }
 
-/// Now (`switchy_time`), in UTC.
+/// Now (`switchy_time`), in UTC, to the second: what relative publish
+/// times count from, which are no more precise than that.
 fn now() -> NaiveDateTime {
-    DateTime::<Utc>::from(switchy_time::now()).naive_utc()
+    let now = DateTime::<Utc>::from(switchy_time::now()).naive_utc();
+    now.with_nanosecond(0).unwrap_or(now)
 }
 
 /// A channel reference, with the avatar shown beside the item.
@@ -251,6 +253,9 @@ mod tests {
             Some("Scheduled for 12/31/26, 8:00 PM")
         );
         assert_eq!(video(&YtVideo::default()).published_at, None);
+        // Counting from now, to the second.
+        let published = video(&caminandes()).published_at.unwrap();
+        assert_eq!(published.nanosecond(), 0);
     }
 
     #[test]
