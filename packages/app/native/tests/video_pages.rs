@@ -714,9 +714,23 @@ fn a_channel_search_shows_what_it_found_and_marks_itself_in_the_tabs() {
             "{page}"
         );
 
-        // A blank search, or a source that can't search, fails
+        // A blank search asks for something to search for
+        let request = RouteRequest::from_path(
+            &format!("/channels/search?channelId=rich&{}&q=%20", rich_query()),
+            Default::default(),
+        );
+        let Content::View(view) = router.navigate(request).await.unwrap().unwrap() else {
+            panic!("not a view");
+        };
+        let prompt = format!("{:?}", view.primary);
+        assert!(
+            prompt.contains("Type what to search this channel for."),
+            "{prompt}"
+        );
+        assert!(view.fragments.is_empty());
+
+        // A source that can't search, or no search at all, fails
         for path in [
-            format!("/channels/search?channelId=rich&{}&q=%20", rich_query()),
             format!("/channels/search?channelId=chan&{}&q=video", source_query()),
             format!("/channels/search?channelId=rich&{}", rich_query()),
         ] {

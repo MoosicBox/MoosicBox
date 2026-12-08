@@ -594,6 +594,14 @@ pub fn channel_search_results(
     )
 }
 
+/// Renders what a channel's search shows before anything is typed into it.
+#[must_use]
+pub fn channel_search_prompt() -> Containers {
+    container! {
+        div color=#aaa padding-y=20 { "Type what to search this channel for." }
+    }
+}
+
 /// Renders a channel's home page: each shelf's cards under its title (a
 /// featured video has none).
 #[must_use]

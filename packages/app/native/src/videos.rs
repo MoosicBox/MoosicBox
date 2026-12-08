@@ -677,7 +677,8 @@ pub async fn channel_about_route(req: RouteRequest) -> Result<View, RouteError> 
 ///
 /// That's the channel `channelId` from `source` searched for `q`, at
 /// `offset`, of at most `limit` items. The first page also marks the search
-/// in the page's tab bar, in place of the one there.
+/// in the page's tab bar, in place of the one there. A blank `q` (the form
+/// sent empty) asks for something to search for.
 ///
 /// # Errors
 ///
@@ -690,7 +691,7 @@ pub async fn channel_about_route(req: RouteRequest) -> Result<View, RouteError> 
 /// * [`RouteError::MissingConnection`] if no server connection is configured
 /// * [`RouteError::Reqwest`] if a request to the server fails
 /// * [`RouteError::RouteFailed`] if the server returns an error response,
-///   such as when the query is blank or the source can't search channels
+///   such as when the source can't search channels
 pub async fn channel_search_route(req: RouteRequest) -> Result<Content, RouteError> {
     if !matches!(req.method, Method::Get) {
         return Err(RouteError::UnsupportedMethod);
@@ -698,6 +699,9 @@ pub async fn channel_search_route(req: RouteRequest) -> Result<Content, RouteErr
     let host = server_host().await?;
     let (source, id) = channel_params(&req)?;
     let query = param(&req, "q")?.trim().to_string();
+    if query.is_empty() {
+        return Ok(channels::channel_search_prompt().into());
+    }
     let (offset, limit) = page_params(&req, channels::CHANNEL_PAGE_SIZE)?;
     let items: Page<ApiChannelItem> = server_json(
         CLIENT
