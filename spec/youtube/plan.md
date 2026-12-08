@@ -17,15 +17,27 @@ and a dead session flips the profile to "needs reconnect", shown as a banner
 in the app. Google rejects its sign-in page in a webview (Phase 16), so no
 embedded sign-in window ships.
 
-**Current Status:** 🟡 **In Progress** - Phases 0 through 10, 12, 13, 15, and
-16 complete (16 rejected the webview, as S3 allows); Phases 11, 14, and 17
-implemented and audited end to end (2026-12-07, "Seamless Sign-In Audit"
-below). What remains are manual checks that need a real Google account: the
-cookies-mode part of Phase 11's, approving a phone sign-in (Phases 14 and
-17), and using a browser signed in to YouTube (Phase 17)
+Phases 18–23 ("Browsing, Video Page, and Downloads Polish") serve all
+artwork through the server, open a video's own page from its title (with
+chapters, a linked description, related videos and a Download button), give
+channels real tabs, sorts, search and infinite scroll, make downloading
+obvious (a button on every row and page, a toast, per-item state, the
+Downloads page with real sizes, Library → Videos → Downloaded playing the
+local file), and cover all of it in the visual suite and live. A
+completeness audit (2026-12-08, below) walked the whole flow against the
+real YouTube in the native app and on Android and fixed what it found.
 
-**Completion Estimate:** ~97% complete (code complete; the manual sign-in
-checks wait for the user)
+**Current Status:** 🟡 **In Progress** - Phases 0 through 10, 12, 13, 15,
+16, and 18 through 22 complete (16 rejected the webview, as S3 allows);
+Phases 11, 14, 17, and 23 implemented and audited end to end ("Seamless
+Sign-In Audit" 2026-12-07 and "Browsing Completeness Audit" 2026-12-08
+below). What remains are manual checks for the user: the cookies-mode part
+of Phase 11's, approving a phone sign-in (Phases 14 and 17), using a
+browser signed in to YouTube (Phase 17), and the browsing flow on their own
+machine (Phase 23)
+
+**Completion Estimate:** ~98% complete (code complete; the manual checks
+wait for the user)
 
 ## Status Legend
 
@@ -4097,7 +4109,7 @@ Not fixed (not this phase's): a row's control is wider while it says
 while it downloads; and live YouTube search rows can carry a byline as the
 channel name (e.g. "TopX English • 6.5B views • 5 seconds ago …").
 
-## Phase 23: Visual and End-to-End Coverage ✅ **COMPLETE**
+## Phase 23: Visual and End-to-End Coverage 🟡 **IMPLEMENTED** (the manual run on the user's machine waits for the user)
 
 - [x] Seeded scenarios and baselines:
     * the video page (with chapters, description expanded, related)
@@ -4318,8 +4330,9 @@ Found and fixed in the phase's verification:
 - `DownloadTracker::state_of`'s doc had slid onto `track` and it carried a
   redundant `#[must_use]` on an `Option`.
 
-Not fixed (not this phase's): a library video's page shows a placeholder
-avatar for its channel (the library copy keeps no channel thumbnail).
+A library video's page showed a placeholder avatar for its channel (the
+library copy's channel reference keeps no thumbnail); fixed in the
+completeness audit below.
 Android (AGENTS.md):
 built and installed on the headless emulator (`android.sh
 start/install/launch`); the home page and the idle player bar render as
@@ -4435,6 +4448,128 @@ Still manual (needs the user and a Google account):
   browsers" → "Use … from …".
 - Phase 11 cookies mode: with a signed-in session, liked videos,
   subscriptions, and playlists sync.
+
+## Browsing Completeness Audit (2026-12-08)
+
+Phases 18–23 were walked end to end as the user uses them: a debug
+`moosicbox_server` (sqlite, a scratch `HOME`, the seeded library, the real
+YouTube, yt-dlp 2026.11.23 from `nix develop`) and the native app (egui,
+llvmpipe, 1280x900) driven by the visual harness's launcher with
+`--connection`, every capture looked at. Screenshots under
+`spec/youtube/screenshots/phase-23-audit-*.png`.
+
+- Search "Blender 4.0 New Features Official Overview": real thumbnails
+  through `/files/videos/...`; the title opens `/videos` (thumbnail, views,
+  date, length, likes, the Blender avatar and subscribers, Play, Play next,
+  Add to queue, Download, Add to playlist, Add to Library, like)
+  (`phase-23-audit-video-page.png`).
+- Play: 0:0x / 11:34 · Intro; the "Geometry Nodes" chapter played from
+  3:15; the description's "07:19" (after Show more) from 7:19 · Shading
+  (`phase-23-audit-description-moment.png`); related videos with
+  thumbnails, numbers and their own download buttons
+  (`phase-23-audit-related.png`), one opened its own page.
+- The channel name opened the channel: banner, avatar, handle, 1,260,000
+  subscribers, 1,500 videos, Play, Shuffle, Add to Library, search, and the
+  tabs Home, Videos, Shorts, Live, Podcasts, Playlists, About; Latest,
+  Popular, Oldest; "Download all in this tab"; Popular scrolled through
+  three pages (30, 60, 90 videos) with no repeats; a search for "geometry
+  nodes"; About with the description and links
+  (`phase-23-audit-channel-tabs.png`,
+  `phase-23-audit-channel-playlists-about-search-scroll.png`).
+- Downloads: a row's download button and the page's Download each showed
+  the toast ("Downloading “…” · View downloads"), the row "Downloading"
+  then a check, the page's button "Downloading" then "Downloaded"; Downloads
+  → History lists each finished with its size (10.9, 12.8, 20.0, 42.2 MiB)
+  (`phase-23-audit-downloads.png`); Library → Videos → Downloaded lists all
+  four with their checks, and the library page played from the file (0:06 /
+  11:34 · Intro) (`phase-23-audit-library-play.png`).
+- Music and settings unchanged: Albums, an album, Artists, a library search,
+  Settings with Qobuz, Tidal and YouTube (`phase-23-audit-music.png`);
+  the seeded suite covers the rest.
+- B1–B6 hold: every image the app showed came from the server's `/files/`
+  (no `i.ytimg.com`/`yt3` URL in any state); titles open pages on search,
+  rows, cards, related, the player bar, the queue and now playing; the
+  channel's tabs and sorts are routes with infinite scroll; page N+1 of a
+  channel continued from the cached cursor; downloads are visible
+  everywhere; play sends the page's videos.
+
+Found and fixed:
+
+- **A collapsed description left a gap as tall as the whole description**
+  under "Show more" (and the preview's height under "Show less"): the
+  layout counted a hidden child's size toward its parent's
+  (`hyperchad_transformer` `layout/calc.rs`: a hidden child is still sized,
+  for when it shows, but adds nothing to its parent; test
+  `a_hidden_child_takes_no_room_in_its_parent`).
+- **A download's toast showed under the search overlay**, dimmed, its
+  "View downloads" covered, when started from a search row: the toast slot
+  now comes last in the page (`ui/src/lib.rs` `page`; the `egui_layout`
+  snapshots moved `div#toast` after `div#search`).
+- **A library video's page showed a placeholder for its channel's avatar**:
+  the library keeps the channel's artwork, so a library video's channel
+  asks the server for it (`ui/src/media.rs` `channel_ref_avatar_img`;
+  test `a_videos_channel_shows_its_avatar_from_the_server_when_it_has_one`).
+- **Android: every HTTPS request of the bundled server panicked**
+  ("Expect rustls-platform-verifier to be initialized"), so the video page
+  and the channel page never loaded there (nor would Tidal or Qobuz).
+  Pre-existing (not these phases'), but it made YouTube unusable on
+  Android. The app initializes the verifier with the JVM and its context
+  at startup (`packages/app/tauri/src-tauri/src/lib.rs`
+  `init_android_tls`; `jni` 0.22.4 and `ndk-context` 0.1.1 added to the
+  workspace, Android-only), and the APK carries the verifier's Kotlin half
+  at the version Cargo.lock pins
+  (`gen/android/app/build.gradle.kts`, ProGuard keep rule). That library's
+  network security config allowed cleartext only to revocation lists,
+  which blocked the WebView's images from the bundled server
+  (`ERR_CLEARTEXT_NOT_PERMITTED`); the app's own
+  `res/xml/network_security_config.xml` keeps cleartext allowed, as its
+  `usesCleartextTraffic` says.
+
+Android (AGENTS.md): built, installed and launched on the headless
+emulator (`android.sh start/install/launch`). The video page
+(`/videos?videoId=LcQkk7NbOoY&source=Youtube`) showed the thumbnail, the
+title, the numbers, the channel and its subscribers, Play, Play next, Add
+to queue, Download, Add to playlist, the description and the chapters
+(`ui`: `download-button-video-youtube-lcqkk7nbooy`, `video-chapters`), with
+the thumbnail and avatar loaded from the bundled server
+(`phase-23-audit-android-video-page.png`); the channel page showed the
+banner, "Blender", the handle and subscribers, Play, Add to Library, the
+search box and the tabs Home, Videos, Shorts, Live, Podcasts, Playlists,
+About, 16 images from the server loaded
+(`phase-23-audit-android-channel.png`). The pages were opened through the
+WebView's devtools: at phone width the app keeps its desktop layout (the
+sidebar takes most of the screen and the search button is past the right
+edge), which is the app-wide layout, not these phases'.
+
+Verification: `cargo fmt --all` changes nothing; `cargo clippy
+--all-targets -- -D warnings` (workspace, in `nix develop`) passes, and
+`cargo clippy -p moosicbox_app --target x86_64-linux-android --features
+android,bundled` reports nothing in the app (the Android build itself
+stops `-D warnings` earlier, at `switchy_log`'s `thread_local!`, which
+this audit doesn't touch). Tests, each on its own with `LD_LIBRARY_PATH`
+unset: `hyperchad_transformer` 539 + 9, `hyperchad_renderer_egui` 295 + 1,
+`moosicbox_app_native_ui` 321 + 4 (`egui_layout`, re-blessed: `div#toast`
+after `div#search`) + 2, `moosicbox_app_native` (`--features youtube`) lib
+79, `video_pages` 25, `youtube_settings` 21. Visual suite
+(`run-visual-suite`, run `audit-3`): every scenario passes but the ones
+re-blessed for the fixes above (the search overlay's height in
+`seeded-search`, `seeded-search-as-you-type` (and its Wayland twin),
+`seeded-ime-search`, `seeded-shortcuts`; the toast above search in
+`seeded-youtube-download`; the Advanced section in
+`seeded-youtube-settings`; the description's height in
+`seeded-youtube-video-page` and `seeded-youtube-chapter-play`, whose plan
+now scrolls 8 ticks to its chapters; diffs reviewed) and
+`seeded-volume-drag`, the known flake in the volume slider (it failed and
+passed in two runs on its own, `audit-vol1`/`audit-vol2`, and
+`wayland-seeded-volume-drag` passed).
+
+Not fixed (outside these phases):
+
+- At phone width (Android) the whole app keeps its desktop layout: the
+  sidebar takes about 60% of the screen and the search button lays out
+  past the right edge, so YouTube search can't be reached there without a
+  responsive layout.
+- The egui app has no emoji font: "🧡" in a description shows as a box.
 
 ## Success Criteria
 
