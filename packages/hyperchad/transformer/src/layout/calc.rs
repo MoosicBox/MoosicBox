@@ -1003,14 +1003,25 @@ mod table_layout {
             return Ok(content + horizontal_box(node));
         }
         // Authored widths are border-box sizes.
-        let authored = node
+        let fixed = node
             .width
             .as_ref()
             .and_then(Number::as_fixed)
-            .map_or(0.0, |n| n.calc(0.0, vw, vh))
-            - node.content_inset_x().unwrap_or_default();
+            .map(|n| n.calc(0.0, vw, vh) - node.content_inset_x().unwrap_or_default());
+        // A fixed-width box that clips what overflows it takes its width
+        // whatever its content: what's wider is cut off, not pushed out.
+        let clips = matches!(
+            node.overflow_x,
+            hyperchad_transformer_models::LayoutOverflow::Hidden
+                | hyperchad_transformer_models::LayoutOverflow::Auto
+                | hyperchad_transformer_models::LayoutOverflow::Scroll
+        );
+        let content = match fixed {
+            Some(_) if clips => 0.0,
+            _ => content,
+        };
         Ok(content
-            .max(authored)
+            .max(fixed.unwrap_or_default())
             .max(node.calculated_min_width.unwrap_or_default())
             + horizontal_box(node))
     }
@@ -13019,6 +13030,42 @@ mod test {
 
     mod sizing {
         use super::*;
+
+        /// A fixed-width box that clips its overflow keeps a flex column
+        /// to its share whatever it holds: a long title is cut off rather
+        /// than pushing the next columns out. One that doesn't clip still
+        /// widens its column to what it holds.
+        #[test_log::test]
+        fn a_clipping_fixed_width_box_contributes_only_its_width() {
+            let column = |overflow: &str| {
+                let mut container: Container = html! {
+                    div sx-dir="row" {
+                        div sx-flex=(1) {
+                            div sx-width=(100) sx-overflow-x=(overflow) {
+                                div sx-width=(300) {}
+                            }
+                        }
+                        div sx-flex=(1) {}
+                        div sx-flex=(1) {}
+                    }
+                }
+                .into_string()
+                .try_into()
+                .unwrap();
+                container.calculated_width = Some(600.0);
+                container.calculated_height = Some(100.0);
+                CALCULATOR.calc(&mut container);
+                container.children[0].children[0].calculated_width
+            };
+
+            pretty_assertions::assert_eq!(column("hidden"), Some(200.0));
+            pretty_assertions::assert_eq!(column("auto"), Some(200.0));
+            assert!(
+                column("expand").is_some_and(|width| width >= 300.0),
+                "{:?}",
+                column("expand")
+            );
+        }
 
         #[test_log::test]
         fn does_take_into_account_explicit_fixed_min_width() {
