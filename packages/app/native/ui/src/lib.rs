@@ -1541,6 +1541,7 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             height=100%
             position=relative
             color=#fff
+            font-family="Inter, system-ui, sans-serif"
         {
             (content)
             (audio_zones())

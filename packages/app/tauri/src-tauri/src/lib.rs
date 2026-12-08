@@ -732,7 +732,11 @@ pub fn run() {
                 let (action_tx, action_rx) = flume::unbounded();
 
                 let tag_renderer = VanillaJsTagRenderer::default();
-                let renderer = native_app::Renderer::new(tag_renderer, app.handle().clone());
+                let mut renderer = native_app::Renderer::new(tag_renderer, app.handle().clone());
+                hyperchad::renderer::Renderer::set_element_defaults(
+                    &mut renderer,
+                    moosicbox_app_native::element_defaults(),
+                );
 
                 moosicbox_assert::assert_or_panic!(
                     RENDERER.set(Box::new(renderer.clone())).is_ok(),
@@ -1072,6 +1076,13 @@ mod native_app {
                 .add_responsive_trigger(name, trigger);
         }
 
+        fn set_element_defaults(&mut self, defaults: hyperchad::renderer::ElementDefaults) {
+            self.tag_renderer
+                .lock()
+                .unwrap()
+                .set_element_defaults(defaults);
+        }
+
         fn element_attrs_to_html(
             &self,
             f: &mut dyn std::io::Write,
@@ -1186,6 +1197,13 @@ mod native_app {
                 .lock()
                 .unwrap()
                 .add_responsive_trigger(name, trigger);
+        }
+
+        fn set_element_defaults(&mut self, defaults: hyperchad::renderer::ElementDefaults) {
+            self.tag_renderer
+                .lock()
+                .unwrap()
+                .set_element_defaults(defaults);
         }
 
         /// # Errors

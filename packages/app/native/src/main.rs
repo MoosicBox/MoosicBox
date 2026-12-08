@@ -136,6 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_router(router)
         .with_runtime_handle(runtime.handle())
         .with_background(Color::from_hex("#181a1b"))
+        .with_element_defaults(moosicbox_app_native::element_defaults())
         .with_action_handler(move |x, value| {
             Ok::<_, Box<SendError<(Action, Option<Value>)>>>(match Action::try_from(x) {
                 Ok(action) => {

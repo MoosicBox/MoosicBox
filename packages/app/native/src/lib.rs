@@ -199,6 +199,18 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
     state
 }
 
+/// How the app wants elements to look on every renderer: links and lists
+/// look like the text around them, and the templates style the ones that
+/// stand out.
+#[must_use]
+pub fn element_defaults() -> hyperchad::renderer::ElementDefaults {
+    use hyperchad::renderer::{ElementDefaults, ElementKind};
+
+    ElementDefaults::new()
+        .plain(ElementKind::Anchor)
+        .plain(ElementKind::List)
+}
+
 /// Initializes the application router with all route handlers.
 ///
 /// # Examples
