@@ -181,11 +181,12 @@ visible: at the start of a composition and after its commit.
 ## Reference screenshots (Git LFS)
 
 `baselines/<scenario>/<capture>.png` are stored in Git LFS (`.gitattributes`
-covers only that directory). No setup is needed: the default, egui and
-`egui-visual-test` shells in `flake.nix` carry `git-lfs` and export the LFS
-filter (`filter.lfs.*`) through `GIT_CONFIG_*` variables. Outside those shells
-git has no filter and leaves the files as LFS pointers, so add, commit and check
-out baselines from inside one. Don't run `git lfs install`: it writes to the
+covers that directory and the screenshots specs record under `spec/`). No
+setup is needed: the default, egui and `egui-visual-test` shells in
+`flake.nix` carry `git-lfs` and export the LFS filter (`filter.lfs.*`)
+through `GIT_CONFIG_*` variables. Outside those shells git has no filter
+and leaves the files as LFS pointers, so add, commit and check out baselines
+from inside one. Don't run `git lfs install`: it writes to the
 repository config and, when `core.hooksPath` is shared, to every repository's
 hooks. To upload new baselines, push from a shell whose `pre-push` hook runs
 `git lfs pre-push` (any shell that has `git-lfs`, if your hooks are set up for

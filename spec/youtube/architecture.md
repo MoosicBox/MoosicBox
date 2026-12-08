@@ -487,16 +487,21 @@ cache (`{cache}/covers/{source}/{kind}/{id}_{w}x{h}.{webp|jpeg}`), or asks
 first), fetches the first that loads (16 MiB, 20 s), scales it to cover the
 box without cropping or enlarging (`moosicbox_image::covering_size`),
 encodes WebP (JPEG when WebP can't, or with only libvips), and caches it.
-Responses carry `Cache-Control: public, max-age=1209600`; errors are 400
-(size or id), 401, 404 (nothing to show), and 502 (the source or every
-image failed).
+Responses carry `Cache-Control: public, max-age=1209600` (the account
+avatar, whose URL stays the same across accounts: `private, max-age=300`);
+errors are 400 (size or id), 401, 404 (nothing to show, including when the
+image host answers 404/410 for every size the source offers), and 502 (the
+source or every image failed otherwise).
 
 `VideoApi::artwork` defaults to looking the item up. `CachedVideoApi`
-answers it from what it has listed, looked up, or found in a search, so a
-search's thumbnails never cost a request. `YoutubeVideoApi` knows a video's
-16:9 thumbnails from its id (`{YOUTUBE_THUMBNAIL_URL}/vi/{id}/mqdefault.jpg`,
-`hq720.jpg`, `maxresdefault.jpg`; `hqdefault`/`sddefault` are letterboxed
-4:3), and looks channels and playlists up.
+answers it from what it has listed, looked up, or found in a search.
+The server doesn't wrap `YoutubeVideoApi` in `CachedVideoApi`, so the
+provider remembers artwork itself: it knows a video's 16:9 thumbnails from
+its id (`{YOUTUBE_THUMBNAIL_URL}/vi/{id}/mqdefault.jpg`, `hq720.jpg`,
+`maxresdefault.jpg`; `hqdefault`/`sddefault` are letterboxed 4:3), and
+remembers (up to 10,000) the avatars and thumbnails of the channels and
+playlists it has searched, listed, or looked up, so a search's channel and
+playlist artwork never costs a browse request; any other is looked up.
 
 ### Persistence
 

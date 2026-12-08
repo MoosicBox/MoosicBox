@@ -3083,7 +3083,12 @@ playing, and downloading videos is rough:
       `VideoApi::artwork`/`account_artwork` (`packages/video_api/src/lib.rs`,
       answered from `CachedVideoApi`'s listings and search results), and
       `YoutubeVideoApi::artwork` (a video's 16:9 thumbnails from its id at
-      `YOUTUBE_THUMBNAIL_URL`, `packages/youtube/src/provider/mod.rs`).
+      `YOUTUBE_THUMBNAIL_URL`; channels' and playlists' artwork remembered
+      from searches, listings, and lookups by `KnownArtwork`, since the
+      server doesn't wrap the provider in `CachedVideoApi`,
+      `packages/youtube/src/provider/mod.rs`). Every image of an item
+      answering 404/410 is a 404 (`VideoArtworkError::Missing`); the
+      account avatar is `Cache-Control: private, max-age=300`.
 - [x] Entity-keyed `ArtworkRef`. `artwork_url`/`thumbnail_img` build server
       URLs honoring the requested size (1x and 2x srcset).
       PROOF: `ArtworkRef::{AlbumCover, Video { kind, id, api_source },
@@ -3117,14 +3122,19 @@ playing, and downloading videos is rough:
       PROOF: `moosicbox_video_models` (`the_smallest_thumbnail_covering_the_box_comes_first`, ...),
       `moosicbox_image` (`covering_size` and byte-resize tests),
       `moosicbox_video_api` (`the_artwork_of_search_results_needs_no_lookup`, ...),
-      `moosicbox_files` (`files::video_artwork::tests`,
-      `tests/video_artwork_endpoint.rs`, `tests/media_endpoint.rs`),
+      `moosicbox_files` (`files::video_artwork::tests`, including
+      `artwork_whose_every_image_does_not_exist_is_missing`;
+      `tests/video_artwork_endpoint.rs`, including
+      `the_accounts_avatar_is_served_resized_and_kept_briefly`;
+      `tests/media_endpoint.rs`),
       `moosicbox_youtube` (`tests/video_api.rs`
       `a_videos_thumbnails_are_known_from_its_id_and_the_rest_are_looked_up`,
+      `the_artwork_of_search_results_needs_no_lookup`,
       `the_accounts_avatar_is_its_photo_once_looked_up`;
       `tests/youtube_api.rs` thumbnail URL env), `moosicbox_app_native_ui`
       (media, search, channels, video_playlists, downloads, play_queue,
-      now_playing, playback_sessions, playlists, youtube),
+      now_playing, playback_sessions, playlists, youtube, and the player bar
+      `the_player_bar_shows_a_playing_videos_thumbnail_from_the_server`),
       `moosicbox_app_native` `tests/video_pages.rs`, `moosicbox_app` (Tauri),
       `moosicbox_upnp`, `hyperchad_renderer_egui`
       (`every_failed_image_is_logged_at_warn_level_with_its_source`,
