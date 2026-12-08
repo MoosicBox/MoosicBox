@@ -283,8 +283,18 @@ impl WsClient {
                 log::trace!("Received pong");
                 return Ok(());
             }
-            Message::Close(_m) => unimplemented!(),
-            Message::Frame(_m) => unimplemented!(),
+            // The connection's end: the stream ends after it, and the client
+            // reconnects. Messages are handled where they're read now, so this
+            // must not take the connection's task down with it.
+            Message::Close(frame) => {
+                log::debug!("Received close frame={frame:?}");
+                return Ok(());
+            }
+            // Never yielded when reading; nothing to hand on
+            Message::Frame(_m) => {
+                log::trace!("Received raw frame");
+                return Ok(());
+            }
         })
         .await
     }
@@ -692,29 +702,12 @@ mod tests {
                 let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
                 let address = listener.local_addr().unwrap();
                 let server = std::thread::spawn(move || {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    let mut buffer = [0_u8; 4096];
-                    let length = stream.read(&mut buffer).unwrap();
-                    let request = std::str::from_utf8(&buffer[..length]).unwrap();
-                    let key = request
-                        .lines()
-                        .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
-                        .expect("Missing WebSocket key");
-                    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(
-                        key.as_bytes(),
-                    );
-                    let mut frames = format!(
-                        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-                    )
-                    .into_bytes();
-                    // Unmasked text frames, as a server sends them
-                    for index in 0..MESSAGES {
-                        let text = index.to_string();
-                        frames.push(0x81);
-                        frames.push(u8::try_from(text.len()).unwrap());
-                        frames.extend_from_slice(text.as_bytes());
-                    }
+                    let mut stream = accept_websocket(&listener);
+                    let frames: Vec<u8> = (0..MESSAGES)
+                        .flat_map(|index| text_frame(&index.to_string()))
+                        .collect();
                     stream.write_all(&frames).unwrap();
+                    let mut buffer = [0_u8; 64];
                     // Held open until the client has read them all
                     let _ = stream.read(&mut buffer);
                 });
@@ -731,13 +724,11 @@ mod tests {
 
                 let mut received = vec![];
                 while received.len() < MESSAGES {
-                    let message = switchy_async::time::timeout(
-                        Duration::from_secs(5),
-                        rx.recv_async(),
-                    )
-                    .await
-                    .expect("timed out waiting for a message")
-                    .unwrap();
+                    let message =
+                        switchy_async::time::timeout(Duration::from_secs(5), rx.recv_async())
+                            .await
+                            .expect("timed out waiting for a message")
+                            .unwrap();
                     if let WsMessage::TextMessage(text) = message {
                         received.push(text.parse::<usize>().unwrap());
                     }
@@ -747,6 +738,101 @@ mod tests {
                 server.join().unwrap();
 
                 assert_eq!(received, (0..MESSAGES).collect::<Vec<_>>());
+            });
+    }
+
+    /// Accepts one WebSocket connection on `listener` and answers its
+    /// handshake, as a server would.
+    fn accept_websocket(listener: &std::net::TcpListener) -> std::net::TcpStream {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = vec![];
+        let mut buffer = [0_u8; 4096];
+        while !request.ends_with(b"\r\n\r\n") {
+            let length = stream.read(&mut buffer).unwrap();
+            assert!(length > 0, "The client hung up before its request ended");
+            request.extend_from_slice(&buffer[..length]);
+        }
+        let request = std::str::from_utf8(&request).unwrap();
+        let key = request
+            .lines()
+            .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+            .unwrap_or_else(|| panic!("Missing WebSocket key in {request:?}"));
+        let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        stream
+    }
+
+    /// An unmasked text frame, as a server sends it.
+    fn text_frame(text: &str) -> Vec<u8> {
+        let mut frame = vec![0x81, u8::try_from(text.len()).unwrap()];
+        frame.extend_from_slice(text.as_bytes());
+        frame
+    }
+
+    /// The server closing the connection (a close frame) doesn't take the
+    /// client down: it connects again and goes on handing messages on.
+    #[test_log::test]
+    fn test_a_server_closing_the_connection_is_reconnected_to() {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                let address = listener.local_addr().unwrap();
+                let server = std::thread::spawn(move || {
+                    let mut first = accept_websocket(&listener);
+                    let mut frames = text_frame("before");
+                    // A close frame with no status
+                    frames.extend_from_slice(&[0x88, 0x00]);
+                    first.write_all(&frames).unwrap();
+                    let mut buffer = [0_u8; 64];
+                    // The client's close in reply, then the connection's end
+                    let _ = first.read(&mut buffer);
+                    drop(first);
+                    let mut second = accept_websocket(&listener);
+                    second.write_all(&text_frame("after")).unwrap();
+                    // Held open until the client has read it
+                    let _ = second.read(&mut buffer);
+                });
+                let (client, handle) = WsClient::new(format!("ws://{address}"));
+                let (tx, mut rx) = mpsc::unbounded();
+                let task = switchy_async::runtime::Handle::current().spawn_with_name(
+                    "ws close test",
+                    async move {
+                        client
+                            .start(None, None, "master".to_string(), || {}, tx)
+                            .await
+                    },
+                );
+
+                let mut received = vec![];
+                while received.len() < 2 {
+                    let message =
+                        switchy_async::time::timeout(Duration::from_secs(5), rx.recv_async())
+                            .await
+                            .expect("timed out waiting for a message")
+                            .unwrap();
+                    if let WsMessage::TextMessage(text) = message {
+                        received.push(text);
+                    }
+                }
+                handle.close();
+                let finished = switchy_async::time::timeout(Duration::from_secs(2), task)
+                    .await
+                    .expect("the client didn't stop when closed");
+                assert!(finished.is_ok(), "the client's task failed: {finished:?}");
+                server.join().unwrap();
+
+                assert_eq!(received, ["before", "after"]);
             });
     }
 
@@ -861,6 +947,18 @@ mod tests {
 
         assert!(result.is_ok());
         // Pong messages should not be forwarded
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_message_handler_close_returns_ok_without_sending() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let message = Message::Close(None);
+
+        let result = WsClient::message_handler(tx, message).await;
+
+        assert!(result.is_ok());
+        // The server closing is not a message for the app
         assert!(rx.try_recv().is_err());
     }
 
