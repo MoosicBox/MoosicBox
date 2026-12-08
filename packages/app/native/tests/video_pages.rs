@@ -4,7 +4,7 @@
 //! sections, page by page, the video playlist page (laid out like an
 //! album's) and its later pages, where each of them links a video, the
 //! fetches the play and queue actions use, the chapters the player learns,
-//! the autoplay switch, liking and unliking a video, adding a source's items
+//! the autoplay switch and the related video it queues, liking and unliking a video, adding a source's items
 //! to the library, downloading videos and whole playlists, and what a video
 //! plays as.
 use std::sync::{LazyLock, Mutex};
@@ -562,6 +562,75 @@ fn the_autoplay_switch_turns_playing_related_videos_on_and_off() {
             router.navigate(request).await.is_err(),
             "neither on nor off"
         );
+    });
+}
+
+#[test]
+fn autoplay_queues_a_related_video_once_when_the_queue_is_ending_on_a_video() {
+    use moosicbox_app_native::autoplay::related_to_queue;
+    use moosicbox_session_models::{ApiSession, ApiSessionPlaylist};
+    use switchy::http::models::Method;
+
+    // Session `id` playing the videos `numbers` at `position`
+    let session = |id: u64, numbers: &[usize], position: u16| ApiSession {
+        session_id: id,
+        position: Some(position),
+        playlist: ApiSessionPlaylist {
+            session_playlist_id: id,
+            items: numbers
+                .iter()
+                .map(|number| ApiMediaItem::Video(video(*number).into()))
+                .collect(),
+        },
+        ..ApiSession::default()
+    };
+    let queued = |video: Option<moosicbox_video_models::api::ApiVideo>| {
+        video.map(|video| video.video_id.to_string())
+    };
+
+    run(|router| async move {
+        // Off (the default): nothing is added, and nothing is fetched
+        let _ = navigate(router, Method::Post, "/settings/autoplay-related?on=false").await;
+        let requests = video_api_requests(async {
+            assert_eq!(
+                queued(related_to_queue(&session(77, &[4, 5], 1)).await),
+                None
+            );
+        })
+        .await;
+        assert_eq!(requests, Vec::<String>::new());
+
+        let _ = navigate(router, Method::Post, "/settings/autoplay-related?on=true").await;
+        // Not ending yet, or repeating: nothing
+        assert_eq!(
+            queued(related_to_queue(&session(77, &[5, 4], 0)).await),
+            None
+        );
+        let repeating = ApiSession {
+            repeat: moosicbox_session_models::RepeatMode::All,
+            ..session(77, &[4, 5], 1)
+        };
+        assert_eq!(queued(related_to_queue(&repeating).await), None);
+
+        // Ending on v5, whose related videos are v6 then v7: v6 is queued
+        // already, so v7 plays next, once
+        assert_eq!(
+            queued(related_to_queue(&session(77, &[6, 5], 1)).await).as_deref(),
+            Some("v7")
+        );
+        assert_eq!(
+            queued(related_to_queue(&session(77, &[6, 5], 1)).await),
+            None,
+            "once per video"
+        );
+        // Every related video queued, or a video without any: nothing
+        assert_eq!(
+            queued(related_to_queue(&session(78, &[6, 7, 5], 2)).await),
+            None
+        );
+        assert_eq!(queued(related_to_queue(&session(79, &[12], 0)).await), None);
+
+        let _ = navigate(router, Method::Post, "/settings/autoplay-related?on=false").await;
     });
 }
 

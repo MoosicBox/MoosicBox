@@ -57,23 +57,24 @@ fn follow_once(session_id: u64, video: MediaRef) -> bool {
     true
 }
 
-/// Adds the next related video to `session`'s queue when it's about to end
-/// on a video ([`ending_video`]) and autoplaying related videos is on: once
-/// per video it reaches.
-pub async fn follow(session: &ApiSession) {
-    let Some(video) = ending_video(session) else {
-        return;
-    };
+/// The related video to add to `session`'s queue, if any.
+///
+/// That's when it's about to end on a video ([`ending_video`]) and
+/// autoplaying related videos is on: the first video related to it that
+/// isn't queued ([`next_related`]). Each video a session reaches gets one,
+/// so asking again for the same video answers `None`.
+pub async fn related_to_queue(session: &ApiSession) -> Option<ApiVideo> {
+    let video = ending_video(session)?;
     match STATE.autoplay_related().await {
         Ok(true) => {}
-        Ok(false) => return,
+        Ok(false) => return None,
         Err(e) => {
             log::warn!("autoplay: couldn't read the setting: {e:?}");
-            return;
+            return None;
         }
     }
     if !follow_once(session.session_id, video.media_ref()) {
-        return;
+        return None;
     }
 
     let page = match crate::videos::fetch_video_page(&video.api_source, &video.video_id).await {
@@ -84,24 +85,34 @@ pub async fn follow(session: &ApiSession) {
                 video.api_source,
                 video.video_id
             );
-            return;
+            return None;
         }
     };
-    let Some(next) = next_related(&session.playlist.items, &page.related) else {
+    let next = next_related(&session.playlist.items, &page.related);
+    if next.is_none() {
         log::debug!(
             "autoplay: every video related to {} is queued",
             video.video_id
         );
+    }
+    next.cloned()
+}
+
+/// Adds the next related video to `session`'s queue when it's about to end
+/// on a video and autoplaying related videos is on ([`related_to_queue`]):
+/// once per video it reaches.
+pub async fn follow(session: &ApiSession) {
+    let Some(next) = related_to_queue(session).await else {
         return;
     };
 
     log::info!(
-        "autoplay: queueing \"{}\" after \"{}\"",
+        "autoplay: queueing \"{}\" after video {}",
         next.title,
-        video.title
+        ending_video(session).map_or_else(String::new, |video| video.video_id.to_string())
     );
     let queue = Action::QueueVideos {
-        videos: ActionVideos::from(next),
+        videos: ActionVideos::from(&next),
         next: false,
     };
     if let Err(e) = crate::actions::run_action(queue, None).await {

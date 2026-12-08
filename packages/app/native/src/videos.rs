@@ -189,15 +189,22 @@ pub fn remember_chapters(video: &ApiVideo) {
         .insert(video.media_ref(), video.chapters.clone());
 }
 
-/// Whether `video`'s chapters are known: it has some, or its page was
-/// fetched (or is being fetched).
-fn chapters_known(video: &ApiVideo) -> bool {
-    !video.chapters.is_empty()
-        || KNOWN_CHAPTERS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .chapters
-            .contains_key(&video.media_ref())
+/// Claims fetching `video`'s chapters: answers `false` when they're known
+/// (it has some, or its page was fetched or is being fetched), else marks
+/// them known as none until its page answers, so it's fetched once however
+/// many updates ask at the same time.
+fn claim_chapters(video: &ApiVideo) -> bool {
+    if !video.chapters.is_empty() {
+        return false;
+    }
+    let mut known = KNOWN_CHAPTERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if known.chapters.contains_key(&video.media_ref()) {
+        return false;
+    }
+    known.insert(video.media_ref(), vec![]);
+    true
 }
 
 /// `items` with the chapters remembered for the videos that came without
@@ -221,14 +228,9 @@ pub fn with_known_chapters(mut items: Vec<ApiMediaItem>) -> Vec<ApiMediaItem> {
 /// Fetches the chapters of `video`, playing without them, once: from its
 /// page. Answers whether it has some (the player then shows them).
 pub async fn load_chapters(video: &ApiVideo) -> bool {
-    if chapters_known(video) {
+    if !claim_chapters(video) {
         return false;
     }
-    // Known as none while it's fetched, so it's fetched once
-    KNOWN_CHAPTERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(video.media_ref(), vec![]);
     match fetch_video_page(&video.api_source, &video.video_id).await {
         Ok(page) => !page.video.chapters.is_empty(),
         Err(e) => {
