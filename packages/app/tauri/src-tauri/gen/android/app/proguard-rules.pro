@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# The Rust TLS verifier calls Android's certificate verifier through JNI,
+# which ProGuard can't see.
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

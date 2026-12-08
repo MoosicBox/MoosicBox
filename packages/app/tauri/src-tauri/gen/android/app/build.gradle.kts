@@ -79,6 +79,38 @@ kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_1_8 } }
 
 rust { rootDirRel = "../../../" }
 
+// The Rust side verifies TLS with Android's own trust store
+// (`rustls-platform-verifier`), through a small Kotlin component of the same
+// version as the `rustls-platform-verifier-android` crate in Cargo.lock.
+repositories {
+    maven {
+        url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
+    }
+}
+
+abstract class RustlsPlatformVerifierVersion :
+        ValueSource<String, RustlsPlatformVerifierVersion.Params> {
+    interface Params : ValueSourceParameters {
+        val lockFile: RegularFileProperty
+    }
+
+    override fun obtain(): String {
+        val lines = parameters.lockFile.get().asFile.readLines()
+        val name = lines.indexOfFirst { it.trim() == "name = \"rustls-platform-verifier-android\"" }
+        return lines.drop(name + 1)
+                .firstOrNull { it.trimStart().startsWith("version = ") }
+                ?.substringAfter('"')
+                ?.substringBefore('"')
+                ?.takeIf { name >= 0 && it.isNotEmpty() }
+                ?: error("rustls-platform-verifier-android not found in Cargo.lock")
+    }
+}
+
+val rustlsPlatformVerifierVersion =
+        providers.of(RustlsPlatformVerifierVersion::class.java) {
+            parameters.lockFile.set(rootProject.layout.projectDirectory.file("../../../../../../Cargo.lock"))
+        }
+
 dependencies {
     implementation("androidx.media3:media3-ui:1.4.0")
     implementation("androidx.media3:media3-session:1.4.0")
@@ -87,6 +119,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.6.1")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.8.0")
+    implementation("org.rustls:rustls-platform-verifier:${rustlsPlatformVerifierVersion.get()}")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

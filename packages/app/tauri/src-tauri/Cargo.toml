@@ -94,6 +94,12 @@ moosicbox_app_native_image = { workspace = true }
 moosicbox_app_native_ui = { workspace = true }
 qstring = { workspace = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# TLS is verified with Android's trust store, which needs the JVM's handles
+jni                      = { workspace = true }
+ndk-context              = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri                     = { workspace = true, features = ["custom-protocol", "protocol-asset", "tray-icon"] }
 tauri-plugin-window-state = { workspace = true }

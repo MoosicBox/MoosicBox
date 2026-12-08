@@ -361,6 +361,28 @@ fn get_data_dir() -> Result<PathBuf, TauriPlayerError> {
     Ok(path)
 }
 
+/// Hands `rustls-platform-verifier` the JVM and the app's context, so TLS
+/// verifies servers with Android's trust store (its Kotlin half is in the
+/// APK, `gen/android/app/build.gradle.kts`). Without it, the first HTTPS
+/// request panics.
+///
+/// # Errors
+///
+/// * If the JVM can't be attached to, or the app's class loader can't be
+///   looked up
+#[cfg(target_os = "android")]
+fn init_android_tls() -> Result<(), jni::errors::Error> {
+    let android = ndk_context::android_context();
+    // SAFETY: the activity that started the app set the context up with its
+    // JVM and its (global) context, which live as long as the process
+    let vm = unsafe { jni::JavaVM::from_raw(android.vm().cast()) };
+    vm.attach_current_thread(|env| {
+        // SAFETY: a valid global reference, borrowed for this call only
+        let context = unsafe { jni::objects::JObject::from_raw(env, android.context().cast()) };
+        rustls_platform_verifier::android::init_with_env(env, context)
+    })
+}
+
 #[cfg(not(feature = "tauri-logger"))]
 fn init_log() {
     use moosicbox_log_runtime::DynLayer;
@@ -561,6 +583,13 @@ pub fn run() {
 
     #[cfg(not(feature = "tauri-logger"))]
     init_log();
+
+    // Before anything connects anywhere: every HTTPS request (YouTube, Tidal,
+    // Qobuz, a remote server) verifies its server through Android
+    #[cfg(target_os = "android")]
+    if let Err(e) = init_android_tls() {
+        log::error!("TLS can't verify servers through Android: {e:?}");
+    }
 
     #[allow(unused_mut)]
     let mut app_builder = tauri::Builder::default().plugin(tauri_plugin_fs::init());

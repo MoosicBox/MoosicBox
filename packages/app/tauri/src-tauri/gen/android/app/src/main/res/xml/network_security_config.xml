@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Replaces the one rustls-platform-verifier's Android library brings, which
+     allows cleartext only to certificate revocation lists. The app talks to
+     MoosicBox servers over plain HTTP (its bundled server on 127.0.0.1, or one
+     on the LAN), as `usesCleartextTraffic` says, and loads their images in the
+     WebView, so cleartext stays allowed (revocation lists included). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
