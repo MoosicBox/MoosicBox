@@ -54,6 +54,7 @@ Each `scenarios/<name>.json` is one registry entry:
   "reason": "why it fails today",
   "tolerate_diagnostics": [{"message": "...", "reason": "..."}],
   "tolerance": {"channel": 2, "pixels": 0.0005},
+  "ignore": [{"id": "download-task-1-file", "reason": "..."}],
   "ime": {"engine": "m17n:t:latn-post"},
   "plan": {"version": 1, "phases": [{"op": "capture", "name": "home"}]}
 }
@@ -71,6 +72,14 @@ declared with a reason. The host reports them as `tolerated_diagnostics`
 instead of `diagnostics` (via `HYPERCHAD_EGUI_INTERACTION_TOLERATE`), so they
 don't block settling; every one that occurs is listed in the summary. Any other
 diagnostic still fails the scenario.
+
+`ignore` names elements (by id) whose pixels a comparison leaves out, each
+with a reason: what differs from machine to machine and run to run whatever
+the app does, like a server's absolute path to a downloaded file. Each
+capture's rectangles come from its own recorded state (`reply-NNNN.json`
+beside `capture-NNNN.png`); an element that isn't there, or isn't visible,
+leaves nothing out. The summary lists what each comparison left out
+(`ignored`).
 
 `"display": "wayland"` runs a scenario through `native-wayland.py` on a private
 headless sway instead of Xvfb (see "Wayland" below). `"same_as":
@@ -224,8 +233,16 @@ for "blender" finds the Blender open movies, any other search nothing; any
 about and search; any `VL…` playlist its playlist), every
 thumbnail rewritten to the stand-in's own image hosts (`/img/<host>/...`, a PNG
 made from its URL; `YOUTUBE_THUMBNAIL_URL` points there too), and a stand-in `yt-dlp` first
-on the server's `PATH` reports version 2026.11.23 with a Deno runtime and
-extracts nothing. The account menu answers signed in as the fixtures'
+on the server's `PATH` reports version 2026.11.23 with a Deno runtime. Each
+video's player is the captured one under that video's id and with the title
+the captured lists give it, and the stand-in `yt-dlp` extracts every video as
+one Opus-in-WebM stream the stand-in serves with byte ranges
+(`GET /media/<id>.webm`, `media/video_stream.webm`: a quiet 330 Hz tone, 2:30
+long like the captured player, made with `ffmpeg -f lavfi -i
+"sine=frequency=330:sample_rate=48000:duration=150" -af volume=0.3 -ac 1 -c:a
+libopus -b:a 8k`), so videos play, seek to a chapter and download, except
+"Sprite Fright" (`UNAVAILABLE_VIDEO`, the second video found for "blender"),
+which it answers as YouTube answers a video that's gone. The account menu answers signed in as the fixtures'
 account to a jar whose `SAPISID` is `signed-in` and signed out to any other,
 and the phone sign-in's OAuth endpoints (`YOUTUBE_OAUTH_URL`) hand out the
 code `MBX-QRS-TUVW` and wait forever. The server's HOME has a signed-in
@@ -234,10 +251,20 @@ Chromium, whose cookies the stand-in `yt-dlp` exports. A scenario's
 `"youtube_sign_in": "revoked-cookies"` signs the server in with cookies the
 account menu answers signed out, so the sign-in needs a reconnect from the
 start. The `seeded-youtube-*` scenarios screenshot YouTube's search, a
-channel, a playlist, and the settings section's sign-in states: signed out
+channel (its home, its Videos tab in each order, its Shorts, Live, Podcasts
+and Playlists tabs, a search of it and its About), a playlist, a video's
+page (its header and actions, its description collapsed and expanded, its
+chapters and its related videos), a chapter playing (the player bar, the
+queue and now playing with the video's artwork and chapter), downloads (each
+row's button, the toast, a video that's gone failing with Retry, one
+downloading to its check mark, the Downloads page, the page's Downloaded
+button, Library → Videos → Downloaded, and Download all in a channel's tab
+asking to confirm), and the settings section's sign-in states: signed out
 (and the Advanced disclosure), waiting for the phone, detected browsers,
 signed in, and needing a reconnect (the sidebar's banner and the page it
-leads to).
+leads to). The server is built with the encoders, as `cargo server` builds
+it: playing from a position (a chapter) is the server transcoding from
+there.
 
 Only the server fetches those images: the app gets every image resized from
 the server's `/files/videos|channels|video-playlists/...`, as it does from

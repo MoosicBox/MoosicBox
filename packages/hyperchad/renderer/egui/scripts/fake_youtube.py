@@ -15,8 +15,10 @@ YouTube pages render the same on every run:
   podcasts and playlists tabs, its videos sorted Popular and Oldest (the
   videos tab's chips), its about, a search of it (any query), a playlist,
   each list's next page (later pages are empty),
-  a video's player and watch page (the first video found for "blender" has
-  the captured watch page with chapters), and the guide.
+  a video's player (the captured player's, under the id asked for and
+  with the title the captured lists give it) and
+  watch page (the first video found for "blender" has the captured watch
+  page with chapters), and the guide.
 * Every thumbnail and avatar URL in them is rewritten to
   `GET /img/<host>/<path>` here (the stand-in's own image hosts; the seeded
   server's `YOUTUBE_THUMBNAIL_URL` is `/img/i.ytimg.com` here too), which
@@ -32,6 +34,10 @@ YouTube pages render the same on every run:
 * The phone sign-in's OAuth device flow (`POST /o/oauth2/device/code` and
   `/o/oauth2/token`, the server's `YOUTUBE_OAUTH_URL`) hands out the code
   `OAUTH_USER_CODE` and waits for an approval that never comes.
+
+* `GET /media/<id>.webm` is every video's stream (`STREAM`, with byte
+  ranges), which the stand-in yt-dlp extracts, so the videos play and
+  download. Each request is recorded as `media:<id>`.
 
 `write_fake_ytdlp` writes the stand-in yt-dlp, and `write_fake_browsers` the
 browser profiles of a home that the server finds signed in to YouTube (see
@@ -55,9 +61,15 @@ FIXTURES = (
     Path(__file__).resolve().parents[5] / "packages/youtube/tests/fixtures/innertube"
 )
 
+# Every video's stream: a quiet 330 Hz tone, Opus in WebM (YouTube's itag 251),
+# 2:30 long like the captured player (`STREAM_SECONDS`); see the README.
+STREAM = Path(__file__).resolve().parent / "media/video_stream.webm"
+
 # The Blender channel the channel fixtures were captured from, and the
 # playlist the playlist fixtures were.
 CHANNEL = "UCSMOQeBJ2RAnuFungnQOxLg"
+# The video the player fixture was captured from.
+PLAYER_VIDEO = "SkVqJ1SGeL0"
 PLAYLIST = "PLa1F2ddGya_87HJ72v_IgKUTNLIXSMfvB"
 
 # moosicbox_youtube_models::innertube::ChannelTabParams::params, and
@@ -110,6 +122,13 @@ SEARCH_QUERY = "blender"
 # chapters (`next_chapters`, from another video), so its page shows them;
 # every other video's is `next`.
 CHAPTERED_VIDEO = "WhWc3b3KhnY"
+
+# The second video that search finds: the stand-in yt-dlp answers it as
+# YouTube answers a video that's gone, so playing or downloading it fails.
+UNAVAILABLE_VIDEO = "_cMxraX_5RE"
+
+# How long every video's stream is: the captured player's length (2:30).
+STREAM_SECONDS = 150
 
 # The phone sign-in's code, and where it is entered.
 OAUTH_USER_CODE = "MBX-QRS-TUVW"
@@ -263,9 +282,80 @@ def as_channel(text, browse_id):
     return text.replace(CHANNEL, browse_id)
 
 
+def runs_text(value):
+    """The text of an InnerTube text object (`simpleText` or `runs`)."""
+    if isinstance(value, dict):
+        if "simpleText" in value:
+            return value["simpleText"]
+        if "runs" in value:
+            return "".join(run.get("text", "") for run in value["runs"])
+    return None
+
+
+def video_titles():
+    """Each video's title as the captured responses list it, by its id
+    (the first one listed)."""
+    titles = {}
+
+    def walk(value):
+        if isinstance(value, dict):
+            video_id = value.get("videoId")
+            title = runs_text(value.get("title"))
+            if isinstance(video_id, str) and title:
+                titles.setdefault(video_id, title)
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    for path in sorted(FIXTURES.glob("*.json")):
+        walk(json.loads(path.read_text()))
+    return titles
+
+
+def as_video(text, video_id, title=None):
+    """A player response answered for `video_id`: the captured player's,
+    its id swapped for `video_id` and its title for `title` (when the
+    captures list one), so every video is the captured one under its own id
+    and name (its stream is extracted, and its download named, as its
+    own)."""
+    if not video_id or video_id == PLAYER_VIDEO:
+        return text
+    text = text.replace(PLAYER_VIDEO, video_id)
+    if title is None:
+        return text
+    player = json.loads(text)
+    player["videoDetails"]["title"] = title
+    microformat = player.get("microformat", {}).get("playerMicroformatRenderer")
+    if microformat is not None:
+        microformat["title"] = {"simpleText": title}
+    return json.dumps(player)
+
+
 def rewrite_images(text, base):
     """Points the response's image URLs at `base` (`http://host:port`)."""
     return IMAGE_HOSTS.sub(lambda match: f"{base}/img/{match.group(1)}/", text)
+
+
+def byte_range(header, length):
+    """The `(start, end)` (inclusive) a `Range: bytes=...` `header` asks of
+    `length` bytes; `None` for the whole, and `ValueError` when it can't be
+    satisfied."""
+    if not header:
+        return None
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
+    if match is None or match.groups() == ("", ""):
+        raise ValueError(header)
+    first, last = match.groups()
+    if first == "":
+        start, end = max(0, length - int(last)), length - 1
+    else:
+        start = int(first)
+        end = min(int(last), length - 1) if last else length - 1
+    if start >= length or start > end:
+        raise ValueError(header)
+    return start, end
 
 
 def image_png(path):
@@ -348,6 +438,9 @@ class FakeYoutube:
                 text = "{}" if name is None else fixture_text(name)
                 if endpoint == "browse":
                     text = as_channel(text, body.get("browseId") or "")
+                elif endpoint == "player":
+                    video_id = body.get("videoId") or ""
+                    text = as_video(text, video_id, fake.titles.get(video_id))
                 self.respond(
                     200,
                     "application/json",
@@ -355,13 +448,48 @@ class FakeYoutube:
                 )
 
             def do_GET(self):
+                if self.path.startswith("/media/"):
+                    self.stream()
+                    return
                 if not self.path.startswith("/img/"):
                     self.respond(404, "text/plain", b"not found")
                     return
                 fake.requests.append(f"img:{self.path}")
                 self.respond(200, "image/png", image_png(self.path))
 
+            def stream(self):
+                name = self.path.split("?", 1)[0].removeprefix("/media/")
+                if not name.endswith(".webm"):
+                    self.respond(404, "text/plain", b"not found")
+                    return
+                fake.requests.append(f"media:{name.removesuffix('.webm')}")
+                length = len(fake.stream)
+                try:
+                    wanted = byte_range(self.headers.get("range"), length)
+                except ValueError:
+                    self.send_response(416)
+                    self.send_header("content-range", f"bytes */{length}")
+                    self.send_header("content-length", "0")
+                    self.end_headers()
+                    return
+                start, end = wanted or (0, length - 1)
+                body = fake.stream[start : end + 1]
+                self.send_response(200 if wanted is None else 206)
+                self.send_header("content-type", "audio/webm")
+                self.send_header("accept-ranges", "bytes")
+                if wanted is not None:
+                    self.send_header("content-range", f"bytes {start}-{end}/{length}")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    # The player stops reading when it seeks or stops
+                    pass
+
         self.requests = []
+        self.titles = video_titles()
+        self.stream = STREAM.read_bytes()
         self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -370,6 +498,8 @@ class FakeYoutube:
         # (`YOUTUBE_THUMBNAIL_URL`): the stand-in's own `i.ytimg.com`.
         self.thumbnail_url = f"{self.url}/img/i.ytimg.com"
         self.oauth_url = f"{self.url}/o/oauth2"
+        # Where the stand-in yt-dlp finds the videos' stream
+        self.media_url = f"{self.url}/media"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
@@ -402,10 +532,45 @@ def cookie_jar(sapisid):
     return "\n".join(lines) + "\n"
 
 
-def write_fake_ytdlp(directory):
+def ytdlp_video_json(video_id, media_url, size):
+    """What the stand-in yt-dlp prints for `video_id` (`-J`): the video
+    with one audio-only format, its stream at `media_url` (`STREAM`, `size`
+    bytes)."""
+    return json.dumps(
+        {
+            "_type": "video",
+            "id": video_id,
+            "title": "",
+            "duration": STREAM_SECONDS,
+            "live_status": "not_live",
+            "formats": [
+                {
+                    "format_id": "251",
+                    "format_note": "the seeded server's stream",
+                    "url": f"{media_url}/{video_id}.webm",
+                    "ext": "webm",
+                    "acodec": "opus",
+                    "vcodec": "none",
+                    "asr": 48000,
+                    "audio_channels": 1,
+                    "abr": 8,
+                    "filesize": size,
+                }
+            ],
+        },
+        separators=(",", ":"),
+    )
+
+
+def write_fake_ytdlp(directory, media_url=None):
     """Writes a `yt-dlp` that reports a fixed version and JavaScript runtime
     (what the settings show) into `directory`, and returns its path.
-    Extractions fail: the YouTube pages never play.
+
+    With a `media_url` (`FakeYoutube.media_url`), it extracts every video
+    (`-J ... -- <watch URL>`) as `STREAM` there (`ytdlp_video_json`), except
+    `UNAVAILABLE_VIDEO`, which it
+    answers as YouTube answers a video that's gone; without one, every
+    extraction fails, so the YouTube pages never play.
 
     Asked for a browser's cookies (`--cookies-from-browser B --cookies
     FILE`), it writes them as the browsers of `write_fake_browsers` have
@@ -418,17 +583,35 @@ def write_fake_ytdlp(directory):
     signed_in.write_text(cookie_jar(SIGNED_IN_SAPISID))
     signed_out = directory / "signed-out-cookies.txt"
     signed_out.write_text(cookie_jar(None))
+    if media_url is None:
+        extract = (
+            'echo "ERROR: the seeded server\'s yt-dlp extracts nothing" >&2\nexit 1\n'
+        )
+    else:
+        # The video's JSON, with its id in place of the placeholder
+        template = ytdlp_video_json("VIDEO_ID", media_url, STREAM.stat().st_size)
+        (directory / "video.json").write_text(template)
+        extract = (
+            'id="${last##*v=}"\n'
+            f'if [ "$id" = "{UNAVAILABLE_VIDEO}" ]; then\n'
+            '    echo "ERROR: [youtube] $id: This video is unavailable" >&2\n'
+            "    exit 1\n"
+            "fi\n"
+            f'sed "s/VIDEO_ID/$id/g" "{directory / "video.json"}"\n'
+            "exit 0\n"
+        )
     script = directory / "yt-dlp"
     script.write_text(
         "#!/bin/sh\n"
         f'if [ "$1" = "--version" ]; then echo {FAKE_YTDLP_VERSION}; exit 0; fi\n'
         'browser=""\n'
         'jar=""\n'
-        'while [ $# -gt 0 ]; do\n'
+        'last=""\n'
+        "while [ $# -gt 0 ]; do\n"
         '    case "$1" in\n'
         '        --cookies-from-browser) browser="$2"; shift 2 ;;\n'
         '        --cookies) jar="$2"; shift 2 ;;\n'
-        "        *) shift ;;\n"
+        '        *) last="$1"; shift ;;\n'
         "    esac\n"
         "done\n"
         'if [ -n "$browser" ] && [ -n "$jar" ]; then\n'
@@ -450,9 +633,7 @@ def write_fake_ytdlp(directory):
         '    echo "ERROR: no such browser profile: $browser" >&2\n'
         "    exit 1\n"
         "fi\n"
-        f'echo "[debug] JS runtimes: {FAKE_JS_RUNTIME}" >&2\n'
-        'echo "ERROR: the seeded server\'s yt-dlp extracts nothing" >&2\n'
-        "exit 1\n"
+        f'echo "[debug] JS runtimes: {FAKE_JS_RUNTIME}" >&2\n' + extract
     )
     script.chmod(0o755)
     return script

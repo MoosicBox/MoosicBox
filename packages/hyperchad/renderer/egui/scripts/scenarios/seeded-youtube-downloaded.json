@@ -1,0 +1,31 @@
+{
+  "description": "Seeded server: downloading from a video's page: its Download button turns Downloaded, and the video is in Library -> Videos under Downloaded",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
+      {"op": "text", "text": "blender"},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "blender"}},
+      {"op": "click", "selector": {"id": "search-tab-youtube"}},
+      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos", "inside": {"id": "search-results-youtube"}}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/videos?videoId=WhWc3b3KhnY&source=Youtube", "nth": 0}},
+      {"op": "assert", "expect": {"route": "/videos"}},
+      {"op": "assert", "expect": {"selector": {"id": "video-chapters"}, "text_matches": "(?s).*User Interface.*"}},
+      {"op": "click", "selector": {"tag": "button", "text": " Download", "inside": {"id": "download-button-video-youtube-whwc3b3khny"}}},
+      {"op": "assert", "expect": {"selector": {"id": "download-button-video-youtube-whwc3b3khny"}, "text_matches": "(?s).*Downloaded.*"}},
+      {"op": "assert", "expect": {"selector": {"id": "toast"}, "text_matches": "(?s).*Downloading .*View downloads.*"}},
+      {"op": "capture", "name": "video-page-downloaded"},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/library-videos", "text": "Videos"}},
+      {"op": "assert", "expect": {"route": "/library-videos"}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/library-videos?downloaded=true", "text": "Downloaded"}},
+      {"op": "assert", "expect": {"selector": {"id": "library-videos"}, "text_matches": "(?s).+"}},
+      {"op": "capture", "name": "library-downloaded"}
+    ]
+  }
+}

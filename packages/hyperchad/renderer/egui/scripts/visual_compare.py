@@ -8,6 +8,7 @@ image is the baseline dimmed to 25%, so the change is visible in context.
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -32,9 +33,12 @@ def budget_pixels(budget, width, height):
     return int(budget)
 
 
-def compare(actual, baseline, output, channel_tolerance, pixel_budget):
-    """Compare two PNGs; write evidence under `output`; return a result dict."""
-    from PIL import Image, ImageChops
+def compare(actual, baseline, output, channel_tolerance, pixel_budget, ignore=()):
+    """Compare two PNGs; write evidence under `output`; return a result dict.
+
+    Pixels inside the `ignore` rectangles (`[x, y, width, height]`, physical
+    pixels) never count as differing."""
+    from PIL import Image, ImageChops, ImageDraw
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -63,6 +67,19 @@ def compare(actual, baseline, output, channel_tolerance, pixel_budget):
         for channel in channels[1:]:
             maximum = ImageChops.lighter(maximum, channel)
         mask = maximum.point(lambda v: 255 if v > channel_tolerance else 0, "L")
+        if ignore:
+            draw = ImageDraw.Draw(mask)
+            for x, y, width, height in ignore:
+                draw.rectangle(
+                    (
+                        math.floor(x),
+                        math.floor(y),
+                        math.ceil(x + width) - 1,
+                        math.ceil(y + height) - 1,
+                    ),
+                    fill=0,
+                )
+            result["ignored"] = [list(rect) for rect in ignore]
         differing = mask.histogram()[255]
         result.update(
             differing_pixels=differing,

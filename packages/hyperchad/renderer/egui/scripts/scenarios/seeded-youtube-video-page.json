@@ -1,0 +1,35 @@
+{
+  "description": "Seeded server: a video's page, opened from YouTube search: its thumbnail, title, numbers, channel card and actions; its description collapsed and expanded (Show more); its chapters as a track list; and its related videos with the autoplay switch",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
+      {"op": "text", "text": "blender"},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "blender"}},
+      {"op": "click", "selector": {"id": "search-tab-youtube"}},
+      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos", "inside": {"id": "search-results-youtube"}}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/videos?videoId=WhWc3b3KhnY&source=Youtube", "nth": 0}},
+      {"op": "assert", "expect": {"route": "/videos"}},
+      {"op": "assert", "expect": {"selector": {"id": "video-chapters"}, "text_matches": "(?s).*User Interface.*"}},
+      {"op": "assert", "expect": {"selector": {"id": "video-description-preview"}, "text_matches": "(?s).+"}},
+      {"op": "capture", "name": "video-page"},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "video-description-preview"}}, "ticks": 5, "settle_frames": 2},
+      {"op": "click", "selector": {"tag": "button", "text": "Show more"}},
+      {"op": "assert", "expect": {"selector": {"id": "video-description"}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "video-description-preview"}, "visible": false}},
+      {"op": "capture", "name": "description-expanded"},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "video-chapters"}}, "ticks": 16, "settle_frames": 2},
+      {"op": "assert", "expect": {"selector": {"id": "video-chapters"}, "visible": true}},
+      {"op": "capture", "name": "chapters"},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "video-related"}}, "ticks": 10, "settle_frames": 2},
+      {"op": "assert", "expect": {"selector": {"id": "autoplay-related"}, "visible": true}},
+      {"op": "capture", "name": "related"}
+    ]
+  }
+}

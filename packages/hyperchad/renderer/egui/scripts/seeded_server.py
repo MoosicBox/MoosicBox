@@ -9,8 +9,9 @@ the `master` profile, then scan the fixture directory with `/scan/run-scan-path`
 
 Its YouTube provider asks a stand-in YouTube (`fake_youtube.py`) serving the
 captured InnerTube fixtures (and the phone sign-in's OAuth endpoints), and
-finds a stand-in yt-dlp on its `PATH`, so the YouTube pages and settings
-render the same on every run. Its HOME has browser profiles the stand-in
+finds a stand-in yt-dlp on its `PATH` that extracts the stand-in's own
+stream (one video fails as unavailable), so the YouTube pages and settings
+render the same on every run, and videos play and download. Its HOME has browser profiles the stand-in
 yt-dlp reads as signed in to YouTube, signed out, and unreadable.
 
 A scenario can start it signed in to YouTube (`youtube_sign_in`):
@@ -226,8 +227,12 @@ class SeededServer:
             for key in ("PATH", "LD_LIBRARY_PATH", "LANG")
             if key in os.environ
         }
-        # The stand-in yt-dlp comes first on the PATH
-        fake_bin = fake_youtube.write_fake_ytdlp(self.root / "bin").parent
+        # The stand-in yt-dlp comes first on the PATH; it extracts the
+        # stand-in YouTube's stream
+        fake_bin = fake_youtube.write_fake_ytdlp(
+            self.root / "bin",
+            media_url=self.youtube.media_url if self.youtube is not None else None,
+        ).parent
         env["PATH"] = os.pathsep.join(
             part for part in (str(fake_bin), env.get("PATH")) if part
         )

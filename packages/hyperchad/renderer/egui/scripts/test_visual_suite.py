@@ -208,6 +208,87 @@ class Comparator(unittest.TestCase):
             )
 
 
+class IgnoredRegions(unittest.TestCase):
+    def test_pixels_inside_ignored_rectangles_never_differ(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = Image.new("RGB", (100, 100), (20, 30, 40))
+            base.save(root / "base.png")
+            changed = base.copy()
+            for x in range(10, 30):
+                changed.putpixel((x, 50), (255, 255, 255))
+            changed.save(root / "changed.png")
+            compare = lambda output, ignore: visual_compare.compare(  # noqa: E731
+                root / "changed.png", root / "base.png", root / output, 2, 0, ignore
+            )
+            self.assertEqual(compare("a", [])["differing_pixels"], 20)
+            # Fractional rectangles cover every pixel they touch
+            result = compare("b", [[9.5, 49.2, 20.1, 1.5]])
+            self.assertEqual(
+                (result["status"], result["differing_pixels"]), ("match", 0)
+            )
+            self.assertEqual(result["ignored"], [[9.5, 49.2, 20.1, 1.5]])
+            # Outside the rectangle still counts
+            self.assertEqual(compare("c", [[10, 50, 10, 1]])["differing_pixels"], 10)
+
+    def test_a_captures_ignored_rectangles_come_from_its_own_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            interaction = Path(directory)
+            capture = interaction / "capture-0002.png"
+            nodes = {
+                "a": node("div", id="download-task-1-file", rect=(10, 20, 300, 16)),
+                "b": node("div", id="download-task-2-file", rect=None, visible=False),
+                "c": node("div", id="elsewhere", rect=(0, 0, 5, 5)),
+            }
+            (interaction / "reply-0002.json").write_text(
+                json.dumps({"state": {"nodes": nodes}})
+            )
+            scenario = {
+                "mode": "interaction",
+                "ignore": [
+                    {"id": "download-task-1-file", "reason": "a path"},
+                    {"id": "download-task-2-file", "reason": "a path"},
+                ],
+            }
+            self.assertEqual(
+                visual_suite.ignored_rects(scenario, capture), [[10, 20, 300, 16]]
+            )
+            self.assertEqual(
+                visual_suite.ignored_rects({"mode": "interaction"}, capture), []
+            )
+            # No reply (a screenshot-mode capture): nothing ignored
+            self.assertEqual(
+                visual_suite.ignored_rects(scenario, interaction / "capture-0009.png"),
+                [],
+            )
+
+    def test_ignored_regions_are_declared_with_a_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original = visual_suite.SCENARIOS
+            visual_suite.SCENARIOS = Path(directory)
+            try:
+                plan = {"version": 1, "phases": [{"op": "capture"}]}
+                (Path(directory) / "bad.json").write_text(
+                    json.dumps({"target": "app", "plan": plan, "ignore": [{"id": "x"}]})
+                )
+                with self.assertRaisesRegex(ValueError, "ignore"):
+                    visual_suite.load_scenarios()
+                (Path(directory) / "bad.json").write_text(
+                    json.dumps(
+                        {
+                            "target": "app",
+                            "plan": plan,
+                            "ignore": [{"id": "x", "reason": "machine-specific"}],
+                        }
+                    )
+                )
+                self.assertIn("bad", visual_suite.load_scenarios())
+            finally:
+                visual_suite.SCENARIOS = original
+
+
 class SeededLibrary(unittest.TestCase):
     def test_flac_is_well_formed_and_deterministic(self):
         tags = {"TITLE": "Tone", "ARTIST": "A"}
@@ -264,7 +345,9 @@ class ImagesThroughTheServer(unittest.TestCase):
             (interaction / "state.json").write_text(
                 json.dumps(state(f"{server}/files/videos/a/80x80?source=Youtube"))
             )
-            self.assertEqual(visual_suite.direct_image_sources(Path(directory), fake), [])
+            self.assertEqual(
+                visual_suite.direct_image_sources(Path(directory), fake), []
+            )
             (interaction / "phase-0001.json").write_text(
                 json.dumps(
                     {
@@ -443,6 +526,125 @@ class FakeYoutube(unittest.TestCase):
                 f"[debug] JS runtimes: {fake_youtube.FAKE_JS_RUNTIME}", probe.stderr
             )
 
+    def test_the_fake_yt_dlp_extracts_the_fakes_stream_but_one_gone_video(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as directory:
+            media = "http://127.0.0.1:1/media"
+            script = fake_youtube.write_fake_ytdlp(
+                Path(directory) / "bin", media_url=media
+            )
+            extract = lambda video_id: subprocess.run(  # noqa: E731
+                [
+                    str(script),
+                    "-J",
+                    "--no-playlist",
+                    "--extractor-args",
+                    "youtube:player_client=web",
+                    "--",
+                    f"https://www.youtube.com/watch?v={video_id}",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            found = extract("WhWc3b3KhnY")
+            self.assertEqual(found.returncode, 0, found.stderr)
+            video = json.loads(found.stdout)
+            self.assertEqual(video["id"], "WhWc3b3KhnY")
+            self.assertEqual(video["duration"], fake_youtube.STREAM_SECONDS)
+            (stream,) = video["formats"]
+            self.assertEqual(stream["url"], f"{media}/WhWc3b3KhnY.webm")
+            self.assertEqual(
+                (stream["acodec"], stream["vcodec"], stream["ext"]),
+                ("opus", "none", "webm"),
+            )
+            self.assertEqual(stream["filesize"], fake_youtube.STREAM.stat().st_size)
+            gone = extract(fake_youtube.UNAVAILABLE_VIDEO)
+            self.assertEqual(gone.returncode, 1)
+            self.assertIn("This video is unavailable", gone.stderr)
+            # Without a stream, nothing is extracted
+            bare = fake_youtube.write_fake_ytdlp(Path(directory) / "bare")
+            nothing = subprocess.run(
+                [str(bare), "-J", "--", "https://www.youtube.com/watch?v=WhWc3b3KhnY"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(nothing.returncode, 1)
+            self.assertIn("extracts nothing", nothing.stderr)
+
+    def test_the_stream_is_two_and_a_half_minutes_of_opus_in_webm(self):
+        data = fake_youtube.STREAM.read_bytes()
+        # EBML header, then the WebM doctype and Opus
+        self.assertEqual(data[:4], bytes.fromhex("1a45dfa3"))
+        self.assertIn(b"webm", data[:64])
+        self.assertIn(b"A_OPUS", data[:512])
+        self.assertEqual(fake_youtube.STREAM_SECONDS, 150)
+
+    def test_byte_ranges(self):
+        self.assertIsNone(fake_youtube.byte_range(None, 100))
+        self.assertEqual(fake_youtube.byte_range("bytes=0-9", 100), (0, 9))
+        self.assertEqual(fake_youtube.byte_range("bytes=90-", 100), (90, 99))
+        self.assertEqual(fake_youtube.byte_range("bytes=95-200", 100), (95, 99))
+        self.assertEqual(fake_youtube.byte_range("bytes=-10", 100), (90, 99))
+        for unsatisfiable in ("bytes=100-", "bytes=5-2", "bytes=-", "items=0-1"):
+            with self.assertRaises(ValueError, msg=unsatisfiable):
+                fake_youtube.byte_range(unsatisfiable, 100)
+
+    def test_each_video_is_the_captured_player_under_its_own_id_and_title(self):
+        player = fake_youtube.fixture_text("player")
+        titles = fake_youtube.video_titles()
+        self.assertEqual(titles["WhWc3b3KhnY"], "Spring - Blender Open Movie")
+        answered = json.loads(
+            fake_youtube.as_video(player, "WhWc3b3KhnY", titles["WhWc3b3KhnY"])
+        )
+        self.assertEqual(answered["videoDetails"]["videoId"], "WhWc3b3KhnY")
+        self.assertEqual(
+            answered["videoDetails"]["title"], "Spring - Blender Open Movie"
+        )
+        self.assertNotIn(fake_youtube.PLAYER_VIDEO, json.dumps(answered))
+        # Without a known title, only the id changes; the captured video is
+        # itself
+        self.assertNotIn(
+            fake_youtube.PLAYER_VIDEO, fake_youtube.as_video(player, "unknownvid1")
+        )
+        self.assertEqual(
+            fake_youtube.as_video(player, fake_youtube.PLAYER_VIDEO, "x"), player
+        )
+
+    def test_the_fake_streams_byte_ranges_and_records_each_request(self):
+        import urllib.error
+        import urllib.request
+
+        fake = fake_youtube.FakeYoutube().start()
+        try:
+            whole = fake_youtube.STREAM.read_bytes()
+            url = f"{fake.media_url}/WhWc3b3KhnY.webm"
+            with urllib.request.urlopen(url, timeout=10) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["content-type"], "audio/webm")
+                self.assertEqual(response.read(), whole)
+            ranged = urllib.request.Request(url, headers={"range": "bytes=100-199"})
+            with urllib.request.urlopen(ranged, timeout=10) as response:
+                self.assertEqual(response.status, 206)
+                self.assertEqual(
+                    response.headers["content-range"], f"bytes 100-199/{len(whole)}"
+                )
+                self.assertEqual(response.read(), whole[100:200])
+            past = urllib.request.Request(
+                url, headers={"range": f"bytes={len(whole)}-"}
+            )
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(past, timeout=10)
+            error.exception.close()
+            self.assertEqual(error.exception.code, 416)
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(f"{fake.media_url}/x.mp4", timeout=10)
+            error.exception.close()
+            self.assertEqual(error.exception.code, 404)
+            self.assertEqual(fake.requests, ["media:WhWc3b3KhnY"] * 3)
+        finally:
+            fake.stop()
+
     def test_the_fake_serves_over_http(self):
         import urllib.request
 
@@ -460,7 +662,6 @@ class FakeYoutube(unittest.TestCase):
             self.assertEqual(fake.requests, ["search:"])
         finally:
             fake.stop()
-
 
     def test_the_fake_serves_images_and_records_each_fetch(self):
         import urllib.request
@@ -509,9 +710,7 @@ class FakeYoutube(unittest.TestCase):
 
             run, jar = export(f"firefox:{firefox / 'fixture.default'}")
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertIn(
-                f"SAPISID\t{fake_youtube.SIGNED_IN_SAPISID}", jar
-            )
+            self.assertIn(f"SAPISID\t{fake_youtube.SIGNED_IN_SAPISID}", jar)
             self.assertIn("__Secure-3PSID", jar)
             run, jar = export(f"firefox:{firefox / 'fixture.work'}")
             self.assertEqual(run.returncode, 0, run.stderr)
@@ -543,7 +742,9 @@ class FakeYoutube(unittest.TestCase):
                     return error.code, json.loads(error.read())
 
             menu = f"{fake.innertube_url}/account/account_menu"
-            _, signed_in = post(menu, f"SAPISID={fake_youtube.SIGNED_IN_SAPISID}; SID=x")
+            _, signed_in = post(
+                menu, f"SAPISID={fake_youtube.SIGNED_IN_SAPISID}; SID=x"
+            )
             self.assertIn("MoosicBox Test", json.dumps(signed_in))
             self.assertIn(f"{fake.url}/img/yt3.ggpht.com/", json.dumps(signed_in))
             _, revoked = post(menu, "SAPISID=revoked")

@@ -1,0 +1,38 @@
+{
+  "description": "Seeded server: downloading from YouTube search's rows: each row's download button; a video that's gone failing at once with Retry, and the toast saying it started still showing; a video downloading to its check mark with its toast; and both on the Downloads page (each task's file path is the server's, different on every machine: ignored)",
+  "target": "app",
+  "server": "seeded",
+  "ignore": [
+    {"id": "download-task-1-file", "reason": "the server's absolute path to the file, which differs from machine to machine and run to run"},
+    {"id": "download-task-2-file", "reason": "the server's absolute path to the file, which differs from machine to machine and run to run"}
+  ],
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "assert", "expect": {"route": "/"}},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
+      {"op": "text", "text": "blender"},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "blender"}},
+      {"op": "click", "selector": {"id": "search-tab-youtube"}},
+      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos", "inside": {"id": "search-results-youtube"}}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "download-video-youtube--cmxrax-5re"}, "visible": true}},
+      {"op": "capture", "name": "rows"},
+      {"op": "click", "selector": {"id": "download-video-youtube--cmxrax-5re"}},
+      {"op": "assert", "expect": {"selector": {"id": "download-video-youtube--cmxrax-5re"}, "text_matches": "(?s).*Retry.*"}},
+      {"op": "assert", "expect": {"selector": {"id": "toast"}, "text_matches": "(?s).*Downloading .Sprite Fright - Blender Open Movie.*View downloads.*"}},
+      {"op": "capture", "name": "failed"},
+      {"op": "click", "selector": {"id": "download-video-youtube-whwc3b3khny"}},
+      {"op": "assert", "expect": {"selector": {"tag": "image", "src": "/public/img/checkmark-white.svg", "inside": {"id": "download-video-youtube-whwc3b3khny"}}, "visible": true}},
+      {"op": "assert", "expect": {"selector": {"id": "toast"}, "text_matches": "(?s).*Downloading .Spring - Blender Open Movie.*View downloads.*"}},
+      {"op": "capture", "name": "downloaded"},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/downloads", "text": "Downloads"}},
+      {"op": "assert", "expect": {"route": "/downloads"}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/downloads?tab=HISTORY"}},
+      {"op": "assert", "expect": {"selector": {"id": "downloads-content"}, "text_matches": "(?s).*Spring - Blender Open Movie.*finished.*Downloaded.*Sprite Fright.*This video is unavailable.*"}},
+      {"op": "capture", "name": "downloads"}
+    ]
+  }
+}

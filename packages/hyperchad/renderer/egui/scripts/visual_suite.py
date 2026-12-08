@@ -92,8 +92,9 @@ TARGETS = {
         "build": [
             "cargo", "build", "-p", "moosicbox_server", "--no-default-features",
             # No audio output: the server needs none, and the app plays to a
-            # null ALSA device.
-            "--features", "all-apis,all-formats,all-sources,sqlite-sqlx",
+            # null ALSA device. The encoders, as `cargo server` has them:
+            # playing from a position (a chapter) transcodes from there.
+            "--features", "all-apis,all-encoders,all-formats,all-sources,sqlite-sqlx",
         ],
     },
 }  # fmt: skip
@@ -120,6 +121,7 @@ SCENARIO_FIELDS = {
     "same_as",
     "ime",
     "youtube_sign_in",
+    "ignore",
 }
 # What a `same_as` scenario takes from the scenario it repeats.
 INHERITED_FIELDS = (
@@ -134,6 +136,7 @@ INHERITED_FIELDS = (
     "tolerance",
     "plan",
     "youtube_sign_in",
+    "ignore",
 )
 
 
@@ -193,6 +196,17 @@ def load_scenarios():
         for entry in scenario.get("tolerate_diagnostics", []):
             if set(entry) != {"message", "reason"}:
                 raise ValueError(f"{path.name}: diagnostics need message and reason")
+        for entry in scenario.get("ignore", []):
+            if (
+                set(entry) != {"id", "reason"}
+                or not isinstance(entry["id"], str)
+                or not entry["reason"]
+                or scenario["mode"] != "interaction"
+            ):
+                raise ValueError(
+                    f'{path.name}: ignore is [{{"id": "<element id>", "reason": "..."}}] '
+                    "on an interaction scenario"
+                )
         scenarios[path.stem] = scenario
     return scenarios
 
@@ -222,7 +236,10 @@ def build(targets, log):
                 cwd=REPOSITORY,
                 stdout=stream,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, "MOOSICBOX_GIT_HASH": "0000000000000000000000000000000000000000"},
+                env={
+                    **os.environ,
+                    "MOOSICBOX_GIT_HASH": "0000000000000000000000000000000000000000",
+                },
             )
         if result.returncode:
             raise RuntimeError(f"building {name} failed; see {log}")
@@ -325,6 +342,27 @@ def launcher_command(scenario, directory, connection, baseline):
     if args:
         command += ["--", *args]
     return command
+
+
+def ignored_rects(scenario, capture_path):
+    """The rectangles of a capture its comparison ignores: those of the
+    elements the scenario's `ignore` names, as the capture's own reply
+    recorded them (`reply-NNNN.json` beside `capture-NNNN.png`), for what
+    differs from machine to machine (a server's absolute paths). An element
+    that isn't in the capture, or isn't visible, ignores nothing."""
+    ids = {entry["id"] for entry in scenario.get("ignore", [])}
+    reply = capture_path.with_name(
+        capture_path.name.replace("capture-", "reply-").replace(".png", ".json")
+    )
+    if not ids or not reply.is_file():
+        return []
+    state = json.loads(reply.read_text()).get("state") or {}
+    rects = []
+    for node in (state.get("nodes") or {}).values():
+        rect = node.get("rect_pixels")
+        if node.get("id") in ids and node.get("visible") and rect:
+            rects.append(rect)
+    return rects
 
 
 def capture_paths(scenario, directory):
@@ -459,6 +497,7 @@ def run_scenario(name, scenario, run_directory, template, options):
                     directory / "compare" / capture,
                     tolerance.get("channel", visual_compare.DEFAULT_CHANNEL_TOLERANCE),
                     tolerance.get("pixels", visual_compare.DEFAULT_PIXEL_BUDGET),
+                    ignore=ignored_rects(scenario, path),
                 )
             )
             if entry["status"] == "mismatch" or (

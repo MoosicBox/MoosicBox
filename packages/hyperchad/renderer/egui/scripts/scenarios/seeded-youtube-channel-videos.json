@@ -1,0 +1,31 @@
+{
+  "description": "Seeded server: a YouTube channel's Videos tab (1280x900) in its own order and sorted Popular and Oldest with the sort chips, with Download all in this tab beside them",
+  "target": "app",
+  "server": "seeded",
+  "plan": {
+    "version": 1,
+    "phases": [
+      {"op": "resize", "logical_client": [1280, 900]},
+      {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
+      {"op": "click", "selector": {"id": "search-button"}},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "visible": true, "focused": true}},
+      {"op": "text", "text": "blender"},
+      {"op": "assert", "expect": {"selector": {"id": "search-input"}, "value": "blender"}},
+      {"op": "click", "selector": {"id": "search-tab-youtube"}},
+      {"op": "assert", "expect": {"selector": {"tag": "heading", "text": "Videos", "inside": {"id": "search-results-youtube"}}, "visible": true}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/channels?channelId=UCz75RVbH8q2jdBJ4SnwuZZQ&source=Youtube", "nth": 0}},
+      {"op": "assert", "expect": {"route": "/channels"}},
+      {"op": "assert", "expect": {"selector": {"id": "channel-content"}, "text_matches": "(?s).*Made with Blender.*"}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/channels?channelId=UCz75RVbH8q2jdBJ4SnwuZZQ&source=Youtube&tab=VIDEOS"}},
+      {"op": "assert", "expect": {"selector": {"id": "channel-content"}, "text_matches": "(?s).*Latest.*Popular.*Oldest.*"}},
+      {"op": "assert", "expect": {"selector": {"id": "channel-download-tab"}, "visible": true}},
+      {"op": "capture", "name": "videos"},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/channels?channelId=UCz75RVbH8q2jdBJ4SnwuZZQ&source=Youtube&tab=VIDEOS&sort=POPULAR"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/videos?videoId=aqz-KE-bpKQ&source=Youtube", "inside": {"id": "channel-content"}, "nth": 0}, "visible": true}},
+      {"op": "capture", "name": "popular"},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/channels?channelId=UCz75RVbH8q2jdBJ4SnwuZZQ&source=Youtube&tab=VIDEOS&sort=OLDEST"}},
+      {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/videos?videoId=YE7VzlLtp-4&source=Youtube", "inside": {"id": "channel-content"}, "nth": 0}, "visible": true}},
+      {"op": "capture", "name": "oldest"}
+    ]
+  }
+}
