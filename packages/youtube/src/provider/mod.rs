@@ -71,6 +71,60 @@ pub const DEFAULT_PAGE_SIZE: u32 = 50;
 /// Where `YouTube` keeps video thumbnails (`{base}/vi/{id}/{name}.jpg`).
 pub const DEFAULT_THUMBNAIL_URL: &str = "https://i.ytimg.com";
 
+/// How many channels' and playlists' artwork a provider remembers (see
+/// [`KnownArtwork`]) before it starts over.
+const MAX_KNOWN_ARTWORK: usize = 10_000;
+
+/// The artwork of the channels and playlists a provider has listed, found,
+/// or looked up, so serving it never looks the item up again.
+///
+/// It is bounded by [`MAX_KNOWN_ARTWORK`]: past it, it starts over (a
+/// forgotten item's artwork is looked up again).
+#[derive(Debug, Default)]
+struct KnownArtwork(Mutex<BTreeMap<(VideoArtworkKind, String), Vec<Thumbnail>>>);
+
+impl KnownArtwork {
+    /// Remembers that the `kind` item `id` has `thumbnails`.
+    fn remember(&self, kind: VideoArtworkKind, id: &Id, thumbnails: &[Thumbnail]) {
+        let Some(id) = youtube_id(id) else {
+            return;
+        };
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.len() >= MAX_KNOWN_ARTWORK && !known.contains_key(&(kind, id.to_string())) {
+            known.clear();
+        }
+        known.insert((kind, id.to_string()), thumbnails.to_vec());
+    }
+
+    /// The artwork of the `kind` item `id`, when it is remembered.
+    fn get(&self, kind: VideoArtworkKind, id: &Id) -> Option<Vec<Thumbnail>> {
+        let id = youtube_id(id)?;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(kind, id.to_string()))
+            .cloned()
+    }
+
+    /// Remembers the artwork of `channels`.
+    fn remember_channels<'a>(&self, channels: impl IntoIterator<Item = &'a Channel>) {
+        for channel in channels {
+            self.remember(VideoArtworkKind::Channel, &channel.id, &channel.thumbnails);
+        }
+    }
+
+    /// Remembers the artwork of `playlists`.
+    fn remember_playlists<'a>(&self, playlists: impl IntoIterator<Item = &'a VideoPlaylist>) {
+        for playlist in playlists {
+            self.remember(
+                VideoArtworkKind::VideoPlaylist,
+                &playlist.id,
+                &playlist.thumbnails,
+            );
+        }
+    }
+}
+
 /// The thumbnails `YouTube` keeps for every video, by name, with their
 /// sizes: only its 16:9 ones (the `hqdefault` and `sddefault` sizes are 4:3,
 /// with the picture letterboxed). `mqdefault` always exists; a video
@@ -236,6 +290,7 @@ impl YoutubeVideoApiBuilder {
                 thumbnail_url: self
                     .thumbnail_url
                     .unwrap_or_else(|| DEFAULT_THUMBNAIL_URL.to_string()),
+                known_artwork: KnownArtwork::default(),
             }),
         })
     }
@@ -254,6 +309,9 @@ pub(crate) struct Inner {
     periodic_sync: Mutex<Option<sync::PeriodicSync>>,
     /// Where video thumbnails are kept (see [`DEFAULT_THUMBNAIL_URL`]).
     thumbnail_url: String,
+    /// The artwork of the channels and playlists listed, found, or looked
+    /// up so far.
+    known_artwork: KnownArtwork,
 }
 
 /// `YouTube` as a `VideoApi` source (source `Youtube`). Cheap to clone:
@@ -642,7 +700,11 @@ impl VideoApi for YoutubeVideoApi {
             return Ok(None);
         };
         match self.inner.client.channel(id, ChannelTab::Home).await {
-            Ok(page) => Ok(Some(convert::channel(&page.channel))),
+            Ok(page) => {
+                let channel = convert::channel(&page.channel);
+                self.inner.known_artwork.remember_channels([&channel]);
+                Ok(Some(channel))
+            }
             Err(e) if is_not_found(&e) => Ok(None),
             Err(e) => Err(innertube_error(e)),
         }
@@ -653,7 +715,9 @@ impl VideoApi for YoutubeVideoApi {
         offset: Option<u32>,
         limit: Option<u32>,
     ) -> PagingResult<Channel, Error> {
-        library::channels(self, offset, limit).await
+        let channels = library::channels(self, offset, limit).await?;
+        self.inner.known_artwork.remember_channels(channels.items());
+        Ok(channels)
     }
 
     async fn add_channel(&self, channel_id: &Id) -> Result<(), Error> {
@@ -704,14 +768,18 @@ impl VideoApi for YoutubeVideoApi {
             return Ok(page_of(vec![], offset, limit));
         };
         let (offset, limit) = window(offset, limit);
-        Ok(self
+        let playlists = self
             .inner
             .client
             .channel_playlists_paged(id, offset, limit)
             .await
             .map_err(innertube_error)?
             .map(|playlist| convert::playlist(&playlist))
-            .map_err(innertube_error))
+            .map_err(innertube_error);
+        self.inner
+            .known_artwork
+            .remember_playlists(playlists.items());
+        Ok(playlists)
     }
 
     async fn video_playlist(&self, playlist_id: &Id) -> Result<Option<VideoPlaylist>, Error> {
@@ -719,7 +787,11 @@ impl VideoApi for YoutubeVideoApi {
             return Ok(None);
         };
         match self.inner.client.playlist(id).await {
-            Ok(page) => Ok(Some(convert::playlist(&page.playlist))),
+            Ok(page) => {
+                let playlist = convert::playlist(&page.playlist);
+                self.inner.known_artwork.remember_playlists([&playlist]);
+                Ok(Some(playlist))
+            }
             Err(e) if is_not_found(&e) => Ok(None),
             Err(e) => Err(innertube_error(e)),
         }
@@ -730,7 +802,11 @@ impl VideoApi for YoutubeVideoApi {
         offset: Option<u32>,
         limit: Option<u32>,
     ) -> PagingResult<VideoPlaylist, Error> {
-        library::video_playlists(self, offset, limit).await
+        let playlists = library::video_playlists(self, offset, limit).await?;
+        self.inner
+            .known_artwork
+            .remember_playlists(playlists.items());
+        Ok(playlists)
     }
 
     /// The signed-in account's photo, once the settings looked the account
@@ -746,8 +822,15 @@ impl VideoApi for YoutubeVideoApi {
     }
 
     /// A video's thumbnails are known from its id (see [`video_thumbnails`]);
-    /// a channel's avatar and a playlist's thumbnail are looked up.
+    /// a channel's avatar and a playlist's thumbnail are the ones this
+    /// provider has listed, found (searches), or looked up already, or
+    /// looked up.
     async fn artwork(&self, kind: VideoArtworkKind, id: &Id) -> Result<Vec<Thumbnail>, Error> {
+        if kind != VideoArtworkKind::Video
+            && let Some(thumbnails) = self.inner.known_artwork.get(kind, id)
+        {
+            return Ok(thumbnails);
+        }
         match kind {
             VideoArtworkKind::Video => Ok(youtube_id(id)
                 .filter(|id| is_video_id(id))
@@ -924,10 +1007,14 @@ impl VideoApi for YoutubeVideoApi {
                     ApiGlobalSearchResult::Video(convert::video(&video).into())
                 }
                 SearchItem::Channel(channel) => {
-                    ApiGlobalSearchResult::Channel(convert::channel(&channel).into())
+                    let channel = convert::channel(&channel);
+                    self.inner.known_artwork.remember_channels([&channel]);
+                    ApiGlobalSearchResult::Channel(channel.into())
                 }
                 SearchItem::Playlist(playlist) => {
-                    ApiGlobalSearchResult::VideoPlaylist(convert::playlist(&playlist).into())
+                    let playlist = convert::playlist(&playlist);
+                    self.inner.known_artwork.remember_playlists([&playlist]);
+                    ApiGlobalSearchResult::VideoPlaylist(playlist.into())
                 }
             })
             .collect::<Vec<_>>();

@@ -917,30 +917,38 @@ async fn a_videos_thumbnails_are_known_from_its_id_and_the_rest_are_looked_up() 
     }
     assert_eq!(setup.innertube.calls(), Vec::<String>::new());
 
-    // A channel's avatar and a playlist's thumbnail come from their pages.
+    // A channel's avatar and a playlist's thumbnail are looked up once:
+    // afterwards the provider remembers them.
+    for (kind, id, call) in [
+        (
+            VideoArtworkKind::Channel,
+            CHANNEL,
+            format!("browse:{CHANNEL}"),
+        ),
+        (
+            VideoArtworkKind::VideoPlaylist,
+            PLAYLIST,
+            format!("browse:VL{PLAYLIST}"),
+        ),
+    ] {
+        setup.innertube.clear();
+        let thumbnails = api.artwork(kind, &sid(id)).await.unwrap();
+        assert!(!thumbnails.is_empty(), "{kind}");
+        assert_eq!(setup.innertube.calls(), [call], "{kind}");
+        setup.innertube.clear();
+        assert_eq!(api.artwork(kind, &sid(id)).await.unwrap(), thumbnails);
+        assert_eq!(setup.innertube.calls(), Vec::<String>::new(), "{kind}");
+    }
     let channel = api.channel(&sid(CHANNEL)).await.unwrap().unwrap();
-    let playlist = api.video_playlist(&sid(PLAYLIST)).await.unwrap().unwrap();
-    setup.innertube.clear();
     assert_eq!(
         api.artwork(VideoArtworkKind::Channel, &sid(CHANNEL))
             .await
             .unwrap(),
         channel.thumbnails
     );
-    assert!(!channel.thumbnails.is_empty());
-    assert_eq!(
-        api.artwork(VideoArtworkKind::VideoPlaylist, &sid(PLAYLIST))
-            .await
-            .unwrap(),
-        playlist.thumbnails
-    );
-    assert!(!playlist.thumbnails.is_empty());
-    assert_eq!(
-        setup.innertube.calls(),
-        [format!("browse:{CHANNEL}"), format!("browse:VL{PLAYLIST}")]
-    );
 
     // A lookup's failure is the artwork's.
+    let setup = Setup::new().await;
     setup
         .innertube
         .failing
@@ -948,9 +956,45 @@ async fn a_videos_thumbnails_are_known_from_its_id_and_the_rest_are_looked_up() 
         .unwrap()
         .insert("browse".into(), 500);
     assert!(matches!(
-        api.artwork(VideoArtworkKind::Channel, &sid(CHANNEL)).await,
+        setup
+            .api
+            .artwork(VideoArtworkKind::Channel, &sid(CHANNEL))
+            .await,
         Err(Error::Other(_))
     ));
+}
+
+#[test_log::test(switchy_async::test)]
+async fn the_artwork_of_search_results_needs_no_lookup() {
+    use moosicbox_video_models::VideoArtworkKind;
+
+    let setup = Setup::new().await;
+    let results = setup
+        .api
+        .search("blender open movie", None, None)
+        .await
+        .unwrap();
+    let mut found = 0;
+    setup.innertube.clear();
+    for result in &results.results {
+        let (kind, id, thumbnails) = match result {
+            ApiGlobalSearchResult::Channel(channel) => (
+                VideoArtworkKind::Channel,
+                &channel.channel_id,
+                &channel.thumbnails,
+            ),
+            ApiGlobalSearchResult::VideoPlaylist(playlist) => (
+                VideoArtworkKind::VideoPlaylist,
+                &playlist.playlist_id,
+                &playlist.thumbnails,
+            ),
+            _ => continue,
+        };
+        found += 1;
+        assert_eq!(&setup.api.artwork(kind, id).await.unwrap(), thumbnails);
+    }
+    assert!(found > 0, "the search finds channels or playlists");
+    assert_eq!(setup.innertube.calls(), Vec::<String>::new());
 }
 
 #[test_log::test]
