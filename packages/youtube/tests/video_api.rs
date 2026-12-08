@@ -496,6 +496,15 @@ async fn a_channels_page_is_its_tabs_sorts_shelves_search_and_about() {
     assert_eq!(setup.innertube.calls(), [format!("browse:{CHANNEL}")]);
     assert_eq!(shelves[0].title, None);
     assert_eq!(video_ids(&shelves[0].items), ["pvUy69I_Xuk"]);
+    // The featured video comes without thumbnails; they're known by its id
+    let featured = shelves[0].items[0].as_video().unwrap();
+    assert_eq!(
+        featured.thumbnails,
+        moosicbox_youtube::provider::video_thumbnails(
+            moosicbox_youtube::provider::DEFAULT_THUMBNAIL_URL,
+            "pvUy69I_Xuk"
+        )
+    );
     let channels = shelves
         .iter()
         .find(|shelf| shelf.title.as_deref() == Some("Official Blender Channels"))

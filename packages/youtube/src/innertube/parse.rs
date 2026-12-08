@@ -1445,9 +1445,8 @@ fn channel_response(
     let mut home_shelves = vec![];
     if let Some(selected) = selected_tab(response) {
         let params = str_at(selected, &["endpoint", "browseEndpoint", "params"]);
-        let wanted = expected.is_none_or(|expected| {
-            params.is_some_and(|params| same_params(params, expected))
-        });
+        let wanted = expected
+            .is_none_or(|expected| params.is_some_and(|params| same_params(params, expected)));
         if let (true, Some(content)) = (wanted, selected.get("content")) {
             collect_item(content, &mut out);
             sorts = sort_chips(content);

@@ -640,7 +640,14 @@ impl YoutubeVideoApi {
     fn channel_item(&self, item: &SearchItem) -> ChannelItem {
         match item {
             SearchItem::Video(video) => {
-                let video = convert::video(video);
+                let mut video = convert::video(video);
+                // A channel's featured video comes without its thumbnails,
+                // which every video has by its id
+                if video.thumbnails.is_empty()
+                    && let Some(id) = youtube_id(&video.id).filter(|id| is_video_id(id))
+                {
+                    video.thumbnails = video_thumbnails(&self.inner.thumbnail_url, id);
+                }
                 self.inner.known_videos.remember([&video]);
                 ChannelItem::Video(video)
             }
