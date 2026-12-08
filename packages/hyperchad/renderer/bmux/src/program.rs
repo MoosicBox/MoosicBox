@@ -510,12 +510,13 @@ impl BmuxProgram {
         };
         let graphics = GraphicsStore::new(shared.config.graphics);
         Self {
+            // Before `shared` moves in
+            actions: ActionEngine::new(0, action_limits(&shared.config)),
             shared,
             state: ViewState::new(),
             controls: Controls::new(),
             performance: PerformanceSnapshot::default(),
             graphics,
-            actions: ActionEngine::new(0, ActionLimits::default()),
             options,
             candidate_owner: Arc::new(()),
             candidate_serial: 0,
@@ -2761,6 +2762,33 @@ impl BmuxProgram {
         value: Option<String>,
         geometry: Option<&LayoutTree>,
     ) -> Result<(), Error> {
+        // An action on a document too big or too deep to index is refused,
+        // but only that action: a refused dispatch commits nothing, and the
+        // renderer keeps running, as a browser keeps a page running when one
+        // of its handlers fails. Oversized input is still an error.
+        match self.try_dispatch(key, kind, value, geometry) {
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<crate::actions::ActionError>(),
+                    Some(crate::actions::ActionError::Limit(
+                        "document nodes/depth" | "document children" | "node key"
+                    ))
+                ) =>
+            {
+                log::warn!("bmux: an action on {key} was refused: {error}");
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn try_dispatch(
+        &mut self,
+        key: &str,
+        kind: EventKind,
+        value: Option<String>,
+        geometry: Option<&LayoutTree>,
+    ) -> Result<(), Error> {
         log_action_dispatch(key, &kind);
         // Presented paths are valid only for the exact document generation.
         // Lifecycle geometry is freshly built from the current document.
@@ -3814,7 +3842,8 @@ impl BmuxProgram {
         self.loaded_routes.clear();
         self.revealed_routes.reset_document();
         self.controls = Controls::new();
-        self.actions = ActionEngine::new(self.state.generation(), ActionLimits::default());
+        self.actions =
+            ActionEngine::new(self.state.generation(), action_limits(&self.shared.config));
         self.hover = None;
         self.pressed = None;
         self.key_chord.clear();
@@ -5378,6 +5407,17 @@ fn visit(root: &Container, path: &mut Vec<usize>, callback: &mut impl FnMut(&Con
         path.push(index);
         visit(child, path, callback);
         path.pop();
+    }
+}
+
+/// The action engine's limits for documents `config` admits: every document
+/// the renderer shows, the engine can index, so its actions can run.
+fn action_limits(config: &BmuxConfig) -> ActionLimits {
+    let defaults = ActionLimits::default();
+    ActionLimits {
+        max_nodes: defaults.max_nodes.max(config.max_nodes),
+        max_depth: defaults.max_depth.max(config.max_depth),
+        ..defaults
     }
 }
 
@@ -7302,6 +7342,41 @@ mod runtime_regressions {
         crate::actions::NAMED_WORK_COUNTS.with(|counts| assert_eq!(counts.get(), (1, 1)));
         let oversized = "x".repeat(ActionLimits::default().max_value_bytes + 1);
         assert!(program.emit_named("play-track", Some(&oversized)).is_err());
+    }
+
+    #[test]
+    fn documents_deeper_than_the_default_action_limit_still_run_actions() {
+        // Laying out a document this deep recurses past a test thread's stack
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                // The renderer admits documents up to its configured depth; the action
+                // engine must index all of them, or applying one fails
+                let mut program = program();
+                let depth = ActionLimits::default().max_depth + 4;
+                assert!(depth < program.shared.config.max_depth);
+                let mut root = Container {
+                    str_id: Some("leaf".into()),
+                    actions: vec![hyperchad_actions::Action {
+                        trigger: hyperchad_actions::ActionTrigger::Event("play-track".into()),
+                        effect: hyperchad_actions::ActionType::NoOp.into(),
+                    }],
+                    ..Default::default()
+                };
+                for _ in 0..depth {
+                    root = Container {
+                        children: vec![root],
+                        ..Default::default()
+                    };
+                }
+                program.apply_view(View::from(root), None).unwrap();
+                program.prepare().unwrap();
+
+                program.emit_named("play-track", Some("payload")).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
