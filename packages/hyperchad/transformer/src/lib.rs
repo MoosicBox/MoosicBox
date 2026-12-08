@@ -2149,14 +2149,18 @@ pub struct TextDecoration {
 }
 
 /// Flexbox sizing configuration with grow, shrink, and basis values.
+///
+/// The default is the `flex: 1` shorthand (`1 1 0%`); [`Flex::initial`] is
+/// what an item has before any is set (`0 1 auto`), which setting just one of
+/// `flex-grow`, `flex-shrink` or `flex-basis` starts from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Flex {
     /// Flex grow factor.
     pub grow: Number,
     /// Flex shrink factor.
     pub shrink: Number,
-    /// Flex basis size.
-    pub basis: Number,
+    /// Flex basis size; `None` is `auto`, the item's own size.
+    pub basis: Option<Number>,
 }
 
 impl Default for Flex {
@@ -2164,7 +2168,19 @@ impl Default for Flex {
         Self {
             grow: Number::Integer(1),
             shrink: Number::Integer(1),
-            basis: Number::IntegerPercent(0),
+            basis: Some(Number::IntegerPercent(0)),
+        }
+    }
+}
+
+impl Flex {
+    /// An item's flex before any is set: `0 1 auto`.
+    #[must_use]
+    pub const fn initial() -> Self {
+        Self {
+            grow: Number::Integer(0),
+            shrink: Number::Integer(1),
+            basis: None,
         }
     }
 }
@@ -5132,7 +5148,7 @@ impl Container {
         if let Some(flex) = &self.flex {
             attrs.add("sx-flex-grow", &flex.grow);
             attrs.add("sx-flex-shrink", &flex.shrink);
-            attrs.add("sx-flex-basis", &flex.basis);
+            attrs.add_opt("sx-flex-basis", flex.basis.as_ref());
         }
 
         attrs.add_opt("sx-col-gap", self.column_gap.as_ref());

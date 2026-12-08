@@ -625,10 +625,10 @@ pub fn element_style_to_html(
             b"flex-shrink",
             number_to_html_string(&flex.shrink, false).as_bytes()
         );
-        write_css_attr!(
-            b"flex-basis",
-            number_to_html_string(&flex.basis, false).as_bytes()
-        );
+        // A basis is a length, like `width`; `auto` is CSS's initial one
+        if let Some(basis) = &flex.basis {
+            write_css_attr!(b"flex-basis", number_to_html_string(basis, true).as_bytes());
+        }
     }
 
     if let Some(opacity) = &container.opacity {
@@ -2539,7 +2539,7 @@ mod tests {
             flex: Some(Flex {
                 grow: Number::Integer(1),
                 shrink: Number::Integer(0),
-                basis: Number::RealPercent(50.0),
+                basis: Some(Number::RealPercent(50.0)),
             }),
             ..Default::default()
         };

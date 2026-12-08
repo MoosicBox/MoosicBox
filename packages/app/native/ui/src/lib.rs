@@ -1314,7 +1314,7 @@ pub fn footer(state: &State) -> Containers {
 #[must_use]
 pub fn main(slot: &Containers) -> Containers {
     container! {
-        main .main-content overflow-y=auto flex-grow=1 {
+        main .main-content overflow-y=auto flex=1 {
             (slot)
         }
     }

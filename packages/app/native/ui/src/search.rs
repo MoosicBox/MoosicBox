@@ -69,11 +69,11 @@ pub fn search(_state: &State, api_sources: &[ApiSource], searched: bool, open: b
                         gap=5
                         padding=10
                     {
-                        div flex-grow=1 {
+                        div flex=1 {
                             input
                                 #search-input
                                 type=text
-                                flex-grow=1
+                                flex=1
                                 name="query"
                                 placeholder="Search..."
                                 hx-post="/search"
@@ -170,7 +170,7 @@ pub fn search_results(
     let selected = selected.or_else(|| api_sources.first());
 
     container! {
-        div #search-results width=100% flex-grow=1 gap=10 overflow-y=auto {
+        div #search-results width=100% flex=1 gap=10 overflow-y=auto {
             div {
                 div direction=row gap=10 {
                     @for source in api_sources {

@@ -817,7 +817,7 @@ mod tests {
             flex: random.chance(15).then_some(hyperchad_transformer::Flex {
                 grow: Number::Integer(1),
                 shrink: Number::Integer(1),
-                basis: Number::IntegerPercent(0),
+                basis: Some(Number::IntegerPercent(0)),
             }),
             hidden: random.chance(5).then_some(true),
             children: (0..random.below(6))

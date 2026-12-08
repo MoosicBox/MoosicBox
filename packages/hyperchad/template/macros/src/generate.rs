@@ -2544,11 +2544,13 @@ impl Generator {
             }
 
             if flex_grow.is_some() || flex_shrink.is_some() || flex_basis.is_some() {
+                // What isn't set keeps its initial value (`0 1 auto`), as
+                // in CSS: `flex-shrink=0` alone doesn't make an item grow.
                 let grow_tokens = if let Some((_, AttributeType::Normal { value, .. })) = flex_grow
                 {
                     Self::markup_to_number_tokens(value.clone())
                 } else {
-                    quote! { hyperchad_transformer::Number::Integer(1) }
+                    quote! { hyperchad_transformer::Number::Integer(0) }
                 };
 
                 let shrink_tokens =
@@ -2560,9 +2562,10 @@ impl Generator {
 
                 let basis_tokens =
                     if let Some((_, AttributeType::Normal { value, .. })) = flex_basis {
-                        Self::markup_to_number_tokens(value.clone())
+                        let basis = Self::markup_to_number_tokens(value.clone());
+                        quote! { Some(#basis) }
                     } else {
-                        quote! { hyperchad_transformer::Number::IntegerPercent(0) }
+                        quote! { None }
                     };
 
                 field_assignments.insert(
@@ -4933,12 +4936,14 @@ impl Generator {
                                     quote! { hyperchad_transformer::parse::parse_number(#shrink_str).unwrap_or_default() }
                                 };
 
-                                let basis_tokens = if let Ok(num) = basis_str.parse::<f32>() {
-                                    quote! { hyperchad_transformer::Number::Real(#num) }
+                                let basis_tokens = if basis_str == "auto" {
+                                    quote! { None }
+                                } else if let Ok(num) = basis_str.parse::<f32>() {
+                                    quote! { Some(hyperchad_transformer::Number::Real(#num)) }
                                 } else if let Ok(num) = basis_str.parse::<i64>() {
-                                    quote! { hyperchad_transformer::Number::Integer(#num) }
+                                    quote! { Some(hyperchad_transformer::Number::Integer(#num)) }
                                 } else {
-                                    quote! { hyperchad_transformer::parse::parse_number(#basis_str).unwrap_or_default() }
+                                    quote! { Some(hyperchad_transformer::parse::parse_number(#basis_str).unwrap_or_default()) }
                                 };
 
                                 quote! { hyperchad_transformer::Flex {

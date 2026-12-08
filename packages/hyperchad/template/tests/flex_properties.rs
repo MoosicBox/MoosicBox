@@ -97,3 +97,49 @@ fn test_multiple_flex_containers() {
         "Should contain third item"
     );
 }
+
+#[test]
+fn test_unset_individual_flex_properties_keep_their_initial_values() {
+    use hyperchad_transformer::{Flex, Number};
+
+    // Like CSS: an item that only won't shrink doesn't start growing, and
+    // its basis stays `auto` (its own size).
+    let containers = container! { div flex-shrink=0 {} };
+    assert_eq!(
+        containers[0].flex,
+        Some(Flex {
+            grow: Number::Integer(0),
+            shrink: Number::Integer(0),
+            basis: None,
+        })
+    );
+
+    let containers = container! { div flex-grow=1 {} };
+    assert_eq!(
+        containers[0].flex,
+        Some(Flex {
+            grow: Number::Integer(1),
+            shrink: Number::Integer(1),
+            basis: None,
+        })
+    );
+}
+
+#[test]
+fn test_flex_shorthand_auto_basis_is_auto() {
+    let containers = container! { div flex="1 0 auto" {} };
+    assert_eq!(
+        containers[0]
+            .flex
+            .as_ref()
+            .and_then(|flex| flex.basis.clone()),
+        None
+    );
+
+    // A one-value shorthand is still `flex: 1` (`1 1 0%`)
+    let containers = container! { div flex=1 {} };
+    assert_eq!(
+        containers[0].flex,
+        Some(hyperchad_transformer::Flex::default())
+    );
+}

@@ -568,7 +568,9 @@ impl<'a> Budget<'a> {
             O::Flex(x) => {
                 self.push(Item::Number(&x.grow), depth)?;
                 self.push(Item::Number(&x.shrink), depth)?;
-                self.push(Item::Number(&x.basis), depth)?;
+                if let Some(basis) = &x.basis {
+                    self.push(Item::Number(basis), depth)?;
+                }
             }
             O::GridCellSize(x)
             | O::Width(x)
@@ -632,7 +634,10 @@ impl<'a> Budget<'a> {
             self.decoration(decoration, next)?;
         }
         if let Some(flex) = &node.flex {
-            for number in [&flex.grow, &flex.shrink, &flex.basis] {
+            for number in [Some(&flex.grow), Some(&flex.shrink), flex.basis.as_ref()]
+                .into_iter()
+                .flatten()
+            {
                 self.push(Item::Number(number), next)?;
             }
         }

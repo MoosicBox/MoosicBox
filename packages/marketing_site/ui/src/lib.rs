@@ -107,7 +107,7 @@ pub fn header() -> Containers {
 #[must_use]
 pub fn main(slot: &Containers) -> Containers {
     container! {
-        main flex-grow=1 min-height=0 {
+        main flex=1 min-height=0 {
             (slot)
         }
     }
@@ -157,7 +157,7 @@ pub fn home() -> Containers {
                 padding-x=50
                 gap=calc(min(100, 5%))
             {
-                div flex-grow=2 {
+                div flex=2 {
                     h1
                         #splashscreen-motto
                         font-size=50
@@ -174,7 +174,7 @@ pub fn home() -> Containers {
                     direction=row
                     position=relative
                     height=100%
-                    flex-grow=3
+                    flex=3
                 {
                     div
                         margin-left=calc(10% - (100% / 30))

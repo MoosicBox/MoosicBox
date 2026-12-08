@@ -487,7 +487,13 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
                         write_css_attr_important(
                             f,
                             b"flex-basis",
-                            number_to_html_string(&x.basis, false).as_bytes(),
+                            x.basis
+                                .as_ref()
+                                .map_or_else(
+                                    || "auto".to_owned(),
+                                    |basis| number_to_html_string(basis, true),
+                                )
+                                .as_bytes(),
                         )?;
                     }
                     OverrideItem::Cursor(x) => {
@@ -2006,7 +2012,7 @@ mod tests {
                     OverrideItem::Flex(Flex {
                         grow: Number::Integer(2),
                         shrink: Number::Integer(1),
-                        basis: Number::IntegerPercent(50),
+                        basis: Some(Number::IntegerPercent(50)),
                     }),
                     OverrideItem::BorderTop((
                         Color {

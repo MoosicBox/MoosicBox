@@ -2652,10 +2652,13 @@ macro_rules! flex_on_axis {
                             |flex| (
                                 factor(&flex.grow),
                                 factor(&flex.shrink),
-                                // The basis is a border-box size, like `width`.
-                                (flex.basis.calc(container_size, view_width, view_height)
-                                    - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default())
-                                .max(0.0),
+                                // The basis is a border-box size, like `width`;
+                                // `auto` is the main size, else the content size.
+                                flex.basis.as_ref().map_or(current, |basis| {
+                                    (basis.calc(container_size, view_width, view_height)
+                                        - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default())
+                                    .max(0.0)
+                                }),
                             ),
                         );
                         // The automatic minimum size (css-flexbox-1 §4.5): none

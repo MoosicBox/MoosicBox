@@ -184,7 +184,7 @@ impl Arbitrary for Flex {
     type Strategy = BoxedStrategy<Self>;
 
     fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
-        (any::<Number>(), any::<Number>(), any::<Number>())
+        (any::<Number>(), any::<Number>(), any::<Option<Number>>())
             .prop_map(|(grow, shrink, basis)| Self {
                 grow,
                 shrink,

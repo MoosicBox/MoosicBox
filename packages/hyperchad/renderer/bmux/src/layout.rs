@@ -2270,10 +2270,13 @@ impl<M: LeafMeasure> Engine<'_, M> {
                 maximums[index] = max.saturating_add(decoration).min(MAX_EXTENT);
                 if let Some(flex) = &child.source.flex {
                     flexible = true;
-                    heights[index] = self
-                        .dimension(Some(&flex.basis), available.height, false, &child.key)?
-                        .unwrap_or(0)
-                        + decoration;
+                    // An `auto` basis keeps the item's own height
+                    if let Some(basis) = &flex.basis {
+                        heights[index] = self
+                            .dimension(Some(basis), available.height, false, &child.key)?
+                            .unwrap_or(0)
+                            + decoration;
+                    }
                     grow[index] = f64::from(flex.grow.calc(1.0, 1.0, 1.0)).max(0.0);
                     shrink[index] = f64::from(flex.shrink.calc(1.0, 1.0, 1.0)).max(0.0)
                         * allocation_float(heights[index]);
@@ -2350,11 +2353,14 @@ impl<M: LeafMeasure> Engine<'_, M> {
                 mins.push(min + decoration + margin);
                 maxs.push(max.saturating_add(decoration + margin).min(MAX_EXTENT));
                 if let Some(flex) = &source.flex {
-                    widths[index] = self
-                        .dimension(Some(&flex.basis), available.width, true, &child_key)?
-                        .unwrap_or(0)
-                        + decoration
-                        + margin;
+                    // An `auto` basis keeps the item's own width
+                    if let Some(basis) = &flex.basis {
+                        widths[index] = self
+                            .dimension(Some(basis), available.width, true, &child_key)?
+                            .unwrap_or(0)
+                            + decoration
+                            + margin;
+                    }
                     grow.push(f64::from(flex.grow.calc(1.0, 1.0, 1.0)).max(0.0));
                     shrink.push(
                         f64::from(flex.shrink.calc(1.0, 1.0, 1.0)).max(0.0)

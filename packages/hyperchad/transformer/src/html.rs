@@ -662,7 +662,7 @@ fn parse_flex(value: &str) -> Result<Flex, ParseAttrError> {
         (Some(grow), Some(shrink), Some(basis), None) => Flex {
             grow,
             shrink,
-            basis,
+            basis: Some(basis),
         },
         _ => {
             return Err(ParseAttrError::InvalidValue(value.to_string()));
@@ -1264,7 +1264,7 @@ fn parse_element(
         } else {
             flex = Some(Flex {
                 grow,
-                ..Flex::default()
+                ..Flex::initial()
             });
         }
     }
@@ -1280,7 +1280,7 @@ fn parse_element(
         } else {
             flex = Some(Flex {
                 shrink,
-                ..Flex::default()
+                ..Flex::initial()
             });
         }
     }
@@ -1292,11 +1292,11 @@ fn parse_element(
         |_| core::iter::empty(),
     )? {
         if let Some(flex) = &mut flex {
-            flex.basis = basis;
+            flex.basis = Some(basis);
         } else {
             flex = Some(Flex {
-                basis,
-                ..Flex::default()
+                basis: Some(basis),
+                ..Flex::initial()
             });
         }
     }
@@ -2449,7 +2449,7 @@ Line 3</textarea>"#;
             Some(Flex {
                 grow: Number::Integer(2),
                 shrink: Number::Integer(1),
-                basis: Number::IntegerPercent(0),
+                basis: Some(Number::IntegerPercent(0)),
             })
         );
     }
@@ -2465,7 +2465,7 @@ Line 3</textarea>"#;
             Some(Flex {
                 grow: Number::Integer(2),
                 shrink: Number::Integer(3),
-                basis: Number::IntegerPercent(0),
+                basis: Some(Number::IntegerPercent(0)),
             })
         );
     }
@@ -2481,7 +2481,7 @@ Line 3</textarea>"#;
             Some(Flex {
                 grow: Number::Integer(1),
                 shrink: Number::Integer(2),
-                basis: Number::Integer(100),
+                basis: Some(Number::Integer(100)),
             })
         );
     }
