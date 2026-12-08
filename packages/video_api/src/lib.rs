@@ -642,18 +642,16 @@ impl<T: VideoApi> VideoApi for CachedVideoApi<T> {
     /// related videos are remembered like a listing's.
     async fn video_page(&self, video_id: &Id) -> Result<Option<VideoPage>, Error> {
         let page = self.inner.video_page(video_id).await?;
-        let mut cache = self.videos.write().await;
-        match &page {
-            Some(page) => {
-                cache.insert(video_id.clone(), Some(page.video.clone()));
-                for related in &page.related {
-                    cache
-                        .entry(related.id.clone())
-                        .or_insert_with(|| Some(related.clone()));
-                }
-            }
-            None => {
-                cache.insert(video_id.clone(), None);
+        {
+            let mut cache = self.videos.write().await;
+            cache.insert(
+                video_id.clone(),
+                page.as_ref().map(|page| page.video.clone()),
+            );
+            for related in page.iter().flat_map(|page| &page.related) {
+                cache
+                    .entry(related.id.clone())
+                    .or_insert_with(|| Some(related.clone()));
             }
         }
         Ok(page)

@@ -35,10 +35,12 @@ pub fn video(video: &YtVideo) -> Video {
     video_at(video, now())
 }
 
-/// A video from a list. Lists only word the publish time relatively ("3
-/// weeks ago"), so [`Video::published_at`] is the approximate date that is
-/// counting from `now`, and [`Video::published_text`] keeps the words;
-/// [`video_details`] and [`watch_video`] have the exact date.
+/// A video from a list, its publish date approximate counting from `now`.
+///
+/// Lists only word the publish time relatively ("3 weeks ago"), so
+/// [`Video::published_at`] is the date that works out to, and
+/// [`Video::published_text`] keeps the words; [`video_details`] and
+/// [`watch_video`] have the exact date.
 #[must_use]
 pub fn video_at(video: &YtVideo, now: NaiveDateTime) -> Video {
     #[allow(clippy::cast_precision_loss)]
@@ -98,10 +100,12 @@ pub fn watch_video(page: &WatchPage) -> Video {
 }
 
 /// A video's page from its watch page and, when it could be had, its
-/// `player` metadata: the watch page's chapters, likes, channel (with its
-/// avatar and subscribers), and related videos, and the metadata's
-/// duration, thumbnails, exact view count and publish time, tags, and
-/// category (which a watch page lacks).
+/// `player` metadata.
+///
+/// The watch page has the chapters, likes, channel (with its avatar and
+/// subscribers), and related videos; the metadata the duration, thumbnails,
+/// exact view count and publish time, tags, and category, which a watch page
+/// lacks.
 #[must_use]
 pub fn video_page(page: &WatchPage, details: Option<&VideoDetails>) -> VideoPage {
     let watched = watch_video(page);

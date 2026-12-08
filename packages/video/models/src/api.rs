@@ -17,6 +17,9 @@ use crate::{
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+// Flags as sources report them and the wire sends them: `isLive` (also a
+// library column) predates the rest, and a source sets each on its own.
+#[allow(clippy::struct_excessive_bools)]
 pub struct ApiVideo {
     /// The video's id in [`ApiVideo::api_source`].
     pub video_id: Id,

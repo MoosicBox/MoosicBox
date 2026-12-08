@@ -460,6 +460,9 @@ pub fn chapter_at(chapters: &[Chapter], position: f64) -> Option<&Chapter> {
 /// to the catalog entry.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+// Flags as sources report them and the wire sends them: `isLive` (also a
+// library column) predates the rest, and a source sets each on its own.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Video {
     /// The video's id in [`Video::api_source`].
     pub id: Id,

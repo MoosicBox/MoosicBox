@@ -141,7 +141,7 @@ pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// How long a list's cursor is kept by default: long enough to scroll
 /// through it, short enough that a list asked for again later is fresh.
-pub const DEFAULT_CURSOR_TTL: Duration = Duration::from_secs(10 * 60);
+pub const DEFAULT_CURSOR_TTL: Duration = Duration::from_mins(10);
 
 /// How many lists' cursors are kept by default.
 pub const DEFAULT_MAX_CURSORS: usize = 256;
@@ -221,10 +221,16 @@ impl CursorCache {
     /// The unexpired list `key` of `T`s.
     fn get<T: Send + 'static>(&self, key: &CursorKey) -> Option<CachedList<T>> {
         let now = (self.clock)();
-        let mut entries = self.entries();
-        entries.retain(|_, entry| entry.expires_at > now);
-        let entry = entries.get(&(key.clone(), std::any::type_name::<T>()))?;
-        let list = Arc::clone(&entry.list).downcast::<CachedList<T>>().ok()?;
+        let list = {
+            let mut entries = self.entries();
+            entries.retain(|_, entry| entry.expires_at > now);
+            Arc::clone(
+                &entries
+                    .get(&(key.clone(), std::any::type_name::<T>()))?
+                    .list,
+            )
+        };
+        let list = list.downcast::<CachedList<T>>().ok()?;
         Some((list.0.clone(), list.1.clone()))
     }
 
@@ -256,9 +262,10 @@ impl CursorCache {
     }
 }
 
-/// The `offset`/`limit` window of the list `key`, continuing from its cached
-/// cursor when `cache` has one. Otherwise `first` fetches the list's first
-/// page and says how its next pages are fetched, and that is cached.
+/// The `offset`/`limit` window of the list `key`, from its cached cursor.
+///
+/// Without one in `cache`, `first` fetches the list's first page and says
+/// how its next pages are fetched, and that is cached.
 ///
 /// # Errors
 ///

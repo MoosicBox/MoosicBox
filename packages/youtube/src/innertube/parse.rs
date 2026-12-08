@@ -197,10 +197,12 @@ pub fn parse_date_text(text: &str) -> Option<NaiveDateTime> {
         .and_hms_opt(0, 0, 0)
 }
 
-/// Parses a publish time `YouTube` words relative to now (`3 weeks ago`,
-/// `Streamed 12 days ago`, `Premiered 2 hours ago`, the TV client's `13y
-/// ago`) into the approximate date it was, counting from `now`: a month is 30
-/// days and a year 365. `None` for anything else (`Scheduled for …`).
+/// Parses a publish time `YouTube` words relative to now into a date.
+///
+/// The words are `3 weeks ago`, `Streamed 12 days ago`, `Premiered 2 hours
+/// ago`, or the TV client's `13y ago`; the date is approximate, counting
+/// from `now` (a month is 30 days and a year 365). `None` for anything else
+/// (`Scheduled for …`).
 #[must_use]
 pub fn parse_relative_date(text: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
     let lower = text.trim().to_ascii_lowercase();
@@ -215,7 +217,6 @@ pub fn parse_relative_date(text: &str, now: NaiveDateTime) -> Option<NaiveDateTi
     let count = count.parse::<i64>().ok()?;
     let unit = unit.trim_end_matches('s');
     let seconds = match unit {
-        "" => return None,
         "second" | "sec" => 1,
         "minute" | "min" | "m" => 60,
         "hour" | "hr" | "h" => 3_600,
@@ -1396,32 +1397,7 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
         collect_item(secondary_results, &mut related);
     }
 
-    let playlist = at(results, &["playlist", "playlist"]).and_then(|panel| {
-        let id = str_at(panel, &["playlistId"])?.to_string();
-        let mut videos = Collected::default();
-        collect_items(array_at(panel, &["contents"]), &mut videos);
-        Some(PlaylistPanel {
-            playlist: YtPlaylist {
-                kind: playlist_kind(&id, None),
-                title: str_at(panel, &["title"])
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
-                owner: byline_channel(panel),
-                video_count: panel
-                    .get("totalVideos")
-                    .and_then(Value::as_u64)
-                    .and_then(|count| u32::try_from(count).ok()),
-                thumbnails: vec![],
-                description: None,
-                id,
-            },
-            videos: videos.into_videos().items,
-            current_index: panel
-                .get("currentIndex")
-                .and_then(Value::as_u64)
-                .and_then(|index| u32::try_from(index).ok()),
-        })
-    });
+    let playlist = at(results, &["playlist", "playlist"]).and_then(playlist_panel);
 
     let chapters = marker_chapters(response).unwrap_or_else(|| {
         video
@@ -1443,6 +1419,34 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
         video,
         related: related.into_videos(),
         playlist,
+    })
+}
+
+/// The playlist panel a watch page opened with a playlist has.
+fn playlist_panel(panel: &Value) -> Option<PlaylistPanel> {
+    let id = str_at(panel, &["playlistId"])?.to_string();
+    let mut videos = Collected::default();
+    collect_items(array_at(panel, &["contents"]), &mut videos);
+    Some(PlaylistPanel {
+        playlist: YtPlaylist {
+            kind: playlist_kind(&id, None),
+            title: str_at(panel, &["title"])
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            owner: byline_channel(panel),
+            video_count: panel
+                .get("totalVideos")
+                .and_then(Value::as_u64)
+                .and_then(|count| u32::try_from(count).ok()),
+            thumbnails: vec![],
+            description: None,
+            id,
+        },
+        videos: videos.into_videos().items,
+        current_index: panel
+            .get("currentIndex")
+            .and_then(Value::as_u64)
+            .and_then(|index| u32::try_from(index).ok()),
     })
 }
 

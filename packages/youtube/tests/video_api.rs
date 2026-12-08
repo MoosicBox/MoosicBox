@@ -80,7 +80,11 @@ async fn videos_come_from_the_player_endpoint() {
     // The player's metadata the catalog keeps
     assert_eq!(video.like_count, Some(13_345));
     assert_eq!(video.category.as_deref(), Some("Film & Animation"));
-    assert!(video.keywords.iter().any(|keyword| keyword == "blender"), "{:?}", video.keywords);
+    assert!(
+        video.keywords.iter().any(|keyword| keyword == "blender"),
+        "{:?}",
+        video.keywords
+    );
     assert_eq!(video.channel.as_ref().unwrap().id, sid(CHANNEL));
     assert_eq!(video.api_source, *API_SOURCE);
     assert_eq!(video.source, VideoSource::Api(API_SOURCE.clone()));
