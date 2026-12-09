@@ -124,6 +124,169 @@ pub struct RoutePolicy {
     /// How long a link with no route left keeps trying to get one back (the
     /// dialer redialing, the acceptor waiting for it) before it closes.
     pub reconnect_window: Duration,
+    /// How each route's throughput is measured and throttling detected
+    /// (both sides measure; the meter reads every route once an
+    /// [`Self::interval`]).
+    pub meter: MeterSettings,
+}
+
+/// How a link measures its routes and tells a throttled one (see
+/// [`PLATEAU_INTERVALS`](crate::link::PLATEAU_INTERVALS) for the method).
+///
+/// The defaults are the constants in [`crate::link`] each field names, tuned
+/// to catch a relay's rate limit within seconds without ever calling a
+/// congestion-controlled path throttled. The meter reads each route once
+/// every [`RoutePolicy::interval`], so a throttle is caught after about
+/// `interval * plateau_intervals` of load.
+///
+/// # Catching a throttle quickly
+///
+/// Integration tests that must see a throttled route switched away from
+/// within a couple of seconds shorten the interval and the plateau, and the
+/// hold so the route comes back soon after:
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use switchy_connect::{MeterSettings, RoutePolicy};
+///
+/// let policy = RoutePolicy {
+///     interval: Duration::from_millis(250),
+///     settle: Duration::from_millis(250),
+///     meter: MeterSettings {
+///         plateau_intervals: 3,
+///         throttle_hold: Duration::from_secs(5),
+///         ..MeterSettings::default()
+///     },
+///     ..RoutePolicy::default()
+/// };
+/// // Three readings 250ms apart: caught after about 750ms of load.
+/// assert_eq!(
+///     policy.meter.detection_window(policy.interval),
+///     Duration::from_millis(750)
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeterSettings {
+    /// Consecutive demand intervals whose rates must plateau
+    /// ([`PLATEAU_INTERVALS`](crate::link::PLATEAU_INTERVALS)); from 1 to
+    /// [`MAX_PLATEAU_INTERVALS`](crate::link::MAX_PLATEAU_INTERVALS).
+    pub plateau_intervals: usize,
+    /// How many consecutive intervals each rate the plateau compares spans
+    /// ([`PLATEAU_SPAN`](crate::link::PLATEAU_SPAN)); from 1 to
+    /// [`Self::plateau_intervals`].
+    pub plateau_span: usize,
+    /// How far (as a fraction of their mean) the plateau's span rates may
+    /// stray ([`PLATEAU_BAND`](crate::link::PLATEAU_BAND)).
+    pub plateau_band: f64,
+    /// How far above its lowest the round-trip time must have risen, as a
+    /// multiple ([`RTT_RISE`](crate::link::RTT_RISE)).
+    pub rtt_rise: f64,
+    /// How far above its lowest the round-trip time must have risen, at
+    /// least ([`MIN_QUEUE_DELAY`](crate::link::MIN_QUEUE_DELAY)).
+    pub min_queue_delay: Duration,
+    /// The least a route must carry, in bytes per second, for an interval
+    /// in which a writer stayed waiting to count as demand
+    /// ([`MIN_WAITING_RATE`](crate::link::MIN_WAITING_RATE)).
+    pub min_waiting_rate: u64,
+    /// How long a route stays throttled after it was last detected
+    /// ([`THROTTLE_HOLD`](crate::link::THROTTLE_HOLD)); it doubles each
+    /// time the same route is caught again. At most
+    /// [`THROTTLE_HOLD_LIMIT`](crate::link::THROTTLE_HOLD_LIMIT).
+    pub throttle_hold: Duration,
+    /// The longest a repeatedly throttled route's hold grows to
+    /// ([`MAX_THROTTLE_HOLD`](crate::link::MAX_THROTTLE_HOLD)); never less
+    /// than [`Self::throttle_hold`], and at most
+    /// [`THROTTLE_HOLD_LIMIT`](crate::link::THROTTLE_HOLD_LIMIT).
+    pub max_throttle_hold: Duration,
+}
+
+impl Default for MeterSettings {
+    fn default() -> Self {
+        use crate::link::{
+            MAX_THROTTLE_HOLD, MIN_QUEUE_DELAY, MIN_WAITING_RATE, PLATEAU_BAND, PLATEAU_INTERVALS,
+            PLATEAU_SPAN, RTT_RISE, THROTTLE_HOLD,
+        };
+        Self {
+            plateau_intervals: PLATEAU_INTERVALS,
+            plateau_span: PLATEAU_SPAN,
+            plateau_band: PLATEAU_BAND,
+            rtt_rise: RTT_RISE,
+            min_queue_delay: MIN_QUEUE_DELAY,
+            min_waiting_rate: MIN_WAITING_RATE,
+            throttle_hold: THROTTLE_HOLD,
+            max_throttle_hold: MAX_THROTTLE_HOLD,
+        }
+    }
+}
+
+impl MeterSettings {
+    /// These settings with every value in range: from one to
+    /// [`MAX_PLATEAU_INTERVALS`](crate::link::MAX_PLATEAU_INTERVALS) plateau
+    /// intervals, a span from one to the plateau's length, no negative (or
+    /// NaN) band or rise, and holds of at most
+    /// [`THROTTLE_HOLD_LIMIT`](crate::link::THROTTLE_HOLD_LIMIT), the maximum
+    /// no shorter than the hold. A link measures by its policy's settings
+    /// sanitized so.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        use crate::link::{MAX_PLATEAU_INTERVALS, THROTTLE_HOLD_LIMIT};
+        let plateau_intervals = self.plateau_intervals.clamp(1, MAX_PLATEAU_INTERVALS);
+        let throttle_hold = self.throttle_hold.min(THROTTLE_HOLD_LIMIT);
+        let non_negative = |value: f64| if value.is_nan() { 0.0 } else { value.max(0.0) };
+        Self {
+            plateau_intervals,
+            plateau_span: self.plateau_span.clamp(1, plateau_intervals),
+            plateau_band: non_negative(self.plateau_band),
+            rtt_rise: non_negative(self.rtt_rise),
+            throttle_hold,
+            max_throttle_hold: self
+                .max_throttle_hold
+                .min(THROTTLE_HOLD_LIMIT)
+                .max(throttle_hold),
+            ..self
+        }
+    }
+
+    /// About how long a route must be under load before a throttle on it is
+    /// caught, when the meter reads it every `interval`:
+    /// `interval * plateau_intervals` (sanitized).
+    #[must_use]
+    pub fn detection_window(&self, interval: Duration) -> Duration {
+        let intervals = u32::try_from(self.sanitized().plateau_intervals).unwrap_or(u32::MAX);
+        interval.saturating_mul(intervals)
+    }
+
+    /// Whether `rates` (one per interval, oldest first) are a plateau: there
+    /// are [`Self::plateau_intervals`] of them, and the rate over each
+    /// [`Self::plateau_span`] consecutive ones is within
+    /// [`Self::plateau_band`] of those span rates' mean.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Byte rates are far below 2^52 (exact in f64).
+    pub fn is_plateau(&self, rates: &[u64]) -> bool {
+        let settings = self.sanitized();
+        if rates.len() != settings.plateau_intervals {
+            return false;
+        }
+        let spans: Vec<f64> = rates
+            .windows(settings.plateau_span)
+            .map(|span| span.iter().sum::<u64>() as f64 / settings.plateau_span as f64)
+            .collect();
+        let mean = spans.iter().sum::<f64>() / spans.len() as f64;
+        mean > 0.0
+            && spans
+                .iter()
+                .all(|rate| (rate - mean).abs() <= mean * settings.plateau_band)
+    }
+
+    /// Whether a round trip of `rtt` on a route whose lowest was `min_rtt`
+    /// shows a queue: at least [`Self::rtt_rise`] times the lowest and
+    /// [`Self::min_queue_delay`] above it.
+    #[must_use]
+    pub fn is_queueing(&self, rtt: Duration, min_rtt: Duration) -> bool {
+        rtt.as_secs_f64() >= min_rtt.as_secs_f64() * self.rtt_rise
+            && rtt.saturating_sub(min_rtt) >= self.min_queue_delay
+    }
 }
 
 impl Default for RoutePolicy {
@@ -142,6 +305,7 @@ impl Default for RoutePolicy {
             interval: Duration::from_secs(1),
             drain: Some(Duration::from_secs(120)),
             reconnect_window: crate::link::RECONNECT_WINDOW,
+            meter: MeterSettings::default(),
         }
     }
 }

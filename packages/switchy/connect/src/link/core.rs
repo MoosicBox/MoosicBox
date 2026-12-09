@@ -612,7 +612,7 @@ impl LinkInner {
             draining: None,
             peer_drained: None,
             drained_sent: None,
-            meter: Meter::default(),
+            meter: Meter::new(self.policy.meter),
             info,
             paths,
             remote: (false, None),

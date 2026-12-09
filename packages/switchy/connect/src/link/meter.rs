@@ -51,6 +51,17 @@
 //! hold doubles each time the same route is caught again, up to
 //! [`MAX_THROTTLE_HOLD`], so the link does not keep returning to a relay that
 //! keeps throttling it.
+//!
+//! # Settings
+//!
+//! Each constant named above is the default of a [`MeterSettings`] field,
+//! and a link measures by its policy's
+//! [`RoutePolicy::meter`](crate::RoutePolicy::meter). A test that must
+//! catch a throttle within a second or two shortens
+//! [`RoutePolicy::interval`](crate::RoutePolicy::interval) (the meter reads
+//! every route once an interval) and the plateau
+//! ([`MeterSettings::plateau_intervals`]); a deployment can tighten or
+//! loosen the band and the round-trip rise.
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -61,6 +72,7 @@ use switchy_p2p::RouteInfo;
 
 use super::stream::Counters;
 use crate::observe::{ThrottleEvidence, ThrottleSource};
+use crate::policy::MeterSettings;
 
 /// Consecutive demand intervals whose rates must plateau. One flat interval
 /// happens by chance; four (four seconds at the default interval) is a
@@ -107,38 +119,44 @@ pub const THROTTLE_HOLD: Duration = Duration::from_secs(60);
 /// The longest a repeatedly throttled route's hold grows to.
 pub const MAX_THROTTLE_HOLD: Duration = Duration::from_mins(16);
 
-/// Whether `rates` (one per interval, oldest first) are a plateau: there are
-/// [`PLATEAU_INTERVALS`] of them, and the rate over each [`PLATEAU_SPAN`]
-/// consecutive ones is within [`PLATEAU_BAND`] of those span rates' mean.
+/// The most [`MeterSettings::plateau_intervals`] a meter judges a plateau
+/// over; larger settings are clamped to it.
+///
+/// A meter keeps that many rates and reads them all every interval, and a
+/// throttle has to be caught within that many intervals of load.
+pub const MAX_PLATEAU_INTERVALS: usize = 32;
+
+/// The longest [`MeterSettings::throttle_hold`] and
+/// [`MeterSettings::max_throttle_hold`]: a week.
+///
+/// Larger settings, up to [`Duration::MAX`] for "never go back", are clamped
+/// to it: far longer than a link is expected to outlive the relay it avoids,
+/// and far from overflowing a clock's instants.
+pub const THROTTLE_HOLD_LIMIT: Duration = Duration::from_hours(7 * 24);
+
+/// Whether `rates` (one per interval, oldest first) are a plateau by the
+/// default settings: there are [`PLATEAU_INTERVALS`] of them, and the rate
+/// over each [`PLATEAU_SPAN`] consecutive ones is within [`PLATEAU_BAND`] of
+/// those span rates' mean ([`MeterSettings::is_plateau`]).
+#[cfg(all(test, feature = "tcp"))]
 #[must_use]
-#[allow(clippy::cast_precision_loss)] // Byte rates are far below 2^52 (exact in f64).
 pub fn is_plateau(rates: &[u64]) -> bool {
-    if rates.len() != PLATEAU_INTERVALS {
-        return false;
-    }
-    let spans: Vec<f64> = rates
-        .windows(PLATEAU_SPAN)
-        .map(|span| span.iter().sum::<u64>() as f64 / PLATEAU_SPAN as f64)
-        .collect();
-    let mean = spans.iter().sum::<f64>() / spans.len() as f64;
-    mean > 0.0
-        && spans
-            .iter()
-            .all(|rate| (rate - mean).abs() <= mean * PLATEAU_BAND)
+    MeterSettings::default().is_plateau(rates)
 }
 
 /// Whether a round trip of `rtt` on a route whose lowest was `min_rtt` shows
-/// a queue: at least [`RTT_RISE`] times the lowest and [`MIN_QUEUE_DELAY`]
-/// above it.
+/// a queue by the default settings ([`MeterSettings::is_queueing`]).
+#[cfg(all(test, feature = "tcp"))]
 #[must_use]
 pub fn is_queueing(rtt: Duration, min_rtt: Duration) -> bool {
-    rtt.as_secs_f64() >= min_rtt.as_secs_f64() * RTT_RISE
-        && rtt.saturating_sub(min_rtt) >= MIN_QUEUE_DELAY
+    MeterSettings::default().is_queueing(rtt, min_rtt)
 }
 
 /// One route's measurements.
 #[derive(Debug, Default)]
 pub struct Meter {
+    /// How it measures (sanitized: see [`MeterSettings::sanitized`]).
+    settings: MeterSettings,
     last_bytes: Option<u64>,
     last_blocked: u64,
     last_at: Option<Instant>,
@@ -154,6 +172,14 @@ pub struct Meter {
 }
 
 impl Meter {
+    /// A meter measuring by `settings`.
+    pub fn new(settings: MeterSettings) -> Self {
+        Self {
+            settings: settings.sanitized(),
+            ..Self::default()
+        }
+    }
+
     /// Take this interval's reading of a route reporting `route`, whose
     /// streams' counters are `counters`.
     #[allow(
@@ -190,7 +216,7 @@ impl Meter {
             return;
         }
         let rate = (bytes.saturating_sub(last_bytes) as f64 / elapsed) as u64;
-        if !(was_blocked || waiting && rate >= MIN_WAITING_RATE) {
+        if !(was_blocked || waiting && rate >= self.settings.min_waiting_rate) {
             self.window.clear();
             return;
         }
@@ -200,22 +226,29 @@ impl Meter {
             self.min_rtt
         );
         self.window.push_back(rate);
-        while self.window.len() > PLATEAU_INTERVALS {
+        while self.window.len() > self.settings.plateau_intervals {
             self.window.pop_front();
         }
         let mean = self.window.iter().sum::<u64>() as f64 / self.window.len() as f64;
         self.measured = Some(mean as u64);
-        if is_plateau(self.window.make_contiguous())
+        if self.settings.is_plateau(self.window.make_contiguous())
             && let (Some(rtt), Some(min_rtt)) = (route.rtt, self.min_rtt)
-            && is_queueing(rtt, min_rtt)
+            && self.settings.is_queueing(rtt, min_rtt)
         {
             if !self.is_throttled(now) {
                 self.strikes = self.strikes.saturating_add(1);
             }
-            let hold = THROTTLE_HOLD
+            let hold = self
+                .settings
+                .throttle_hold
                 .saturating_mul(1 << self.strikes.saturating_sub(1).min(8))
-                .min(MAX_THROTTLE_HOLD);
-            self.throttled_until = Some(now + hold);
+                .min(self.settings.max_throttle_hold);
+            // The hold is at most THROTTLE_HOLD_LIMIT (sanitized), so this only
+            // fails on a clock near the end of its range: keep the deadline as
+            // it was rather than panic in the link's tick.
+            if let Some(until) = now.checked_add(hold) {
+                self.throttled_until = Some(until);
+            }
             self.evidence = Some(ThrottleEvidence {
                 source: ThrottleSource::Local,
                 rates: self.window.iter().copied().collect(),
@@ -450,6 +483,171 @@ mod tests {
             );
             assert!(!meter.is_throttled(now), "{rate} B/s: throttled");
         }
+    }
+
+    /// The defaults are the documented constants, so a policy that does not
+    /// set the meter measures exactly as before it could.
+    #[test_log::test]
+    fn the_default_settings_are_the_constants() {
+        assert_eq!(
+            MeterSettings::default(),
+            MeterSettings {
+                plateau_intervals: 4,
+                plateau_span: 2,
+                plateau_band: 0.10,
+                rtt_rise: 2.0,
+                min_queue_delay: Duration::from_millis(20),
+                min_waiting_rate: 1_200,
+                throttle_hold: Duration::from_secs(60),
+                max_throttle_hold: Duration::from_mins(16),
+            }
+        );
+        assert_eq!(
+            crate::RoutePolicy::default().meter,
+            MeterSettings::default()
+        );
+        assert_eq!(
+            MeterSettings::default().detection_window(crate::RoutePolicy::default().interval),
+            Duration::from_secs(4)
+        );
+        assert_eq!(Meter::default().settings, MeterSettings::default());
+    }
+
+    /// Settings out of range are brought into it rather than breaking the
+    /// meter: no plateau of zero intervals, no span longer than the plateau.
+    #[test_log::test]
+    fn settings_are_sanitized() {
+        let settings = MeterSettings {
+            plateau_intervals: 0,
+            plateau_span: 9,
+            plateau_band: f64::NAN,
+            rtt_rise: -1.0,
+            throttle_hold: Duration::from_secs(10),
+            max_throttle_hold: Duration::from_secs(1),
+            ..MeterSettings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.plateau_intervals, 1);
+        assert_eq!(settings.plateau_span, 1);
+        assert!(settings.plateau_band.abs() < f64::EPSILON);
+        assert!(settings.rtt_rise.abs() < f64::EPSILON);
+        assert_eq!(settings.max_throttle_hold, Duration::from_secs(10));
+        assert!(settings.is_plateau(&[5]));
+        assert!(!settings.is_plateau(&[]));
+    }
+
+    /// A short window (readings a quarter second apart, a plateau of three)
+    /// catches a throttle within a second of load, and holds it for the
+    /// configured hold; the defaults on the same readings have not caught
+    /// it yet.
+    #[test_log::test(switchy_async::test)]
+    async fn a_short_window_catches_a_throttle_quickly() {
+        let settings = MeterSettings {
+            plateau_intervals: 3,
+            throttle_hold: Duration::from_secs(5),
+            ..MeterSettings::default()
+        };
+        let interval = Duration::from_millis(250);
+        assert_eq!(
+            settings.detection_window(interval),
+            Duration::from_millis(750)
+        );
+        let counters = Counters::default();
+        let mut fast = Meter::new(settings);
+        let mut default = Meter::default();
+        let start = Instant::now();
+        let mut now = start;
+        fast.sample(now, &route(20), &counters);
+        default.sample(now, &route(20), &counters);
+        let mut caught = None;
+        for _ in 0..8 {
+            now += interval;
+            counters.sent.fetch_add(25_000, Ordering::Relaxed);
+            counters.blocked.fetch_add(1, Ordering::Relaxed);
+            fast.sample(now, &route(80), &counters);
+            default.sample(now, &route(80), &counters);
+            if fast.is_throttled(now) {
+                caught = Some(now.duration_since(start));
+                break;
+            }
+        }
+        assert_eq!(caught, Some(Duration::from_millis(750)));
+        assert!(
+            !default.is_throttled(now),
+            "the defaults need four readings"
+        );
+        let evidence = fast.evidence(now).expect("evidence");
+        assert_eq!(evidence.rates, vec![100_000; 3]);
+        assert_eq!(evidence.hold, Duration::from_secs(5));
+        assert!(fast.is_throttled(now + Duration::from_millis(4_999)));
+        assert!(!fast.is_throttled(now + Duration::from_secs(5)));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn out_of_range_settings_are_clamped() {
+        let settings = MeterSettings {
+            plateau_intervals: usize::MAX,
+            plateau_span: usize::MAX,
+            throttle_hold: Duration::MAX,
+            max_throttle_hold: Duration::MAX,
+            ..MeterSettings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.plateau_intervals, MAX_PLATEAU_INTERVALS);
+        assert_eq!(settings.plateau_span, MAX_PLATEAU_INTERVALS);
+        assert_eq!(settings.throttle_hold, THROTTLE_HOLD_LIMIT);
+        assert_eq!(settings.max_throttle_hold, THROTTLE_HOLD_LIMIT);
+        let interval = Duration::from_secs(1);
+        assert_eq!(
+            settings.detection_window(interval),
+            interval * u32::try_from(MAX_PLATEAU_INTERVALS).unwrap()
+        );
+    }
+
+    /// A hold of `Duration::MAX` ("never go back") is a long hold, not an
+    /// overflowing deadline that panics in the link's tick.
+    #[test_log::test(switchy_async::test)]
+    async fn an_unbounded_hold_is_held_at_the_limit() {
+        let counters = Counters::default();
+        let mut meter = Meter::new(MeterSettings {
+            throttle_hold: Duration::MAX,
+            max_throttle_hold: Duration::MAX,
+            ..MeterSettings::default()
+        });
+        let mut now = Instant::now();
+        meter.sample(now, &route(20), &counters);
+        feed(&mut meter, &counters, &mut now, 4, 100_000, true, 80);
+        assert!(meter.is_throttled(now));
+        assert_eq!(
+            meter.evidence(now).expect("evidence").hold,
+            THROTTLE_HOLD_LIMIT
+        );
+        assert!(meter.is_throttled(now + THROTTLE_HOLD_LIMIT - Duration::from_secs(1)));
+        assert!(!meter.is_throttled(now + THROTTLE_HOLD_LIMIT));
+    }
+
+    /// The window never grows past the clamped plateau, however long a
+    /// loaded route stays flat without its round trip rising.
+    #[test_log::test(switchy_async::test)]
+    async fn a_huge_plateau_setting_keeps_a_bounded_window() {
+        let counters = Counters::default();
+        let mut meter = Meter::new(MeterSettings {
+            plateau_intervals: usize::MAX,
+            ..MeterSettings::default()
+        });
+        let mut now = Instant::now();
+        meter.sample(now, &route(20), &counters);
+        feed(
+            &mut meter,
+            &counters,
+            &mut now,
+            MAX_PLATEAU_INTERVALS * 4,
+            100_000,
+            true,
+            20,
+        );
+        assert_eq!(meter.window.len(), MAX_PLATEAU_INTERVALS);
+        assert!(!meter.is_throttled(now));
     }
 
     #[test_log::test(switchy_async::test)]

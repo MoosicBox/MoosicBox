@@ -78,7 +78,7 @@ pub use observe::{
     SwitchReason, ThrottleEvidence, ThrottleSource, TrafficCounts,
 };
 pub use p2p::P2pBackend;
-pub use policy::{Candidate, Criterion, RoutePolicy};
+pub use policy::{Candidate, Criterion, MeterSettings, RoutePolicy};
 #[cfg(feature = "tcp")]
 pub use tcp::TcpBackend;
 pub use upgrade::UpgradeConfig;
