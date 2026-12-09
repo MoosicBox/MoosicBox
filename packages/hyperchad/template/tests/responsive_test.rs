@@ -432,3 +432,40 @@ fn test_responsive_colors() {
         })
     );
 }
+
+#[test]
+#[cfg(feature = "logic")]
+fn test_conditions_from_helpers_and_variables_are_conditions() {
+    use hyperchad_template::{Responsive, if_ui_state};
+
+    fn when_collapsed() -> Responsive {
+        if_ui_state("sidebar", "collapsed")
+    }
+
+    let hidden = when_collapsed().then::<bool>(true);
+    let containers = container! {
+        div width=(when_collapsed().then::<i32>(64).or_else(260)) hidden=(hidden) {}
+    };
+    let container = &containers[0];
+
+    assert_eq!(container.width, Some(Number::Integer(260)));
+    assert_eq!(container.hidden, Some(false));
+    let collapsed = OverrideCondition::UiState {
+        key: "sidebar".to_owned(),
+        value: "collapsed".to_owned(),
+    };
+    assert!(
+        container
+            .overrides
+            .iter()
+            .any(|config| config.condition == collapsed
+                && config.overrides == vec![OverrideItem::Width(Number::Integer(64))])
+    );
+    assert!(
+        container
+            .overrides
+            .iter()
+            .any(|config| config.condition == collapsed
+                && config.overrides == vec![OverrideItem::Hidden(true)])
+    );
+}

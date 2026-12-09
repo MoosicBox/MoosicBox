@@ -707,6 +707,75 @@ pub use hyperchad_transformer_models::*;
 #[cfg(feature = "logic")]
 pub use hyperchad_actions::logic::{IfExpression, Responsive, if_responsive, if_ui_state};
 
+/// How `container!` tells a conditional attribute value (an
+/// [`IfExpression`] from `if_responsive`/`if_ui_state`, however it's
+/// written: called inline, returned by a helper, or held in a variable)
+/// from a plain one, by its type: a probe of an `IfExpression` finds it, and
+/// a probe of anything else finds nothing.
+#[doc(hidden)]
+#[cfg(feature = "logic")]
+pub mod __responsive {
+    use super::{IfExpression, Responsive};
+
+    /// Holds the attribute value being probed.
+    pub struct Probe<'a, V>(pub &'a V);
+
+    /// Finds a conditional value.
+    pub trait IfProbe<'a> {
+        /// The value the condition picks.
+        type Value;
+        /// The conditional value.
+        fn if_expression(&self) -> Option<&'a IfExpression<Self::Value, Responsive>>;
+    }
+
+    impl<'a, T> IfProbe<'a> for Probe<'a, IfExpression<T, Responsive>> {
+        type Value = T;
+
+        fn if_expression(&self) -> Option<&'a IfExpression<T, Responsive>> {
+            Some(self.0)
+        }
+    }
+
+    /// Finds nothing in a plain value. Probed through one more reference,
+    /// so a conditional value's [`IfProbe`] is found first.
+    pub trait PlainProbe<'a> {
+        /// The plain value's type.
+        type Value;
+        /// Nothing: a plain value isn't conditional.
+        fn if_expression(&self) -> Option<&'a IfExpression<Self::Value, Responsive>>;
+    }
+
+    impl<'a, V> PlainProbe<'a> for &Probe<'a, V> {
+        type Value = V;
+
+        fn if_expression(&self) -> Option<&'a IfExpression<V, Responsive>> {
+            None
+        }
+    }
+}
+
+/// Runs `$body` with `$if_expr` bound to `$value` when it's a conditional
+/// value (see [`__responsive`]). Without the `logic` feature nothing is.
+#[doc(hidden)]
+#[cfg(feature = "logic")]
+#[macro_export]
+macro_rules! __if_conditional {
+    ($value:expr, |$if_expr:ident| $body:block) => {{
+        #[allow(unused_imports)]
+        use $crate::__responsive::{IfProbe as _, PlainProbe as _};
+        if let Some($if_expr) = (&$crate::__responsive::Probe(&$value)).if_expression() $body
+    }};
+}
+
+/// Runs `$body` with `$if_expr` bound to `$value` when it's a conditional
+/// value. Without the `logic` feature nothing is.
+#[doc(hidden)]
+#[cfg(not(feature = "logic"))]
+#[macro_export]
+macro_rules! __if_conditional {
+    ($value:expr, |$if_expr:ident| $body:block) => {{}};
+}
+
 /// Trait for converting values to `bool`.
 ///
 /// This trait handles conversion from various types to boolean values, including
@@ -801,6 +870,21 @@ pub trait IntoBorder {
     /// or `String`, while the width accepts various numeric types.
     #[must_use]
     fn into_border(self) -> (hyperchad_color::Color, hyperchad_transformer::Number);
+}
+
+/// A conditional border starts as its `or_else` value, else none (see
+/// [`ToBool`] for flags).
+#[cfg(feature = "logic")]
+impl<T: IntoBorder> IntoBorder for IfExpression<T, Responsive> {
+    fn into_border(self) -> (hyperchad_color::Color, hyperchad_transformer::Number) {
+        self.default.map_or(
+            (
+                hyperchad_color::Color::TRANSPARENT,
+                hyperchad_transformer::Number::Integer(0),
+            ),
+            IntoBorder::into_border,
+        )
+    }
 }
 
 impl IntoBorder for (hyperchad_color::Color, hyperchad_transformer::Number) {

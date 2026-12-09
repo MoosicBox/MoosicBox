@@ -494,13 +494,18 @@ impl Generator {
         // Generate the complete container
         build.push_container(quote! {
             {
+                // Before the fields, which may move the values the
+                // overrides only borrow
+                #[allow(unused_mut)]
+                let mut __overrides: Vec<hyperchad_transformer::ConfigOverride> = Vec::new();
+                #(#responsive_overrides)*
                 let mut __container = hyperchad_transformer::Container {
                     element: #element_type,
                     #(#attr_assignments,)*
                     #children,
                     ..Default::default()
                 };
-                #(#responsive_overrides)*
+                __container.overrides.extend(__overrides);
                 __container
             }
         });
@@ -2630,10 +2635,10 @@ impl Generator {
 
         Some(quote! {
             {
-                let __if_expr = #responsive_expr;
-                if let Some(__responsive_value) = __if_expr.value {
-                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
-                                __container.overrides.push(hyperchad_transformer::ConfigOverride {
+                hyperchad_template::__if_conditional!(#responsive_expr, |__if_expr| {
+                if let Some(__responsive_value) = __if_expr.value.clone() {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition.clone()) {
+                                __overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
                                         __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
@@ -2651,6 +2656,7 @@ impl Generator {
                                 });
                             }
                 }
+                });
             }
         })
     }
@@ -2664,10 +2670,10 @@ impl Generator {
 
         Some(quote! {
             {
-                let __if_expr = #responsive_expr;
-                if let Some(__responsive_value) = __if_expr.value {
-                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
-                                __container.overrides.push(hyperchad_transformer::ConfigOverride {
+                hyperchad_template::__if_conditional!(#responsive_expr, |__if_expr| {
+                if let Some(__responsive_value) = __if_expr.value.clone() {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition.clone()) {
+                                __overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
                                         __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
@@ -2687,6 +2693,7 @@ impl Generator {
                                 });
                             }
                 }
+                });
             }
         })
     }
@@ -2695,15 +2702,18 @@ impl Generator {
         value: &Markup<NoElement>,
         override_item: &str,
     ) -> Option<TokenStream> {
+        if Self::is_color_keyword(value) {
+            return None;
+        }
         let responsive_expr = Self::responsive_expression_tokens(value)?;
         let override_item_ident = format_ident!("{}", override_item);
 
         Some(quote! {
             {
-                let __if_expr = #responsive_expr;
-                if let Some(__responsive_value) = __if_expr.value {
-                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
-                        __container.overrides.push(hyperchad_transformer::ConfigOverride {
+                hyperchad_template::__if_conditional!(#responsive_expr, |__if_expr| {
+                if let Some(__responsive_value) = __if_expr.value.clone() {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition.clone()) {
+                        __overrides.push(hyperchad_transformer::ConfigOverride {
                             condition: __condition,
                             overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
                                 <hyperchad_color::Color as ::core::convert::From<_>>::from(
@@ -2720,6 +2730,7 @@ impl Generator {
                         });
                     }
                 }
+                });
             }
         })
     }
@@ -2733,10 +2744,10 @@ impl Generator {
 
         Some(quote! {
             {
-                let __if_expr = #responsive_expr;
-                if let Some(__responsive_value) = __if_expr.value {
-                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
-                                __container.overrides.push(hyperchad_transformer::ConfigOverride {
+                hyperchad_template::__if_conditional!(#responsive_expr, |__if_expr| {
+                if let Some(__responsive_value) = __if_expr.value.clone() {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition.clone()) {
+                                __overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
                                         __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
@@ -2750,6 +2761,7 @@ impl Generator {
                                 });
                             }
                 }
+                });
             }
         })
     }
@@ -2758,15 +2770,18 @@ impl Generator {
         value: &Markup<NoElement>,
         override_item: &str,
     ) -> Option<TokenStream> {
+        if Self::is_enum_keyword(value) {
+            return None;
+        }
         let responsive_expr = Self::responsive_expression_tokens(value)?;
         let override_item_ident = format_ident!("{}", override_item);
 
         Some(quote! {
             {
-                let __if_expr = #responsive_expr;
-                if let Some(__responsive_value) = __if_expr.value {
-                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
-                                __container.overrides.push(hyperchad_transformer::ConfigOverride {
+                hyperchad_template::__if_conditional!(#responsive_expr, |__if_expr| {
+                if let Some(__responsive_value) = __if_expr.value.clone() {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition.clone()) {
+                                __overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
                                         __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
@@ -2780,92 +2795,87 @@ impl Generator {
                                 });
                             }
                 }
+                });
             }
         })
     }
 
+    /// The single name `value` is, like `normal` in `overflow-wrap=normal`,
+    /// if it's one.
+    fn bare_name(value: &Markup<NoElement>) -> Option<String> {
+        match value {
+            Markup::Splice { expr, .. } => match &**expr {
+                syn::Expr::Path(path) if path.qself.is_none() && path.path.segments.len() == 1 => {
+                    Some(path.path.segments[0].ident.to_string())
+                }
+                _ => None,
+            },
+            Markup::BraceSplice { items, .. } if items.len() == 1 => Self::bare_name(&items[0]),
+            _ => None,
+        }
+    }
+
+    /// Whether `value` names an enum variant in kebab case, as
+    /// `markup_to_enum_tokens` reads a bare lowercase name.
+    fn is_enum_keyword(value: &Markup<NoElement>) -> bool {
+        match value {
+            // A string names a variant too, such as `"auto"`
+            Markup::Lit(_) => true,
+            Markup::Splice { expr, .. } if matches!(&**expr, syn::Expr::Lit(_)) => true,
+            Markup::BraceSplice { items, .. } if items.len() == 1 => {
+                Self::is_enum_keyword(&items[0])
+            }
+            _ => Self::bare_name(value)
+                .is_some_and(|name| !name.chars().next().is_some_and(char::is_uppercase)),
+        }
+    }
+
+    /// Whether `value` names a color, as `markup_to_color_tokens` reads a
+    /// bare color name or hex code.
+    fn is_color_keyword(value: &Markup<NoElement>) -> bool {
+        const NAMES: [&str; 13] = [
+            "black", "blue", "brown", "cyan", "gray", "green", "magenta", "orange", "pink",
+            "purple", "red", "white", "yellow",
+        ];
+        Self::bare_name(value)
+            .is_some_and(|name| NAMES.contains(&name.as_str()) || name.starts_with('#'))
+    }
+
+    /// Whether `expr` calls one of the template's own value functions, such
+    /// as `calc(..)` or `vw(..)`, which only the template understands.
+    fn is_template_function_call(expr: &syn::Expr) -> bool {
+        const FUNCTIONS: [&str; 9] = [
+            "calc", "clamp", "dvh", "dvw", "max", "min", "percent", "vh", "vw",
+        ];
+        matches!(
+            expr,
+            syn::Expr::Call(call) if matches!(
+                &*call.func,
+                syn::Expr::Path(path) if path.path.segments.len() == 1
+                    && FUNCTIONS.contains(&path.path.segments[0].ident.to_string().as_str())
+            )
+        )
+    }
+
+    /// The expression of an attribute value that might be conditional. The
+    /// generated code tells by its type (see `hyperchad_template::__responsive`),
+    /// so `if_responsive`/`if_ui_state` work however they're reached: called
+    /// inline, returned by a helper or held in a variable.
     fn responsive_expression_tokens(value: &Markup<NoElement>) -> Option<TokenStream> {
         match value {
-            Markup::Splice { expr, .. } => {
-                if Self::expr_contains_responsive_call(expr) {
-                    Some(quote! { #expr })
-                } else {
-                    None
-                }
-            }
+            // `calc(..)`, `min(..)`, `vw(..)` and the like are template syntax
+            // for one value, not Rust, and never conditional
+            Markup::Splice { expr, .. } if Self::is_template_function_call(expr) => None,
+            Markup::Splice { expr, .. } => Some(quote! { (#expr) }),
             Markup::BraceSplice { items, .. } => {
                 if items.len() == 1 {
                     Self::responsive_expression_tokens(&items[0])
                 } else {
                     let expr = Self::handle_brace_splice_expression(items);
-                    let expr_string = expr.to_string();
-                    if expr_string.contains("if_responsive") || expr_string.contains("if_ui_state")
-                    {
-                        Some(quote! { { #expr } })
-                    } else {
-                        None
-                    }
+                    Some(quote! { { #expr } })
                 }
             }
             _ => None,
-        }
-    }
-
-    fn expr_contains_responsive_call(expr: &syn::Expr) -> bool {
-        match expr {
-            syn::Expr::Call(call_expr) => {
-                if let syn::Expr::Path(path_expr) = &*call_expr.func
-                    && let Some(segment) = path_expr.path.segments.last()
-                {
-                    let fn_name = segment.ident.to_string();
-                    if fn_name == "if_responsive"
-                        || fn_name == "if_responsive_any"
-                        || fn_name == "if_ui_state"
-                    {
-                        return true;
-                    }
-                }
-
-                Self::expr_contains_responsive_call(&call_expr.func)
-                    || call_expr
-                        .args
-                        .iter()
-                        .any(Self::expr_contains_responsive_call)
-            }
-            syn::Expr::MethodCall(method_call) => {
-                Self::expr_contains_responsive_call(&method_call.receiver)
-                    || method_call
-                        .args
-                        .iter()
-                        .any(Self::expr_contains_responsive_call)
-            }
-            syn::Expr::Paren(paren_expr) => Self::expr_contains_responsive_call(&paren_expr.expr),
-            syn::Expr::Group(group_expr) => Self::expr_contains_responsive_call(&group_expr.expr),
-            syn::Expr::Reference(reference_expr) => {
-                Self::expr_contains_responsive_call(&reference_expr.expr)
-            }
-            syn::Expr::Cast(cast_expr) => Self::expr_contains_responsive_call(&cast_expr.expr),
-            syn::Expr::Try(try_expr) => Self::expr_contains_responsive_call(&try_expr.expr),
-            syn::Expr::Await(await_expr) => Self::expr_contains_responsive_call(&await_expr.base),
-            syn::Expr::Field(field_expr) => Self::expr_contains_responsive_call(&field_expr.base),
-            syn::Expr::Index(index_expr) => {
-                Self::expr_contains_responsive_call(&index_expr.expr)
-                    || Self::expr_contains_responsive_call(&index_expr.index)
-            }
-            syn::Expr::Binary(binary_expr) => {
-                Self::expr_contains_responsive_call(&binary_expr.left)
-                    || Self::expr_contains_responsive_call(&binary_expr.right)
-            }
-            syn::Expr::Unary(unary_expr) => Self::expr_contains_responsive_call(&unary_expr.expr),
-            syn::Expr::Tuple(tuple_expr) => tuple_expr
-                .elems
-                .iter()
-                .any(Self::expr_contains_responsive_call),
-            syn::Expr::Array(array_expr) => array_expr
-                .elems
-                .iter()
-                .any(Self::expr_contains_responsive_call),
-            _ => false,
         }
     }
 
@@ -4527,27 +4537,11 @@ impl Generator {
                 }
             }
             Markup::Splice { expr, .. } => {
-                if Self::expr_contains_responsive_call(&expr) {
-                    quote! {
-                        {
-                            let __if_expr = #expr;
-                            use hyperchad_template::IntoBorder;
-                            if let Some(__default_value) = __if_expr.default {
-                                (__default_value).into_border()
-                            } else if let Some(__value) = __if_expr.value {
-                                (__value).into_border()
-                            } else {
-                                (hyperchad_color::Color::BLACK, hyperchad_transformer::Number::Integer(1))
-                            }
-                        }
-                    }
-                } else {
-                    // For expressions, use the IntoBorder trait for flexible conversion
-                    quote! {
-                        {
-                            use hyperchad_template::IntoBorder;
-                            (#expr).into_border()
-                        }
+                // For expressions, use the IntoBorder trait for flexible conversion
+                quote! {
+                    {
+                        use hyperchad_template::IntoBorder;
+                        (#expr).into_border()
                     }
                 }
             }
