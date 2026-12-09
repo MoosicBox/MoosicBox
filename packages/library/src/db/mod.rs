@@ -2434,6 +2434,8 @@ pub async fn update_api_sources(
 }
 
 #[cfg(test)]
+// The two-artist library's tracks are FLAC, which only parses with `format-flac`.
+#[cfg_attr(not(feature = "format-flac"), allow(dead_code))]
 mod tests {
     use std::sync::Arc;
 
@@ -2559,6 +2561,7 @@ mod tests {
         titles(get_tracks(db, None).await.unwrap())
     }
 
+    #[cfg(feature = "format-flac")]
     #[test_log::test(switchy_async::test)]
     async fn test_a_hidden_track_is_left_out_of_listings_but_found_by_id() {
         let Library { db, one, a, .. } = two_artists().await;
@@ -2582,6 +2585,7 @@ mod tests {
         assert_eq!(get_hidden_tracks(&db).await.unwrap().len(), 0);
     }
 
+    #[cfg(feature = "format-flac")]
     #[test_log::test(switchy_async::test)]
     async fn test_a_hidden_album_hides_its_tracks_but_still_opens() {
         let Library { db, first, one, .. } = two_artists().await;
@@ -2609,6 +2613,7 @@ mod tests {
         assert_eq!(artists(&db).await, ["First", "Second"]);
     }
 
+    #[cfg(feature = "format-flac")]
     #[test_log::test(switchy_async::test)]
     async fn test_a_hidden_artist_hides_their_albums_and_tracks() {
         let Library { db, first, .. } = two_artists().await;
@@ -2706,6 +2711,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "format-flac")]
     #[test_log::test(switchy_async::test)]
     async fn test_a_missing_track_is_left_out_of_listings_but_found_by_id() {
         let Library { db, one, a, .. } = two_artists().await;
@@ -2737,6 +2743,7 @@ mod tests {
         assert_eq!(all_tracks(&db).await, ["a", "b", "c"]);
     }
 
+    #[cfg(feature = "format-flac")]
     #[test_log::test(switchy_async::test)]
     async fn test_an_album_whose_tracks_are_all_missing_drops_out_with_its_artist() {
         let Library {

@@ -1,3 +1,4 @@
+#![cfg(feature = "format-flac")]
 //! Artist and track listings, album tracks and artist albums page in the
 //! database and still return exactly what paging the full list in memory
 //! returned. The same checks, along with the album listings, run against

@@ -1,3 +1,4 @@
+#![cfg(feature = "format-flac")]
 //! An album's tracks split into versions only when the album holds the same
 //! track more than once, so albums with tracks in mixed qualities stay whole.
 

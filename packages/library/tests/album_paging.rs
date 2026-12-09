@@ -1,6 +1,17 @@
 //! Album listings page in the database and still return exactly what filtering,
 //! sorting and paging every album in memory returned.
 
+// The seeded library has FLAC, MP3 and AAC tracks, which only parse with those
+// formats on, so the tests reading it are gated on the formats they need.
+#![cfg_attr(
+    not(all(
+        feature = "format-aac",
+        feature = "format-flac",
+        feature = "format-mp3"
+    )),
+    allow(dead_code)
+)]
+
 use std::sync::Arc;
 
 use moosicbox_library::{
@@ -358,11 +369,21 @@ async fn hide_some(db: &LibraryDatabase) {
     );
 }
 
+#[cfg(all(
+    feature = "format-aac",
+    feature = "format-flac",
+    feature = "format-mp3"
+))]
 #[test_log::test(switchy_async::test)]
 async fn album_pages_match_filtering_and_paging_in_memory() {
     assert_pages_match_in_memory(&seeded_library().await).await;
 }
 
+#[cfg(all(
+    feature = "format-aac",
+    feature = "format-flac",
+    feature = "format-mp3"
+))]
 #[test_log::test(switchy_async::test)]
 async fn album_pages_with_hidden_albums_match_filtering_and_paging_in_memory() {
     let db = seeded_library().await;
@@ -485,6 +506,7 @@ async fn an_empty_source_list_matches_no_album() {
     );
 }
 
+#[cfg(feature = "format-flac")]
 #[test_log::test(switchy_async::test)]
 async fn albums_by_ids_keep_the_given_order() {
     let db = seeded_library().await;
