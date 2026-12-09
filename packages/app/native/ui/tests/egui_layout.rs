@@ -6,11 +6,18 @@
 //! `feedback` seam. The semantic tree with rounded rectangles is compared against
 //! `tests/snapshots/egui_layout/<view>.txt`.
 //!
-//! Set `EGUI_LAYOUT_BLESS=1` to write the snapshots instead of comparing.
+//! Set `EGUI_LAYOUT_BLESS=1` to write the snapshots instead of comparing. The
+//! snapshots record the default UI, whose `youtube` feature adds a (hidden)
+//! reconnect banner to every page, so they're only compared with it.
+//!
+//! The fixture library was captured with FLAC tracks, so it only parses with
+//! the `flac` feature.
+#![cfg(feature = "flac")]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+#[cfg(feature = "youtube")]
 use std::{fmt::Write as _, path::PathBuf};
 
 use hyperchad::transformer::{
@@ -361,6 +368,7 @@ fn render(view: Container) -> (Vec<(String, Node)>, Vec<String>) {
     (nodes, diagnostics)
 }
 
+#[cfg(feature = "youtube")]
 fn clip(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() > 40 {
@@ -371,6 +379,7 @@ fn clip(text: &str) -> String {
 }
 
 /// One line per node, indented by depth; hidden subtrees collapse to one line.
+#[cfg(feature = "youtube")]
 #[allow(clippy::cast_possible_truncation)]
 fn snapshot(nodes: &[(String, Node)], diagnostics: &[String]) -> String {
     let keys: std::collections::BTreeMap<&str, &Node> = nodes
@@ -429,12 +438,14 @@ fn snapshot(nodes: &[(String, Node)], diagnostics: &[String]) -> String {
     out
 }
 
+#[cfg(feature = "youtube")]
 fn snapshot_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/snapshots/egui_layout")
         .join(format!("{name}.txt"))
 }
 
+#[cfg(feature = "youtube")]
 fn first_difference(expected: &str, actual: &str) -> String {
     for (index, (e, a)) in expected.lines().zip(actual.lines()).enumerate() {
         if e != a {
@@ -448,6 +459,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
     )
 }
 
+#[cfg(feature = "youtube")]
 #[test]
 fn real_views_match_layout_snapshots() {
     let bless = std::env::var_os("EGUI_LAYOUT_BLESS").is_some_and(|v| v == "1");
