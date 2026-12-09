@@ -727,8 +727,19 @@ for arg in "$@"; do
   esac
   previous=$arg
 done
-# The unit's Cargo output identity, used to replay evidence for fresh units.
-if [ -n "$crate_name" ]; then printf '%s' "$crate_name$extra" > "$record.key"; fi
+# The unit's Cargo output identity, used to replay evidence for fresh units:
+# the crate name plus `extra-filename`, or, in Cargo's per-unit build-dir layout
+# (`build/<package>/<hash>/out`) where build scripts get no `extra-filename`,
+# plus the unit directory's hash.
+key=
+if [ -n "$crate_name" ]; then
+  suffix=$extra
+  if [ -z "$suffix" ]; then
+    case "$output_dir" in */?*/out) unit=${output_dir%/out}; suffix="-${unit##*/}";; esac
+  fi
+  key="$crate_name$suffix"
+  printf '%s' "$key" > "$record.key"
+fi
 # Keep only the small structured exhaustiveness event in the capture. Cargo
 # still receives every diagnostic through the bounded supervised stderr pipe.
 @MKFIFO@ "$record.pipe"
@@ -758,8 +769,8 @@ printf '%s\n' "$status" > "$record.status"
 @RM@ -f "$record.pipe"
 # Keep this unit's evidence before Cargo can record the unit as fresh, so a
 # later run that finds it fresh can replay exactly this record.
-if [ "$status" -eq 0 ] && [ -n "$crate_name" ] && [ -n "${CLIPPIER_RECORD_STORE-}" ]; then
-  stored="$CLIPPIER_RECORD_STORE/$crate_name$extra"
+if [ "$status" -eq 0 ] && [ -n "$key" ] && [ -n "${CLIPPIER_RECORD_STORE-}" ]; then
+  stored="$CLIPPIER_RECORD_STORE/$key"
   staging="$stored.staging.$$"
   @RM@ -rf "$staging"
   @MKDIR@ -p "$staging"
@@ -1854,6 +1865,10 @@ fn replay_fresh_records(
 /// plus `extra-filename`), without a `lib` prefix, or for a compiled build
 /// script (hardlinked as `build/<package>-<hash>/build-script-build`) the
 /// `build_script_build-<hash>` binary it was linked from.
+///
+/// In Cargo's per-unit build-dir layout (`build/<package>/<hash>/out/<file>`)
+/// a build script has no `extra-filename`, so the stem is also suffixed with
+/// the unit directory's hash, matching the key the wrapper records.
 fn artifact_keys(file: &Path) -> Vec<String> {
     let mut keys = Vec::new();
     if file
@@ -1871,18 +1886,39 @@ fn artifact_keys(file: &Path) -> Vec<String> {
         return keys;
     }
     if let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) {
-        keys.push(stem.to_owned());
-        keys.extend(stem.strip_prefix("lib").map(str::to_owned));
+        let unit_hash = file
+            .parent()
+            .filter(|parent| parent.file_name().is_some_and(|name| name == "out"))
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str());
+        // An unsuffixed stem (e.g. `build_script_build`) is shared by every
+        // package's unit, so it is only a key together with its unit hash.
+        let stem = match unit_hash {
+            Some(hash) if !stem.ends_with(&format!("-{hash}")) => format!("{stem}-{hash}"),
+            _ => stem.to_owned(),
+        };
+        let unprefixed = stem.strip_prefix("lib").map(str::to_owned);
+        keys.push(stem);
+        keys.extend(unprefixed);
     }
     keys
 }
 
 /// Delete Cargo fingerprints of the units whose record keys end in their
 /// metadata hash, so the next build recompiles exactly those units.
+///
+/// Covers both Cargo's flat layout (`<profile>/.fingerprint/<name>-<hash>`)
+/// and its per-unit build-dir layout
+/// (`<profile>/build/<package>/<hash>/fingerprint`).
 fn invalidate_fingerprints(target: &Path, keys: &BTreeSet<String>) -> Result<(), BoxError> {
-    let hashes = keys
+    let unit_hashes = keys
         .iter()
-        .filter_map(|key| key.rsplit_once('-').map(|(_, hash)| format!("-{hash}")))
+        .filter_map(|key| key.rsplit_once('-').map(|(_, hash)| hash))
+        .collect::<BTreeSet<_>>();
+    let hashes = unit_hashes
+        .iter()
+        .map(|hash| format!("-{hash}"))
         .collect::<BTreeSet<_>>();
     let mut pending = vec![(target.to_owned(), 0_usize)];
     while let Some((directory, depth)) = pending.pop() {
@@ -1904,6 +1940,25 @@ fn invalidate_fingerprints(target: &Path, keys: &BTreeSet<String>) -> Result<(),
                         .is_some_and(|name| hashes.iter().any(|hash| name.ends_with(hash.as_str())))
                     {
                         fs::remove_dir_all(unit.path())?;
+                    }
+                }
+            } else if entry.file_name() == "build" {
+                for package in fs::read_dir(&path)? {
+                    let package = package?;
+                    if !package.file_type()?.is_dir() {
+                        continue;
+                    }
+                    for unit in fs::read_dir(package.path())? {
+                        let unit = unit?;
+                        let fingerprint = unit.path().join("fingerprint");
+                        if unit
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| unit_hashes.contains(name))
+                            && fingerprint.is_dir()
+                        {
+                            fs::remove_dir_all(fingerprint)?;
+                        }
                     }
                 }
             } else if depth < 2 {
@@ -3031,9 +3086,45 @@ mod tests {
             artifact_keys(Path::new("/t/debug/deps/tool-0123abcd")),
             ["tool-0123abcd"]
         );
+        // Cargo's per-unit build-dir layout: the unit directory names the hash.
+        assert_eq!(
+            artifact_keys(Path::new(
+                "/t/debug/build/app/0123abcd/out/libapp-0123abcd.rmeta"
+            )),
+            ["libapp-0123abcd", "app-0123abcd"]
+        );
+        assert_eq!(
+            artifact_keys(Path::new(
+                "/t/debug/build/app/0123abcd/out/build_script_build"
+            )),
+            ["build_script_build-0123abcd"]
+        );
         assert!(valid_record_key("app-0123abcd"));
         assert!(!valid_record_key("../escape"));
         assert!(!valid_record_key(""));
+    }
+
+    #[test]
+    fn fingerprints_are_invalidated_in_both_cargo_layouts() {
+        let target = tempfile::tempdir().unwrap();
+        let flat = target.path().join("debug/.fingerprint");
+        let unit = target.path().join("debug/build/app");
+        for directory in [
+            flat.join("app-0123abcd"),
+            flat.join("app-ffff0000"),
+            unit.join("0123abcd/fingerprint"),
+            unit.join("0123abcd/out"),
+            unit.join("ffff0000/fingerprint"),
+        ] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        let keys = BTreeSet::from(["build_script_build-0123abcd".to_owned()]);
+        invalidate_fingerprints(target.path(), &keys).unwrap();
+        assert!(!flat.join("app-0123abcd").exists());
+        assert!(flat.join("app-ffff0000").is_dir());
+        assert!(!unit.join("0123abcd/fingerprint").exists());
+        assert!(unit.join("0123abcd/out").is_dir());
+        assert!(unit.join("ffff0000/fingerprint").is_dir());
     }
 
     #[test]
