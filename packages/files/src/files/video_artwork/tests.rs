@@ -22,6 +22,7 @@ fn tube() -> ApiSource {
     ApiSource::register("VideoArtworkTube", "Video Artwork Tube")
 }
 
+#[cfg(any(feature = "image", feature = "libvips"))]
 /// A PNG of `width` x `height`.
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
@@ -31,6 +32,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes.into_inner()
 }
 
+#[cfg(any(feature = "image", feature = "libvips"))]
 fn size(bytes: &[u8]) -> (u32, u32) {
     let image = image::load_from_memory(bytes).unwrap();
     (image.width(), image.height())
@@ -218,6 +220,7 @@ impl VideoApi for Counting {
     }
 }
 
+#[cfg(any(feature = "image", feature = "libvips"))]
 #[test_log::test(switchy_async::test(real_time))]
 async fn the_smallest_covering_thumbnail_is_resized_cached_and_served_again() {
     let host = ImageHost::new(vec![
@@ -277,6 +280,7 @@ async fn the_smallest_covering_thumbnail_is_resized_cached_and_served_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(any(feature = "image", feature = "libvips"))]
 #[test_log::test(switchy_async::test(real_time))]
 async fn channels_and_playlists_are_resolved_through_the_source() {
     let host = ImageHost::new(vec![
@@ -353,6 +357,7 @@ async fn channels_and_playlists_are_resolved_through_the_source() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(any(feature = "image", feature = "libvips"))]
 #[test_log::test(switchy_async::test(real_time))]
 async fn a_thumbnail_that_fails_to_load_falls_back_to_the_next_best() {
     let host = ImageHost::new(vec![
@@ -386,6 +391,7 @@ async fn a_thumbnail_that_fails_to_load_falls_back_to_the_next_best() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(any(feature = "image", feature = "libvips"))]
 #[test_log::test(switchy_async::test(real_time))]
 async fn artwork_none_of_whose_images_load_is_an_error_and_not_cached() {
     let host = ImageHost::new(vec![("/broken.png", 200, b"nope".to_vec())]);
@@ -538,6 +544,7 @@ fn cache_paths_keep_every_id_inside_its_directory() {
     );
 }
 
+#[cfg(any(feature = "image", feature = "libvips"))]
 #[test_log::test(switchy_async::test(real_time))]
 async fn the_accounts_avatar_is_served_and_cached_by_its_url() {
     let host = ImageHost::new(vec![

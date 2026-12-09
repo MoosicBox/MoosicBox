@@ -715,6 +715,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "format-mp3")]
     #[test]
     fn served_format_resolves_source_format_for_time_seek() {
         let mp3_local = MediaStreamSource::LocalFilePath {
