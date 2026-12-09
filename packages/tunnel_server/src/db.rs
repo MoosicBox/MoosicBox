@@ -67,20 +67,20 @@ pub async fn init() -> Result<(), DatabaseError> {
         db.close().await?;
     }
 
-    #[cfg(feature = "postgres")]
-    let creds = Some(
-        switchy_database_connection::creds::get_db_creds()
-            .await
-            .expect("Failed to get DB creds"),
-    );
-    #[cfg(all(not(feature = "postgres"), not(feature = "sqlite")))]
-    let creds = None;
-
     #[cfg(feature = "sqlite")]
     unimplemented!("sqlite database is not implemented");
 
     #[cfg(not(feature = "sqlite"))]
     {
+        #[cfg(feature = "postgres")]
+        let creds = Some(
+            switchy_database_connection::creds::get_db_creds()
+                .await
+                .expect("Failed to get DB creds"),
+        );
+        #[cfg(not(feature = "postgres"))]
+        let creds = None;
+
         binding.replace(switchy_database_connection::init_default_non_sqlite(creds).await?);
 
         Ok(())
