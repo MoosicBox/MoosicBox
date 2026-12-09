@@ -59,7 +59,7 @@ pub(crate) fn authored_block_flow(node: &Container) -> bool {
 pub(crate) fn inline_level(node: &Container) -> bool {
     // (The calculator's line boxes don't make the element a flex container.)
     use crate::Element;
-    matches!(
+    let inline = matches!(
         node.element,
         Element::Anchor { .. }
             | Element::Span
@@ -68,8 +68,11 @@ pub(crate) fn inline_level(node: &Container) -> bool {
             | Element::Textarea { .. }
             | Element::Select { .. }
             | Element::Image { .. }
-            | Element::Canvas
-    ) && authored_block_flow(node)
+    );
+    #[cfg(feature = "canvas")]
+    let inline = inline || matches!(node.element, Element::Canvas);
+    inline
+        && authored_block_flow(node)
         && !matches!(
             node.overflow_x,
             crate::models::LayoutOverflow::Wrap { grid: true }

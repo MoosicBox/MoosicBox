@@ -882,6 +882,7 @@ mod test_container_methods {
             ConfigOverride, Container, Number, OverrideCondition, OverrideEnv, OverrideItem,
             ResponsiveTrigger,
         };
+        #[cfg(feature = "logic")]
         use hyperchad_actions::logic::{if_responsive_any, if_ui_state};
 
         fn state(key: &str, value: &str) -> OverrideCondition {
@@ -942,6 +943,7 @@ mod test_container_methods {
             );
         }
 
+        #[cfg(feature = "logic")]
         #[test_log::test]
         fn a_template_condition_becomes_every_combination_of_its_alternatives() {
             let conditions = OverrideCondition::from_responsive(
