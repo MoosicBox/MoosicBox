@@ -296,6 +296,9 @@ pub enum Effect {
     Reset { source: Source, values: FormValues },
     /// Invalidate style/layout/paint after effective tree styles changed.
     StylesChanged { keys: Vec<String> },
+    /// Restyle and lay out again after a UI state changed, since override
+    /// conditions on any element may depend on it.
+    UiStateChanged,
 }
 
 /// Bounds apply before allocating persistent state and on every interpreter step.
@@ -459,6 +462,10 @@ pub struct ActionEngine {
     styles: BTreeMap<String, StyledNode>,
     variables: BTreeMap<(String, String), eval::Datum>,
     registrations: BTreeMap<Owner, Registration>,
+    /// The UI states' values, by name (see `ActionType::UiState`). Unlike
+    /// the rest of the engine they belong to the session, not the document,
+    /// so a new engine for a new page carries them over.
+    ui_state: BTreeMap<String, String>,
 }
 
 impl Default for ActionEngine {
@@ -514,7 +521,38 @@ impl ActionEngine {
             styles: BTreeMap::new(),
             variables: BTreeMap::new(),
             registrations: BTreeMap::new(),
+            ui_state: BTreeMap::new(),
         }
+    }
+
+    /// This engine with the UI states of the session, such as those a
+    /// previous page's engine kept (see [`Self::take_ui_state`]).
+    #[must_use]
+    pub(crate) fn with_ui_state(mut self, ui_state: BTreeMap<String, String>) -> Self {
+        self.ui_state = ui_state;
+        self
+    }
+
+    /// Takes the UI states out of this engine, to give them to the next one.
+    pub(crate) fn take_ui_state(&mut self) -> BTreeMap<String, String> {
+        std::mem::take(&mut self.ui_state)
+    }
+
+    /// The UI states' current values, by name, that override conditions
+    /// are resolved with.
+    #[must_use]
+    pub(crate) const fn ui_state(&self) -> &BTreeMap<String, String> {
+        &self.ui_state
+    }
+
+    /// Sets the UI state `key` to `value` outside any action, such as the
+    /// value the app starts it with. Returns whether its value changed.
+    ///
+    /// # Errors
+    /// * The key or value is longer than the action value limit
+    /// * A new key would exceed the action entry limit
+    pub(crate) fn set_ui_state(&mut self, key: String, value: String) -> Result<bool, ActionError> {
+        set_ui_state(&mut self.ui_state, &self.limits, key, value)
     }
 
     /// Execute matching actions and native route/form/anchor defaults transactionally.
@@ -852,6 +890,27 @@ impl ActionEngine {
     }
 }
 
+/// Sets the UI state `key` to `value` within `limits`, returning whether its
+/// value changed.
+fn set_ui_state(
+    ui_state: &mut BTreeMap<String, String>,
+    limits: &ActionLimits,
+    key: String,
+    value: String,
+) -> Result<bool, ActionError> {
+    if key.len() > limits.max_value_bytes || value.len() > limits.max_value_bytes {
+        return Err(ActionError::Limit("value bytes"));
+    }
+    if ui_state.get(&key) == Some(&value) {
+        return Ok(false);
+    }
+    if !ui_state.contains_key(&key) && ui_state.len() >= limits.max_entries {
+        return Err(ActionError::Limit("UI states"));
+    }
+    ui_state.insert(key, value);
+    Ok(true)
+}
+
 struct Work<'a> {
     root: &'a Container,
     event: &'a EventContext,
@@ -860,6 +919,8 @@ struct Work<'a> {
     index: BTreeMap<String, Vec<usize>>,
     effects: Vec<Effect>,
     steps: usize,
+    /// Whether an action changed a UI state.
+    ui_state_changed: bool,
 }
 
 impl<'a> Work<'a> {
@@ -887,6 +948,7 @@ impl<'a> Work<'a> {
             index,
             effects: Vec::new(),
             steps: 0,
+            ui_state_changed: false,
         };
         work.text(&event.location)?;
         if let Some(value) = &event.value {
@@ -992,6 +1054,12 @@ impl<'a> Work<'a> {
             }
             effects.push(Effect::StylesChanged { keys: changes });
         }
+        if self.ui_state_changed {
+            if effects.len() >= self.engine.limits.max_entries {
+                return Err(ActionError::Limit("effects"));
+            }
+            effects.push(Effect::UiStateChanged);
+        }
         Ok(effects)
     }
     fn run_effect(
@@ -1056,8 +1124,16 @@ impl<'a> Work<'a> {
                 self.set_variable(&owner.source.key, name, datum)
             }
             ActionType::Style { target, action } => self.style(target, action, &owner, delay),
-            ActionType::UiState { key, .. } => {
-                log::warn!("bmux: UI state {key:?} isn't supported yet");
+            ActionType::UiState { key, action } => {
+                let value = action.apply(self.engine.ui_state.get(key).map(String::as_str));
+                if set_ui_state(
+                    &mut self.engine.ui_state,
+                    &self.engine.limits,
+                    key.clone(),
+                    value,
+                )? {
+                    self.ui_state_changed = true;
+                }
                 Ok(())
             }
             ActionType::Input(InputActionType::Select { target }) => {

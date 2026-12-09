@@ -294,6 +294,12 @@ impl Renderer for BmuxRenderer {
         }
     }
 
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        if let Err(error) = self.sender.try_send(Message::UiState(key, value)) {
+            log::error!("unable to admit an initial UI state: {error}");
+        }
+    }
+
     fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
         if let Err(error) = self.sender.try_send(Message::ElementDefaults(defaults)) {
             log::error!("unable to admit element defaults: {error}");

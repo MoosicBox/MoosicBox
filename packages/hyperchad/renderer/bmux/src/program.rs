@@ -130,6 +130,8 @@ pub enum Message {
     Canvas(CanvasUpdate),
     Emit(String, Option<String>),
     Responsive(String, ResponsiveTrigger),
+    /// The value a UI state starts with (see `Renderer::set_initial_ui_state`).
+    UiState(String, String),
     ElementDefaults(hyperchad_renderer::ElementDefaults),
     Background(Option<Color>),
     Shutdown,
@@ -875,7 +877,12 @@ impl BmuxProgram {
         self.artwork_motion = None;
         self.options.open_details = self.controls.details_open();
         let mut effective = self.state.root().clone();
-        resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
+        resolve_overrides(
+            &mut effective,
+            &self.responsive,
+            self.actions.ui_state(),
+            self.options.viewport,
+        );
         self.element_defaults.apply(&mut effective);
         self.actions.apply_styles(&mut effective);
         let inputs = self.layout_inputs();
@@ -2572,7 +2579,12 @@ impl BmuxProgram {
             let mut options = self.options.clone();
             options.open_details = self.controls.details_open();
             let mut effective = self.state.root().clone();
-            resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
+            resolve_overrides(
+                &mut effective,
+                &self.responsive,
+                self.actions.ui_state(),
+                self.options.viewport,
+            );
             self.element_defaults.apply(&mut effective);
             self.actions.apply_styles(&mut effective);
             Some(layout::layout(
@@ -3036,6 +3048,7 @@ impl BmuxProgram {
                     self.resource_paint_only = false;
                     self.geometry_dirty = true;
                 }
+                Effect::UiStateChanged => self.ui_state_changed(),
             }
         }
         Ok(())
@@ -3844,8 +3857,11 @@ impl BmuxProgram {
         self.loaded_routes.clear();
         self.revealed_routes.reset_document();
         self.controls = Controls::new();
+        // UI states last for the session, not the page
+        let ui_state = self.actions.take_ui_state();
         self.actions =
-            ActionEngine::new(self.state.generation(), action_limits(&self.shared.config));
+            ActionEngine::new(self.state.generation(), action_limits(&self.shared.config))
+                .with_ui_state(ui_state);
         self.hover = None;
         self.pressed = None;
         self.key_chord.clear();
@@ -4080,6 +4096,25 @@ impl BmuxProgram {
         Ok(())
     }
 
+    /// Restyles and lays out the document again on the next prepare, since
+    /// any element's overrides may depend on the UI state that changed.
+    /// The document itself is unchanged, so this forgets which source the
+    /// committed layout was prepared from to keep prepare from reusing it.
+    fn ui_state_changed(&mut self) {
+        self.prepared_source = None;
+        self.resource_paint_only = false;
+        self.geometry_dirty = true;
+    }
+
+    /// Sets the value the app starts the UI state `key` with.
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        match self.actions.set_ui_state(key, value) {
+            Ok(true) => self.ui_state_changed(),
+            Ok(false) => {}
+            Err(error) => log::error!("bmux: unable to set a UI state: {error:?}"),
+        }
+    }
+
     fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
         self.options.plain_headings = defaults.is_plain(hyperchad_renderer::ElementKind::Heading);
         self.element_defaults = defaults;
@@ -4172,6 +4207,7 @@ impl BmuxProgram {
             Message::Responsive(name, trigger) => {
                 self.responsive.insert(name, trigger);
             }
+            Message::UiState(key, value) => self.set_initial_ui_state(key, value),
             Message::ElementDefaults(defaults) => self.set_element_defaults(defaults),
             Message::Background(color) => self.background = color,
             Message::Advance => {
@@ -4991,6 +5027,7 @@ const fn keeps_measurements(event: &RuntimeEvent<Message>) -> bool {
                 | Message::Canvas(_)
                 | Message::Emit(..)
                 | Message::Responsive(..)
+                | Message::UiState(..)
                 | Message::ElementDefaults(_)
                 | Message::Background(_)
                 | Message::Advance
@@ -5384,14 +5421,20 @@ fn accepts_event(node: &Container, kind: &EventKind) -> bool {
     false
 }
 
-fn resolve_responsive(
+/// Resolves the document's breakpoint and UI-state overrides for a viewport
+/// of `viewport` cells, each 8 by 16 CSS pixels.
+fn resolve_overrides(
     root: &mut Container,
     triggers: &BTreeMap<String, ResponsiveTrigger>,
+    ui_state: &BTreeMap<String, String>,
     viewport: Size,
 ) {
-    let width = f32::from(viewport.width) * 8.0;
-    let height = f32::from(viewport.height) * 16.0;
-    root.resolve_responsive(triggers, width, height);
+    root.resolve_overrides(&hyperchad_transformer::OverrideEnv {
+        triggers,
+        width: f32::from(viewport.width) * 8.0,
+        height: f32::from(viewport.height) * 16.0,
+        ui_state,
+    });
 }
 
 static NEXT_SURFACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -11673,6 +11716,193 @@ mod runtime_regressions {
         assert_eq!(hidden(&program), Some(false), "the action shows it anyway");
     }
 
+    fn on_event(
+        name: &str,
+        effect: impl Into<hyperchad_actions::ActionEffect>,
+    ) -> hyperchad_actions::Action {
+        hyperchad_actions::Action {
+            trigger: hyperchad_actions::ActionTrigger::Event(name.into()),
+            effect: effect.into(),
+        }
+    }
+
+    /// Shows (`false`) or hides (`true`) the element when `condition` holds.
+    fn hide_when(
+        condition: hyperchad_transformer::OverrideCondition,
+        hidden: bool,
+    ) -> hyperchad_transformer::ConfigOverride {
+        hyperchad_transformer::ConfigOverride {
+            condition,
+            overrides: vec![hyperchad_transformer::OverrideItem::Hidden(hidden)],
+            default: None,
+        }
+    }
+
+    fn when_ui_state(key: &str, value: &str) -> hyperchad_transformer::OverrideCondition {
+        hyperchad_transformer::OverrideCondition::UiState {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    /// A shell with these actions around a `panel` with these overrides.
+    fn ui_state_page(
+        panel_hidden: Option<bool>,
+        overrides: Vec<hyperchad_transformer::ConfigOverride>,
+        actions: Vec<hyperchad_actions::Action>,
+    ) -> Container {
+        Container {
+            str_id: Some("shell".into()),
+            actions,
+            children: vec![Container {
+                str_id: Some("panel".into()),
+                hidden: panel_hidden,
+                overrides,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn panel_hidden(program: &BmuxProgram) -> Option<bool> {
+        program.effective.as_ref().unwrap().children[0].hidden
+    }
+
+    #[test]
+    fn a_ui_state_action_restyles_what_depends_on_it() {
+        let mut program = program();
+        let page = ui_state_page(
+            Some(true),
+            vec![hide_when(when_ui_state("drawer", "open"), false)],
+            vec![on_event(
+                "toggle",
+                hyperchad_actions::ActionType::toggle_ui_state("drawer", "open", "closed"),
+            )],
+        );
+        program.apply_view(View::from(page), None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(panel_hidden(&program), Some(true), "no state yet");
+
+        program.emit_named("toggle", None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(program.actions.ui_state()["drawer"], "open");
+        assert_eq!(panel_hidden(&program), Some(false), "the state shows it");
+        program.commit_prepared();
+
+        program
+            .update(RuntimeEvent::Message(Message::Emit("toggle".into(), None)))
+            .unwrap();
+        // As after a scroll whose handler changed the state, which would
+        // otherwise only move the committed layout
+        program.scroll_reuse = true;
+        program.prepare().unwrap();
+        assert_eq!(program.actions.ui_state()["drawer"], "closed");
+        assert_eq!(panel_hidden(&program), Some(true), "toggled back");
+    }
+
+    #[test]
+    fn a_ui_state_outranks_a_breakpoint_and_an_action_style_outranks_both() {
+        let mut program = program();
+        program.responsive.insert(
+            "small".into(),
+            ResponsiveTrigger::MaxWidth(hyperchad_transformer::Number::from(800)),
+        );
+        let page = ui_state_page(
+            None,
+            // Declared first, the UI state still wins
+            vec![
+                hide_when(when_ui_state("drawer", "open"), false),
+                hide_when("small".into(), true),
+            ],
+            vec![
+                on_event(
+                    "open",
+                    hyperchad_actions::ActionType::set_ui_state("drawer", "open"),
+                ),
+                on_event(
+                    "hide",
+                    hyperchad_actions::ActionType::Style {
+                        target: hyperchad_transformer::models::ElementTarget::ById(
+                            hyperchad_transformer::models::Target::Literal("panel".into()),
+                        ),
+                        action: hyperchad_actions::StyleAction::SetDisplay(false),
+                    },
+                ),
+            ],
+        );
+        program.apply_view(View::from(page), None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(
+            panel_hidden(&program),
+            Some(true),
+            "the breakpoint hides it"
+        );
+
+        program.emit_named("open", None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(panel_hidden(&program), Some(false), "the UI state shows it");
+
+        program.emit_named("hide", None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(panel_hidden(&program), Some(true), "the action hides it");
+    }
+
+    #[test]
+    fn a_ui_state_lasts_across_pages() {
+        let mut program = program();
+        let page = || {
+            ui_state_page(
+                Some(true),
+                vec![hide_when(when_ui_state("drawer", "open"), false)],
+                vec![on_event(
+                    "open",
+                    hyperchad_actions::ActionType::set_ui_state("drawer", "open"),
+                )],
+            )
+        };
+        program.apply_view(View::from(page()), None).unwrap();
+        program.prepare().unwrap();
+        program.emit_named("open", None).unwrap();
+
+        // What navigating does, then the next page
+        program.invalidate_document_work();
+        program.apply_view(View::from(page()), None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(program.actions.ui_state()["drawer"], "open");
+        assert_eq!(panel_hidden(&program), Some(false), "the new page has it");
+    }
+
+    #[test]
+    fn an_initial_ui_state_applies_and_actions_can_read_it() {
+        use hyperchad_actions::{ActionType, logic::get_ui_state};
+
+        let mut program = program();
+        program
+            .update(RuntimeEvent::Message(Message::UiState(
+                "drawer".into(),
+                "open".into(),
+            )))
+            .unwrap();
+        let page = ui_state_page(
+            Some(true),
+            vec![hide_when(when_ui_state("drawer", "open"), false)],
+            vec![on_event(
+                "check",
+                ActionType::Logic(
+                    get_ui_state("drawer")
+                        .eq(hyperchad_actions::logic::Value::String("open".into()))
+                        .then(ActionType::set_ui_state("seen", "open drawer")),
+                ),
+            )],
+        );
+        program.apply_view(View::from(page), None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(panel_hidden(&program), Some(false), "it starts open");
+
+        program.emit_named("check", None).unwrap();
+        assert_eq!(program.actions.ui_state()["seen"], "open drawer");
+    }
+
     #[test]
     fn responsive_projection_does_not_mutate_canonical_root() {
         let mut root = Container::default();
@@ -11687,7 +11917,7 @@ mod runtime_regressions {
             ResponsiveTrigger::MaxWidth(hyperchad_transformer::Number::from(800)),
         );
         let original = root.clone();
-        resolve_responsive(&mut root, &triggers, Size::new(80, 24));
+        resolve_overrides(&mut root, &triggers, &BTreeMap::new(), Size::new(80, 24));
         assert_eq!(root.hidden, Some(true));
         assert_eq!(original.hidden, None);
     }
