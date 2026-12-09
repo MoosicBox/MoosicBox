@@ -1,0 +1,5 @@
+# `native` and `server` fail to compile without a socket backend (see src/net.rs).
+[[feature-requirements]]
+features = ["native", "server"]
+one-of   = ["net-switchy", "net-tokio"]
+reason   = "the async client and server need a socket backend"
