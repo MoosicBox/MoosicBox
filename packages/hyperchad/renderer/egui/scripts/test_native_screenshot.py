@@ -483,6 +483,11 @@ class InteractionContracts(unittest.TestCase):
         state["nodes"]["duplicate"] = copy.deepcopy(state["nodes"]["input"])
         with self.assertRaises(ValueError):
             CAPTURE.select_node(state, {"name": "name"}, True)
+        self.assertTrue(CAPTURE.selector_value_matches("text", "  Home ", "Home"))
+        self.assertFalse(CAPTURE.selector_value_matches("text", "Homes", "Home"))
+        # A hidden copy, such as a closed drawer's, isn't what a selector means
+        state["nodes"]["duplicate"]["visible"] = False
+        self.assertEqual(CAPTURE.select_node(state, {"name": "name"}, True)[0], "input")
         for phase in [
             dict(op="key", key="Return"),
             dict(op="text", text="x\n"),

@@ -10,6 +10,7 @@
       {"op": "assert", "expect": {"route": "/"}},
       {"op": "assert", "expect": {"selector": {"id": "connection-indicator"}, "text_matches": "(?s).*Connected.*"}},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/albums?albumId=4&source=Library", "inside": {"id": "recently-added"}, "nth": 0}, "visible": true}},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "youtube-reconnect-banner"}}, "ticks": 10},
       {"op": "assert", "expect": {"selector": {"tag": "anchor", "href": "/settings/youtube/sign-in", "inside": {"id": "youtube-reconnect-banner"}}, "visible": true}},
       {"op": "capture", "name": "banner"},
       {"op": "click", "selector": {"tag": "anchor", "href": "/settings/youtube/sign-in"}},

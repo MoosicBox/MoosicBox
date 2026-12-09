@@ -168,9 +168,9 @@ def loopback_url(url):
 
 
 def persist_connection(config_root, url):
-    """Write the app's persisted connection, as selecting it in the app does
-    (its name is also this device's connection name, which registering the
-    device's outputs with the server needs)."""
+    """Write the app's persisted connection, as selecting it in the app does,
+    and this device's name, which it registers its outputs with the server
+    as."""
     import sqlite3
 
     database = config_root / "app" / "profiles" / "master" / "persistence.db"
@@ -182,6 +182,9 @@ def persist_connection(config_root, url):
             ("CONNECTION", connection),
             ("CONNECTIONS", [connection]),
             ("CONNECTION_NAME", connection["name"]),
+            # The name this device registers with the server as, so where
+            # it plays doesn't depend on the machine's hostname
+            ("DEVICE_NAME", connection["name"]),
         ):
             db.execute("INSERT INTO state VALUES (?, ?)", (key, json.dumps(value)))
     db.close()
@@ -414,6 +417,15 @@ def ancestors(state, key):
     return result
 
 
+def selector_value_matches(key, actual, expected):
+    """Whether a node's `key` is what a selector asks for. Text is compared
+    as a person reads it, with runs of whitespace (such as the gap between
+    a link's icon and its label) as one space and none at the ends."""
+    if key == "text" and isinstance(actual, str) and isinstance(expected, str):
+        return " ".join(actual.split()) == " ".join(expected.split())
+    return actual == expected
+
+
 def select_node(state, selector, actionable=False):
     if not selector_valid(selector):
         raise ValueError("invalid semantic/structural selector")
@@ -447,7 +459,11 @@ def select_node(state, selector, actionable=False):
         matches = [
             (key, node)
             for key, node in state["nodes"].items()
-            if all(node.get(k) == v for k, v in selector.items() if k not in structural)
+            if all(
+                selector_value_matches(k, node.get(k), v)
+                for k, v in selector.items()
+                if k not in structural
+            )
             and (root is None or root in ancestors(state, key))
             and (inner is None or key in ancestors(state, inner))
         ]
@@ -463,6 +479,12 @@ def select_node(state, selector, actionable=False):
                 matches = [ordered[selector["nth"]]]
             except IndexError:
                 matches = []
+        elif len(matches) > 1:
+            # A hidden copy (such as a closed drawer's links) isn't what
+            # anyone would mean: settle on the one that shows, if one does
+            shown = [match for match in matches if match[1]["visible"]]
+            if len(shown) == 1:
+                matches = shown
     if len(matches) != 1:
         raise ValueError(
             f"semantic selector must resolve once, got {len(matches)}: {selector}"

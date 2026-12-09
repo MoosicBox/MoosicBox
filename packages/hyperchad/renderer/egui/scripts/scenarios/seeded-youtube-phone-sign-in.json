@@ -14,6 +14,7 @@
       {"op": "assert", "expect": {"selector": {"tag": "text", "text": "yt-dlp 2026.11.23", "inside": {"id": "settings-youtube-provider"}}}},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 6},
       {"op": "click", "selector": {"tag": "button", "text": "Sign in with your phone"}},
       {"op": "assert", "expect": {"selector": {"tag": "text", "text": "MBX-QRS-TUVW", "inside": {"id": "settings-youtube-phone-sign-in"}}, "visible": true}},
       {"op": "assert", "expect": {"selector": {"tag": "image", "inside": {"id": "settings-youtube-phone-sign-in"}}, "visible": true}},

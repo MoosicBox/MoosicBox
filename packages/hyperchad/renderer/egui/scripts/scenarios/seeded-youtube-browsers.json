@@ -14,6 +14,7 @@
       {"op": "assert", "expect": {"selector": {"tag": "text", "text": "yt-dlp 2026.11.23", "inside": {"id": "settings-youtube-provider"}}}},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
       {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 20},
+      {"op": "wheel", "selector": {"scroll_ancestor": {"id": "settings-youtube-provider"}}, "ticks": 6},
       {"op": "click", "selector": {"tag": "button", "text": "Find signed-in browsers"}},
       {"op": "assert", "expect": {"selector": {"tag": "button", "text": "Use @moosicboxtest from Firefox (default)"}, "visible": true}},
       {"op": "capture", "name": "detected-browsers"},

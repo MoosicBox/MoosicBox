@@ -21,7 +21,7 @@
       {"op": "assert", "expect": {"selector": {"id": "download-button-video-youtube-whwc3b3khny"}, "text_matches": "(?s).*Downloaded.*"}},
       {"op": "assert", "expect": {"selector": {"id": "toast"}, "text_matches": "(?s).*Downloading .*View downloads.*"}},
       {"op": "capture", "name": "video-page-downloaded"},
-      {"op": "click", "selector": {"tag": "anchor", "href": "/library-videos", "text": "Videos"}},
+      {"op": "click", "selector": {"tag": "anchor", "href": "/library-videos"}},
       {"op": "assert", "expect": {"route": "/library-videos"}},
       {"op": "click", "selector": {"tag": "anchor", "href": "/library-videos?downloaded=true", "text": "Downloaded"}},
       {"op": "assert", "expect": {"selector": {"id": "library-videos"}, "text_matches": "(?s).+"}},
