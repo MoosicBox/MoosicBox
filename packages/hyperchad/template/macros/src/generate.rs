@@ -2388,6 +2388,7 @@ impl Generator {
             let flex_basis = shorthand_attrs.get("flex-basis");
 
             if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("flex") {
+                responsive_overrides.extend(Self::responsive_flex_override_statement(value));
                 let flex_tokens =
                     Self::markup_to_flex_tokens(value.clone(), flex_grow, flex_shrink, flex_basis);
                 field_assignments.insert("flex".to_string(), quote! { flex: Some(#flex_tokens) });
@@ -2730,6 +2731,36 @@ impl Generator {
                         });
                     }
                 }
+                });
+            }
+        })
+    }
+
+    fn responsive_flex_override_statement(value: &Markup<NoElement>) -> Option<TokenStream> {
+        let responsive_expr = Self::responsive_expression_tokens(value)?;
+
+        Some(quote! {
+            {
+                hyperchad_template::__if_conditional!(#responsive_expr, |__if_expr| {
+                    if let Some(__responsive_value) = __if_expr.value.clone() {
+                        for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition.clone()) {
+                            __overrides.push(hyperchad_transformer::ConfigOverride {
+                                condition: __condition,
+                                overrides: vec![hyperchad_transformer::OverrideItem::Flex(
+                                    <hyperchad_transformer::Flex as ::core::convert::From<_>>::from(
+                                        __responsive_value.clone(),
+                                    ),
+                                )],
+                                default: __if_expr.default.clone().map(|__default_value| {
+                                    hyperchad_transformer::OverrideItem::Flex(
+                                        <hyperchad_transformer::Flex as ::core::convert::From<_>>::from(
+                                            __default_value,
+                                        ),
+                                    )
+                                }),
+                            });
+                        }
+                    }
                 });
             }
         })

@@ -2135,6 +2135,20 @@ impl From<hyperchad_actions::logic::IfExpression<i32, hyperchad_actions::logic::
 }
 
 #[cfg(feature = "logic")]
+impl From<hyperchad_actions::logic::IfExpression<Self, hyperchad_actions::logic::Responsive>>
+    for Number
+{
+    fn from(
+        if_expr: hyperchad_actions::logic::IfExpression<Self, hyperchad_actions::logic::Responsive>,
+    ) -> Self {
+        if_expr
+            .default
+            .or(if_expr.value)
+            .unwrap_or(Self::Integer(0))
+    }
+}
+
+#[cfg(feature = "logic")]
 impl From<hyperchad_actions::logic::IfExpression<i64, hyperchad_actions::logic::Responsive>>
     for Number
 {
@@ -2259,6 +2273,12 @@ impl Flex {
             shrink: Number::Integer(1),
             basis: None,
         }
+    }
+}
+
+impl From<i32> for Flex {
+    fn from(i: i32) -> Self {
+        Self::from(i64::from(i))
     }
 }
 

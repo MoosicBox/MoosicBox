@@ -469,3 +469,21 @@ fn test_conditions_from_helpers_and_variables_are_conditions() {
                 && config.overrides == vec![OverrideItem::Hidden(true)])
     );
 }
+
+#[test]
+#[cfg(feature = "logic")]
+fn test_responsive_flex() {
+    let containers = container! {
+        div flex=(if_responsive("narrow").then::<i32>(3).or_else(1)) {}
+    };
+    let container = &containers[0];
+
+    assert_eq!(
+        container.flex.as_ref().map(|flex| &flex.grow),
+        Some(&Number::Integer(1))
+    );
+    assert!(container.overrides.iter().any(|config| matches!(
+        &config.overrides[..],
+        [OverrideItem::Flex(flex)] if flex.grow == Number::Integer(3)
+    )));
+}
