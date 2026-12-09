@@ -425,7 +425,11 @@ impl AppState {
         let config = if built_in { config.built_in() } else { config };
         let token = self.connection_access_token(connection).await;
         Ok(config
-            .with_connection_name(self.get_device_name().await?)
+            .with_connection_name(Some(
+                self.get_device_name()
+                    .await?
+                    .unwrap_or_else(default_device_name),
+            ))
             .with_credentials(None, None, token))
     }
 
@@ -1144,6 +1148,23 @@ async fn load_connections(
 /// appending the first free numeric suffix (`"Name 2"`, `"Name 3"`, ...).
 ///
 /// Returns whether any connection was renamed.
+/// The name a device registers with servers as until one is set: its
+/// hostname, where it has a telling one. A device always registers, as the
+/// server only lets a registered device's outputs be played to.
+fn default_device_name() -> String {
+    hostname::get()
+        .ok()
+        .and_then(|name| name.into_string().ok())
+        .filter(|name| !name.trim().is_empty() && name != "localhost")
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "android") {
+                "Android device".to_string()
+            } else {
+                "MoosicBox app".to_string()
+            }
+        })
+}
+
 fn dedupe_connection_names(connections: &mut [Connection]) -> bool {
     let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut renamed = false;
@@ -1854,6 +1875,24 @@ mod tests {
             state.get_device_name().await.unwrap().as_deref(),
             Some("Kitchen")
         );
+
+        state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_device_without_a_name_still_registers_under_one() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        assert_eq!(state.get_device_name().await.unwrap(), None);
+
+        state.activate_persisted_connection("master").await.unwrap();
+
+        // The server only lets a registered device's outputs be played to
+        let name = state.connection_name.read().await.clone();
+        assert!(name.is_some_and(|name| !name.trim().is_empty()));
 
         state.disconnect().await.unwrap();
     }

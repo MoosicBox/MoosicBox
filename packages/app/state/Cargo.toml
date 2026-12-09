@@ -16,6 +16,7 @@ examples = false
 [dependencies]
 moosicbox_app_ws = { workspace = true }
 
+hostname                 = { workspace = true }
 hyperchad                = { workspace = true, features = ["state-sqlite"] }
 moosicbox_app_models     = { workspace = true }
 moosicbox_auth_models    = { workspace = true }
