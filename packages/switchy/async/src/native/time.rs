@@ -160,6 +160,7 @@ impl Drop for Sleep {
 #[path = "../shared/time_timers.rs"]
 mod timers;
 
+#[cfg(feature = "time")]
 pub use timers::{
     Elapsed, Interval, MissedTickBehavior, Timeout, error, interval, interval_at, sleep,
     sleep_until, timeout, timeout_at,
