@@ -14,24 +14,31 @@ version     = "0.5.0"
 examples = false
 
 [dependencies]
-moosicbox_api_auth       = { workspace = true, optional = true, features = ["auth-poll", "auth-secret"] }
-moosicbox_date_utils     = { workspace = true, features = ["chrono"] }
-moosicbox_json_utils     = { workspace = true, optional = true, features = ["database"] }
-moosicbox_library        = { workspace = true, optional = true }
-moosicbox_media_models   = { workspace = true }
-moosicbox_music_api_models = { workspace = true, optional = true, features = ["api-search"] }
-moosicbox_music_models   = { workspace = true }
-moosicbox_paging         = { workspace = true }
-moosicbox_profiles       = { workspace = true, optional = true, features = ["api"] }
-moosicbox_video_api      = { workspace = true, optional = true }
-moosicbox_video_models   = { workspace = true }
+moosicbox_api_auth = { workspace = true, optional = true, features = [
+    "auth-poll",
+    "auth-secret",
+] }
+moosicbox_date_utils = { workspace = true, features = ["chrono"] }
+moosicbox_json_utils = { workspace = true, optional = true, features = [
+    "database",
+] }
+moosicbox_library = { workspace = true, optional = true }
+moosicbox_media_models = { workspace = true }
+moosicbox_music_api_models = { workspace = true, optional = true, features = [
+    "api-search",
+] }
+moosicbox_music_models = { workspace = true }
+moosicbox_paging = { workspace = true }
+moosicbox_profiles = { workspace = true, optional = true, features = ["api"] }
+moosicbox_video_api = { workspace = true, optional = true }
+moosicbox_video_models = { workspace = true }
 moosicbox_youtube_models = { workspace = true }
-switchy_async            = { workspace = true, features = ["sync", "time", "tokio"] }
-switchy_database         = { workspace = true, optional = true }
-switchy_env              = { workspace = true, features = ["std"] }
-switchy_http             = { workspace = true, features = ["json", "reqwest"] }
-switchy_random           = { workspace = true, optional = true }
-switchy_time             = { workspace = true, features = ["std"] }
+switchy_async = { workspace = true, features = ["sync", "time", "tokio"] }
+switchy_database = { workspace = true, optional = true }
+switchy_env = { workspace = true, features = ["std"] }
+switchy_http = { workspace = true, features = ["json", "reqwest"] }
+switchy_random = { workspace = true, optional = true }
+switchy_time = { workspace = true, features = ["std"] }
 
 actix-web        = { workspace = true, optional = true }
 async-trait      = { workspace = true }
@@ -50,16 +57,20 @@ url              = { workspace = true, features = ["std"] }
 utoipa           = { workspace = true, optional = true }
 
 [dev-dependencies]
-actix-web                   = { workspace = true }
-atomic_float                = { workspace = true }
-image                       = { workspace = true }
-insta                       = { workspace = true, features = ["json"] }
-moosicbox_audio_decoder     = { workspace = true, features = ["aac", "flac", "opus"] }
-moosicbox_audio_pipeline    = { workspace = true }
-moosicbox_audiotags         = { workspace = true }
-moosicbox_config            = { workspace = true }
-moosicbox_downloader        = { workspace = true }
-moosicbox_files             = { workspace = true, features = [
+actix-web = { workspace = true }
+atomic_float = { workspace = true }
+image = { workspace = true }
+insta = { workspace = true, features = ["json"] }
+moosicbox_audio_decoder = { workspace = true, features = [
+    "aac",
+    "flac",
+    "opus",
+] }
+moosicbox_audio_pipeline = { workspace = true }
+moosicbox_audiotags = { workspace = true }
+moosicbox_config = { workspace = true }
+moosicbox_downloader = { workspace = true }
+moosicbox_files = { workspace = true, features = [
     "api",
     "decoder-aac",
     "decoder-opus",
@@ -68,20 +79,27 @@ moosicbox_files             = { workspace = true, features = [
     "image",
     "track-range",
 ] }
-moosicbox_library           = { workspace = true }
-moosicbox_media_api         = { workspace = true, features = ["api"] }
-moosicbox_ogg_opus          = { workspace = true }
-moosicbox_profiles          = { workspace = true, features = ["api"] }
-moosicbox_schema            = { workspace = true, features = ["sqlite"] }
-pretty_assertions           = { workspace = true }
-serial_test                 = { workspace = true }
-symphonia                   = { workspace = true }
-switchy_async               = { workspace = true, features = ["macros", "sync", "time", "tokio"] }
-switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite"] }
-switchy_env                 = { workspace = true, features = ["simulator", "std"] }
-switchy_time                = { workspace = true, features = ["simulator", "std"] }
-tempfile                    = { workspace = true }
-test-log                    = { workspace = true }
+moosicbox_library = { workspace = true }
+moosicbox_media_api = { workspace = true, features = ["api"] }
+moosicbox_ogg_opus = { workspace = true }
+moosicbox_profiles = { workspace = true, features = ["api"] }
+moosicbox_schema = { workspace = true, features = ["sqlite"] }
+pretty_assertions = { workspace = true }
+serial_test = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "macros",
+    "sync",
+    "time",
+    "tokio",
+] }
+switchy_database_connection = { workspace = true, features = [
+    "sqlite-rusqlite",
+] }
+switchy_env = { workspace = true, features = ["simulator", "std"] }
+switchy_time = { workspace = true, features = ["simulator", "std"] }
+symphonia = { workspace = true }
+tempfile = { workspace = true }
+test-log = { workspace = true }
 
 [[test]]
 name              = "ytdlp_extractor"
@@ -167,8 +185,12 @@ fail-on-warnings = [
 api = [
     "db",
     "dep:actix-web",
-    "detect",
     "dep:moosicbox_profiles",
+    "detect",
+    "moosicbox_library?/api",
+    "moosicbox_music_api_models?/api",
+    "moosicbox_music_models/api",
+    "moosicbox_profiles?/api",
     "switchy_database/api",
     "video-api",
     "ytdlp",
@@ -183,14 +205,23 @@ db = [
     "dep:serde",
     "dep:switchy_database",
     "dep:switchy_random",
+    "moosicbox_media_models/db",
+    "moosicbox_music_api_models?/db",
+    "moosicbox_music_models/db",
+    "moosicbox_video_models/db",
 ]
 # Finding the local browsers signed in to YouTube (`detect`)
 detect = ["dep:home", "ytdlp"]
 # `utoipa` schemas
 openapi = [
     "dep:utoipa",
+    "moosicbox_library?/openapi",
+    "moosicbox_media_models/openapi",
     "moosicbox_music_api_models?/openapi",
+    "moosicbox_music_models/openapi",
+    "moosicbox_paging/openapi",
     "moosicbox_video_api?/openapi",
+    "moosicbox_video_models/openapi",
     "moosicbox_youtube_models/openapi",
 ]
 # The `VideoApi` provider (`YoutubeVideoApi`): browsing, search, streams,

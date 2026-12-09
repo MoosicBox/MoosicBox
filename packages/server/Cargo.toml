@@ -46,14 +46,14 @@ moosicbox_log_runtime = { workspace = true, features = [
     "log-compat",
 ] }
 moosicbox_logging = { workspace = true, optional = true }
-moosicbox_middleware = { workspace = true }
 moosicbox_media_api = { workspace = true }
+moosicbox_middleware = { workspace = true }
 moosicbox_music_api = { workspace = true }
 moosicbox_music_models = { workspace = true }
 moosicbox_profiles = { workspace = true, features = ["api", "events"] }
 moosicbox_schema = { workspace = true, optional = true }
-moosicbox_session = { workspace = true, features = ["events"] }
 moosicbox_server_service = { workspace = true, optional = true }
+moosicbox_session = { workspace = true, features = ["events"] }
 switchy_time = { workspace = true, features = ["std"] }
 
 moosicbox_ws                = { workspace = true, features = ["ws"] }
@@ -70,11 +70,10 @@ switchy_telemetry           = { workspace = true, features = ["actix"], optional
 moosicbox_downloader = { workspace = true, features = ["api"], optional = true }
 moosicbox_library = { workspace = true, features = ["api"], optional = true }
 moosicbox_library_music_api = { workspace = true, optional = true }
-moosicbox_menu = { workspace = true, features = ["api"], optional = true }
 moosicbox_media_api_api = { workspace = true, features = [
     "api",
 ], optional = true }
-moosicbox_video_api_api = { workspace = true, optional = true }
+moosicbox_menu = { workspace = true, features = ["api"], optional = true }
 moosicbox_music_api_api = { workspace = true, features = [
     "api",
 ], optional = true }
@@ -91,12 +90,13 @@ moosicbox_upnp = { workspace = true, optional = true, features = [
     "listener",
     "player",
 ] }
-switchy_upnp = { workspace = true, optional = true, features = ["api"] }
 moosicbox_video_api = { workspace = true, optional = true }
+moosicbox_video_api_api = { workspace = true, optional = true }
 moosicbox_youtube = { workspace = true, optional = true, features = [
     "video-api",
     "ytdlp",
 ] }
+switchy_upnp = { workspace = true, optional = true, features = ["api"] }
 
 # Tunnel dependencies
 moosicbox_tunnel        = { workspace = true, optional = true }
@@ -181,9 +181,9 @@ slim = [
     "playlist-api",
     "scan-api",
     "search-api",
-    "video-api-api",
     "session-api",
     "sqlite-sqlx",
+    "video-api-api",
 ]
 
 fail-on-warnings = [
@@ -202,12 +202,11 @@ fail-on-warnings = [
     "moosicbox_library_music_api?/fail-on-warnings",
     "moosicbox_log_runtime/fail-on-warnings",
     "moosicbox_logging?/fail-on-warnings",
+    "moosicbox_media_api/fail-on-warnings",
+    "moosicbox_media_api_api?/fail-on-warnings",
     "moosicbox_menu?/fail-on-warnings",
     "moosicbox_middleware/fail-on-warnings",
-    "moosicbox_media_api/fail-on-warnings",
     "moosicbox_music_api/fail-on-warnings",
-    "moosicbox_media_api_api?/fail-on-warnings",
-    "moosicbox_video_api_api?/fail-on-warnings",
     "moosicbox_music_api_api?/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
     "moosicbox_player?/fail-on-warnings",
@@ -224,6 +223,7 @@ fail-on-warnings = [
     "moosicbox_tunnel_sender?/fail-on-warnings",
     "moosicbox_upnp?/fail-on-warnings",
     "moosicbox_video_api?/fail-on-warnings",
+    "moosicbox_video_api_api?/fail-on-warnings",
     "moosicbox_ws/fail-on-warnings",
     "moosicbox_youtube?/fail-on-warnings",
     "switchy_async/fail-on-warnings",
@@ -263,10 +263,7 @@ tls = [
     "switchy_database_connection/tls",
 ]
 
-base64 = [
-    "moosicbox_tunnel?/base64",
-    "moosicbox_tunnel_sender?/base64",
-]
+base64 = ["moosicbox_tunnel?/base64", "moosicbox_tunnel_sender?/base64"]
 tunnel = [
     "dep:moosicbox_auth",
     "dep:moosicbox_tunnel",
@@ -553,9 +550,9 @@ app-apis = [
     "qobuz-api",
     "scan-api",
     "search-api",
-    "video-api-api",
     "session-api",
     "tidal-api",
+    "video-api-api",
     "youtube-api",
 ]
 
@@ -571,8 +568,8 @@ config-api = []
 downloader-api = ["dep:moosicbox_downloader", "downloader"]
 files-api = ["moosicbox_files/api"]
 library-api = ["dep:moosicbox_library", "library"]
-menu-api = ["dep:moosicbox_menu"]
 media-api-api = ["dep:moosicbox_media_api_api"]
+menu-api = ["dep:moosicbox_menu"]
 music-api-api = ["dep:moosicbox_music_api_api"]
 player-api = ["moosicbox_player?/api", "player"]
 playlist-api = ["dep:moosicbox_playlist", "moosicbox_playlist/api"]
@@ -580,10 +577,10 @@ qobuz-api = ["moosicbox_qobuz?/api"]
 scan-api = ["dep:moosicbox_scan", "scan"]
 search-api = ["dep:moosicbox_search", "search"]
 session-api = ["moosicbox_session/api"]
-video-api-api = ["dep:moosicbox_video_api_api"]
 tidal-api = ["moosicbox_tidal?/api"]
-youtube-api = ["moosicbox_youtube?/api"]
 upnp-api = ["dep:moosicbox_upnp", "dep:switchy_upnp", "upnp"]
+video-api-api = ["dep:moosicbox_video_api_api"]
+youtube-api = ["moosicbox_youtube?/api"]
 
 openapi = [
     "dep:utoipa",
@@ -599,11 +596,10 @@ openapi = [
     "moosicbox_downloader?/openapi",
     "moosicbox_files/openapi",
     "moosicbox_library?/openapi",
-    "moosicbox_menu?/openapi",
     "moosicbox_media_api/openapi",
-    "moosicbox_music_api/openapi",
     "moosicbox_media_api_api?/openapi",
-    "moosicbox_video_api_api?/openapi",
+    "moosicbox_menu?/openapi",
+    "moosicbox_music_api/openapi",
     "moosicbox_music_api_api?/openapi",
     "moosicbox_music_models/openapi",
     "moosicbox_player?/openapi",
@@ -614,6 +610,8 @@ openapi = [
     "moosicbox_session/openapi",
     "moosicbox_tidal?/openapi",
     "moosicbox_upnp?/openapi",
+    "moosicbox_video_api?/openapi",
+    "moosicbox_video_api_api?/openapi",
     "moosicbox_youtube?/openapi",
     "switchy_upnp?/openapi",
 ]
@@ -637,6 +635,7 @@ profiling-tracy = [
 ]
 
 simulator = [
+    "moosicbox_audio_pipeline?/simulator",
     "moosicbox_library_music_api?/simulator",
     "moosicbox_log_runtime/simulator",
     "moosicbox_search?/simulator",

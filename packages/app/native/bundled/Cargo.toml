@@ -71,4 +71,4 @@ all-sources = ["moosicbox_server/all-sources", "qobuz", "tidal", "youtube"]
 
 qobuz   = ["format-flac", "moosicbox_server/qobuz"]
 tidal   = ["format-flac", "moosicbox_server/tidal"]
-youtube = ["moosicbox_server/youtube"]
+youtube = ["moosicbox_config/youtube", "moosicbox_server/youtube"]

@@ -15,12 +15,12 @@ examples = false
 tests    = true
 
 [dependencies]
-moosicbox_json_utils   = { workspace = true, features = ["serde_json"] }
-moosicbox_media_models = { workspace = true }
-moosicbox_music_models = { workspace = true }
-moosicbox_paging       = { workspace = true }
+moosicbox_json_utils          = { workspace = true, features = ["serde_json"] }
+moosicbox_media_models        = { workspace = true }
+moosicbox_music_models        = { workspace = true }
+moosicbox_paging              = { workspace = true }
 moosicbox_stream_utils_models = { workspace = true }
-moosicbox_video_models = { workspace = true }
+moosicbox_video_models        = { workspace = true }
 
 # API Dependencies
 utoipa = { workspace = true, optional = true }
@@ -57,7 +57,11 @@ openapi = [
     "moosicbox_video_models/openapi",
 ]
 
-db = ["moosicbox_media_models/db", "moosicbox_music_models/db"]
+db = [
+    "moosicbox_media_models/db",
+    "moosicbox_music_models/db",
+    "moosicbox_video_models/db",
+]
 
 api        = ["moosicbox_music_models/api"]
 api-search = ["moosicbox_music_models/api", "search"]

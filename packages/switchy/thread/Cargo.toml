@@ -28,5 +28,9 @@ fail-on-warnings = [
     "switchy_time?/fail-on-warnings",
 ]
 
-simulator = ["dep:switchy_simulation", "dep:switchy_time"]
-std       = []
+simulator = [
+    "dep:switchy_simulation",
+    "dep:switchy_time",
+    "switchy_time?/simulator",
+]
+std = ["switchy_time?/std"]

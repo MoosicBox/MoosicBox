@@ -7,6 +7,12 @@ feature      = "uuid"
 reason       = "switchy's uuid feature is not intended to propagate to these dependencies"
 type         = "allow-missing"
 
+[[feature-validation.override]]
+dependencies = ["switchy_time"]
+feature      = "random"
+reason       = "switchy_time's random feature turns on its simulator, which switchy's random must not do"
+type         = "allow-missing"
+
 [[config]]
 os = "ubuntu"
 

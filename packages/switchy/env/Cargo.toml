@@ -28,7 +28,7 @@ test-log    = { workspace = true }
 [features]
 default = ["simulator", "std"]
 
-fail-on-warnings = []
+fail-on-warnings = ["switchy_simulation?/fail-on-warnings"]
 
 simulator = ["dep:switchy_simulation"]
 std       = []

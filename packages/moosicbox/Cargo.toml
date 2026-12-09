@@ -57,7 +57,7 @@ moosicbox_stream_utils      = { workspace = true, optional = true }
 moosicbox_tidal         = { workspace = true, optional = true }
 moosicbox_tunnel        = { workspace = true, optional = true }
 moosicbox_tunnel_sender = { workspace = true, optional = true }
-moosicbox_video_api         = { workspace = true, optional = true }
+moosicbox_video_api     = { workspace = true, optional = true }
 moosicbox_ws            = { workspace = true, optional = true }
 moosicbox_youtube       = { workspace = true, optional = true }
 
@@ -211,15 +211,13 @@ qobuz = [
     "dep:moosicbox_qobuz",
     "moosicbox_app_models?/auth-username-password",
 ]
-tidal = [
-    "_flac",
-    "dep:moosicbox_tidal",
-    "moosicbox_app_models?/auth-poll",
-]
+tidal = ["_flac", "dep:moosicbox_tidal", "moosicbox_app_models?/auth-poll"]
 youtube = [
     "dep:moosicbox_youtube",
     "moosicbox_app_models?/auth-poll",
     "moosicbox_app_models?/auth-secret",
+    "moosicbox_app_native_ui?/youtube",
+    "moosicbox_config?/youtube",
 ]
 # The `/youtube` HTTP endpoints (`moosicbox::youtube::api`)
 youtube-api = ["moosicbox_youtube?/api", "youtube"]
@@ -264,11 +262,7 @@ player = ["dep:moosicbox_player"]
 profiles = ["dep:moosicbox_profiles"]
 remote-library = ["dep:moosicbox_remote_library"]
 resampler = ["dep:moosicbox_resampler"]
-scan = [
-    "dep:moosicbox_scan",
-    "moosicbox_qobuz?/scan",
-    "moosicbox_tidal?/scan",
-]
+scan = ["dep:moosicbox_scan", "moosicbox_qobuz?/scan", "moosicbox_tidal?/scan"]
 schema = ["dep:moosicbox_schema"]
 search = ["dep:moosicbox_search"]
 session = ["dep:moosicbox_session"]
@@ -276,7 +270,7 @@ session-models = ["dep:moosicbox_session_models"]
 stream-utils = ["dep:moosicbox_stream_utils"]
 tunnel = ["dep:moosicbox_tunnel", "moosicbox_middleware?/tunnel"]
 tunnel-sender = ["dep:moosicbox_tunnel_sender"]
-video-api = ["dep:moosicbox_video_api"]
+video-api = ["dep:moosicbox_video_api", "moosicbox_youtube?/video-api"]
 ws = ["dep:moosicbox_ws", "moosicbox_ws?/ws"]
 
 api-auth-default = ["api-auth", "moosicbox_api_auth/default"]

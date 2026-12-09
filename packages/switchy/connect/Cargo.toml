@@ -73,6 +73,7 @@ fail-on-warnings = [
 # Deterministic tasks, timers, randomness and (with `tcp`) sockets, for the switchy simulator.
 simulator = [
     "switchy_async/simulator",
+    "switchy_p2p/simulator",
     "switchy_random/simulator",
     "switchy_tcp?/simulator",
     "switchy_time/simulator",
@@ -83,5 +84,5 @@ serde = ["dep:serde", "switchy_p2p/serde"]
 # A pipe backend over TCP.
 tcp = ["dep:switchy_tcp", "switchy_tcp/tokio"]
 # In-memory pipes for tests (`switchy_connect::testing`).
-test-utils = []
-tokio      = ["switchy_async/tokio"]
+test-utils = ["switchy_p2p/test-utils"]
+tokio      = ["switchy_async/tokio", "switchy_tcp?/tokio"]

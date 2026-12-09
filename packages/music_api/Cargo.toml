@@ -54,9 +54,14 @@ api = [
     "moosicbox_music_models/api",
 ]
 
-all-auth               = ["auth-poll", "auth-secret", "auth-username-password"]
-auth-poll              = ["moosicbox_api_auth/auth-poll"]
-auth-secret            = ["moosicbox_api_auth/auth-secret"]
+all-auth = [
+    "auth-poll",
+    "auth-secret",
+    "auth-username-password",
+    "moosicbox_api_auth/all-auth",
+]
+auth-poll = ["moosicbox_api_auth/auth-poll"]
+auth-secret = ["moosicbox_api_auth/auth-secret"]
 auth-username-password = ["moosicbox_api_auth/auth-username-password"]
 
 models-api-search = ["moosicbox_music_api_models/api-search"]

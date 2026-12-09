@@ -25,7 +25,7 @@ switchy_macro_toolkit = { workspace = true }
 [features]
 default = ["simulator"]
 
-fail-on-warnings = []
+fail-on-warnings = ["switchy_macro_toolkit/fail-on-warnings"]
 
 # `select!`, `join!` and `try_join!` with no runtime dependency (the native and simulator
 # backends).

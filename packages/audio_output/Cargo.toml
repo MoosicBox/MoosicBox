@@ -45,7 +45,12 @@ fail-on-warnings = [
     "switchy_time/fail-on-warnings",
 ]
 
-api     = ["dep:actix-web", "dep:moosicbox_paging", "dep:serde"]
+api = [
+    "dep:actix-web",
+    "dep:moosicbox_paging",
+    "dep:serde",
+    "moosicbox_audio_pipeline/api",
+]
 openapi = ["dep:utoipa", "moosicbox_paging?/openapi"]
 
 asio = ["cpal/asio"]

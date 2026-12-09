@@ -101,7 +101,11 @@ ndk-context              = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri                     = { workspace = true, features = ["custom-protocol", "protocol-asset", "tray-icon"] }
+tauri = { workspace = true, features = [
+    "custom-protocol",
+    "protocol-asset",
+    "tray-icon",
+] }
 tauri-plugin-window-state = { workspace = true }
 
 [features]
@@ -191,6 +195,7 @@ all-formats = [
     "format-mp3",
     "moosicbox_app_native/all-formats",
     "moosicbox_app_native_ui/all-formats",
+    "moosicbox_media_models/all-formats",
     "moosicbox_music_models/all-formats",
     "moosicbox_player/all-formats",
     "moosicbox_session/all-formats",
@@ -201,6 +206,7 @@ all-os-formats = [
     "format-opus",
     "moosicbox_app_native/all-os-formats",
     "moosicbox_app_native_ui/all-os-formats",
+    "moosicbox_media_models/all-os-formats",
     "moosicbox_music_models/all-os-formats",
     "moosicbox_player/all-os-formats",
     "moosicbox_session/all-os-formats",
@@ -250,13 +256,14 @@ all-sources = [
     "youtube",
 ]
 
-qobuz   = ["moosicbox_app_native/qobuz", "moosicbox_app_state/qobuz"]
-tidal   = ["moosicbox_app_native/tidal", "moosicbox_app_state/tidal"]
+qobuz = ["moosicbox_app_native/qobuz", "moosicbox_app_state/qobuz"]
+tidal = ["moosicbox_app_native/tidal", "moosicbox_app_state/tidal"]
 youtube = [
     "moosicbox_app_native/youtube",
     "moosicbox_app_native/youtube-detect",
+    "moosicbox_app_native_ui/youtube",
     "moosicbox_app_state/youtube",
+    "moosicbox_config/youtube",
 ]
 
 tauri-logger = ["dep:tauri-plugin-log"]
-

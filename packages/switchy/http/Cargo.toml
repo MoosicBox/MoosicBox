@@ -60,15 +60,19 @@ test-log     = { workspace = true }
 default = ["json", "reqwest", "simulator", "stream"]
 
 fail-on-warnings = [
-    "switchy_http_models/fail-on-warnings",
     "switchy_async?/fail-on-warnings",
+    "switchy_http_models/fail-on-warnings",
     "switchy_http_wire?/fail-on-warnings",
     "switchy_rustls?/fail-on-warnings",
     "switchy_tcp?/fail-on-warnings",
 ]
 
 # Blocking HTTP/1.1 client over std sockets and rustls (`switchy_http::blocking`).
-blocking = ["dep:rustls", "dep:rustls-platform-verifier", "dep:switchy_http_wire"]
+blocking = [
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:switchy_http_wire",
+]
 # Async HTTP/1.1 client and WebSocket over rustls (`switchy_http::native`). Sockets come from
 # `net-switchy` (default) or `net-tokio`.
 native = [
@@ -77,17 +81,29 @@ native = [
     "dep:switchy_async",
     "dep:switchy_http_wire",
     "dep:switchy_rustls",
+    "switchy_async?/native",
+    "switchy_rustls?/native",
 ]
 # Async HTTP/1.1 server with WebSocket upgrades (`switchy_http::server`).
 server = ["native", "switchy_async/macros"]
 # Sockets from switchy's own runtime (`switchy_async::net`, the native backend).
-net-switchy = ["native", "switchy_async/native", "switchy_async/net", "switchy_rustls/native"]
+net-switchy = [
+    "native",
+    "switchy_async/native",
+    "switchy_async/net",
+    "switchy_rustls/native",
+]
 # Sockets from Tokio (`switchy_tcp`), for programs still on the Tokio backend. Ignored when
 # `net-switchy` is enabled too.
-net-tokio = ["dep:switchy_tcp", "native", "switchy_rustls/tokio", "switchy_tcp/tokio"]
+net-tokio = [
+    "dep:switchy_tcp",
+    "native",
+    "switchy_rustls/tokio",
+    "switchy_tcp/tokio",
+]
 
 reqwest   = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
-simulator = []
+simulator = ["switchy_async?/simulator", "switchy_tcp?/simulator"]
 
 json   = ["dep:serde_json", "reqwest?/form", "reqwest?/json", "serde"]
 stream = ["dep:futures-core", "reqwest?/stream"]

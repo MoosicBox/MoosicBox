@@ -40,8 +40,8 @@ async-trait           = { workspace = true }
 moosicbox_menu_models = { workspace = true }
 moosicbox_paging      = { workspace = true }
 pretty_assertions     = { workspace = true }
-switchy_async     = { workspace = true, features = ["macros", "tokio"] }
-test-log          = { workspace = true }
+switchy_async         = { workspace = true, features = ["macros", "tokio"] }
+test-log              = { workspace = true }
 
 [features]
 default = ["api", "openapi"]
@@ -60,13 +60,21 @@ fail-on-warnings = [
 
 openapi = [
     "moosicbox_media_models/openapi",
+    "moosicbox_menu_models?/openapi",
     "moosicbox_music_api/openapi",
     "moosicbox_music_models/openapi",
+    "moosicbox_paging?/openapi",
     "moosicbox_video_api/openapi",
     "moosicbox_video_models/openapi",
 ]
 
-api = ["dep:actix-web", "moosicbox_music_api/api", "moosicbox_profiles/api"]
+api = [
+    "dep:actix-web",
+    "moosicbox_menu_models?/api",
+    "moosicbox_music_api/api",
+    "moosicbox_music_models/api",
+    "moosicbox_profiles/api",
+]
 
 test-utils = [
     "dep:async-trait",

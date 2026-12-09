@@ -23,7 +23,7 @@ switchy_async = { workspace = true, optional = true, features = [
     "sync",
 ] }
 switchy_simulation = { workspace = true, optional = true }
-switchy_time       = { workspace = true, optional = true }
+switchy_time = { workspace = true, optional = true }
 
 scoped-tls = { workspace = true, optional = true }
 tokio      = { workspace = true, optional = true }
@@ -61,6 +61,7 @@ default = ["async", "simulator", "std", "sync", "tokio"]
 
 fail-on-warnings = [
     "switchy_async?/fail-on-warnings",
+    "switchy_random?/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
 ]
@@ -71,6 +72,7 @@ simulator = [
     "dep:switchy_simulation",
     "dep:switchy_time",
     "switchy_async?/simulator",
+    "switchy_random?/simulator",
     "switchy_time/simulator",
     "sync",
 ]
@@ -81,7 +83,13 @@ simulator-real-fs = [
     "switchy_async/rt-multi-thread",
     "tokio",
 ]
-std = ["dep:rustix", "dep:switchy_random", "native-directories", "sync"]
+std = [
+    "dep:rustix",
+    "dep:switchy_random",
+    "native-directories",
+    "switchy_time?/std",
+    "sync",
+]
 tokio = [
     "async",
     "dep:rustix",

@@ -46,9 +46,9 @@ xml          = { workspace = true }
 
 [dev-dependencies]
 moosicbox_video_models = { workspace = true }
-switchy_async = { workspace = true, features = ["macros", "net", "tokio"] }
-test-log      = { workspace = true }
-tokio         = { workspace = true, features = ["io-util", "net", "rt"] }
+switchy_async          = { workspace = true, features = ["macros", "net", "tokio"] }
+test-log               = { workspace = true }
+tokio                  = { workspace = true, features = ["io-util", "net", "rt"] }
 
 [features]
 default = ["api", "listener", "openapi", "player", "simulator"]
@@ -73,6 +73,7 @@ api = [
     "moosicbox_audio_output/api",
     "moosicbox_logging/api",
     "moosicbox_music_api/api",
+    "moosicbox_music_models/api",
     "moosicbox_player/api",
     "moosicbox_session/api",
     "switchy_upnp/api",
@@ -82,6 +83,7 @@ openapi = [
     "moosicbox_audio_output/openapi",
     "moosicbox_media_models/openapi",
     "moosicbox_music_api/openapi",
+    "moosicbox_music_models/openapi",
     "moosicbox_player/openapi",
     "moosicbox_session/openapi",
     "switchy_upnp/openapi",

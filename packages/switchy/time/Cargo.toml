@@ -36,9 +36,9 @@ fail-on-warnings = [
 ]
 
 chrono = ["dep:chrono"]
-log    = ["dep:log"]
+log    = ["dep:log", "switchy_random?/log"]
 # Draw the simulated clock's random parameters from the run's `switchy_random` generator,
 # keeping the sequences of earlier releases. Without it the simulator needs no `rand`.
 random    = ["dep:switchy_random", "simulator", "switchy_random?/simulator"]
-simulator = ["dep:switchy_simulation"]
+simulator = ["dep:switchy_simulation", "switchy_random?/simulator"]
 std       = []

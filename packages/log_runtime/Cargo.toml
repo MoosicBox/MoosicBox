@@ -24,14 +24,14 @@ tempfile = { workspace = true }
 tracing  = { workspace = true }
 
 [features]
-default          = []
+default = []
 fail-on-warnings = [
     "switchy_error_derive/fail-on-warnings",
     "switchy_fs/fail-on-warnings",
     "switchy_log?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
 ]
-simulator        = ["switchy_fs/simulator"]
+simulator = ["switchy_fs/simulator", "switchy_time?/simulator"]
 
 env-filter = ["init"]
 file = ["init"]
