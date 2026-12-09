@@ -260,8 +260,62 @@ struct Binding {
     receipt: ExecutionReceipt,
 }
 
+/// UI states (see `ActionType::UiState`), kept for the whole session.
+///
+/// Named values that last across navigation and new documents, shared by
+/// every renderer clone and the UI-owned frame, which restyles what depends
+/// on them whenever the revision changes.
+#[derive(Clone, Debug, Default)]
+pub struct UiStates(std::sync::Arc<std::sync::Mutex<(u64, UiStateMap)>>);
+
+/// UI state values by name.
+pub type UiStateMap = BTreeMap<String, String>;
+
+impl UiStates {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, UiStateMap)> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The value of the UI state `key`, if it has one.
+    #[allow(clippy::must_use_candidate)] // Option already carries must_use.
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.lock().1.get(key).cloned()
+    }
+
+    /// Sets the UI state `key` to `value`. Returns whether it changed, in
+    /// which case the next frame restyles what depends on it.
+    #[allow(
+        clippy::must_use_candidate,
+        reason = "most callers only set; the result is for those that wake the UI"
+    )]
+    pub fn set(&self, key: &str, value: &str) -> bool {
+        let mut states = self.lock();
+        if states.1.get(key).is_some_and(|current| current == value) {
+            return false;
+        }
+        states.0 = states.0.wrapping_add(1);
+        states.1.insert(key.to_owned(), value.to_owned());
+        true
+    }
+
+    /// Bumped by every change.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.lock().0
+    }
+
+    /// The states and their revision, unless `seen` is already current.
+    pub(crate) fn changed_since(&self, seen: u64) -> Option<(u64, UiStateMap)> {
+        let states = self.lock();
+        (states.0 != seen).then(|| states.clone())
+    }
+}
+
 struct Host<'a> {
     finder: &'a Finder,
+    ui_states: &'a UiStates,
     effects: &'a RefCell<ActionEffects>,
     name: Option<&'a str>,
     mouse: Option<(f32, f32)>,
@@ -275,6 +329,13 @@ impl ActionContext for Host<'_> {
     }
     fn get_mouse_position(&self) -> Option<(f32, f32)> {
         self.mouse
+    }
+    fn ui_state(&self, key: &str) -> Option<String> {
+        self.ui_states.get(key)
+    }
+    fn set_ui_state(&self, key: &str, value: &str) -> Result<(), String> {
+        self.ui_states.set(key, value);
+        Ok(())
     }
     fn get_mouse_position_relative(&self, id: usize) -> Option<(f32, f32)> {
         let (x, y) = self.mouse?;
@@ -375,6 +436,8 @@ pub struct ActionRuntime {
     now: u64,
     effects: RefCell<ActionEffects>,
     focus: RefCell<Option<ElementKey>>,
+    /// Kept across documents: a UI state lasts the whole session.
+    ui_states: UiStates,
 }
 
 impl Default for ActionRuntime {
@@ -405,7 +468,14 @@ impl ActionRuntime {
             now: 0,
             effects: RefCell::new(ActionEffects::default()),
             focus: RefCell::new(None),
+            ui_states: UiStates::default(),
         }
+    }
+
+    /// The UI states actions read and change, shared with the renderer.
+    #[must_use]
+    pub const fn ui_states(&self) -> &UiStates {
+        &self.ui_states
     }
 
     /// Rebuild the finder from `document`. Sizes and positions come from
@@ -565,6 +635,7 @@ impl ActionRuntime {
         };
         let host = Host {
             finder: &self.finder.0,
+            ui_states: &self.ui_states,
             effects: &self.effects,
             focus: &self.focus,
             name,
@@ -605,6 +676,7 @@ impl ActionRuntime {
         self.clock(now_ms)?;
         let host = Host {
             finder: &self.finder.0,
+            ui_states: &self.ui_states,
             effects: &self.effects,
             focus: &self.focus,
             name: None,
@@ -873,6 +945,53 @@ mod tests {
         stale.phase = EventPhase::Leave;
         runtime.dispatch(&document, &stale, 0).unwrap();
         assert!(runtime.pending.is_empty());
+    }
+
+    #[test]
+    fn ui_state_actions_toggle_and_read_the_shared_state() {
+        let toggle: ActionEffect =
+            ActionType::toggle_ui_state("sidebar", "expanded", "collapsed").into();
+        let hide_when_collapsed: ActionEffect = ActionType::from(
+            hyperchad_actions::logic::get_ui_state("sidebar")
+                .eq(Value::String("collapsed".into()))
+                .then(ActionType::hide_by_id("a")),
+        )
+        .into();
+        let document = fixture(vec![
+            binding(toggle, ActionTrigger::Click),
+            binding(hide_when_collapsed, ActionTrigger::Click),
+        ]);
+        let mut runtime = ActionRuntime::new();
+        let states = runtime.ui_states().clone();
+        states.set("sidebar", "expanded");
+        let click = |index| event(&document, index, ActionTrigger::Click, EventPhase::Fire);
+
+        // Reading a state that doesn't match does nothing.
+        runtime.dispatch(&document, &click(1), 0).unwrap();
+        assert_eq!(
+            runtime.projected_roots(&document)[0].children[0].visibility,
+            None
+        );
+
+        // A toggle flips the shared state and asks for a repaint.
+        let revision = states.revision();
+        runtime.dispatch(&document, &click(0), 0).unwrap();
+        let effects = runtime.take_effects();
+        assert!(effects.rebuild);
+        assert!(effects.diagnostics.is_empty(), "{:?}", effects.diagnostics);
+        assert_eq!(states.get("sidebar").as_deref(), Some("collapsed"));
+        assert_ne!(states.revision(), revision);
+
+        // `get_ui_state` sees the new value.
+        runtime.dispatch(&document, &click(1), 0).unwrap();
+        assert_eq!(
+            runtime.projected_roots(&document)[0].children[0].visibility,
+            Some(Visibility::Hidden)
+        );
+
+        // Toggling again flips it back.
+        runtime.dispatch(&document, &click(0), 0).unwrap();
+        assert_eq!(states.get("sidebar").as_deref(), Some("expanded"));
     }
 
     #[test]

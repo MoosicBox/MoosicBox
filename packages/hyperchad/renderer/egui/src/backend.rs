@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Response};
-use hyperchad_transformer::Container;
+use hyperchad_transformer::{Container, OverrideEnv};
 
 use crate::{
     document::{Document, ElementKey, ElementStamp, MutationSummary},
@@ -384,6 +384,8 @@ pub struct EguiRenderer<C> {
     window: std::sync::Arc<std::sync::Mutex<WindowConfiguration>>,
     input_sender: flume::Sender<crate::events::InputEvent>,
     responsive: ResponsiveTriggers,
+    /// UI states, kept by the frame's action runtime.
+    ui_states: crate::action_runtime::UiStates,
     /// The App runtime from `to_runner`, which runs route handlers.
     runtime: RuntimeSlot,
     context: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>,
@@ -415,6 +417,7 @@ impl<C> Clone for EguiRenderer<C> {
             window: self.window.clone(),
             input_sender: self.input_sender.clone(),
             responsive: self.responsive.clone(),
+            ui_states: self.ui_states.clone(),
             runtime: self.runtime.clone(),
             context: self.context.clone(),
             handle: self.handle.clone(),
@@ -442,6 +445,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
     ) -> Self {
         let (handle, mut frame) = BackendFrame::new(calculator);
         let responsive = frame.responsive.clone();
+        let ui_states = frame.ui_states().clone();
         let terminal_error = std::sync::Arc::new(std::sync::Mutex::new(None));
         frame.terminal_error = terminal_error.clone();
         let (shutdown_sender, shutdown) = flume::bounded(1);
@@ -480,6 +484,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> EguiRenderer<C> {
             window: std::sync::Arc::default(),
             input_sender,
             responsive,
+            ui_states,
             runtime,
             context: std::sync::Arc::default(),
             handle,
@@ -784,6 +789,13 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::Renderer f
             log::warn!("Element defaults set after the window started are ignored");
         }
     }
+    /// Seeds the UI state `key`; once the window runs, the next frame
+    /// restyles what depends on it.
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        if self.ui_states.set(&key, &value) {
+            self.request_repaint();
+        }
+    }
     /// Waits for room in the bounded input queue rather than dropping the
     /// event, waking the UI first so a full queue drains.
     async fn emit_event(
@@ -978,6 +990,9 @@ pub struct BackendFrame<C> {
     /// the current projection resolved.
     responsive: ResponsiveTriggers,
     triggers: (u64, TriggerMap),
+    /// The copy of the action runtime's UI states (with its revision) that
+    /// the current projection resolved.
+    ui_state: (u64, crate::action_runtime::UiStateMap),
     /// The app's element defaults, and whether the painter has them yet.
     element_defaults: hyperchad_transformer::element_defaults::ElementDefaults,
     element_defaults_installed: bool,
@@ -1039,6 +1054,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 touch_scroll: crate::scrollbar::TouchScroll::default(),
                 responsive: ResponsiveTriggers::default(),
                 triggers: (0, BTreeMap::new()),
+                ui_state: (0, BTreeMap::new()),
                 element_defaults: hyperchad_transformer::element_defaults::ElementDefaults::new(),
                 element_defaults_installed: false,
             },
@@ -1229,6 +1245,13 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
         self.responsive.clone()
     }
 
+    /// The UI states this frame resolves, shared with the renderer and
+    /// changed by actions; they last across documents.
+    #[must_use]
+    pub const fn ui_states(&self) -> &crate::action_runtime::UiStates {
+        self.actions.ui_states()
+    }
+
     /// Calculates and projects the current document.
     ///
     /// A layout or projection error never blanks the window: it is logged and
@@ -1236,11 +1259,18 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
     /// document has since removed are dropped from that geometry so routing never
     /// targets them. The next document, action or viewport change retries.
     fn project(&mut self, painter: &mut impl FramePainter, viewport: GeometryViewport) {
-        let triggers = &self.triggers.1;
         let element_defaults = &self.element_defaults;
         let size = viewport.logical_size().unwrap_or_default();
+        let env = OverrideEnv {
+            triggers: &self.triggers.1,
+            width: size.x,
+            height: size.y,
+            ui_state: &self.ui_state.1,
+        };
+        // Action styles apply after these, so they outrank UI states, which
+        // outrank breakpoints.
         let mut roots = self.actions.projected_roots_with(&self.document, |node| {
-            node.apply_responsive(triggers, size.x, size.y);
+            node.apply_overrides(&env);
             element_defaults.apply_to_node(node);
         });
         hide_dropdown_options(&mut roots);
@@ -1348,10 +1378,16 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 continue;
             }
             let background = overrides.backgrounds.get(key).copied().or_else(|| {
-                // Without an override the node shows its own (responsive) style.
+                // Without an override the node shows its own (responsive or
+                // UI-state) style.
                 self.document.get(*key).map(|node| {
                     let mut node = node.clone_without_children();
-                    node.apply_responsive(&self.triggers.1, size.x, size.y);
+                    node.apply_overrides(&OverrideEnv {
+                        triggers: &self.triggers.1,
+                        width: size.x,
+                        height: size.y,
+                        ui_state: &self.ui_state.1,
+                    });
                     self.element_defaults.apply_to_node(&mut node);
                     node.background
                 })
@@ -1497,6 +1533,14 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             .changed_since(self.triggers.0)
             .map(|triggers| self.triggers = triggers)
             .is_some();
+        // A UI state changed by an action or the renderer restyles (and lays
+        // out again) everything that depends on it.
+        let ui_state_changed = self
+            .actions
+            .ui_states()
+            .changed_since(self.ui_state.0)
+            .map(|ui_state| self.ui_state = ui_state)
+            .is_some();
         if std::mem::take(&mut self.style_dirty) {
             let overrides = self.actions.style_overrides();
             if overrides.layout == self.projected_overrides.layout {
@@ -1506,6 +1550,7 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
             }
         }
         let projection_dirty = triggers_changed
+            || ui_state_changed
             || self.viewport.as_ref().is_none_or(|old| {
                 old.rect != viewport.rect || old.zoom.to_bits() != viewport.zoom.to_bits()
             })
@@ -2008,7 +2053,11 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                 .find(|interaction| interaction.output.response.has_focus())
                 .map(|interaction| interaction.stamp.key),
         );
-        if self.action_dirty || self.style_dirty || self.scroll_dirty {
+        if self.action_dirty
+            || self.style_dirty
+            || self.scroll_dirty
+            || self.actions.ui_states().revision() != self.ui_state.0
+        {
             ctx.request_repaint();
         }
         if let Some(deadline) = self.actions.next_deadline() {
@@ -3811,6 +3860,192 @@ mod tests {
         // The authored document keeps its own value.
         let key = frame.document.keys()[1];
         assert_eq!(frame.document.get(key).unwrap().hidden, None);
+    }
+
+    /// Runs one 100×100 frame.
+    fn run_probe_frame(
+        ctx: &egui::Context,
+        frame: &mut BackendFrame<HiddenProbeCalc>,
+        painter: &mut Probe,
+    ) {
+        let mut output = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(100.0, 100.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| frame.frame(ctx, painter),
+        );
+        output.textures_delta.clear();
+    }
+
+    fn ui_state_override(value: &str, hidden: bool) -> hyperchad_transformer::ConfigOverride {
+        hyperchad_transformer::ConfigOverride {
+            condition: hyperchad_transformer::OverrideCondition::UiState {
+                key: "sidebar".into(),
+                value: value.into(),
+            },
+            overrides: vec![hyperchad_transformer::OverrideItem::Hidden(hidden)],
+            default: None,
+        }
+    }
+
+    #[test]
+    fn ui_states_restyle_without_a_new_document_outrank_breakpoints_and_last_across_pages() {
+        use hyperchad_transformer::{
+            ConfigOverride, Number, OverrideCondition, OverrideItem, ResponsiveTrigger,
+        };
+        let calc = HiddenProbeCalc::default();
+        let (handle, mut frame) = BackendFrame::new(calc.clone());
+        // The UI state's condition comes first, so only its precedence (not
+        // the order they're written in) can make it outrank the breakpoint.
+        let navigate = |ids: &[usize]| {
+            let mut view = sized_view(ids);
+            view.primary.as_mut().unwrap().children[0].overrides = vec![
+                ui_state_override("collapsed", true),
+                ConfigOverride {
+                    condition: OverrideCondition::ResponsiveTarget {
+                        name: "narrow".into(),
+                    },
+                    overrides: vec![OverrideItem::Hidden(false)],
+                    default: None,
+                },
+            ];
+            handle
+                .submit(DocumentCommand::Apply {
+                    view,
+                    origin: ViewOrigin::Navigation,
+                })
+                .unwrap();
+        };
+        navigate(&[2]);
+        let ctx = egui::Context::default();
+        let mut painter = Probe;
+        let seen = |calc: &HiddenProbeCalc| calc.0.lock().unwrap().last().copied().flatten();
+        let layouts = |calc: &HiddenProbeCalc| calc.0.lock().unwrap().len();
+
+        // An unset state never matches.
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(seen(&calc), None);
+
+        // Setting it lays the same document out again with its style.
+        let before = layouts(&calc);
+        assert!(frame.ui_states().set("sidebar", "collapsed"));
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert!(layouts(&calc) > before);
+        assert_eq!(seen(&calc), Some(true));
+
+        // Setting the value it already has changes nothing.
+        assert!(!frame.ui_states().set("sidebar", "collapsed"));
+        let before = layouts(&calc);
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(layouts(&calc), before);
+
+        // A matching breakpoint doesn't outrank the UI state...
+        frame.responsive_triggers().insert(
+            "narrow".into(),
+            ResponsiveTrigger::MaxWidth(Number::Integer(150)),
+        );
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(seen(&calc), Some(true));
+
+        // ...but applies once the state no longer matches.
+        frame.ui_states().set("sidebar", "expanded");
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(seen(&calc), Some(false));
+
+        // The state lasts across navigation to a new document.
+        frame.ui_states().set("sidebar", "collapsed");
+        navigate(&[3]);
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(seen(&calc), Some(true));
+        assert_eq!(
+            frame.ui_states().get("sidebar").as_deref(),
+            Some("collapsed")
+        );
+
+        // The authored document keeps its own value.
+        let key = frame.document.keys()[1];
+        assert_eq!(frame.document.get(key).unwrap().hidden, None);
+    }
+
+    #[test]
+    fn action_styles_outrank_ui_states_in_the_frame() {
+        use hyperchad_actions::{ActionTrigger, ActionType};
+        let calc = HiddenProbeCalc::default();
+        let (handle, mut frame) = BackendFrame::new(calc.clone());
+        let mut view = sized_view(&[2]);
+        let root = view.primary.as_mut().unwrap();
+        root.actions = vec![hyperchad_actions::Action {
+            trigger: ActionTrigger::Click,
+            effect: ActionType::display_by_id("a").into(),
+        }];
+        root.children[0].str_id = Some("a".into());
+        root.children[0].overrides = vec![ui_state_override("collapsed", true)];
+        handle
+            .submit(DocumentCommand::Apply {
+                view,
+                origin: ViewOrigin::Navigation,
+            })
+            .unwrap();
+        frame.ui_states().set("sidebar", "collapsed");
+        let ctx = egui::Context::default();
+        let mut painter = Probe;
+        let seen = |calc: &HiddenProbeCalc| calc.0.lock().unwrap().last().copied().flatten();
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(seen(&calc), Some(true));
+
+        let source = frame.document.stamp(frame.document.root_keys()[0]).unwrap();
+        // The frame's own clock, which actions must not run behind.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let now_ms = ctx.input(|input| (input.time.max(0.0) * 1000.0) as u64);
+        frame
+            .actions
+            .dispatch(
+                &frame.document,
+                &crate::events::UiEvent {
+                    sequence: 1,
+                    source,
+                    action_index: 0,
+                    trigger: ActionTrigger::Click,
+                    phase: crate::events::EventPhase::Fire,
+                    value: crate::events::EventValue::Null,
+                    keyboard: None,
+                    pointer: None,
+                },
+                now_ms,
+            )
+            .unwrap();
+        frame.style_dirty |= frame.actions.take_effects().rebuild;
+        run_probe_frame(&ctx, &mut frame, &mut painter);
+        assert_eq!(seen(&calc), Some(false));
+    }
+
+    #[test]
+    fn initial_ui_state_seeds_the_frame_and_shares_its_store() {
+        use hyperchad_renderer::Renderer;
+        let (custom, _) = flume::unbounded();
+        let (resize, _) = flume::unbounded();
+        let mut renderer = EguiRenderer::new(
+            hyperchad_router::Router::new(),
+            custom,
+            resize,
+            std::sync::Arc::new(hyperchad_router::ClientInfo::default()),
+            Calc,
+        );
+        renderer.set_initial_ui_state("sidebar".into(), "collapsed".into());
+        let frame = renderer.take_frame(&egui::Context::default()).unwrap();
+        assert_eq!(
+            frame.ui_states().get("sidebar").as_deref(),
+            Some("collapsed")
+        );
+        // The renderer and the running frame share one store.
+        let revision = frame.ui_states().revision();
+        renderer.set_initial_ui_state("drawer".into(), "open".into());
+        assert_eq!(frame.ui_states().get("drawer").as_deref(), Some("open"));
+        assert_ne!(frame.ui_states().revision(), revision);
     }
 
     #[test]
