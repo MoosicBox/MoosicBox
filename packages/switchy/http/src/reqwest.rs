@@ -384,6 +384,7 @@ mod tests {
 
     /// Answers one request on a local port with `204`, and hands over the
     /// request's head and body as it was received.
+    #[cfg(feature = "json")]
     fn recording_server() -> (std::net::SocketAddr, std::thread::JoinHandle<String>) {
         use std::io::{Read as _, Write as _};
 

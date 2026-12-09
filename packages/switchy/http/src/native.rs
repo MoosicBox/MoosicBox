@@ -15,7 +15,8 @@
 //! let response = client
 //!     .post("https://relay.example/v1/start")
 //!     .bearer_auth("key")
-//!     .json(&serde_json::json!({"publisher_id": 1}))
+//!     .header("content-type", "application/json")
+//!     .body(r#"{"publisher_id":1}"#)
 //!     .send()
 //!     .await?;
 //! let body = response.bytes_limited(4096).await?;

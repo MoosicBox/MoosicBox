@@ -61,6 +61,7 @@ fn client() -> Client {
     Client::builder().no_proxy().build().unwrap()
 }
 
+#[cfg(feature = "json")]
 #[switchy_async::test(real_time)]
 async fn posts_json_and_streams_a_chunked_answer() {
     let (base, server) = serve(|head, body| {
