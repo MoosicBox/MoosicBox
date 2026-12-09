@@ -16,6 +16,17 @@ else
     status=$?
 fi
 cat "$log" >&2
+# Windows refuses command lines over 32767 characters, which a stacked case's
+# objects and workspace ignore regex exceed. Retry that export via an argfile.
+retry=0
+python3 "$GITHUB_WORKSPACE/.github/clippier/run-matrix/llvm_cov_argfile.py" "$log" "$output" || retry=$?
+if [[ $retry == 0 ]]; then
+    echo "Coverage report saved to $output"
+    exit 0
+elif [[ $retry != 3 ]]; then
+    rm -f "$output"
+    exit "$retry"
+fi
 # Never turn corrupt profiles, compiler failures or arbitrary report failures
 # into an empty-coverage success. The Python classifier fails closed.
 python3 "$GITHUB_WORKSPACE/.github/clippier/run-matrix/coverage_evidence.py" classify "$log" || exit "$status"

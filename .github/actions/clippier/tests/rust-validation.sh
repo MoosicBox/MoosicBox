@@ -53,6 +53,7 @@ if [[ "$*" == *'llvm-cov report'* ]]; then
             echo "error: failed to generate report: process didn't exit successfully: llvm-cov" >&2
             echo 'error: failed to load coverage: fixture: no coverage data found' >&2
             echo 'error: could not load coverage information' >&2 ;;
+        too-long) cat "$TOO_LONG_LOG" >&2 ;;
         corrupt) echo 'error: malformed instrumentation profile' >&2 ;;
         mixed)
             echo 'error: failed to load coverage: fixture: no coverage data found' >&2
@@ -84,6 +85,35 @@ for scenario in no-targets no-mapping; do
     SCENARIO="$scenario" bash "$helper" "$work/$scenario.lcov" --no-default-features
     jq -e '.status == "NO_INSTRUMENTABLE_COVERAGE"' "$work/$scenario.lcov.status.json"
 done
+# Windows rejects long llvm-cov command lines; rerun the same export via an argfile.
+cat > "$work/bin/llvm-cov" <<'LLVM_COV'
+#!/usr/bin/env bash
+[[ $# == 2 && $1 == export && $2 == @* ]] || exit 9
+cat "${2#@}" > "$TRACE"
+echo end_of_record
+exit "${LLVM_COV_STATUS:-0}"
+LLVM_COV
+chmod +x "$work/bin/llvm-cov"
+export TOO_LONG_LOG="$work/too-long.log"
+{
+    printf '%s' "error: failed to generate report: could not execute process \`'$work/bin/llvm-cov' export"
+    printf '%s' " -format=lcov '-instr-profile=D:\t\M.profdata' -object '../t\a b.exe'"
+    printf '%s' " -ignore-filename-regex '^D:\\\\a(\$|\\\\)|it'\''s'\` (never executed):"
+    printf '%s\n' ' The filename or extension is too long. (os error 206)'
+} > "$TOO_LONG_LOG"
+SCENARIO=too-long bash "$helper" "$work/too-long.lcov" --no-default-features
+grep -qx end_of_record "$work/too-long.lcov"
+[[ ! -e "$work/too-long.lcov.status.json" ]]
+diff - "$TRACE" <<'ARGS'
+-format=lcov
+'-instr-profile=D:\t\M.profdata'
+-object
+'../t\a b.exe'
+-ignore-filename-regex
+'^D:\\a($|\\)|it'"'"'s'
+ARGS
+if LLVM_COV_STATUS=5 SCENARIO=too-long bash "$helper" "$work/too-long-fail.lcov"; then exit 1; else [[ $? == 5 ]]; fi
+[[ ! -e "$work/too-long-fail.lcov" ]]
 for scenario in tests bad-list build-failure corrupt mixed partial; do
     if SCENARIO="$scenario" bash "$helper" "$OUTPUT" --no-default-features; then exit 1; fi
 done
