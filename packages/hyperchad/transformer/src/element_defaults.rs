@@ -129,6 +129,10 @@ impl ElementDefaults {
 
     /// Whether no kind has defaults, so every renderer keeps its native look.
     #[must_use]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "BTreeMap::is_empty is only const on nightly"
+    )]
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
     }
