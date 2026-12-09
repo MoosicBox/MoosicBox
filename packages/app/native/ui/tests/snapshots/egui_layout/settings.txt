@@ -131,9 +131,10 @@ div [0 0 1000x600]
           div [0 510 245x80]
             div#player-current-playing hidden
             div [221 542 24x16]
-              div hidden
-              button#signal-path-trigger [229 542 16x16]
-                div#signal-path-dot [229 542 16x16]
+              div [221 542 24x16]
+                div hidden
+                button#signal-path-trigger [229 542 16x16]
+                  div#signal-path-dot [229 542 16x16]
           div [245 510 490x80]
             div [375 515 230x40]
               button#shuffle-button [380 515 30x30]
@@ -154,7 +155,7 @@ div [0 0 1000x600]
               div#volume-slider hidden
             button [845 538 30x25]
               image [845 538 25x25]
-              div#playing-on hidden
+              div hidden
             button [885 538 25x25]
               image [885 538 25x25]
             button#playback-sessions-button [920 538 25x25]

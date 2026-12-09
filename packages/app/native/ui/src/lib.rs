@@ -976,9 +976,14 @@ pub fn player(state: &State) -> Containers {
         div height=(FOOTER_HEIGHT) border-top=((FOOTER_BORDER_SIZE, "#222")) {
             (seek_bar())
             div height=(PLAYER_ROW_HEIGHT) direction=row {
-                div flex=1 direction=row align-items=center {
+                // Shrinks, cutting off a long title, rather than push the
+                // controls off a narrow screen
+                div flex=1 min-width=0 overflow-x=hidden direction=row align-items=center {
                     (player_current_item_from_state(state, CURRENT_ALBUM_SIZE))
-                    (signal_path::signal_path_dot_slot(is_playing(state)))
+                    // No room for it in a phone's player bar
+                    div hidden=(if_responsive(NARROW).then::<bool>(true)) {
+                        (signal_path::signal_path_dot_slot(is_playing(state)))
+                    }
                 }
                 div flex=2 align-items=center justify-content=center {
                     @let progress_size = 20;
@@ -987,7 +992,13 @@ pub fn player(state: &State) -> Containers {
                         (player_current_progress_from_state(state))
                     }
                 }
-                div flex=1 direction=row justify-content=end align-items=center padding-right=20 {
+                div
+                    flex=1
+                    direction=row
+                    justify-content=end
+                    align-items=center
+                    padding-right=(if_responsive(NARROW).then::<i32>(8).or_else(20))
+                {
                     (volume(state, FOOTER_ICON_SIZE))
                     button
                         direction=row
@@ -1001,7 +1012,11 @@ pub fn player(state: &State) -> Containers {
                             width=(FOOTER_ICON_SIZE)
                             height=(FOOTER_ICON_SIZE)
                             src=(public_img!("speaker-white.svg"));
-                        div id=(PLAYING_ON_ID) hx-get="/playing-on" hx-trigger="load" {}
+                        // Too wide for a phone's player bar, which would
+                        // push the page wider than the screen
+                        div hidden=(if_responsive(NARROW).then::<bool>(true)) {
+                            div id=(PLAYING_ON_ID) hx-get="/playing-on" hx-trigger="load" {}
+                        }
                     }
                     (playback_quality_button())
                     button
@@ -1868,6 +1883,15 @@ pub fn playing_on(label: Option<&str>) -> Containers {
                 None => "Choose where to play",
             }
         }
+    }
+}
+
+/// Renders where playback goes before the server is ready to say: the
+/// player bar's slot for it, asking again shortly.
+#[must_use]
+pub fn playing_on_pending() -> Containers {
+    container! {
+        div id=(PLAYING_ON_ID) hx-get="/playing-on" hx-trigger="load delay:2s" color=#aaa {}
     }
 }
 

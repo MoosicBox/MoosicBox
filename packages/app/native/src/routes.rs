@@ -1496,7 +1496,14 @@ pub async fn playing_on_route(req: RouteRequest) -> Result<Content, RouteError> 
         return Err(RouteError::UnsupportedMethod);
     }
     let state = convert_state(&STATE).await;
-    let host = require_ready_connection(&state)?.api_url.clone();
+    // Until the server is ready, the slot keeps its id, so the label shows
+    // once the connection is (see `events::connection_status_updated`)
+    let Ok(connection) = require_ready_connection(&state) else {
+        return Ok(Content::builder()
+            .with_fragments(moosicbox_app_native_ui::playing_on_pending())
+            .build());
+    };
+    let host = connection.api_url.clone();
     let zones = fetch_audio_zones(&host).await?;
     STATE.current_audio_zones.write().await.clone_from(&zones);
     let connections = STATE.current_connections.read().await.clone();

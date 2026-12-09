@@ -137,6 +137,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_runtime_handle(runtime.handle())
         .with_background(Color::from_hex("#181a1b"))
         .with_element_defaults(moosicbox_app_native::element_defaults())
+        // Phones lay the page out at their own width, where it adapts,
+        // rather than a desktop's
+        .with_viewport("width=device-width, initial-scale=1".to_string())
         .with_action_handler(move |x, value| {
             Ok::<_, Box<SendError<(Action, Option<Value>)>>>(match Action::try_from(x) {
                 Ok(action) => {
