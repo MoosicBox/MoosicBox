@@ -370,7 +370,17 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
                         write_css_attr_important(
                             f,
                             override_item_to_css_name(o),
-                            if *x { b"none" } else { b"initial" },
+                            // Shown, it keeps the flex or grid layout it has
+                            // (`initial` would make it inline)
+                            if *x {
+                                b"none"
+                            } else if crate::html::is_grid_container(container) {
+                                b"grid"
+                            } else if container.is_flex_container() {
+                                b"flex"
+                            } else {
+                                b"revert"
+                            },
                         )?;
                     }
                     OverrideItem::AlignItems(x) => {
@@ -1503,6 +1513,32 @@ mod tests {
             ),
             "{css}"
         );
+    }
+
+    #[test_log::test]
+    fn an_override_showing_a_flex_element_keeps_its_flex_layout() {
+        let container = Container {
+            str_id: Some("bar".to_owned()),
+            direction: hyperchad_transformer::models::LayoutDirection::Row,
+            hidden: Some(true),
+            overrides: vec![ConfigOverride {
+                condition: OverrideCondition::UiState {
+                    key: "k".to_owned(),
+                    value: "v".to_owned(),
+                },
+                overrides: vec![OverrideItem::Hidden(false)],
+                default: None,
+            }],
+            ..Default::default()
+        };
+
+        let mut buffer = Vec::new();
+        DefaultHtmlTagRenderer::default()
+            .reactive_conditions_to_css(&mut buffer, &container)
+            .unwrap();
+        let css = std::str::from_utf8(&buffer).unwrap();
+
+        assert!(css.contains("#bar{display:flex !important;}"), "{css}");
     }
 
     #[test_log::test]
