@@ -229,6 +229,13 @@ pub async fn answer<T: Into<Content>, F: Future<Output = Result<T, RouteError>>>
         _ => None,
     };
     match (unavailable, retry) {
+        // Nothing comes up by itself without a server to connect to, so
+        // there's nothing to ask again for until one is chosen
+        (Some(status @ moosicbox_app_models::ConnectionStatus::Unconfigured), Some(_)) => {
+            Ok(Content::builder()
+                .with_fragment(moosicbox_app_native_ui::connection_status_content(&status))
+                .build())
+        }
         (Some(status), Some(url)) => Ok(Content::builder()
             .with_fragment(moosicbox_app_native_ui::retry_when_ready(&status, &url))
             .build()),
@@ -1497,7 +1504,8 @@ pub async fn playing_on_route(req: RouteRequest) -> Result<Content, RouteError> 
     }
     let state = convert_state(&STATE).await;
     // Until the server is ready, the slot keeps its id, so the label shows
-    // once the connection is (see `events::connection_status_updated`)
+    // once the connection is (`events::connection_status_updated` renders it
+    // with the zones)
     let Ok(connection) = require_ready_connection(&state) else {
         return Ok(Content::builder()
             .with_fragments(moosicbox_app_native_ui::playing_on_pending())

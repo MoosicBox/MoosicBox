@@ -15,52 +15,57 @@ div [0 0 1000x600]
               button [208 27 22x22]
                 image [208 27 22x22]
               button hidden
-          unorderedlist [10 86 230x112]
-            listitem [50 86 190x36]
-              anchor href=/ [50 86 190x36]
-                image [62 94 20x20]
-                div [94 96 38x16]
-                  text [94 96 38x16] "Home"
-            listitem [50 124 190x36]
-              anchor href=/new-releases [50 124 190x36]
-                image [62 132 20x20]
-                div [94 134 86x16]
-                  text [94 134 86x16] "New Releases"
-            listitem [50 162 190x36]
-              anchor href=/downloads [50 162 190x36]
-                image [62 170 20x20]
-                div [94 172 70x16]
-                  text [94 172 70x16] "Downloads"
-          div [10 218 230x34]
-            heading [10 228 230x14]
-              text [20 228 73x14] "My Collection"
-          unorderedlist [10 272 230x188]
-            listitem [50 272 190x36]
-              anchor href=/albums [50 272 190x36]
-                image [62 280 20x20]
-                div [94 282 47x16]
-                  text [94 282 47x16] "Albums"
-            listitem [50 310 190x36]
-              anchor href=/artists [50 310 190x36]
-                image [62 318 20x20]
-                div [94 320 40x16]
-                  text [94 320 40x16] "Artists"
-            listitem [50 348 190x36]
-              anchor href=/playlists [50 348 190x36]
-                image [62 356 20x20]
-                div [94 358 50x16]
-                  text [94 358 50x16] "Playlists"
-            listitem [50 386 190x36]
-              anchor href=/library-videos [50 386 190x36]
-                image [62 394 20x20]
-                div [94 396 42x16]
-                  text [94 396 42x16] "Videos"
-            listitem [50 424 190x36]
-              anchor href=/liked-items [50 424 190x36]
-                image [62 432 20x20]
-                div [94 434 75x16]
-                  text [94 434 75x16] "Liked Tracks"
-          div hidden
+          unorderedlist [10 86 230x94]
+            listitem [50 86 190x30]
+              anchor href=/ [50 86 190x30]
+                image [62 91 20x20]
+                div [94 93 38x16]
+                  text [94 93 38x16] "Home"
+            listitem [50 118 190x30]
+              anchor href=/new-releases [50 118 190x30]
+                image [62 123 20x20]
+                div [94 125 86x16]
+                  text [94 125 86x16] "New Releases"
+            listitem [50 150 190x30]
+              anchor href=/downloads [50 150 190x30]
+                image [62 155 20x20]
+                div [94 157 70x16]
+                  text [94 157 70x16] "Downloads"
+          div [10 200 230x34]
+            heading [10 210 230x14]
+              text [20 210 73x14] "My Collection"
+          unorderedlist [10 254 230x158]
+            listitem [50 254 190x30]
+              anchor href=/albums [50 254 190x30]
+                image [62 259 20x20]
+                div [94 261 47x16]
+                  text [94 261 47x16] "Albums"
+            listitem [50 286 190x30]
+              anchor href=/artists [50 286 190x30]
+                image [62 291 20x20]
+                div [94 293 40x16]
+                  text [94 293 40x16] "Artists"
+            listitem [50 318 190x30]
+              anchor href=/playlists [50 318 190x30]
+                image [62 323 20x20]
+                div [94 325 50x16]
+                  text [94 325 50x16] "Playlists"
+            listitem [50 350 190x30]
+              anchor href=/library-videos [50 350 190x30]
+                image [62 355 20x20]
+                div [94 357 42x16]
+                  text [94 357 42x16] "Videos"
+            listitem [50 382 190x30]
+              anchor href=/liked-items [50 382 190x30]
+                image [62 387 20x20]
+                div [94 389 75x16]
+                  text [94 389 75x16] "Liked Tracks"
+          div [10 432 230x26]
+            div [10 442 230x16]
+              div#connection-indicator [20 442 210x16]
+                div [20 446 8x8]
+                text [36 442 68x16] "Connected"
+            div#youtube-reconnect-banner hidden
       main [260 0 740x472]
         div hidden
         div [260 0 730x122]

@@ -862,7 +862,7 @@ fn nav_link(href: &str, label: &str, icon: &str, rail: bool) -> Containers {
                     align-items=center
                     gap=12
                     padding-x=12
-                    padding-y=8
+                    padding-y=5
                     border-radius=6
                     font-weight=500
                     fx-hover=fx { set_background_self("#1f2224") }
@@ -876,7 +876,7 @@ fn nav_link(href: &str, label: &str, icon: &str, rail: bool) -> Containers {
                     align-items=center
                     gap=12
                     padding-x=12
-                    padding-y=8
+                    padding-y=5
                     border-radius=6
                     font-weight=500
                     fx-hover=fx { set_background_self("#1f2224") }
@@ -1952,12 +1952,14 @@ pub fn playing_on(label: Option<&str>) -> Containers {
     }
 }
 
-/// Renders where playback goes before the server is ready to say: the
-/// player bar's slot for it, asking again shortly.
+/// Renders the player bar's empty slot for where playback goes.
+///
+/// Until the server is ready to say, the connection becoming ready fills it
+/// in, rather than the slot asking again and again while there's no server.
 #[must_use]
 pub fn playing_on_pending() -> Containers {
     container! {
-        div id=(PLAYING_ON_ID) hx-get="/playing-on" hx-trigger="load delay:2s" color=#aaa {}
+        div id=(PLAYING_ON_ID) color=#aaa {}
     }
 }
 
