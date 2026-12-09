@@ -188,10 +188,13 @@ impl PlaybackSession {
         tracks: Vec<SequencedTrack>,
         start: Duration,
     ) -> Result<(), PipelineError> {
+        // Paused until the seek lands: the replaced first track opens from `start`, and
+        // the seek opens it there again, so audio heard in between would play twice.
+        self.handle.pause();
         self.sequencer.replace(tracks);
-        self.handle.seek(start).await?;
+        let seeked = self.handle.seek(start).await;
         self.handle.resume();
-        Ok(())
+        seeked.map(drop)
     }
 
     /// Moves to `to` in the playing track.
