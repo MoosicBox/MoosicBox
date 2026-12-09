@@ -2,7 +2,7 @@
 chunked = 10
 
 [[ci-steps]]
-command   = 'mkdir packages/app/tauri/dist'
+command   = 'mkdir packages/app/tauri/hyperchad_gen'
 toolchain = "free_disk_space"
 
 [[config]]
