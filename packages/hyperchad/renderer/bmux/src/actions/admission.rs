@@ -62,6 +62,16 @@ impl Check<'_> {
                     self.text(v)?;
                 }
             }
+            ActionType::UiState { key, action } => {
+                self.text(key)?;
+                match action {
+                    hyperchad_actions::UiStateAction::Set(value) => self.text(value)?,
+                    hyperchad_actions::UiStateAction::Toggle(first, second) => {
+                        self.text(first)?;
+                        self.text(second)?;
+                    }
+                }
+            }
             ActionType::Input(
                 hyperchad_actions::InputActionType::Select { target }
                 | hyperchad_actions::InputActionType::ScrollIntoView { target },
@@ -124,6 +134,7 @@ impl Check<'_> {
                     self.text(attr)?;
                     self.target(target)?;
                 }
+                CalcValue::UiState { key } => self.text(key)?,
                 CalcValue::MouseX { target } | CalcValue::MouseY { target } => {
                     if let Some(t) = target {
                         self.target(t)?;

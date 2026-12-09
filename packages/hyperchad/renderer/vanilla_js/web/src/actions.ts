@@ -1,4 +1,5 @@
 import { withCsrfHeader } from './csrf';
+import { getUiState, setUiState, toggleUiState } from './ui-state';
 
 export function triggerAction(action: {
     action: unknown;
@@ -140,6 +141,9 @@ export function evaluate<T>(
         rs: rs,
         throttle: throttle,
         delay: delay,
+        us: setUiState,
+        ust: toggleUiState,
+        gus: getUiState,
         element: c.element,
         event: c.event,
         value: c.value,

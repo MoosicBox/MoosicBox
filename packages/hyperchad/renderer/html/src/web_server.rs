@@ -123,6 +123,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> HtmlApp
         self.processor.tag_renderer.set_element_defaults(defaults);
     }
 
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        self.processor.tag_renderer.set_initial_ui_state(key, value);
+    }
+
     fn with_viewport(mut self, viewport: Option<String>) -> Self {
         self.processor.viewport = viewport;
         self

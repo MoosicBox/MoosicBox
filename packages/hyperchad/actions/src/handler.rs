@@ -245,6 +245,20 @@ pub trait ActionContext {
         None
     }
 
+    /// The value of the UI state `key` (see [`ActionType::UiState`]), if set
+    fn ui_state(&self, _key: &str) -> Option<String> {
+        None
+    }
+
+    /// Sets the UI state `key` to `value`, restyling what depends on it.
+    ///
+    /// # Errors
+    ///
+    /// * The host keeps no UI state
+    fn set_ui_state(&self, _key: &str, _value: &str) -> Result<(), String> {
+        Err("this renderer keeps no UI state".to_owned())
+    }
+
     /// Resolve an event payload only when an expression reads it.
     /// Legacy hosts retain their supplied scalar string semantics. Structured hosts
     /// may return a documented serialized representation without changing `Value`.
@@ -622,6 +636,7 @@ where
                     .map(LogicValue::String)
             }
             CalcValue::Key { key } => Some(LogicValue::String(key.to_string())),
+            CalcValue::UiState { key } => context.ui_state(key).map(LogicValue::String),
             CalcValue::EventValue => match context.resolve_event_value(event_value) {
                 Ok(value) => value.map(LogicValue::String),
                 Err(error) => {
@@ -1017,6 +1032,16 @@ where
                 }
                 Err(error) => fail(&error),
             },
+            ActionType::UiState { key, action } => {
+                let value = action.apply(context.ui_state(key).as_deref());
+                match context.set_ui_state(key, &value) {
+                    Ok(()) => {
+                        context.request_repaint();
+                        true
+                    }
+                    Err(error) => fail(&error),
+                }
+            }
             ActionType::Style { target, action } => {
                 if owner.is_none() && delay > 0 {
                     self.timing_manager.start_delay_off(source, delay);

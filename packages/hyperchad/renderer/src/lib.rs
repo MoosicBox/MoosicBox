@@ -761,6 +761,10 @@ pub trait Renderer: ToRenderRunner + Send + Sync {
     /// its target's native look (see [`ElementDefaults`]).
     fn set_element_defaults(&mut self, defaults: ElementDefaults);
 
+    /// Sets the value the UI state `key` starts with (see
+    /// `ActionType::UiState`), before any action changes it.
+    fn set_initial_ui_state(&mut self, _key: String, _value: String) {}
+
     /// Emit a custom event to the renderer's event system.
     ///
     /// # Errors
@@ -821,6 +825,9 @@ pub trait HtmlTagRenderer {
 
     /// Give elements the app's default styles (see [`Renderer::set_element_defaults`])
     fn set_element_defaults(&mut self, defaults: ElementDefaults);
+
+    /// Sets the value a UI state starts with (see [`Renderer::set_initial_ui_state`])
+    fn set_initial_ui_state(&mut self, _key: String, _value: String) {}
 
     /// Render element attributes to HTML output.
     ///

@@ -897,36 +897,21 @@ fn pmrv_inner<
             >(value)
             {
                 if let Some(value) = x.value {
-                    match x.condition {
-                        hyperchad_actions::logic::Responsive::Target(target) => {
-                            overrides.push(ConfigOverride {
-                                condition: crate::OverrideCondition::ResponsiveTarget {
-                                    name: target,
-                                },
-                                overrides: to_overrides(value).into_iter().collect::<Vec<_>>(),
-                                default: x
-                                    .default
-                                    .clone()
-                                    .and_then(|x| to_overrides(x).into_iter().next()),
-                            });
-                        }
-                        hyperchad_actions::logic::Responsive::Targets(targets) => {
-                            overrides.extend(targets.into_iter().map(|target| {
-                                ConfigOverride {
-                                    condition: crate::OverrideCondition::ResponsiveTarget {
-                                        name: target,
-                                    },
-                                    overrides: to_overrides(value.clone())
-                                        .into_iter()
-                                        .collect::<Vec<_>>(),
-                                    default: x
-                                        .default
-                                        .clone()
-                                        .and_then(|x| to_overrides(x).into_iter().next()),
-                                }
-                            }));
-                        }
-                    }
+                    let default = x
+                        .default
+                        .clone()
+                        .and_then(|x| to_overrides(x).into_iter().next());
+                    overrides.extend(
+                        crate::OverrideCondition::from_responsive(x.condition)
+                            .into_iter()
+                            .map(|condition| ConfigOverride {
+                                condition,
+                                overrides: to_overrides(value.clone())
+                                    .into_iter()
+                                    .collect::<Vec<_>>(),
+                                default: default.clone(),
+                            }),
+                    );
                 }
 
                 x.default

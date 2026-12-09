@@ -61,6 +61,11 @@ pub enum CalcValue {
     },
     /// Get current event value (e.g., input field value)
     EventValue,
+    /// Get the value of a UI state (see `ActionType::UiState`)
+    UiState {
+        /// The state's name
+        key: String,
+    },
     /// Get width in pixels of an element
     WidthPx {
         /// Target element
@@ -808,6 +813,12 @@ pub const fn get_event_value() -> CalcValue {
     CalcValue::EventValue
 }
 
+/// Gets the value of the UI state `key` (see `ActionType::UiState`)
+#[must_use]
+pub fn get_ui_state(key: impl Into<String>) -> CalcValue {
+    CalcValue::UiState { key: key.into() }
+}
+
 /// Gets the element ID of the element itself
 #[must_use]
 pub const fn get_id_self() -> CalcValue {
@@ -981,7 +992,8 @@ pub const fn get_mouse_y_self() -> CalcValue {
     }
 }
 
-/// Responsive design condition for adaptive styling
+/// The condition a conditional style applies under: a responsive breakpoint,
+/// a UI state (`if_ui_state`), or all of several
 ///
 /// Used to create conditional values based on responsive breakpoints or screen targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -991,9 +1003,30 @@ pub enum Responsive {
     Target(String),
     /// Multiple responsive targets (any match)
     Targets(Vec<String>),
+    /// A UI state having a value (see `ActionType::UiState`)
+    UiState {
+        /// The state's name
+        key: String,
+        /// The value it must have
+        value: String,
+    },
+    /// All of these conditions
+    All(Vec<Self>),
 }
 
 impl Responsive {
+    /// This condition and `other` both
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        match self {
+            Self::All(mut all) => {
+                all.push(other);
+                Self::All(all)
+            }
+            condition => Self::All(vec![condition, other]),
+        }
+    }
+
     /// Sets the value to use when the responsive condition matches
     #[must_use]
     pub fn then<T>(self, value: impl Into<T>) -> IfExpression<T, Self> {
@@ -1020,6 +1053,17 @@ impl Responsive {
 pub fn if_responsive(target: impl Into<String>) -> Responsive {
     let target = target.into();
     Responsive::Target(target)
+}
+
+/// Creates a condition on the UI state `key` having `value`, such as a
+/// sidebar being collapsed; combine it with a breakpoint with
+/// [`Responsive::and`]
+#[must_use]
+pub fn if_ui_state(key: impl Into<String>, value: impl Into<String>) -> Responsive {
+    Responsive::UiState {
+        key: key.into(),
+        value: value.into(),
+    }
 }
 
 /// Creates a responsive condition that matches any of the provided targets
@@ -1505,8 +1549,26 @@ mod tests {
             Responsive::Target(target) => {
                 assert_eq!(target, "mobile");
             }
-            Responsive::Targets(_) => panic!("Expected single Target, got Targets"),
+            other => panic!("Expected single Target, got {other:?}"),
         }
+    }
+
+    #[test_log::test]
+    fn test_if_ui_state_combines_with_a_breakpoint() {
+        assert_eq!(
+            if_responsive("narrow").and(if_ui_state("sidebar", "collapsed")),
+            Responsive::All(vec![
+                Responsive::Target("narrow".to_owned()),
+                Responsive::UiState {
+                    key: "sidebar".to_owned(),
+                    value: "collapsed".to_owned(),
+                },
+            ])
+        );
+        assert!(matches!(
+            if_ui_state("a", "1").and(if_ui_state("b", "2")).and(if_ui_state("c", "3")),
+            Responsive::All(all) if all.len() == 3
+        ));
     }
 
     #[test_log::test]
@@ -1519,7 +1581,7 @@ mod tests {
                 assert_eq!(targets[0], "mobile");
                 assert_eq!(targets[1], "tablet");
             }
-            Responsive::Target(_) => panic!("Expected multiple Targets, got Target"),
+            other => panic!("Expected multiple Targets, got {other:?}"),
         }
     }
 

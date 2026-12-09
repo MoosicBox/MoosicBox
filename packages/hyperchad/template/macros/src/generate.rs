@@ -2785,33 +2785,10 @@ impl Generator {
             {
                 let __if_expr = #responsive_expr;
                 if let Some(__responsive_value) = __if_expr.value {
-                    match __if_expr.condition {
-                        hyperchad_template::Responsive::Target(__target) => {
-                            __container.overrides.push(hyperchad_transformer::ConfigOverride {
-                                condition: hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                    name: __target,
-                                },
-                                overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
-                                    <hyperchad_transformer::Number as ::core::convert::From<_>>::from(
-                                        __responsive_value,
-                                    ),
-                                )],
-                                default: __if_expr.default.map(|__default_value| {
-                                    hyperchad_transformer::OverrideItem::#override_item_ident(
-                                        <hyperchad_transformer::Number as ::core::convert::From<_>>::from(
-                                            __default_value,
-                                        ),
-                                    )
-                                }),
-                            });
-                        }
-                        hyperchad_template::Responsive::Targets(__targets) => {
-                            for __target in __targets {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
                                 __container.overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
-                                        hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                            name: __target,
-                                        },
+                                        __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
                                         <hyperchad_transformer::Number as ::core::convert::From<_>>::from(
                                             __responsive_value.clone(),
@@ -2826,8 +2803,6 @@ impl Generator {
                                     }),
                                 });
                             }
-                        }
-                    }
                 }
             }
         })
@@ -2844,35 +2819,10 @@ impl Generator {
             {
                 let __if_expr = #responsive_expr;
                 if let Some(__responsive_value) = __if_expr.value {
-                    match __if_expr.condition {
-                        hyperchad_template::Responsive::Target(__target) => {
-                            __container.overrides.push(hyperchad_transformer::ConfigOverride {
-                                condition: hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                    name: __target,
-                                },
-                                overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
-                                    {
-                                        use hyperchad_template::IntoBorder;
-                                        (__responsive_value).into_border()
-                                    },
-                                )],
-                                default: __if_expr.default.map(|__default_value| {
-                                    hyperchad_transformer::OverrideItem::#override_item_ident(
-                                        {
-                                            use hyperchad_template::IntoBorder;
-                                            (__default_value).into_border()
-                                        },
-                                    )
-                                }),
-                            });
-                        }
-                        hyperchad_template::Responsive::Targets(__targets) => {
-                            for __target in __targets {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
                                 __container.overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
-                                        hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                            name: __target,
-                                        },
+                                        __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
                                         {
                                             use hyperchad_template::IntoBorder;
@@ -2889,8 +2839,6 @@ impl Generator {
                                     }),
                                 });
                             }
-                        }
-                    }
                 }
             }
         })
@@ -2907,29 +2855,10 @@ impl Generator {
             {
                 let __if_expr = #responsive_expr;
                 if let Some(__responsive_value) = __if_expr.value {
-                    match __if_expr.condition {
-                        hyperchad_template::Responsive::Target(__target) => {
-                            __container.overrides.push(hyperchad_transformer::ConfigOverride {
-                                condition: hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                    name: __target,
-                                },
-                                overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
-                                    __responsive_value,
-                                )],
-                                default: __if_expr.default.map(|__default_value| {
-                                    hyperchad_transformer::OverrideItem::#override_item_ident(
-                                        __default_value,
-                                    )
-                                }),
-                            });
-                        }
-                        hyperchad_template::Responsive::Targets(__targets) => {
-                            for __target in __targets {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
                                 __container.overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
-                                        hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                            name: __target,
-                                        },
+                                        __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
                                         __responsive_value,
                                     )],
@@ -2940,8 +2869,6 @@ impl Generator {
                                     }),
                                 });
                             }
-                        }
-                    }
                 }
             }
         })
@@ -2958,29 +2885,10 @@ impl Generator {
             {
                 let __if_expr = #responsive_expr;
                 if let Some(__responsive_value) = __if_expr.value {
-                    match __if_expr.condition {
-                        hyperchad_template::Responsive::Target(__target) => {
-                            __container.overrides.push(hyperchad_transformer::ConfigOverride {
-                                condition: hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                    name: __target,
-                                },
-                                overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
-                                    __responsive_value,
-                                )],
-                                default: __if_expr.default.map(|__default_value| {
-                                    hyperchad_transformer::OverrideItem::#override_item_ident(
-                                        __default_value,
-                                    )
-                                }),
-                            });
-                        }
-                        hyperchad_template::Responsive::Targets(__targets) => {
-                            for __target in __targets {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
                                 __container.overrides.push(hyperchad_transformer::ConfigOverride {
                                     condition:
-                                        hyperchad_transformer::OverrideCondition::ResponsiveTarget {
-                                            name: __target,
-                                        },
+                                        __condition,
                                     overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
                                         __responsive_value.clone(),
                                     )],
@@ -2991,8 +2899,6 @@ impl Generator {
                                     }),
                                 });
                             }
-                        }
-                    }
                 }
             }
         })
@@ -3013,7 +2919,8 @@ impl Generator {
                 } else {
                     let expr = Self::handle_brace_splice_expression(items);
                     let expr_string = expr.to_string();
-                    if expr_string.contains("if_responsive") {
+                    if expr_string.contains("if_responsive") || expr_string.contains("if_ui_state")
+                    {
                         Some(quote! { { #expr } })
                     } else {
                         None
@@ -3031,7 +2938,10 @@ impl Generator {
                     && let Some(segment) = path_expr.path.segments.last()
                 {
                     let fn_name = segment.ident.to_string();
-                    if fn_name == "if_responsive" || fn_name == "if_responsive_any" {
+                    if fn_name == "if_responsive"
+                        || fn_name == "if_responsive_any"
+                        || fn_name == "if_ui_state"
+                    {
                         return true;
                     }
                 }
@@ -4779,7 +4689,8 @@ impl Generator {
                     // Complex expression - let the IntoBorder trait handle it
                     let expr = Self::handle_brace_splice_expression(&items);
                     let expr_string = expr.to_string();
-                    if expr_string.contains("if_responsive") {
+                    if expr_string.contains("if_responsive") || expr_string.contains("if_ui_state")
+                    {
                         quote! {
                             {
                                 let __if_expr = { #expr };

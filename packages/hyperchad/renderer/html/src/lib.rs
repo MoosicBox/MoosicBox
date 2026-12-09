@@ -106,6 +106,23 @@ pub fn encode_title_header(title: &str) -> String {
     encoded
 }
 
+/// The root attribute that holds the UI state `key`: `data-hc-state-` and
+/// the key, lowercase, with anything but letters and digits as `-`.
+#[must_use]
+pub fn ui_state_attr(key: &str) -> String {
+    let key = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    format!("data-hc-state-{key}")
+}
+
 /// The key an element without an id carries in `data-hc-o` so its override
 /// rules can select it: unique within one render, which writes the element
 /// and its rules from the same container.
@@ -132,9 +149,37 @@ pub struct DefaultHtmlTagRenderer {
     pub responsive_triggers: BTreeMap<String, ResponsiveTrigger>,
     /// The app's element defaults, written into each page's base styles.
     pub element_defaults: hyperchad_renderer::ElementDefaults,
+    /// The values the UI states start with, set on each page's root.
+    pub ui_state: BTreeMap<String, String>,
 }
 
 impl DefaultHtmlTagRenderer {
+    /// Splits `condition` into the breakpoints and UI states that all must
+    /// hold. Returns `false` if it names a breakpoint that isn't registered,
+    /// which never matches.
+    fn condition_parts<'a>(
+        &'a self,
+        condition: &'a OverrideCondition,
+        triggers: &mut Vec<&'a ResponsiveTrigger>,
+        ui_states: &mut Vec<(&'a str, &'a str)>,
+    ) -> bool {
+        match condition {
+            OverrideCondition::ResponsiveTarget { name } => {
+                self.responsive_triggers.get(name).is_some_and(|trigger| {
+                    triggers.push(trigger);
+                    true
+                })
+            }
+            OverrideCondition::UiState { key, value } => {
+                ui_states.push((key, value));
+                true
+            }
+            OverrideCondition::All(conditions) => conditions
+                .iter()
+                .all(|condition| self.condition_parts(condition, triggers, ui_states)),
+        }
+    }
+
     /// Adds a responsive trigger and returns the modified renderer.
     ///
     /// Responsive triggers define media query conditions that can be referenced
@@ -157,6 +202,10 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
 
     fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
         self.element_defaults = defaults;
+    }
+
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        self.ui_state.insert(key, value);
     }
 
     /// Writes HTML element attributes for a container to the output.
@@ -225,27 +274,40 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
         f.write_all(b"<style>")?;
 
         for (container, config) in container.iter_overrides(true) {
-            let Some(trigger) = (match &config.condition {
-                OverrideCondition::ResponsiveTarget { name } => self.responsive_triggers.get(name),
-            }) else {
+            let mut triggers = Vec::new();
+            let mut ui_states = Vec::new();
+            if !self.condition_parts(&config.condition, &mut triggers, &mut ui_states) {
                 continue;
-            };
-
-            f.write_all(b"@media(")?;
-
-            match trigger {
-                ResponsiveTrigger::MaxWidth(number) => {
-                    f.write_all(b"max-width:")?;
-                    f.write_all(number_to_html_string(number, true).as_bytes())?;
-                }
-                ResponsiveTrigger::MaxHeight(number) => {
-                    f.write_all(b"max-height:")?;
-                    f.write_all(number_to_html_string(number, true).as_bytes())?;
-                }
             }
 
-            f.write_all(b"){")?;
+            if !triggers.is_empty() {
+                f.write_all(b"@media")?;
+                for (i, trigger) in triggers.iter().enumerate() {
+                    if i > 0 {
+                        f.write_all(b" and ")?;
+                    }
+                    let (feature, number) = match trigger {
+                        ResponsiveTrigger::MaxWidth(number) => ("max-width", number),
+                        ResponsiveTrigger::MaxHeight(number) => ("max-height", number),
+                    };
+                    f.write_all(b"(")?;
+                    f.write_all(feature.as_bytes())?;
+                    f.write_all(b":")?;
+                    f.write_all(number_to_html_string(number, true).as_bytes())?;
+                    f.write_all(b")")?;
+                }
+                f.write_all(b"{")?;
+            }
 
+            // A UI state is an attribute of the root, which the client keeps
+            // set to the state's value
+            for (key, value) in &ui_states {
+                f.write_all(b"html[")?;
+                f.write_all(ui_state_attr(key).as_bytes())?;
+                f.write_all(b"=\"")?;
+                f.write_all(html_escape::encode_double_quoted_attribute(value).as_bytes())?;
+                f.write_all(b"\"] ")?;
+            }
             f.write_all(override_selector(container).as_bytes())?;
             f.write_all(b"{")?;
 
@@ -563,7 +625,9 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
             }
 
             f.write_all(b"}")?; // container id
-            f.write_all(b"}")?; // media query
+            if !triggers.is_empty() {
+                f.write_all(b"}")?; // media query
+            }
         }
 
         f.write_all(b"</style>")?;
@@ -616,12 +680,14 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
             .unwrap();
         let responsive_css = std::str::from_utf8(&responsive_css).unwrap();
         let element_defaults_css = crate::html::element_defaults_css(&self.element_defaults);
+        let ui_state_script = crate::html::ui_state_script(&self.ui_state);
 
         html! {
             (DOCTYPE)
             html style="height:100%" lang="en" {
                 head {
                     meta charset="utf-8";
+                    (PreEscaped(&ui_state_script))
                     @if let Some(title) = title {
                         title { (title) }
                     }
@@ -760,6 +826,9 @@ pub trait HtmlApp {
 
     /// Gives elements the app's default styles.
     fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults);
+
+    /// Sets the value a UI state starts with.
+    fn set_initial_ui_state(&mut self, key: String, value: String);
 
     /// Adds static asset routes and returns the modified app.
     #[cfg(feature = "assets")]
@@ -1084,6 +1153,10 @@ impl<T: HtmlApp + ToRenderRunner + Send + Sync> Renderer for HtmlRenderer<T> {
         self.app.set_element_defaults(defaults);
     }
 
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        self.app.set_initial_ui_state(key, value);
+    }
+
     /// Initializes the renderer with dimensions and page metadata.
     ///
     /// Sets up the renderer's initial state including viewport dimensions,
@@ -1387,6 +1460,62 @@ mod tests {
         assert!(css.contains("width:100% !important;"));
         assert!(css.contains("margin-left:0px !important;"));
         assert!(css.contains("visibility:hidden !important;"));
+    }
+
+    #[test_log::test]
+    fn ui_state_conditions_select_the_root_attribute_holding_the_state() {
+        let tag_renderer = DefaultHtmlTagRenderer::default()
+            .with_responsive_trigger("narrow", ResponsiveTrigger::MaxWidth(Number::Integer(700)));
+        let state = OverrideCondition::UiState {
+            key: "sidebar".to_owned(),
+            value: "collapsed".to_owned(),
+        };
+        let container = Container {
+            str_id: Some("nav".to_owned()),
+            overrides: vec![
+                ConfigOverride {
+                    condition: state.clone(),
+                    overrides: vec![OverrideItem::Width(Number::Integer(60))],
+                    default: None,
+                },
+                ConfigOverride {
+                    condition: OverrideCondition::All(vec!["narrow".into(), state]),
+                    overrides: vec![OverrideItem::Hidden(true)],
+                    default: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut buffer = Vec::new();
+        tag_renderer
+            .reactive_conditions_to_css(&mut buffer, &container)
+            .unwrap();
+        let css = std::str::from_utf8(&buffer).unwrap();
+
+        assert!(
+            css.contains("html[data-hc-state-sidebar=\"collapsed\"] #nav{width:60px !important;}"),
+            "{css}"
+        );
+        assert!(
+            css.contains(
+                "@media(max-width:700px){html[data-hc-state-sidebar=\"collapsed\"] #nav{display:none !important;}}"
+            ),
+            "{css}"
+        );
+    }
+
+    #[test_log::test]
+    fn the_root_starts_with_the_initial_ui_states() {
+        let mut tag_renderer = DefaultHtmlTagRenderer::default();
+        assert_eq!(crate::html::ui_state_script(&tag_renderer.ui_state), "");
+
+        tag_renderer.set_initial_ui_state("Sidebar".to_owned(), "it's".to_owned());
+
+        assert_eq!(
+            crate::html::ui_state_script(&tag_renderer.ui_state),
+            "<script>(d=>{d.setAttribute('data-hc-state-sidebar','it\\'s');})(document.documentElement)</script>"
+        );
     }
 
     #[test_log::test]

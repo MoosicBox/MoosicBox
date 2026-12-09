@@ -1056,6 +1056,10 @@ impl<'a> Work<'a> {
                 self.set_variable(&owner.source.key, name, datum)
             }
             ActionType::Style { target, action } => self.style(target, action, &owner, delay),
+            ActionType::UiState { key, .. } => {
+                log::warn!("bmux: UI state {key:?} isn't supported yet");
+                Ok(())
+            }
             ActionType::Input(InputActionType::Select { target }) => {
                 for path in self.targets(target, &owner.source, depth + 1)? {
                     let node = selectors::at(self.root, &path).ok_or(ActionError::InvalidSource)?;

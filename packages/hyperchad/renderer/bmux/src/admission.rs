@@ -106,6 +106,22 @@ impl<'a> Budget<'a> {
         Ok(())
     }
 
+    fn override_condition(&mut self, condition: &OverrideCondition) -> Result<(), Error> {
+        match condition {
+            OverrideCondition::ResponsiveTarget { name } => self.text(name),
+            OverrideCondition::UiState { key, value } => {
+                self.text(key)?;
+                self.text(value)
+            }
+            OverrideCondition::All(conditions) => {
+                self.entries(conditions.len())?;
+                conditions
+                    .iter()
+                    .try_for_each(|condition| self.override_condition(condition))
+            }
+        }
+    }
+
     fn text(&mut self, text: &str) -> Result<(), Error> {
         self.entries(text.len())
     }
@@ -304,6 +320,16 @@ impl<'a> Budget<'a> {
                 self.text(name)?;
                 self.push(Item::Expression(value), depth)?;
             }
+            ActionType::UiState { key, action } => {
+                self.text(key)?;
+                match action {
+                    hyperchad_actions::UiStateAction::Set(value) => self.text(value)?,
+                    hyperchad_actions::UiStateAction::Toggle(first, second) => {
+                        self.text(first)?;
+                        self.text(second)?;
+                    }
+                }
+            }
             ActionType::Style { target, action } => {
                 self.target(target)?;
                 if let StyleAction::SetBackground(Some(x)) = action {
@@ -451,6 +477,7 @@ impl<'a> Budget<'a> {
                     self.text(attr)?;
                     self.target(target)?;
                 }
+                CalcValue::UiState { key } => self.text(key)?,
                 CalcValue::MouseX { target } | CalcValue::MouseY { target } => {
                     if let Some(target) = target {
                         self.target(target)?;
@@ -741,8 +768,7 @@ impl<'a> Budget<'a> {
         }
         self.entries(node.overrides.len())?;
         for config in &node.overrides {
-            let OverrideCondition::ResponsiveTarget { name } = &config.condition;
-            self.text(name)?;
+            self.override_condition(&config.condition)?;
             self.entries(config.overrides.len())?;
             for item in &config.overrides {
                 self.push(Item::Override(item), next)?;

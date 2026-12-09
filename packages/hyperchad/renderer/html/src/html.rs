@@ -138,6 +138,44 @@ pub fn element_defaults_css(defaults: &hyperchad_renderer::ElementDefaults) -> S
     css
 }
 
+/// A script that sets the UI states' starting values on the page's root,
+/// where its `data-hc-state-*` rules select them (see
+/// `crate::ui_state_attr`), before the body renders. Empty without any.
+#[must_use]
+pub fn ui_state_script(ui_state: &BTreeMap<String, String>) -> String {
+    use std::fmt::Write as _;
+
+    if ui_state.is_empty() {
+        return String::new();
+    }
+    let js_string = |value: &str| {
+        let mut literal = String::from("'");
+        for c in value.chars() {
+            match c {
+                '\\' => literal.push_str("\\\\"),
+                '\'' => literal.push_str("\\'"),
+                '<' => literal.push_str("\\x3c"),
+                '\n' => literal.push_str("\\n"),
+                c => literal.push(c),
+            }
+        }
+        literal.push('\'');
+        literal
+    };
+    let mut script = String::from("<script>(d=>{");
+    for (key, value) in ui_state {
+        write!(
+            script,
+            "d.setAttribute({},{});",
+            js_string(&crate::ui_state_attr(key)),
+            js_string(value)
+        )
+        .unwrap();
+    }
+    script.push_str("})(document.documentElement)</script>");
+    script
+}
+
 /// Converts a number to an HTML/CSS string representation.
 ///
 /// When `px` is true, numeric values are suffixed with `px` for CSS pixel units.

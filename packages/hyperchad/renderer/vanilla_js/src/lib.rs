@@ -250,6 +250,14 @@ fn calc_value_to_js(value: &CalcValue, serializable: bool) -> String {
             };
         }
         CalcValue::Key { key } => return format!("'{key}'"),
+        CalcValue::UiState { key } => {
+            let value = format!("ctx.gus({})", js_string(key));
+            return if serializable {
+                format!("{{String:{value}}}")
+            } else {
+                value
+            };
+        }
         CalcValue::MouseX { target: None } => return "ctx.event.clientX".to_string(),
         CalcValue::MouseY { target: None } => return "ctx.event.clientY".to_string(),
         CalcValue::Visibility { target }
@@ -273,6 +281,7 @@ fn calc_value_to_js(value: &CalcValue, serializable: bool) -> String {
         |target| match value {
             CalcValue::EventValue
             | CalcValue::Key { .. }
+            | CalcValue::UiState { .. }
             | CalcValue::MouseX { target: None }
             | CalcValue::MouseY { target: None } => unreachable!(),
             CalcValue::Visibility { .. } => {
@@ -622,10 +631,42 @@ fn bound_element_id(value: &Expression) -> Option<String> {
     }
 }
 
+/// `value` as a single-quoted JS string literal.
+fn js_string(value: &str) -> String {
+    let mut literal = String::with_capacity(value.len() + 2);
+    literal.push('\'');
+    for c in value.chars() {
+        match c {
+            '\\' => literal.push_str("\\\\"),
+            '\'' => literal.push_str("\\'"),
+            '\n' => literal.push_str("\\n"),
+            '\r' => literal.push_str("\\r"),
+            '<' => literal.push_str("\\x3c"),
+            c => literal.push(c),
+        }
+    }
+    literal.push('\'');
+    literal
+}
+
 #[allow(clippy::too_many_lines)]
 fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<String>) {
     match action {
         ActionType::NoOp => (String::new(), None),
+        ActionType::UiState { key, action } => (
+            match action {
+                hyperchad_transformer::actions::UiStateAction::Set(value) => {
+                    format!("ctx.us({},{});", js_string(key), js_string(value))
+                }
+                hyperchad_transformer::actions::UiStateAction::Toggle(first, second) => format!(
+                    "ctx.ust({},{},{});",
+                    js_string(key),
+                    js_string(first),
+                    js_string(second)
+                ),
+            },
+            None,
+        ),
         ActionType::Let { name, value } => (
             format!(
                 "let {name}={};",
@@ -847,6 +888,10 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
 
     fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
         self.default.element_defaults = defaults;
+    }
+
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        self.default.ui_state.insert(key, value);
     }
 
     /// Renders HTML attributes for a container element.
@@ -1124,6 +1169,8 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
         let responsive_css = std::str::from_utf8(&responsive_css).unwrap();
         let element_defaults_css =
             hyperchad_renderer_html::html::element_defaults_css(&self.default.element_defaults);
+        let ui_state_script =
+            hyperchad_renderer_html::html::ui_state_script(&self.default.ui_state);
 
         let background = background.map(|x| format!("background:rgb({},{},{})", x.r, x.g, x.b));
         let background = background.as_deref().unwrap_or("");
@@ -1137,6 +1184,7 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
             (DOCTYPE)
             html style="height:100%" lang="en" {
                 head {
+                    (PreEscaped(&ui_state_script))
                     @if let Some(title) = title {
                         title { (title) }
                     }
@@ -2240,6 +2288,22 @@ mod tests {
             let (result, reset) = action_to_js(&action, true);
             assert_eq!(result, "ctx.cf([document.getElementById('elem')],'blur');");
             assert_eq!(reset, None);
+        }
+
+        #[test_log::test]
+        fn ui_state_actions_and_reads_call_the_page_store() {
+            let (set, reset) = action_to_js(&ActionType::set_ui_state("sidebar", "it's"), true);
+            assert_eq!(set, "ctx.us('sidebar','it\\'s');");
+            assert_eq!(reset, None);
+
+            let (toggle, _) = action_to_js(
+                &ActionType::toggle_ui_state("sidebar", "expanded", "collapsed"),
+                true,
+            );
+            assert_eq!(toggle, "ctx.ust('sidebar','expanded','collapsed');");
+
+            let read = hyperchad_transformer::actions::logic::get_ui_state("sidebar");
+            assert_eq!(calc_value_to_js(&read, false), "ctx.gus('sidebar')");
         }
 
         #[test_log::test]

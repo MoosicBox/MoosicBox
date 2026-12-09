@@ -593,6 +593,15 @@ pub enum ActionType {
         /// Style action to apply
         action: StyleAction,
     },
+    /// Changes a UI state: a named value the renderer keeps for the whole
+    /// session, across navigation and re-renders, that styles can depend on
+    /// (`if_ui_state`), like whether a sidebar is collapsed
+    UiState {
+        /// The state's name
+        key: String,
+        /// How it changes
+        action: UiStateAction,
+    },
     /// Input-related action
     Input(InputActionType),
     /// Navigate to a URL
@@ -811,6 +820,29 @@ impl ActionType {
         Self::Style {
             target: ElementTarget::SelfTarget,
             action: StyleAction::SetVisibility(visibility),
+        }
+    }
+
+    /// Sets the UI state `key` to `value` (see [`Self::UiState`])
+    #[must_use]
+    pub fn set_ui_state(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::UiState {
+            key: key.into(),
+            action: UiStateAction::Set(value.into()),
+        }
+    }
+
+    /// Toggles the UI state `key` between `first` and `second` (see
+    /// [`UiStateAction::Toggle`])
+    #[must_use]
+    pub fn toggle_ui_state(
+        key: impl Into<String>,
+        first: impl Into<String>,
+        second: impl Into<String>,
+    ) -> Self {
+        Self::UiState {
+            key: key.into(),
+            action: UiStateAction::Toggle(first.into(), second.into()),
         }
     }
 
@@ -1403,6 +1435,34 @@ impl<'a> TryFrom<&'a str> for ActionType {
     /// * If the JSON structure doesn't match `ActionType`
     fn try_from(value: &'a str) -> Result<Self, Self::Error> {
         value.parse()
+    }
+}
+
+/// How a [`ActionType::UiState`] action changes its state
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum UiStateAction {
+    /// Sets the state to this value
+    Set(String),
+    /// Sets the state to the second value when it is the first, and to the
+    /// first otherwise
+    Toggle(String, String),
+}
+
+impl UiStateAction {
+    /// The value the state has after this action, from `current`
+    #[must_use]
+    pub fn apply(&self, current: Option<&str>) -> String {
+        match self {
+            Self::Set(value) => value.clone(),
+            Self::Toggle(first, second) => {
+                if current == Some(first.as_str()) {
+                    second.clone()
+                } else {
+                    first.clone()
+                }
+            }
+        }
     }
 }
 

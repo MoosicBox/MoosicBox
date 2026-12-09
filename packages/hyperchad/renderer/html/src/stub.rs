@@ -61,6 +61,10 @@ impl<T: HtmlTagRenderer> HtmlApp for StubApp<T> {
         self.tag_renderer.set_element_defaults(defaults);
     }
 
+    fn set_initial_ui_state(&mut self, key: String, value: String) {
+        self.tag_renderer.set_initial_ui_state(key, value);
+    }
+
     #[cfg(feature = "assets")]
     fn with_static_asset_routes(
         mut self,

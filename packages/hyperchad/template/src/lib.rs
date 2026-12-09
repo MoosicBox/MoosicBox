@@ -705,7 +705,7 @@ pub use hyperchad_transformer_models::*;
 /// This includes `IfExpression` for conditional logic, `Responsive` for responsive design,
 /// and the `if_responsive` helper function.
 #[cfg(feature = "logic")]
-pub use hyperchad_actions::logic::{IfExpression, Responsive, if_responsive};
+pub use hyperchad_actions::logic::{IfExpression, Responsive, if_responsive, if_ui_state};
 
 /// Trait for converting values to `bool`.
 ///

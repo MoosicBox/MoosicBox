@@ -361,3 +361,44 @@ fn test_responsive_overrides_render_media_query_css() {
     assert!(html.contains("#responsive-css-test"));
     assert!(html.contains("padding-left:10px !important;"));
 }
+
+#[test]
+#[cfg(feature = "logic")]
+fn test_ui_state_conditions_alone_and_with_a_breakpoint() {
+    use hyperchad_template::if_ui_state;
+
+    let containers = container! {
+        div
+            #nav
+            width=(if_ui_state("sidebar", "collapsed").then::<i32>(60).or_else(240))
+            hidden=(if_responsive("narrow").and(if_ui_state("drawer", "closed")).then::<bool>(true))
+        {}
+    };
+    let container = &containers[0];
+
+    assert_eq!(container.width, Some(Number::Integer(240)));
+    let condition = |item: fn(&OverrideItem) -> bool| {
+        container
+            .overrides
+            .iter()
+            .find(|config| item(&config.overrides[0]))
+            .map(|config| config.condition.clone())
+    };
+    let state = |key: &str, value: &str| OverrideCondition::UiState {
+        key: key.to_owned(),
+        value: value.to_owned(),
+    };
+    assert_eq!(
+        condition(|item| matches!(item, OverrideItem::Width(Number::Integer(60)))),
+        Some(state("sidebar", "collapsed"))
+    );
+    assert_eq!(
+        condition(|item| matches!(item, OverrideItem::Hidden(true))),
+        Some(OverrideCondition::All(vec![
+            OverrideCondition::ResponsiveTarget {
+                name: "narrow".to_owned()
+            },
+            state("drawer", "closed"),
+        ]))
+    );
+}

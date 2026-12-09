@@ -1979,6 +1979,36 @@ fn generate_function_call_code(
                 }
             })
         }
+        "set_ui_state" => {
+            if args.len() != 2 {
+                return Err("set_ui_state() expects exactly 2 arguments".to_string());
+            }
+            let key = generate_expression_code(context, &args[0])?;
+            let value = generate_expression_code(context, &args[1])?;
+            Ok(quote! {
+                hyperchad_actions::ActionType::set_ui_state(#key, #value)
+            })
+        }
+        "toggle_ui_state" => {
+            if args.len() != 3 {
+                return Err("toggle_ui_state() expects exactly 3 arguments".to_string());
+            }
+            let key = generate_expression_code(context, &args[0])?;
+            let first = generate_expression_code(context, &args[1])?;
+            let second = generate_expression_code(context, &args[2])?;
+            Ok(quote! {
+                hyperchad_actions::ActionType::toggle_ui_state(#key, #first, #second)
+            })
+        }
+        "get_ui_state" => {
+            if args.len() != 1 {
+                return Err("get_ui_state() expects exactly 1 argument".to_string());
+            }
+            let key = generate_expression_code(context, &args[0])?;
+            Ok(quote! {
+                hyperchad_actions::logic::get_ui_state(#key)
+            })
+        }
         "custom" => {
             if args.len() != 1 {
                 return Err("custom() expects exactly 1 argument".to_string());

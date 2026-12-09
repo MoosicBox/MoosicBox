@@ -239,6 +239,7 @@ pub struct AppBuilder {
     element_defaults: hyperchad_renderer::ElementDefaults,
     responsive_triggers:
         std::collections::BTreeMap<String, hyperchad_renderer::transformer::ResponsiveTrigger>,
+    ui_state: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for AppBuilder {
@@ -258,7 +259,8 @@ impl std::fmt::Debug for AppBuilder {
             .field("height", &self.height)
             .field("runtime", &self.runtime_handle)
             .field("element_defaults", &self.element_defaults)
-            .field("responsive_triggers", &self.responsive_triggers);
+            .field("responsive_triggers", &self.responsive_triggers)
+            .field("ui_state", &self.ui_state);
 
         #[cfg(feature = "assets")]
         {
@@ -302,6 +304,7 @@ impl AppBuilder {
             runtime_handle: None,
             element_defaults: hyperchad_renderer::ElementDefaults::new(),
             responsive_triggers: std::collections::BTreeMap::new(),
+            ui_state: std::collections::BTreeMap::new(),
             #[cfg(feature = "logic")]
             action_handlers: vec![],
             #[cfg(all(
@@ -481,6 +484,15 @@ impl AppBuilder {
     #[must_use]
     pub fn with_element_defaults(mut self, defaults: hyperchad_renderer::ElementDefaults) -> Self {
         self.element_defaults = defaults;
+        self
+    }
+
+    /// Sets the value the UI state `key` starts with on every renderer, before
+    /// any action changes it (builder pattern), such as a sidebar the user
+    /// collapsed last time.
+    #[must_use]
+    pub fn with_ui_state(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.ui_state.insert(key.into(), value.into());
         self
     }
 
@@ -885,6 +897,9 @@ impl AppBuilder {
         renderer.set_element_defaults(self.element_defaults);
         for (name, trigger) in self.responsive_triggers {
             renderer.add_responsive_trigger(name, trigger);
+        }
+        for (key, value) in self.ui_state {
+            renderer.set_initial_ui_state(key, value);
         }
 
         Ok(App {

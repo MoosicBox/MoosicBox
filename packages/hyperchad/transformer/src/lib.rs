@@ -875,6 +875,93 @@ mod test_container_methods {
     use crate::{Container, Element, Flex, Number};
     use hyperchad_transformer_models::{AlignItems, JustifyContent, LayoutDirection, Position};
 
+    mod overrides {
+        use alloc::collections::BTreeMap;
+
+        use crate::{
+            ConfigOverride, Container, Number, OverrideCondition, OverrideEnv, OverrideItem,
+            ResponsiveTrigger,
+        };
+        use hyperchad_actions::logic::{if_responsive_any, if_ui_state};
+
+        fn state(key: &str, value: &str) -> OverrideCondition {
+            OverrideCondition::UiState {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            }
+        }
+
+        fn width(condition: OverrideCondition, width: i64) -> ConfigOverride {
+            ConfigOverride {
+                condition,
+                overrides: vec![OverrideItem::Width(Number::Integer(width))],
+                default: None,
+            }
+        }
+
+        #[test_log::test]
+        fn ui_state_conditions_apply_after_breakpoints_and_combine_with_them() {
+            let triggers = BTreeMap::from([(
+                "narrow".to_owned(),
+                ResponsiveTrigger::MaxWidth(Number::Integer(700)),
+            )]);
+            let ui_state = BTreeMap::from([("sidebar".to_owned(), "collapsed".to_owned())]);
+            let resolved = |overrides: Vec<ConfigOverride>, viewport: f32| {
+                let mut container = Container {
+                    overrides,
+                    ..Default::default()
+                };
+                container.apply_overrides(&OverrideEnv {
+                    triggers: &triggers,
+                    width: viewport,
+                    height: 800.0,
+                    ui_state: &ui_state,
+                });
+                container.width
+            };
+
+            // Declared first, the UI state still outranks the breakpoint
+            let overrides = vec![
+                width(state("sidebar", "collapsed"), 60),
+                width("narrow".into(), 0),
+            ];
+            assert_eq!(resolved(overrides, 400.0), Some(Number::Integer(60)));
+
+            let both = || {
+                vec![width(
+                    OverrideCondition::All(vec!["narrow".into(), state("sidebar", "collapsed")]),
+                    10,
+                )]
+            };
+            assert_eq!(resolved(both(), 400.0), Some(Number::Integer(10)));
+            assert_eq!(resolved(both(), 1000.0), None, "not narrow");
+            assert_eq!(
+                resolved(vec![width(state("sidebar", "expanded"), 1)], 400.0),
+                None,
+                "a different value"
+            );
+        }
+
+        #[test_log::test]
+        fn a_template_condition_becomes_every_combination_of_its_alternatives() {
+            let conditions = OverrideCondition::from_responsive(
+                if_responsive_any(["phone", "tablet"]).and(if_ui_state("sidebar", "open")),
+            );
+
+            assert_eq!(
+                conditions,
+                vec![
+                    OverrideCondition::All(vec!["phone".into(), state("sidebar", "open")]),
+                    OverrideCondition::All(vec!["tablet".into(), state("sidebar", "open")]),
+                ]
+            );
+            assert_eq!(
+                OverrideCondition::from_responsive(conditions[0].to_responsive()),
+                vec![conditions[0].clone()]
+            );
+        }
+    }
+
     #[test_log::test]
     fn clone_without_children_keeps_every_other_property() {
         let container = Container {
@@ -2234,6 +2321,110 @@ pub enum OverrideCondition {
         /// Name of the responsive target.
         name: String,
     },
+    /// A UI state, which the renderer keeps across navigation, having a
+    /// value (see `ActionType::UiState`).
+    UiState {
+        /// The state's name.
+        key: String,
+        /// The value it must have.
+        value: String,
+    },
+    /// All of these conditions.
+    All(Vec<Self>),
+}
+
+/// What override conditions are checked against.
+#[derive(Clone, Copy, Debug)]
+pub struct OverrideEnv<'a> {
+    /// The registered breakpoints, by name.
+    pub triggers: &'a BTreeMap<String, ResponsiveTrigger>,
+    /// The viewport's width in CSS pixels.
+    pub width: f32,
+    /// The viewport's height in CSS pixels.
+    pub height: f32,
+    /// The UI states' current values, by name.
+    pub ui_state: &'a BTreeMap<String, String>,
+}
+
+impl OverrideCondition {
+    /// Whether this condition holds in `env`. A breakpoint that isn't
+    /// registered never matches; nor does a UI state that isn't set.
+    #[must_use]
+    pub fn matches(&self, env: &OverrideEnv<'_>) -> bool {
+        match self {
+            Self::ResponsiveTarget { name } => env
+                .triggers
+                .get(name)
+                .is_some_and(|trigger| trigger.matches(env.width, env.height)),
+            Self::UiState { key, value } => env.ui_state.get(key) == Some(value),
+            Self::All(conditions) => conditions.iter().all(|condition| condition.matches(env)),
+        }
+    }
+
+    /// This condition as the template condition it's written with.
+    #[cfg(feature = "logic")]
+    #[must_use]
+    pub fn to_responsive(&self) -> hyperchad_actions::logic::Responsive {
+        use hyperchad_actions::logic::Responsive;
+
+        match self {
+            Self::ResponsiveTarget { name } => Responsive::Target(name.clone()),
+            Self::UiState { key, value } => Responsive::UiState {
+                key: key.clone(),
+                value: value.clone(),
+            },
+            Self::All(conditions) => {
+                Responsive::All(conditions.iter().map(Self::to_responsive).collect())
+            }
+        }
+    }
+
+    /// The conditions a template condition stands for, any of which applies
+    /// its overrides: `if_responsive_any` matches any of its breakpoints, so
+    /// it's one condition each.
+    #[cfg(feature = "logic")]
+    #[must_use]
+    pub fn from_responsive(responsive: hyperchad_actions::logic::Responsive) -> Vec<Self> {
+        use hyperchad_actions::logic::Responsive;
+
+        match responsive {
+            Responsive::Target(name) => vec![Self::ResponsiveTarget { name }],
+            Responsive::Targets(names) => names
+                .into_iter()
+                .map(|name| Self::ResponsiveTarget { name })
+                .collect(),
+            Responsive::UiState { key, value } => vec![Self::UiState { key, value }],
+            // Every combination of one alternative of each
+            Responsive::All(all) => all
+                .into_iter()
+                .map(Self::from_responsive)
+                .fold(vec![Vec::new()], |combinations, alternatives| {
+                    combinations
+                        .iter()
+                        .flat_map(|combination| {
+                            alternatives.iter().map(move |alternative| {
+                                let mut combination = combination.clone();
+                                combination.push(alternative.clone());
+                                combination
+                            })
+                        })
+                        .collect()
+                })
+                .into_iter()
+                .map(Self::All)
+                .collect(),
+        }
+    }
+
+    /// Whether this condition depends on a UI state.
+    #[must_use]
+    pub fn uses_ui_state(&self) -> bool {
+        match self {
+            Self::ResponsiveTarget { .. } => false,
+            Self::UiState { .. } => true,
+            Self::All(conditions) => conditions.iter().any(Self::uses_ui_state),
+        }
+    }
 }
 
 impl From<String> for OverrideCondition {
@@ -3433,18 +3624,46 @@ impl Container {
         width: f32,
         height: f32,
     ) {
+        self.apply_overrides(&OverrideEnv {
+            triggers,
+            width,
+            height,
+            ui_state: &BTreeMap::new(),
+        });
+    }
+
+    /// [`Self::apply_responsive`] for this container and all its descendants.
+    pub fn resolve_responsive(
+        &mut self,
+        triggers: &BTreeMap<String, ResponsiveTrigger>,
+        width: f32,
+        height: f32,
+    ) {
+        self.resolve_overrides(&OverrideEnv {
+            triggers,
+            width,
+            height,
+            ui_state: &BTreeMap::new(),
+        });
+    }
+
+    /// Applies this container's overrides (not its children's) in `env`: a
+    /// matching condition applies its overrides, otherwise its default. Those
+    /// that depend on a UI state apply after the breakpoints' ones, so a UI
+    /// state outranks a breakpoint.
+    pub fn apply_overrides(&mut self, env: &OverrideEnv<'_>) {
         if self.overrides.is_empty() {
             return;
         }
-        let items = self
-            .overrides
-            .iter()
+        let items = [false, true]
+            .into_iter()
+            .flat_map(|ui_state| {
+                self.overrides
+                    .iter()
+                    .filter(move |config| config.condition.uses_ui_state() == ui_state)
+            })
             .flat_map(|config| {
-                let OverrideCondition::ResponsiveTarget { name } = &config.condition;
-                if triggers
-                    .get(name)
-                    .is_some_and(|trigger| trigger.matches(width, height))
-                {
+                if config.condition.matches(env) {
                     config.overrides.clone()
                 } else {
                     config.default.iter().cloned().collect()
@@ -3456,16 +3675,11 @@ impl Container {
         }
     }
 
-    /// [`Self::apply_responsive`] for this container and all its descendants.
-    pub fn resolve_responsive(
-        &mut self,
-        triggers: &BTreeMap<String, ResponsiveTrigger>,
-        width: f32,
-        height: f32,
-    ) {
-        self.apply_responsive(triggers, width, height);
+    /// [`Self::apply_overrides`] for this container and all its descendants.
+    pub fn resolve_overrides(&mut self, env: &OverrideEnv<'_>) {
+        self.apply_overrides(env);
         for child in &mut self.children {
-            child.resolve_responsive(triggers, width, height);
+            child.resolve_overrides(env);
         }
     }
 
@@ -5475,49 +5689,45 @@ impl Container {
             for item in &config.overrides {
                 let name = override_item_to_attr_name(item);
 
-                match &config.condition {
-                    OverrideCondition::ResponsiveTarget { name: target } => {
-                        match item {
-                            OverrideItem::Flex(..) => {
-                                attrs.values.retain(|(x, _)| {
-                                    !matches!(
-                                        x.as_str(),
-                                        "sx-flex-grow" | "sx-flex-basis" | "sx-flex-shrink",
-                                    )
-                                });
-                            }
-                            OverrideItem::TextDecoration(..) => {
-                                attrs.values.retain(|(x, _)| {
-                                    !matches!(
-                                        x.as_str(),
-                                        "sx-text-decoration-line"
-                                            | "sx-text-decoration-style"
-                                            | "sx-text-decoration-color"
-                                            | "sx-text-decoration-thickness",
-                                    )
-                                });
-                            }
-                            _ => {}
-                        }
-
-                        // Use config.default if set, otherwise fall back to the
-                        // container's base value for this field. This preserves
-                        // the base value during round-trip serialization.
-                        let default_value = config
-                            .default
-                            .clone()
-                            .or_else(|| self.get_base_value_for_override(item));
-
-                        attrs.replace_or_add(
-                            name,
-                            item.as_json_if_expression_string(
-                                hyperchad_actions::logic::Responsive::Target(target.clone()),
-                                default_value.as_ref(),
+                match item {
+                    OverrideItem::Flex(..) => {
+                        attrs.values.retain(|(x, _)| {
+                            !matches!(
+                                x.as_str(),
+                                "sx-flex-grow" | "sx-flex-basis" | "sx-flex-shrink",
                             )
-                            .unwrap(),
-                        );
+                        });
                     }
+                    OverrideItem::TextDecoration(..) => {
+                        attrs.values.retain(|(x, _)| {
+                            !matches!(
+                                x.as_str(),
+                                "sx-text-decoration-line"
+                                    | "sx-text-decoration-style"
+                                    | "sx-text-decoration-color"
+                                    | "sx-text-decoration-thickness",
+                            )
+                        });
+                    }
+                    _ => {}
                 }
+
+                // Use config.default if set, otherwise fall back to the
+                // container's base value for this field. This preserves
+                // the base value during round-trip serialization.
+                let default_value = config
+                    .default
+                    .clone()
+                    .or_else(|| self.get_base_value_for_override(item));
+
+                attrs.replace_or_add(
+                    name,
+                    item.as_json_if_expression_string(
+                        config.condition.to_responsive(),
+                        default_value.as_ref(),
+                    )
+                    .unwrap(),
+                );
             }
         }
 

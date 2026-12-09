@@ -243,6 +243,7 @@ impl Work<'_> {
                 .map(Value::String)
                 .ok_or_else(|| ActionError::Missing("event value".into())),
             CalcValue::Key { key } => Ok(Value::Display(self.event.keys.contains(key))),
+            CalcValue::UiState { .. } => Err(ActionError::Missing("UI state".into())),
             CalcValue::MouseX { target } | CalcValue::MouseY { target } => {
                 let (x, y) = self
                     .event
@@ -847,6 +848,7 @@ pub(super) fn validate_action(
             ActionType::NoOp
             | ActionType::Let { .. }
             | ActionType::Style { .. }
+            | ActionType::UiState { .. }
             | ActionType::Input(_)
             | ActionType::Navigate { .. }
             | ActionType::Log { .. }
