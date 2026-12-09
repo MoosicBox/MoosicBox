@@ -234,26 +234,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Already set RENDERER"
     );
 
+    // The built-in server is one the app can connect to, and the one it
+    // uses until another is selected
     #[cfg(feature = "bundled")]
-    runtime.block_on(STATE.activate_endpoint(ready.endpoint, DEFAULT_PROFILE, "Bundled server"))?;
-    #[cfg(not(feature = "bundled"))]
+    STATE.set_built_in_endpoint(ready.endpoint);
     runtime.block_on(STATE.activate_persisted_connection(DEFAULT_PROFILE))?;
 
     #[cfg(feature = "bundled")]
-    {
-        let generation = STATE.connection_generation();
-        runtime.spawn(async move {
-            let result = server_task.wait().await;
-            if !server_task.abort_requested() {
-                let message = result.map_or_else(
-                    |error| format!("Bundled server terminated: {error}"),
-                    |()| "Bundled server terminated unexpectedly".to_string(),
-                );
-                log::error!("{message}");
-                STATE.fail_connection(generation, message).await;
-            }
-        });
-    }
+    runtime.spawn(async move {
+        let result = server_task.wait().await;
+        if !server_task.abort_requested() {
+            let message = result.map_or_else(
+                |error| format!("Bundled server terminated: {error}"),
+                |()| "Bundled server terminated unexpectedly".to_string(),
+            );
+            log::error!("{message}");
+            STATE.fail_built_in_connection(message).await;
+        }
+    });
 
     log::debug!("app_native: running");
     app.run()?;

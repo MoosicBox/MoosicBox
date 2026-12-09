@@ -81,19 +81,31 @@ app_state.set_state(update).await?;
 ### Persistence and Connection Management
 
 ```rust
-use moosicbox_app_state::AppState;
+use moosicbox_app_state::{AppState, DEFAULT_PROFILE, ServerSelection};
 
 // Initialize persistence (required before using connection persistence APIs)
 let app_state = AppState::new().with_persistence_in_memory().await?;
 
-// Persist a connection name and default download location
-app_state.update_connection_name("Local Server").await?;
+// Persist the name this device registers with servers as, and the
+// default download location
+app_state.set_device_name("Living room").await?;
 app_state
     .set_default_download_location("/music/downloads".to_string())
     .await?;
 
 // Initialize and persist a stable connection ID
 let connection_id = app_state.get_or_init_connection_id().await?;
+
+// An app with a server of its own can connect to it, and switch to and
+// from saved connections without restarting
+app_state.set_built_in_endpoint("http://127.0.0.1:8016");
+app_state.activate_persisted_connection(DEFAULT_PROFILE).await?;
+app_state
+    .select_server(&ServerSelection::Named("Home".to_string()), DEFAULT_PROFILE)
+    .await?;
+app_state
+    .select_server(&ServerSelection::BuiltIn, DEFAULT_PROFILE)
+    .await?;
 ```
 
 ### Player Management

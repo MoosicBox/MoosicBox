@@ -845,15 +845,12 @@ pub fn run() {
                 (ready.endpoint, server_task)
             };
 
+            // The built-in server is one the app can connect to, and the one
+            // it uses until another is selected
             #[cfg(feature = "bundled")]
             {
                 let (bundled_endpoint, server_task) = bundled_endpoint;
-                RT.block_on(STATE.activate_endpoint(
-                    bundled_endpoint,
-                    moosicbox_app_native::DEFAULT_PROFILE,
-                    "Bundled server",
-                ))?;
-                let generation = STATE.connection_generation();
+                STATE.set_built_in_endpoint(bundled_endpoint);
                 RT.spawn(async move {
                     let result = server_task.wait().await;
                     if !server_task.abort_requested() {
@@ -862,9 +859,12 @@ pub fn run() {
                             |()| "Bundled server terminated unexpectedly".to_string(),
                         );
                         log::error!("{message}");
-                        STATE.fail_connection(generation, message).await;
+                        STATE.fail_built_in_connection(message).await;
                     }
                 });
+                RT.block_on(STATE.activate_persisted_connection(
+                    moosicbox_app_native::DEFAULT_PROFILE,
+                ))?;
             }
             #[cfg(not(feature = "bundled"))]
             tauri::async_runtime::block_on(STATE.activate_persisted_connection(

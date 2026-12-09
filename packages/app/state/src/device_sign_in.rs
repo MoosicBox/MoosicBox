@@ -4,7 +4,8 @@
 //! short-lived access token and a refresh token for a server. They're kept
 //! per server address, so every connection to that server (such as one per
 //! profile) shares them, and they're used instead of a connection's own
-//! access token.
+//! access token. The server built into the app keeps its own whatever
+//! address it runs on.
 //!
 //! The access token is refreshed when a connection starts, every
 //! [`REFRESH_EVERY`] while it's active, and when the server turns the app
@@ -20,7 +21,9 @@ use moosicbox_auth_models::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, AppStateError, PROXY_CLIENT, persistence::PersistenceKey};
+use crate::{
+    AppState, AppStateError, BUILT_IN_SERVER_SCOPE, PROXY_CLIENT, persistence::PersistenceKey,
+};
 
 /// How often an active connection's access token is refreshed. Access tokens
 /// last an hour, so this leaves plenty of room.
@@ -59,6 +62,20 @@ fn server_key(api_url: &str) -> String {
 }
 
 impl AppState {
+    /// The key the sign-in to the server at `api_url` is kept under: its
+    /// [`server_key`], or [`BUILT_IN_SERVER_SCOPE`] for the server built into
+    /// the app, whose address changes from run to run.
+    fn credentials_key(&self, api_url: &str) -> String {
+        let key = server_key(api_url);
+        if self
+            .built_in_endpoint()
+            .is_some_and(|endpoint| server_key(&endpoint) == key)
+        {
+            return BUILT_IN_SERVER_SCOPE.to_string();
+        }
+        key
+    }
+
     async fn all_device_credentials(
         &self,
     ) -> Result<BTreeMap<String, DeviceCredentials>, AppStateError> {
@@ -81,7 +98,7 @@ impl AppState {
         Ok(self
             .all_device_credentials()
             .await?
-            .remove(&server_key(api_url)))
+            .remove(&self.credentials_key(api_url)))
     }
 
     /// Saves (or, with `None`, forgets) this app's sign-in to the server at
@@ -100,10 +117,10 @@ impl AppState {
         let mut all = self.all_device_credentials().await?;
         match credentials {
             Some(credentials) => {
-                all.insert(key.clone(), credentials.clone());
+                all.insert(self.credentials_key(api_url), credentials.clone());
             }
             None => {
-                all.remove(&key);
+                all.remove(&self.credentials_key(api_url));
             }
         }
         self.persistence()

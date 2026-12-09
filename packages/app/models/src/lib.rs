@@ -6,6 +6,7 @@
 //! # Main Types
 //!
 //! * [`Connection`] - Server connection configuration
+//! * [`ServerSelection`] - Which server the app connects to
 //! * [`MusicApiSettings`] - Music API integration settings
 //! * [`DownloadSettings`] - Download location management
 //! * [`ScanSettings`] - Library scanning configuration
@@ -84,6 +85,31 @@ impl AsRef<Self> for Connection {
     /// Returns a reference to this connection.
     fn as_ref(&self) -> &Self {
         self
+    }
+}
+
+/// The name the server built into the app goes by.
+pub const BUILT_IN_SERVER_NAME: &str = "This device";
+
+/// Which server the app is set to connect to.
+///
+/// Saved connections are identified by their name. The built-in server is
+/// the one an app with a bundled server runs on this device: it's not a
+/// saved connection, and its address changes from run to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ServerSelection {
+    /// The server built into the app.
+    BuiltIn,
+    /// The saved connection with this name.
+    Named(String),
+}
+
+impl ServerSelection {
+    /// Whether this selects the saved connection named `name`.
+    #[must_use]
+    pub fn is_named(&self, name: &str) -> bool {
+        matches!(self, Self::Named(selected) if selected == name)
     }
 }
 

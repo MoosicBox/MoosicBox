@@ -276,17 +276,42 @@ pub struct ConnectionConfig {
     client_id: Option<String>,
     signature_token: Option<String>,
     api_token: Option<String>,
+    built_in: bool,
 }
+
+/// What [`ConnectionConfig::server_scope`] calls the server built into the
+/// app, whose address changes from run to run.
+pub const BUILT_IN_SERVER_SCOPE: &str = "builtin";
 
 impl ConnectionConfig {
     /// The server and profile this connection talks to. Sessions, audio
     /// zones and players only mean something within one of these.
     ///
     /// The URL is compared without trailing slashes, so `http://host/` and
-    /// `http://host` are the same server.
+    /// `http://host` are the same server. The built-in server is
+    /// [`BUILT_IN_SERVER_SCOPE`] whatever its address, so what's remembered
+    /// for it outlives the port it ran on.
     #[must_use]
     pub fn server_scope(&self) -> String {
-        format!("{}#{}", self.api_url.trim_end_matches('/'), self.profile)
+        let server = if self.built_in {
+            BUILT_IN_SERVER_SCOPE
+        } else {
+            self.api_url.trim_end_matches('/')
+        };
+        format!("{server}#{}", self.profile)
+    }
+
+    /// Marks this as the connection to the server built into the app.
+    #[must_use]
+    pub const fn built_in(mut self) -> Self {
+        self.built_in = true;
+        self
+    }
+
+    /// Whether this is the connection to the server built into the app.
+    #[must_use]
+    pub const fn is_built_in(&self) -> bool {
+        self.built_in
     }
 
     /// Creates a validated runtime connection configuration.
@@ -332,6 +357,7 @@ impl ConnectionConfig {
             client_id: None,
             signature_token: None,
             api_token: None,
+            built_in: false,
         })
     }
 
@@ -395,6 +421,11 @@ impl ConnectionConfig {
 
 /// Observable lifecycle state for the active server connection.
 pub use moosicbox_app_models::ConnectionStatus;
+/// Which server the app is set to connect to.
+pub use moosicbox_app_models::{BUILT_IN_SERVER_NAME, ServerSelection};
+
+/// The profile a connection uses when it doesn't name one.
+pub const DEFAULT_PROFILE: &str = "master";
 
 /// Parameters for updating application state.
 ///
@@ -517,6 +548,11 @@ pub struct AppState {
     pub persistence: Arc<RwLock<Option<Arc<SqlitePersistence>>>>,
     /// Canonical validated configuration for the active connection.
     pub connection_config: Arc<RwLock<Option<ConnectionConfig>>>,
+    /// The server the active connection was selected as, kept when it
+    /// couldn't be activated, so the app can say which server it can't reach
+    pub active_server: Arc<RwLock<Option<ServerSelection>>>,
+    /// The address of the server built into the app, when it has one
+    built_in_endpoint: Arc<std::sync::RwLock<Option<String>>>,
     /// Observable lifecycle state for the active connection.
     pub connection_status: Arc<RwLock<ConnectionStatus>>,
     /// Monotonically increasing identifier used to invalidate stale connection tasks.
@@ -685,6 +721,8 @@ impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppState")
             .field("connection_config", &self.connection_config)
+            .field("active_server", &self.active_server)
+            .field("built_in_endpoint", &self.built_in_endpoint)
             .field("connection_status", &self.connection_status)
             .field(
                 "connection_generation",
@@ -1035,6 +1073,22 @@ impl AppState {
         true
     }
 
+    /// Marks the active connection as failed when it's to the server built
+    /// into the app, which stopped for the reason in `message`. A connection
+    /// to another server carries on.
+    ///
+    /// Returns whether the active connection was failed.
+    pub async fn fail_built_in_connection(&self, message: impl Into<String>) -> bool {
+        let generation = self.connection_generation();
+        let built_in = self
+            .connection_config
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(ConnectionConfig::is_built_in);
+        built_in && self.fail_connection(generation, message).await
+    }
+
     /// Disconnects the active runtime connection and clears its configuration.
     ///
     /// # Errors
@@ -1050,6 +1104,7 @@ impl AppState {
         self.close_ws_connection().await?;
         self.cancel_connection_tasks().await;
         self.connection_config.write().await.take();
+        self.active_server.write().await.take();
         self.set_connection_status(ConnectionStatus::Unconfigured)
             .await;
         Ok(())

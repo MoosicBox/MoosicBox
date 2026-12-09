@@ -234,10 +234,10 @@ async fn signed_in(
 ) -> Result<(), RouteError> {
     STATE.save_device_credentials(api_url, credentials).await?;
 
-    if let Some(current) = STATE.get_current_connection().await?
+    if let Some(current) = STATE.get_selected_connection().await?
         && server_key(&current.api_url) == server_key(api_url)
     {
-        STATE.select_connection(&current, DEFAULT_PROFILE).await?;
+        STATE.reconnect(DEFAULT_PROFILE).await?;
     }
     Ok(())
 }

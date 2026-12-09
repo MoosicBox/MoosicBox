@@ -31,7 +31,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::Arc,
+    sync::{Arc, PoisonError},
 };
 
 use hyperchad::state::{StatePersistence as _, sqlite::SqlitePersistence};
@@ -40,7 +40,14 @@ use strum::{AsRefStr, EnumString};
 
 use moosicbox_music_models::PlaybackQuality;
 
-use crate::{AppState, AppStateError, ConnectionConfig, PlaybackTarget};
+use crate::{
+    AppState, AppStateError, BUILT_IN_SERVER_NAME, ConnectionConfig, ConnectionStatus,
+    DEFAULT_PROFILE, PlaybackTarget, ServerSelection,
+};
+
+/// The name earlier versions registered an app with a built-in server as,
+/// whatever its own name was.
+const LEGACY_BUNDLED_DEVICE_NAME: &str = "Bundled server";
 
 /// Keys used for persisting application state to storage.
 ///
@@ -51,10 +58,16 @@ use crate::{AppState, AppStateError, ConnectionConfig, PlaybackTarget};
 pub enum PersistenceKey {
     /// Unique identifier for the current connection
     ConnectionId,
-    /// Display name for the current connection
+    /// The name this device registers with servers as, from before it had
+    /// its own key. Selecting a connection used to save over it.
     ConnectionName,
-    /// Currently active connection configuration
+    /// The name this device registers with servers as
+    DeviceName,
+    /// The selected connection's details, saved with the selection. Earlier
+    /// versions saved only this.
     Connection,
+    /// Which server the app connects to: a [`ServerSelection`]
+    ServerSelection,
     /// List of all saved connections
     Connections,
     /// Default location for downloaded files
@@ -187,53 +200,102 @@ impl AppState {
         Ok(())
     }
 
-    /// Activates the persisted connection with a complete runtime context,
-    /// using the connection's own profile, else `default_profile`.
+    /// Tells the state the app runs a server of its own at `endpoint`.
     ///
-    /// The endpoint, profile, connection name, and stable connection identifier are
-    /// applied in one state update so connection-dependent services cannot observe a
-    /// partially initialized context.
+    /// The built-in server is then a connection the app can select (see
+    /// [`ServerSelection::BuiltIn`]), and the one it uses until another is
+    /// selected. Its address can change from run to run, so nothing about it
+    /// is remembered by address.
+    pub fn set_built_in_endpoint(&self, endpoint: impl Into<String>) {
+        *self
+            .built_in_endpoint
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(endpoint.into());
+    }
+
+    /// The address of the server built into the app, when it has one.
+    #[must_use]
+    pub fn built_in_endpoint(&self) -> Option<String> {
+        self.built_in_endpoint
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The server built into the app as a connection, when it has one. It's
+    /// named [`BUILT_IN_SERVER_NAME`] and uses the default profile.
+    #[must_use]
+    pub fn built_in_connection(&self) -> Option<Connection> {
+        self.built_in_endpoint().map(|api_url| Connection {
+            name: BUILT_IN_SERVER_NAME.to_string(),
+            api_url,
+            profile: None,
+            token: None,
+        })
+    }
+
+    /// Activates the selected server (see [`Self::get_server_selection`])
+    /// with a complete runtime context, using the connection's own profile,
+    /// else `default_profile`. With nothing selected, it disconnects.
+    ///
+    /// The endpoint, profile, device name, and stable connection identifier
+    /// are applied in one state update so connection-dependent services
+    /// cannot observe a partially initialized context. When the selected
+    /// connection is already active, nothing restarts.
+    ///
+    /// A selection that can't form a connection (one without a valid address,
+    /// say) stays selected and fails the connection, so the app can say
+    /// which server it can't use rather than failing to start.
     ///
     /// # Errors
     ///
-    /// * If the persistence layer cannot load the current connection or identity
+    /// * If the persistence layer cannot load the selection or identity
     /// * If activating the connection state fails
     pub async fn activate_persisted_connection(
         &self,
         default_profile: impl Into<String>,
     ) -> Result<(), AppStateError> {
-        let Some(connection) = self.get_current_connection().await? else {
+        let Some(selection) = self.get_server_selection().await? else {
             self.disconnect().await?;
             return Ok(());
         };
-        let profile = connection
-            .profile
-            .clone()
-            .unwrap_or_else(|| default_profile.into());
-        let connection_name = self.get_connection_name().await?;
-        let connection_id = self.get_or_init_connection_id().await?;
-        let token = self.connection_access_token(&connection).await;
-        let config = ConnectionConfig::new(connection.api_url, profile, connection_id)?
-            .with_connection_name(connection_name)
-            .with_credentials(None, None, token);
 
-        self.activate_connection(config).await?;
-        self.spawn_token_refresher(self.connection_generation())
-            .await;
-        Ok(())
+        match self.server_config(&selection, default_profile.into()).await {
+            Ok(config) => {
+                let unchanged = self.active_server.read().await.as_ref() == Some(&selection)
+                    && self.connection_config.read().await.as_ref() == Some(&config);
+                if unchanged {
+                    return Ok(());
+                }
+                self.activate_server(selection, config).await
+            }
+            Err(AppStateError::InvalidConnectionConfiguration(reason)) => {
+                log::warn!("Can't connect to the selected server {selection:?}: {reason}");
+                self.disconnect().await?;
+                *self.active_server.write().await = Some(selection);
+                self.set_connection_status(ConnectionStatus::Failed {
+                    message: format!("The connection can't be used: {reason}"),
+                })
+                .await;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
-    /// Selects and immediately activates a persisted remote connection.
+    /// Selects and immediately activates a remote connection.
     ///
-    /// Persistence remains the owner of the user's backend selection while the
-    /// runtime lifecycle receives one complete validated configuration. The
-    /// connection's own profile is used, else `default_profile`.
+    /// The connection is checked before it's remembered, so one that can't
+    /// connect never replaces the selection. Persistence remains the owner
+    /// of the user's backend selection while the runtime lifecycle receives
+    /// one complete validated configuration. The connection's own profile
+    /// is used, else `default_profile`.
     ///
     /// # Errors
     ///
-    /// * If persistence cannot save the selected connection
     /// * If the connection identity cannot be loaded or created
     /// * If the connection cannot form a valid runtime configuration
+    /// * If persistence cannot save the selected connection
     /// * If activation fails
     pub async fn select_connection(
         &self,
@@ -241,54 +303,148 @@ impl AppState {
         default_profile: impl Into<String>,
     ) -> Result<(), AppStateError> {
         let connection = connection.as_ref();
-        let profile = connection
-            .profile
-            .clone()
-            .unwrap_or_else(|| default_profile.into());
-        let persistence = self.persistence().await;
-        persistence
-            .set(PersistenceKey::Connection, connection)
+        let config = self
+            .connection_config_for(connection, false, default_profile.into())
             .await?;
-        persistence
-            .set(PersistenceKey::ConnectionName, &connection.name)
-            .await?;
+        self.save_named_selection(connection).await?;
+        self.activate_server(ServerSelection::Named(connection.name.clone()), config)
+            .await
+    }
 
-        let connection_id = self.get_or_init_connection_id().await?;
-        let token = self.connection_access_token(connection).await;
-        let config = ConnectionConfig::new(connection.api_url.clone(), profile, connection_id)?
-            .with_connection_name(Some(connection.name.clone()))
-            .with_credentials(None, None, token);
-        self.replace_connection(config).await?;
+    /// Selects and immediately activates `selection`: the server built into
+    /// the app, or a saved connection.
+    ///
+    /// The selection is checked before it's remembered, so one that can't
+    /// connect never replaces it. The connection's own profile is used, else
+    /// `default_profile`.
+    ///
+    /// # Errors
+    ///
+    /// * [`AppStateError::InvalidConnectionConfiguration`] if the app has no
+    ///   built-in server, or no saved connection by that name, or it can't
+    ///   form a valid runtime configuration
+    /// * If the persistence fails
+    /// * If activation fails
+    pub async fn select_server(
+        &self,
+        selection: &ServerSelection,
+        default_profile: impl Into<String>,
+    ) -> Result<(), AppStateError> {
+        let connection = self.server_connection(selection).await?.ok_or(
+            AppStateError::InvalidConnectionConfiguration("no such server to connect to"),
+        )?;
+        let built_in = matches!(selection, ServerSelection::BuiltIn);
+        let config = self
+            .connection_config_for(&connection, built_in, default_profile.into())
+            .await?;
+        if built_in {
+            let persistence = self.persistence().await;
+            persistence
+                .set(PersistenceKey::ServerSelection, &ServerSelection::BuiltIn)
+                .await?;
+            persistence.remove(PersistenceKey::Connection).await?;
+        } else {
+            self.save_named_selection(&connection).await?;
+        }
+        self.activate_server(selection.clone(), config).await
+    }
+
+    /// Reconnects to the selected server, picking up any change to it.
+    ///
+    /// # Errors
+    ///
+    /// * [`AppStateError::InvalidConnectionConfiguration`] if nothing is
+    ///   selected, or the selection can't form a valid runtime configuration
+    /// * If the persistence fails
+    /// * If activation fails
+    pub async fn reconnect(&self, default_profile: impl Into<String>) -> Result<(), AppStateError> {
+        let selection = self.get_server_selection().await?.ok_or(
+            AppStateError::InvalidConnectionConfiguration("no server to reconnect to"),
+        )?;
+        self.select_server(&selection, default_profile).await
+    }
+
+    /// Activates `config`, the connection to `selection`, and keeps its
+    /// sign-in fresh.
+    async fn activate_server(
+        &self,
+        selection: ServerSelection,
+        config: ConnectionConfig,
+    ) -> Result<(), AppStateError> {
+        *self.active_server.write().await = Some(selection);
+        self.activate_connection(config).await?;
         self.spawn_token_refresher(self.connection_generation())
             .await;
         Ok(())
     }
 
-    /// Activates a runtime endpoint while preserving the persisted connection identity.
-    ///
-    /// This is used by bundled mode, where the endpoint is selected at runtime and
-    /// must not be stored as a synthetic remote connection.
+    /// The runtime configuration to connect to `selection` with.
     ///
     /// # Errors
     ///
-    /// * If the persistence layer cannot load or create the connection identity
-    /// * If the endpoint cannot form a valid runtime connection configuration
-    /// * If activating the connection fails
-    pub async fn activate_endpoint(
+    /// * [`AppStateError::InvalidConnectionConfiguration`] if there's no such
+    ///   server, or it can't form a valid runtime configuration
+    /// * If the persistence fails
+    async fn server_config(
         &self,
-        endpoint: impl Into<String>,
-        profile: impl Into<String>,
-        connection_name: impl Into<String>,
-    ) -> Result<(), AppStateError> {
+        selection: &ServerSelection,
+        default_profile: String,
+    ) -> Result<ConnectionConfig, AppStateError> {
+        let connection = self.server_connection(selection).await?.ok_or(
+            AppStateError::InvalidConnectionConfiguration("no such server to connect to"),
+        )?;
+        self.connection_config_for(
+            &connection,
+            matches!(selection, ServerSelection::BuiltIn),
+            default_profile,
+        )
+        .await
+    }
+
+    /// The runtime configuration to connect to `connection` with, as this
+    /// device. It's checked before the server is asked for a sign-in.
+    ///
+    /// # Errors
+    ///
+    /// * [`AppStateError::InvalidConnectionConfiguration`] if the connection
+    ///   can't form a valid runtime configuration
+    /// * If the persistence fails
+    async fn connection_config_for(
+        &self,
+        connection: &Connection,
+        built_in: bool,
+        default_profile: String,
+    ) -> Result<ConnectionConfig, AppStateError> {
+        let profile = connection.profile.clone().unwrap_or(default_profile);
         let connection_id = self.get_or_init_connection_id().await?;
-        let config = ConnectionConfig::new(endpoint, profile, connection_id)?
-            .with_connection_name(Some(connection_name.into()));
-        self.activate_connection(config).await
+        let config = ConnectionConfig::new(connection.api_url.clone(), profile, connection_id)?;
+        let config = if built_in { config.built_in() } else { config };
+        let token = self.connection_access_token(connection).await;
+        Ok(config
+            .with_connection_name(self.get_device_name().await?)
+            .with_credentials(None, None, token))
+    }
+
+    /// Remembers `connection` as the selected server, with its details, so
+    /// it can be connected to again even when it isn't saved.
+    async fn save_named_selection(&self, connection: &Connection) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        persistence
+            .set(
+                PersistenceKey::ServerSelection,
+                &ServerSelection::Named(connection.name.clone()),
+            )
+            .await?;
+        persistence
+            .set(PersistenceKey::Connection, connection)
+            .await?;
+        Ok(())
     }
 
     /// Retrieves all saved connections from persistent storage.
     ///
-    /// Returns an empty list if no connections have been saved.
+    /// Returns an empty list if no connections have been saved. The built-in
+    /// server isn't a saved connection (see [`Self::built_in_connection`]).
     ///
     /// # Errors
     ///
@@ -298,42 +454,141 @@ impl AppState {
         load_connections(&persistence).await
     }
 
-    /// Retrieves the currently active connection from persistent storage.
+    /// Which server the app is set to connect to.
     ///
-    /// Returns `None` if no connection is currently set as active.
+    /// An app with a built-in server uses it until another is selected. A
+    /// connection selected by an earlier version, which saved the whole
+    /// connection, is selected by its name. Returns `None` when nothing is
+    /// selected.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn get_server_selection(&self) -> Result<Option<ServerSelection>, AppStateError> {
+        let persistence = self.persistence().await;
+        let saved: Option<ServerSelection> =
+            persistence.get(PersistenceKey::ServerSelection).await?;
+        let saved = match saved {
+            Some(selection) => Some(selection),
+            None => persistence
+                .get::<Connection>(PersistenceKey::Connection)
+                .await?
+                .map(|connection| ServerSelection::Named(connection.name)),
+        };
+        let built_in = self.built_in_endpoint().is_some();
+
+        Ok(match saved {
+            // A built-in server selected by a build that had one
+            Some(ServerSelection::BuiltIn) if !built_in => None,
+            None if built_in => Some(ServerSelection::BuiltIn),
+            saved => saved,
+        })
+    }
+
+    /// The connection `selection` stands for: the built-in server, or the
+    /// saved connection by that name. Returns `None` when there's no such
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn server_connection(
+        &self,
+        selection: &ServerSelection,
+    ) -> Result<Option<Connection>, AppStateError> {
+        let name = match selection {
+            ServerSelection::BuiltIn => return Ok(self.built_in_connection()),
+            ServerSelection::Named(name) => name,
+        };
+        let persistence = self.persistence().await;
+        if let Some(connection) = load_connections(&persistence)
+            .await?
+            .into_iter()
+            .find(|connection| &connection.name == name)
+        {
+            return Ok(Some(connection));
+        }
+
+        // A connection selected without being saved
+        let selected: Option<Connection> = persistence.get(PersistenceKey::Connection).await?;
+        Ok(selected.filter(|connection| &connection.name == name))
+    }
+
+    /// The connection the app is set to connect to (see
+    /// [`Self::get_server_selection`]), which may be the built-in server.
+    ///
+    /// Returns `None` when nothing is selected, or the selection is gone.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn get_selected_connection(&self) -> Result<Option<Connection>, AppStateError> {
+        match self.get_server_selection().await? {
+            Some(selection) => self.server_connection(&selection).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The saved connection the app is set to connect to.
+    ///
+    /// Returns `None` when none is selected, including when the built-in
+    /// server is.
     ///
     /// # Errors
     ///
     /// * If the persistence fails
     pub async fn get_current_connection(&self) -> Result<Option<Connection>, AppStateError> {
-        let persistence = self.persistence().await;
-        Ok(persistence.get(PersistenceKey::Connection).await?)
+        match self.get_server_selection().await? {
+            Some(selection @ ServerSelection::Named(_)) => self.server_connection(&selection).await,
+            Some(ServerSelection::BuiltIn) | None => Ok(None),
+        }
     }
 
-    /// The connection the app is using: the saved current connection, else the
-    /// endpoint activated at runtime (a bundled server, which is never saved).
+    /// The connection the app is using: the active one, named after the
+    /// server it was selected as, else the selected one, when it couldn't be
+    /// activated.
     ///
-    /// Returns `None` when neither exists.
+    /// Everything that shows or talks to "the server" uses this, so it's
+    /// always the server the `WebSocket` and players use.
+    ///
+    /// Returns `None` when there's neither.
     ///
     /// # Errors
     ///
     /// * If the persistence fails
     pub async fn get_active_connection(&self) -> Result<Option<Connection>, AppStateError> {
-        if let Some(connection) = self.get_current_connection().await? {
-            return Ok(Some(connection));
-        }
+        let Some(config) = self.connection_config.read().await.clone() else {
+            return self.get_selected_connection().await;
+        };
 
-        Ok(self
-            .connection_config
+        let active_server = self.active_server.read().await.clone();
+        let name = match active_server {
+            Some(ServerSelection::BuiltIn) => BUILT_IN_SERVER_NAME.to_string(),
+            Some(ServerSelection::Named(name)) => name,
+            None if config.is_built_in() => BUILT_IN_SERVER_NAME.to_string(),
+            // Activated directly: named after the selection when that's
+            // the same server
+            None => self
+                .get_selected_connection()
+                .await?
+                .filter(|selected| {
+                    selected.api_url.trim_end_matches('/') == config.api_url.trim_end_matches('/')
+                })
+                .map_or_else(|| config.api_url.clone(), |selected| selected.name),
+        };
+        let token = self
+            .api_token
             .read()
             .await
-            .as_ref()
-            .map(|config| Connection {
-                name: config.connection_name.clone().unwrap_or_default(),
-                api_url: config.api_url.clone(),
-                profile: Some(config.profile.clone()),
-                token: config.api_token.clone(),
-            }))
+            .clone()
+            .or_else(|| config.api_token.clone());
+
+        Ok(Some(Connection {
+            name,
+            api_url: config.api_url.clone(),
+            profile: Some(config.profile.clone()),
+            token,
+        }))
     }
 
     /// Saves the currently selected remote connection without changing runtime state.
@@ -348,57 +603,72 @@ impl AppState {
         &self,
         connection: impl AsRef<Connection>,
     ) -> Result<(), AppStateError> {
-        let connection = connection.as_ref();
-
-        self.persistence()
-            .await
-            .set(PersistenceKey::Connection, connection)
-            .await?;
-
-        Ok(())
+        self.save_named_selection(connection.as_ref()).await
     }
 
-    /// Removes the currently active connection from persistent storage.
+    /// Forgets which saved connection is selected, leaving the built-in
+    /// server selected when the app has one. The runtime state doesn't
+    /// change.
     ///
-    /// Returns the removed connection if one was set, or `None` if no connection
-    /// was active.
+    /// Returns the connection that was selected, or `None` if no saved one
+    /// was.
     ///
     /// # Errors
     ///
     /// * If the persistence fails
     pub async fn remove_current_connection(&self) -> Result<Option<Connection>, AppStateError> {
+        let current = self.get_current_connection().await?;
         let persistence = self.persistence().await;
-        Ok(persistence.take(PersistenceKey::Connection).await?)
+        persistence.remove(PersistenceKey::ServerSelection).await?;
+        persistence.remove(PersistenceKey::Connection).await?;
+        Ok(current)
     }
 
-    /// Retrieves the connection name from persistent storage.
+    /// The name this device registers with servers as.
     ///
-    /// Returns `None` if no connection name has been set.
+    /// Returns `None` until a name is set. A name saved by an earlier
+    /// version is used unless it's a connection's name, which that version
+    /// saved over it when a connection was selected.
     ///
     /// # Errors
     ///
     /// * If the persistence fails
-    pub async fn get_connection_name(&self) -> Result<Option<String>, AppStateError> {
+    pub async fn get_device_name(&self) -> Result<Option<String>, AppStateError> {
         let persistence = self.persistence().await;
-        Ok(persistence.get(PersistenceKey::ConnectionName).await?)
+        if let Some(name) = persistence
+            .get::<String>(PersistenceKey::DeviceName)
+            .await?
+        {
+            return Ok(Some(name).filter(|name| !name.trim().is_empty()));
+        }
+
+        let Some(legacy) = persistence
+            .get::<String>(PersistenceKey::ConnectionName)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let selected: Option<Connection> = persistence.get(PersistenceKey::Connection).await?;
+        let connections = load_connections(&persistence).await?;
+        let is_a_server = legacy.trim().is_empty()
+            || legacy == LEGACY_BUNDLED_DEVICE_NAME
+            || selected.is_some_and(|selected| selected.name == legacy)
+            || connections
+                .iter()
+                .any(|connection| connection.name == legacy);
+        Ok((!is_a_server).then_some(legacy))
     }
 
-    /// Updates the connection name in persistent storage.
-    ///
-    /// Saves the provided name to the persistence layer for future retrieval.
+    /// Saves the name this device registers with servers as, used from the
+    /// next time it connects. An empty name clears it.
     ///
     /// # Errors
     ///
     /// * If the persistence fails
-    pub async fn update_connection_name(
-        &self,
-        name: impl Into<String>,
-    ) -> Result<(), AppStateError> {
+    pub async fn set_device_name(&self, name: impl Into<String>) -> Result<(), AppStateError> {
         let persistence = self.persistence().await;
         let name = name.into();
-        persistence
-            .set(PersistenceKey::ConnectionName, &name)
-            .await?;
+        persistence.set(PersistenceKey::DeviceName, &name).await?;
         Ok(())
     }
 
@@ -426,16 +696,23 @@ impl AppState {
         })
     }
 
+    /// Whether `name` can't name a saved connection: it's another saved
+    /// connection's, or the built-in server's.
+    fn is_taken_name(&self, connections: &[Connection], name: &str) -> bool {
+        (self.built_in_endpoint().is_some() && name == BUILT_IN_SERVER_NAME)
+            || connections.iter().any(|x| x.name == name)
+    }
+
     /// Adds a new connection to the list of saved connections.
     ///
-    /// If this is the first connection being added and no current connection is set,
-    /// it will automatically be set as the current connection. Returns the updated
-    /// list of all connections.
+    /// If nothing is selected (not even a built-in server), a connection
+    /// with an address is selected. Returns the updated list of all
+    /// connections.
     ///
     /// # Errors
     ///
     /// * [`AppStateError::DuplicateConnectionName`] if a connection with the same
-    ///   name is already saved
+    ///   name is already saved, or it's the built-in server's name
     /// * If the persistence fails
     pub async fn add_connection(
         &self,
@@ -445,13 +722,14 @@ impl AppState {
         let connection = connection.into();
         let mut connections = load_connections(&persistence).await?;
 
-        if connections.iter().any(|x| x.name == connection.name) {
+        if self.is_taken_name(&connections, &connection.name) {
             return Err(AppStateError::DuplicateConnectionName(connection.name));
         }
 
         // A connection without an address can't connect, so it waits until
         // it's saved with one (see `update_connection`)
-        if self.get_current_connection().await?.is_none() && !connection.api_url.trim().is_empty() {
+        if self.get_selected_connection().await?.is_none() && !connection.api_url.trim().is_empty()
+        {
             self.set_current_connection(connection.clone()).await?;
         }
 
@@ -465,34 +743,44 @@ impl AppState {
 
     /// Deletes a connection from the list of saved connections by name.
     ///
-    /// If the deleted connection was the current connection, it will be unset.
+    /// If the deleted connection was the selected one, the app switches to
+    /// its built-in server when it has one, and otherwise disconnects.
     /// Returns the updated list of remaining connections.
     ///
     /// # Errors
     ///
     /// * If the persistence fails
+    /// * If switching to the built-in server fails
     pub async fn delete_connection(&self, name: &str) -> Result<Vec<Connection>, AppStateError> {
         let persistence = self.persistence().await;
         let mut connections = load_connections(&persistence).await?;
-
-        if let Some(current_connection) = self.get_current_connection().await?
-            && current_connection.name == name
-        {
-            self.remove_current_connection().await?;
-            self.disconnect().await?;
-        }
+        let was_selected = self
+            .get_server_selection()
+            .await?
+            .is_some_and(|selection| selection.is_named(name));
 
         connections.retain(|x| x.name != name);
         persistence
             .set(PersistenceKey::Connections, &connections)
             .await?;
+
+        if was_selected {
+            self.remove_current_connection().await?;
+            if self.built_in_endpoint().is_some() {
+                self.select_server(&ServerSelection::BuiltIn, DEFAULT_PROFILE)
+                    .await?;
+            } else {
+                self.disconnect().await?;
+            }
+        }
+
         Ok(connections)
     }
 
     /// Updates an existing connection in the list of saved connections.
     ///
     /// Finds the connection with the given name and replaces it with the new
-    /// connection data. If the updated connection is the current connection,
+    /// connection data. If the updated connection is the selected one,
     /// it reconnects with the new data; if no usable connection is selected
     /// and the updated one has an address, it's selected. Returns the updated list
     /// of all connections.
@@ -500,8 +788,9 @@ impl AppState {
     /// # Errors
     ///
     /// * [`AppStateError::DuplicateConnectionName`] if the connection is renamed to
-    ///   the name of another saved connection
+    ///   the name of another saved connection, or the built-in server's
     /// * If the persistence fails
+    /// * If the connection is to be selected, but can't connect
     pub async fn update_connection(
         &self,
         name: &str,
@@ -512,7 +801,7 @@ impl AppState {
         let persistence = self.persistence().await;
         let mut connections = load_connections(&persistence).await?;
 
-        if connection.name != name && connections.iter().any(|x| x.name == connection.name) {
+        if connection.name != name && self.is_taken_name(&connections, &connection.name) {
             return Err(AppStateError::DuplicateConnectionName(connection.name));
         }
 
@@ -526,17 +815,18 @@ impl AppState {
             }
         }
 
-        // Saving the current connection reconnects with its new details, and
+        // Saving the selected connection reconnects with its new details, and
         // saving one with an address selects it when nothing usable is
-        let current_connection = self.get_current_connection().await?;
-        let replaces_current = current_connection
-            .as_ref()
-            .is_some_and(|current| current.name == name);
-        let nothing_usable = current_connection
-            .as_ref()
+        let replaces_current = self
+            .get_server_selection()
+            .await?
+            .is_some_and(|selection| selection.is_named(name));
+        let nothing_usable = self
+            .get_selected_connection()
+            .await?
             .is_none_or(|current| current.api_url.trim().is_empty());
         if replaces_current || (nothing_usable && !connection.api_url.trim().is_empty()) {
-            self.select_connection(&connection, "master").await?;
+            self.select_connection(&connection, DEFAULT_PROFILE).await?;
         }
 
         Ok(connections)
@@ -822,7 +1112,6 @@ fn dedupe_connection_names(connections: &mut [Connection]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ConnectionConfig, ConnectionStatus};
 
     #[test]
     fn test_connection_config_rejects_incomplete_values() {
@@ -1026,10 +1315,10 @@ mod tests {
             .set(PersistenceKey::Connection, &connection)
             .await
             .expect("Failed to persist current connection");
-        persistence
-            .set(PersistenceKey::ConnectionName, &connection.name)
+        state
+            .set_device_name("Living room")
             .await
-            .expect("Failed to persist connection name");
+            .expect("Failed to persist the device name");
 
         state
             .activate_persisted_connection("master")
@@ -1043,7 +1332,7 @@ mod tests {
         assert_eq!(state.profile.read().await.as_deref(), Some("master"));
         assert_eq!(
             state.connection_name.read().await.as_deref(),
-            Some("Test Server")
+            Some("Living room")
         );
         assert!(state.connection_id.read().await.is_some());
         assert_eq!(
@@ -1201,41 +1490,392 @@ mod tests {
         assert!(state.connection_config.read().await.is_none());
     }
 
+    const BUILT_IN: &str = "http://127.0.0.1:9";
+
+    fn lan(name: &str) -> Connection {
+        Connection {
+            name: name.to_string(),
+            api_url: "http://127.0.0.1:10".to_string(),
+            profile: None,
+            token: None,
+        }
+    }
+
+    /// A state with a built-in server at `endpoint`, sharing `state`'s
+    /// persistence, as the next run of the app would.
+    async fn next_run(state: &AppState, endpoint: &str) -> AppState {
+        let next_run = AppState::new();
+        *next_run.persistence.write().await = state.persistence.read().await.clone();
+        next_run.set_built_in_endpoint(endpoint);
+        next_run
+    }
+
+    /// The live connection's address, which the `WebSocket` and players use.
+    async fn live_url(state: &AppState) -> Option<String> {
+        state
+            .connection_config
+            .read()
+            .await
+            .as_ref()
+            .map(|config| config.api_url().to_string())
+    }
+
+    /// Asserts the app uses the server `name` at `api_url`, and everything
+    /// that shows the server agrees.
+    async fn assert_uses(state: &AppState, name: &str, api_url: &str) {
+        assert_eq!(live_url(state).await.as_deref(), Some(api_url));
+        let active = state.get_active_connection().await.unwrap().unwrap();
+        assert_eq!(
+            (active.name.as_str(), active.api_url.as_str()),
+            (name, api_url)
+        );
+    }
+
     #[test_log::test(switchy_async::test)]
-    async fn active_connection_is_the_bundled_endpoint_when_none_is_saved() {
+    async fn active_connection_is_the_built_in_server_until_another_is_selected() {
         let state = AppState::new()
             .with_persistence_in_memory()
             .await
             .expect("Failed to create in-memory persistence");
+        assert_eq!(state.get_server_selection().await.unwrap(), None);
         assert_eq!(state.get_active_connection().await.unwrap(), None);
 
-        state
-            .activate_endpoint("http://127.0.0.1:9", "master", "Bundled server")
-            .await
-            .expect("Failed to activate endpoint");
+        state.set_built_in_endpoint(BUILT_IN);
+        assert_eq!(
+            state.get_server_selection().await.unwrap(),
+            Some(ServerSelection::BuiltIn)
+        );
+        state.activate_persisted_connection("master").await.unwrap();
 
+        assert_uses(&state, BUILT_IN_SERVER_NAME, BUILT_IN).await;
+        assert!(
+            state
+                .connection_config
+                .read()
+                .await
+                .as_ref()
+                .unwrap()
+                .is_built_in()
+        );
+        // The built-in server isn't a saved connection
         assert_eq!(state.get_current_connection().await.unwrap(), None);
         assert_eq!(
-            state.get_active_connection().await.unwrap(),
-            Some(Connection {
-                name: "Bundled server".to_string(),
-                api_url: "http://127.0.0.1:9".to_string(),
-                profile: Some("master".to_string()),
-                token: None,
-            })
+            state.get_selected_connection().await.unwrap(),
+            state.built_in_connection()
         );
 
-        // A saved connection is the one in use
-        let saved = Connection {
-            name: "Home".to_string(),
-            api_url: "http://127.0.0.1:10".to_string(),
-            profile: None,
-            token: None,
-        };
-        state.set_current_connection(&saved).await.unwrap();
-        assert_eq!(state.get_active_connection().await.unwrap(), Some(saved));
+        // Saving a selection without activating it doesn't change what the
+        // app shows it's using: that's what it really uses
+        state.set_current_connection(lan("Home")).await.unwrap();
+        assert_uses(&state, BUILT_IN_SERVER_NAME, BUILT_IN).await;
 
         state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn starting_with_a_built_in_server_honours_a_saved_lan_selection() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        state.add_connection(lan("Home")).await.unwrap();
+        state
+            .select_server(&ServerSelection::Named("Home".to_string()), "master")
+            .await
+            .unwrap();
+        state.disconnect().await.unwrap();
+
+        // The built-in server runs on another port next time
+        let next_run = next_run(&state, "http://127.0.0.1:11").await;
+        next_run
+            .activate_persisted_connection("master")
+            .await
+            .unwrap();
+
+        assert_uses(&next_run, "Home", "http://127.0.0.1:10").await;
+        // Nothing answers there, and it stays selected all the same
+        assert_ne!(
+            next_run.connection_status().await,
+            ConnectionStatus::Unconfigured
+        );
+        assert_eq!(
+            next_run.get_server_selection().await.unwrap(),
+            Some(ServerSelection::Named("Home".to_string()))
+        );
+
+        next_run.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_selection_that_cant_connect_fails_the_connection_instead_of_the_start() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        state
+            .set_current_connection(Connection {
+                api_url: String::new(),
+                ..lan("Broken")
+            })
+            .await
+            .unwrap();
+
+        state
+            .activate_persisted_connection("master")
+            .await
+            .expect("A bad selection mustn't stop the app starting");
+
+        assert!(matches!(
+            state.connection_status().await,
+            ConnectionStatus::Failed { .. }
+        ));
+        assert_eq!(live_url(&state).await, None);
+        // The app can say which server it can't use
+        assert_eq!(
+            state.get_active_connection().await.unwrap().unwrap().name,
+            "Broken"
+        );
+
+        // And the built-in server is a tap away
+        state
+            .select_server(&ServerSelection::BuiltIn, "master")
+            .await
+            .unwrap();
+        assert_uses(&state, BUILT_IN_SERVER_NAME, BUILT_IN).await;
+
+        state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn switching_between_a_lan_server_and_the_built_in_one_needs_no_restart() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        state.activate_persisted_connection("master").await.unwrap();
+        state.add_connection(lan("Home")).await.unwrap();
+        // Adding a connection doesn't take over from the built-in server
+        assert_uses(&state, BUILT_IN_SERVER_NAME, BUILT_IN).await;
+
+        let home = ServerSelection::Named("Home".to_string());
+        for selection in [&home, &ServerSelection::BuiltIn, &home] {
+            let generation = state.connection_generation();
+            state.select_server(selection, "master").await.unwrap();
+            assert!(state.connection_generation() > generation);
+
+            let (name, api_url) = match selection {
+                ServerSelection::BuiltIn => (BUILT_IN_SERVER_NAME, BUILT_IN),
+                ServerSelection::Named(_) => ("Home", "http://127.0.0.1:10"),
+            };
+            assert_uses(&state, name, api_url).await;
+            assert_eq!(
+                state.get_server_selection().await.unwrap().as_ref(),
+                Some(selection)
+            );
+        }
+
+        state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn deleting_the_selected_connection_falls_back_to_the_built_in_server() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        state.add_connection(lan("Home")).await.unwrap();
+        state
+            .select_server(&ServerSelection::Named("Home".to_string()), "master")
+            .await
+            .unwrap();
+
+        state.delete_connection("Home").await.unwrap();
+
+        assert_uses(&state, BUILT_IN_SERVER_NAME, BUILT_IN).await;
+        assert_eq!(
+            state.get_server_selection().await.unwrap(),
+            Some(ServerSelection::BuiltIn)
+        );
+        assert_ne!(
+            state.connection_status().await,
+            ConnectionStatus::Unconfigured
+        );
+
+        // The built-in server isn't a saved connection to delete, and its
+        // name can't be taken by one
+        let generation = state.connection_generation();
+        state.delete_connection(BUILT_IN_SERVER_NAME).await.unwrap();
+        assert_eq!(state.connection_generation(), generation);
+        assert_uses(&state, BUILT_IN_SERVER_NAME, BUILT_IN).await;
+        assert!(matches!(
+            state.add_connection(lan(BUILT_IN_SERVER_NAME)).await,
+            Err(AppStateError::DuplicateConnectionName(_))
+        ));
+
+        state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_connection_that_cant_connect_is_never_selected() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        state.activate_persisted_connection("master").await.unwrap();
+
+        let invalid = Connection {
+            api_url: "not a server".to_string(),
+            ..lan("Typo")
+        };
+        assert!(matches!(
+            state.select_connection(&invalid, "master").await,
+            Err(AppStateError::InvalidConnectionConfiguration(_))
+        ));
+        assert!(matches!(
+            state
+                .select_server(&ServerSelection::Named("Missing".to_string()), "master")
+                .await,
+            Err(AppStateError::InvalidConnectionConfiguration(_))
+        ));
+
+        assert_eq!(
+            state.get_server_selection().await.unwrap(),
+            Some(ServerSelection::BuiltIn)
+        );
+        assert_uses(&state, BUILT_IN_SERVER_NAME, BUILT_IN).await;
+
+        state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_connection_selected_by_an_earlier_version_stays_selected() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        // What an earlier version saved: the whole connection, with its name
+        // over the device's
+        let persistence = state.persistence().await;
+        persistence
+            .set(PersistenceKey::Connections, &vec![lan("Home")])
+            .await
+            .unwrap();
+        persistence
+            .set(PersistenceKey::Connection, &lan("Home"))
+            .await
+            .unwrap();
+        persistence
+            .set(PersistenceKey::ConnectionName, &"Home".to_string())
+            .await
+            .unwrap();
+
+        state.set_built_in_endpoint(BUILT_IN);
+        assert_eq!(
+            state.get_server_selection().await.unwrap(),
+            Some(ServerSelection::Named("Home".to_string()))
+        );
+        assert_eq!(state.get_device_name().await.unwrap(), None);
+
+        state.activate_persisted_connection("master").await.unwrap();
+        assert_uses(&state, "Home", "http://127.0.0.1:10").await;
+
+        // A device name the user gave is kept
+        persistence
+            .set(PersistenceKey::ConnectionName, &"Kitchen".to_string())
+            .await
+            .unwrap();
+        assert_eq!(
+            state.get_device_name().await.unwrap().as_deref(),
+            Some("Kitchen")
+        );
+
+        state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn selecting_a_connection_keeps_the_device_name() {
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        state.set_device_name("Kitchen").await.unwrap();
+        state.add_connection(lan("Home")).await.unwrap();
+
+        for selection in [
+            ServerSelection::Named("Home".to_string()),
+            ServerSelection::BuiltIn,
+        ] {
+            state.select_server(&selection, "master").await.unwrap();
+            assert_eq!(
+                state.get_device_name().await.unwrap().as_deref(),
+                Some("Kitchen")
+            );
+            // It's the name the device registers with the server as
+            assert_eq!(
+                state.connection_name.read().await.as_deref(),
+                Some("Kitchen")
+            );
+        }
+
+        state.disconnect().await.unwrap();
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn the_built_in_server_is_the_same_server_on_any_port() {
+        let scope = |endpoint| {
+            ConnectionConfig::new(endpoint, "master", "device")
+                .unwrap()
+                .built_in()
+                .server_scope()
+        };
+        assert_eq!(scope("http://127.0.0.1:9"), "builtin#master");
+        assert_eq!(scope("http://127.0.0.1:9"), scope("http://127.0.0.1:11/"));
+
+        let state = AppState::new()
+            .with_persistence_in_memory()
+            .await
+            .expect("Failed to create in-memory persistence");
+        state.set_built_in_endpoint(BUILT_IN);
+        state
+            .select_server(&ServerSelection::BuiltIn, "master")
+            .await
+            .unwrap();
+        let zone = Some(PlaybackTarget::AudioZone { audio_zone_id: 4 });
+        state.set_playback_target(zone.clone()).await.unwrap();
+        let credentials = crate::DeviceCredentials {
+            device_id: "device".to_string(),
+            access_token: "access".to_string(),
+            refresh_token: "refresh".to_string(),
+        };
+        state
+            .save_device_credentials(BUILT_IN, Some(&credentials))
+            .await
+            .unwrap();
+        state.disconnect().await.unwrap();
+
+        // The next run's built-in server is on another port, and still has
+        // its playback target and sign-in
+        let next_run = next_run(&state, "http://127.0.0.1:11").await;
+        assert_eq!(
+            next_run
+                .device_credentials("http://127.0.0.1:11")
+                .await
+                .unwrap(),
+            Some(credentials)
+        );
+        next_run
+            .select_server(&ServerSelection::BuiltIn, "master")
+            .await
+            .unwrap();
+        assert_eq!(*next_run.current_playback_target.read().await, zone);
+
+        next_run.disconnect().await.unwrap();
     }
 
     #[test_log::test(switchy_async::test)]
@@ -1588,22 +2228,22 @@ mod tests {
     }
 
     #[test_log::test(switchy_async::test)]
-    async fn test_app_state_connection_name_persistence() {
+    async fn test_app_state_device_name_persistence() {
         let state = AppState::new()
             .with_persistence_in_memory()
             .await
             .expect("Failed to create in-memory persistence");
 
         state
-            .update_connection_name("My Connection")
+            .set_device_name("My Connection")
             .await
-            .expect("Failed to update connection name");
+            .expect("Failed to update the device name");
 
         let name = state
-            .get_connection_name()
+            .get_device_name()
             .await
-            .expect("Failed to get connection name")
-            .expect("No connection name found");
+            .expect("Failed to get the device name")
+            .expect("No device name found");
 
         assert_eq!(name, "My Connection");
     }

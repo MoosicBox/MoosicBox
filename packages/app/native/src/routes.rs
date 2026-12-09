@@ -1026,20 +1026,18 @@ pub async fn connection_profile_route(req: RouteRequest) -> Result<Content, Rout
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not POST
-/// * [`RouteError::MissingConnection`] if no server connection is configured
+/// * [`RouteError::MissingConnection`] if no server is selected
 /// * [`RouteError::AppState`] if reconnecting fails
 pub async fn reconnect_route(req: RouteRequest) -> Result<(), RouteError> {
     if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
     }
 
-    let Some(connection) = STATE.get_current_connection().await? else {
+    if STATE.get_server_selection().await?.is_none() {
         return Err(RouteError::MissingConnection);
-    };
+    }
 
-    STATE
-        .select_connection(&connection, DEFAULT_PROFILE)
-        .await?;
+    STATE.reconnect(DEFAULT_PROFILE).await?;
 
     Ok(())
 }
@@ -2196,7 +2194,7 @@ pub async fn settings_route(req: RouteRequest) -> Result<Content, RouteError> {
     // unreachable. Remote sections already have their own load-triggered routes.
     let connections = STATE.get_connections().await?;
     let current_connection = STATE.get_current_connection().await?;
-    let connection_name = STATE.get_connection_name().await?.unwrap_or_default();
+    let connection_name = STATE.get_device_name().await?.unwrap_or_default();
 
     let page = moosicbox_app_native_ui::settings::settings(
         &state,
@@ -2213,13 +2211,13 @@ pub async fn settings_route(req: RouteRequest) -> Result<Content, RouteError> {
 /// the app's connections and settings and disconnects, so the app starts
 /// setup again. Nothing on the server changes.
 ///
-/// A bundled app keeps running against its own server, which isn't a saved
-/// connection.
+/// An app with a built-in server goes back to it.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the method is not GET or DELETE
-/// * [`RouteError::AppState`] if forgetting the saved state or disconnecting fails
+/// * [`RouteError::AppState`] if forgetting the saved state, or connecting
+///   to the built-in server or disconnecting, fails
 pub async fn settings_reset_route(req: RouteRequest) -> Result<Content, RouteError> {
     match req.method {
         Method::Get => Ok(Content::builder()
@@ -2227,8 +2225,7 @@ pub async fn settings_reset_route(req: RouteRequest) -> Result<Content, RouteErr
             .build()),
         Method::Delete => {
             STATE.forget_saved_state().await?;
-            #[cfg(not(feature = "bundled"))]
-            STATE.disconnect().await?;
+            STATE.activate_persisted_connection(DEFAULT_PROFILE).await?;
 
             Ok(Content::builder()
                 .with_fragments(moosicbox_app_native_ui::dialog_slot())
@@ -2360,7 +2357,7 @@ pub async fn settings_connection_name_route(req: RouteRequest) -> Result<(), Rou
         .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
         .map_err(RouteError::RouteFailed)?;
 
-    STATE.update_connection_name(name).await?;
+    STATE.set_device_name(name).await?;
 
     Ok(())
 }
@@ -2904,7 +2901,7 @@ pub async fn music_api_scan_route(req: RouteRequest) -> Result<Content, RouteErr
         })
         .map_err(|e| RouteError::RouteFailed(e.into()))?;
 
-    if let Some(connection) = &STATE.get_current_connection().await? {
+    if let Some(connection) = &STATE.get_active_connection().await? {
         let host = &connection.api_url;
 
         let music_api: ApiMediaApi = CLIENT
@@ -3197,7 +3194,7 @@ pub async fn music_api_enable_scan_origin_route(req: RouteRequest) -> Result<Con
         })
         .map_err(|e| RouteError::RouteFailed(e.into()))?;
 
-    if let Some(connection) = &STATE.get_current_connection().await? {
+    if let Some(connection) = &STATE.get_active_connection().await? {
         let host = &connection.api_url;
 
         let music_api: ApiMediaApi = CLIENT
@@ -3259,7 +3256,7 @@ pub async fn music_api_auth_route(req: RouteRequest) -> Result<Content, RouteErr
     let auth_values = req.parse_form::<AuthValues>()?;
     log::debug!("music_api_auth_route: auth_type={auth_values:#?}");
 
-    if let Some(connection) = &STATE.get_current_connection().await? {
+    if let Some(connection) = &STATE.get_active_connection().await? {
         let host = &connection.api_url;
 
         let response = CLIENT
