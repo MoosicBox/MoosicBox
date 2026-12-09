@@ -172,6 +172,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     STATE_LOCK.set(state).unwrap();
 
+    for (name, trigger) in moosicbox_app_native::responsive_triggers() {
+        app = app.with_responsive_trigger(name, trigger);
+    }
+    for (key, value) in runtime.block_on(moosicbox_app_native::initial_ui_states(&STATE))? {
+        app = app.with_ui_state(key, value);
+    }
+
     runtime.spawn(async move {
         while let Ok((action, value)) = action_rx.recv_async().await {
             if let Err(e) = handle_action(action, value).await {

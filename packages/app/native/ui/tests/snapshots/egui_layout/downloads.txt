@@ -2,86 +2,101 @@
 div [0 0 1000x600]
   div#root [0 0 1000x600]
     section [0 0 1000x472]
-      aside [0 0 240x472]
-        div [0 0 240x478]
-          div [10 20 220x36]
+      aside [0 0 260x472]
+        div [0 0 250x472]
+          div [10 20 230x36]
             anchor href=/ [20 20 129x36]
               image [20 20 36x36]
               heading [62 28 87x21]
                 text [62 28 87x21] "MoosicBox"
-            div [157 27 63x22]
-              anchor href=/settings [166 27 22x22]
-                image [166 27 22x22]
-              div [198 27 22x22]
-                image [198 27 22x22]
-          unorderedlist [10 86 220x94]
-            listitem [50 86 180x30]
-              anchor href=/ [50 86 180x30]
-                text [60 93 38x16] "Home"
-            listitem [50 118 180x30]
-              anchor href=/new-releases [50 118 180x30]
-                text [60 125 86x16] "New Releases"
-            listitem [50 150 180x30]
-              anchor href=/downloads [50 150 180x30]
-                text [60 157 70x16] "Downloads"
-          heading [10 210 220x14]
-            text [20 210 73x14] "My Collection"
-          unorderedlist [10 254 220x158]
-            listitem [50 254 180x30]
-              anchor href=/albums [50 254 180x30]
-                text [60 261 47x16] "Albums"
-            listitem [50 286 180x30]
-              anchor href=/artists [50 286 180x30]
-                text [60 293 40x16] "Artists"
-            listitem [50 318 180x30]
-              anchor href=/playlists [50 318 180x30]
-                text [60 325 50x16] "Playlists"
-            listitem [50 350 180x30]
-              anchor href=/library-videos [50 350 180x30]
-                text [60 357 42x16] "Videos"
-            listitem [50 382 180x30]
-              anchor href=/liked-items [50 382 180x30]
-                text [60 389 75x16] "Liked Tracks"
-          div [10 442 220x16]
-            div#connection-indicator [20 442 200x16]
-              div [20 446 8x8]
-              text [36 442 68x16] "Connected"
-          div#youtube-reconnect-banner hidden
-      main [240 0 760x472]
-        div [240 0 760x100]
-          heading [270 34 140x32]
-            text [270 34 140x32] "Downloads"
-        div [240 100 760x186]
-          div [270 105 700x36]
-            anchor href=/downloads?tab=CURRENT [270 105 104x36]
-              text [280 115 84x16] "Current Tasks"
-            anchor href=/downloads?tab=HISTORY [379 105 65x36]
-              text [389 115 45x16] "History"
-            div [449 105 521x36]
+            div [161 27 69x22]
+              anchor href=/settings [174 27 22x22]
+                image [174 27 22x22]
+              button [208 27 22x22]
+                image [208 27 22x22]
+              button hidden
+          unorderedlist [10 86 230x112]
+            listitem [50 86 190x36]
+              anchor href=/ [50 86 190x36]
+                image [62 94 20x20]
+                div [94 96 38x16]
+                  text [94 96 38x16] "Home"
+            listitem [50 124 190x36]
+              anchor href=/new-releases [50 124 190x36]
+                image [62 132 20x20]
+                div [94 134 86x16]
+                  text [94 134 86x16] "New Releases"
+            listitem [50 162 190x36]
+              anchor href=/downloads [50 162 190x36]
+                image [62 170 20x20]
+                div [94 172 70x16]
+                  text [94 172 70x16] "Downloads"
+          div [10 218 230x34]
+            heading [10 228 230x14]
+              text [20 228 73x14] "My Collection"
+          unorderedlist [10 272 230x188]
+            listitem [50 272 190x36]
+              anchor href=/albums [50 272 190x36]
+                image [62 280 20x20]
+                div [94 282 47x16]
+                  text [94 282 47x16] "Albums"
+            listitem [50 310 190x36]
+              anchor href=/artists [50 310 190x36]
+                image [62 318 20x20]
+                div [94 320 40x16]
+                  text [94 320 40x16] "Artists"
+            listitem [50 348 190x36]
+              anchor href=/playlists [50 348 190x36]
+                image [62 356 20x20]
+                div [94 358 50x16]
+                  text [94 358 50x16] "Playlists"
+            listitem [50 386 190x36]
+              anchor href=/library-videos [50 386 190x36]
+                image [62 394 20x20]
+                div [94 396 42x16]
+                  text [94 396 42x16] "Videos"
+            listitem [50 424 190x36]
+              anchor href=/liked-items [50 424 190x36]
+                image [62 432 20x20]
+                div [94 434 75x16]
+                  text [94 434 75x16] "Liked Tracks"
+          div hidden
+      main [260 0 740x472]
+        div hidden
+        div [260 0 740x100]
+          heading [290 34 140x32]
+            text [290 34 140x32] "Downloads"
+        div [260 100 740x186]
+          div [290 105 680x36]
+            anchor href=/downloads?tab=CURRENT [290 105 104x36]
+              text [300 115 84x16] "Current Tasks"
+            anchor href=/downloads?tab=HISTORY [399 105 65x36]
+              text [409 115 45x16] "History"
+            div [469 105 501x36]
               anchor href=/library-videos?downloaded=true [837 115 133x16]
                 text [837 115 133x16] "Downloaded videos →"
-          div#downloads-content [270 141 700x140]
-            div [280 151 680x120]
-              div [298 171 80x80]
-                anchor href=/albums?albumId=1&source=Library [298 171 80x80]
-                  image [298 171 80x80]
-              div [398 182 544x58]
-                div [398 182 544x16]
-                  div [398 182 237x16]
-                    text [398 182 41x16] "Track ("
-                    text [439 182 8x16] "1"
-                    text [446 182 15x16] ") -"
-                    text [461 182 88x16] "Opening Tone"
-                    text [549 182 10x16] "-"
-                    text [559 182 45x16] "started"
-                    text [604 182 10x16] "-"
-                    text [615 182 21x16] "API"
-                  button [645 182 41x16]
-                    text [645 182 41x16] "Cancel"
-                div#download-task-1-file [398 203 544x16]
-                  text [398 203 544x16] "/home/listener/.local/moosicbox/download…"
-                div#download-task-1-progress [398 224 544x16]
-                  text [398 224 238x16] "53.7 KiB of 128.3 KiB · 41% · 19.5 KiB/s"
+          div#downloads-content [290 141 680x140]
+            div [300 151 660x120]
+              div [318 171 80x80]
+                anchor href=/albums?albumId=1&source=Library [318 171 80x80]
+                  image [318 171 80x80]
+              div [418 182 524x58]
+                div [418 182 524x16]
+                  div [418 182 237x16]
+                    text [418 182 41x16] "Track ("
+                    text [459 182 8x16] "1"
+                    text [466 182 15x16] ") -"
+                    text [481 182 88x16] "Opening Tone"
+                    text [569 182 10x16] "-"
+                    text [579 182 45x16] "started"
+                    text [624 182 10x16] "-"
+                    text [635 182 21x16] "API"
+                  button [665 182 41x16]
+                    text [665 182 41x16] "Cancel"
+                div#download-task-1-file [418 203 524x16]
+                  text [418 203 524x16] "/home/listener/.local/moosicbox/download…"
+                div#download-task-1-progress [418 224 524x16]
+                  text [418 224 238x16] "53.7 KiB of 128.3 KiB · 41% · 19.5 KiB/s"
     footer [0 472 1000x128]
       div [0 472 1000x128]
         div [0 475 1000x35]
@@ -132,4 +147,5 @@ div [0 0 1000x600]
     div#search hidden
     button#search-button [936 10 44x44]
       image [948 22 20x20]
+    div#navigation-drawer hidden
     div#toast hidden

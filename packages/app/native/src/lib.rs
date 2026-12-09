@@ -199,6 +199,41 @@ pub async fn convert_state(app_state: &moosicbox_app_state::AppState) -> state::
     state
 }
 
+/// The breakpoints the app's templates name, to register on every renderer.
+#[must_use]
+pub fn responsive_triggers() -> [(&'static str, hyperchad::transformer::ResponsiveTrigger); 1] {
+    [(
+        moosicbox_app_native_ui::NARROW,
+        hyperchad::transformer::ResponsiveTrigger::MaxWidth(
+            hyperchad::transformer::Number::Integer(i64::from(
+                moosicbox_app_native_ui::NARROW_MAX_WIDTH,
+            )),
+        ),
+    )]
+}
+
+/// The UI states the app starts with: the navigation as the user left it.
+///
+/// # Errors
+///
+/// * If the saved settings can't be read
+pub async fn initial_ui_states(
+    state: &moosicbox_app_state::AppState,
+) -> Result<[(&'static str, &'static str); 2], moosicbox_app_state::AppStateError> {
+    let sidebar = if state.sidebar_collapsed().await? {
+        moosicbox_app_native_ui::SIDEBAR_COLLAPSED
+    } else {
+        moosicbox_app_native_ui::SIDEBAR_EXPANDED
+    };
+    Ok([
+        (moosicbox_app_native_ui::SIDEBAR_STATE, sidebar),
+        (
+            moosicbox_app_native_ui::NAVIGATION_SIDE_STATE,
+            state.navigation_side().await?.ui_state(),
+        ),
+    ])
+}
+
 /// How the app wants elements to look on every renderer: links and lists
 /// look like the text around them (the templates style the ones that stand
 /// out), and fields are dark with a thin border.
@@ -265,6 +300,7 @@ pub fn init() -> Router {
         .with_video_routes()
         .with_playback_routes()
         .with_settings_routes()
+        .with_app_settings_routes()
         .with_sign_in_routes()
         .with_downloads_routes();
 
@@ -283,6 +319,8 @@ trait AppRoutes {
     fn with_playback_routes(self) -> Self;
     /// Settings, connections and music service accounts.
     fn with_settings_routes(self) -> Self;
+    /// The app's own settings, such as how the navigation looks.
+    fn with_app_settings_routes(self) -> Self;
     /// Pairing with servers and the devices signed in to them.
     fn with_sign_in_routes(self) -> Self;
     /// Downloads and the download queue.
@@ -501,6 +539,16 @@ impl AppRoutes for Router {
         )
     }
 
+    fn with_app_settings_routes(self) -> Self {
+        self.with_no_content_result(
+            moosicbox_app_native_ui::NAVIGATION_SETTINGS_ROUTE,
+            |req| async { routes::settings_navigation_route(req).await },
+        )
+        .with_route_result("/settings/app", |req| async {
+            routes::answer(req, routes::settings_app_route).await
+        })
+    }
+
     fn with_settings_routes(self) -> Self {
         self.with_route_result("/settings", |req| async {
             routes::answer(req, routes::settings_route).await
@@ -533,9 +581,6 @@ impl AppRoutes for Router {
         })
         .with_route_result("/settings/music-api-settings", |req| async {
             routes::answer(req, routes::settings_music_api_settings_route).await
-        })
-        .with_route_result("/settings/app", |req| async {
-            routes::answer(req, routes::settings_app_route).await
         })
         .with_route_result("/settings/download-settings", |req| async {
             routes::answer(req, routes::settings_download_settings_route).await

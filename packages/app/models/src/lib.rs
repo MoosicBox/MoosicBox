@@ -64,6 +64,36 @@ pub enum ConnectionStatus {
     ShuttingDown,
 }
 
+/// The side of the screen the navigation opens from on narrow screens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NavigationSide {
+    /// The left edge, with the menu button at the top left.
+    #[default]
+    Left,
+    /// The right edge, with the menu button at the top right.
+    Right,
+}
+
+impl NavigationSide {
+    /// The value of the UI state that holds this side.
+    #[must_use]
+    pub const fn ui_state(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    /// The side a UI state value names, if any.
+    #[must_use]
+    pub fn from_ui_state(value: &str) -> Option<Self> {
+        [Self::Left, Self::Right]
+            .into_iter()
+            .find(|side| side.ui_state() == value)
+    }
+}
+
 /// Represents a connection to a `MoosicBox` server.
 ///
 /// Contains the server name and API URL for establishing connections.

@@ -737,6 +737,25 @@ pub fn run() {
                     &mut renderer,
                     moosicbox_app_native::element_defaults(),
                 );
+                for (name, trigger) in moosicbox_app_native::responsive_triggers() {
+                    hyperchad::renderer::Renderer::add_responsive_trigger(
+                        &mut renderer,
+                        name.to_owned(),
+                        trigger,
+                    );
+                }
+                match runtime_handle.block_on(moosicbox_app_native::initial_ui_states(&STATE)) {
+                    Ok(states) => {
+                        for (key, value) in states {
+                            hyperchad::renderer::Renderer::set_initial_ui_state(
+                                &mut renderer,
+                                key.to_owned(),
+                                value.to_owned(),
+                            );
+                        }
+                    }
+                    Err(e) => log::warn!("Failed to read the navigation settings: {e:?}"),
+                }
 
                 moosicbox_assert::assert_or_panic!(
                     RENDERER.set(Box::new(renderer.clone())).is_ok(),
@@ -1083,6 +1102,13 @@ mod native_app {
                 .set_element_defaults(defaults);
         }
 
+        fn set_initial_ui_state(&mut self, key: String, value: String) {
+            self.tag_renderer
+                .lock()
+                .unwrap()
+                .set_initial_ui_state(key, value);
+        }
+
         fn element_attrs_to_html(
             &self,
             f: &mut dyn std::io::Write,
@@ -1204,6 +1230,13 @@ mod native_app {
                 .lock()
                 .unwrap()
                 .set_element_defaults(defaults);
+        }
+
+        fn set_initial_ui_state(&mut self, key: String, value: String) {
+            self.tag_renderer
+                .lock()
+                .unwrap()
+                .set_initial_ui_state(key, value);
         }
 
         /// # Errors

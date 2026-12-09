@@ -88,6 +88,10 @@ pub enum PersistenceKey {
     DeviceCredentials,
     /// Whether related videos play when the queue ends on a video
     AutoplayRelated,
+    /// Whether the sidebar is collapsed to a rail of icons
+    SidebarCollapsed,
+    /// The side the navigation opens from on narrow screens
+    NavigationSide,
 }
 
 impl From<PersistenceKey> for String {
@@ -935,6 +939,63 @@ impl AppState {
         let persistence = self.persistence().await;
         persistence
             .set(PersistenceKey::CloseToTray, &close_to_tray)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether the sidebar is collapsed to a rail of icons.
+    ///
+    /// # Errors
+    ///
+    /// * If reading the persisted setting fails
+    pub async fn sidebar_collapsed(&self) -> Result<bool, AppStateError> {
+        let persistence = self.persistence().await;
+        Ok(persistence
+            .get(PersistenceKey::SidebarCollapsed)
+            .await?
+            .unwrap_or(false))
+    }
+
+    /// Remembers whether the sidebar is collapsed for future starts.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn set_sidebar_collapsed(&self, collapsed: bool) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        persistence
+            .set(PersistenceKey::SidebarCollapsed, &collapsed)
+            .await?;
+        Ok(())
+    }
+
+    /// The side the navigation opens from on narrow screens.
+    ///
+    /// # Errors
+    ///
+    /// * If reading the persisted setting fails
+    pub async fn navigation_side(
+        &self,
+    ) -> Result<moosicbox_app_models::NavigationSide, AppStateError> {
+        let persistence = self.persistence().await;
+        Ok(persistence
+            .get(PersistenceKey::NavigationSide)
+            .await?
+            .unwrap_or_default())
+    }
+
+    /// Remembers the side the navigation opens from on narrow screens.
+    ///
+    /// # Errors
+    ///
+    /// * If the persistence fails
+    pub async fn set_navigation_side(
+        &self,
+        side: moosicbox_app_models::NavigationSide,
+    ) -> Result<(), AppStateError> {
+        let persistence = self.persistence().await;
+        persistence
+            .set(PersistenceKey::NavigationSide, &side)
             .await?;
         Ok(())
     }

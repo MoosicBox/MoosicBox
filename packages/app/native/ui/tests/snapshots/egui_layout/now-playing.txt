@@ -2,159 +2,179 @@
 div [0 0 1000x600]
   div#root [0 0 1000x600]
     section [0 0 1000x600]
-      aside [0 0 240x600]
-        div [0 0 240x478]
-          div [10 20 220x36]
+      aside [0 0 260x600]
+        div [0 0 260x526]
+          div [10 20 240x36]
             anchor href=/ [20 20 129x36]
               image [20 20 36x36]
               heading [62 28 87x21]
                 text [62 28 87x21] "MoosicBox"
-            div [157 27 63x22]
-              anchor href=/settings [166 27 22x22]
-                image [166 27 22x22]
-              div [198 27 22x22]
-                image [198 27 22x22]
-          unorderedlist [10 86 220x94]
-            listitem [50 86 180x30]
-              anchor href=/ [50 86 180x30]
-                text [60 93 38x16] "Home"
-            listitem [50 118 180x30]
-              anchor href=/new-releases [50 118 180x30]
-                text [60 125 86x16] "New Releases"
-            listitem [50 150 180x30]
-              anchor href=/downloads [50 150 180x30]
-                text [60 157 70x16] "Downloads"
-          heading [10 210 220x14]
-            text [20 210 73x14] "My Collection"
-          unorderedlist [10 254 220x158]
-            listitem [50 254 180x30]
-              anchor href=/albums [50 254 180x30]
-                text [60 261 47x16] "Albums"
-            listitem [50 286 180x30]
-              anchor href=/artists [50 286 180x30]
-                text [60 293 40x16] "Artists"
-            listitem [50 318 180x30]
-              anchor href=/playlists [50 318 180x30]
-                text [60 325 50x16] "Playlists"
-            listitem [50 350 180x30]
-              anchor href=/library-videos [50 350 180x30]
-                text [60 357 42x16] "Videos"
-            listitem [50 382 180x30]
-              anchor href=/liked-items [50 382 180x30]
-                text [60 389 75x16] "Liked Tracks"
-          div [10 442 220x16]
-            div#connection-indicator [20 442 200x16]
-              div [20 446 8x8]
-              text [36 442 68x16] "Connected"
-          div#youtube-reconnect-banner hidden
-      main [240 0 760x600]
-        div [240 0 760x600]
-          div [240 0 494x600]
-            div#now-playing-track [359 20 256x372]
-              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [359 20 256x256]
-                image [359 20 256x256]
-              div [394 294 187x28]
-                text [394 294 187x28] "Second Harmonic"
-              anchor href=/artists?artistId=1&source=Library [442 330 90x16]
-                text [442 330 90x16] "Aurora Fixture"
-              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [433 354 107x16]
-                text [433 354 107x16] "Sine Waves Vol. 1"
-              div [429 378 117x14]
-                text [429 378 117x14] "FLAC 22.05 kHz 16-bit"
-            div [260 407 454x173]
-              canvas#spectrum [260 407 454x48]
-              div [260 465 454x35]
-                canvas#visualization [260 470 454x35]
-              div [260 510 454x16]
-                div#player-current-progress [454 510 66x16]
-                  text [454 510 27x16] "0:01"
-                  text [481 510 11x16] "/"
-                  text [493 510 27x16] "0:03"
-              div [260 536 454x40]
-                button#shuffle-button [377 536 30x30]
-                  image [383 542 18x18]
-                button [417 536 40x40]
-                  image [428 547 18x18]
-                button#player-play-button [467 536 40x40]
-                  image [479 548 16x16]
-                button [517 536 40x40]
-                  image [528 547 18x18]
-                button#repeat-button [567 536 30x30]
-                  image [573 542 18x18]
-              div [260 586 454x14]
-                div#volume-slider-container [428 586 25x14]
-                  button#mute-button [428 586 25x14]
-                    image [428 586 25x14]
+            div [161 27 79x22]
+              anchor href=/settings [184 27 22x22]
+                image [184 27 22x22]
+              button [218 27 22x22]
+                image [218 27 22x22]
+              button hidden
+          unorderedlist [10 86 240x112]
+            listitem [50 86 200x36]
+              anchor href=/ [50 86 200x36]
+                image [62 94 20x20]
+                div [94 96 38x16]
+                  text [94 96 38x16] "Home"
+            listitem [50 124 200x36]
+              anchor href=/new-releases [50 124 200x36]
+                image [62 132 20x20]
+                div [94 134 86x16]
+                  text [94 134 86x16] "New Releases"
+            listitem [50 162 200x36]
+              anchor href=/downloads [50 162 200x36]
+                image [62 170 20x20]
+                div [94 172 70x16]
+                  text [94 172 70x16] "Downloads"
+          div [10 218 240x34]
+            heading [10 228 240x14]
+              text [20 228 73x14] "My Collection"
+          unorderedlist [10 272 240x188]
+            listitem [50 272 200x36]
+              anchor href=/albums [50 272 200x36]
+                image [62 280 20x20]
+                div [94 282 47x16]
+                  text [94 282 47x16] "Albums"
+            listitem [50 310 200x36]
+              anchor href=/artists [50 310 200x36]
+                image [62 318 20x20]
+                div [94 320 40x16]
+                  text [94 320 40x16] "Artists"
+            listitem [50 348 200x36]
+              anchor href=/playlists [50 348 200x36]
+                image [62 356 20x20]
+                div [94 358 50x16]
+                  text [94 358 50x16] "Playlists"
+            listitem [50 386 200x36]
+              anchor href=/library-videos [50 386 200x36]
+                image [62 394 20x20]
+                div [94 396 42x16]
+                  text [94 396 42x16] "Videos"
+            listitem [50 424 200x36]
+              anchor href=/liked-items [50 424 200x36]
+                image [62 432 20x20]
+                div [94 434 75x16]
+                  text [94 434 75x16] "Liked Tracks"
+          div [10 480 240x26]
+            div [10 490 240x16]
+              div#connection-indicator [20 490 220x16]
+                div [20 494 8x8]
+                text [36 490 68x16] "Connected"
+            div#youtube-reconnect-banner hidden
+      main [260 0 740x600]
+        div hidden
+        div [260 0 740x600]
+          div [260 0 481x600]
+            div#now-playing-track [373 20 256x372]
+              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [373 20 256x256]
+                image [373 20 256x256]
+              div [407 294 187x28]
+                text [407 294 187x28] "Second Harmonic"
+              anchor href=/artists?artistId=1&source=Library [456 330 90x16]
+                text [456 330 90x16] "Aurora Fixture"
+              anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [447 354 107x16]
+                text [447 354 107x16] "Sine Waves Vol. 1"
+              div [442 378 117x14]
+                text [442 378 117x14] "FLAC 22.05 kHz 16-bit"
+            div [280 407 441x173]
+              canvas#spectrum [280 407 441x48]
+              div [280 465 441x35]
+                canvas#visualization [280 470 441x35]
+              div [280 510 441x16]
+                div#player-current-progress [468 510 66x16]
+                  text [468 510 27x16] "0:01"
+                  text [495 510 11x16] "/"
+                  text [506 510 27x16] "0:03"
+              div [280 536 441x40]
+                button#shuffle-button [391 536 30x30]
+                  image [397 542 18x18]
+                button [431 536 40x40]
+                  image [442 547 18x18]
+                button#player-play-button [481 536 40x40]
+                  image [493 548 16x16]
+                button [531 536 40x40]
+                  image [542 547 18x18]
+                button#repeat-button [581 536 30x30]
+                  image [587 542 18x18]
+              div [280 586 441x14]
+                div#volume-slider-container [441 586 25x14]
+                  button#mute-button [441 586 25x14]
+                    image [441 586 25x14]
                   div#volume-slider hidden
-                button [463 586 25x14]
-                  image [463 586 25x14]
-                button [498 586 25x14]
-                  image [498 586 25x14]
-                div [523 591 24x10]
+                button [476 586 25x14]
+                  image [476 586 25x14]
+                button [511 586 25x14]
+                  image [511 586 25x14]
+                div [536 591 24x10]
                   div hidden
-                  button#signal-path-trigger [531 591 16x10]
-                    div#signal-path-dot [531 591 16x10]
+                  button#signal-path-trigger [544 591 16x10]
+                    div#signal-path-dot [544 591 16x10]
           div#now-playing-lyrics hidden
-          div [734 0 266x600]
-            div#play-queue-content [734 0 266x600]
-              div [734 0 266x402]
-                div [754 20 226x125]
-                  heading [754 36 226x28]
-                    text [754 36 117x28] "Play queue"
-                  div [754 90 226x55]
-                    button [754 90 89x25]
-                      text [763 95 71x15] "Now playing"
-                    button [848 90 103x25]
-                      text [857 95 85x15] "Save as playlist"
-                    button [754 120 60x25]
-                      text [763 125 42x15] "Shuffle"
-                    button [819 120 48x25]
-                      text [828 125 30x15] "Clear"
-                div [754 155 226x50]
-                  button [754 155 50x50]
-                    image [754 155 50x50]
-                  div [814 156 136x49]
-                    div [814 156 136x32]
-                      anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [814 156 136x32]
-                        text [814 156 88x16] "Opening Tone"
-                        text [902 156 10x16] "-"
-                        text [814 172 107x16] "Sine Waves Vol. 1"
-                    div [814 190 136x15]
-                      anchor href=/artists?artistId=1&source=Library [814 190 83x15]
-                        text [814 190 83x15] "Aurora Fixture"
+          div [741 0 259x600]
+            div#play-queue-content [741 0 259x600]
+              div [741 0 259x402]
+                div [761 20 219x125]
+                  heading [761 36 219x28]
+                    text [761 36 117x28] "Play queue"
+                  div [761 90 219x55]
+                    button [761 90 89x25]
+                      text [770 95 71x15] "Now playing"
+                    button [855 90 103x25]
+                      text [864 95 85x15] "Save as playlist"
+                    button [761 120 60x25]
+                      text [770 125 42x15] "Shuffle"
+                    button [826 120 48x25]
+                      text [835 125 30x15] "Clear"
+                div [761 155 219x50]
+                  button [761 155 50x50]
+                    image [761 155 50x50]
+                  div [821 156 129x49]
+                    div [821 156 129x32]
+                      anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [821 156 129x32]
+                        text [821 156 88x16] "Opening Tone"
+                        text [909 156 10x16] "-"
+                        text [821 172 107x16] "Sine Waves Vol. 1"
+                    div [821 190 129x15]
+                      anchor href=/artists?artistId=1&source=Library [821 190 83x15]
+                        text [821 190 83x15] "Aurora Fixture"
                   button [960 170 20x20]
                     image [960 170 20x20]
-                div#play-queue-current [754 221 226x15]
-                  text [754 221 79x15] "Playing from:"
-                  anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [833 221 100x15]
-                    text [833 221 100x15] "Sine Waves Vol. 1"
-                div [754 246 226x50]
-                  button [754 246 50x50]
-                    image [754 246 50x50]
-                  div [814 247 166x49]
-                    div [814 247 166x32]
-                      anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [814 247 166x32]
-                        text [814 247 109x16] "Second Harmonic"
-                        text [923 247 10x16] "-"
-                        text [814 263 107x16] "Sine Waves Vol. 1"
-                    div [814 281 166x15]
-                      anchor href=/artists?artistId=1&source=Library [814 281 83x15]
-                        text [814 281 83x15] "Aurora Fixture"
-                div [754 306 226x16]
-                  text [754 306 53x16] "Next up:"
-                div#queue-item-2 [754 332 226x50]
-                  div [754 332 226x50]
-                    button [754 332 50x50]
-                      image [754 332 50x50]
-                    div [814 333 136x49]
-                      div [814 333 136x32]
-                        anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [814 333 136x32]
-                          text [814 333 59x16] "Low Hum"
-                          text [873 333 10x16] "-"
-                          text [814 349 107x16] "Sine Waves Vol. 1"
-                      div [814 367 136x15]
-                        anchor href=/artists?artistId=1&source=Library [814 367 83x15]
-                          text [814 367 83x15] "Aurora Fixture"
+                div#play-queue-current [761 221 219x15]
+                  text [761 221 79x15] "Playing from:"
+                  anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [840 221 100x15]
+                    text [840 221 100x15] "Sine Waves Vol. 1"
+                div [761 246 219x50]
+                  button [761 246 50x50]
+                    image [761 246 50x50]
+                  div [821 247 159x49]
+                    div [821 247 159x32]
+                      anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [821 247 159x32]
+                        text [821 247 109x16] "Second Harmonic"
+                        text [930 247 10x16] "-"
+                        text [821 263 107x16] "Sine Waves Vol. 1"
+                    div [821 281 159x15]
+                      anchor href=/artists?artistId=1&source=Library [821 281 83x15]
+                        text [821 281 83x15] "Aurora Fixture"
+                div [761 306 219x16]
+                  text [761 306 53x16] "Next up:"
+                div#queue-item-2 [761 332 219x50]
+                  div [761 332 219x50]
+                    button [761 332 50x50]
+                      image [761 332 50x50]
+                    div [821 333 129x49]
+                      div [821 333 129x32]
+                        anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [821 333 129x32]
+                          text [821 333 59x16] "Low Hum"
+                          text [880 333 10x16] "-"
+                          text [821 349 107x16] "Sine Waves Vol. 1"
+                      div [821 367 129x15]
+                        anchor href=/artists?artistId=1&source=Library [821 367 83x15]
+                          text [821 367 83x15] "Aurora Fixture"
                     button [960 347 20x20]
                       image [960 347 20x20]
     div#audio-zones hidden
@@ -168,4 +188,5 @@ div [0 0 1000x600]
     div#search hidden
     button#search-button [936 10 44x44]
       image [948 22 20x20]
+    div#navigation-drawer hidden
     div#toast hidden

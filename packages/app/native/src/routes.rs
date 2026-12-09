@@ -2459,6 +2459,36 @@ pub async fn settings_connection_name_route(req: RouteRequest) -> Result<(), Rou
     Ok(())
 }
 
+/// Saves how the navigation looks for future starts: with
+/// `sidebarCollapsed`, whether the sidebar is collapsed to a rail of icons,
+/// and with `side`, the side it opens from on narrow screens. The page
+/// already shows the change through its UI state.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the request method is not POST
+/// * [`RouteError::MissingQueryParam`] if neither setting is given
+/// * [`RouteError::AppState`] if the setting can't be saved
+pub async fn settings_navigation_route(req: RouteRequest) -> Result<(), RouteError> {
+    if !matches!(req.method, Method::Post) {
+        return Err(RouteError::UnsupportedMethod);
+    }
+
+    if let Some(collapsed) = req.query.get("sidebarCollapsed") {
+        STATE.set_sidebar_collapsed(collapsed == "true").await?;
+    } else if let Some(side) = req
+        .query
+        .get("side")
+        .and_then(|side| moosicbox_app_models::NavigationSide::from_ui_state(side))
+    {
+        STATE.set_navigation_side(side).await?;
+    } else {
+        return Err(RouteError::MissingQueryParam("sidebarCollapsed"));
+    }
+
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct ConnectionUpdate {

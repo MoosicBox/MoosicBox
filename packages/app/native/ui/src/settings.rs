@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use hyperchad::{
+    actions::ActionType,
     template::{Containers, container},
     transformer::models::Selector,
 };
@@ -411,6 +412,48 @@ pub fn app_settings_content(
                 show_all_audio_outputs,
             ))
             (crate::video_page::autoplay_related_switch(autoplay_related))
+            (navigation_side_choice())
+        }
+    }
+}
+
+/// Renders the choice of the side the navigation opens from on narrow
+/// screens. The chosen side follows the UI state, so it shows at once.
+fn navigation_side_choice() -> Containers {
+    use hyperchad::template::if_ui_state;
+    use moosicbox_app_models::NavigationSide;
+
+    // Left is chosen until right is
+    let option = |side: NavigationSide, label: &str| {
+        let (on, off) = ("#2a5", "#111");
+        let (right, left) = if side == NavigationSide::Right {
+            (on, off)
+        } else {
+            (off, on)
+        };
+        container! {
+            button
+                hx-post={(crate::NAVIGATION_SETTINGS_ROUTE)"?side="(side.ui_state())}
+                fx-click=(ActionType::set_ui_state(crate::NAVIGATION_SIDE_STATE, side.ui_state()))
+                border-radius=5
+                background=(if_ui_state(crate::NAVIGATION_SIDE_STATE, NavigationSide::Right.ui_state())
+                    .then::<hyperchad::color::Color>(right)
+                    .or_else(left))
+                border="2, #222"
+                padding-x=10
+                padding-y=5
+            {
+                (label)
+            }
+        }
+    };
+    container! {
+        div direction=row gap=10 align-items=center {
+            div { "Open the menu on small screens from the" }
+            div direction=row gap=6 {
+                (option(NavigationSide::Left, "Left"))
+                (option(NavigationSide::Right, "Right"))
+            }
         }
     }
 }

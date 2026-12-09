@@ -2,97 +2,112 @@
 div [0 0 1000x600]
   div#root [0 0 1000x600]
     section [0 0 1000x472]
-      aside [0 0 240x472]
-        div [0 0 240x478]
-          div [10 20 220x36]
+      aside [0 0 260x472]
+        div [0 0 250x472]
+          div [10 20 230x36]
             anchor href=/ [20 20 129x36]
               image [20 20 36x36]
               heading [62 28 87x21]
                 text [62 28 87x21] "MoosicBox"
-            div [157 27 63x22]
-              anchor href=/settings [166 27 22x22]
-                image [166 27 22x22]
-              div [198 27 22x22]
-                image [198 27 22x22]
-          unorderedlist [10 86 220x94]
-            listitem [50 86 180x30]
-              anchor href=/ [50 86 180x30]
-                text [60 93 38x16] "Home"
-            listitem [50 118 180x30]
-              anchor href=/new-releases [50 118 180x30]
-                text [60 125 86x16] "New Releases"
-            listitem [50 150 180x30]
-              anchor href=/downloads [50 150 180x30]
-                text [60 157 70x16] "Downloads"
-          heading [10 210 220x14]
-            text [20 210 73x14] "My Collection"
-          unorderedlist [10 254 220x158]
-            listitem [50 254 180x30]
-              anchor href=/albums [50 254 180x30]
-                text [60 261 47x16] "Albums"
-            listitem [50 286 180x30]
-              anchor href=/artists [50 286 180x30]
-                text [60 293 40x16] "Artists"
-            listitem [50 318 180x30]
-              anchor href=/playlists [50 318 180x30]
-                text [60 325 50x16] "Playlists"
-            listitem [50 350 180x30]
-              anchor href=/library-videos [50 350 180x30]
-                text [60 357 42x16] "Videos"
-            listitem [50 382 180x30]
-              anchor href=/liked-items [50 382 180x30]
-                text [60 389 75x16] "Liked Tracks"
-          div [10 442 220x16]
-            div#connection-indicator [20 442 200x16]
-              div [20 446 8x8]
-              text [36 442 68x16] "Connected"
-          div#youtube-reconnect-banner hidden
-      main [240 0 760x472]
-        div [240 0 750x472]
-          div [260 20 710x452]
+            div [161 27 69x22]
+              anchor href=/settings [174 27 22x22]
+                image [174 27 22x22]
+              button [208 27 22x22]
+                image [208 27 22x22]
+              button hidden
+          unorderedlist [10 86 230x112]
+            listitem [50 86 190x36]
+              anchor href=/ [50 86 190x36]
+                image [62 94 20x20]
+                div [94 96 38x16]
+                  text [94 96 38x16] "Home"
+            listitem [50 124 190x36]
+              anchor href=/new-releases [50 124 190x36]
+                image [62 132 20x20]
+                div [94 134 86x16]
+                  text [94 134 86x16] "New Releases"
+            listitem [50 162 190x36]
+              anchor href=/downloads [50 162 190x36]
+                image [62 170 20x20]
+                div [94 172 70x16]
+                  text [94 172 70x16] "Downloads"
+          div [10 218 230x34]
+            heading [10 228 230x14]
+              text [20 228 73x14] "My Collection"
+          unorderedlist [10 272 230x188]
+            listitem [50 272 190x36]
+              anchor href=/albums [50 272 190x36]
+                image [62 280 20x20]
+                div [94 282 47x16]
+                  text [94 282 47x16] "Albums"
+            listitem [50 310 190x36]
+              anchor href=/artists [50 310 190x36]
+                image [62 318 20x20]
+                div [94 320 40x16]
+                  text [94 320 40x16] "Artists"
+            listitem [50 348 190x36]
+              anchor href=/playlists [50 348 190x36]
+                image [62 356 20x20]
+                div [94 358 50x16]
+                  text [94 358 50x16] "Playlists"
+            listitem [50 386 190x36]
+              anchor href=/library-videos [50 386 190x36]
+                image [62 394 20x20]
+                div [94 396 42x16]
+                  text [94 396 42x16] "Videos"
+            listitem [50 424 190x36]
+              anchor href=/liked-items [50 424 190x36]
+                image [62 432 20x20]
+                div [94 434 75x16]
+                  text [94 434 75x16] "Liked Tracks"
+          div hidden
+      main [260 0 740x472]
+        div hidden
+        div [260 0 730x472]
+          div [280 20 690x452]
             div#profile-prompt hidden
-            section [260 20 710x452]
-              div [260 20 710x452]
-                form [260 20 710x40]
-                  div [260 20 651x40]
-                    div [260 20 651x40]
-                      div [260 20 651x14]
-                        text [260 20 32x14] "Name"
-                      input [260 38 651x22]
+            section [280 20 690x452]
+              div [280 20 690x452]
+                form [280 20 690x40]
+                  div [280 20 631x40]
+                    div [280 20 631x40]
+                      div [280 20 631x14]
+                        text [280 20 32x14] "Name"
+                      input [280 38 631x22]
                   button [919 32 51x28]
                     text [930 38 29x16] "Save"
-                div [260 76 710x59]
-                  heading [260 93 710x24]
-                    text [260 93 116x24] "Connections"
-                div#settings-connections [260 151 710x321]
-                  div [260 151 710x132]
-                    div [277 168 676x14]
-                      text [277 168 73x14] "Connected to"
-                    div [277 188 676x18]
-                      text [277 188 105x18] "Seeded fixture"
-                    div [277 212 676x16]
-                      text [277 212 110x16] "http://127.0.0.1:9"
-                    div#settings-connection-status [277 238 676x28]
-                      div [277 248 8x8]
-                      div [293 244 564x16]
-                        text [293 244 68x16] "Connected"
+                div [280 76 690x59]
+                  heading [280 93 690x24]
+                    text [280 93 116x24] "Connections"
+                div#settings-connections [280 151 690x321]
+                  div [280 151 690x132]
+                    div [297 168 656x14]
+                      text [297 168 73x14] "Connected to"
+                    div [297 188 656x18]
+                      text [297 188 105x18] "Seeded fixture"
+                    div [297 212 656x16]
+                      text [297 212 110x16] "http://127.0.0.1:9"
+                    div#settings-connection-status [297 238 656x28]
+                      div [297 248 8x8]
+                      div [313 244 544x16]
+                        text [313 244 68x16] "Connected"
                       button [865 238 88x28]
                         text [876 244 66x16] "Reconnect"
-                  form [260 293 710x179]
-                    div [277 310 676x14]
-                      text [277 310 58x14] "Connected"
-                    div [277 334 676x40]
-                      div [277 334 676x14]
-                        text [277 334 32x14] "Name"
-                      input#connection-name-5365656465642066697874757265 [277 352 676x22]
-                    div [277 384 676x40]
-                      div [277 384 676x14]
-                        text [277 384 42x14] "API URL"
-                      input#connection-api-url-5365656465642066697874757265 [277 402 676x22]
-                    div [277 434 676x38]
-                      div [277 434 676x14]
-                        text [277 434 36x14] "Profile"
-                      div [277 452 676x20]
+                  form [280 293 690x179]
+                    div [297 310 656x14]
+                      text [297 310 58x14] "Connected"
+                    div [297 334 656x40]
+                      div [297 334 656x14]
+                        text [297 334 32x14] "Name"
+                      input#connection-name-5365656465642066697874757265 [297 352 656x22]
+                    div [297 384 656x40]
+                      div [297 384 656x14]
+                        text [297 384 42x14] "API URL"
+                      input#connection-api-url-5365656465642066697874757265 [297 402 656x22]
+                    div [297 434 656x38]
+                      div [297 434 656x14]
+                        text [297 434 36x14] "Profile"
+                      div [297 452 656x20]
                         div#connection-profile-field-5365656465642066697874757265 hidden
                     div#connection-sign-in-5365656465642066697874757265 hidden
                     div hidden
@@ -158,4 +173,5 @@ div [0 0 1000x600]
     div#search hidden
     button#search-button [936 10 44x44]
       image [948 22 20x20]
+    div#navigation-drawer hidden
     div#toast hidden

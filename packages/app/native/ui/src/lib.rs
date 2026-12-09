@@ -45,8 +45,8 @@ pub mod youtube;
 use formatting::TimeFormat;
 use hyperchad::{
     actions::{ActionType, Key},
-    template::{Containers, IntoActionEffect, container},
-    transformer::models::{ImageLoading, LayoutOverflow, SourceSet},
+    template::{Containers, IntoActionEffect, container, if_responsive, if_ui_state},
+    transformer::models::{ImageLoading, LayoutDirection, LayoutOverflow, SourceSet},
 };
 use moosicbox_media_models::{ApiMediaItem, Playable as _};
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, id::Id};
@@ -581,81 +581,305 @@ impl<'a> TryFrom<&'a str> for Action {
     }
 }
 
-/// Renders the sidebar navigation menu.
+/// The breakpoint below which the sidebar gives way to a drawer opened from
+/// a menu button.
+pub const NARROW: &str = "narrow";
+/// The widest viewport, in pixels, that is [`NARROW`].
+pub const NARROW_MAX_WIDTH: u16 = 700;
+/// The UI state holding whether the sidebar is [`SIDEBAR_EXPANDED`] or
+/// [`SIDEBAR_COLLAPSED`] to a rail of icons.
+pub const SIDEBAR_STATE: &str = "sidebar";
+/// The [`SIDEBAR_STATE`] of a sidebar showing its labels.
+pub const SIDEBAR_EXPANDED: &str = "expanded";
+/// The [`SIDEBAR_STATE`] of a sidebar collapsed to a rail of icons.
+pub const SIDEBAR_COLLAPSED: &str = "collapsed";
+/// The UI state holding the side the drawer opens from on narrow screens:
+/// a [`NavigationSide::ui_state`].
 ///
-/// Includes the application logo, settings link, and navigation links to main sections.
+/// [`NavigationSide::ui_state`]: moosicbox_app_models::NavigationSide::ui_state
+pub const NAVIGATION_SIDE_STATE: &str = "navigation-side";
+/// Where the sidebar's collapsed state and the drawer's side are saved.
+pub const NAVIGATION_SETTINGS_ROUTE: &str = "/settings/navigation";
+/// DOM element ID of the navigation drawer on narrow screens.
+pub const NAVIGATION_DRAWER_ID: &str = "navigation-drawer";
+
+use moosicbox_app_models::NavigationSide;
+
+const SIDEBAR_WIDTH: i32 = 260;
+const RAIL_WIDTH: i32 = 64;
+
+/// Renders the sidebar navigation menu: the full sidebar, or a rail of icons
+/// while collapsed. On narrow screens it gives way to
+/// [`navigation_drawer`].
 #[must_use]
 pub fn sidebar_navigation(state: &State) -> Containers {
     container! {
-        aside width=calc(max(240, min(280, 15%))) height=100% background=(DARK_BACKGROUND) {
-            div .navigation-bar padding-x=10 padding-y=20 gap=6 {
-                @let size = 36;
-                div .navigation-bar-header direction=row align-items=center gap=8 height=(size) padding-x=10 margin-bottom=10 {
-                    @let icon_size = 36;
-                    anchor href="/" direction=row align-items=center gap=6 height=(icon_size) {
-                        image
-                            width=(icon_size)
-                            height=(icon_size)
-                            src=(public_img!("icon128.png"));
+        aside
+            width=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<i32>(RAIL_WIDTH).or_else(SIDEBAR_WIDTH))
+            hidden=(if_responsive(NARROW).then::<bool>(true))
+            height=100%
+            overflow-y=auto
+            background=(DARK_BACKGROUND)
+        {
+            (navigation(state, true))
+        }
+    }
+}
 
-                        h1 .navigation-bar-header-home-link-text font-size=18 {
-                            "MoosicBox"
-                        }
-                    }
-                    @let size = 22;
-                    div flex=1 direction=row justify-content=end align-items=center gap=10 height=(size) {
-                        anchor href="/settings" direction=row width=(size) {
-                            image
-                                width=(size)
-                                height=(size)
-                                src=(public_img!("settings-gear-white.svg"));
-                        }
-                        div width=(size) {
-                            image
-                                width=(size)
-                                height=(size)
-                                src=(public_img!("chevron-left-white.svg"));
-                        }
-                    }
-                }
-                ul gap=2 {
-                    (nav_link("/", "Home"))
-                    (nav_link(new_releases::NEW_RELEASES_URL, "New Releases"))
-                    (nav_link(downloads::DOWNLOADS_URL, "Downloads"))
-                }
+/// Renders the navigation drawer for narrow screens.
+///
+/// It's hidden until the menu button in [`narrow_header`] opens it over the
+/// content, from the side [`NAVIGATION_SIDE_STATE`] names, with the rest of
+/// the screen dimmed. Choosing a page or tapping the dimmed part closes it.
+#[must_use]
+pub fn navigation_drawer(state: &State) -> Containers {
+    let close = ActionType::hide_by_id(NAVIGATION_DRAWER_ID);
+    container! {
+        div
+            id=(NAVIGATION_DRAWER_ID)
+            position=fixed
+            top=0
+            left=0
+            width=100%
+            height=100%
+            direction=row
+            visibility=hidden
+        {
+            div
+                flex=1
+                background="#000000aa"
+                hidden=(if_ui_state(NAVIGATION_SIDE_STATE, NavigationSide::Right.ui_state()).then::<bool>(false).or_else(true))
+                fx-click=(close.clone())
+            {}
+            div width=calc(min(300, 85%)) height=100% overflow-y=auto background=(DARK_BACKGROUND) {
+                (navigation(state, false))
+            }
+            div
+                flex=1
+                background="#000000aa"
+                hidden=(if_ui_state(NAVIGATION_SIDE_STATE, NavigationSide::Right.ui_state()).then::<bool>(true))
+                fx-click=(close)
+            {}
+        }
+    }
+}
+
+/// Renders the bar along the top of narrow screens: the app's name, and the
+/// button that opens [`navigation_drawer`] on the side it opens from.
+#[must_use]
+pub fn narrow_header() -> Containers {
+    container! {
+        div
+            hidden=(if_responsive(NARROW).then::<bool>(false).or_else(true))
+            direction=row
+            align-items=center
+            gap=10
+            padding-left=15
+            // Clear of the search button in the top right corner
+            padding-right=80
+            padding-y=10
+            background=(DARK_BACKGROUND)
+        {
+            div hidden=(if_ui_state(NAVIGATION_SIDE_STATE, NavigationSide::Right.ui_state()).then::<bool>(true)) { (menu_button()) }
+            anchor href="/" flex=1 direction=row align-items=center gap=8 {
+                image width=28 height=28 src=(public_img!("icon128.png"));
+                div font-size=18 font-weight=600 { "MoosicBox" }
+            }
+            div hidden=(if_ui_state(NAVIGATION_SIDE_STATE, NavigationSide::Right.ui_state()).then::<bool>(false).or_else(true)) { (menu_button()) }
+        }
+    }
+}
+
+fn menu_button() -> Containers {
+    let size = 24;
+    container! {
+        button
+            direction=row
+            padding=6
+            border-radius=6
+            fx-click=(ActionType::show_by_id(NAVIGATION_DRAWER_ID))
+        {
+            image width=(size) height=(size) src=(public_img!("menu-white.svg"));
+        }
+    }
+}
+
+/// The navigation's content: in the sidebar (`rail`), collapsible to icons;
+/// otherwise in the drawer, which closes when a page is chosen.
+fn navigation(state: &State, rail: bool) -> Containers {
+    let label = |content: Containers| -> Containers {
+        if rail {
+            container! { div hidden=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<bool>(true)) { (content) } }
+        } else {
+            content
+        }
+    };
+    let link = |href: &str, text: &str, icon: &str| nav_link(href, text, icon, rail);
+    container! {
+        div .navigation-bar padding-x=10 padding-y=20 gap=6 {
+            @if rail {
+                (rail_header())
+            } @else {
+                (drawer_header())
+            }
+            ul gap=2 {
+                (link("/", "Home", public_img!("home-white.svg")))
+                (link(new_releases::NEW_RELEASES_URL, "New Releases", public_img!("new-releases-white.svg")))
+                (link(downloads::DOWNLOADS_URL, "Downloads", public_img!("download-white.svg")))
+            }
+            (label(container! {
                 h2 .my-collection-header font-size=12 font-weight=600 color=(MUTED_TEXT) margin-top=10 padding-x=10 {
                     "My Collection"
                 }
-                ul gap=2 {
-                    (nav_link("/albums", "Albums"))
-                    (nav_link("/artists", "Artists"))
-                    (nav_link("/playlists", "Playlists"))
-                    (nav_link(video_library::LIBRARY_VIDEOS_URL, "Videos"))
-                    (nav_link("/liked-items", "Liked Tracks"))
-                }
-                div padding-x=10 margin-top=10 {
-                    (connection_indicator(&state.connection_status))
-                }
-                (youtube_reconnect_banner(state))
+            }))
+            ul gap=2 {
+                (link("/albums", "Albums", public_img!("album-white.svg")))
+                (link("/artists", "Artists", public_img!("artist-white.svg")))
+                (link("/playlists", "Playlists", public_img!("playlist-white.svg")))
+                (link(video_library::LIBRARY_VIDEOS_URL, "Videos", public_img!("video-white.svg")))
+                (link("/liked-items", "Liked Tracks", public_img!("heart-white.svg")))
+            }
+            // Updated in place by id, so only in the sidebar
+            @if rail {
+                (label(container! {
+                    div padding-x=10 margin-top=10 {
+                        (connection_indicator(&state.connection_status))
+                    }
+                    (youtube_reconnect_banner(state))
+                }))
             }
         }
     }
 }
 
-/// One of the sidebar's navigation links: a row that lights up while hovered.
-fn nav_link(href: &str, label: &str) -> Containers {
+/// The sidebar's header: the app's name, settings, and the button that
+/// collapses the sidebar to a rail of icons, which shows only the icon,
+/// settings and the button that expands it again, stacked.
+fn rail_header() -> Containers {
+    let icon_size = 36;
+    let size = 22;
+    let save =
+        |collapsed: bool| format!("{NAVIGATION_SETTINGS_ROUTE}?sidebarCollapsed={collapsed}");
+    container! {
+        div
+            .navigation-bar-header
+            direction=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<LayoutDirection>(LayoutDirection::Column).or_else(LayoutDirection::Row))
+            align-items=center
+            gap=12
+            padding-x=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<i32>(0).or_else(10))
+            margin-bottom=10
+        {
+            anchor href="/" direction=row align-items=center gap=6 height=(icon_size) {
+                image width=(icon_size) height=(icon_size) src=(public_img!("icon128.png"));
+                h1
+                    .navigation-bar-header-home-link-text
+                    font-size=18
+                    hidden=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<bool>(true))
+                {
+                    "MoosicBox"
+                }
+            }
+            div
+                flex=1
+                direction=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<LayoutDirection>(LayoutDirection::Column).or_else(LayoutDirection::Row))
+                justify-content=end
+                align-items=center
+                gap=12
+            {
+                anchor href="/settings" direction=row width=(size) {
+                    image width=(size) height=(size) src=(public_img!("settings-gear-white.svg"));
+                }
+                button
+                    direction=row
+                    width=(size)
+                    hidden=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<bool>(true))
+                    hx-post=(save(true))
+                    fx-click=(ActionType::set_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED))
+                {
+                    image width=(size) height=(size) src=(public_img!("chevron-left-white.svg"));
+                }
+                button
+                    direction=row
+                    width=(size)
+                    hidden=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<bool>(false).or_else(true))
+                    hx-post=(save(false))
+                    fx-click=(ActionType::set_ui_state(SIDEBAR_STATE, SIDEBAR_EXPANDED))
+                {
+                    image width=(size) height=(size) src=(public_img!("chevron-right-white.svg"));
+                }
+            }
+        }
+    }
+}
+
+/// The drawer's header: the app's name, settings, and the button that
+/// closes the drawer.
+fn drawer_header() -> Containers {
+    let icon_size = 36;
+    let size = 22;
+    let close = ActionType::hide_by_id(NAVIGATION_DRAWER_ID);
+    container! {
+        div .navigation-bar-header direction=row align-items=center gap=8 padding-x=10 margin-bottom=10 {
+            anchor href="/" direction=row align-items=center gap=6 height=(icon_size) fx-click=(close.clone()) {
+                image width=(icon_size) height=(icon_size) src=(public_img!("icon128.png"));
+                h1 font-size=18 { "MoosicBox" }
+            }
+            div flex=1 direction=row justify-content=end align-items=center gap=12 {
+                anchor href="/settings" direction=row width=(size) fx-click=(close.clone()) {
+                    image width=(size) height=(size) src=(public_img!("settings-gear-white.svg"));
+                }
+                button direction=row width=(size) fx-click=(close) {
+                    image width=(size) height=(size) src=(public_img!("cross-white.svg"));
+                }
+            }
+        }
+    }
+}
+
+/// One of the navigation's links: an icon and a label in a row that lights
+/// up while hovered. In the sidebar (`rail`) the label hides while it's
+/// collapsed; in the drawer, choosing it closes the drawer.
+fn nav_link(href: &str, label: &str, icon: &str, rail: bool) -> Containers {
+    let icon_size = 20;
+    let content = container! {
+        image width=(icon_size) height=(icon_size) src=(icon);
+        @if rail {
+            div hidden=(if_ui_state(SIDEBAR_STATE, SIDEBAR_COLLAPSED).then::<bool>(true)) { (label) }
+        } @else {
+            (label)
+        }
+    };
     container! {
         li {
-            anchor
-                href=(href)
-                direction=row
-                padding-x=10
-                padding-y=7
-                border-radius=6
-                font-weight=500
-                fx-hover=fx { set_background_self("#1f2224") }
-            {
-                (label)
+            @if rail {
+                anchor
+                    href=(href)
+                    direction=row
+                    align-items=center
+                    gap=12
+                    padding-x=12
+                    padding-y=8
+                    border-radius=6
+                    font-weight=500
+                    fx-hover=fx { set_background_self("#1f2224") }
+                {
+                    (content)
+                }
+            } @else {
+                anchor
+                    href=(href)
+                    direction=row
+                    align-items=center
+                    gap=12
+                    padding-x=12
+                    padding-y=8
+                    border-radius=6
+                    font-weight=500
+                    fx-hover=fx { set_background_self("#1f2224") }
+                    fx-click=(ActionType::hide_by_id(NAVIGATION_DRAWER_ID))
+                {
+                    (content)
+                }
             }
         }
     }
@@ -1362,6 +1586,7 @@ pub fn footer(state: &State) -> Containers {
 pub fn main(slot: &Containers) -> Containers {
     container! {
         main .main-content overflow-y=auto flex=1 {
+            (narrow_header())
             (slot)
         }
     }
@@ -1620,6 +1845,8 @@ fn app_layout(state: &State, content: &Containers) -> Containers {
             (dialog_slot())
             (scan_status(None))
             (search(state, &api_sources, false, false))
+            // Over the content and search, as a drawer opens
+            (navigation_drawer(state))
             // Last, so a toast shows above everything, search included
             (toast_slot())
         }
