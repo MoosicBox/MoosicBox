@@ -13,9 +13,9 @@
 //!   waker it polled it with, until it completes. `switchy_async` keeps everything else of the
 //!   task on its side: its output and `JoinHandle`, aborts (an aborted task completes at its
 //!   next poll, so the executor needs no abort of its own), panics (caught: a task's poll never
-//!   unwinds into the executor) and [`task::try_id`].
+//!   unwinds into the executor) and `task::try_id`.
 //! * [`Executor::spawn_blocking`] runs a [`BlockingJob`] where blocking is allowed.
-//! * [`Executor::now`] is the clock of [`time::Instant`], and [`Executor::timer`] makes the
+//! * [`Executor::now`] is the clock of `time::Instant`, and [`Executor::timer`] makes the
 //!   [`Timer`]s behind `sleep`, `timeout` and `interval`.
 //!
 //! Dropping a task or blocking job without finishing it (a host shutting down, or refusing new

@@ -18,7 +18,7 @@
 //! 2. `tokio`: Tokio.
 //! 3. `injected`: no runtime of its own; tasks, blocking jobs, timers and the clock go to an
 //!    executor installed at run time (`injected::install`), for an image such as a plugin loaded
-//!    as a dynamic library. See [`injected`] (with the `injected` feature).
+//!    as a dynamic library. See the `injected` module (with the `injected` feature).
 //! 4. `native`: switchy's own runtime.
 //!
 //! An image enabling `injected` uses it even when a dependency enables `native` (crates enable it
@@ -219,10 +219,8 @@ pub mod simulator;
 #[cfg(switchy_owned)]
 pub(crate) mod shared;
 
-/// The injected backend: tasks, timers and the clock on an executor installed at run time.
-///
-/// Present with the `injected` feature (for [`injected::install`]); the selected backend only
-/// where neither `simulator` nor `tokio` is enabled (see [`injected::is_selected`]).
+// The injected backend (its docs are its own): present with the `injected` feature, for
+// `install`; the selected backend only where neither `simulator` nor `tokio` is enabled.
 #[cfg(feature = "injected")]
 pub mod injected;
 
@@ -421,7 +419,8 @@ pub trait GenericRuntime {
 ///
 /// This builder allows you to customize runtime parameters before creating a runtime instance.
 /// Use [`Builder::new`] to create a builder with default settings, then call configuration
-/// methods like [`Builder::max_blocking_threads`] to customize the runtime behavior.
+/// methods like `Builder::max_blocking_threads` (with `rt-multi-thread`) to customize the runtime
+/// behavior.
 pub struct Builder {
     /// Maximum number of blocking threads (only available with `rt-multi-thread` feature).
     #[cfg(feature = "rt-multi-thread")]

@@ -58,7 +58,7 @@ impl State {
 
 /// Notifies a single task, or every waiting task, to wake up.
 ///
-/// Mirrors `tokio::sync::Notify`; see the [module](self) docs.
+/// Mirrors `tokio::sync::Notify`; see the module docs.
 pub struct Notify {
     state: Mutex<State>,
 }

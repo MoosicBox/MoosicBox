@@ -151,7 +151,7 @@ fn spurious() -> Arc<SpuriousPending> {
 }
 
 /// Make woken tasks late with probability `probability` (clamped to `0..=1`) in the current
-/// run, instead of `SIMULATOR_LATE_WAKEUPS` (see the [module](self) docs).
+/// run, instead of `SIMULATOR_LATE_WAKEUPS` (see the module docs).
 pub fn set_late_wakeups(probability: f64) {
     late().0.set(probability);
 }
@@ -169,7 +169,7 @@ pub fn late_wakeups() -> f64 {
 
 /// Make ready leaf futures return `Pending` once with probability `probability` (clamped to
 /// `0..=1`) in the current run, instead of `SIMULATOR_SPURIOUS_PENDING` (see the
-/// [module](self) docs).
+/// module docs).
 pub fn set_spurious_pending(probability: f64) {
     spurious().0.set(probability);
 }

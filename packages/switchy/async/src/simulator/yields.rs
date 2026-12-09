@@ -110,7 +110,7 @@ fn should_yield() -> bool {
     draw < probability
 }
 
-/// Lets other tasks run with the run's yield probability (see the [module](self) docs).
+/// Lets other tasks run with the run's yield probability (see the module docs).
 ///
 /// When it does not yield, the future is ready on its first poll and wakes nothing.
 #[must_use = "futures do nothing unless awaited"]

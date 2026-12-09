@@ -15,6 +15,9 @@ use super::oneshot;
 /// use switchy_async::sync::Barrier;
 /// use std::sync::Arc;
 ///
+/// # // No executor is installed for the injected backend here.
+/// # #[cfg(feature = "injected")]
+/// # if switchy_async::injected::is_selected() { return; }
 /// # switchy_async::Builder::new().build().unwrap().block_on(async {
 /// let mut handles = Vec::with_capacity(10);
 /// let barrier = Arc::new(Barrier::new(10));
