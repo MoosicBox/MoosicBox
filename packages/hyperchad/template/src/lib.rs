@@ -731,8 +731,8 @@ impl ToBool for bool {
 #[cfg(feature = "logic")]
 impl ToBool for IfExpression<bool, Responsive> {
     fn to_bool(self) -> bool {
-        self.default
-            .unwrap_or_else(|| self.value.unwrap_or_default())
+        // Without an `or_else`, the condition alone sets it
+        self.default.unwrap_or(false)
     }
 }
 

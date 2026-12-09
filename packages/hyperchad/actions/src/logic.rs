@@ -1076,54 +1076,42 @@ pub fn if_responsive_any<T: Into<String>>(targets: impl Into<Vec<T>>) -> Respons
 impl From<IfExpression<Self, Responsive>> for hyperchad_transformer_models::LayoutDirection {
     /// Converts a responsive conditional expression into a `LayoutDirection`
     fn from(if_expr: IfExpression<Self, Responsive>) -> Self {
-        if_expr
-            .default
-            .unwrap_or_else(|| if_expr.value.unwrap_or_default())
+        if_expr.default.unwrap_or_default()
     }
 }
 
 impl From<IfExpression<Self, Responsive>> for hyperchad_transformer_models::TextAlign {
     /// Converts a responsive conditional expression into a `TextAlign`
     fn from(if_expr: IfExpression<Self, Responsive>) -> Self {
-        if_expr
-            .default
-            .unwrap_or_else(|| if_expr.value.unwrap_or_default())
+        if_expr.default.unwrap_or_default()
     }
 }
 
 impl From<IfExpression<Self, Responsive>> for hyperchad_transformer_models::AlignItems {
     /// Converts a responsive conditional expression into an `AlignItems`
     fn from(if_expr: IfExpression<Self, Responsive>) -> Self {
-        if_expr
-            .default
-            .unwrap_or_else(|| if_expr.value.unwrap_or_default())
+        if_expr.default.unwrap_or_default()
     }
 }
 
 impl From<IfExpression<Self, Responsive>> for hyperchad_transformer_models::JustifyContent {
     /// Converts a responsive conditional expression into a `JustifyContent`
     fn from(if_expr: IfExpression<Self, Responsive>) -> Self {
-        if_expr
-            .default
-            .unwrap_or_else(|| if_expr.value.unwrap_or_default())
+        if_expr.default.unwrap_or_default()
     }
 }
 
 impl From<IfExpression<Self, Responsive>> for hyperchad_transformer_models::Position {
     /// Converts a responsive conditional expression into a `Position`
     fn from(if_expr: IfExpression<Self, Responsive>) -> Self {
-        if_expr
-            .default
-            .unwrap_or_else(|| if_expr.value.unwrap_or_default())
+        if_expr.default.unwrap_or_default()
     }
 }
 
 impl From<IfExpression<Self, Responsive>> for hyperchad_transformer_models::LayoutOverflow {
     /// Converts a responsive conditional expression into a `LayoutOverflow`
     fn from(if_expr: IfExpression<Self, Responsive>) -> Self {
-        if_expr
-            .default
-            .unwrap_or_else(|| if_expr.value.unwrap_or_default())
+        if_expr.default.unwrap_or_default()
     }
 }
 

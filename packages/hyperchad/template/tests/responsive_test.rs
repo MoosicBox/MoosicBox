@@ -426,7 +426,9 @@ fn test_responsive_colors() {
             }
             && config.overrides == vec![OverrideItem::Background(Color::from_hex("#2a5"))]
     }));
-    assert!(container.overrides.iter().any(|config| {
-        config.overrides == vec![OverrideItem::Color(Color::from_hex("#fff"))]
-    }));
+    assert!(
+        container.overrides.iter().any(|config| {
+            config.overrides == vec![OverrideItem::Color(Color::from_hex("#fff"))]
+        })
+    );
 }

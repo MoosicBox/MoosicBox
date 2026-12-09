@@ -1555,13 +1555,14 @@ fn to_bool_if_expression_with_value_only() {
     use hyperchad_actions::logic::{IfExpression, Responsive};
     use hyperchad_template::ToBool;
 
-    // When only value is set (no default), it should use value
+    // With only a value (no default), it's false until the condition holds:
+    // `hidden=(if_responsive("mobile").then(true))` hides only on mobile
     let expr = IfExpression {
         condition: Responsive::Target("mobile".to_string()),
         value: Some(true),
         default: None,
     };
-    assert!(expr.to_bool());
+    assert!(!expr.to_bool());
 
     let expr = IfExpression {
         condition: Responsive::Target("desktop".to_string()),
@@ -1615,7 +1616,7 @@ fn to_bool_if_expression_with_multiple_targets() {
     let expr = IfExpression {
         condition: Responsive::Targets(vec!["mobile".to_string(), "tablet".to_string()]),
         value: Some(true),
-        default: None,
+        default: Some(true),
     };
     assert!(expr.to_bool());
 }

@@ -2193,13 +2193,8 @@ impl From<hyperchad_actions::logic::IfExpression<bool, hyperchad_actions::logic:
     fn from(
         if_expr: hyperchad_actions::logic::IfExpression<bool, hyperchad_actions::logic::Responsive>,
     ) -> Self {
-        if let Some(default) = if_expr.default {
-            Self(default)
-        } else if let Some(value) = if_expr.value {
-            Self(value)
-        } else {
-            Self(false)
-        }
+        // Without an `or_else`, the condition alone sets it
+        Self(if_expr.default.unwrap_or(false))
     }
 }
 
@@ -2212,13 +2207,8 @@ where
     fn from(
         if_expr: hyperchad_actions::logic::IfExpression<T, hyperchad_actions::logic::Responsive>,
     ) -> Self {
-        if let Some(default) = if_expr.default {
-            default.into()
-        } else if let Some(value) = if_expr.value {
-            value.into()
-        } else {
-            Self::default()
-        }
+        // Without an `or_else`, the condition alone sets it
+        if_expr.default.map_or_else(Self::default, Into::into)
     }
 }
 
