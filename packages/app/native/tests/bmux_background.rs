@@ -41,8 +41,12 @@ fn settings_navigation_and_connection_fragments_keep_opaque_backgrounds() {
     let settings: Container = moosicbox_app_native_ui::settings::settings(
         &state,
         "Desktop",
-        &connections,
-        Some(&connections[0]),
+        &moosicbox_app_native_ui::settings::Connections::new(
+            &connections,
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                connections[0].name.clone(),
+            )),
+        ),
         &[],
         "1.2.3",
     )
@@ -61,9 +65,15 @@ fn settings_navigation_and_connection_fragments_keep_opaque_backgrounds() {
         program.apply_view(View::from(page), None).unwrap();
         assert_opaque(&mut program);
     }
-    let fragment: Container =
-        moosicbox_app_native_ui::settings::connections_content(&connections, Some(&connections[1]))
-            .into();
+    let fragment: Container = moosicbox_app_native_ui::settings::connections_content(
+        &moosicbox_app_native_ui::settings::Connections::new(
+            &connections,
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                connections[1].name.clone(),
+            )),
+        ),
+    )
+    .into();
     program
         .apply_view(View::from(fragment), Some("settings-connections"))
         .unwrap();

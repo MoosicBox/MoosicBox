@@ -49,10 +49,10 @@ div [0 0 1000x600]
           div#youtube-reconnect-banner hidden
       main [240 0 760x472]
         div [240 0 750x472]
-          div [260 20 710x421]
+          div [260 20 710x452]
             div#profile-prompt hidden
-            section [260 20 710x421]
-              div [260 20 710x421]
+            section [260 20 710x452]
+              div [260 20 710x452]
                 form [260 20 710x40]
                   div [260 20 651x40]
                     div [260 20 651x40]
@@ -64,32 +64,39 @@ div [0 0 1000x600]
                 div [260 76 710x59]
                   heading [260 93 710x24]
                     text [260 93 116x24] "Connections"
-                div#settings-connections [260 151 710x246]
-                  form [260 151 710x246]
+                div#settings-connections [260 151 710x321]
+                  div [260 151 710x132]
                     div [277 168 676x14]
-                      text [277 168 46x14] "Selected"
-                    div [277 192 676x40]
-                      div [277 192 676x14]
-                        text [277 192 32x14] "Name"
-                      input#connection-name-5365656465642066697874757265 [277 210 676x22]
-                    div [277 242 676x40]
-                      div [277 242 676x14]
-                        text [277 242 42x14] "API URL"
-                      input#connection-api-url-5365656465642066697874757265 [277 260 676x22]
-                    div [277 292 676x40]
-                      div [277 292 676x14]
-                        text [277 292 36x14] "Profile"
-                      div [277 310 676x22]
+                      text [277 168 73x14] "Connected to"
+                    div [277 188 676x18]
+                      text [277 188 105x18] "Seeded fixture"
+                    div [277 212 676x16]
+                      text [277 212 110x16] "http://127.0.0.1:9"
+                    div#settings-connection-status [277 238 676x28]
+                      div [277 248 8x8]
+                      div [293 244 564x16]
+                        text [293 244 68x16] "Connected"
+                      button [865 238 88x28]
+                        text [876 244 66x16] "Reconnect"
+                  form [260 293 710x179]
+                    div [277 310 676x14]
+                      text [277 310 58x14] "Connected"
+                    div [277 334 676x40]
+                      div [277 334 676x14]
+                        text [277 334 32x14] "Name"
+                      input#connection-name-5365656465642066697874757265 [277 352 676x22]
+                    div [277 384 676x40]
+                      div [277 384 676x14]
+                        text [277 384 42x14] "API URL"
+                      input#connection-api-url-5365656465642066697874757265 [277 402 676x22]
+                    div [277 434 676x38]
+                      div [277 434 676x14]
+                        text [277 434 36x14] "Profile"
+                      div [277 452 676x20]
                         div#connection-profile-field-5365656465642066697874757265 hidden
                     div#connection-sign-in-5365656465642066697874757265 hidden
-                    div [277 352 676x28]
-                      button [833 352 64x28]
-                        text [844 358 42x16] "Delete"
-                      button [902 352 51x28]
-                        text [913 358 29x16] "Save"
-                div [260 413 710x28]
-                  button [260 413 125x28]
-                    text [271 419 103x16] "New Connection"
+                    div hidden
+                div hidden
           section hidden
           section hidden
           section hidden

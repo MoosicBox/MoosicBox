@@ -253,8 +253,13 @@ fn views() -> Vec<(&'static str, Container)> {
     let settings_page = root(settings::settings(
         &connected,
         &selected.name,
-        std::slice::from_ref(&selected),
-        Some(&selected),
+        &moosicbox_app_native_ui::settings::Connections::new(
+            std::slice::from_ref(&selected),
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                selected.name.clone(),
+            )),
+        )
+        .with_active(Some(&selected), &ConnectionStatus::Ready),
         &[],
         "1.2.3",
     ));

@@ -664,13 +664,13 @@ fn nav_link(href: &str, label: &str) -> Containers {
 /// DOM element ID for the sidebar's connection status.
 pub const CONNECTION_INDICATOR_ID: &str = "connection-indicator";
 
-/// Renders the server connection's status as a colored dot and label, with
-/// a retry button when the connection failed.
-#[must_use]
-pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> Containers {
+/// The color of `status`'s dot, and how it's put in a few words.
+pub(crate) const fn connection_status_style(
+    status: &moosicbox_app_models::ConnectionStatus,
+) -> (&'static str, &'static str) {
     use moosicbox_app_models::ConnectionStatus;
 
-    let (color, label) = match status {
+    match status {
         ConnectionStatus::Ready => ("#4c4", "Connected"),
         ConnectionStatus::Connecting | ConnectionStatus::StartingBackend => ("#cc4", "Connecting…"),
         ConnectionStatus::Reconnecting { .. } => ("#cc4", "Reconnecting…"),
@@ -679,15 +679,62 @@ pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> 
         ConnectionStatus::Failed { .. } => ("#c44", "Can't reach the server"),
         ConnectionStatus::Unconfigured => ("#888", "No server"),
         ConnectionStatus::ShuttingDown => ("#888", "Disconnecting…"),
-    };
+    }
+}
+
+/// A status dot in `color`.
+pub(crate) fn status_dot(color: &str) -> Containers {
     let dot_size = 8;
+    container! {
+        div width=(dot_size) height=(dot_size) border-radius=(dot_size) background=(color) {}
+    }
+}
+
+/// Where the app switches to its built-in server (`POST`), and offers to
+/// when it has one (`GET`).
+pub const BUILT_IN_SERVER_ROUTE: &str = "/connection/built-in";
+
+/// DOM element ID for the offer to use the built-in server.
+pub const USE_BUILT_IN_SERVER_ID: &str = "use-built-in-server";
+
+/// Renders a button that switches to the server built into the app, when
+/// it's `available`, or nothing.
+#[must_use]
+pub fn use_built_in_server(available: bool) -> Containers {
+    container! {
+        div id=(USE_BUILT_IN_SERVER_ID) {
+            @if available {
+                button hx-post=(BUILT_IN_SERVER_ROUTE) color=#8af { "Use built-in server" }
+            }
+        }
+    }
+}
+
+/// Asks the app whether it has a built-in server to offer instead of one
+/// it can't reach, and replaces itself with [`use_built_in_server`].
+#[must_use]
+pub fn use_built_in_server_loader() -> Containers {
+    container! {
+        div id=(USE_BUILT_IN_SERVER_ID) hx-get=(BUILT_IN_SERVER_ROUTE) hx-trigger="load" {}
+    }
+}
+
+/// Renders the server connection's status as a colored dot and label, with
+/// a retry button when the connection failed, and a way to the built-in
+/// server when the app has one.
+#[must_use]
+pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> Containers {
+    use moosicbox_app_models::ConnectionStatus;
+
+    let (color, label) = connection_status_style(status);
 
     container! {
         div id=(CONNECTION_INDICATOR_ID) direction=row gap=8 align-items=center color=#aaa {
-            div width=(dot_size) height=(dot_size) border-radius=(dot_size) background=(color) {}
+            (status_dot(color))
             (label)
             @if matches!(status, ConnectionStatus::Failed { .. }) {
                 button hx-post="/connection/reconnect" color=#8af { "Retry" }
+                (use_built_in_server_loader())
             }
             @if matches!(status, ConnectionStatus::ProfileMissing { .. }) {
                 anchor href="/settings" color=#8af { "Fix" }
@@ -1361,7 +1408,11 @@ pub fn home(state: &State) -> Containers {
         div padding-x=30 padding-y=15 gap=15 {
             // Gapless, so the prompt takes no room until it's shown
             div {
-                (home_status(&state.connection_status, true))
+                (home_status(
+                    &state.connection_status,
+                    state.connection.as_ref().map(|connection| connection.name.as_str()),
+                    true,
+                ))
                 (profile::profile_prompt_loader())
             }
             h1 { "Recently Played" }
@@ -1380,16 +1431,31 @@ pub const HOME_STATUS_ID: &str = "home-status";
 /// Renders the home page's connection status, with a way into setup.
 ///
 /// The status shows until the server is ready, and the way into setup shows
-/// when no server is configured. The home page can be rendered ahead of
-/// time, so with `refresh` the status reloads itself once the page loads.
+/// when no server is configured. A `server` that can't be reached is named,
+/// with a way to the built-in server when the app has one. The home page
+/// can be rendered ahead of time, so with `refresh` the status reloads
+/// itself once the page loads.
 #[must_use]
-pub fn home_status(status: &moosicbox_app_models::ConnectionStatus, refresh: bool) -> Containers {
+pub fn home_status(
+    status: &moosicbox_app_models::ConnectionStatus,
+    server: Option<&str>,
+    refresh: bool,
+) -> Containers {
     use moosicbox_app_models::ConnectionStatus;
 
     // A missing profile shows the profile prompt instead
     let content = container! {
-        @if !matches!(status, ConnectionStatus::Ready | ConnectionStatus::ProfileMissing { .. }) {
-            div color=#aaa { (connection_status_content(status)) }
+        @match (status, server) {
+            (ConnectionStatus::Failed { .. }, Some(server)) => {
+                div direction=row gap=10 align-items=center color=#aaa {
+                    (format!("Can't reach {server}"))
+                    (use_built_in_server_loader())
+                }
+            }
+            (ConnectionStatus::Ready | ConnectionStatus::ProfileMissing { .. }, _) => {}
+            _ => {
+                div color=#aaa { (connection_status_content(status)) }
+            }
         }
         @if matches!(status, ConnectionStatus::Unconfigured) {
             div direction=row {
@@ -2713,6 +2779,44 @@ mod tests {
         for status in statuses {
             assert_ne!(connection_status_content(&status).len(), 0);
         }
+    }
+
+    #[test]
+    fn home_asks_to_configure_a_server_only_when_none_is() {
+        let unconfigured = markup(&home_status(
+            &state::ConnectionStatus::Unconfigured,
+            None,
+            false,
+        ));
+        assert!(
+            unconfigured.contains("Configure a server connection in Settings"),
+            "{unconfigured}"
+        );
+
+        let failed = state::ConnectionStatus::Failed {
+            message: "refused".to_string(),
+        };
+        let unreachable = markup(&home_status(&failed, Some("Home"), false));
+        assert!(unreachable.contains("Can't reach Home"), "{unreachable}");
+        // It offers the built-in server, when the app has one
+        assert!(unreachable.contains(BUILT_IN_SERVER_ROUTE), "{unreachable}");
+        assert!(!unreachable.contains("Configure"), "{unreachable}");
+    }
+
+    #[test]
+    fn a_failed_connection_offers_the_built_in_server_when_there_is_one() {
+        let failed = state::ConnectionStatus::Failed {
+            message: "refused".to_string(),
+        };
+        let indicator = markup(&connection_indicator(&failed));
+        assert!(indicator.contains("/connection/reconnect"), "{indicator}");
+        assert!(indicator.contains(BUILT_IN_SERVER_ROUTE), "{indicator}");
+
+        let ready = markup(&connection_indicator(&state::ConnectionStatus::Ready));
+        assert!(!ready.contains(BUILT_IN_SERVER_ROUTE), "{ready}");
+
+        assert!(markup(&use_built_in_server(true)).contains("Use built-in server"));
+        assert!(!markup(&use_built_in_server(false)).contains("Use built-in server"));
     }
 
     mod action_serialization_tests {

@@ -392,17 +392,33 @@ async fn refresh_search_results() {
     }
 }
 
-/// Shows a connection status change in the sidebar, and the profile prompt
-/// when the server doesn't have the connection's profile.
+/// Shows a connection status change in the sidebar, on the home page and
+/// in Settings, and the profile prompt when the server doesn't have the
+/// connection's profile.
 pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionStatus) {
     let Some(renderer) = RENDERER.get() else {
         return;
     };
+    let snapshot = match crate::routes::ConnectionsSnapshot::load().await {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            log::error!("Failed to read the connections: {e:?}");
+            return;
+        }
+    };
+    // Shown with the status it was told, which comes in order
+    let connections = snapshot.connections();
+    let connections = connections.with_active(connections.active, &status);
     // The status shows, and the profile prompt shows or goes away, wherever
     // they're on the page
     let view = View::builder()
         .with_fragments(moosicbox_app_native_ui::connection_indicator(&status))
-        .with_fragments(moosicbox_app_native_ui::home_status(&status, false))
+        .with_fragments(moosicbox_app_native_ui::home_status(
+            &status,
+            connections.active.map(|active| active.name.as_str()),
+            false,
+        ))
+        .with_fragments(moosicbox_app_native_ui::settings::connection_summary_status(&connections))
         .with_fragments(moosicbox_app_native_ui::profile::profile_prompt(&status))
         .build();
     if let Err(e) = renderer.render(view).await {

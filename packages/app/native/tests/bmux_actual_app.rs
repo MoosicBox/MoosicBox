@@ -237,8 +237,7 @@ fn production_settings_exact_mouse_targets_activate() {
     let root: hyperchad::transformer::Container = moosicbox_app_native_ui::settings::settings(
         &moosicbox_app_native_ui::state::State::default(),
         "MoosicBox",
-        &[],
-        None,
+        &moosicbox_app_native_ui::settings::Connections::new(&[], None),
         &[],
         "1.2.3",
     )
@@ -366,8 +365,12 @@ fn production_settings_exact_mouse_targets_activate() {
     let connected: hyperchad::transformer::Container = moosicbox_app_native_ui::settings::settings(
         &moosicbox_app_native_ui::state::State::default(),
         "MoosicBox",
-        std::slice::from_ref(&connection),
-        Some(&connection),
+        &moosicbox_app_native_ui::settings::Connections::new(
+            std::slice::from_ref(&connection),
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                connection.name.clone(),
+            )),
+        ),
         &[],
         "1.2.3",
     )
@@ -527,13 +530,17 @@ fn production_settings_exact_mouse_targets_activate() {
             assert_eq!(cell.symbol, standalone.get(point).unwrap().symbol);
         }
     }
-    // Native Settings uses get_connection_name().unwrap_or_default(); a fresh
+    // Native Settings uses get_device_name().unwrap_or_default(); a fresh
     // app has None, so also exercise the actual empty initial display value.
     let initial: hyperchad::transformer::Container = moosicbox_app_native_ui::settings::settings(
         &moosicbox_app_native_ui::state::State::default(),
         "",
-        std::slice::from_ref(&connection),
-        Some(&connection),
+        &moosicbox_app_native_ui::settings::Connections::new(
+            std::slice::from_ref(&connection),
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                connection.name.clone(),
+            )),
+        ),
         &[],
         "1.2.3",
     )

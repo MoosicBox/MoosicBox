@@ -12,8 +12,8 @@ use hyperchad::{
     transformer::models::Selector,
 };
 use moosicbox_app_models::{
-    AccountDetails, AuthMethod, Connection, DownloadSettings, MusicApiSettings, ScanSettings,
-    TunnelSettings,
+    AccountDetails, AuthMethod, Connection, ConnectionStatus, DownloadSettings, MusicApiSettings,
+    ScanSettings, ServerSelection, TunnelSettings,
 };
 use moosicbox_scan_models::api::ApiScanPathEstimate;
 use strum::{AsRefStr, EnumString};
@@ -26,14 +26,13 @@ use crate::{
 
 /// Renders the settings page content.
 ///
-/// Displays forms for managing connection name, server connections,
+/// Displays forms for managing this device's name, server connections,
 /// download settings, scan settings, and music API authentication, and
 /// which `version` of the app this is.
 #[must_use]
 pub fn settings_page_content(
-    connection_name: &str,
-    connections: &[Connection],
-    selected: Option<&Connection>,
+    device_name: &str,
+    connections: &Connections<'_>,
     music_api_settings: &[MusicApiSettings],
     version: &str,
 ) -> Containers {
@@ -54,7 +53,7 @@ pub fn settings_page_content(
                         {
                             div flex=1 {
                                 (labeled("Name", &container! {
-                                    input type=text name="name" value=(connection_name) width=100%;
+                                    input type=text name="name" value=(device_name) width=100%;
                                 }))
                             }
                             button
@@ -73,7 +72,7 @@ pub fn settings_page_content(
                             h2 { "Connections" }
                         }
 
-                        (connections_content(connections, selected))
+                        (connections_content(connections))
 
                         div
                             direction=row
@@ -88,7 +87,7 @@ pub fn settings_page_content(
                                 padding-x=10
                                 padding-y=5
                                 hx-post="/settings/new-connection"
-                                hx-target="#settings-connections"
+                                hx-target=(Selector::Id(CONNECTIONS_ID.to_string()))
                             {
                                 "New Connection"
                             }
@@ -1284,85 +1283,299 @@ pub fn auth_error_message<T: AsRef<str>>(id: T, message: Option<&str>) -> Contai
     }
 }
 
-/// Renders the connections list with edit and delete controls.
-///
-/// Displays all configured server connections with forms to modify or remove them.
-#[must_use]
-pub fn connections_content(
-    connections: &[Connection],
-    current_connection: Option<&Connection>,
-) -> Containers {
-    container! {
-        div #settings-connections gap=10 {
-            @for connection in connections {
-                @let current_connection = current_connection.is_some_and(|x| x == connection);
-                @let connection_input = |input, placeholder| connection_input(connection, input, placeholder);
+/// The status the Connections section shows before it's told one.
+static UNCONFIGURED: ConnectionStatus = ConnectionStatus::Unconfigured;
 
-                form
-                    hx-patch={"/settings/connections?name="(connection.name)}
-                    hx-target=(Selector::Id("settings-connections".to_string()))
-                    width=100%
-                    gap=10
-                    padding=16
-                    border-radius=10
-                    background=#1f2224
-                    max-width=560
-                    border=((1, if current_connection { "#4c4" } else { "#2c2f31" }))
+/// Where a connection is selected: the saved one by its `name`, or the
+/// built-in server with `builtin=true`.
+pub const SELECT_CONNECTION_ROUTE: &str = "/settings/select-connection";
+
+/// DOM element ID for the Connections section.
+pub const CONNECTIONS_ID: &str = "settings-connections";
+
+/// DOM element ID for the status of the server the app is connected to.
+pub const CONNECTION_SUMMARY_STATUS_ID: &str = "settings-connection-status";
+
+/// What the Connections section shows: the servers the app can connect to,
+/// and the one it's connected to.
+#[derive(Debug, Clone, Copy)]
+pub struct Connections<'a> {
+    /// The saved connections.
+    pub saved: &'a [Connection],
+    /// Which server the app is set to connect to.
+    pub selected: Option<&'a ServerSelection>,
+    /// The server built into the app, when it has one.
+    pub built_in: Option<&'a Connection>,
+    /// The connection the app is using.
+    pub active: Option<&'a Connection>,
+    /// The status of the connection the app is using.
+    pub status: &'a ConnectionStatus,
+}
+
+impl<'a> Connections<'a> {
+    /// The `saved` connections, with `selected` selected, in an app without
+    /// a built-in server that isn't connected yet.
+    #[must_use]
+    pub const fn new(saved: &'a [Connection], selected: Option<&'a ServerSelection>) -> Self {
+        Self {
+            saved,
+            selected,
+            built_in: None,
+            active: None,
+            status: &UNCONFIGURED,
+        }
+    }
+
+    /// With the server built into the app, when it has one.
+    #[must_use]
+    pub const fn with_built_in(mut self, built_in: Option<&'a Connection>) -> Self {
+        self.built_in = built_in;
+        self
+    }
+
+    /// With the connection the app is using, and its `status`.
+    #[must_use]
+    pub const fn with_active(
+        mut self,
+        active: Option<&'a Connection>,
+        status: &'a ConnectionStatus,
+    ) -> Self {
+        self.active = active;
+        self.status = status;
+        self
+    }
+
+    /// Whether the built-in server is the selected one.
+    fn built_in_selected(&self) -> bool {
+        self.selected == Some(&ServerSelection::BuiltIn)
+    }
+
+    /// Whether the saved connection `name` is the selected one.
+    fn is_selected(&self, name: &str) -> bool {
+        self.selected
+            .is_some_and(|selected| selected.is_named(name))
+    }
+
+    /// Whether to offer the built-in server in place of another server
+    /// the app can't reach.
+    fn offers_built_in(&self) -> bool {
+        self.built_in.is_some()
+            && !self.built_in_selected()
+            && matches!(self.status, ConnectionStatus::Failed { .. })
+    }
+}
+
+/// Renders the Connections section: what the app is connected to, then
+/// the built-in server, when the app has one, and the saved connections.
+#[must_use]
+pub fn connections_content(connections: &Connections<'_>) -> Containers {
+    container! {
+        div id=(CONNECTIONS_ID) gap=10 width=100% {
+            (connection_summary(connections))
+            @if let Some(built_in) = connections.built_in {
+                (built_in_connection_card(built_in, connections.built_in_selected()))
+            }
+            @for connection in connections.saved {
+                (connection_card(connection, connections.is_selected(&connection.name)))
+            }
+        }
+    }
+}
+
+/// A connection card's border: green when it's the `current` one.
+const fn connection_card_border(current: bool) -> (i32, &'static str) {
+    (1, if current { "#4c4" } else { "#2c2f31" })
+}
+
+/// Renders what the app is connected to: its name, what kind of server it
+/// is, and its status.
+fn connection_summary(connections: &Connections<'_>) -> Containers {
+    let (name, kind) = connections.active.map_or_else(
+        || {
+            (
+                "No server",
+                "Add a server below to connect to it".to_string(),
+            )
+        },
+        |active| {
+            let kind = if connections.built_in_selected() {
+                "Built-in server on this device".to_string()
+            } else {
+                active.api_url.clone()
+            };
+            (active.name.as_str(), kind)
+        },
+    );
+
+    container! {
+        div
+            width=100%
+            max-width=560
+            gap=6
+            padding=16
+            border-radius=10
+            background=#1f2224
+            border="1, #2c2f31"
+        {
+            div color=(crate::MUTED_TEXT) font-size=12 { "Connected to" }
+            div font-size=16 font-weight=600 { (name) }
+            div color=(crate::MUTED_TEXT) overflow-x=hidden text-overflow=ellipsis { (kind) }
+            (connection_summary_status(connections))
+        }
+    }
+}
+
+/// Renders the status of the server the app is connected to, with a way to
+/// reconnect, and to the built-in server when another can't be reached.
+#[must_use]
+pub fn connection_summary_status(connections: &Connections<'_>) -> Containers {
+    let (color, label) = crate::connection_status_style(connections.status);
+    let label = match (connections.status, connections.active) {
+        (ConnectionStatus::Failed { .. }, Some(active)) => format!("Can't reach {}", active.name),
+        _ => label.to_string(),
+    };
+
+    container! {
+        div
+            id=(CONNECTION_SUMMARY_STATUS_ID)
+            direction=row
+            align-items=center
+            gap=8
+            margin-top=4
+        {
+            (crate::status_dot(color))
+            div flex=1 { (label) }
+            @if connections.offers_built_in() {
+                (connect_button("Use built-in server", &built_in_select_url()))
+            }
+            @if connections.selected.is_some() {
+                (settings_button("Reconnect", Some("/connection/reconnect")))
+            }
+        }
+    }
+}
+
+/// Where the built-in server is selected.
+fn built_in_select_url() -> String {
+    format!("{SELECT_CONNECTION_ROUTE}?builtin=true")
+}
+
+/// Renders a button that connects to a server by `url`, and shows the
+/// connections again.
+fn connect_button(label: &str, url: &str) -> Containers {
+    container! {
+        button
+            type=button
+            border-radius=5
+            background=#26292b
+            border="1, #3a3d40"
+            padding-x=10
+            padding-y=5
+            hx-post=(url)
+            hx-target=(Selector::Id(CONNECTIONS_ID.to_string()))
+        {
+            (label)
+        }
+    }
+}
+
+/// The badge on the card of the server the app is connected to.
+fn connected_badge() -> Containers {
+    container! {
+        div color=#4c4 font-size=12 font-weight=600 { "Connected" }
+    }
+}
+
+/// Renders the built-in server's card. It can be connected to, but there's
+/// nothing to change or delete.
+fn built_in_connection_card(built_in: &Connection, current: bool) -> Containers {
+    container! {
+        div
+            width=100%
+            max-width=560
+            gap=6
+            padding=16
+            border-radius=10
+            background=#1f2224
+            border=(connection_card_border(current))
+        {
+            @if current {
+                (connected_badge())
+            }
+            div font-weight=600 { (built_in.name) }
+            div color=(crate::MUTED_TEXT) { "Built-in server on this device" }
+            @if !current {
+                div direction=row justify-content=end width=100% {
+                    (connect_button("Connect", &built_in_select_url()))
+                }
+            }
+        }
+    }
+}
+
+/// Renders a saved connection's card, with its details to change, and ways
+/// to connect to it and delete it.
+fn connection_card(connection: &Connection, current: bool) -> Containers {
+    let connection_input = |input, placeholder| connection_input(connection, input, placeholder);
+    let select_url = format!(
+        "{SELECT_CONNECTION_ROUTE}?name={}",
+        crate::albums::encode_query_value(&connection.name)
+    );
+
+    container! {
+        form
+            hx-patch={"/settings/connections?name="(connection.name)}
+            hx-target=(Selector::Id(CONNECTIONS_ID.to_string()))
+            width=100%
+            gap=10
+            padding=16
+            border-radius=10
+            background=#1f2224
+            max-width=560
+            border=(connection_card_border(current))
+        {
+            @if current {
+                (connected_badge())
+            }
+            (labeled("Name", &connection_input(ConnectionInput::Name, Some("New connection"))))
+            (labeled("API URL", &connection_input(ConnectionInput::ApiUrl, None)))
+            (labeled("Profile", &container! {
+                div direction=row align-items=center gap=5 {
+                    (connection_profile_field(connection, ServerProfiles::Unknown))
+                }
+            }))
+            (connection_sign_in(connection, None))
+            div
+                direction=row
+                justify-content=end
+                gap=5
+                width=100%
+            {
+                @if !current {
+                    (connect_button("Connect", &select_url))
+                }
+                button
+                    border-radius=5
+                    background=#26292b
+                    border="1, #3a3d40"
+                    padding-x=10
+                    padding-y=5
+                    hx-get=(crate::confirm_delete_url(
+                        &format!("Delete the connection \"{}\"?", connection.name),
+                        &format!("/settings/connections?name={}", crate::albums::encode_query_value(&connection.name)),
+                    ))
                 {
-                    @if current_connection {
-                        div color=#4c4 font-size=12 font-weight=600 { "Selected" }
-                    }
-                    (labeled("Name", &connection_input(ConnectionInput::Name, Some("New connection"))))
-                    (labeled("API URL", &connection_input(ConnectionInput::ApiUrl, None)))
-                    (labeled("Profile", &container! {
-                        div direction=row align-items=center gap=5 {
-                            (connection_profile_field(connection, ServerProfiles::Unknown))
-                        }
-                    }))
-                    (connection_sign_in(connection, None))
-                    div
-                        direction=row
-                        justify-content=end
-                        gap=5
-                        width=100%
-                    {
-                        @if !current_connection {
-                            button
-                                border-radius=5
-                                background=#26292b
-                                border="1, #3a3d40"
-                                padding-x=10
-                                padding-y=5
-                                hx-post={"/settings/select-connection?name="(connection.name)}
-                                hx-target="#settings-connections"
-                            {
-                                "Select"
-                            }
-                        }
-                        button
-                            border-radius=5
-                            background=#26292b
-                            border="1, #3a3d40"
-                            padding-x=10
-                            padding-y=5
-                            hx-get=(crate::confirm_delete_url(
-                                &format!("Delete the connection \"{}\"?", connection.name),
-                                &format!("/settings/connections?name={}", crate::albums::encode_query_value(&connection.name)),
-                            ))
-                        {
-                            "Delete"
-                        }
-                        button
-                            type=submit
-                            border-radius=5
-                            background=#26292b
-                            border="1, #3a3d40"
-                            padding-x=10
-                            padding-y=5
-                        {
-                            "Save"
-                        }
-                    }
+                    "Delete"
+                }
+                button
+                    type=submit
+                    border-radius=5
+                    background=#26292b
+                    border="1, #3a3d40"
+                    padding-x=10
+                    padding-y=5
+                {
+                    "Save"
                 }
             }
         }
@@ -1625,21 +1838,14 @@ fn connection_input(
 #[must_use]
 pub fn settings(
     state: &State,
-    connection_name: &str,
-    connections: &[Connection],
-    selected: Option<&Connection>,
+    device_name: &str,
+    connections: &Connections<'_>,
     music_api_settings: &[MusicApiSettings],
     version: &str,
 ) -> Containers {
     page(
         state,
-        &settings_page_content(
-            connection_name,
-            connections,
-            selected,
-            music_api_settings,
-            version,
-        ),
+        &settings_page_content(device_name, connections, music_api_settings, version),
     )
 }
 
@@ -1947,12 +2153,125 @@ mod tests {
         );
     }
 
+    fn connections_markup(connections: &Connections<'_>) -> String {
+        format!(
+            "{:?}",
+            Container {
+                children: connections_content(connections),
+                ..Container::default()
+            }
+        )
+    }
+
+    fn lan(name: &str) -> Connection {
+        Connection {
+            name: name.to_string(),
+            api_url: "http://192.168.1.156:8500".to_string(),
+            profile: None,
+            token: None,
+        }
+    }
+
+    fn built_in() -> Connection {
+        Connection {
+            name: "This device".to_string(),
+            api_url: "http://127.0.0.1:41234".to_string(),
+            profile: None,
+            token: None,
+        }
+    }
+
+    #[test]
+    fn the_built_in_server_is_listed_first_and_cant_be_changed() {
+        let saved = [lan("Home")];
+        let built_in = built_in();
+        let markup = connections_markup(
+            &Connections::new(&saved, Some(&ServerSelection::BuiltIn))
+                .with_built_in(Some(&built_in))
+                .with_active(Some(&built_in), &ConnectionStatus::Ready),
+        );
+
+        assert!(markup.contains("Connected to"), "{markup}");
+        assert!(
+            markup.contains("Built-in server on this device"),
+            "{markup}"
+        );
+        // Listed before the saved connections, and connected
+        let built_in_at = markup.find("This device").unwrap();
+        let home_at = markup.find("Home").unwrap();
+        assert!(built_in_at < home_at, "{markup}");
+        let connected_at = markup.find("\"Connected\"").unwrap();
+        assert!(connected_at < home_at, "{markup}");
+        // Only the saved connection has details to change or delete
+        assert_eq!(markup.matches("\"Delete\"").count(), 1, "{markup}");
+        assert!(!markup.contains("127.0.0.1:41234"), "{markup}");
+        // And it's the one there is to connect to
+        assert!(
+            markup.contains("/settings/select-connection?name=Home"),
+            "{markup}"
+        );
+        assert!(!markup.contains("builtin=true"), "{markup}");
+        assert!(!markup.contains("\"Select\""), "{markup}");
+    }
+
+    #[test]
+    fn an_unreachable_server_stays_selected_with_a_way_to_the_built_in_one() {
+        let saved = [lan("Home")];
+        let built_in = built_in();
+        let selected = ServerSelection::Named("Home".to_string());
+        let failed = ConnectionStatus::Failed {
+            message: "refused".to_string(),
+        };
+        let markup = connections_markup(
+            &Connections::new(&saved, Some(&selected))
+                .with_built_in(Some(&built_in))
+                .with_active(Some(&saved[0]), &failed),
+        );
+
+        assert!(markup.contains("Can't reach Home"), "{markup}");
+        assert!(markup.contains("192.168.1.156:8500"), "{markup}");
+        assert!(markup.contains("Use built-in server"), "{markup}");
+        assert!(
+            markup.contains("/settings/select-connection?builtin=true"),
+            "{markup}"
+        );
+        assert!(markup.contains("Reconnect"), "{markup}");
+        // Home's card is the connected one: there's no connecting to it
+        assert!(
+            !markup.contains("/settings/select-connection?name=Home"),
+            "{markup}"
+        );
+    }
+
+    #[test]
+    fn without_a_built_in_server_only_saved_connections_are_listed() {
+        let saved = [lan("Home"), lan("Office")];
+        let selected = ServerSelection::Named("Home".to_string());
+        let failed = ConnectionStatus::Failed {
+            message: "refused".to_string(),
+        };
+        let markup = connections_markup(
+            &Connections::new(&saved, Some(&selected)).with_active(Some(&saved[0]), &failed),
+        );
+
+        assert!(!markup.contains("This device"), "{markup}");
+        assert!(!markup.contains("Use built-in server"), "{markup}");
+        assert!(
+            markup.contains("/settings/select-connection?name=Office"),
+            "{markup}"
+        );
+
+        let nothing = connections_markup(&Connections::new(&[], None));
+        assert!(nothing.contains("No server"), "{nothing}");
+        assert!(!nothing.contains("Reconnect"), "{nothing}");
+    }
+
     #[test]
     fn resetting_asks_first_then_starts_setup_again() {
         let page = format!(
             "{:?}",
             Container {
-                children: settings_page_content("", &[], None, &[], "1.2.3"),
+                children: settings_page_content("", &Connections::new(&[], None), &[], "1.2.3"),
                 ..Container::default()
             }
         );
@@ -1982,7 +2301,12 @@ mod tests {
             )
         };
 
-        let page = render(settings_page_content("", &[], None, &[], "1.2.3"));
+        let page = render(settings_page_content(
+            "",
+            &Connections::new(&[], None),
+            &[],
+            "1.2.3",
+        ));
         assert!(page.contains(SERVER_DATA_ROUTE), "{page}");
         // Choosing another profile shows that profile's
         let reload = render(reload_server_sections());

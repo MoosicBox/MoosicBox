@@ -46,9 +46,15 @@ fn saved_connection_fields_are_unique_and_stable_across_selection_and_reordering
             token: None,
         })
         .collect();
-    let root: Container =
-        moosicbox_app_native_ui::settings::connections_content(&connections, Some(&connections[0]))
-            .into();
+    let root: Container = moosicbox_app_native_ui::settings::connections_content(
+        &moosicbox_app_native_ui::settings::Connections::new(
+            &connections,
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                connections[0].name.clone(),
+            )),
+        ),
+    )
+    .into();
     let before = fields(&root);
     assert_eq!(before.len(), connections.len() * 3);
     assert_eq!(
@@ -61,17 +67,27 @@ fn saved_connection_fields_are_unique_and_stable_across_selection_and_reordering
     ViewState::from_root(root).expect("saved connections must not crash duplicate detection");
 
     connections.reverse();
-    let reordered: Container =
-        moosicbox_app_native_ui::settings::connections_content(&connections, Some(&connections[1]))
-            .into();
+    let reordered: Container = moosicbox_app_native_ui::settings::connections_content(
+        &moosicbox_app_native_ui::settings::Connections::new(
+            &connections,
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                connections[1].name.clone(),
+            )),
+        ),
+    )
+    .into();
     assert_eq!(fields(&reordered), before);
     ViewState::from_root(reordered).unwrap();
 
     let page: Container = moosicbox_app_native_ui::settings::settings(
         &moosicbox_app_native_ui::state::State::default(),
         "Desktop",
-        &connections,
-        Some(&connections[1]),
+        &moosicbox_app_native_ui::settings::Connections::new(
+            &connections,
+            Some(&moosicbox_app_models::ServerSelection::Named(
+                connections[1].name.clone(),
+            )),
+        ),
         &[],
         "1.2.3",
     )
@@ -119,8 +135,12 @@ fn saved_connection_save_dispatch_serializes_only_its_own_form() {
         }
         for (selected, connection) in connections.iter().enumerate() {
             let mut root: Container = moosicbox_app_native_ui::settings::connections_content(
-                &connections,
-                Some(connection),
+                &moosicbox_app_native_ui::settings::Connections::new(
+                    &connections,
+                    Some(&moosicbox_app_models::ServerSelection::Named(
+                        connection.name.clone(),
+                    )),
+                ),
             )
             .into();
             ViewState::from_root(root.clone()).unwrap();

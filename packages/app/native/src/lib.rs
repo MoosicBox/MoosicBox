@@ -447,6 +447,12 @@ impl AppRoutes for Router {
         .with_no_content_result("/connection/reconnect", |req| async move {
             routes::reconnect_route(req).await
         })
+        .with_route_result::<Content, _, _, _>(
+            moosicbox_app_native_ui::BUILT_IN_SERVER_ROUTE,
+            |req| async move {
+                routes::handle_optional_route_result(routes::built_in_server_route(req).await)
+            },
+        )
         .with_route_result("/connection/profile", |req| async move {
             routes::connection_profile_route(req).await
         })

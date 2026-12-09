@@ -22,15 +22,15 @@ use hyperchad::{
     transformer::html::ParseError,
 };
 use moosicbox_app_models::{
-    Connection, DownloadSettings, MusicApiSettings, ScanSettings, TunnelSettings,
+    Connection, DownloadSettings, MusicApiSettings, ScanSettings, ServerSelection, TunnelSettings,
 };
 use moosicbox_app_native_ui::{
     DialogChoice,
     downloads::DownloadTab,
     search::results_content,
     settings::{
-        ServerData, ServerProfiles, SignIn, download_settings_content, scan_settings_content,
-        tunnel_settings_content,
+        Connections, ServerData, ServerProfiles, SignIn, download_settings_content,
+        scan_settings_content, tunnel_settings_content,
     },
     state::State,
 };
@@ -426,8 +426,14 @@ pub async fn home_status_route(req: RouteRequest) -> Result<View, RouteError> {
     }
 
     let status = STATE.connection_status().await;
+    let server = STATE.get_active_connection().await?;
 
-    Ok(moosicbox_app_native_ui::home_status(&status, false).into())
+    Ok(moosicbox_app_native_ui::home_status(
+        &status,
+        server.as_ref().map(|server| server.name.as_str()),
+        false,
+    )
+    .into())
 }
 
 /// Handles the home page's most recently played albums.
@@ -993,10 +999,9 @@ pub async fn connection_profile_route(req: RouteRequest) -> Result<Content, Rout
         return Err(RouteError::RouteFailed("A profile needs a name".into()));
     }
 
-    let connection = STATE
-        .get_current_connection()
-        .await?
-        .ok_or(RouteError::MissingConnection)?;
+    let Some(connection) = STATE.get_current_connection().await? else {
+        return use_built_in_profile(profile).await;
+    };
 
     // Creating a profile the server already has just returns it
     create_profile(&connection, &profile).await?;
@@ -1021,7 +1026,30 @@ pub async fn connection_profile_route(req: RouteRequest) -> Result<Content, Rout
         .build())
 }
 
-/// Handles reconnecting to the current server connection after a failure.
+/// Creates `profile` on the built-in server, when it's the selected one,
+/// and connects with it. The built-in server isn't a saved connection, so
+/// it's used until the app restarts.
+async fn use_built_in_profile(profile: String) -> Result<Content, RouteError> {
+    let built_in = match STATE.get_server_selection().await? {
+        Some(ServerSelection::BuiltIn) => STATE.built_in_connection(),
+        _ => None,
+    }
+    .ok_or(RouteError::MissingConnection)?;
+
+    create_profile(&built_in, &profile).await?;
+    STATE
+        .select_server(&ServerSelection::BuiltIn, profile)
+        .await?;
+
+    let status = STATE.connection_status().await;
+
+    Ok(Content::builder()
+        .with_fragments(moosicbox_app_native_ui::profile::profile_prompt(&status))
+        .with_fragments(moosicbox_app_native_ui::settings::reload_server_sections())
+        .build())
+}
+
+/// Handles reconnecting to the selected server after a failure.
 ///
 /// # Errors
 ///
@@ -1040,6 +1068,77 @@ pub async fn reconnect_route(req: RouteRequest) -> Result<(), RouteError> {
     STATE.reconnect(DEFAULT_PROFILE).await?;
 
     Ok(())
+}
+
+/// Handles the server built into the app: `GET` offers to switch to it,
+/// when the app has one and it isn't already the selected server, and
+/// `POST` switches to it.
+///
+/// # Errors
+///
+/// * [`RouteError::UnsupportedMethod`] if the method is not GET or POST
+/// * [`RouteError::AppState`] if the app has no built-in server to switch
+///   to, or switching fails
+pub async fn built_in_server_route(req: RouteRequest) -> Result<Option<Content>, RouteError> {
+    match req.method {
+        Method::Get => {
+            let available = STATE.built_in_endpoint().is_some()
+                && STATE.get_server_selection().await? != Some(ServerSelection::BuiltIn);
+            Ok(Some(
+                Content::builder()
+                    .with_fragments(moosicbox_app_native_ui::use_built_in_server(available))
+                    .build(),
+            ))
+        }
+        Method::Post => {
+            STATE
+                .select_server(&ServerSelection::BuiltIn, DEFAULT_PROFILE)
+                .await?;
+            Ok(None)
+        }
+        _ => Err(RouteError::UnsupportedMethod),
+    }
+}
+
+/// What Settings' Connections section shows: the servers the app can
+/// connect to, and the one it's connected to.
+pub struct ConnectionsSnapshot {
+    saved: Vec<Connection>,
+    selected: Option<ServerSelection>,
+    built_in: Option<Connection>,
+    active: Option<Connection>,
+    status: moosicbox_app_models::ConnectionStatus,
+}
+
+impl ConnectionsSnapshot {
+    /// Reads the connections as they are now.
+    ///
+    /// # Errors
+    ///
+    /// * [`RouteError::AppState`] if the saved connections can't be read
+    pub async fn load() -> Result<Self, RouteError> {
+        Ok(Self {
+            saved: STATE.get_connections().await?,
+            selected: STATE.get_server_selection().await?,
+            built_in: STATE.built_in_connection(),
+            active: STATE.get_active_connection().await?,
+            status: STATE.connection_status().await,
+        })
+    }
+
+    /// The connections, as the settings templates take them.
+    #[must_use]
+    pub fn connections(&self) -> Connections<'_> {
+        Connections::new(&self.saved, self.selected.as_ref())
+            .with_built_in(self.built_in.as_ref())
+            .with_active(self.active.as_ref(), &self.status)
+    }
+
+    /// The Connections section.
+    #[must_use]
+    pub fn content(&self) -> Containers {
+        moosicbox_app_native_ui::settings::connections_content(&self.connections())
+    }
 }
 
 /// Handles the first-run setup page.
@@ -2192,15 +2291,13 @@ pub async fn settings_route(req: RouteRequest) -> Result<Content, RouteError> {
     let state = convert_state(&STATE).await;
     // Connection controls must remain available even when the configured server is
     // unreachable. Remote sections already have their own load-triggered routes.
-    let connections = STATE.get_connections().await?;
-    let current_connection = STATE.get_current_connection().await?;
-    let connection_name = STATE.get_device_name().await?.unwrap_or_default();
+    let connections = ConnectionsSnapshot::load().await?;
+    let device_name = STATE.get_device_name().await?.unwrap_or_default();
 
     let page = moosicbox_app_native_ui::settings::settings(
         &state,
-        &connection_name,
-        &connections,
-        current_connection.as_ref(),
+        &device_name,
+        &connections.connections(),
         &[],
         &crate::version(),
     );
@@ -2339,13 +2436,13 @@ struct ConnectionName {
     name: String,
 }
 
-/// Handles updating the connection name.
+/// Handles updating the name this device registers with servers as.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not POST
 /// * [`RouteError::RouteFailed`] if fails to parse the form data
-/// * [`RouteError::AppState`] if fails to update the connection name in the app state
+/// * [`RouteError::AppState`] if fails to save the device name
 pub async fn settings_connection_name_route(req: RouteRequest) -> Result<(), RouteError> {
     if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
@@ -2631,17 +2728,12 @@ pub async fn settings_connections_route(req: RouteRequest) -> Result<View, Route
                 return Err(RouteError::MissingQueryParam("name"));
             };
 
-            let connections = STATE.delete_connection(name).await?;
-
-            let current_connection = STATE.get_current_connection().await?;
+            STATE.delete_connection(name).await?;
 
             // Deleting is confirmed in a dialog, which closes as the list updates
             Ok(View::builder()
                 .with_fragments(moosicbox_app_native_ui::dialog_slot())
-                .with_fragments(moosicbox_app_native_ui::settings::connections_content(
-                    &connections,
-                    current_connection.as_ref(),
-                ))
+                .with_fragments(ConnectionsSnapshot::load().await?.content())
                 .build())
         }
         Method::Patch => {
@@ -2663,7 +2755,7 @@ pub async fn settings_connections_route(req: RouteRequest) -> Result<View, Route
                 .find(|connection| &connection.name == name)
                 .and_then(|connection| connection.token);
 
-            let connections = STATE
+            STATE
                 .update_connection(
                     name,
                     Connection {
@@ -2675,13 +2767,7 @@ pub async fn settings_connections_route(req: RouteRequest) -> Result<View, Route
                 )
                 .await?;
 
-            let current_connection = STATE.get_current_connection().await?;
-
-            Ok(moosicbox_app_native_ui::settings::connections_content(
-                &connections,
-                current_connection.as_ref(),
-            )
-            .into())
+            Ok(ConnectionsSnapshot::load().await?.content().into())
         }
         Method::Get
         | Method::Post
@@ -2713,7 +2799,7 @@ pub async fn settings_new_connection_route(req: RouteRequest) -> Result<View, Ro
         i += 1;
     }
 
-    let connections = STATE
+    STATE
         .add_connection(Connection {
             name,
             api_url: String::new(),
@@ -2722,48 +2808,44 @@ pub async fn settings_new_connection_route(req: RouteRequest) -> Result<View, Ro
         })
         .await?;
 
-    let current_connection = STATE.get_current_connection().await?;
-
-    Ok(moosicbox_app_native_ui::settings::connections_content(
-        &connections,
-        current_connection.as_ref(),
-    )
-    .into())
+    Ok(ConnectionsSnapshot::load().await?.content().into())
 }
 
-/// Handles selecting a server connection as the current active connection.
+/// Handles connecting to a server: the saved connection by its `name`, or
+/// with `builtin=true`, the server built into the app. It's switched to
+/// straight away.
 ///
 /// # Errors
 ///
 /// * [`RouteError::UnsupportedMethod`] if the request method is not POST
-/// * [`RouteError::MissingQueryParam`] if the `name` query parameter is missing
-/// * [`RouteError::MissingConnection`] if no connection with the specified name exists
-/// * [`RouteError::AppState`] if fails to set the current connection in the app state
+/// * [`RouteError::MissingQueryParam`] if neither `name` nor `builtin` is given
+/// * [`RouteError::MissingConnection`] if there's no such server
+/// * [`RouteError::AppState`] if it can't be connected to, or selecting it fails
 pub async fn settings_select_connection_route(req: RouteRequest) -> Result<View, RouteError> {
     if !matches!(req.method, Method::Post) {
         return Err(RouteError::UnsupportedMethod);
     }
 
-    let Some(name) = req.query.get("name") else {
-        return Err(RouteError::MissingQueryParam("name"));
+    let selection = if req
+        .query
+        .get("builtin")
+        .is_some_and(|value| value == "true")
+    {
+        ServerSelection::BuiltIn
+    } else {
+        let name = req
+            .query
+            .get("name")
+            .ok_or(RouteError::MissingQueryParam("name"))?;
+        ServerSelection::Named(name.clone())
     };
+    if STATE.server_connection(&selection).await?.is_none() {
+        return Err(RouteError::MissingConnection);
+    }
 
-    let connections = STATE.get_connections().await?;
+    STATE.select_server(&selection, DEFAULT_PROFILE).await?;
 
-    let connection = connections
-        .iter()
-        .find(|x| &x.name == name)
-        .cloned()
-        .ok_or(RouteError::MissingConnection)?;
-
-    STATE
-        .select_connection(&connection, DEFAULT_PROFILE)
-        .await?;
-
-    Ok(
-        moosicbox_app_native_ui::settings::connections_content(&connections, Some(&connection))
-            .into(),
-    )
+    Ok(ConnectionsSnapshot::load().await?.content().into())
 }
 
 /// Handles loading the music API settings section.
@@ -3067,8 +3149,12 @@ mod tests {
         let primary: Container = moosicbox_app_native_ui::settings::settings(
             &state,
             "Local app",
-            &[],
-            state.connection.as_ref(),
+            &Connections::new(&[], None).with_active(
+                state.connection.as_ref(),
+                &moosicbox_app_models::ConnectionStatus::Failed {
+                    message: "refused".into(),
+                },
+            ),
             &[],
             "1.2.3",
         )
