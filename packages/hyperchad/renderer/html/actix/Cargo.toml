@@ -25,7 +25,7 @@ hyperchad_shared_state_bridge    = { workspace = true, optional = true }
 hyperchad_shared_state_models    = { workspace = true, optional = true }
 hyperchad_shared_state_transport = { workspace = true, optional = true }
 moosicbox_env_utils              = { workspace = true }
-moosicbox_logging                = { workspace = true }
+moosicbox_logging                = { workspace = true, features = ["macros"] }
 moosicbox_middleware             = { workspace = true }
 
 actix-cors          = { workspace = true }
