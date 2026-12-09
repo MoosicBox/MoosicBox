@@ -2502,6 +2502,10 @@ pub enum QobuzConfigError {
     /// Music API error.
     #[error(transparent)]
     MusicApi(#[from] moosicbox_music_api::Error),
+    /// The username and password sign-in couldn't be set up (without the `db` feature).
+    #[cfg(not(feature = "db"))]
+    #[error(transparent)]
+    Auth(#[from] moosicbox_api_auth::Error),
 }
 
 /// Builder for constructing a `QobuzMusicApi` instance with configuration options.
