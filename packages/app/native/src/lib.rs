@@ -212,6 +212,30 @@ pub fn responsive_triggers() -> [(&'static str, hyperchad::transformer::Responsi
     )]
 }
 
+/// Says the app is getting its connection ready, before its first page asks.
+///
+/// That's the built-in server starting (`built_in`), or the selected server
+/// being connected to. Until it's ready, pages wait for it rather than ask
+/// for a server to be configured.
+///
+/// # Errors
+///
+/// * If the selected server can't be read
+pub async fn note_connection_starting(
+    state: &moosicbox_app_state::AppState,
+    built_in: bool,
+) -> Result<(), moosicbox_app_state::AppStateError> {
+    let status = if built_in {
+        moosicbox_app_models::ConnectionStatus::StartingBackend
+    } else if state.get_server_selection().await?.is_some() {
+        moosicbox_app_models::ConnectionStatus::Connecting
+    } else {
+        return Ok(());
+    };
+    state.set_connection_status(status).await;
+    Ok(())
+}
+
 /// The UI states the app starts with: the navigation as the user left it.
 ///
 /// # Errors

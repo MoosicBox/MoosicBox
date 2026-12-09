@@ -174,6 +174,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap();
 
     STATE_LOCK.set(state).unwrap();
+    runtime.block_on(moosicbox_app_native::note_connection_starting(
+        &STATE,
+        cfg!(feature = "bundled"),
+    ))?;
 
     for (name, trigger) in moosicbox_app_native::responsive_triggers() {
         app = app.with_responsive_trigger(name, trigger);

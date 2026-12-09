@@ -710,6 +710,12 @@ pub fn run() {
 
             let state = runtime_handle.block_on(async move { moosicbox_app_native::init_app_state(state).await }).unwrap();
             STATE_LOCK.set(state).unwrap();
+            if let Err(e) = runtime_handle.block_on(moosicbox_app_native::note_connection_starting(
+                &STATE,
+                cfg!(feature = "bundled"),
+            )) {
+                log::warn!("Failed to read the selected server: {e:?}");
+            }
 
             {
                 use hyperchad::{
