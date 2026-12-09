@@ -1,4 +1,7 @@
 //! Bounded channel capacity, reservation and cancellation contracts.
+// Tests on a runtime of the backend's own: the injected backend has none (its tests are in
+// `switchy_async_injected_tests`).
+#![cfg(not(switchy_injected))]
 #![cfg(all(feature = "sync", feature = "macros", feature = "time"))]
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]

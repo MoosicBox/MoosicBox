@@ -10,6 +10,23 @@
 //! * **Simulation support**: Deterministic testing with the simulator backend
 //! * **Re-exported macros**: Convenient access to `select!`, `join!`, `try_join!` and testing macros
 //!
+//! # Backends
+//!
+//! The enabled features select one backend, in this order of precedence (see `build.rs`):
+//!
+//! 1. `simulator`: the deterministic simulator.
+//! 2. `tokio`: Tokio.
+//! 3. `injected`: no runtime of its own; tasks, blocking jobs, timers and the clock go to an
+//!    executor installed at run time (`injected::install`), for an image such as a plugin loaded
+//!    as a dynamic library. See [`injected`] (with the `injected` feature).
+//! 4. `native`: switchy's own runtime.
+//!
+//! An image enabling `injected` uses it even when a dependency enables `native` (crates enable it
+//! as their floor). Tokio hosts and simulations that also link it keep Tokio or the simulator, but
+//! a host on `native` does not: one that links a crate enabling `injected`, or is built in the same
+//! cargo invocation as one (features unify over one build of this crate), runs on the injected
+//! backend with no executor installed, and its `Builder::build` fails saying so.
+//!
 //! # Examples
 //!
 //! Creating and using a runtime:
@@ -105,11 +122,8 @@ pub use switchy_async_macros::internal_test;
 #[cfg(all(feature = "macros", feature = "simulator"))]
 pub use switchy_async_macros::test;
 
-#[cfg(all(
-    feature = "macros",
-    any(feature = "tokio", feature = "native"),
-    not(feature = "simulator")
-))]
+// Not on the injected backend: it has no runtime of its own for a test to run on.
+#[cfg(all(feature = "macros", any(switchy_tokio, switchy_native)))]
 pub use switchy_async_macros::tokio_test_wrapper as test;
 
 // Main macro re-exports
@@ -124,11 +138,7 @@ pub use switchy_async_macros::internal_main;
 #[cfg(all(feature = "macros", feature = "simulator"))]
 pub use switchy_async_macros::main;
 
-#[cfg(all(
-    feature = "macros",
-    any(feature = "tokio", feature = "native"),
-    not(feature = "simulator")
-))]
+#[cfg(all(feature = "macros", any(switchy_tokio, switchy_native)))]
 pub use switchy_async_macros::tokio_main_wrapper as main;
 
 /// For tokio runtime - re-export tokio::select! as select_internal
@@ -173,7 +183,7 @@ pub use crate::tokio::main as main_internal;
 ///
 /// This module provides the Tokio-based async runtime implementation, including
 /// task spawning, runtime management, and I/O utilities.
-#[cfg(all(feature = "sync", feature = "_any_backend"))]
+#[cfg(all(feature = "sync", any(feature = "_any_backend", switchy_injected)))]
 mod bounded;
 
 #[cfg(feature = "tokio")]
@@ -209,6 +219,13 @@ pub mod simulator;
 #[cfg(switchy_owned)]
 pub(crate) mod shared;
 
+/// The injected backend: tasks, timers and the clock on an executor installed at run time.
+///
+/// Present with the `injected` feature (for [`injected::install`]); the selected backend only
+/// where neither `simulator` nor `tokio` is enabled (see [`injected::is_selected`]).
+#[cfg(feature = "injected")]
+pub mod injected;
+
 /// The native backend: switchy's own executor, driver and I/O.
 // See `shared` for these lints.
 #[allow(
@@ -217,8 +234,11 @@ pub(crate) mod shared;
     clippy::significant_drop_in_scrutinee,
     clippy::struct_excessive_bools
 )]
-// Under the simulator only its sockets and signals are used.
-#[cfg_attr(feature = "simulator", allow(dead_code, unused_imports))]
+// Under the simulator (or the injected backend) only its sockets, processes and signals are used.
+#[cfg_attr(
+    any(feature = "simulator", switchy_injected),
+    allow(dead_code, unused_imports)
+)]
 #[cfg(switchy_native_built)]
 pub mod native;
 
@@ -364,7 +384,7 @@ pub enum Error {
     #[error(transparent)]
     IO(#[from] std::io::Error),
     /// A task failed to join.
-    #[cfg(feature = "_any_backend")]
+    #[cfg(any(feature = "_any_backend", switchy_injected))]
     #[error(transparent)]
     Join(#[from] task::JoinError),
 }
@@ -373,7 +393,7 @@ impl From<Error> for std::io::Error {
     fn from(error: Error) -> Self {
         match error {
             Error::IO(error) => error,
-            #[cfg(feature = "_any_backend")]
+            #[cfg(any(feature = "_any_backend", switchy_injected))]
             Error::Join(error) => Self::other(error.to_string()),
         }
     }
@@ -525,14 +545,12 @@ macro_rules! impl_async {
 
         #[cfg(feature = "io")]
         pub use $module::io;
-        #[cfg(all(feature = "net", any(not(feature = "simulator"), switchy_native_built)))]
+        #[cfg(all(feature = "net", any(switchy_tokio, switchy_native_built)))]
         pub use $module::net;
-        #[cfg(feature = "process")]
+        // The injected backend has the native runtime's when `native` is built, else none.
+        #[cfg(all(feature = "process", any(not(switchy_injected), switchy_native_built)))]
         pub use $module::process;
-        #[cfg(all(
-            feature = "signal",
-            any(not(feature = "simulator"), switchy_native_built)
-        ))]
+        #[cfg(all(feature = "signal", any(switchy_tokio, switchy_native_built)))]
         pub use $module::signal;
         #[cfg(feature = "sync")]
         pub use $module::sync;
@@ -586,6 +604,9 @@ impl_async!(simulator);
 
 #[cfg(switchy_native)]
 impl_async!(native);
+
+#[cfg(switchy_injected)]
+impl_async!(injected);
 
 #[cfg(switchy_tokio)]
 impl_async!(tokio);

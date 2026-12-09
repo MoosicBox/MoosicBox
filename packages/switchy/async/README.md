@@ -319,6 +319,23 @@ match handle.await {
 
 - **`tokio`**: Enable Tokio async runtime
 - **`simulator`**: Enable simulation runtime for testing
+- **`native`**: switchy's own runtime (executor, driver, sockets), no Tokio
+- **`injected`**: no runtime of its own: tasks, blocking jobs, timers and the
+  clock go to an executor installed at run time with
+  `switchy_async::injected::install` (for a plugin loaded as a dynamic library,
+  whose host runs the process's only runtime). `sync`, `select!`/`join!` and
+  `io`'s traits work as on any backend; there are no sockets, processes or
+  signals of its own (with `native` also enabled, the native runtime's, which
+  fail outside a native runtime)
+
+When several are enabled, one wins: `simulator`, then `tokio`, then
+`injected`, then `native`. So an image that enables `injected` uses it even if
+a dependency enables `native` (as its floor), and Tokio hosts and simulations
+that also link it keep Tokio or the simulator. A host on `native` does not: if
+it links a crate enabling `injected`, or is built in the same cargo invocation
+as one (features unify over one build of `switchy_async`), it runs on the
+injected backend with no executor installed, and `Builder::build` fails saying
+so. Build such a host in a cargo invocation of its own.
 
 ### Simulated Threads
 
@@ -393,6 +410,13 @@ fault was drawn and fired in the run.
 - **Performance**: High-performance async execution
 - **Ecosystem**: Full Tokio ecosystem support
 - **Threading**: Multi-threaded execution
+
+### Injected Runtime
+
+- **Plugins**: Runs inside an image that is handed an executor when loaded
+- **No runtime of its own**: Never starts threads, pollers or timers itself
+- **Object-safe**: One `&'static dyn Executor`, implementable over a C function
+  table a host passes to a dynamic library
 
 ### Simulation Runtime
 

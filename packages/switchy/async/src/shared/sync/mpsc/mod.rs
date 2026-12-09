@@ -142,7 +142,9 @@ impl<T> Receiver<T> {
         timeout: std::time::Duration,
     ) -> Result<T, RecvTimeoutError> {
         // The backend's sleep (present without the `time` feature too).
-        #[cfg(not(feature = "simulator"))]
+        #[cfg(switchy_injected)]
+        use crate::injected::time::sleep;
+        #[cfg(all(not(feature = "simulator"), not(switchy_injected)))]
         use crate::native::time::sleep;
         #[cfg(feature = "simulator")]
         use crate::simulator::time::sleep;

@@ -5,6 +5,8 @@
 pub mod faults;
 #[cfg(feature = "io")]
 pub mod io;
+#[cfg(any(switchy_native_built, switchy_injected))]
+pub mod join;
 #[cfg(feature = "sync")]
 pub mod sync;
 pub mod task;

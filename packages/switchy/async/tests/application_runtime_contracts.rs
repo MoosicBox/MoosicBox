@@ -2,7 +2,9 @@
 //!
 //! Run this target separately with `tokio,macros,sync,time` and
 //! `simulator,macros,sync,time`. These tests do not certify host crash behavior.
-
+// Tests on a runtime of the backend's own: the injected backend has none (its tests are in
+// `switchy_async_injected_tests`).
+#![cfg(not(switchy_injected))]
 #![cfg(all(
     feature = "_any_backend",
     feature = "macros",

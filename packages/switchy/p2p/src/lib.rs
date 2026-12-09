@@ -19,7 +19,9 @@
 //! traits are `switchy_async::io`'s, whichever backend that is.
 //!
 //! * no backend feature: any runtime; `switchy_async`'s native one unless
-//!   the build selects Tokio or the simulator.
+//!   the build selects Tokio or the simulator, or enables
+//!   `switchy_async/injected` (an image with no runtime of its own, running
+//!   on the executor its host installs).
 //! * `iroh`: Tokio (the feature enables `switchy_async/tokio`).
 //! * `simulator`: the switchy simulator (enables `switchy_async/simulator`).
 //! * `test-utils`: the conformance suite runs on whichever runtime is

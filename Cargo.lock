@@ -20430,6 +20430,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_async_injected_tests"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "switchy_async",
+ "switchy_connect",
+ "switchy_p2p",
+]
+
+[[package]]
 name = "switchy_async_macros"
 version = "0.5.0"
 dependencies = [

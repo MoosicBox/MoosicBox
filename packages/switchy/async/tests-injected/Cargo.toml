@@ -1,0 +1,37 @@
+[package]
+authors     = { workspace = true }
+categories  = ["asynchronous"]
+description = "Tests of switchy_async's injected backend, and of switchy_connect on it"
+edition     = { workspace = true }
+keywords    = ["async"]
+license     = { workspace = true }
+name        = "switchy_async_injected_tests"
+publish     = false
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+# Only `injected` selects a backend here (switchy_p2p adds `native`, its floor, which `injected`
+# takes precedence over), so these tests run on the executor of `src/lib.rs`. Built together with
+# a package enabling `simulator` or `tokio`, they find the injected backend unselected and fail
+# (or skip, with SWITCHY_INJECTED_TESTS_ALLOW_SKIP set). Not a default member, so a plain
+# `cargo test` at the workspace root leaves it out; run it on its own.
+[dependencies]
+switchy_async = { workspace = true, features = [
+    "injected",
+    "io",
+    "macros",
+    "sync",
+    "time",
+    "util",
+] }
+
+[dev-dependencies]
+async-trait     = { workspace = true }
+switchy_connect = { workspace = true, features = ["test-utils"] }
+switchy_p2p     = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["switchy_async/fail-on-warnings"]

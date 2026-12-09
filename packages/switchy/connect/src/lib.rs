@@ -32,6 +32,13 @@
 //!   `switchy_p2p` iroh endpoint (its `iroh` feature).
 //! * `simulator`: the switchy simulator, for simulations only (it also makes
 //!   keys and nonces come from the simulation's seed).
+//!
+//! An image with no runtime of its own (a plugin loaded as a dynamic library)
+//! enables `switchy_async/injected` and installs its host's executor with
+//! `switchy_async::injected::install`: connectors, links, the Noise upgrade
+//! and the multiplexer only spawn tasks, set timers and read the clock, all of
+//! which that backend delegates to the executor (`switchy_time`'s wall clock
+//! needs no runtime). Only `TcpBackend` (the `tcp` feature) needs sockets.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]

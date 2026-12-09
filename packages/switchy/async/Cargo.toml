@@ -107,8 +107,21 @@ simulator = [
 ]
 tokio = ["_any_backend", "dep:flume", "dep:tokio", "dep:tokio-util", "futures"]
 # switchy's own runtime: executor, kqueue/epoll/IOCP driver, timers, sockets, processes and
-# signals, with no Tokio. Takes precedence over `tokio` (the simulator over both).
-native = ["_any_backend", "dep:libc", "dep:windows-sys", "switchy_async_macros?/select"]
+# signals, with no Tokio. Tokio, the simulator and `injected` take precedence over it (see build.rs).
+native = [
+    "_any_backend",
+    "dep:libc",
+    "dep:windows-sys",
+    "switchy_async_macros?/select",
+]
+# Tasks, timers and the clock delegated to an executor installed at run time
+# (`switchy_async::injected::install`): for an image with no runtime of its own, such as a plugin
+# loaded as a dynamic library, whose host hands it an executor. Below the simulator and Tokio, above
+# `native` (see build.rs): an image enabling it never starts a runtime, and Tokio hosts and
+# simulations that also link it keep theirs, but a `native` host that links it (or is built in the
+# same cargo invocation as a package enabling it) is switched to it, and fails to build its runtime.
+# No `_any_backend`: it has no runtime of its own to build.
+injected = ["switchy_async_macros?/select"]
 # The simulator with switchy_thread's simulated threads: `spawn_blocking` runs on one, and an
 # executor with nothing to run lets them run (on the run's clock) until a waker wakes it.
 thread-simulator = [
@@ -118,17 +131,17 @@ thread-simulator = [
     "switchy_thread/simulator",
 ]
 
-fs              = ["io", "tokio?/fs"]
-io              = ["tokio?/io-std", "tokio?/io-util"]
-macros          = ["dep:switchy_async_macros", "tokio?/macros"]
-net             = ["io", "tokio?/net"]
-signal          = ["tokio?/signal"]
+fs     = ["io", "tokio?/fs"]
+io     = ["tokio?/io-std", "tokio?/io-util"]
+macros = ["dep:switchy_async_macros", "tokio?/macros"]
+net    = ["io", "tokio?/net"]
+signal = ["tokio?/signal"]
 # A paused clock (`start_paused`, `time::advance`) on the Tokio backend (the native backend
 # always has it).
-test-util = ["tokio?/test-util"]
 process         = ["io", "macros", "tokio?/process"]
 rt-multi-thread = ["tokio?/rt-multi-thread"]
 sync            = ["tokio?/sync"]
+test-util       = ["tokio?/test-util"]
 time            = ["dep:switchy_time", "switchy_time?/std", "tokio?/time"]
 # The simulator's `util` is its own; the Tokio backend's wraps tokio-util (see `tokio`).
-util            = []
+util = []

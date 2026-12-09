@@ -9,14 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::task::Waker;
 use std::time::Duration;
 
-/// The backend's clock: the run's under the simulator (and the native runtime's, which a test
-/// may pause, otherwise).
+/// The backend's clock: the run's under the simulator, the installed executor's on the injected
+/// backend (and the native runtime's, which a test may pause, otherwise).
 #[cfg(feature = "simulator")]
 fn instant_now() -> std::time::Instant {
     switchy_time::instant_now()
 }
 
-#[cfg(not(feature = "simulator"))]
+#[cfg(switchy_injected)]
+fn instant_now() -> crate::injected::time::Instant {
+    crate::injected::time::Instant::now()
+}
+
+#[cfg(all(not(feature = "simulator"), not(switchy_injected)))]
 fn instant_now() -> crate::native::time::Instant {
     crate::native::time::Instant::now()
 }

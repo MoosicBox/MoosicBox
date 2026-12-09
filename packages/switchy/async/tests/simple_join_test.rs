@@ -1,4 +1,7 @@
 //! Simple integration test for join!/try_join! macros
+// Tests on a runtime of the backend's own: the injected backend has none (its tests are in
+// `switchy_async_injected_tests`).
+#![cfg(not(switchy_injected))]
 
 #[cfg(all(feature = "macros", feature = "time"))]
 #[switchy_async::test(real_time)]

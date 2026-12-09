@@ -6,7 +6,9 @@
 //!
 //! The simulator keeps its own contracts (its runtime steps a simulated clock and runs tasks
 //! on simulated workers); these run against the real-time backends.
-
+// Tests on a runtime of the backend's own: the injected backend has none (its tests are in
+// `switchy_async_injected_tests`).
+#![cfg(not(switchy_injected))]
 #![cfg(all(
     not(feature = "simulator"),
     feature = "_any_backend",
