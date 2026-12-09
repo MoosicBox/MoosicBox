@@ -402,3 +402,31 @@ fn test_ui_state_conditions_alone_and_with_a_breakpoint() {
         ]))
     );
 }
+
+#[test]
+#[cfg(feature = "logic")]
+fn test_responsive_colors() {
+    use hyperchad_color::Color;
+    use hyperchad_template::if_ui_state;
+
+    let containers = container! {
+        div
+            background=(if_ui_state("side", "left").then::<Color>("#2a5").or_else("#111"))
+            color=(if_responsive("narrow").then::<Color>("#fff"))
+        {}
+    };
+    let container = &containers[0];
+
+    assert_eq!(container.background, Some(Color::from_hex("#111")));
+    assert!(container.overrides.iter().any(|config| {
+        config.condition
+            == OverrideCondition::UiState {
+                key: "side".to_owned(),
+                value: "left".to_owned(),
+            }
+            && config.overrides == vec![OverrideItem::Background(Color::from_hex("#2a5"))]
+    }));
+    assert!(container.overrides.iter().any(|config| {
+        config.overrides == vec![OverrideItem::Color(Color::from_hex("#fff"))]
+    }));
+}

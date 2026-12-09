@@ -62,7 +62,7 @@ arb = [
     "hyperchad_transformer_models/arb",
     "std",
 ]
-logic = []
+logic = ["dep:hyperchad_color"]
 
 serde = [
     "dep:serde",

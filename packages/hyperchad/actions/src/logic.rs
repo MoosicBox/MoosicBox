@@ -1127,6 +1127,14 @@ impl From<IfExpression<Self, Responsive>> for hyperchad_transformer_models::Layo
     }
 }
 
+impl From<IfExpression<Self, Responsive>> for hyperchad_color::Color {
+    /// Converts a responsive conditional expression into the `Color` it
+    /// starts with: its `or_else` value, else transparent.
+    fn from(if_expr: IfExpression<Self, Responsive>) -> Self {
+        if_expr.default.unwrap_or(Self::TRANSPARENT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

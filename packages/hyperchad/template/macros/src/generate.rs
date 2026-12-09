@@ -372,9 +372,8 @@ impl Generator {
         let (classes, id, named_attrs) = split_attrs(element.attrs);
 
         // Handle ID
-        let mut has_explicit_id = false;
+
         if let Some(id) = id {
-            has_explicit_id = true;
             match id {
                 ContainerNameOrMarkup::Name(name) => {
                     let id_str = name.to_string();
@@ -411,7 +410,6 @@ impl Generator {
         let mut filtered_named_attrs = Vec::new();
         for (name, attr_type) in named_attrs {
             if name.to_string() == "id" {
-                has_explicit_id = true;
                 if let AttributeType::Normal { value, .. } = attr_type {
                     let id_tokens = Self::markup_to_string_tokens(value);
                     attr_assignments.push(quote! { str_id: Some(#id_tokens) });
@@ -487,11 +485,6 @@ impl Generator {
 
         // Process container-level attributes
         let processed_attrs = Self::process_attributes(container_attrs)?;
-        if processed_attrs.has_responsive && !has_explicit_id {
-            return Err(
-                "Responsive attributes created with if_responsive(...) require an explicit id=... on the container".to_string(),
-            );
-        }
 
         for assignment in processed_attrs.assignments {
             attr_assignments.push(assignment);
@@ -2767,6 +2760,12 @@ impl Generator {
             "hidden" => Self::responsive_bool_override_statement(value, "Hidden")
                 .into_iter()
                 .collect(),
+            "background" => Self::responsive_color_override_statement(value, "Background")
+                .into_iter()
+                .collect(),
+            "color" => Self::responsive_color_override_statement(value, "Color")
+                .into_iter()
+                .collect(),
             "debug" => Self::responsive_bool_override_statement(value, "Debug")
                 .into_iter()
                 .collect(),
@@ -2839,6 +2838,39 @@ impl Generator {
                                     }),
                                 });
                             }
+                }
+            }
+        })
+    }
+
+    fn responsive_color_override_statement(
+        value: &Markup<NoElement>,
+        override_item: &str,
+    ) -> Option<TokenStream> {
+        let responsive_expr = Self::responsive_expression_tokens(value)?;
+        let override_item_ident = format_ident!("{}", override_item);
+
+        Some(quote! {
+            {
+                let __if_expr = #responsive_expr;
+                if let Some(__responsive_value) = __if_expr.value {
+                    for __condition in hyperchad_transformer::OverrideCondition::from_responsive(__if_expr.condition) {
+                        __container.overrides.push(hyperchad_transformer::ConfigOverride {
+                            condition: __condition,
+                            overrides: vec![hyperchad_transformer::OverrideItem::#override_item_ident(
+                                <hyperchad_color::Color as ::core::convert::From<_>>::from(
+                                    __responsive_value.clone(),
+                                ),
+                            )],
+                            default: __if_expr.default.clone().map(|__default_value| {
+                                hyperchad_transformer::OverrideItem::#override_item_ident(
+                                    <hyperchad_color::Color as ::core::convert::From<_>>::from(
+                                        __default_value,
+                                    ),
+                                )
+                            }),
+                        });
+                    }
                 }
             }
         })
