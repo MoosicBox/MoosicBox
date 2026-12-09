@@ -417,9 +417,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                     }
                 };
                 let has_fragments = matches!(&content, hyperchad_renderer::Content::View(v) if !v.fragments.is_empty());
-                let title = match &content {
-                    hyperchad_renderer::Content::View(view) => view.title.clone(),
-                    _ => None,
+                let title = if let hyperchad_renderer::Content::View(view) = &content {
+                    view.title.clone()
+                } else {
+                    None
                 };
                 let delete_selectors = if let hyperchad_renderer::Content::View(v) = &content {
                     if v.delete_selectors.is_empty() {
