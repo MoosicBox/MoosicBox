@@ -105,7 +105,8 @@ mod tests {
             let day = utc_day(UNIX_EPOCH + Duration::from_secs(secs));
             assert_eq!(file_name(prefix, day), expected, "at {secs}s");
         }
-        let before_epoch = utc_day(UNIX_EPOCH - Duration::from_nanos(1));
+        // Windows counts system time in 100ns steps, so step back by a whole one.
+        let before_epoch = utc_day(UNIX_EPOCH - Duration::from_micros(1));
         assert_eq!(file_name("bmux.log", before_epoch), "bmux.log.1969-12-31");
     }
 
