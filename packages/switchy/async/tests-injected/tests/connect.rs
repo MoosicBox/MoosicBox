@@ -1,6 +1,6 @@
 //! `switchy_connect` on the injected backend: the Noise upgrade and multiplexed session over an
 //! in-memory pipe, and a connector's link over in-memory pipe backends, every task and timer on
-//! the test executor.
+//! the test executor, the dialer telling the acceptor its decisions over the link included.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -22,8 +22,9 @@ use switchy_async::{
 };
 use switchy_async_injected_tests::{TestExecutor, install, selected};
 use switchy_connect::{
-    Backend, Channel, Connector, ConnectorConfig, DialContext, Link, PipeSecurity, RoutePolicy,
-    testing::pipe_pair, upgrade,
+    Backend, Channel, Connector, ConnectorConfig, DecisionOutcome, DialContext, Link, LinkEvent,
+    MeterSettings, PipeSecurity, RouteDecision, RoutePolicy, SwitchReason, testing::pipe_pair,
+    upgrade,
 };
 use switchy_p2p::{
     AddrHint, ConnectError, PeerAddr, PeerId, RouteInfo, RouteKind, SecretKey, TransportLimits,
@@ -233,11 +234,15 @@ impl Backend for PipeBackend {
 }
 
 fn connector(net: &Arc<Net>, host: &str) -> Connector {
+    connector_with(net, host, RoutePolicy::default())
+}
+
+fn connector_with(net: &Arc<Net>, host: &str, policy: RoutePolicy) -> Connector {
     Connector::new(
         ConnectorConfig {
             secret: SecretKey::generate(),
             protocols: vec![PROTOCOL.to_vec()],
-            policy: RoutePolicy::default(),
+            policy,
         },
         vec![PipeBackend::new(net, host) as Arc<dyn Backend>],
     )
@@ -306,4 +311,91 @@ fn a_link_over_pipe_backends_carries_streams_both_ways() {
     };
     // The link measures and keeps its route alive on the executor's timers.
     assert!(executor.counters.timers.load(Ordering::SeqCst) > output);
+}
+
+/// The decisions `link` recorded as its own, or (`peer`) as its peer's.
+fn decisions(link: &Link, peer: bool) -> Vec<RouteDecision> {
+    link.observer()
+        .history()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            LinkEvent::Decided { decision } if !peer => Some(decision),
+            LinkEvent::PeerDecided { decision } if peer => Some(decision),
+            _ => None,
+        })
+        .collect()
+}
+
+fn is_first(decision: &RouteDecision) -> bool {
+    decision.outcome
+        == DecisionOutcome::Switch {
+            reason: SwitchReason::First,
+        }
+}
+
+/// The dialer's decisions reach the acceptor (its decision frames, the link's newer wire), on a
+/// link whose policy samples fast and tunes the throttle meter, every task and timer on the test
+/// executor.
+#[test]
+fn the_acceptor_hears_the_dialers_decisions_with_a_tuned_meter() {
+    let Some((output, executor)) = run(async {
+        let ticks = install().counters.timers.load(Ordering::SeqCst);
+        let policy = RoutePolicy {
+            interval: Duration::from_millis(100),
+            meter: MeterSettings {
+                plateau_intervals: 3,
+                plateau_span: 2,
+                throttle_hold: Duration::from_secs(5),
+                ..MeterSettings::default()
+            },
+            ..RoutePolicy::default()
+        };
+        let net = Arc::new(Net::default());
+        let a = connector_with(&net, "a", policy.clone());
+        let b = connector_with(&net, "b", policy);
+        let link = timeout(WITHIN, a.connect(&b.addr(), PROTOCOL))
+            .await
+            .expect("connect in time")
+            .expect("connect");
+        let accepted = timeout(WITHIN, b.accept())
+            .await
+            .expect("accept in time")
+            .expect("a link");
+        round_trip(&link, &accepted, &pattern(64 * 1024)).await;
+        round_trip(&accepted, &link, b"back").await;
+
+        timeout(WITHIN, async {
+            while !decisions(&accepted, true).iter().any(is_first)
+                || accepted.report().peer_decision.is_none()
+            {
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the dialer's decisions reach the acceptor in time");
+
+        let ours = decisions(&link, false);
+        let theirs = decisions(&accepted, true);
+        let first = |decisions: &[RouteDecision]| {
+            decisions
+                .iter()
+                .find(|decision| is_first(decision))
+                .map(|decision| (decision.chosen, decision.candidates.len()))
+        };
+        let firsts = (first(&ours), first(&theirs));
+
+        link.close(0, b"done");
+        let _ = timeout(WITHIN, accepted.closed())
+            .await
+            .expect("the peer sees the close in time");
+        a.close().await;
+        b.close().await;
+        (firsts, ticks)
+    }) else {
+        return;
+    };
+    let ((ours, theirs), ticks) = output;
+    assert!(ours.is_some(), "the dialer decided its first route");
+    assert_eq!(theirs, ours);
+    assert!(executor.counters.timers.load(Ordering::SeqCst) > ticks);
 }
