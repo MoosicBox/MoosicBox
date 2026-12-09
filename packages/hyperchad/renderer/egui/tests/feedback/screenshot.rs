@@ -148,15 +148,13 @@ fn aliases(first: &Path, second: &Path) -> bool {
         }
         normalized
     }
-    if resolved(first) == resolved(second) {
-        return true;
-    }
+    let same_path = resolved(first) == resolved(second);
     #[cfg(unix)]
-    if let (Ok(first), Ok(second)) = (fs::metadata(first), fs::metadata(second)) {
+    if !same_path && let (Ok(first), Ok(second)) = (fs::metadata(first), fs::metadata(second)) {
         use std::os::unix::fs::MetadataExt;
         return first.dev() == second.dev() && first.ino() == second.ino();
     }
-    false
+    same_path
 }
 
 #[cfg(test)]
