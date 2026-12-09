@@ -46,7 +46,10 @@ use formatting::TimeFormat;
 use hyperchad::{
     actions::{ActionType, Key},
     template::{Containers, IntoActionEffect, container, if_responsive, if_ui_state},
-    transformer::models::{ImageLoading, LayoutDirection, LayoutOverflow, SourceSet},
+    transformer::{
+        Flex, Number,
+        models::{ImageLoading, LayoutDirection, LayoutOverflow, SourceSet},
+    },
 };
 use moosicbox_media_models::{ApiMediaItem, Playable as _};
 use moosicbox_music_models::{API_SOURCES, ApiSource, TrackApiSource, id::Id};
@@ -739,15 +742,16 @@ fn navigation(state: &State, rail: bool) -> Containers {
                 (link(video_library::LIBRARY_VIDEOS_URL, "Videos", public_img!("video-white.svg")))
                 (link("/liked-items", "Liked Tracks", public_img!("heart-white.svg")))
             }
-            // Updated in place by id, so only in the sidebar
-            @if rail {
-                (label(container! {
-                    div padding-x=10 margin-top=10 {
+            (label(container! {
+                div padding-x=10 margin-top=10 {
+                    @if rail {
                         (connection_indicator(&state.connection_status))
+                    } @else {
+                        (connection_indicator_in(DRAWER_CONNECTION_INDICATOR_ID, &state.connection_status))
                     }
-                    (youtube_reconnect_banner(state))
-                }))
-            }
+                }
+                (youtube_reconnect_banner(state, rail))
+            }))
         }
     }
 }
@@ -918,15 +922,12 @@ pub(crate) fn status_dot(color: &str) -> Containers {
 /// when it has one (`GET`).
 pub const BUILT_IN_SERVER_ROUTE: &str = "/connection/built-in";
 
-/// DOM element ID for the offer to use the built-in server.
-pub const USE_BUILT_IN_SERVER_ID: &str = "use-built-in-server";
-
 /// Renders a button that switches to the server built into the app, when
 /// it's `available`, or nothing.
 #[must_use]
 pub fn use_built_in_server(available: bool) -> Containers {
     container! {
-        div id=(USE_BUILT_IN_SERVER_ID) {
+        div {
             @if available {
                 button hx-post=(BUILT_IN_SERVER_ROUTE) color=#8af { "Use built-in server" }
             }
@@ -935,11 +936,12 @@ pub fn use_built_in_server(available: bool) -> Containers {
 }
 
 /// Asks the app whether it has a built-in server to offer instead of one
-/// it can't reach, and replaces itself with [`use_built_in_server`].
+/// it can't reach, and replaces itself with [`use_built_in_server`]. It has
+/// no id, as the sidebar and the drawer each show one.
 #[must_use]
 pub fn use_built_in_server_loader() -> Containers {
     container! {
-        div id=(USE_BUILT_IN_SERVER_ID) hx-get=(BUILT_IN_SERVER_ROUTE) hx-trigger="load" {}
+        div hx-get=(BUILT_IN_SERVER_ROUTE) hx-trigger="load" {}
     }
 }
 
@@ -948,12 +950,35 @@ pub fn use_built_in_server_loader() -> Containers {
 /// server when the app has one.
 #[must_use]
 pub fn connection_indicator(status: &moosicbox_app_models::ConnectionStatus) -> Containers {
+    connection_indicator_in(CONNECTION_INDICATOR_ID, status)
+}
+
+/// DOM element ID for the navigation drawer's connection status.
+pub const DRAWER_CONNECTION_INDICATOR_ID: &str = "drawer-connection-indicator";
+
+/// Renders the connection's status in both the sidebar and the navigation
+/// drawer, each updated in place by its id.
+#[must_use]
+pub fn connection_indicators(status: &moosicbox_app_models::ConnectionStatus) -> Containers {
+    let mut indicators = connection_indicator(status);
+    indicators.extend(connection_indicator_in(
+        DRAWER_CONNECTION_INDICATOR_ID,
+        status,
+    ));
+    indicators
+}
+
+/// Renders the connection's status (see [`connection_indicator`]) as `id`.
+fn connection_indicator_in(
+    id: &str,
+    status: &moosicbox_app_models::ConnectionStatus,
+) -> Containers {
     use moosicbox_app_models::ConnectionStatus;
 
     let (color, label) = connection_status_style(status);
 
     container! {
-        div id=(CONNECTION_INDICATOR_ID) direction=row gap=8 align-items=center color=#aaa {
+        div id=(id) direction=row gap=8 align-items=center color=#aaa {
             (status_dot(color))
             (label)
             @if matches!(status, ConnectionStatus::Failed { .. }) {
@@ -977,7 +1002,8 @@ pub fn player(state: &State) -> Containers {
             (seek_bar())
             div height=(PLAYER_ROW_HEIGHT) direction=row {
                 // Shrinks, cutting off a long title, rather than push the
-                // controls off a narrow screen
+                // controls off a narrow screen, where it takes the room the
+                // fewer controls there leave
                 div flex=1 min-width=0 overflow-x=hidden direction=row align-items=center {
                     (player_current_item_from_state(state, CURRENT_ALBUM_SIZE))
                     // No room for it in a phone's player bar
@@ -985,21 +1011,33 @@ pub fn player(state: &State) -> Containers {
                         (signal_path::signal_path_dot_slot(is_playing(state)))
                     }
                 }
-                div flex=2 align-items=center justify-content=center {
+                div
+                    flex=(if_responsive(NARROW).then::<Flex>(Flex::initial()).or_else(2))
+                    align-items=center
+                    justify-content=center
+                {
                     @let progress_size = 20;
-                    (transport_controls(state))
-                    div height=(progress_size) margin-top=10 {
+                    (transport(state, true))
+                    // The now playing page shows it on a phone
+                    div
+                        height=(progress_size)
+                        margin-top=10
+                        hidden=(if_responsive(NARROW).then::<bool>(true))
+                    {
                         (player_current_progress_from_state(state))
                     }
                 }
                 div
-                    flex=1
+                    flex=(if_responsive(NARROW).then::<Flex>(Flex::initial()).or_else(1))
                     direction=row
                     justify-content=end
                     align-items=center
                     padding-right=(if_responsive(NARROW).then::<i32>(8).or_else(20))
                 {
-                    (volume(state, FOOTER_ICON_SIZE))
+                    // A phone's own buttons set its volume
+                    div hidden=(if_responsive(NARROW).then::<bool>(true)) {
+                        (volume(state, FOOTER_ICON_SIZE))
+                    }
                     button
                         direction=row
                         align-items=center
@@ -1018,8 +1056,13 @@ pub fn player(state: &State) -> Containers {
                             div id=(PLAYING_ON_ID) hx-get="/playing-on" hx-trigger="load" {}
                         }
                     }
-                    (playback_quality_button())
+                    // On a phone, the now playing page and the queue have
+                    // room for these
+                    div direction=row hidden=(if_responsive(NARROW).then::<bool>(true)) {
+                        (playback_quality_button())
+                    }
                     button
+                        hidden=(if_responsive(NARROW).then::<bool>(true))
                         id=(PLAYBACK_SESSIONS_BUTTON_ID)
                         width=(FOOTER_ICON_SIZE)
                         height=(FOOTER_ICON_SIZE)
@@ -1107,6 +1150,26 @@ const TRANSPORT_BUTTON_SIZE: u16 = 40;
 /// space bar plays and pauses wherever they're shown.
 #[must_use]
 pub fn transport_controls(state: &State) -> Containers {
+    transport(state, false)
+}
+
+/// Renders the transport buttons; in the player bar (`compact`), a narrow
+/// screen has room for play/pause and next alone, and the now playing page
+/// has the rest.
+fn transport(state: &State, compact: bool) -> Containers {
+    let shuffle = shuffle_button(state.player.playback.as_ref().is_some_and(|x| x.shuffle));
+    let previous = transport_button(
+        public_img!("previous-button-white.svg"),
+        Action::PreviousTrack,
+    );
+    let repeat = repeat_button(state.player.playback.as_ref().map_or_default(|x| x.repeat));
+    let wide_only = |button: Containers| -> Containers {
+        if compact {
+            container! { div direction=row hidden=(if_responsive(NARROW).then::<bool>(true)) { (button) } }
+        } else {
+            button
+        }
+    };
     container! {
         div
             height=(TRANSPORT_BUTTON_SIZE)
@@ -1118,11 +1181,11 @@ pub fn transport_controls(state: &State) -> Containers {
                 }
             }
         {
-            (shuffle_button(state.player.playback.as_ref().is_some_and(|x| x.shuffle)))
-            (transport_button(public_img!("previous-button-white.svg"), Action::PreviousTrack))
+            (wide_only(shuffle))
+            (wide_only(previous))
             (player_play_button_from_state(state))
             (transport_button(public_img!("next-button-white.svg"), Action::NextTrack))
-            (repeat_button(state.player.playback.as_ref().map_or_default(|x| x.repeat)))
+            (wide_only(repeat))
         }
     }
 }
@@ -1396,7 +1459,7 @@ fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers
     container! {
         div
             #player-current-playing
-            width=(PLAYING_WIDTH)
+            width=(if_responsive(NARROW).then::<Number>(Number::IntegerPercent(100)).or_else(i32::from(PLAYING_WIDTH)))
             direction=row
             align-items=center
             overflow-x=hidden
@@ -1420,7 +1483,10 @@ fn player_current_item(host: &str, item: &ApiMediaItem, size: u16) -> Containers
                 div color=(MUTED_TEXT) font-size=13 {
                     (one_line(&media::inline_link(item.subtitle().unwrap_or_default(), subtitle_url.as_deref())))
                     @if let Some((name, url)) = media::playing_from(item) {
-                        (one_line(&container! { "Playing from: " anchor href=(url) { (name) } }))
+                        // Two lines are all a phone's player bar has room for
+                        div hidden=(if_responsive(NARROW).then::<bool>(true)) {
+                            (one_line(&container! { "Playing from: " anchor href=(url) { (name) } }))
+                        }
                     }
                 }
             }
@@ -2258,13 +2324,17 @@ pub fn tab_link(href: &str, label: &str, active: bool) -> Containers {
 /// Renders the banner asking to sign in to `YouTube` again when `state` says
 /// its sign-in stopped working.
 #[cfg(feature = "youtube")]
-fn youtube_reconnect_banner(state: &State) -> Containers {
-    youtube::youtube_reconnect_banner(state.youtube_reconnect)
+fn youtube_reconnect_banner(state: &State, sidebar: bool) -> Containers {
+    if sidebar {
+        youtube::youtube_reconnect_banner(state.youtube_reconnect)
+    } else {
+        youtube::drawer_youtube_reconnect_banner(state.youtube_reconnect)
+    }
 }
 
 /// No banner without `YouTube`.
 #[cfg(not(feature = "youtube"))]
-const fn youtube_reconnect_banner(_state: &State) -> Containers {
+const fn youtube_reconnect_banner(_state: &State, _sidebar: bool) -> Containers {
     vec![]
 }
 
@@ -2884,7 +2954,7 @@ mod tests {
     /// long title can't push the controls out of the window.
     #[test]
     fn whats_playing_keeps_its_room_and_no_more() {
-        let html = markup(&player_current_item(
+        let item = player_current_item(
             "http://host",
             &moosicbox_video_models::api::ApiVideo {
                 title: "A video whose title goes on and on and on, as YouTube titles do".into(),
@@ -2892,11 +2962,10 @@ mod tests {
             }
             .into(),
             CURRENT_ALBUM_SIZE,
-        ));
-        assert!(
-            html.contains(&format!("sx-width=\"{PLAYING_WIDTH}\"")),
-            "{html}"
         );
+        // On a phone it takes the room the fewer controls there leave
+        assert_eq!(item[0].width, Some(Number::Integer(i64::from(PLAYING_WIDTH))));
+        let html = markup(&item);
         assert!(html.contains("sx-overflow-x=\"hidden\""), "{html}");
         assert!(html.contains("A video whose title goes on"), "{html}");
         // Each line (its title and its channel's) is cut short with an

@@ -90,9 +90,10 @@ div [0 0 1000x600]
                     anchor href=/artists?artistId=1&source=Library [80 544 83x15]
                       text [80 544 83x15] "Aurora Fixture"
                   div [80 559 141x15]
-                    text [80 559 79x15] "Playing from:"
-                    anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [159 559 62x15]
-                      text [159 559 62x15] "Sine Waves Vol. 1"
+                    div [80 559 141x15]
+                      text [80 559 79x15] "Playing from:"
+                      anchor href=/albums?albumId=1&source=Library&versionSource=LOCAL&sampleRate=22050&bitDepth=16 [159 559 62x15]
+                        text [159 559 62x15] "Sine Waves Vol. 1"
             div [221 542 24x16]
               div [221 542 24x16]
                 div hidden
@@ -100,31 +101,36 @@ div [0 0 1000x600]
                   div#signal-path-dot [229 542 16x16]
           div [245 510 490x80]
             div [375 515 230x40]
-              button#shuffle-button [380 515 30x30]
-                image [386 521 18x18]
-              button [420 515 40x40]
-                image [431 526 18x18]
+              div [375 515 40x40]
+                button#shuffle-button [380 515 30x30]
+                  image [386 521 18x18]
+              div [415 515 50x40]
+                button [420 515 40x40]
+                  image [431 526 18x18]
               button#player-play-button [470 515 40x40]
                 image [482 527 16x16]
               button [520 515 40x40]
                 image [531 526 18x18]
-              button#repeat-button [570 515 30x30]
-                image [576 521 18x18]
+              div [565 515 40x40]
+                button#repeat-button [570 515 30x30]
+                  image [576 521 18x18]
             div [457 565 66x20]
               div#player-current-progress [457 565 66x16]
                 text [457 565 27x16] "0:01"
                 text [484 565 11x16] "/"
                 text [496 565 27x16] "0:03"
           div [735 510 265x80]
-            div#volume-slider-container [810 538 25x25]
-              button#mute-button [810 538 25x25]
-                image [810 538 25x25]
-              div#volume-slider hidden
+            div [810 538 25x25]
+              div#volume-slider-container [810 538 25x25]
+                button#mute-button [810 538 25x25]
+                  image [810 538 25x25]
+                div#volume-slider hidden
             button [845 538 30x25]
               image [845 538 25x25]
               div hidden
-            button [885 538 25x25]
-              image [885 538 25x25]
+            div [875 538 35x25]
+              button [885 538 25x25]
+                image [885 538 25x25]
             button#playback-sessions-button [920 538 25x25]
               image [920 538 25x25]
             button#play-queue-button [955 538 25x25]

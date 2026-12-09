@@ -105,13 +105,37 @@ pub const YOUTUBE_RECONNECT_BANNER_ID: &str = "youtube-reconnect-banner";
 /// shows it without covering the page.
 #[must_use]
 pub fn youtube_reconnect_banner(reason: Option<ReconnectReason>) -> Containers {
+    youtube_reconnect_banner_in(YOUTUBE_RECONNECT_BANNER_ID, reason)
+}
+
+/// DOM element ID for the navigation drawer's banner asking to sign in to
+/// `YouTube` again.
+pub const DRAWER_YOUTUBE_RECONNECT_BANNER_ID: &str = "drawer-youtube-reconnect-banner";
+
+/// Renders the banner of [`youtube_reconnect_banner`] for the navigation
+/// drawer, which narrow screens show in place of the sidebar.
+#[must_use]
+pub fn drawer_youtube_reconnect_banner(reason: Option<ReconnectReason>) -> Containers {
+    youtube_reconnect_banner_in(DRAWER_YOUTUBE_RECONNECT_BANNER_ID, reason)
+}
+
+/// Renders the banner in both the sidebar and the navigation drawer, each
+/// updated in place by its id.
+#[must_use]
+pub fn youtube_reconnect_banners(reason: Option<ReconnectReason>) -> Containers {
+    let mut banners = youtube_reconnect_banner(reason);
+    banners.extend(drawer_youtube_reconnect_banner(reason));
+    banners
+}
+
+fn youtube_reconnect_banner_in(id: &str, reason: Option<ReconnectReason>) -> Containers {
     let Some(reason) = reason else {
         // Hidden, it takes no room in the sidebar
-        return container! { div id=(YOUTUBE_RECONNECT_BANNER_ID) hidden=(true) {} };
+        return container! { div id=(id) hidden=(true) {} };
     };
 
     container! {
-        div id=(YOUTUBE_RECONNECT_BANNER_ID) {
+        div id=(id) {
             div gap=4 padding=10 border-radius=8 background=#2a2010 border="1, #c84" {
                 div color=#fc6 font-weight=bold { "YouTube needs you to sign in again" }
                 div color=#ddd { (reason.message()) }

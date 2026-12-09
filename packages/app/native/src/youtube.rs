@@ -75,7 +75,7 @@ async fn show_health(health: AuthHealth) {
         return;
     };
     let view = View::builder()
-        .with_fragments(ui::youtube_reconnect_banner(reconnect_reason()))
+        .with_fragments(ui::youtube_reconnect_banners(reconnect_reason()))
         .build();
     if let Err(e) = renderer.render(view).await {
         log::error!("youtube: failed to render the reconnect banner: {e:?}");
@@ -224,7 +224,7 @@ pub async fn settings_extras(
 /// the banner.
 async fn markup(outcome: &Outcome) -> Result<hyperchad::template::Containers, RouteError> {
     let mut markup = section_markup(outcome).await?;
-    markup.extend(ui::youtube_reconnect_banner(reconnect_reason()));
+    markup.extend(ui::youtube_reconnect_banners(reconnect_reason()));
     Ok(markup)
 }
 

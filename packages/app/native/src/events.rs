@@ -412,7 +412,7 @@ pub async fn connection_status_updated(status: moosicbox_app_models::ConnectionS
     // The status shows, and the profile prompt shows or goes away, wherever
     // they're on the page
     let view = View::builder()
-        .with_fragments(moosicbox_app_native_ui::connection_indicator(&status))
+        .with_fragments(moosicbox_app_native_ui::connection_indicators(&status))
         .with_fragments(moosicbox_app_native_ui::home_status(
             &status,
             connections.active.map(|active| active.name.as_str()),
