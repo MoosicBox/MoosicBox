@@ -25,12 +25,16 @@ fn decoded_frames(bytes: Vec<u8>, extension: &str) -> usize {
 
 #[test]
 fn a_file_cut_short_decodes_what_it_has_and_ends() {
-    for (name, extension) in [
+    let mut files = vec![
         ("sine_s16_44100_stereo.flac", "flac"),
         ("sine_44100_stereo_cbr320.mp3", "mp3"),
         ("chirp_s16_44100_stereo.wav", "wav"),
-        ("sine_48000_stereo.opus", "opus"),
-    ] {
+    ];
+    // Symphonia decodes the others; Opus needs the crate's own decoder.
+    if cfg!(feature = "opus") {
+        files.push(("sine_48000_stereo.opus", "opus"));
+    }
+    for (name, extension) in files {
         let bytes = std::fs::read(format!(
             "{}/../audio_pipeline/test_fixtures/{name}",
             env!("CARGO_MANIFEST_DIR")
