@@ -17,7 +17,30 @@ use hyperchad::{
 use moosicbox_app_native_ui::{albums, state::State};
 use moosicbox_music_models::{AlbumSort, api::ApiAlbum};
 use moosicbox_paging::Page;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// `root` as the renderer lays it out in `viewport`: with the app's
+/// breakpoints applied, at the renderer's 8 by 16 CSS pixels per cell. A
+/// terminal 87 cells wide or narrower is a narrow screen.
+fn responsive(root: &Container, viewport: Size) -> Container {
+    let triggers = moosicbox_app_native::responsive_triggers()
+        .into_iter()
+        .map(|(name, trigger)| (name.to_owned(), trigger))
+        .collect();
+    let mut root = root.clone();
+    root.resolve_overrides(&hyperchad::transformer::OverrideEnv {
+        triggers: &triggers,
+        width: f32::from(viewport.width) * 8.0,
+        height: f32::from(viewport.height) * 16.0,
+        ui_state: &BTreeMap::new(),
+    });
+    root
+}
+
+/// Whether the app shows its narrow layout in `viewport`.
+fn is_narrow(viewport: Size) -> bool {
+    u32::from(viewport.width) * 8 <= u32::from(moosicbox_app_native_ui::NARROW_MAX_WIDTH)
+}
 
 fn key_for(root: &Container, predicate: impl Fn(&Container) -> bool) -> String {
     fn visit(
@@ -497,7 +520,8 @@ fn actual_populated_albums_scroll_reuses_committed_geometry() {
 
 #[test]
 fn actual_albums_shell_is_stable_at_common_terminal_sizes() {
-    for (width, height, columns) in [(80, 24, 1), (120, 40, 3), (140, 60, 3)] {
+    // At 80 columns the narrow layout gives the albums the whole width
+    for (width, height, columns) in [(80, 24, 2), (120, 40, 3), (140, 60, 3)] {
         assert_album_shell(width, height, columns);
     }
 }
@@ -539,7 +563,14 @@ fn actual_album_details_keep_artwork_beside_metadata_and_tracks_below() {
         &albums::album_page_immediate("0", None, None, None, None),
     )
     .into();
-    let target = key_for(&loading, |node| node.route.is_some());
+    // The details loader, not the sidebar's own loaders
+    let target = key_for(&loading, |node| {
+        matches!(
+            &node.route,
+            Some(hyperchad::transformer::models::Route::Get { route, .. })
+                if route.starts_with("/albums?")
+        )
+    });
     let loading_root = loading.clone();
     let mut view_state = ViewState::from_root(loading).unwrap();
     // Same fragment swap as GET /albums?albumId=0&full=true after the
@@ -563,11 +594,16 @@ fn actual_album_details_keep_artwork_beside_metadata_and_tracks_below() {
             viewport: Size::new(width, height),
             ..Default::default()
         };
-        let tree = layout(root, &opts, &controls.measurer(root)).unwrap();
+        let tree = layout(
+            &responsive(root, opts.viewport),
+            &opts,
+            &controls.measurer(root),
+        )
+        .unwrap();
         let mut loading_controls = Controls::new();
         loading_controls.reconcile(&loading_root);
         let before = layout(
-            &loading_root,
+            &responsive(&loading_root, opts.viewport),
             &opts,
             &loading_controls.measurer(&loading_root),
         )
@@ -575,9 +611,10 @@ fn actual_album_details_keep_artwork_beside_metadata_and_tracks_below() {
         for element in [Element::Aside, Element::Main, Element::Footer] {
             let before_key = key_for(&loading_root, |node| node.element == element);
             let after_key = key_for(root, |node| node.element == element);
+            // Hidden (as the sidebar is on a narrow screen) in both, or the same
             assert_eq!(
-                before.get(&before_key).unwrap().bounds,
-                tree.get(&after_key).unwrap().bounds
+                before.get(&before_key).map(|node| node.bounds),
+                tree.get(&after_key).map(|node| node.bounds)
             );
         }
         let cover = tree.get(&cover_key).unwrap();
@@ -1032,10 +1069,11 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
     let sidebar_key = key_for(&root, |node| matches!(node.element, Element::Aside));
     let main_key = key_for(&root, |node| matches!(node.element, Element::Main));
     let footer_key = key_for(&root, |node| matches!(node.element, Element::Footer));
-    let playlist_key = key_for(
-        &root,
-        |node| matches!(&node.element, Element::Image { source: Some(source), .. } if source.ends_with("playlist-white.svg")),
-    );
+    // The player bar's play queue button (the sidebar's Playlists link has
+    // the same icon)
+    let playlist_key = key_for(&root, |node| {
+        node.str_id.as_deref() == Some(moosicbox_app_native_ui::PLAY_QUEUE_BUTTON_ID)
+    });
     let mut controls = Controls::new();
     controls.reconcile(&root);
     let opts = LayoutOptions {
@@ -1045,13 +1083,23 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
     let search_key = key_for(&root, |node| {
         node.str_id.as_deref() == Some("search-button")
     });
-    let search_tree = layout(&root, &opts, &controls.measurer(&root)).unwrap();
+    let search_tree = layout(
+        &responsive(&root, opts.viewport),
+        &opts,
+        &controls.measurer(&root),
+    )
+    .unwrap();
     let search = search_tree.get(&search_key).unwrap().bounds;
     assert!(
         search.right() <= i64::from(width),
         "search button must fit viewport: {search:?}"
     );
-    let skeleton = layout(&root, &opts, &controls.measurer(&root)).unwrap();
+    let skeleton = layout(
+        &responsive(&root, opts.viewport),
+        &opts,
+        &controls.measurer(&root),
+    )
+    .unwrap();
 
     // Exercise the exact dynamic response boundary. In particular, do NOT
     // assign album_display cards directly to grid.children: doing so bypasses
@@ -1101,10 +1149,11 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
             base.measure(node, constraints)
         }
     };
+    let root = &responsive(root, opts.viewport);
     let before = layout(root, &opts, &base).unwrap();
     let after = layout(root, &opts, &decoded).unwrap();
     for tree in [&skeleton, &before, &after] {
-        let sidebar = tree.get(&sidebar_key).unwrap();
+        let sidebar = tree.get(&sidebar_key);
         let main = tree.get(&main_key).unwrap();
         let footer = tree.get(&footer_key).unwrap();
         let playlist = tree.get(&playlist_key).unwrap();
@@ -1114,21 +1163,32 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
         assert!(playlist.bounds.right() <= footer.bounds.right());
         assert!(playlist.bounds.y >= footer.bounds.y);
         assert!(playlist.bounds.bottom() <= footer.bounds.bottom());
-        assert_eq!(sidebar.bounds.x, 0);
-        assert_eq!(sidebar.bounds.width, 30);
-        assert_eq!(main.bounds.x, 30);
-        assert_eq!(main.bounds.width, u64::from(width) - 30);
+        if is_narrow(opts.viewport) {
+            // The sidebar gives way to the narrow header's menu
+            assert!(sidebar.is_none());
+            assert_eq!(main.bounds.x, 0);
+            assert_eq!(main.bounds.width, u64::from(width));
+        } else {
+            // 260px
+            let sidebar = sidebar.unwrap();
+            assert_eq!(sidebar.bounds.x, 0);
+            assert_eq!(sidebar.bounds.width, 33);
+            assert_eq!(main.bounds.x, 33);
+            assert_eq!(main.bounds.width, u64::from(width) - 33);
+            assert_eq!(sidebar.bounds.height, main.bounds.height);
+        }
         assert_eq!(main.bounds.bottom(), footer.bounds.y);
-        assert_eq!(sidebar.bounds.height, main.bounds.height);
         assert_eq!(footer.bounds.right(), i64::from(width));
         assert!(footer.bounds.bottom() <= i64::from(height));
         assert_eq!(
             tree.get("albums").unwrap().content_bounds.width,
-            u64::from(width) - 38
+            main.bounds.width - 8
         );
         eprintln!(
             "{width}x{height}: sidebar={:?} main={:?} footer={:?}",
-            sidebar.bounds, main.bounds, footer.bounds
+            sidebar.map(|sidebar| sidebar.bounds),
+            main.bounds,
+            footer.bounds
         );
     }
     for tree in [&before, &after] {
@@ -1185,14 +1245,11 @@ fn assert_album_shell(width: u16, height: u16, columns: usize) {
     let scrolled = layout(root, &scrolled_opts, &decoded).unwrap();
     assert_eq!(scrolled.get(&main_key).unwrap().scroll_offset.y, 2);
     for key in [&sidebar_key, &main_key, &footer_key] {
-        assert_eq!(
-            before.get(key).unwrap().bounds,
-            after.get(key).unwrap().bounds
-        );
-        assert_eq!(
-            after.get(key).unwrap().bounds,
-            scrolled.get(key).unwrap().bounds
-        );
+        let bounds = |tree: &hyperchad::renderer_bmux::layout::LayoutTree| {
+            tree.get(key).map(|node| node.bounds)
+        };
+        assert_eq!(bounds(&before), bounds(&after));
+        assert_eq!(bounds(&after), bounds(&scrolled));
     }
     assert_eq!(
         scrolled.get("albums").unwrap().bounds.y,

@@ -91,22 +91,24 @@ fn assert_opaque(program: &mut BmuxProgram) {
         &program.controls.measurer(program.state.root()),
     )
     .unwrap();
-    let aside = tree
-        .nodes
-        .iter()
-        .find(|node| {
-            let mut source = program.state.root();
-            for index in &node.path {
-                source = &source.children[*index];
-            }
-            matches!(source.element, Element::Aside)
-        })
-        .unwrap();
+    let find = |element: Element| {
+        tree.nodes
+            .iter()
+            .find(|node| {
+                let mut source = program.state.root();
+                for index in &node.path {
+                    source = &source.children[*index];
+                }
+                source.element == element
+            })
+            .unwrap()
+    };
+    let aside = find(Element::Aside);
+    let footer = find(Element::Footer);
     assert_eq!(aside.bounds.y, 0);
-    assert_eq!(
-        aside.bounds.height,
-        u64::from(options.viewport.height.saturating_sub(9))
-    );
+    // Down to the player bar along the bottom
+    assert_eq!(footer.bounds.bottom(), i64::from(options.viewport.height));
+    assert_eq!(aside.bounds.bottom(), footer.bounds.y);
     assert!(aside.bounds.height > 10);
     let mut buffer = bmux_tui::buffer::Buffer::empty(bmux_tui::geometry::Rect::new(0, 0, 80, 24));
     let mut frame = bmux_tui::frame::Frame::new(&mut buffer);

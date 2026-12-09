@@ -128,9 +128,18 @@ fn text(view: &View) -> String {
     .unwrap()
     .nodes
     .iter()
-    .flat_map(|node| &node.text)
-    .map(|fragment| fragment.text.as_str())
-    .collect()
+    .fold(String::new(), |mut text, node| {
+        let mut row = None;
+        for fragment in &node.text {
+            // Text wrapped onto another row was separated by a space
+            if row.is_some_and(|row| row != fragment.bounds.y) {
+                text.push(' ');
+            }
+            row = Some(fragment.bounds.y);
+            text.push_str(&fragment.text);
+        }
+        text
+    })
 }
 
 fn has_text(node: &hyperchad::transformer::Container, expected: &str) -> bool {
@@ -222,9 +231,14 @@ fn production_settings_exact_mouse_targets_activate() {
         renderer::{BmuxConfig, BmuxRenderer},
     };
 
+    // Narrow enough for the settings column (at most 560px wide) to reach
+    // under the fixed search button in the top right corner.
+    const WIDTH: u16 = 110;
+    const HEIGHT: u16 = 60;
+
     fn commit(surface: &mut EmbeddedSurface) -> Buffer {
-        let ticket = surface.prepare(Size::new(140, 60)).unwrap();
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 140, 60));
+        let ticket = surface.prepare(Size::new(WIDTH, HEIGHT)).unwrap();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
         let mut frame = Frame::new(&mut buffer);
         surface
             .paint(ticket, &mut PaintCx::new(&mut frame))
@@ -247,7 +261,7 @@ fn production_settings_exact_mouse_targets_activate() {
     let tree = layout(
         &root,
         &LayoutOptions {
-            viewport: Size::new(140, 60),
+            viewport: Size::new(WIDTH, HEIGHT),
             ..LayoutOptions::default()
         },
         &controls.measurer(&root),
@@ -258,6 +272,10 @@ fn production_settings_exact_mouse_targets_activate() {
         path: &mut Vec<usize>,
         found: &mut Vec<(String, String)>,
     ) {
+        // The narrow screens' drawer has its own (hidden) gear
+        if node.str_id.as_deref() == Some(moosicbox_app_native_ui::NAVIGATION_DRAWER_ID) {
+            return;
+        }
         let key = hyperchad::renderer_bmux::layout::node_key(node, path);
         if matches!(&node.element, hyperchad::transformer::Element::Anchor { href: Some(href), .. } if href == "/settings")
         {
@@ -380,7 +398,7 @@ fn production_settings_exact_mouse_targets_activate() {
     let connected_tree = layout(
         &connected,
         &LayoutOptions {
-            viewport: Size::new(140, 60),
+            viewport: Size::new(WIDTH, HEIGHT),
             ..LayoutOptions::default()
         },
         &connected_controls.measurer(&connected),
@@ -476,7 +494,7 @@ fn production_settings_exact_mouse_targets_activate() {
             .collect()
     };
     connected_controls.prepare(&connected_tree);
-    let mut standalone = Buffer::empty(Rect::new(0, 0, 140, 60));
+    let mut standalone = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
     {
         let mut frame = Frame::new(&mut standalone);
         for node in &connected_tree.nodes {
@@ -665,7 +683,7 @@ fn actual_home_settings_connection_forms_and_registered_icons() {
             }
         }
         assert!(
-            has_text(surface.program.state.root(), "API URL:"),
+            has_text(surface.program.state.root(), "API URL"),
             "successful response lost API URL canonical label"
         );
         assert!(

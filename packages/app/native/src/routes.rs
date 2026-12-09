@@ -3077,7 +3077,14 @@ mod tests {
         };
         view.fragments
             .iter()
-            .map(|fragment| fragment.container.to_string())
+            // Plain markup: `Display` pretty-prints and highlights it when
+            // the `format` or `syntax-highlighting` features are on.
+            .map(|fragment| {
+                fragment
+                    .container
+                    .display_to_string_default(false, false)
+                    .unwrap()
+            })
             .collect()
     }
 

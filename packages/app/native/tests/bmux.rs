@@ -20,17 +20,20 @@ fn home_route_and_immediate_visualization_work_before_first_frame() {
     ));
     let mut root = view.primary.as_ref().unwrap().clone();
     let tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
-    let visible_text: String = tree
-        .nodes
-        .iter()
-        .filter(|node| node.visible)
-        .flat_map(|node| {
-            node.text.iter().filter(|fragment| {
-                fragment.visible && fragment.bounds.intersection(node.text_clip).width > 0
-            })
-        })
-        .map(|fragment| fragment.text.as_str())
-        .collect();
+    let mut visible_text = String::new();
+    for node in tree.nodes.iter().filter(|node| node.visible) {
+        let mut row = None;
+        for fragment in node.text.iter().filter(|fragment| {
+            fragment.visible && fragment.bounds.intersection(node.text_clip).width > 0
+        }) {
+            // Text wrapped onto another row was separated by a space
+            if row.is_some_and(|row| row != fragment.bounds.y) {
+                visible_text.push(' ');
+            }
+            row = Some(fragment.bounds.y);
+            visible_text.push_str(&fragment.text);
+        }
+    }
     assert!(visible_text.contains("Configure a server connection in Settings"));
 
     // Inspect the actual semantic effect, not aggregate command counts: the
