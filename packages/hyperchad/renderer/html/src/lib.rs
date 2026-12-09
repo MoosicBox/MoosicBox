@@ -184,6 +184,16 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
             f.write_all(b"\"")?;
         }
 
+        // What showing a hidden element restores: its style says only
+        // `display:none`, which hides the flex or grid layout it has when shown
+        if container.hidden == Some(true) {
+            if crate::html::is_grid_container(container) {
+                f.write_all(b" data-hc-display=\"grid\"")?;
+            } else if container.is_flex_container() {
+                f.write_all(b" data-hc-display=\"flex\"")?;
+            }
+        }
+
         element_style_to_html(f, container, is_flex_child)?;
         element_classes_to_html(f, container)?;
 
@@ -1377,6 +1387,29 @@ mod tests {
         assert!(css.contains("width:100% !important;"));
         assert!(css.contains("margin-left:0px !important;"));
         assert!(css.contains("visibility:hidden !important;"));
+    }
+
+    #[test_log::test]
+    fn a_hidden_flex_element_notes_the_display_showing_it_restores() {
+        let tag_renderer = DefaultHtmlTagRenderer::default();
+        let attrs = |container: &Container| {
+            let mut attrs = Vec::new();
+            tag_renderer
+                .element_attrs_to_html(&mut attrs, container, false)
+                .unwrap();
+            String::from_utf8(attrs).unwrap()
+        };
+        let flex = Container {
+            hidden: Some(true),
+            direction: hyperchad_transformer::models::LayoutDirection::Row,
+            ..Default::default()
+        };
+        assert!(attrs(&flex).contains("data-hc-display=\"flex\""));
+        let shown = Container {
+            direction: hyperchad_transformer::models::LayoutDirection::Row,
+            ..Default::default()
+        };
+        assert!(!attrs(&shown).contains("data-hc-display"));
     }
 
     #[test_log::test]

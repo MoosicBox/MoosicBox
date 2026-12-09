@@ -28,6 +28,12 @@ export function evaluate<T>(
     }
 
     // data_reset_name
+    // The CSS property of a style name (`backgroundColor` is
+    // `background-color`)
+    function cssProperty(name: string): string {
+        return name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+    }
+
     function drn(name: string): string {
         return `vReset${name[0].toUpperCase()}${name.slice(1)}`;
     }
@@ -49,14 +55,31 @@ export function evaluate<T>(
     >(
         elements: (HTMLElement | null)[],
         name: T,
-        value: CSSStyleDeclaration[T],
+        value: CSSStyleDeclaration[T] | null,
     ) {
         a(elements, (x) => {
             const dataName = drn(name as string);
             if (typeof x.dataset[dataName] === 'undefined') {
                 x.dataset[dataName] = x.style[name] as string;
             }
-            x.style[name] = value;
+            // `display: null` shows the element: with its own display, else
+            // the layout the renderer noted for a hidden element, else its
+            // natural one
+            let css = value as string | null;
+            if (name === 'display' && css === null) {
+                const original = x.dataset[dataName];
+                css =
+                    original && original !== 'none'
+                        ? original
+                        : (x.dataset.hcDisplay ?? '');
+            }
+            // An action outranks a responsive rule (`!important` in a
+            // stylesheet), as it does on every renderer
+            x.style.setProperty(
+                cssProperty(name as string),
+                css ?? '',
+                'important',
+            );
 
             if (x.id && c.element.id) {
                 (styleOverrides[x.id] = styleOverrides[x.id] ?? new Set()).add(
@@ -77,9 +100,11 @@ export function evaluate<T>(
                 if ((o?.size ?? 0) > 0) return;
             }
 
-            x.style[name] = x.dataset[
-                drn(name as string)
-            ] as CSSStyleDeclaration[T];
+            x.style.setProperty(
+                cssProperty(name as string),
+                x.dataset[drn(name as string)] ?? '',
+                '',
+            );
         });
     }
 

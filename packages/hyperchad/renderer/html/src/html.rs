@@ -249,7 +249,7 @@ fn css_url(url: &str) -> String {
     html_escape::encode_double_quoted_attribute(&css).into_owned()
 }
 
-const fn is_grid_container(container: &Container) -> bool {
+pub(crate) const fn is_grid_container(container: &Container) -> bool {
     matches!(container.overflow_x, LayoutOverflow::Wrap { grid: true })
 }
 

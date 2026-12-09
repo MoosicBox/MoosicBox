@@ -877,6 +877,7 @@ impl BmuxProgram {
         let mut effective = self.state.root().clone();
         resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
         self.element_defaults.apply(&mut effective);
+        self.actions.apply_styles(&mut effective);
         let inputs = self.layout_inputs();
         let changes = match (&self.layout_base_inputs, self.effective.as_mut()) {
             (Some(base), Some(old)) if *base == inputs => {
@@ -2573,6 +2574,7 @@ impl BmuxProgram {
             let mut effective = self.state.root().clone();
             resolve_responsive(&mut effective, &self.responsive, self.options.viewport);
             self.element_defaults.apply(&mut effective);
+            self.actions.apply_styles(&mut effective);
             Some(layout::layout(
                 &effective,
                 &options,
@@ -11628,6 +11630,47 @@ mod runtime_regressions {
             Some(hyperchad_renderer::ResponseNavigation::internal("/next").unwrap());
         program.apply_view(view, None).unwrap();
         assert!(matches!(program.pending.front(), Some(Work::Navigate(url)) if url == "/next"));
+    }
+
+    #[test]
+    fn an_action_style_outranks_a_responsive_override() {
+        let mut program = program();
+        program.responsive.insert(
+            "small".into(),
+            ResponsiveTrigger::MaxWidth(hyperchad_transformer::Number::from(800)),
+        );
+        let panel = Container {
+            str_id: Some("panel".into()),
+            overrides: vec![hyperchad_transformer::ConfigOverride {
+                condition: "small".into(),
+                overrides: vec![hyperchad_transformer::OverrideItem::Hidden(true)],
+                default: None,
+            }],
+            ..Default::default()
+        };
+        let root = Container {
+            str_id: Some("shell".into()),
+            actions: vec![hyperchad_actions::Action {
+                trigger: hyperchad_actions::ActionTrigger::Event("show".into()),
+                effect: hyperchad_actions::ActionType::Style {
+                    target: hyperchad_transformer::models::ElementTarget::ById(
+                        hyperchad_transformer::models::Target::Literal("panel".into()),
+                    ),
+                    action: hyperchad_actions::StyleAction::SetDisplay(true),
+                }
+                .into(),
+            }],
+            children: vec![panel],
+            ..Default::default()
+        };
+        program.apply_view(View::from(root), None).unwrap();
+        program.prepare().unwrap();
+        let hidden = |program: &BmuxProgram| program.effective.as_ref().unwrap().children[0].hidden;
+        assert_eq!(hidden(&program), Some(true), "the breakpoint hides it");
+
+        program.emit_named("show", None).unwrap();
+        program.prepare().unwrap();
+        assert_eq!(hidden(&program), Some(false), "the action shows it anyway");
     }
 
     #[test]

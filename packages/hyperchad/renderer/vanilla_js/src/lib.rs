@@ -667,7 +667,7 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
                 ),
                 StyleAction::SetDisplay(display) => (
                     if *display {
-                        format!("ctx.ss({target},'display','initial');")
+                        format!("ctx.ss({target},'display',null);")
                     } else {
                         format!("ctx.ss({target},'display','none');")
                     },
@@ -2251,7 +2251,7 @@ mod tests {
             let (result, reset) = action_to_js(&action, true);
             assert_eq!(
                 result,
-                "ctx.ss([document.getElementById('elem')],'display','initial');"
+                "ctx.ss([document.getElementById('elem')],'display',null);"
             );
             assert_eq!(
                 reset,

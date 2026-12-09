@@ -405,6 +405,22 @@ struct StyledNode {
     layers: Vec<Layer>,
 }
 impl StyledNode {
+    /// Writes only what the layers set, over whatever the node shows now,
+    /// such as a responsive override: an action outranks it, as an inline
+    /// style outranks a stylesheet rule.
+    fn write_layers(&self, node: &mut Container) {
+        for layer in &self.layers {
+            match &layer.action {
+                StyleAction::SetVisibility(value) => node.visibility = Some(*value),
+                StyleAction::SetDisplay(value) => node.hidden = Some(!value),
+                StyleAction::SetBackground(value) => {
+                    node.background = value.as_deref().and_then(|v| Color::try_from_hex(v).ok());
+                }
+                StyleAction::SetFocus(_) => {}
+            }
+        }
+    }
+
     fn effective(&self) -> Style {
         let mut style = self.base;
         for layer in &self.layers {
@@ -795,6 +811,16 @@ impl ActionEngine {
             .any(|effect| matches!(effect, Effect::StylesChanged { .. }))
         {
             self.styles.retain(|_, styled| !styled.layers.is_empty());
+        }
+    }
+
+    /// Applies the actions' styles over a resolved copy of the document, after
+    /// its responsive overrides, so a toggled style wins over a breakpoint.
+    pub(crate) fn apply_styles(&self, root: &mut Container) {
+        for styled in self.styles.values() {
+            if let Some(node) = selectors::at_mut(root, &styled.source.path) {
+                styled.write_layers(node);
+            }
         }
     }
 
