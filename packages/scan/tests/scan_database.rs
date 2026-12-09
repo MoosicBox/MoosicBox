@@ -2,6 +2,13 @@
 //! `POSTGRES_TEST_URL` is set, on `PostgreSQL`.
 
 #![cfg(feature = "local")]
+// Scanned FLAC and MP3 files only list as albums with those formats on (without
+// them they are source-format files, which give an album no version), so the
+// tests checking listings, and the helpers only they use, need both.
+#![cfg_attr(
+    not(all(feature = "flac", feature = "mp3")),
+    allow(dead_code, unused_imports)
+)]
 
 use std::{path::Path, sync::Arc};
 
@@ -414,12 +421,14 @@ async fn sqlite() -> LibraryDatabase {
     LibraryDatabase::from(Arc::new(db))
 }
 
+#[cfg(all(feature = "flac", feature = "mp3"))]
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
 async fn scanning_a_folder_on_sqlite() {
     scan_twice_then_add_sources(&sqlite().await).await;
 }
 
+#[cfg(all(feature = "flac", feature = "mp3"))]
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
 async fn missing_files_on_sqlite() {
@@ -430,6 +439,7 @@ async fn missing_files_on_sqlite() {
     .await;
 }
 
+#[cfg(all(feature = "flac", feature = "mp3"))]
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
 async fn removed_items_on_sqlite() {
@@ -452,6 +462,7 @@ async fn downloaded_videos_on_postgres() {
 }
 
 /// Skipped when `POSTGRES_TEST_URL` is unset.
+#[cfg(all(feature = "flac", feature = "mp3"))]
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
 async fn removed_items_on_postgres() {
@@ -461,6 +472,7 @@ async fn removed_items_on_postgres() {
 }
 
 /// Skipped when `POSTGRES_TEST_URL` is unset.
+#[cfg(all(feature = "flac", feature = "mp3"))]
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
 async fn scanning_a_folder_on_postgres() {
@@ -470,6 +482,7 @@ async fn scanning_a_folder_on_postgres() {
 }
 
 /// Skipped when `POSTGRES_TEST_URL` is unset.
+#[cfg(all(feature = "flac", feature = "mp3"))]
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
 async fn missing_files_on_postgres() {
