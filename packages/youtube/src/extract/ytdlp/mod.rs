@@ -360,8 +360,7 @@ impl StreamExtractor for YtDlpExtractor {
                     self.runner.program(),
                     output
                         .exit_code
-                        .map(|code| format!(" (exit code {code})"))
-                        .unwrap_or_default(),
+                        .map_or_default(|code| format!(" (exit code {code})")),
                     if message.is_empty() {
                         String::new()
                     } else {

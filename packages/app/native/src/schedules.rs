@@ -136,8 +136,7 @@ fn start_request(
 ) -> Result<CreateSessionSchedule, RouteError> {
     let input = form
         .get(ui::START_TIME_FIELD)
-        .map(String::as_str)
-        .unwrap_or_default();
+        .map_or_default(String::as_str);
     let (hour, minute) = ui::parse_time_of_day(input).ok_or_else(|| {
         RouteError::RouteFailed(
             format!("\"{input}\" isn't a time of day. Enter one like 07:30.").into(),

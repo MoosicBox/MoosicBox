@@ -317,15 +317,13 @@ fn dir_name(path: &Path) -> String {
 
 /// The directories in `dir`.
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut dirs = std::fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>()
+    });
     dirs.sort();
     dirs
 }
@@ -342,7 +340,7 @@ fn firefox_profiles(dirs: &BrowserDirs) -> Vec<BrowserProfile> {
         }
         let named = firefox_ini_profiles(&root)
             .into_iter()
-            .chain(root.parent().map(firefox_ini_profiles).unwrap_or_default());
+            .chain(root.parent().map_or_default(firefox_ini_profiles));
         let unnamed = subdirs(&root)
             .into_iter()
             .chain(subdirs(&root.join("Profiles")))
@@ -422,7 +420,7 @@ fn chromium_profiles(browser: &Chromium, dir: &Path, platform: Platform) -> Vec<
     let named = local_state
         .as_ref()
         .and_then(|state| state.get("profile")?.get("info_cache")?.as_object())
-        .map(|cache| {
+        .map_or_default(|cache| {
             cache
                 .iter()
                 .map(|(dir_name, info)| {
@@ -434,8 +432,7 @@ fn chromium_profiles(browser: &Chromium, dir: &Path, platform: Platform) -> Vec<
                     (dir_name.clone(), name.to_string())
                 })
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
     let unnamed = subdirs(dir)
         .into_iter()
         .map(|path| dir_name(&path))

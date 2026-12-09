@@ -221,14 +221,12 @@ fn gated_fixture(
         }],
         commands: Vec::new(),
         blockers: Vec::new(),
-        target_cfgs: target_cfgs
-            .map(|cfgs| {
-                BTreeMap::from([(
-                    "host-triple".to_owned(),
-                    cfgs.iter().map(|cfg| (*cfg).to_owned()).collect(),
-                )])
-            })
-            .unwrap_or_default(),
+        target_cfgs: target_cfgs.map_or_default(|cfgs| {
+            BTreeMap::from([(
+                "host-triple".to_owned(),
+                cfgs.iter().map(|cfg| (*cfg).to_owned()).collect(),
+            )])
+        }),
         host_target: Some("host-triple".into()),
         scope_reductions: Vec::new(),
         cache_directory: None,

@@ -172,7 +172,7 @@ fn channel_query(channel_id: &Id, source: &ApiSource) -> String {
 
 /// The `sort` query parameter, when there's a sort.
 fn sort_query(sort: Option<ChannelSort>) -> String {
-    sort.map(|sort| format!("&sort={sort}")).unwrap_or_default()
+    sort.map_or_default(|sort| format!("&sort={sort}"))
 }
 
 /// The URL of the page of the channel `channel_id` from `source` open on
@@ -234,9 +234,7 @@ pub fn channel_search_url(
     offset: u32,
     limit: u32,
 ) -> String {
-    let query = query
-        .map(|query| format!("&q={}", encode_query_value(query)))
-        .unwrap_or_default();
+    let query = query.map_or_default(|query| format!("&q={}", encode_query_value(query)));
     format!(
         "/channels/search?{}{query}&offset={offset}&limit={limit}",
         channel_query(channel_id, source),

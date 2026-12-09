@@ -279,8 +279,7 @@ pub trait Backend: Send + Sync + 'static {
             details: Details::new(),
             history: self
                 .observer()
-                .map(|observer| observer.history())
-                .unwrap_or_default(),
+                .map_or_default(|observer| observer.history()),
         }
     }
 

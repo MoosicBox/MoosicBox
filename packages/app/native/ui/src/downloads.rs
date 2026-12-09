@@ -223,7 +223,7 @@ pub fn channel_tab_download_query(
     tab: ChannelTab,
     sort: Option<ChannelSort>,
 ) -> String {
-    let sort = sort.map(|sort| format!("&sort={sort}")).unwrap_or_default();
+    let sort = sort.map_or_default(|sort| format!("&sort={sort}"));
     format!(
         "source={source}&channelId={}&tab={tab}{sort}",
         encode_query_value(&channel_id.to_string()),

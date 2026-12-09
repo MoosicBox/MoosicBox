@@ -402,7 +402,7 @@ impl Client {
             "{}://{}|{}",
             url.scheme().as_str(),
             url.authority(),
-            proxy.as_ref().map(Url::authority).unwrap_or_default()
+            proxy.as_ref().map_or_default(Url::authority)
         );
         // A reused connection may have been closed by the server while idle. Retry once on
         // a fresh connection if nothing of the response arrived and the method is safe to

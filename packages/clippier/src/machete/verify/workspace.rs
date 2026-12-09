@@ -1098,14 +1098,13 @@ fn metadata_units(
                 profile: profile.name.clone(),
                 features: dependency["features"]
                     .as_array()
-                    .map(|features| {
+                    .map_or_default(|features| {
                         features
                             .iter()
                             .filter_map(serde_json::Value::as_str)
                             .map(str::to_owned)
                             .collect()
-                    })
-                    .unwrap_or_default(),
+                    }),
                 enables_default_features,
             });
         }

@@ -184,25 +184,23 @@ pub fn thumbnails(value: &Value) -> Vec<Thumbnail> {
         .get("thumbnails")
         .or_else(|| value.get("sources"))
         .unwrap_or(value);
-    list.as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|thumbnail| {
-                    let url = image_url(thumbnail.get("url")?.as_str()?);
-                    let size = |key| {
-                        thumbnail
-                            .get(key)
-                            .and_then(Value::as_u64)
-                            .and_then(|size| u32::try_from(size).ok())
-                    };
-                    Some(match (size("width"), size("height")) {
-                        (Some(width), Some(height)) => Thumbnail::new(url).with_size(width, height),
-                        _ => Thumbnail::new(url),
-                    })
+    list.as_array().map_or_default(|list| {
+        list.iter()
+            .filter_map(|thumbnail| {
+                let url = image_url(thumbnail.get("url")?.as_str()?);
+                let size = |key| {
+                    thumbnail
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .and_then(|size| u32::try_from(size).ok())
+                };
+                Some(match (size("width"), size("height")) {
+                    (Some(width), Some(height)) => Thumbnail::new(url).with_size(width, height),
+                    _ => Thumbnail::new(url),
                 })
-                .collect()
-        })
-        .unwrap_or_default()
+            })
+            .collect()
+    })
 }
 
 /// Parses a count as `YouTube` words it: `11,035,888 views`, `1.26M
@@ -581,16 +579,13 @@ fn video_renderer(value: &Value) -> Option<YtVideo> {
         ],
     )
     .or_else(|| at(value, &["channelThumbnail"]))
-    .map(thumbnails)
-    .unwrap_or_default();
+    .map_or_default(thumbnails);
 
     Some(YtVideo {
         title: text_at(value, &["title"]).unwrap_or_default(),
         channel: byline_channel(value).map(|channel| with_avatar(channel, avatar)),
         duration_secs,
-        thumbnails: at(value, &["thumbnail"])
-            .map(thumbnails)
-            .unwrap_or_default(),
+        thumbnails: at(value, &["thumbnail"]).map_or_default(thumbnails),
         view_count: text_at(value, &["viewCountText"])
             .or_else(|| text_at(value, &["shortViewCountText"]))
             .and_then(|text| parse_count(&text)),
@@ -617,9 +612,7 @@ fn channel_renderer(value: &Value) -> Option<YtChannel> {
         )
         .and_then(handle_from_url),
         description: text_at(value, &["descriptionSnippet"]),
-        thumbnails: at(value, &["thumbnail"])
-            .map(thumbnails)
-            .unwrap_or_default(),
+        thumbnails: at(value, &["thumbnail"]).map_or_default(thumbnails),
         id,
         ..YtChannel::default()
     };
@@ -651,8 +644,7 @@ fn shorts_lockup(value: &Value) -> Option<YtVideo> {
             value,
             &["thumbnailViewModel", "thumbnailViewModel", "image"],
         )
-        .map(thumbnails)
-        .unwrap_or_default(),
+        .map_or_default(thumbnails),
         is_short: true,
         id,
         ..YtVideo::default()
@@ -703,7 +695,7 @@ fn playlist_renderer(value: &Value) -> Option<YtPlaylist> {
         kind: playlist_kind(&id, None),
         owner: byline_channel(value),
         video_count,
-        thumbnails: thumbnail.map(thumbnails).unwrap_or_default(),
+        thumbnails: thumbnail.map_or_default(thumbnails),
         description: None,
         id,
     })
@@ -748,9 +740,8 @@ fn lockup(value: &Value) -> Option<SearchItem> {
     });
     let thumbnails = image
         .and_then(|image| image.get("image"))
-        .map(thumbnails)
-        .unwrap_or_default();
-    let badges = image.map(lockup_badges).unwrap_or_default();
+        .map_or_default(thumbnails);
+    let badges = image.map_or_default(lockup_badges);
 
     match content_type {
         "LOCKUP_CONTENT_TYPE_VIDEO" => {
@@ -826,9 +817,7 @@ fn linked_channel(part: &Value) -> Option<YtChannelRef> {
 /// byline's first part is the name.
 fn avatar_channel(metadata: &Value, rows: &[Value]) -> Option<YtChannelRef> {
     let avatar = at(metadata, &["image", "decoratedAvatarViewModel"])?;
-    let image = at(avatar, &["avatar", "avatarViewModel", "image"])
-        .map(thumbnails)
-        .unwrap_or_default();
+    let image = at(avatar, &["avatar", "avatarViewModel", "image"]).map_or_default(thumbnails);
     // Without a byline (a channel page's shelves) the first part is a stat:
     // the name stays empty (see `fill_channel`).
     let name = rows
@@ -1216,13 +1205,11 @@ fn channel_header(response: &Value) -> Option<YtChannel> {
                 })
             })
             .or_else(|| legacy.and_then(|legacy| legacy.get("avatar")))
-            .map(thumbnails)
-            .unwrap_or_default(),
+            .map_or_default(thumbnails),
         banner: header
             .and_then(|header| at(header, &["banner", "imageBannerViewModel", "image"]))
             .or_else(|| legacy.and_then(|legacy| legacy.get("banner")))
-            .map(thumbnails)
-            .unwrap_or_default(),
+            .map_or_default(thumbnails),
         ..YtChannel::default()
     };
     if let Some(header) = header {
@@ -1677,8 +1664,7 @@ fn playlist_header(response: &Value, id: &str) -> YtPlaylist {
             )
         })
     })
-    .map(thumbnails)
-    .unwrap_or_default();
+    .map_or_default(thumbnails);
 
     YtPlaylist {
         id: id.to_string(),
@@ -1740,7 +1726,7 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
             .and_then(|primary| text_at(primary, &["title"]))
             .unwrap_or_default(),
         channel: owner.and_then(|owner| {
-            let avatar = owner.get("thumbnail").map(thumbnails).unwrap_or_default();
+            let avatar = owner.get("thumbnail").map_or_default(thumbnails);
             Some(with_avatar(channel_from_runs(owner.get("title")?)?, avatar))
         }),
         duration_secs: None,
@@ -1778,8 +1764,7 @@ pub fn watch(response: &Value) -> Result<WatchPage, ParseError> {
         video
             .description
             .as_deref()
-            .map(chapters_from_description)
-            .unwrap_or_default()
+            .map_or_default(chapters_from_description)
     });
 
     Ok(WatchPage {
@@ -1805,9 +1790,7 @@ fn playlist_panel(panel: &Value) -> Option<PlaylistPanel> {
     Some(PlaylistPanel {
         playlist: YtPlaylist {
             kind: playlist_kind(&id, None),
-            title: str_at(panel, &["title"])
-                .map(ToString::to_string)
-                .unwrap_or_default(),
+            title: str_at(panel, &["title"]).map_or_default(ToString::to_string),
             owner: byline_channel(panel),
             video_count: panel
                 .get("totalVideos")
@@ -1909,7 +1892,7 @@ fn macro_marker(marker: &Value) -> Option<Chapter> {
     Some(Chapter {
         title: text_at(marker, &["title"])?,
         start: start as f64,
-        thumbnails: marker.get("thumbnail").map(thumbnails).unwrap_or_default(),
+        thumbnails: marker.get("thumbnail").map_or_default(thumbnails),
     })
 }
 
@@ -1921,7 +1904,7 @@ fn player_bar_chapter(chapter: &Value) -> Option<Chapter> {
     Some(Chapter {
         title: text_at(chapter, &["title"])?,
         start: millis as f64 / 1000.0,
-        thumbnails: chapter.get("thumbnail").map(thumbnails).unwrap_or_default(),
+        thumbnails: chapter.get("thumbnail").map_or_default(thumbnails),
     })
 }
 
@@ -1995,8 +1978,7 @@ pub fn player(response: &Value, gl: &str) -> Result<PlayerResponse, ParseError> 
                 reason,
                 available_countries: details
                     .as_ref()
-                    .map(|details| details.available_countries.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|details| details.available_countries.clone()),
             }
         }
         "UNPLAYABLE" => Playability::Unplayable { reason },
@@ -2082,7 +2064,7 @@ fn video_details(response: &Value) -> Option<VideoDetails> {
             duration_secs: str_at(details, &["lengthSeconds"])
                 .and_then(|secs| secs.parse().ok())
                 .filter(|_| live == LiveStatus::None),
-            thumbnails: details.get("thumbnail").map(thumbnails).unwrap_or_default(),
+            thumbnails: details.get("thumbnail").map_or_default(thumbnails),
             view_count: str_at(details, &["viewCount"]).and_then(|count| count.parse().ok()),
             published_text: None,
             description: str_at(details, &["shortDescription"])
@@ -2108,14 +2090,12 @@ fn video_details(response: &Value) -> Option<VideoDetails> {
             .filter_map(|keyword| keyword.as_str().map(ToString::to_string))
             .collect(),
         category: micro_str("category").map(ToString::to_string),
-        available_countries: microformat
-            .map(|microformat| {
-                array_at(microformat, &["availableCountries"])
-                    .iter()
-                    .filter_map(|country| country.as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        available_countries: microformat.map_or_default(|microformat| {
+            array_at(microformat, &["availableCountries"])
+                .iter()
+                .filter_map(|country| country.as_str().map(ToString::to_string))
+                .collect()
+        }),
         is_family_safe: microformat
             .and_then(|microformat| microformat.get("isFamilySafe"))
             .and_then(Value::as_bool)
@@ -2170,7 +2150,7 @@ pub fn guide(response: &Value) -> Result<Guide, ParseError> {
                     .or_else(|| text_at(entry, &["title"]))
                     .unwrap_or_default(),
                 handle: str_at(endpoint, &["canonicalBaseUrl"]).and_then(handle_from_url),
-                thumbnails: entry.get("thumbnail").map(thumbnails).unwrap_or_default(),
+                thumbnails: entry.get("thumbnail").map_or_default(thumbnails),
                 ..YtChannel::default()
             })
         })
@@ -2198,8 +2178,7 @@ pub fn account(response: &Value) -> Option<YoutubeAccount> {
         handle: text_at(header, &["channelHandle"]),
         photo_url: header
             .get("accountPhoto")
-            .map(thumbnails)
-            .unwrap_or_default()
+            .map_or_default(thumbnails)
             .into_iter()
             .max_by_key(|thumbnail| thumbnail.width.unwrap_or(0))
             .map(|thumbnail| thumbnail.url),

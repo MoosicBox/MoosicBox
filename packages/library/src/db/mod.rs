@@ -1654,8 +1654,7 @@ pub async fn purge_missing_tracks(
     let cutoff = i64::try_from(now.saturating_sub(u64::from(days) * 24 * 60 * 60))
         .ok()
         .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
-        .map(|x| x.naive_utc())
-        .unwrap_or_default();
+        .map_or_default(|x| x.naive_utc());
 
     let mut ids = vec![];
     for row in &db

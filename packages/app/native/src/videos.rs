@@ -490,9 +490,7 @@ impl DownloadAll {
                 sort,
             } => {
                 let channel = fetch_channel(&host, source, &id.to_string()).await?;
-                let sort = sort
-                    .map(|sort| format!(" ({})", channels::sort_label(sort)))
-                    .unwrap_or_default();
+                let sort = sort.map_or_default(|sort| format!(" ({})", channels::sort_label(sort)));
                 format!(
                     "\u{201c}{}\u{201d}\u{2019}s {} tab{sort}",
                     channel.title,

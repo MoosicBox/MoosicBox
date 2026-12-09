@@ -1041,7 +1041,7 @@ fn expire(state: &mut State, now: u64) {
             for task in expired {
                 let remaining = has_attempts_remaining(run, &task);
                 run.tasks.insert(
-                    task.clone(),
+                    task,
                     if remaining {
                         TaskStatus::Pending
                     } else {
@@ -2187,7 +2187,7 @@ mod tests {
                 &mut c,
                 &worker(),
                 Request::Complete {
-                    attempt_id: attempt.attempt_id.clone(),
+                    attempt_id: attempt.attempt_id,
                     report: Report {
                         success: true,
                         log: "generated".into(),

@@ -348,8 +348,7 @@ impl ApiGlobalSearchResult {
                 playlist
                     .owner
                     .as_ref()
-                    .map(|owner| owner.name.as_str())
-                    .unwrap_or_default()
+                    .map_or_default(|owner| owner.name.as_str())
             ),
         }
     }

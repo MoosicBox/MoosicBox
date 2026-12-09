@@ -902,8 +902,7 @@ impl WidgetAdapter for ImageResources {
                 .clips
                 .take()
                 .filter(|(source, _)| *source == stamp)
-                .map(|(_, clips)| clips)
-                .unwrap_or_default();
+                .map_or_default(|(_, clips)| clips);
             clips.extend(RoundedClip::inner(
                 calculated,
                 geometry.border_box,

@@ -1495,7 +1495,7 @@ fn feature_reference(doc: &DocumentMut, key: &str) -> bool {
 fn feature_forwarding(doc: &DocumentMut, key: &str) -> BTreeSet<String> {
     doc.get("features")
         .and_then(Item::as_table_like)
-        .map(|features| {
+        .map_or_default(|features| {
             features
                 .iter()
                 .filter(|(_, item)| {
@@ -1510,7 +1510,6 @@ fn feature_forwarding(doc: &DocumentMut, key: &str) -> BTreeSet<String> {
                 .map(|(name, _)| name.to_owned())
                 .collect()
         })
-        .unwrap_or_default()
 }
 fn implicit_reference(key: &str, doc: &DocumentMut) -> bool {
     key == "proc-macro"

@@ -132,8 +132,7 @@ impl<'a> Tile<'a> {
     fn thumbnails(&self) -> Vec<moosicbox_video_models::Thumbnail> {
         self.header
             .and_then(|header| header.get("thumbnail"))
-            .map(thumbnails)
-            .unwrap_or_default()
+            .map_or_default(thumbnails)
     }
 
     /// The thumbnail overlay `key` (`thumbnailOverlayTimeStatusRenderer`).
@@ -264,7 +263,7 @@ fn nav_channels(nav: &Value) -> Vec<YtChannel> {
                 id: id.to_string(),
                 title: text_at(tab, &["title"]).unwrap_or_default(),
                 handle: str_at(endpoint, &["canonicalBaseUrl"]).and_then(handle_from_url),
-                thumbnails: tab.get("thumbnail").map(thumbnails).unwrap_or_default(),
+                thumbnails: tab.get("thumbnail").map_or_default(thumbnails),
                 ..YtChannel::default()
             })
         })

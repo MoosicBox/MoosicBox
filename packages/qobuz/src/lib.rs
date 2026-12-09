@@ -994,8 +994,7 @@ async fn exchange_sign_in_code(
         "exchange_sign_in_code: response fields={:?}",
         value
             .as_object()
-            .map(|x| x.keys().collect::<Vec<_>>())
-            .unwrap_or_default()
+            .map_or_default(|x| x.keys().collect::<Vec<_>>())
     );
 
     sign_in_token(&value).ok_or(Error::NoSignInToken)

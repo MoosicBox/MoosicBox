@@ -402,7 +402,7 @@ async fn serve(
                     handle.lock().stats.dropped_refused += 1;
                     continue;
                 }
-                peers.insert(from, datagram.from.clone());
+                peers.insert(from, datagram.from);
                 let mut state = handle.lock();
                 state.stats.registered = peers.len() as u64;
                 if state.access.refusal(&to).is_some() {

@@ -156,7 +156,7 @@ pub enum InnerTubeError {
     #[error("This YouTube request needs a signed-in account")]
     NotSignedIn,
     /// `YouTube` answered with an error status.
-    #[error("YouTube answered HTTP {status}{}", message.as_ref().map(|m| format!(": {m}")).unwrap_or_default())]
+    #[error("YouTube answered HTTP {status}{}", message.as_ref().map_or_default(|m| format!(": {m}")))]
     Http {
         /// The HTTP status.
         status: u16,

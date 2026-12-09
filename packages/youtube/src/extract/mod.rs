@@ -209,7 +209,7 @@ pub enum ExtractError {
         video_id: String,
     },
     /// The extraction failed for a reason not classified above
-    #[error("The stream extraction failed{}: {message}", exit_code.map(|code| format!(" (exit code {code})")).unwrap_or_default())]
+    #[error("The stream extraction failed{}: {message}", exit_code.map_or_default(|code| format!(" (exit code {code})")))]
     Failed {
         /// The extractor's exit code
         exit_code: Option<i32>,

@@ -122,14 +122,12 @@ impl Proxies {
         Self {
             http: parse(http.or_else(|| all.clone())),
             https: parse(env(&["https_proxy", "HTTPS_PROXY"]).or(all)),
-            no_proxy: env(&["no_proxy", "NO_PROXY"])
-                .map(|list| {
-                    list.split(',')
-                        .map(|entry| entry.trim().trim_start_matches('.').to_ascii_lowercase())
-                        .filter(|entry| !entry.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            no_proxy: env(&["no_proxy", "NO_PROXY"]).map_or_default(|list| {
+                list.split(',')
+                    .map(|entry| entry.trim().trim_start_matches('.').to_ascii_lowercase())
+                    .filter(|entry| !entry.is_empty())
+                    .collect()
+            }),
         }
     }
 

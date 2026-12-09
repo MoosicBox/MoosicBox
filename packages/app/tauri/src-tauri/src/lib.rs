@@ -637,16 +637,11 @@ pub fn run() {
                 let cookies = request
                     .headers()
                     .get("Cookie")
-                    .map(|x| parse_cookies(x.to_str().unwrap_or_default()))
-                    .unwrap_or_default()
+                    .map_or_default(|x| parse_cookies(x.to_str().unwrap_or_default()))
                     .into_iter()
                     .collect();
 
-                let query = request
-                    .uri()
-                    .query()
-                    .map(qstring::QString::from)
-                    .unwrap_or_default();
+                let query = request.uri().query().map_or_default(qstring::QString::from);
 
                 let query = std::collections::BTreeMap::from_iter(query.into_pairs());
 

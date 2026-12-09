@@ -271,7 +271,7 @@ impl BrowserDetector {
     /// The browser profiles yt-dlp can read here.
     #[must_use]
     pub fn profiles(&self) -> Vec<BrowserProfile> {
-        self.dirs.as_ref().map(find_profiles).unwrap_or_default()
+        self.dirs.as_ref().map_or_default(find_profiles)
     }
 
     /// Every browser profile here and whether it is signed in to `YouTube`,

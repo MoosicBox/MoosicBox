@@ -732,13 +732,12 @@ impl VideoApi for FakeVideoApi {
             .related
             .iter()
             .find(|(id, _)| id == video_id)
-            .map(|(_, related)| {
+            .map_or_default(|(_, related)| {
                 related
                     .iter()
                     .filter_map(|id| self.videos.iter().find(|x| &x.id == id).cloned())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Ok(Some(VideoPage {
             channel_subscriber_count: subscribers,
             related,
@@ -1010,13 +1009,12 @@ impl VideoApi for FakeVideoApi {
             .playlists
             .iter()
             .find(|(x, _)| &x.id == playlist_id)
-            .map(|(_, items)| {
+            .map_or_default(|(_, items)| {
                 items
                     .iter()
                     .filter_map(|id| self.videos.iter().find(|x| &x.id == id).cloned())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Ok(paged(items, offset, limit))
     }
 
@@ -1066,8 +1064,7 @@ impl VideoApi for FakeVideoApi {
             MediaStreamSource::Segmented { stream, .. } => stream
                 .segments
                 .first()
-                .map(|segment| segment.url.clone())
-                .unwrap_or_default(),
+                .map_or_default(|segment| segment.url.clone()),
         };
         self.streams.refused.lock().unwrap().push(url);
         self.video_source(video, quality).await

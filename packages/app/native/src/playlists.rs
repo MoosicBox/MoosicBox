@@ -395,8 +395,7 @@ async fn selected_items(req: &RouteRequest) -> Result<Vec<ApiMediaItem>, RouteEr
         return Ok(STATE
             .get_current_session()
             .await
-            .map(|session| session.playlist.items)
-            .unwrap_or_default());
+            .map_or_default(|session| session.playlist.items));
     }
 
     let Some(source) = req.query.get("source") else {

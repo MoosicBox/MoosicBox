@@ -662,8 +662,7 @@ impl VideoPage {
             video.chapters = video
                 .description
                 .as_deref()
-                .map(chapters_from_description)
-                .unwrap_or_default();
+                .map_or_default(chapters_from_description);
         }
         Self {
             video,

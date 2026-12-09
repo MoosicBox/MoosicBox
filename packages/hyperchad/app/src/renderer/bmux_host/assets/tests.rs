@@ -194,6 +194,7 @@ async fn matching_missing_and_nonregular_fail_closed_except_explicit_not_found_f
     assert!(
         matches!(&calls[0], HostRequest::Resource { source, max_bytes:100 } if source == "/fallback/missing?keep=1")
     );
+    drop(calls);
 }
 
 #[switchy_async::test]

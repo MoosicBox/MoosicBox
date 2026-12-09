@@ -99,11 +99,9 @@ pub async fn refresh_health() {
 /// be asked.
 async fn read_health(host: &str) -> Option<AuthHealth> {
     match exchange(CLIENT.get(&format!("{host}/youtube/auth"))).await {
-        Ok(Ok(body)) => Some(
-            serde_json::from_str::<AuthStatus>(&body)
-                .map(|status| status.health)
-                .unwrap_or_default(),
-        ),
+        Ok(Ok(body)) => {
+            Some(serde_json::from_str::<AuthStatus>(&body).map_or_default(|status| status.health))
+        }
         // A server without YouTube has nothing to reconnect
         Ok(Err(_)) => Some(AuthHealth::Ok),
         Err(e) => {

@@ -1739,9 +1739,9 @@ mod tests {
                 shell: "sh".into(),
                 run: "true".into(),
                 timeout_secs: 1,
-                env: marker
-                    .map(|value| BTreeMap::from([("GPIPE_TASKS_OUTPUT".into(), value.into())]))
-                    .unwrap_or_default(),
+                env: marker.map_or_default(|value| {
+                    BTreeMap::from([("GPIPE_TASKS_OUTPUT".into(), value.into())])
+                }),
             }],
         }
     }

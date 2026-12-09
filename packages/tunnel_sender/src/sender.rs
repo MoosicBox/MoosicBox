@@ -1656,7 +1656,7 @@ impl TunnelSender {
                     let request_headers: BTreeMap<String, String> = headers
                         .as_ref()
                         .and_then(Value::as_object)
-                        .map(|headers| {
+                        .map_or_default(|headers| {
                             headers
                                 .iter()
                                 .filter_map(|(name, value)| {
@@ -1665,8 +1665,7 @@ impl TunnelSender {
                                         .map(|value| (name.to_ascii_lowercase(), value.to_string()))
                                 })
                                 .collect()
-                        })
-                        .unwrap_or_default();
+                        });
                     let header =
                         move |name: &str| request_headers.get(&name.to_ascii_lowercase()).cloned();
                     let quality = match (query.quality, query.video) {

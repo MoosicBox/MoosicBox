@@ -675,26 +675,27 @@ impl<T: VideoApi> CachedVideoApi<T> {
             return Some(thumbnails.clone());
         }
         match kind {
-            VideoArtworkKind::Video => self.caches.videos.read().await.get(id).map(|video| {
-                video
-                    .as_ref()
-                    .map(|x| x.thumbnails.clone())
-                    .unwrap_or_default()
-            }),
-            VideoArtworkKind::Channel => self.caches.channels.read().await.get(id).map(|channel| {
-                channel
-                    .as_ref()
-                    .map(|x| x.thumbnails.clone())
-                    .unwrap_or_default()
-            }),
-            VideoArtworkKind::VideoPlaylist => {
-                self.caches.playlists.read().await.get(id).map(|playlist| {
-                    playlist
-                        .as_ref()
-                        .map(|x| x.thumbnails.clone())
-                        .unwrap_or_default()
-                })
-            }
+            VideoArtworkKind::Video => self
+                .caches
+                .videos
+                .read()
+                .await
+                .get(id)
+                .map(|video| video.as_ref().map_or_default(|x| x.thumbnails.clone())),
+            VideoArtworkKind::Channel => self
+                .caches
+                .channels
+                .read()
+                .await
+                .get(id)
+                .map(|channel| channel.as_ref().map_or_default(|x| x.thumbnails.clone())),
+            VideoArtworkKind::VideoPlaylist => self
+                .caches
+                .playlists
+                .read()
+                .await
+                .get(id)
+                .map(|playlist| playlist.as_ref().map_or_default(|x| x.thumbnails.clone())),
             VideoArtworkKind::ChannelBanner => {
                 self.caches.channels.read().await.get(id).map(|channel| {
                     channel

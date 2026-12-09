@@ -138,26 +138,24 @@ pub fn format_stream_quality(source: Option<&ApiSource>, format: &StreamFormat) 
             AudioCodec::Flac | AudioCodec::Alac | AudioCodec::Pcm
         )
     });
-    let details = audio
-        .map(|audio| {
-            if lossless {
-                [
-                    audio.sample_rate.map(format_sample_rate),
-                    audio.bit_depth.map(|bit_depth| format!("{bit_depth}-bit")),
-                ]
+    let details = audio.map_or_default(|audio| {
+        if lossless {
+            [
+                audio.sample_rate.map(format_sample_rate),
+                audio.bit_depth.map(|bit_depth| format!("{bit_depth}-bit")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+        } else {
+            audio
+                .bitrate
+                .filter(|bitrate| *bitrate > 0)
+                .map(|bitrate| format!("{}k", (bitrate + 500) / 1000))
                 .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-            } else {
-                audio
-                    .bitrate
-                    .filter(|bitrate| *bitrate > 0)
-                    .map(|bitrate| format!("{}k", (bitrate + 500) / 1000))
-                    .into_iter()
-                    .collect()
-            }
-        })
-        .unwrap_or_default();
+                .collect()
+        }
+    });
 
     source
         .map(ApiSource::to_string_display)
@@ -184,8 +182,7 @@ impl AlbumVersionQualityFormat for AlbumVersionQuality {
         let label = match &self.source {
             TrackApiSource::Local => self
                 .format
-                .map(AudioFormatFormat::into_formatted)
-                .unwrap_or_default(),
+                .map_or_default(AudioFormatFormat::into_formatted),
             TrackApiSource::Api(source) => source.as_display().to_string(),
         };
 

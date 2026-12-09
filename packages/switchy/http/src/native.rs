@@ -447,7 +447,7 @@ impl Client {
             "{}://{}|{}",
             url.scheme().as_str(),
             url.authority(),
-            proxy.as_ref().map(Url::authority).unwrap_or_default()
+            proxy.as_ref().map_or_default(Url::authority)
         );
         if let Some(transport) = self.take_idle(&key) {
             match self

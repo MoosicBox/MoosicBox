@@ -6072,9 +6072,7 @@ mod runtime_regressions {
                         action: Box::new(ActionType::Custom {
                             action: "position".into(),
                         }),
-                        value: Value::Calc(CalcValue::PositionY {
-                            target: target.clone(),
-                        }),
+                        value: Value::Calc(CalcValue::PositionY { target }),
                     },
                 ])
                 .into(),

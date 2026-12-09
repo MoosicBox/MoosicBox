@@ -601,9 +601,7 @@ impl LinkInner {
         };
         for (route, (session, observer)) in routes.iter_mut().zip(sessions) {
             route.details = session.details();
-            route.path_history = observer
-                .map(|observer| observer.history())
-                .unwrap_or_default();
+            route.path_history = observer.map_or_default(|observer| observer.history());
             add_traffic(&mut traffic, &route.traffic);
         }
         // Bytes as they moved: of streams outliving their route too.
@@ -756,11 +754,7 @@ impl LinkInner {
             route.attempt = attempt;
             let started = started_kind(
                 &route.info.kind,
-                &route
-                    .observer
-                    .as_ref()
-                    .map(Observer::history)
-                    .unwrap_or_default(),
+                &route.observer.as_ref().map_or_default(Observer::history),
             );
             if started.is_relayed() {
                 // Already direct, it went direct before it joined: the

@@ -3701,8 +3701,7 @@ mod tests {
             output
                 .viewport_output
                 .remove(&egui::ViewportId::ROOT)
-                .map(|output| output.commands)
-                .unwrap_or_default()
+                .map_or_default(|output| output.commands)
                 .into_iter()
                 .filter_map(|command| match command {
                     egui::ViewportCommand::Title(title) => Some(title),

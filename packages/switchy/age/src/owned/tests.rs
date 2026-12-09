@@ -198,7 +198,7 @@ fn c2sp_age_testkit() {
         if let Err(problem) = run_vector(&vector) {
             failures.push(format!("{}: {problem}", vector.name));
         }
-        *ran.entry(vector.expect.clone()).or_default() += 1;
+        *ran.entry(vector.expect).or_default() += 1;
     }
     assert!(
         failures.is_empty(),

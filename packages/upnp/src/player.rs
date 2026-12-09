@@ -1124,8 +1124,7 @@ mod ownership_tests {
             let port = listener.local_addr().unwrap().port();
             let actions = Arc::new(Mutex::new(vec![]));
             let escape = |uri: Option<&str>| {
-                uri.map(|uri| xml::escape::escape_str_pcdata(uri).to_string())
-                    .unwrap_or_default()
+                uri.map_or_default(|uri| xml::escape::escape_str_pcdata(uri).to_string())
             };
             let uris = Arc::new((escape(reported.media), escape(reported.track)));
 

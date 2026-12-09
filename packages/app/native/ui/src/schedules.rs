@@ -296,7 +296,7 @@ fn repeat_label(repeat: &ScheduleRepeat, zone: Option<&str>) -> String {
         "{:02}:{:02}{}",
         repeat.hour,
         repeat.minute,
-        zone.map(|zone| format!(" {zone} time")).unwrap_or_default()
+        zone.map_or_default(|zone| format!(" {zone} time"))
     );
     if repeat.is_daily() {
         format!("repeats every day at {time}")
@@ -351,10 +351,7 @@ fn run_label(run: &ScheduleRun, now: DateTime<Local>) -> String {
             "Couldn't {} at {}{}",
             if start { "start" } else { "stop" },
             time_label(run.ran_at, now),
-            run.error
-                .as_deref()
-                .map(|x| format!(": {x}"))
-                .unwrap_or_default()
+            run.error.as_deref().map_or_default(|x| format!(": {x}"))
         ),
     }
 }

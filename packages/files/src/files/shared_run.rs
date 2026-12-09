@@ -391,15 +391,13 @@ fn format_key(format: &StreamFormat) -> String {
 
 /// How a source's request headers read in a run key.
 fn headers_key(headers: Option<&[(String, String)]>) -> String {
-    headers
-        .map(|headers| {
-            headers
-                .iter()
-                .map(|(k, v)| format!("{k}:{v}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .unwrap_or_default()
+    headers.map_or_default(|headers| {
+        headers
+            .iter()
+            .map(|(k, v)| format!("{k}:{v}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    })
 }
 
 /// The cache key of a run: the source (the item it plays, plus the path of a local file,

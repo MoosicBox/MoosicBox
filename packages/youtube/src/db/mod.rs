@@ -137,8 +137,7 @@ pub async fn get_youtube_settings(
 ) -> Result<YoutubeConfigLayer, GetYoutubeConfigError> {
     Ok(get_youtube_config(db, key)
         .await?
-        .map(|row| row.settings)
-        .unwrap_or_default())
+        .map_or_default(|row| row.settings))
 }
 
 /// Reads the stored `InnerTube` `visitorData`, without touching credentials

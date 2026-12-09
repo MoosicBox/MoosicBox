@@ -961,12 +961,11 @@ impl VideoApi for YoutubeVideoApi {
         Ok(self
             .channel_home(channel_id)
             .await?
-            .map(|page| ChannelTabs {
+            .map_or_default(|page| ChannelTabs {
                 tabs: page.tabs,
                 search: true,
                 about: true,
-            })
-            .unwrap_or_default())
+            }))
     }
 
     /// A tab's items, sorted by its chip for `sort` (a sort the tab has no
@@ -1012,23 +1011,19 @@ impl VideoApi for YoutubeVideoApi {
     }
 
     async fn channel_shelves(&self, channel_id: &Id) -> Result<Vec<ChannelShelf>, Error> {
-        Ok(self
-            .channel_home(channel_id)
-            .await?
-            .map(|page| {
-                page.shelves
-                    .iter()
-                    .map(|shelf| ChannelShelf {
-                        title: shelf.title.clone(),
-                        items: shelf
-                            .items
-                            .iter()
-                            .map(|item| self.channel_item(item))
-                            .collect(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(self.channel_home(channel_id).await?.map_or_default(|page| {
+            page.shelves
+                .iter()
+                .map(|shelf| ChannelShelf {
+                    title: shelf.title.clone(),
+                    items: shelf
+                        .items
+                        .iter()
+                        .map(|item| self.channel_item(item))
+                        .collect(),
+                })
+                .collect()
+        }))
     }
 
     async fn channel_search(
@@ -1120,8 +1115,7 @@ impl VideoApi for YoutubeVideoApi {
             .auth
             .current_account()
             .and_then(|account| account.photo_url)
-            .map(|url| vec![Thumbnail::new(url)])
-            .unwrap_or_default())
+            .map_or_default(|url| vec![Thumbnail::new(url)]))
     }
 
     /// A video's thumbnails are known from its id (see [`video_thumbnails`]);
@@ -1137,24 +1131,20 @@ impl VideoApi for YoutubeVideoApi {
         match kind {
             VideoArtworkKind::Video => Ok(youtube_id(id)
                 .filter(|id| is_video_id(id))
-                .map(|id| video_thumbnails(&self.inner.thumbnail_url, id))
-                .unwrap_or_default()),
+                .map_or_default(|id| video_thumbnails(&self.inner.thumbnail_url, id))),
             VideoArtworkKind::Channel => Ok(self
                 .channel(id)
                 .await?
-                .map(|channel| channel.thumbnails)
-                .unwrap_or_default()),
+                .map_or_default(|channel| channel.thumbnails)),
             VideoArtworkKind::VideoPlaylist => Ok(self
                 .video_playlist(id)
                 .await?
-                .map(|playlist| playlist.thumbnails)
-                .unwrap_or_default()),
+                .map_or_default(|playlist| playlist.thumbnails)),
             // Looking the channel up remembers its banner in every size
             VideoArtworkKind::ChannelBanner => Ok(self
                 .channel_home(id)
                 .await?
-                .map(|page| page.channel.banner)
-                .unwrap_or_default()),
+                .map_or_default(|page| page.channel.banner)),
         }
     }
 

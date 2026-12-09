@@ -667,8 +667,7 @@ impl Routing {
         }
         self.automatic_sources
             .as_ref()
-            .map(|(_, sources)| sources.clone())
-            .unwrap_or_default()
+            .map_or_default(|(_, sources)| sources.clone())
     }
 
     /// Earliest host time, in milliseconds, a waiting `load delay:` route is due.
