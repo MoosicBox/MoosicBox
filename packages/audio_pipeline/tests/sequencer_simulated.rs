@@ -145,6 +145,7 @@ fn same_rate_tracks_play_as_one_unbroken_stream() {
     }
 }
 
+#[cfg(feature = "resample")]
 #[test]
 fn a_rate_change_at_the_boundary_inserts_no_silence() {
     for seed in 0..SEEDS {

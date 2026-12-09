@@ -1,10 +1,10 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
-#![cfg(feature = "simulator")]
+#![cfg(all(feature = "simulator", feature = "resample"))]
 //! Playback on a simulated device (spec/audio-pipeline Phase 8.6): a `ClockedSink` plays
 //! its ring every period of simulated time, so progress, seek latency, pause, and
 //! underruns are checked deterministically, seed by seed.
 //!
-//! Run: `cargo test -p moosicbox_audio_pipeline --features simulator --test device_simulated`
+//! Run: `cargo test -p moosicbox_audio_pipeline --features simulator,resample --test device_simulated`
 
 use std::time::Duration;
 
