@@ -819,6 +819,7 @@ impl Vfs {
     }
 
     /// The absolute path of directory `dir`, by walking parent links.
+    /// The absolute path of directory `dir`, `/`-separated on every host.
     fn dir_path(&self, dir: Ino) -> Result<PathBuf> {
         let mut names = Vec::new();
         let mut current = dir;
@@ -836,11 +837,10 @@ impl Vfs {
             names.push(name);
             current = parent;
         }
-        let mut path = PathBuf::from("/");
-        for name in names.into_iter().rev() {
-            path.push(name);
-        }
-        Ok(path)
+        Ok(names
+            .into_iter()
+            .rev()
+            .fold(PathBuf::from("/"), |path, name| join(path, &name)))
     }
 
     /// Resolve `path` following every symbolic link and return its absolute path.
@@ -859,7 +859,7 @@ impl Vfs {
                 } else if trailing {
                     Err(Errno::NotDir)
                 } else {
-                    Ok(self.dir_path(dir)?.join(name))
+                    Ok(join(self.dir_path(dir)?, &name))
                 }
             }
             Entry::Named { ino: None, .. } => Err(Errno::NoEnt),
@@ -2031,6 +2031,17 @@ impl Drop for Handle {
     }
 }
 
+/// `path/name` joined with `/` rather than the host's separator, so simulated paths
+/// read the same on every system.
+fn join(path: PathBuf, name: &std::ffi::OsStr) -> PathBuf {
+    let mut path = path.into_os_string();
+    if !path.to_string_lossy().ends_with('/') {
+        path.push("/");
+    }
+    path.push(name);
+    path.into()
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2040,12 +2051,13 @@ mod tests {
         let at = |nanos: u64| std::time::UNIX_EPOCH + std::time::Duration::from_nanos(nanos);
         let times = super::Times {
             accessed: at(1_500_000_000),
-            modified: at(2_000_000_001),
+            // Windows counts system time in 100ns steps.
+            modified: at(2_000_000_100),
             created: std::time::UNIX_EPOCH - std::time::Duration::from_millis(250),
         };
         assert_eq!(
             format!("{times:?}"),
-            "Times { accessed: 1.500000000, modified: 2.000000001, created: -0.250000000 }"
+            "Times { accessed: 1.500000000, modified: 2.000000100, created: -0.250000000 }"
         );
     }
     use super::*;
