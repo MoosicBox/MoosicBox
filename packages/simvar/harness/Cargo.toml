@@ -71,6 +71,8 @@ random = ["switchy/random"]
 tcp = ["switchy/tcp"]
 telemetry = ["switchy/telemetry"]
 thread = ["switchy/thread", "switchy/thread-simulator"]
+# The run always keeps a simulated clock (switchy's `time` is always enabled above); this
+# feature only remains for compatibility.
 time = ["switchy/time"]
 upnp = ["switchy/upnp"]
 web-server = [

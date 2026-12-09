@@ -37,10 +37,8 @@ pub struct SimConfig {
     /// Duration of each simulation tick.
     pub tick_duration: Duration,
     /// Offset from Unix epoch for simulated time.
-    #[cfg(feature = "time")]
     pub epoch_offset: u64,
     /// Time multiplier for simulation steps.
-    #[cfg(feature = "time")]
     pub step_multiplier: u64,
 }
 
@@ -64,9 +62,7 @@ impl SimConfig {
             max_message_latency: Duration::from_millis(0),
             duration: Duration::MAX,
             tick_duration: Duration::from_millis(1),
-            #[cfg(feature = "time")]
             epoch_offset: 0,
-            #[cfg(feature = "time")]
             step_multiplier: 1,
         }
     }
@@ -126,13 +122,9 @@ impl SimConfig {
             .max_message_latency(Duration::from_millis(max_message_latency))
             .duration(*DURATION);
 
-        #[cfg(feature = "time")]
-        {
-            config.epoch_offset = switchy::time::simulator::epoch_offset();
-            config.step_multiplier = switchy::time::simulator::step_multiplier();
-        }
+        config.epoch_offset = switchy::time::simulator::epoch_offset();
+        config.step_multiplier = switchy::time::simulator::step_multiplier();
 
-        #[cfg(feature = "time")]
         let config = config.tick_duration(Duration::from_millis(
             switchy::time::simulator::step_multiplier(),
         ));
@@ -321,10 +313,7 @@ impl std::fmt::Display for SimResult {
         {
             String::new()
         } else {
-            #[cfg(feature = "time")]
             let failed_epoch_offset = Some(config.epoch_offset);
-            #[cfg(not(feature = "time"))]
-            let failed_epoch_offset = None;
 
             let run_env: Vec<(&str, &str)> = props
                 .extra
@@ -412,9 +401,7 @@ pub fn run_info(props: &SimProperties) -> String {
     if let Some(thread_id) = props.thread_id {
         write!(extra_top, "\nthread_id={thread_id}").unwrap();
     }
-    #[cfg(feature = "time")]
     write!(extra_top, "\nepoch_offset={}", config.epoch_offset).unwrap();
-    #[cfg(feature = "time")]
     write!(extra_top, "\nstep_multiplier={}", config.step_multiplier).unwrap();
 
     let mut extra_str = String::new();
@@ -557,13 +544,11 @@ pub fn get_run_command_with(
 mod tests {
     use super::*;
 
-    #[cfg(feature = "time")]
     struct EnvGuard {
         name: &'static str,
         value: Option<String>,
     }
 
-    #[cfg(feature = "time")]
     impl EnvGuard {
         fn new(name: &'static str) -> Self {
             Self {
@@ -579,7 +564,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "time")]
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.value {
@@ -958,7 +942,6 @@ mod tests {
         assert!(info.contains("duration=120000"));
     }
 
-    #[cfg(feature = "time")]
     #[test_log::test]
     fn test_fail_output_includes_seed_and_epoch_offset_rerun_command() {
         let seed_guard = EnvGuard::new("SIMULATOR_SEED");

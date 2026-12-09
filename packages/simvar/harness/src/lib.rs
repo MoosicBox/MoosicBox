@@ -809,7 +809,6 @@ struct RunSpec {
     /// The fleet worker slot (`0` for a job).
     worker: u64,
     /// Pin the clock's epoch offset to this (a replay of a recorded run).
-    #[cfg_attr(not(feature = "time"), allow(dead_code))]
     epoch_offset: Option<u64>,
     control: Option<Arc<ReplayControl>>,
     /// Record what the run observes even when nothing else asks for it (a verify job).
@@ -1006,10 +1005,7 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
                 panic,
             } = last.result
             {
-                #[cfg(feature = "time")]
                 let epoch_offset = Some(props.config.epoch_offset);
-                #[cfg(not(feature = "time"))]
-                let epoch_offset = None;
                 let run_env: Vec<(&str, &str)> = props
                     .extra
                     .iter()
@@ -1191,14 +1187,11 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
         switchy::random::simulator::reset_rng();
         switchy::tcp::simulator::reset();
         switchy::network::reset();
-        #[cfg(feature = "time")]
         switchy::time::simulator::reset_epoch_offset();
         // A replay pins the recorded offset after drawing one, so every later draw matches.
-        #[cfg(feature = "time")]
         if let Some(epoch_offset) = spec.epoch_offset {
             switchy::time::simulator::set_epoch_offset(epoch_offset);
         }
-        #[cfg(feature = "time")]
         switchy::time::simulator::reset_step_multiplier();
         // After the clock: the new filesystem's root is stamped with the run's time. Before
         // it, the root read a clock that had drawn an offset of its own, which a replay given
@@ -1228,10 +1221,7 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
             extra: self.bootstrap.props(),
         };
 
-        #[cfg(feature = "time")]
         let epoch_offset = config.epoch_offset;
-        #[cfg(not(feature = "time"))]
-        let epoch_offset = 0;
         notify(&SimEvent::RunStarted {
             id: run_id,
             seed,
@@ -1673,7 +1663,6 @@ fn replay_in_fresh_process(first: &RunOutcome) -> Result<Replayed, String> {
         .env_remove("SIMULATOR_SHRINK")
         // The run counts its own clock reads; the replay only checks what it observes.
         .env_remove("SIMULATOR_CLOCK_READS");
-    #[cfg(feature = "time")]
     command.env(
         "SIMULATOR_EPOCH_OFFSET",
         props.config.epoch_offset.to_string(),
