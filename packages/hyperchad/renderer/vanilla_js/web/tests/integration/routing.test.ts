@@ -312,7 +312,8 @@ describe('routing', () => {
                     requests++;
                     const body =
                         requests < 3
-                            ? '<div hx-get="/api/slot" hx-trigger="load delay:50ms">Waiting</div>'
+                            ? // A fragment of several containers comes wrapped in one
+                              '<div><div hx-get="/api/slot" hx-trigger="load delay:50ms">Waiting</div></div>'
                             : '<div class="done">Done</div>';
                     return new HttpResponse(
                         `\n<!--hyperchad-fragment-->\nthis\n${body}`,
