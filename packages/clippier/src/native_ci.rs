@@ -709,9 +709,11 @@ fn no_library(
         t.get("kind")
             .and_then(Value::as_array)
             .is_some_and(|kinds| {
-                kinds
-                    .iter()
-                    .any(|kind| kind.as_str().is_some_and(|k| k.contains("lib")))
+                // cdylib and staticlib targets don't run doctests.
+                kinds.iter().any(|kind| {
+                    kind.as_str()
+                        .is_some_and(|k| matches!(k, "lib" | "rlib" | "dylib" | "proc-macro"))
+                })
             })
     });
     if library {
@@ -1432,7 +1434,7 @@ mod tests {
             if args.iter().any(|s| *s == "metadata") {
                 result.out = serde_json::to_vec(&serde_json::json!({"packages": [{
                     "manifest_path": temp.0.join("pkg/Cargo.toml"),
-                    "targets": [{"kind": ["bin"]}]
+                    "targets": [{"kind": ["bin"]}, {"kind": ["cdylib"]}]
                 }]}))
                 .unwrap();
             }
@@ -1561,7 +1563,7 @@ mod tests {
     fn suite_parity_is_explicit() {
         assert_eq!(
             digest(SUITE_SNAPSHOT.as_bytes()),
-            "4e92a374faeca4515a9a14ec17611bda76f5b8aaca4f4089879debef81dfcdcc"
+            "e1dfdca6617aff972968a233171422222128c6540c29c0af6a83076cba5576eb"
         );
         let yaml: Value = serde_yaml::from_str(SUITE_SNAPSHOT).unwrap();
         let stages = yaml.as_object().unwrap();

@@ -17,8 +17,8 @@ doctests:
     commands: |
         PACKAGE_PATH="{{matrix.package.path}}"
         PACKAGE_PATH="${PACKAGE_PATH#./}"
-        if ! cargo metadata --format-version=1 --no-deps | jq -e ".packages[] | select(.manifest_path | contains(\"${PACKAGE_PATH}/Cargo.toml\")) | .targets[] | select(.kind[] | contains(\"lib\"))" > /dev/null 2>&1; then
-            echo "Skipping doctests for {{matrix.package.name}} - no library target found"
+        if ! cargo metadata --format-version=1 --no-deps | jq -e ".packages[] | select(.manifest_path | contains(\"${PACKAGE_PATH}/Cargo.toml\")) | .targets[] | select(.kind[] | IN(\"lib\", \"rlib\", \"dylib\", \"proc-macro\"))" > /dev/null 2>&1; then
+            echo "Skipping doctests for {{matrix.package.name}} - no library target that runs doctests (cdylib and staticlib don't)"
             exit 0
         fi
         {{if matrix.package.env}}{{matrix.package.env}} {{endif}}cargo{{if matrix.package.nightly}} +nightly{{endif}} test --doc {{if runner.debug}}-vv {{endif}}--no-default-features {{clippier.feature-flags}}{{if matrix.package.cargo}} {{matrix.package.cargo}}{{endif}} --no-fail-fast
