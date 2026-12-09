@@ -2842,6 +2842,27 @@ os = "macos"
 # Uses workspace defaults (no rust override)
 ```
 
+### Feature Requirements
+
+Some features only build together with one of several others, such as a client
+that needs one of two interchangeable backends and fails to compile without
+either. Declare that in the package's `clippier.toml`, and every feature
+combination clippier generates gets what it needs:
+
+```toml
+[[feature-requirements]]
+features = ["native", "server"]       # wildcards allowed
+one-of   = ["net-switchy", "net-tokio"]
+reason   = "the async client and server need a socket backend"
+```
+
+When a generated combination (each entry of a case's `features`, which CI
+builds on its own) turns on any of `features`, directly or through the
+package's own `[features]` table, and none of `one-of`, clippier adds the first
+of `one-of` to that entry: `native` becomes `native,net-switchy`. Combinations that already include one of them, such as
+`net-tokio` on its own, are left as they are, so each alternative is still
+tested.
+
 ### Node.js-Specific Configuration
 
 Node.js-specific options are namespaced under `[node]` (workspace/package level) or `node = {...}` (OS config level):

@@ -419,6 +419,86 @@ pub struct ParallelizationConfig {
     pub fresh_runner: Option<bool>,
 }
 
+/// Features that only build together with at least one of some others, such as a
+/// client that needs one of several interchangeable backends.
+///
+/// When a generated feature combination (each entry of a case's features, which
+/// CI builds on its own or with the rest of the list) turns on any of `features`
+/// (directly or through the package's own feature table) and none of `one-of`,
+/// the first of `one-of` is added to it, so every combination clippier generates
+/// builds: `native` becomes `native,net-switchy`.
+///
+/// # Example
+///
+/// ```toml
+/// [[feature-requirements]]
+/// features = ["native", "server"]
+/// one-of   = ["net-switchy", "net-tokio"]
+/// reason   = "the async client and server need a socket backend"
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct FeatureRequirement {
+    /// Features (wildcards allowed) that need one of [`Self::one_of`]
+    pub features: Vec<String>,
+    /// Features (wildcards allowed) any one of which satisfies the requirement;
+    /// the first is added when a combination has none of them
+    pub one_of: Vec<String>,
+    /// Why the features need one another (documentation only)
+    pub reason: Option<String>,
+}
+
+/// `combination` (comma-separated features) with what `requirements` need added,
+/// as in [`apply_feature_requirements`].
+#[must_use]
+pub fn complete_feature_combination(
+    cargo_toml: &Value,
+    requirements: &[FeatureRequirement],
+    combination: &str,
+) -> String {
+    let mut features = combination
+        .split(',')
+        .filter(|feature| !feature.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    apply_feature_requirements(cargo_toml, requirements, &mut features);
+    features.join(",")
+}
+
+/// Adds to `features` what `requirements` need: for each requirement whose
+/// features `features` turns on without any of its `one-of`, the first `one-of`.
+pub fn apply_feature_requirements(
+    cargo_toml: &Value,
+    requirements: &[FeatureRequirement],
+    features: &mut Vec<String>,
+) {
+    for requirement in requirements {
+        let triggers = expand_features_from_cargo_toml(cargo_toml, &requirement.features);
+        let satisfiers = expand_features_from_cargo_toml(cargo_toml, &requirement.one_of);
+        let Some(first) = satisfiers.first() else {
+            log::warn!(
+                "feature requirement {:?} names no feature of this package in one-of {:?}",
+                requirement.features,
+                requirement.one_of
+            );
+            continue;
+        };
+        let enabled = expand_active_package_features(cargo_toml, features);
+        if triggers.iter().any(|feature| enabled.contains(feature))
+            && !satisfiers.iter().any(|feature| enabled.contains(feature))
+        {
+            log::debug!(
+                "adding {first} to {features:?}: {}",
+                requirement
+                    .reason
+                    .as_deref()
+                    .unwrap_or("a feature requirement")
+            );
+            features.push(first.clone());
+        }
+    }
+}
+
 /// Root configuration structure for clippier.toml files
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -437,6 +517,8 @@ pub struct ClippierConf {
     pub rust: Option<RustConfig>,
     /// Node.js-specific configuration
     pub node: Option<NodeConfig>,
+    /// Features that only build together with at least one of some others
+    pub feature_requirements: Option<Vec<FeatureRequirement>>,
     /// Runner configuration for check/format commands.
     #[cfg(feature = "_tools")]
     pub runner: Option<tools::ToolsConfig>,
@@ -1590,7 +1672,7 @@ pub async fn process_configs(
                 combined_skip_features.as_deref(),
                 required_features_override.or(config_required_features),
             );
-            let features = process_features(
+            let mut features = process_features(
                 features,
                 conf.as_ref()
                     .and_then(|x| x.parallelization.as_ref().map(|x| x.chunked))
@@ -1599,6 +1681,20 @@ pub async fn process_configs(
                 randomize,
                 seed,
             );
+            if let Some(requirements) = conf.as_ref().and_then(|x| x.feature_requirements.as_ref())
+            {
+                // Each entry is built on its own (or with the rest of its list), so
+                // complete every entry: `native` becomes `native,net-switchy`.
+                let complete = |entries: &mut Vec<String>| {
+                    for entry in entries {
+                        *entry = complete_feature_combination(&value, requirements, entry);
+                    }
+                };
+                match &mut features {
+                    FeaturesList::Chunked(chunks) => chunks.iter_mut().for_each(complete),
+                    FeaturesList::NotChunked(list) => complete(list),
+                }
+            }
 
             // Expand wildcards in required_features
             let expanded_required_features = required_features_override
@@ -5912,6 +6008,81 @@ pub fn handle_fmt_command(
             tools::print_summary(&results);
             Ok(String::new())
         }
+    }
+}
+
+#[cfg(test)]
+mod feature_requirement_tests {
+    use super::*;
+
+    fn cargo_toml() -> Value {
+        toml::from_str(
+            r#"
+                [package]
+                name = "client"
+
+                [features]
+                native      = []
+                server      = ["native"]
+                net-switchy = ["native"]
+                net-tokio   = ["native"]
+                json        = []
+                full        = ["server", "json"]
+            "#,
+        )
+        .unwrap()
+    }
+
+    fn requirements() -> Vec<FeatureRequirement> {
+        let conf: ClippierConf = toml::from_str(
+            r#"
+                [[feature-requirements]]
+                features = ["native", "server"]
+                one-of   = ["net-*"]
+                reason   = "needs a socket backend"
+            "#,
+        )
+        .unwrap();
+        conf.feature_requirements.unwrap()
+    }
+
+    fn apply(features: &[&str]) -> Vec<String> {
+        let mut features = features.iter().map(ToString::to_string).collect();
+        apply_feature_requirements(&cargo_toml(), &requirements(), &mut features);
+        features
+    }
+
+    #[test]
+    fn a_feature_without_its_counterpart_gets_the_first_one() {
+        assert_eq!(apply(&["native"]), ["native", "net-switchy"]);
+        assert_eq!(apply(&["server"]), ["server", "net-switchy"]);
+    }
+
+    #[test]
+    fn a_feature_reached_through_another_needs_it_too() {
+        assert_eq!(apply(&["full"]), ["full", "net-switchy"]);
+    }
+
+    #[test]
+    fn any_counterpart_satisfies_it() {
+        assert_eq!(apply(&["server", "net-tokio"]), ["server", "net-tokio"]);
+        assert_eq!(apply(&["net-tokio"]), ["net-tokio"]);
+    }
+
+    #[test]
+    fn each_generated_entry_is_completed_on_its_own() {
+        let complete =
+            |entry: &str| complete_feature_combination(&cargo_toml(), &requirements(), entry);
+        assert_eq!(complete("native"), "native,net-switchy");
+        assert_eq!(complete("server,json"), "server,json,net-switchy");
+        assert_eq!(complete("net-tokio"), "net-tokio");
+        assert_eq!(complete("json"), "json");
+    }
+
+    #[test]
+    fn unrelated_features_are_left_alone() {
+        assert_eq!(apply(&["json"]), ["json"]);
+        assert_eq!(apply(&[]), Vec::<String>::new());
     }
 }
 
