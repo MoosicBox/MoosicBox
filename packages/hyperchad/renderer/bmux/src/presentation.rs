@@ -323,6 +323,13 @@ impl<O: bmux_tui_runtime::CancellableOutput> AsyncBmuxPresenter<O> {
         self.inner.begin_shared_memory_probe(Instant::now()).await?;
         Ok(())
     }
+    #[cfg_attr(
+        not(feature = "image-kitty"),
+        allow(
+            clippy::needless_pass_by_ref_mut,
+            reason = "kitty replies update the presenter's shared-memory probe"
+        )
+    )]
     fn process_replies(&mut self) -> Result<(), Error> {
         if let Some(replies) = &self.replies {
             while let Some(frame) = replies.take() {
