@@ -1581,9 +1581,9 @@ pub enum ResizeImageError {
     /// Image file has invalid or missing file extension
     #[error("Invalid image extension")]
     InvalidExtension,
-    /// Tokio task join error
+    /// Blocking task join error
     #[error(transparent)]
-    Join(#[from] tokio::task::JoinError),
+    Join(#[from] switchy_async::task::JoinError),
     /// IO error
     #[error(transparent)]
     IO(#[from] std::io::Error),
