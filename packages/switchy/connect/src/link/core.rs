@@ -35,7 +35,7 @@ use super::meter::Meter;
 use super::queue::Queue;
 use super::registry::Registry;
 use super::stream::{ByteTotals, Counters, Reservation, add_traffic};
-use super::wire::{AckStatus, Control, LinkId, VERSION};
+use super::wire::{AckStatus, CAP_DECISIONS, CAP_THROTTLE_EVIDENCE, Control, LinkId, VERSION};
 use super::{LinkEvent, LinkRoute};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, DialContext, Session};
 use crate::observe::{
@@ -97,6 +97,21 @@ pub const REDIAL_INTERVAL: Duration = Duration::from_secs(30);
 /// past it is closed at once.
 pub const MAX_ROUTES: usize = 4;
 
+/// The least time between two route decisions the dialer sends its peer
+/// ([`crate::LinkEvent::PeerDecided`]).
+///
+/// A switch is sent at once; other decisions in between are coalesced, and
+/// the latest is sent once the gap is up.
+pub const PEER_DECISION_GAP: Duration = Duration::from_millis(100);
+
+/// How many events the peer's messages may record at once: its decisions,
+/// and throttles from its evidence.
+///
+/// Past it the link records at most one per [`PEER_DECISION_GAP`], so a
+/// peer that sends more cannot push this side's own events out of the
+/// history. The latest decision is kept in the report either way.
+pub const PEER_EVENT_BURST: u32 = 8;
+
 /// Actionable events kept for a caller that does not read them; older ones
 /// are dropped.
 const EVENT_BACKLOG: usize = 256;
@@ -119,6 +134,8 @@ pub struct Dialer {
     pub backends: Vec<Arc<dyn Backend>>,
     /// Limits for the channels it dials.
     pub limits: TransportLimits,
+    /// The capabilities its hellos name.
+    pub capabilities: u32,
     /// The next channel generation.
     next_generation: AtomicU32,
 }
@@ -130,12 +147,14 @@ impl Dialer {
         secret: SecretKey,
         backends: Vec<Arc<dyn Backend>>,
         limits: TransportLimits,
+        capabilities: u32,
     ) -> Self {
         Self {
             addr,
             secret,
             backends,
             limits,
+            capabilities,
             next_generation: AtomicU32::new(0),
         }
     }
@@ -154,6 +173,8 @@ pub struct Joined {
     /// The connector attempt that dialed it; `None` when this side accepted
     /// it.
     pub attempt: Option<u64>,
+    /// The capabilities the peer named in its handshake.
+    pub capabilities: u32,
 }
 
 /// Whether a route that started relayed went direct (a hole punch).
@@ -198,6 +219,11 @@ struct Route {
     throttle_reported: bool,
     /// What the peer reported while it reports the route throttled.
     peer_throttle: Option<ThrottleEvidence>,
+    /// The evidence the peer sent with its latest catch, until it no
+    /// longer reports the route throttled.
+    peer_evidence: Option<ThrottleEvidence>,
+    /// The capabilities both sides of the channel named.
+    shared: u32,
     counters: Arc<Counters>,
     outbox: Arc<Queue<Control>>,
     draining: Option<Instant>,
@@ -339,6 +365,16 @@ struct State {
     switches: BTreeMap<SwitchReason, u64>,
     /// What went over routes that are gone.
     retired: TrafficCounts,
+    /// The latest decision the peer (the dialer) sent.
+    peer_decision: Option<RouteDecision>,
+    /// Whether the dialer has a recorded decision its peer was not sent.
+    decision_unsent: bool,
+    /// When the dialer last sent its peer a decision.
+    decision_sent_at: Option<Instant>,
+    /// How many events the peer's messages may still record now
+    /// ([`PEER_EVENT_BURST`]), as of `peer_tokens_at`.
+    peer_tokens: f64,
+    peer_tokens_at: Option<Instant>,
 }
 
 /// Effects decided under the state lock and carried out after it.
@@ -372,6 +408,8 @@ pub struct LinkInner {
     pub(super) peer: PeerId,
     pub(super) protocol: Vec<u8>,
     policy: RoutePolicy,
+    /// This side's capabilities.
+    capabilities: u32,
     dialer: Option<Arc<Dialer>>,
     state: Mutex<State>,
     changed: watch::Sender<u64>,
@@ -399,7 +437,7 @@ impl LinkInner {
         stable_id: u64,
         peer: PeerId,
         protocol: Vec<u8>,
-        policy: RoutePolicy,
+        (policy, capabilities): (RoutePolicy, u32),
         dialer: Option<Arc<Dialer>>,
         registry: Weak<Registry>,
         hub: Arc<Hub>,
@@ -410,6 +448,7 @@ impl LinkInner {
             peer,
             protocol,
             policy,
+            capabilities,
             dialer,
             state: Mutex::new(State::default()),
             changed: watch::channel(0).0,
@@ -530,7 +569,7 @@ impl LinkInner {
     /// Everything about the link now.
     pub fn report(&self) -> LinkReport {
         let now = Instant::now();
-        let (mut routes, sessions, decision, switches, mut traffic) = {
+        let (mut routes, sessions, (decision, peer_decision), switches, mut traffic) = {
             let state = lock(&self.state);
             let order = state.current.into_iter().chain(
                 state
@@ -550,7 +589,7 @@ impl LinkInner {
             (
                 routes,
                 sessions,
-                state.decision.clone(),
+                (state.decision.clone(), state.peer_decision.clone()),
                 state.switches.clone(),
                 state.retired,
             )
@@ -573,6 +612,7 @@ impl LinkInner {
             opened_at: self.opened_at,
             routes,
             decision,
+            peer_decision,
             traffic,
             switches,
             closed: self.close_reason(),
@@ -587,6 +627,7 @@ impl LinkInner {
         backend: String,
         session: &Arc<dyn Session>,
         (control_send, control_recv): (BoxSendStream, BoxRecvStream),
+        peer_capabilities: u32,
         now: Instant,
     ) -> Route {
         let counters = Arc::new(Counters::new(vec![
@@ -607,6 +648,8 @@ impl LinkInner {
             punch: Punch::NotRelayed,
             throttle_reported: false,
             peer_throttle: None,
+            peer_evidence: None,
+            shared: self.capabilities & peer_capabilities,
             counters: counters.clone(),
             outbox: outbox.clone(),
             draining: None,
@@ -671,6 +714,7 @@ impl LinkInner {
             generation,
             control,
             attempt,
+            capabilities,
         } = joined;
         let now = Instant::now();
         let mut effects = Effects::default();
@@ -702,7 +746,8 @@ impl LinkInner {
                 self.refused(&backend, generation, reason, true);
                 return true;
             }
-            let mut route = self.new_route(generation, backend, &session, control, now);
+            let mut route =
+                self.new_route(generation, backend, &session, control, capabilities, now);
             route.attempt = attempt;
             let started = started_kind(
                 &route.info.kind,
@@ -871,8 +916,146 @@ impl LinkInner {
             effects.events.push(LinkEvent::Decided {
                 decision: decision.clone(),
             });
+            state.decision = Some(decision);
+            if self.is_dialer() {
+                state.decision_unsent = true;
+                Self::share_decision(state, switch);
+            }
+            return;
         }
         state.decision = Some(decision);
+    }
+
+    /// The dialer sends its peer the latest recorded decision, if it was
+    /// not sent yet: at once for a switch (`now_or_never`), otherwise once
+    /// [`PEER_DECISION_GAP`] has passed since the last one sent (the
+    /// decisions between are coalesced). It goes on the route the decision
+    /// chose, ahead of a switch's [`Control::Current`], else on the current
+    /// route, else on any, of those whose peer can read it
+    /// ([`CAP_DECISIONS`]); a peer that cannot is never sent one.
+    fn share_decision(state: &mut State, now_or_never: bool) {
+        if !state.decision_unsent {
+            return;
+        }
+        let Some(decision) = state.decision.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        if !now_or_never
+            && state
+                .decision_sent_at
+                .is_some_and(|at| now.duration_since(at) < PEER_DECISION_GAP)
+        {
+            return;
+        }
+        let readable = |id: &Option<u32>| {
+            id.and_then(|id| state.routes.get(&id))
+                .filter(|route| route.shared & CAP_DECISIONS != 0)
+        };
+        let Some(route) = readable(&decision.chosen)
+            .or_else(|| readable(&state.current))
+            .or_else(|| {
+                state
+                    .routes
+                    .values()
+                    .find(|route| route.shared & CAP_DECISIONS != 0)
+            })
+        else {
+            return;
+        };
+        route.send(Control::Decision(Box::new(decision.clone())));
+        state.decision_unsent = false;
+        state.decision_sent_at = Some(now);
+    }
+
+    /// Whether the peer's messages may record another event now (see
+    /// [`PEER_EVENT_BURST`]), taking it if so.
+    fn peer_event_allowed(state: &mut State, now: Instant) -> bool {
+        let burst = f64::from(PEER_EVENT_BURST);
+        let refill = state.peer_tokens_at.map_or(burst, |at| {
+            now.duration_since(at).as_secs_f64() / PEER_DECISION_GAP.as_secs_f64()
+        });
+        state.peer_tokens = (state.peer_tokens + refill).min(burst);
+        state.peer_tokens_at = Some(now);
+        if state.peer_tokens >= 1.0 {
+            state.peer_tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The acceptor was told a decision the dialer acted on: kept as the
+    /// latest, and recorded ([`LinkEvent::PeerDecided`]) unless the peer
+    /// sends them faster than [`PEER_EVENT_BURST`] allows.
+    fn on_peer_decision(
+        &self,
+        state: &mut State,
+        decision: RouteDecision,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        log::trace!(
+            "link={}: the peer decided {:?} (current route={:?}, chosen route={:?})",
+            self.stable_id,
+            decision.outcome,
+            decision.current,
+            decision.chosen
+        );
+        if Self::peer_event_allowed(state, now) {
+            effects.events.push(LinkEvent::PeerDecided {
+                decision: decision.clone(),
+            });
+        } else {
+            log::debug!(
+                "link={}: the peer sends decisions faster than they are recorded; keeping the latest only",
+                self.stable_id
+            );
+        }
+        state.peer_decision = Some(decision);
+    }
+
+    /// The peer sent the evidence of its catch of route `generation`
+    /// throttling: the route's peer throttle evidence from now on. Before
+    /// the peer reports it throttled (as it does next), it is kept for that
+    /// report; when the peer already reports it throttled, it is a new
+    /// catch, recorded as one.
+    fn on_peer_evidence(
+        &self,
+        state: &mut State,
+        generation: u32,
+        evidence: ThrottleEvidence,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        let already = state
+            .routes
+            .get(&generation)
+            .is_some_and(|route| route.remote.0);
+        let record = already && Self::peer_event_allowed(state, now);
+        let Some(route) = state.routes.get_mut(&generation) else {
+            return;
+        };
+        let evidence = ThrottleEvidence {
+            source: ThrottleSource::Peer,
+            ..evidence
+        };
+        route.peer_evidence = Some(evidence.clone());
+        if already {
+            log::debug!(
+                "link={} route={generation}: {} caught throttling again, the peer reports ({evidence:?})",
+                self.stable_id,
+                route.backend
+            );
+            route.peer_throttle = Some(evidence.clone());
+            if record {
+                self.hub.throttled(&route.backend);
+                effects.events.push(LinkEvent::Throttled {
+                    route: generation,
+                    evidence,
+                });
+            }
+        }
     }
 
     /// The routes the policy would choose among, scored, best first (ties
@@ -1200,6 +1383,12 @@ impl LinkInner {
                         self.on_peer_report(route, throttled, throughput, &mut effects);
                     }
                 }
+                Control::Decision(decision) if !self.is_dialer() => {
+                    self.on_peer_decision(&mut state, *decision, now, &mut effects);
+                }
+                Control::Evidence(evidence) => {
+                    self.on_peer_evidence(&mut state, generation, *evidence, now, &mut effects);
+                }
                 _ => {}
             }
         }
@@ -1226,14 +1415,17 @@ impl LinkInner {
         let was_throttled = route.remote.0;
         route.remote = (throttled, throughput);
         if throttled && !was_throttled {
-            let evidence = ThrottleEvidence {
-                source: ThrottleSource::Peer,
-                rates: throughput.into_iter().collect(),
-                rtt: route.info.rtt,
-                min_rtt: route.meter.min_rtt(),
-                hold: Duration::ZERO,
-                strikes: 0,
-            };
+            let evidence = route
+                .peer_evidence
+                .clone()
+                .unwrap_or_else(|| ThrottleEvidence {
+                    source: ThrottleSource::Peer,
+                    rates: throughput.into_iter().collect(),
+                    rtt: route.info.rtt,
+                    min_rtt: route.meter.min_rtt(),
+                    hold: Duration::ZERO,
+                    strikes: 0,
+                });
             log::debug!(
                 "link={} route={generation}: {} throttled, the peer reports ({evidence:?})",
                 self.stable_id,
@@ -1252,11 +1444,14 @@ impl LinkInner {
                 route.backend
             );
             route.peer_throttle = None;
+            route.peer_evidence = None;
             effects.events.push(LinkEvent::Unthrottled {
                 route: generation,
                 source: ThrottleSource::Peer,
             });
-        } else if let Some(evidence) = &mut route.peer_throttle {
+        } else if route.peer_evidence.is_none()
+            && let Some(evidence) = &mut route.peer_throttle
+        {
             evidence.rates = throughput.into_iter().collect();
         }
     }
@@ -1365,6 +1560,10 @@ impl LinkInner {
                     );
                     route.throttle_reported = true;
                     self.hub.throttled(&route.backend);
+                    if route.shared & CAP_THROTTLE_EVIDENCE != 0 {
+                        // Ahead of the report that it is throttled.
+                        route.send(Control::Evidence(Box::new(evidence.clone())));
+                    }
                     effects.events.push(LinkEvent::Throttled {
                         route: *id,
                         evidence,
@@ -1394,6 +1593,7 @@ impl LinkInner {
             self.retire_drained(&mut state, now, &mut effects);
             if self.is_dialer() {
                 self.consider_switch(&mut state, now, &mut effects);
+                Self::share_decision(&mut state, false);
                 self.consider_redial(&mut state, now, &mut effects);
             }
             drop(state);
@@ -2063,9 +2263,10 @@ pub async fn dial_channel(
         link: id,
         generation,
         may_create,
+        capabilities: dialer.capabilities,
     };
     match timeout(HANDSHAKE_TIMEOUT, link_handshake(session.as_ref(), hello)).await {
-        Ok(Ok(control)) => {
+        Ok(Ok((control, capabilities))) => {
             dial.ended = true;
             Ok(Joined {
                 backend: name.to_string(),
@@ -2073,6 +2274,7 @@ pub async fn dial_channel(
                 generation,
                 control,
                 attempt: Some(attempt.number),
+                capabilities,
             })
         }
         Ok(Err(error)) => {
@@ -2150,11 +2352,12 @@ impl Drop for DialRecord<'_> {
 }
 
 /// The dialer's side of a channel's link handshake: send `hello` on a new
-/// control stream and read the acceptor's answer.
+/// control stream and read the acceptor's answer: the control stream and
+/// the acceptor's capabilities.
 async fn link_handshake(
     session: &dyn Session,
     hello: Control,
-) -> Result<(BoxSendStream, BoxRecvStream), ConnectError> {
+) -> Result<((BoxSendStream, BoxRecvStream), u32), ConnectError> {
     let (mut send, mut recv) = session.open_bi().await.map_err(|reason| {
         ConnectError::handshake(format!("link handshake: {reason}"), Some(reason))
     })?;
@@ -2163,16 +2366,28 @@ async fn link_handshake(
         .await
         .map_err(|error| ConnectError::handshake(format!("link handshake: {error}"), None))?;
     match Control::read(&mut recv).await {
-        Ok(Some(Control::Ack(AckStatus::Accepted))) => Ok((send, recv)),
-        Ok(Some(Control::Ack(AckStatus::UnknownLink))) => Err(ConnectError::handshake(
+        Ok(Some(Control::Ack {
+            status: AckStatus::Accepted,
+            capabilities,
+        })) => Ok(((send, recv), capabilities)),
+        Ok(Some(Control::Ack {
+            status: AckStatus::UnknownLink,
+            ..
+        })) => Err(ConnectError::handshake(
             "the peer no longer has this link",
             None,
         )),
-        Ok(Some(Control::Ack(AckStatus::Busy))) => Err(ConnectError::handshake(
+        Ok(Some(Control::Ack {
+            status: AckStatus::Busy,
+            ..
+        })) => Err(ConnectError::handshake(
             "the peer has too many new links waiting",
             None,
         )),
-        Ok(Some(Control::Ack(AckStatus::UnsupportedVersion))) => Err(ConnectError::handshake(
+        Ok(Some(Control::Ack {
+            status: AckStatus::UnsupportedVersion,
+            ..
+        })) => Err(ConnectError::handshake(
             "the peer speaks no link version this side does",
             Some(CloseReason::VersionMismatch),
         )),
@@ -2200,7 +2415,9 @@ mod tests {
     use pretty_assertions::assert_eq;
     use switchy_p2p::{ConnectionEvent, Details, Observed, RouteInfo, RouteKind};
 
-    use super::started_kind;
+    use switchy_async::time::Instant;
+
+    use super::{LinkInner, PEER_DECISION_GAP, PEER_EVENT_BURST, State, started_kind};
 
     fn path(kind: RouteKind) -> RouteInfo {
         RouteInfo {
@@ -2251,5 +2468,25 @@ mod tests {
             after: Duration::ZERO,
         })];
         assert_eq!(started_kind(&RouteKind::Direct, &first), relayed());
+    }
+
+    /// The peer's messages record at most a burst of events at once, then
+    /// one per gap, and a long quiet refills no more than the burst.
+    #[test_log::test(switchy_async::test)]
+    async fn the_peers_events_are_a_burst_then_one_per_gap() {
+        let mut state = State::default();
+        let now = Instant::now();
+        for _ in 0..PEER_EVENT_BURST {
+            assert!(LinkInner::peer_event_allowed(&mut state, now));
+        }
+        assert!(!LinkInner::peer_event_allowed(&mut state, now));
+        let next = now + PEER_DECISION_GAP;
+        assert!(LinkInner::peer_event_allowed(&mut state, next));
+        assert!(!LinkInner::peer_event_allowed(&mut state, next));
+        let later = next + PEER_DECISION_GAP * 1000;
+        for _ in 0..PEER_EVENT_BURST {
+            assert!(LinkInner::peer_event_allowed(&mut state, later));
+        }
+        assert!(!LinkInner::peer_event_allowed(&mut state, later));
     }
 }

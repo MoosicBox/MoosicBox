@@ -901,8 +901,12 @@ async fn a_throttle_the_peer_reports_is_recorded_before_the_switch() {
     let LinkEvent::Throttled { evidence, .. } = &history[throttled] else {
         unreachable!();
     };
+    // The acceptor's own evidence, which it sent with its catch.
     assert_eq!(evidence.source, crate::observe::ThrottleSource::Peer);
-    assert_eq!(evidence.hold, Duration::ZERO);
+    assert_eq!(evidence.hold, crate::link::THROTTLE_HOLD);
+    assert_eq!(evidence.strikes, 1);
+    assert_eq!(evidence.rates.len(), crate::link::PLATEAU_INTERVALS);
+    assert!(evidence.rtt.is_some() && evidence.min_rtt.is_some());
     // The acceptor caught it itself.
     assert!(
         events(&accepted.observer().history())

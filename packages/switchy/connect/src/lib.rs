@@ -64,6 +64,8 @@ mod link_tests;
 #[cfg(test)]
 mod observe_tests;
 #[cfg(test)]
+mod peer_tests;
+#[cfg(test)]
 mod test_backend;
 #[cfg(test)]
 mod tests;

@@ -6,16 +6,18 @@
 //!   [`Link::report`](crate::Link::report) snapshot everything now: each
 //!   backend's reachability and details, each link's routes with every path
 //!   and its measurements, how each route was secured, the latest route
-//!   decision with every candidate's score by criterion, stream and byte
-//!   counts, and the recent history. With the `serde` feature, reports
+//!   decision with every candidate's score by criterion (on the side that
+//!   accepted the link, also the latest its peer, which leads the link,
+//!   acted on and told it of: [`LinkReport::peer_decision`]), stream and
+//!   byte counts, and the recent history. With the `serde` feature, reports
 //!   serialize, so tools can print or ship them as they are.
 //! * **Events**: [`Connector::observer`](crate::Connector::observer) and
 //!   [`Link::observer`](crate::Link::observer) stream what happens as it
 //!   happens: [`ConnectorEvent`]s (dial attempts per backend and why a
 //!   backend was skipped, inbound channels, links opening and closing, and
 //!   every backend's own [`EndpointEvent`]s), and [`LinkEvent`]s (routes
-//!   joining, decisions, switches, throttling, the paths underneath each
-//!   route changing). Each keeps a bounded history, so a link can be
+//!   joining, decisions and the peer's, switches, throttling with either
+//!   side's evidence, the paths underneath each route changing). Each keeps a bounded history, so a link can be
 //!   diagnosed after the fact; a reader that falls behind learns how many
 //!   events it missed and never slows the link. A report's history keeps
 //!   the connector's own events apart from its backends' (each in its
@@ -275,7 +277,8 @@ pub enum SwitchReason {
     /// The current route was throttled.
     Throttled,
     /// The peer, which leads the link, moved it (this side accepted the
-    /// link; the dialer's report says why).
+    /// link; the decision the peer sent, [`LinkReport::peer_decision`] and
+    /// [`LinkEvent::PeerDecided`], says why).
     Peer,
 }
 
@@ -379,11 +382,14 @@ pub enum ThrottleSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThrottleEvidence {
-    /// Who measured it. The peer reports only that the route is throttled
-    /// and its throughput: for [`ThrottleSource::Peer`], `rates` is that
+    /// Who measured it. For [`ThrottleSource::Peer`], the evidence is the
+    /// peer's own (its rates, round trips, hold and strikes), sent with its
+    /// catch. A peer from before peers sent evidence reports only that the
+    /// route is throttled and its throughput: then `rates` is that
     /// throughput (when it reported one), `rtt` and `min_rtt` are this
     /// side's, `hold` is zero (it counts as long as the peer reports it) and
-    /// `strikes` is zero.
+    /// `strikes` is zero. Either way the route counts as throttled for as
+    /// long as the peer reports it.
     pub source: ThrottleSource,
     /// The rates of the plateau, bytes per second, oldest first.
     pub rates: Vec<u64>,
@@ -463,8 +469,16 @@ pub struct LinkReport {
     pub opened_at: SystemTime,
     /// Its routes, current first.
     pub routes: Vec<RouteReport>,
-    /// The latest route decision.
+    /// The latest route decision this side made. On the side that
+    /// accepted the link, which follows its peer, its switches are
+    /// [`SwitchReason::Peer`]; [`Self::peer_decision`] says why.
     pub decision: Option<RouteDecision>,
+    /// The latest route decision the peer acted on, as it told this side
+    /// ([`LinkEvent::PeerDecided`]): only on the side that accepted the link
+    /// (the dialer leads it), and only from a peer that shares its
+    /// decisions (`None` with one from before).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub peer_decision: Option<RouteDecision>,
     /// What went over it, all routes together.
     pub traffic: TrafficCounts,
     /// Switches so far, by reason.

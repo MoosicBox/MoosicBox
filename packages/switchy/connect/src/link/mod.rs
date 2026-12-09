@@ -52,7 +52,13 @@
 //!
 //! The dialing side leads: it decides switches and retirements and tells
 //! the accepting side over each channel's control stream, so both send new
-//! streams the same way and agree on when a drained route may close.
+//! streams the same way and agree on when a drained route may close. It
+//! also tells it why: every decision it acts on, recorded on the accepting
+//! side as [`LinkEvent::PeerDecided`] and [`LinkReport::peer_decision`];
+//! and each side tells the other its evidence when it catches a route
+//! throttling. Each channel's handshake names what its side sends and
+//! understands, so a peer from before these is never sent them and both
+//! work together as before.
 //! [`ROUTE_RETIRED`] and [`LINK_LOST`] are reserved close codes; any other
 //! code a peer closes a channel with closes the link.
 //!
@@ -75,7 +81,7 @@ mod stream;
 mod wire;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use switchy_async::task::{JoinHandle, spawn};
@@ -87,8 +93,9 @@ use switchy_p2p::{
 };
 
 pub use self::core::{
-    HANDSHAKE_TIMEOUT, LINK_LOST, LINK_PROTOCOL_PREFIX, MAX_ROUTES, RECONNECT_BACKOFF_MAX,
-    RECONNECT_BACKOFF_MIN, RECONNECT_WINDOW, REDIAL_INTERVAL, ROUTE_RETIRED, link_protocol,
+    HANDSHAKE_TIMEOUT, LINK_LOST, LINK_PROTOCOL_PREFIX, MAX_ROUTES, PEER_DECISION_GAP,
+    PEER_EVENT_BURST, RECONNECT_BACKOFF_MAX, RECONNECT_BACKOFF_MIN, RECONNECT_WINDOW,
+    REDIAL_INTERVAL, ROUTE_RETIRED, link_protocol,
 };
 pub use self::meter::{
     MAX_PLATEAU_INTERVALS, MAX_THROTTLE_HOLD, MIN_QUEUE_DELAY, MIN_WAITING_RATE, PLATEAU_BAND,
@@ -146,7 +153,7 @@ impl Drop for PendingGuard {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
-use self::wire::{AckStatus, Control, LinkId, VERSION};
+use self::wire::{AckStatus, CAPABILITIES, Control, LinkId, VERSION};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
 use crate::policy::RoutePolicy;
 
@@ -164,6 +171,9 @@ pub struct ConnectorConfig {
 struct ConnectorInner {
     secret: SecretKey,
     policy: RoutePolicy,
+    /// The capabilities its links name in their handshakes (all of them,
+    /// except in tests that play a peer from before some).
+    capabilities: Arc<AtomicU32>,
     protocols: Arc<RwLock<Protocols>>,
     backends: Vec<Arc<dyn Backend>>,
     registry: Arc<Registry>,
@@ -237,6 +247,7 @@ impl Connector {
             raw: Vec::new(),
         }));
         let wire = read(&protocols).wire();
+        let capabilities = Arc::new(AtomicU32::new(CAPABILITIES));
         let closing = CancellationToken::new();
         let mut tasks = Vec::with_capacity(backends.len());
         let mut forwarders = Vec::with_capacity(backends.len());
@@ -258,6 +269,7 @@ impl Connector {
                 hub: hub.clone(),
                 secret: secret.clone(),
                 policy: policy.clone(),
+                capabilities: capabilities.clone(),
                 protocols: protocols.clone(),
             };
             tasks.push(spawn(accept_loop(context)));
@@ -266,6 +278,7 @@ impl Connector {
             inner: Arc::new(ConnectorInner {
                 secret,
                 policy,
+                capabilities,
                 protocols,
                 backends,
                 registry,
@@ -446,18 +459,20 @@ impl Connector {
                 addr.id.fmt_short()
             )));
         }
+        let capabilities = self.inner.capabilities.load(Ordering::Relaxed);
         let dialer = Arc::new(Dialer::new(
             addr.clone(),
             self.inner.secret.clone(),
             self.inner.backends.clone(),
             *limits,
+            capabilities,
         ));
         let inner = LinkInner::new(
             id,
             registry.next_stable_id(),
             addr.id,
             protocol.to_vec(),
-            self.inner.policy.clone(),
+            (self.inner.policy.clone(), capabilities),
             Some(dialer.clone()),
             Arc::downgrade(registry),
             self.inner.hub.clone(),
@@ -575,10 +590,29 @@ pub(crate) async fn wire_hello_to_for_tests(
         link,
         generation,
         may_create,
+        capabilities: 0,
     }
     .write(send)
     .await
     .expect("write a hello");
+}
+
+/// Every capability this side names ([`wire`]'s `CAPABILITIES`).
+#[cfg(test)]
+pub(crate) const fn wire_capabilities_for_tests() -> u32 {
+    CAPABILITIES
+}
+
+#[cfg(test)]
+impl Connector {
+    /// Name only `capabilities` in the handshakes of links from now on (0
+    /// plays a peer from before capabilities: its hellos and acks are the
+    /// version 1 ones byte for byte).
+    pub(crate) fn set_capabilities_for_tests(&self, capabilities: u32) {
+        self.inner
+            .capabilities
+            .store(capabilities, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -597,6 +631,7 @@ struct Hello {
     link: LinkId,
     generation: u32,
     may_create: bool,
+    capabilities: u32,
 }
 
 /// Accept a channel's control stream and read its hello, closing the
@@ -612,6 +647,7 @@ async fn read_hello(session: &Arc<dyn Session>) -> Result<Hello, ConnectError> {
                 link,
                 generation,
                 may_create,
+                capabilities,
             })) => Ok(Hello {
                 send,
                 recv,
@@ -619,6 +655,7 @@ async fn read_hello(session: &Arc<dyn Session>) -> Result<Hello, ConnectError> {
                 link,
                 generation,
                 may_create,
+                capabilities,
             }),
             Ok(_) => {
                 let _ = send.reset(0);
@@ -689,6 +726,7 @@ struct Inbound {
     hub: Arc<Hub>,
     secret: SecretKey,
     policy: RoutePolicy,
+    capabilities: Arc<AtomicU32>,
     protocols: Arc<RwLock<Protocols>>,
 }
 
@@ -827,9 +865,16 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
         link,
         generation,
         may_create,
+        capabilities: peer_capabilities,
     } = read_hello(&session).await?;
+    let capabilities = inbound.capabilities.load(Ordering::Relaxed);
     let refuse = |status: AckStatus, mut send: BoxSendStream, session: Arc<dyn Session>| async move {
-        let _ = Control::Ack(status).write(&mut send).await;
+        let _ = Control::Ack {
+            status,
+            capabilities,
+        }
+        .write(&mut send)
+        .await;
         session.close(ROUTE_RETIRED, b"link refused");
     };
     if version != VERSION {
@@ -854,7 +899,7 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
             registry.next_stable_id(),
             key.0,
             key.1.clone(),
-            inbound.policy.clone(),
+            (inbound.policy.clone(), capabilities),
             None,
             Arc::downgrade(registry),
             inbound.hub.clone(),
@@ -874,7 +919,11 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
             None,
         ));
     };
-    if let Err(error) = Control::Ack(AckStatus::Accepted).write(&mut send).await {
+    let ack = Control::Ack {
+        status: AckStatus::Accepted,
+        capabilities,
+    };
+    if let Err(error) = ack.write(&mut send).await {
         session.close(ROUTE_RETIRED, b"link handshake failed");
         if created {
             inner.close(
@@ -895,6 +944,7 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
         generation,
         control: (send, recv),
         attempt: None,
+        capabilities: peer_capabilities,
     });
     if created {
         registry.incoming.push(Link { inner });
@@ -996,6 +1046,20 @@ pub enum LinkEvent {
     /// throughput) rank a challenger against the other alternatives.
     Decided {
         /// The evaluation, each candidate's score by criterion.
+        decision: RouteDecision,
+    },
+    /// The peer, which dialed the link and leads it, told this side of a
+    /// decision it acted on (diagnostic; only on the side that accepted the
+    /// link): the dialer's own evaluation, with every candidate's score by
+    /// criterion as it scored them, and for a switch the route it moved
+    /// from (`current`), to (`chosen`) and why. The dialer sends each
+    /// decision it records as [`Self::Decided`], a switch at once and
+    /// others at most one per [`PEER_DECISION_GAP`] (the latest of those
+    /// between); recorded at most [`PEER_EVENT_BURST`] at once, then one
+    /// per gap. The latest is in [`LinkReport::peer_decision`]. A peer from
+    /// before peers shared decisions sends none.
+    PeerDecided {
+        /// The peer's evaluation; its `at` is when this side received it.
         decision: RouteDecision,
     },
     /// A route was caught throttling (diagnostic; see [`PLATEAU_INTERVALS`]),
