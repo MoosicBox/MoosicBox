@@ -85,25 +85,52 @@ on('swapHtml', ({ target, html, strategy }) => {
 
     // Handle morph strategies (children, this) using Idiomorph
     // Map to idiomorph's innerHTML/outerHTML terminology
+    // Where the target sits, to find what takes its place if the morph
+    // replaces it rather than morphing it in place
+    const parent = resolvedTarget.parentNode;
+    const previous = resolvedTarget.previousSibling;
+    const next = resolvedTarget.nextSibling;
+
     Idiomorph.morph(resolvedTarget, html, {
         morphStyle: strategy === 'children' ? 'innerHTML' : 'outerHTML',
     });
 
     restoreReadingPosition(readingPosition);
 
-    const morphedTarget = resolvedTarget.isConnected
-        ? resolvedTarget
-        : undefined;
-    if (morphedTarget) {
-        renewDelivered(morphedTarget, strategy !== 'children');
+    // What the render delivered: the target, morphed in place, or the
+    // elements that took its place when it couldn't be (such as a fragment
+    // without the target's id), which need their routes and handlers too
+    const delivered = resolvedTarget.isConnected
+        ? [resolvedTarget]
+        : replacements(parent, previous, next);
+    if (delivered.length > 0) {
+        for (const element of delivered) {
+            renewDelivered(element, strategy !== 'children');
+        }
         clearProcessedElements();
         triggerHandlers('domLoad', {
             initial: false,
             navigation: false,
-            elements: [morphedTarget],
+            elements: delivered,
         });
     }
 });
+
+/** The elements between `previous` and `next` in `parent` */
+function replacements(
+    parent: ParentNode | null,
+    previous: ChildNode | null,
+    next: ChildNode | null,
+): HTMLElement[] {
+    if (!parent) return [];
+    const elements: HTMLElement[] = [];
+    let node = previous ? previous.nextSibling : parent.firstChild;
+    while (node && node !== next) {
+        if (node instanceof HTMLElement) elements.push(node);
+        node = node.nextSibling;
+    }
+    return elements;
+}
 
 function getInsertedElements(
     target: HTMLElement,

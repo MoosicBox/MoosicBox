@@ -257,6 +257,97 @@ describe('routing', () => {
         });
     });
 
+    describe('a fragment that delivers its requester again', () => {
+        test('loads it again, without an id', async ({ worker }) => {
+            let requests = 0;
+
+            worker.use(
+                http.get('/api/retry', () => {
+                    requests++;
+                    const body =
+                        requests < 3
+                            ? '<div hx-get="/api/retry" hx-trigger="load delay:50ms">Waiting</div>'
+                            : '<div class="done">Done</div>';
+                    return new HttpResponse(
+                        `\n<!--hyperchad-fragment-->\nthis\n${body}`,
+                        {
+                            headers: {
+                                'content-type': 'text/html',
+                                'X-HyperChad-Fragments': 'true',
+                            },
+                        },
+                    );
+                }),
+            );
+
+            const { processElement } = await import('../../src/core');
+            await import('../../src/idiomorph');
+            await import('../../src/routing');
+
+            const parent = document.createElement('div');
+            const retry = document.createElement('div');
+            retry.setAttribute('hx-get', '/api/retry');
+            retry.setAttribute('hx-trigger', 'load delay:50ms');
+            parent.appendChild(retry);
+            document.body.appendChild(parent);
+
+            processElement(parent, true);
+
+            await vi.waitFor(
+                () => expect(parent.querySelector('.done')).not.toBeNull(),
+                { timeout: 3000 },
+            );
+            expect(requests).toBe(3);
+        });
+    });
+
+    describe('a slot that loads once and then waits', () => {
+        test('keeps asking while the answer is to ask again', async ({
+            worker,
+        }) => {
+            let requests = 0;
+
+            worker.use(
+                http.get('/api/slot', () => {
+                    requests++;
+                    const body =
+                        requests < 3
+                            ? '<div hx-get="/api/slot" hx-trigger="load delay:50ms">Waiting</div>'
+                            : '<div class="done">Done</div>';
+                    return new HttpResponse(
+                        `\n<!--hyperchad-fragment-->\nthis\n${body}`,
+                        {
+                            headers: {
+                                'content-type': 'text/html',
+                                'X-HyperChad-Fragments': 'true',
+                            },
+                        },
+                    );
+                }),
+            );
+
+            const { processElement } = await import('../../src/core');
+            await import('../../src/idiomorph');
+            await import('../../src/routing');
+
+            const parent = document.createElement('div');
+            const slot = document.createElement('div');
+            slot.id = 'slot';
+            slot.setAttribute('hx-get', '/api/slot');
+            slot.setAttribute('hx-trigger', 'load');
+            parent.appendChild(slot);
+            document.body.appendChild(parent);
+
+            processElement(parent, true);
+
+            await vi.waitFor(
+                () => expect(parent.querySelector('.done')).not.toBeNull(),
+                { timeout: 3000 },
+            );
+            expect(requests).toBe(3);
+        });
+    });
+
     describe('hx-trigger="load delay:…"', () => {
         test('loads after the delay', async ({ worker }) => {
             let requests = 0;
