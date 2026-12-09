@@ -69,7 +69,7 @@ impl TursoConnectionPool {
     }
 
     /// The number of opened connections currently waiting to be leased.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "raw-sql"))]
     pub fn idle_count(&self) -> usize {
         self.idle_connections().len()
     }
