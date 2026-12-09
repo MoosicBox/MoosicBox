@@ -1004,7 +1004,15 @@ pub fn player(state: &State) -> Containers {
                 // Shrinks, cutting off a long title, rather than push the
                 // controls off a narrow screen, where it takes the room the
                 // fewer controls there leave
-                div flex=1 min-width=0 overflow-x=hidden direction=row align-items=center {
+                div
+                    flex=1
+                    min-width=(if_responsive(NARROW).then::<i32>(0).or_else(i32::from(
+                        PLAYING_WIDTH + signal_path::SIGNAL_PATH_DOT_SLOT_WIDTH,
+                    )))
+                    overflow-x=hidden
+                    direction=row
+                    align-items=center
+                {
                     (player_current_item_from_state(state, CURRENT_ALBUM_SIZE))
                     // No room for it in a phone's player bar
                     div hidden=(if_responsive(NARROW).then::<bool>(true)) {
@@ -2966,7 +2974,10 @@ mod tests {
             CURRENT_ALBUM_SIZE,
         );
         // On a phone it takes the room the fewer controls there leave
-        assert_eq!(item[0].width, Some(Number::Integer(i64::from(PLAYING_WIDTH))));
+        assert_eq!(
+            item[0].width,
+            Some(Number::Integer(i64::from(PLAYING_WIDTH)))
+        );
         let html = markup(&item);
         assert!(html.contains("sx-overflow-x=\"hidden\""), "{html}");
         assert!(html.contains("A video whose title goes on"), "{html}");

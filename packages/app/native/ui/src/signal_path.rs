@@ -14,6 +14,9 @@ use crate::{FOOTER_HEIGHT, modal, public_img};
 
 /// DOM element ID for the live signal-path indicator dot in the footer.
 pub const SIGNAL_PATH_DOT_ID: &str = "signal-path-dot";
+
+/// How wide the player bar's place for the signal path dot is.
+pub const SIGNAL_PATH_DOT_SLOT_WIDTH: u16 = 24;
 /// DOM element ID for the anchored floating signal-path popover.
 pub const SIGNAL_PATH_POPOVER_ID: &str = "signal-path-popover";
 /// DOM element ID for the inner content of the anchored popover.
@@ -53,7 +56,7 @@ pub fn signal_path_dot_slot(playing: bool) -> Containers {
         SignalQuality::Idle
     };
     container! {
-        div width=24 height=16 direction=row align-items=center {
+        div width=(SIGNAL_PATH_DOT_SLOT_WIDTH) height=16 direction=row align-items=center {
             div width=0 height=0 hx-get="/signal-path-dot" hx-trigger="load" {}
             button
                 #signal-path-trigger
