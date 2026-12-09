@@ -202,7 +202,6 @@ struct Generator {
 struct ProcessedAttributes {
     assignments: Vec<TokenStream>,
     responsive_overrides: Vec<TokenStream>,
-    has_responsive: bool,
 }
 
 impl Generator {
@@ -1990,7 +1989,6 @@ impl Generator {
         // Use BTreeMap to track field assignments with precedence
         let mut field_assignments = std::collections::BTreeMap::new();
         let mut responsive_overrides = Vec::new();
-        let mut has_responsive = false;
 
         // Separate shorthand and individual properties
         let mut shorthand_attrs = std::collections::BTreeMap::new();
@@ -2033,14 +2031,12 @@ impl Generator {
             &shorthand_attrs,
             &mut field_assignments,
             &mut responsive_overrides,
-            &mut has_responsive,
         );
 
         // Handle individual properties (higher precedence - these override shorthand)
         for (name, attr_type) in individual_attrs {
             let overrides = Self::responsive_overrides_for_attribute(&name, &attr_type);
             if !overrides.is_empty() {
-                has_responsive = true;
                 responsive_overrides.extend(overrides);
             }
 
@@ -2061,7 +2057,6 @@ impl Generator {
         Ok(ProcessedAttributes {
             assignments: field_assignments.into_values().collect(),
             responsive_overrides,
-            has_responsive,
         })
     }
 
@@ -2070,7 +2065,6 @@ impl Generator {
         shorthand_attrs: &std::collections::BTreeMap<String, (AttributeName, AttributeType)>,
         field_assignments: &mut std::collections::BTreeMap<String, TokenStream>,
         responsive_overrides: &mut Vec<TokenStream>,
-        has_responsive: &mut bool,
     ) {
         // Handle padding shortcuts
         if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("padding") {
@@ -2091,30 +2085,10 @@ impl Generator {
                 "padding_left".to_string(),
                 quote! { padding_left: Some(#value_tokens) },
             );
-            Self::push_number_override_statement(
-                value,
-                "PaddingTop",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "PaddingRight",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "PaddingBottom",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "PaddingLeft",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_number_override_statement(value, "PaddingTop", responsive_overrides);
+            Self::push_number_override_statement(value, "PaddingRight", responsive_overrides);
+            Self::push_number_override_statement(value, "PaddingBottom", responsive_overrides);
+            Self::push_number_override_statement(value, "PaddingLeft", responsive_overrides);
         }
 
         if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("padding-x") {
@@ -2127,18 +2101,8 @@ impl Generator {
                 "padding_right".to_string(),
                 quote! { padding_right: Some(#value_tokens) },
             );
-            Self::push_number_override_statement(
-                value,
-                "PaddingLeft",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "PaddingRight",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_number_override_statement(value, "PaddingLeft", responsive_overrides);
+            Self::push_number_override_statement(value, "PaddingRight", responsive_overrides);
         }
 
         if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("padding-y") {
@@ -2151,18 +2115,8 @@ impl Generator {
                 "padding_bottom".to_string(),
                 quote! { padding_bottom: Some(#value_tokens) },
             );
-            Self::push_number_override_statement(
-                value,
-                "PaddingTop",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "PaddingBottom",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_number_override_statement(value, "PaddingTop", responsive_overrides);
+            Self::push_number_override_statement(value, "PaddingBottom", responsive_overrides);
         }
 
         // Handle margin shortcuts
@@ -2184,30 +2138,10 @@ impl Generator {
                 "margin_left".to_string(),
                 quote! { margin_left: Some(#value_tokens) },
             );
-            Self::push_number_override_statement(
-                value,
-                "MarginTop",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "MarginRight",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "MarginBottom",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "MarginLeft",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_number_override_statement(value, "MarginTop", responsive_overrides);
+            Self::push_number_override_statement(value, "MarginRight", responsive_overrides);
+            Self::push_number_override_statement(value, "MarginBottom", responsive_overrides);
+            Self::push_number_override_statement(value, "MarginLeft", responsive_overrides);
         }
 
         if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("margin-x") {
@@ -2220,18 +2154,8 @@ impl Generator {
                 "margin_right".to_string(),
                 quote! { margin_right: Some(#value_tokens) },
             );
-            Self::push_number_override_statement(
-                value,
-                "MarginLeft",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "MarginRight",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_number_override_statement(value, "MarginLeft", responsive_overrides);
+            Self::push_number_override_statement(value, "MarginRight", responsive_overrides);
         }
 
         if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("margin-y") {
@@ -2244,18 +2168,8 @@ impl Generator {
                 "margin_bottom".to_string(),
                 quote! { margin_bottom: Some(#value_tokens) },
             );
-            Self::push_number_override_statement(
-                value,
-                "MarginTop",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "MarginBottom",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_number_override_statement(value, "MarginTop", responsive_overrides);
+            Self::push_number_override_statement(value, "MarginBottom", responsive_overrides);
         }
 
         // Handle border shortcuts
@@ -2277,30 +2191,10 @@ impl Generator {
                 "border_left".to_string(),
                 quote! { border_left: Some(#border_tokens) },
             );
-            Self::push_border_override_statement(
-                value,
-                "BorderTop",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_border_override_statement(
-                value,
-                "BorderRight",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_border_override_statement(
-                value,
-                "BorderBottom",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_border_override_statement(
-                value,
-                "BorderLeft",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_border_override_statement(value, "BorderTop", responsive_overrides);
+            Self::push_border_override_statement(value, "BorderRight", responsive_overrides);
+            Self::push_border_override_statement(value, "BorderBottom", responsive_overrides);
+            Self::push_border_override_statement(value, "BorderLeft", responsive_overrides);
         }
 
         if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("border-x") {
@@ -2313,18 +2207,8 @@ impl Generator {
                 "border_right".to_string(),
                 quote! { border_right: Some(#border_tokens) },
             );
-            Self::push_border_override_statement(
-                value,
-                "BorderLeft",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_border_override_statement(
-                value,
-                "BorderRight",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_border_override_statement(value, "BorderLeft", responsive_overrides);
+            Self::push_border_override_statement(value, "BorderRight", responsive_overrides);
         }
 
         if let Some((_, AttributeType::Normal { value, .. })) = shorthand_attrs.get("border-y") {
@@ -2337,18 +2221,8 @@ impl Generator {
                 "border_bottom".to_string(),
                 quote! { border_bottom: Some(#border_tokens) },
             );
-            Self::push_border_override_statement(
-                value,
-                "BorderTop",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_border_override_statement(
-                value,
-                "BorderBottom",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_border_override_statement(value, "BorderTop", responsive_overrides);
+            Self::push_border_override_statement(value, "BorderBottom", responsive_overrides);
         }
 
         // Handle border-radius shortcuts
@@ -2375,25 +2249,21 @@ impl Generator {
                 value,
                 "BorderTopLeftRadius",
                 responsive_overrides,
-                has_responsive,
             );
             Self::push_number_override_statement(
                 value,
                 "BorderTopRightRadius",
                 responsive_overrides,
-                has_responsive,
             );
             Self::push_number_override_statement(
                 value,
                 "BorderBottomLeftRadius",
                 responsive_overrides,
-                has_responsive,
             );
             Self::push_number_override_statement(
                 value,
                 "BorderBottomRightRadius",
                 responsive_overrides,
-                has_responsive,
             );
         }
 
@@ -2413,13 +2283,11 @@ impl Generator {
                 value,
                 "BorderTopLeftRadius",
                 responsive_overrides,
-                has_responsive,
             );
             Self::push_number_override_statement(
                 value,
                 "BorderTopRightRadius",
                 responsive_overrides,
-                has_responsive,
             );
         }
 
@@ -2439,13 +2307,11 @@ impl Generator {
                 value,
                 "BorderTopRightRadius",
                 responsive_overrides,
-                has_responsive,
             );
             Self::push_number_override_statement(
                 value,
                 "BorderBottomRightRadius",
                 responsive_overrides,
-                has_responsive,
             );
         }
 
@@ -2465,13 +2331,11 @@ impl Generator {
                 value,
                 "BorderBottomLeftRadius",
                 responsive_overrides,
-                has_responsive,
             );
             Self::push_number_override_statement(
                 value,
                 "BorderBottomRightRadius",
                 responsive_overrides,
-                has_responsive,
             );
         }
 
@@ -2491,13 +2355,11 @@ impl Generator {
                 value,
                 "BorderTopLeftRadius",
                 responsive_overrides,
-                has_responsive,
             );
             Self::push_number_override_statement(
                 value,
                 "BorderBottomLeftRadius",
                 responsive_overrides,
-                has_responsive,
             );
         }
 
@@ -2509,18 +2371,8 @@ impl Generator {
                 quote! { column_gap: Some(#gap_tokens.clone()) },
             );
             field_assignments.insert("row_gap".to_string(), quote! { row_gap: Some(#gap_tokens) });
-            Self::push_number_override_statement(
-                value,
-                "ColumnGap",
-                responsive_overrides,
-                has_responsive,
-            );
-            Self::push_number_override_statement(
-                value,
-                "RowGap",
-                responsive_overrides,
-                has_responsive,
-            );
+            Self::push_number_override_statement(value, "ColumnGap", responsive_overrides);
+            Self::push_number_override_statement(value, "RowGap", responsive_overrides);
         }
 
         // Handle flex shortcuts
@@ -2590,10 +2442,8 @@ impl Generator {
         value: &Markup<NoElement>,
         override_item: &str,
         responsive_overrides: &mut Vec<TokenStream>,
-        has_responsive: &mut bool,
     ) {
         if let Some(statement) = Self::responsive_number_override_statement(value, override_item) {
-            *has_responsive = true;
             responsive_overrides.push(statement);
         }
     }
@@ -2602,10 +2452,8 @@ impl Generator {
         value: &Markup<NoElement>,
         override_item: &str,
         responsive_overrides: &mut Vec<TokenStream>,
-        has_responsive: &mut bool,
     ) {
         if let Some(statement) = Self::responsive_border_override_statement(value, override_item) {
-            *has_responsive = true;
             responsive_overrides.push(statement);
         }
     }
