@@ -138,8 +138,17 @@ async fn a_zone_plays_to_every_output_and_survives_a_failing_one() {
     let (first_48, _) = audible(&devices[1].0);
     // Each played the whole 2 s track, converted for its own rate (counted as what each
     // device took from its ring, so a brief underrun on a loaded machine adds nothing).
-    let frames_44 = usize::try_from(devices[0].1.consumed_frames()).unwrap();
-    let frames_48 = usize::try_from(devices[1].1.consumed_frames()).unwrap();
+    // The primary ending says nothing of the other output's ring, which may still be
+    // draining its last period, so wait for both to take their whole track.
+    let consumed = |index: usize| usize::try_from(devices[index].1.consumed_frames()).unwrap();
+    for _ in 0..40 {
+        if consumed(0) + 64 > 88_200 && consumed(1) + 64 > 96_000 {
+            break;
+        }
+        switchy_async::time::sleep(Duration::from_millis(25)).await;
+    }
+    let frames_44 = consumed(0);
+    let frames_48 = consumed(1);
     assert!(
         frames_44.abs_diff(88_200) < 64,
         "{frames_44} frames at 44.1 kHz"
