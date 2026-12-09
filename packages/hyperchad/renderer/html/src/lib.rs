@@ -106,6 +106,22 @@ pub fn encode_title_header(title: &str) -> String {
     encoded
 }
 
+/// The key an element without an id carries in `data-hc-o` so its override
+/// rules can select it: unique within one render, which writes the element
+/// and its rules from the same container.
+fn override_key(container: &Container) -> String {
+    format!("{:x}", core::ptr::from_ref(container).addr())
+}
+
+/// The CSS selector of `container`'s override rules: its id, or else its
+/// `data-hc-o` key (see `override_key`).
+fn override_selector(container: &Container) -> String {
+    container.str_id.as_ref().map_or_else(
+        || format!("[data-hc-o=\"{}\"]", override_key(container)),
+        |id| format!("#{id}"),
+    )
+}
+
 /// Default implementation of HTML tag rendering with responsive trigger support.
 ///
 /// This renderer converts hyperchad containers into HTML elements with CSS styling
@@ -161,6 +177,11 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
             f.write_all(b" id=\"")?;
             f.write_all(id.as_bytes())?;
             f.write_all(b"\"")?;
+        } else if !container.overrides.is_empty() {
+            // The handle its override rules select it by (see `override_key`)
+            f.write_all(b" data-hc-o=\"")?;
+            f.write_all(override_key(container).as_bytes())?;
+            f.write_all(b"\"")?;
         }
 
         element_style_to_html(f, container, is_flex_child)?;
@@ -194,10 +215,6 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
         f.write_all(b"<style>")?;
 
         for (container, config) in container.iter_overrides(true) {
-            let Some(id) = &container.str_id else {
-                continue;
-            };
-
             let Some(trigger) = (match &config.condition {
                 OverrideCondition::ResponsiveTarget { name } => self.responsive_triggers.get(name),
             }) else {
@@ -219,8 +236,7 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
 
             f.write_all(b"){")?;
 
-            f.write_all(b"#")?;
-            f.write_all(id.as_bytes())?;
+            f.write_all(override_selector(container).as_bytes())?;
             f.write_all(b"{")?;
 
             for o in &config.overrides {
@@ -1364,7 +1380,7 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_reactive_conditions_to_css_no_id_skipped() {
+    fn test_reactive_conditions_to_css_selects_elements_without_an_id() {
         let mut responsive_triggers = BTreeMap::new();
         responsive_triggers.insert(
             "mobile".to_string(),
@@ -1376,7 +1392,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Container without str_id should be skipped
+        // A container without an id gets its rules too, by its key
         let container = Container {
             str_id: None,
             element: hyperchad_transformer::Element::Div,
@@ -1396,8 +1412,17 @@ mod tests {
             .unwrap();
         let css = std::str::from_utf8(&buffer).unwrap();
 
-        // Should only have style tags with no content
-        assert_eq!(css, "<style></style>");
+        let key = override_key(&container);
+        assert!(css.contains(&format!("[data-hc-o=\"{key}\"]{{")), "{css}");
+        let mut attrs = Vec::new();
+        tag_renderer
+            .element_attrs_to_html(&mut attrs, &container, false)
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&attrs)
+                .unwrap()
+                .contains(&format!("data-hc-o=\"{key}\"")),
+        );
     }
 
     #[test_log::test]

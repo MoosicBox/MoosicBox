@@ -237,6 +237,8 @@ pub struct AppBuilder {
     #[cfg(feature = "html")]
     inline_css: Vec<String>,
     element_defaults: hyperchad_renderer::ElementDefaults,
+    responsive_triggers:
+        std::collections::BTreeMap<String, hyperchad_renderer::transformer::ResponsiveTrigger>,
 }
 
 impl std::fmt::Debug for AppBuilder {
@@ -255,7 +257,8 @@ impl std::fmt::Debug for AppBuilder {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("runtime", &self.runtime_handle)
-            .field("element_defaults", &self.element_defaults);
+            .field("element_defaults", &self.element_defaults)
+            .field("responsive_triggers", &self.responsive_triggers);
 
         #[cfg(feature = "assets")]
         {
@@ -298,6 +301,7 @@ impl AppBuilder {
             height: None,
             runtime_handle: None,
             element_defaults: hyperchad_renderer::ElementDefaults::new(),
+            responsive_triggers: std::collections::BTreeMap::new(),
             #[cfg(feature = "logic")]
             action_handlers: vec![],
             #[cfg(all(
@@ -477,6 +481,20 @@ impl AppBuilder {
     #[must_use]
     pub fn with_element_defaults(mut self, defaults: hyperchad_renderer::ElementDefaults) -> Self {
         self.element_defaults = defaults;
+        self
+    }
+
+    /// Registers a breakpoint that templates name in `if_responsive(name)`,
+    /// on every renderer (builder pattern).
+    ///
+    /// A responsive override whose trigger isn't registered never applies.
+    #[must_use]
+    pub fn with_responsive_trigger(
+        mut self,
+        name: impl Into<String>,
+        trigger: hyperchad_renderer::transformer::ResponsiveTrigger,
+    ) -> Self {
+        self.responsive_triggers.insert(name.into(), trigger);
         self
     }
 
@@ -865,6 +883,9 @@ impl AppBuilder {
     ) -> Result<App<R>, BuilderError> {
         let router = self.router.ok_or(BuilderError::MissingRouter)?;
         renderer.set_element_defaults(self.element_defaults);
+        for (name, trigger) in self.responsive_triggers {
+            renderer.add_responsive_trigger(name, trigger);
+        }
 
         Ok(App {
             renderer,
