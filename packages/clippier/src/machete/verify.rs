@@ -1936,6 +1936,23 @@ fn inspect_paths(
     Ok(())
 }
 
+/// Caller variables never passed to an isolated build. A rustc wrapper
+/// (sccache, cargo-llvm-cov's instrumenting wrapper, ...) would sit between
+/// Cargo and the selected compiler, outside the isolation, and
+/// `RUSTC_BOOTSTRAP` would silently unlock nightly flags on a stable compiler.
+/// Caller rustflags are folded into one encoded value instead of being passed
+/// twice.
+#[cfg(unix)]
+const SCRUBBED_CALLER_VARIABLES: [&str; 7] = [
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "RUSTC_BOOTSTRAP",
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+];
+
 #[cfg(unix)]
 fn isolated_command(
     project: &Path,
@@ -1984,10 +2001,17 @@ fn isolated_command(
         .env("TMPDIR", isolation.join("tmp"))
         .env("RUSTC", &options.rustc_path)
         .env("CARGO_NET_OFFLINE", "true")
+        // Cargo's stderr is captured, parsed for root errors and stored in
+        // reports; a caller's CARGO_TERM_COLOR=always (common in CI) would
+        // prefix `error:` with escape codes and hide every root error.
+        .env("CARGO_TERM_COLOR", "never")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    for name in SCRUBBED_CALLER_VARIABLES {
+        command.env_remove(name);
+    }
     for (name, path) in &options.native_tools {
         command.env(name, path);
         if name == "MAKE" {
@@ -3331,6 +3355,29 @@ mod tests {
         assert_eq!(
             flags,
             std::ffi::OsStr::new(&format!("-Clinker={}", linker.display()))
+        );
+        // Caller wrappers and bootstrap overrides never reach the isolated
+        // build, whatever the test runner (e.g. cargo-llvm-cov) exported.
+        for name in [
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_BOOTSTRAP",
+            "RUSTFLAGS",
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none()),
+                "{name} must be removed"
+            );
+        }
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "CARGO_TERM_COLOR"
+                    && value == Some(std::ffi::OsStr::new("never")))
         );
         options.linker_path = Some("relative-linker".into());
         assert!(validate_options(&options).is_err());
