@@ -356,3 +356,49 @@ async fn a_short_meter_window_catches_a_throttle_within_seconds() {
     assert!(slow > caught);
     assert_eq!(evidence.hold, THROTTLE_HOLD);
 }
+
+/// A route the link left because it was throttled is kept, once drained, as a standby still
+/// throttled, rather than retired: retired, it would be redialed and come back measured afresh,
+/// and the link would return to the relay it just left.
+#[test_log::test(switchy_async::test)]
+async fn a_route_left_throttled_stays_throttled_once_drained() {
+    let _clock = Clock::drive();
+    let policy = RoutePolicy {
+        interval: Duration::from_millis(250),
+        meter: MeterSettings {
+            plateau_intervals: 3,
+            throttle_hold: Duration::from_mins(10),
+            ..MeterSettings::default()
+        },
+        ..RoutePolicy::default()
+    };
+    let (a, b) = throttle_pair(&policy);
+    let (link, accepted) = connect(&a, &b).await;
+    let _ = peer_caught_throttle(&a, &link, &accepted).await;
+    until(Duration::from_secs(30), || {
+        let routes = link.routes();
+        routes
+            .iter()
+            .any(|route| route.backend == "spare" && route.current)
+            && routes
+                .iter()
+                .any(|route| route.backend == "fast" && !route.draining && route.throttled)
+    })
+    .await;
+    // Well past its drain: it stays, still throttled, and is not chosen again.
+    switchy_async::time::sleep(Duration::from_secs(10)).await;
+    let routes = link.routes();
+    assert!(
+        routes
+            .iter()
+            .any(|route| route.backend == "fast" && route.throttled && !route.current),
+        "{routes:#?}"
+    );
+    assert_eq!(
+        routes
+            .iter()
+            .filter(|route| route.backend == "fast")
+            .count(),
+        1
+    );
+}

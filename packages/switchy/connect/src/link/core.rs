@@ -1489,7 +1489,8 @@ impl LinkInner {
 
     /// The dialer closes draining routes whose streams are all done on both
     /// sides (the acceptor's latest `Drained` accounts for every stream this
-    /// side opened and accepted there), or whose drain time is up.
+    /// side opened and accepted there), or whose drain time is up; one still
+    /// throttled is kept as a standby instead, so its throttle hold lasts.
     fn retire_drained(&self, state: &mut State, now: Instant, effects: &mut Effects) {
         if !self.is_dialer() {
             return;
@@ -1514,6 +1515,22 @@ impl LinkInner {
             .map(|(id, _)| *id)
             .collect();
         for id in done {
+            // A throttled route stays, as a standby, until its hold ends: retired, it would be
+            // redialed and come back measured afresh (unthrottled), and the link would return to
+            // the relay it left. Its streams are gone; it carries none unless chosen again.
+            if let Some(route) = state.routes.get_mut(&id)
+                && route.throttled(now)
+            {
+                log::debug!(
+                    "link={} route={id}: {} drained; kept while throttled",
+                    self.stable_id,
+                    route.backend
+                );
+                route.draining = None;
+                route.peer_drained = None;
+                effects.changed = true;
+                continue;
+            }
             if let Some(route) = state.routes.remove(&id) {
                 log::debug!(
                     "link={} route={id}: {} drained; retiring it",
