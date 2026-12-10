@@ -3108,6 +3108,7 @@ mod tests {
             hyperchad::router::RequestInfo::default(),
         );
 
+        crate::init_test_state();
         let html = markup(&answer(req, unavailable).await.unwrap());
 
         assert!(
@@ -3123,6 +3124,7 @@ mod tests {
             RouteRequest::from_path("/download", hyperchad::router::RequestInfo::default());
         req.method = Method::Post;
 
+        crate::init_test_state();
         let html = markup(&answer(req, unavailable).await.unwrap());
 
         assert!(!html.contains("hx-get"), "{html}");

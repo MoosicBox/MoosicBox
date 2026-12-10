@@ -544,7 +544,7 @@ mod tests {
     async fn refresh_audio_zone_with_sessions_does_not_deadlock_with_concurrent_writers() {
         use std::time::Duration;
 
-        let _ = crate::STATE_LOCK.set(moosicbox_app_state::AppState::new());
+        crate::init_test_state();
 
         let zones = vec![moosicbox_audio_zone_models::ApiAudioZoneWithSession {
             id: 1,

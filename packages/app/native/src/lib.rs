@@ -811,6 +811,13 @@ pub async fn init_app_state(
         .await
 }
 
+/// Sets up the app state for a test that reads [`STATE`], unless another test
+/// already did: tests share the process, so whichever reads it first must find it.
+#[cfg(test)]
+pub(crate) fn init_test_state() {
+    let _ = STATE_LOCK.set(moosicbox_app_state::AppState::new());
+}
+
 #[cfg(test)]
 mod tests {
     use super::format_version;
