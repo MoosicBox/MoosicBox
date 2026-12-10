@@ -668,6 +668,11 @@ runs:
               fetch-depth: ${{ inputs.checkout-fetch-depth }}
               submodules: ${{ fromJson(inputs.package-json).gitSubmodules || false }}
 
+        - name: Restore Ubuntu's archive to apt if the runner image lacks it
+          if: inputs.command == 'setup' && runner.os == 'Linux'
+          shell: bash
+          run: bash "${{ github.action_path }}/lib/apt-sources.sh"
+
         - name: Free disk space
           if: |
               inputs.command == 'setup' &&

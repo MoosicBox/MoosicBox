@@ -1238,6 +1238,7 @@ source "${SCRIPT_DIR}/lib/analysis.sh"
 source "${SCRIPT_DIR}/lib/shard-plan.sh"
 source "${SCRIPT_DIR}/lib/case-stack.sh"
 source "${SCRIPT_DIR}/lib/template.sh"
+source "${SCRIPT_DIR}/lib/apt-sources.sh"
 
 # Source run-matrix command implementation
 source "${SCRIPT_DIR}/lib/run-matrix.sh"
@@ -1563,6 +1564,7 @@ EOF
 
     if [[ -n "$dependencies" ]]; then
         CONTEXT_PHASE="installing dependencies"
+        ensure_ubuntu_apt_sources
         echo "📥 Installing dependencies"
         echo "   Command: $dependencies" >&2
         if ! eval "$dependencies"; then

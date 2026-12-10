@@ -4,7 +4,7 @@ set -eo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 mkdir -p "$work/repo" "$work/temp" "$work/action/lib"
-cp "$root"/lib/{analysis,case-stack,run-matrix,shard-plan,template}.sh "$work/action/lib/"
+cp "$root"/lib/{analysis,apt-sources,case-stack,run-matrix,shard-plan,template}.sh "$work/action/lib/"
 cp "$root/action.sh" "$work/action/action.sh"
 export GH_PAGER=cat GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
 # No remote access, only a disposable local fixture repository.
