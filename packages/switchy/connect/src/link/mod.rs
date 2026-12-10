@@ -104,6 +104,7 @@ pub use self::meter::{
 #[cfg(all(test, feature = "tcp"))]
 pub(crate) use self::meter::{is_plateau, is_queueing};
 pub use self::registry::{MAX_PENDING_LINKS, MAX_PENDING_RAW};
+pub use self::stream::HoldBack;
 
 use self::core::{Dialer, Joined, LinkInner, dial_into, error_rank};
 use self::hub::{Attempt, Hub};
@@ -1161,6 +1162,14 @@ impl Link {
     #[must_use]
     pub fn close_reason(&self) -> Option<CloseReason> {
         self.inner.close_reason()
+    }
+
+    /// A report a writer on this link makes while it holds data back for
+    /// its peer, so a route that holds it back is measured as one under
+    /// demand (see [`HoldBack`]).
+    #[must_use]
+    pub fn hold_back(&self) -> HoldBack {
+        HoldBack::new(self.inner.held_back.clone())
     }
 
     /// Open a bidirectional stream on the current route. While the link has

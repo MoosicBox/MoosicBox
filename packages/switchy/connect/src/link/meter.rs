@@ -9,7 +9,13 @@
 //! the route can carry when there was more to send than it took, so only
 //! intervals with *demand* are measured: a write on the route had to wait
 //! during the interval, or one was still waiting at its end while the route
-//! carried at least [`MIN_WAITING_RATE`]. (A writer can wait for reasons
+//! carried at least [`MIN_WAITING_RATE`], or a writer reported holding data
+//! back for its peer during the interval
+//! ([`Link::hold_back`](crate::Link::hold_back)) while the route carried at
+//! least as much. An application that paces itself by its peer's
+//! acknowledgements never fills the route, so its writes never wait, but
+//! behind a route out of capacity it still has more to send than gets
+//! through. (A writer can wait for reasons
 //! that are not the route's capacity: its peer stopped reading that stream,
 //! or the write was abandoned after it had to wait. On a route that carries
 //! next to nothing meanwhile, such a writer is not demand; a writer behind a
@@ -181,14 +187,21 @@ impl Meter {
     }
 
     /// Take this interval's reading of a route reporting `route`, whose
-    /// streams' counters are `counters`.
+    /// streams' counters are `counters`; `held_back` when a writer reported
+    /// holding data back for its peer on the route during the interval.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
     // Byte rates are far below 2^52 (exact in f64) and non-negative.
-    pub fn sample(&mut self, now: Instant, route: &RouteInfo, counters: &Counters) {
+    pub fn sample(
+        &mut self,
+        now: Instant,
+        route: &RouteInfo,
+        counters: &Counters,
+        held_back: bool,
+    ) {
         if let Some(rtt) = route.rtt {
             self.min_rtt = Some(self.min_rtt.map_or(rtt, |min| min.min(rtt)));
         }
@@ -216,7 +229,7 @@ impl Meter {
             return;
         }
         let rate = (bytes.saturating_sub(last_bytes) as f64 / elapsed) as u64;
-        if !(was_blocked || waiting && rate >= self.settings.min_waiting_rate) {
+        if !(was_blocked || (waiting || held_back) && rate >= self.settings.min_waiting_rate) {
             self.window.clear();
             return;
         }
@@ -324,7 +337,7 @@ mod tests {
             if demand {
                 counters.blocked.fetch_add(1, Ordering::Relaxed);
             }
-            meter.sample(*now, &route(rtt_ms), counters);
+            meter.sample(*now, &route(rtt_ms), counters, false);
         }
     }
 
@@ -333,7 +346,7 @@ mod tests {
         let counters = Counters::default();
         let mut meter = Meter::default();
         let mut now = Instant::now();
-        meter.sample(now, &route(20), &counters);
+        meter.sample(now, &route(20), &counters, false);
         feed(&mut meter, &counters, &mut now, 3, 100_000, true, 80);
         assert!(
             !meter.is_throttled(now),
@@ -364,19 +377,19 @@ mod tests {
         let mut now = Instant::now();
 
         let mut idle = Meter::default();
-        idle.sample(now, &route(20), &counters);
+        idle.sample(now, &route(20), &counters, false);
         feed(&mut idle, &counters, &mut now, 8, 100_000, false, 80);
         assert!(!idle.is_throttled(now));
         assert_eq!(idle.throughput(), None, "idle intervals measure nothing");
 
         let mut low_rtt = Meter::default();
-        low_rtt.sample(now, &route(20), &counters);
+        low_rtt.sample(now, &route(20), &counters, false);
         feed(&mut low_rtt, &counters, &mut now, 8, 100_000, true, 30);
         assert!(!low_rtt.is_throttled(now));
 
         // Still speeding up: each span faster than the last.
         let mut ramping = Meter::default();
-        ramping.sample(now, &route(20), &counters);
+        ramping.sample(now, &route(20), &counters, false);
         for rate in [100_000, 125_000, 150_000, 175_000, 200_000, 225_000] {
             feed(&mut ramping, &counters, &mut now, 1, rate, true, 80);
         }
@@ -384,7 +397,7 @@ mod tests {
 
         // Swinging over several intervals, as a sawtooth does.
         let mut swinging = Meter::default();
-        swinging.sample(now, &route(20), &counters);
+        swinging.sample(now, &route(20), &counters, false);
         for rate in [
             100_000, 100_000, 150_000, 150_000, 100_000, 100_000, 150_000,
         ] {
@@ -401,7 +414,7 @@ mod tests {
         let counters = Counters::default();
         let mut meter = Meter::default();
         let mut now = Instant::now();
-        meter.sample(now, &route(5), &counters);
+        meter.sample(now, &route(5), &counters, false);
         for rate in [180_000, 262_000, 197_000, 246_000] {
             feed(&mut meter, &counters, &mut now, 1, rate, true, 430);
         }
@@ -421,7 +434,7 @@ mod tests {
         let mut now = Instant::now();
 
         let mut distant = Meter::default();
-        distant.sample(now, &route(300), &counters);
+        distant.sample(now, &route(300), &counters, false);
         for rtt in [310, 330, 305, 320, 340, 300, 315, 325] {
             feed(&mut distant, &counters, &mut now, 1, 100_000, true, rtt);
         }
@@ -429,7 +442,7 @@ mod tests {
         assert_eq!(distant.throughput(), Some(100_000));
 
         let mut jittery = Meter::default();
-        jittery.sample(now, &route(1), &counters);
+        jittery.sample(now, &route(1), &counters, false);
         for rtt in [2, 3, 1, 3, 2, 3, 3, 2] {
             feed(&mut jittery, &counters, &mut now, 1, 100_000, true, rtt);
         }
@@ -443,7 +456,7 @@ mod tests {
         let counters = Counters::default();
         let mut meter = Meter::default();
         let mut now = Instant::now();
-        meter.sample(now, &route(20), &counters);
+        meter.sample(now, &route(20), &counters, false);
         counters.waiting.store(1, Ordering::Relaxed);
         feed(&mut meter, &counters, &mut now, 4, 50_000, false, 400);
         assert!(meter.is_throttled(now));
@@ -451,9 +464,56 @@ mod tests {
 
         counters.waiting.store(0, Ordering::Relaxed);
         let mut idle = Meter::default();
-        idle.sample(now, &route(20), &counters);
+        idle.sample(now, &route(20), &counters, false);
         feed(&mut idle, &counters, &mut now, 8, 50_000, false, 400);
         assert!(!idle.is_throttled(now), "nothing waits: no demand");
+    }
+
+    /// A writer holding data back for its peer's acknowledgements never
+    /// waits on the route, but behind a route out of capacity it is demand:
+    /// a plateau with a rising round trip while it holds back is throttling.
+    #[test_log::test(switchy_async::test)]
+    async fn a_writer_holding_back_is_demand() {
+        let counters = Counters::default();
+        let mut meter = Meter::default();
+        let mut now = Instant::now();
+        meter.sample(now, &route(20), &counters, false);
+        for _ in 0..PLATEAU_INTERVALS {
+            now += Duration::from_secs(1);
+            counters.sent.fetch_add(16_000, Ordering::Relaxed);
+            meter.sample(now, &route(400), &counters, true);
+        }
+        assert!(meter.is_throttled(now));
+        assert_eq!(meter.throughput(), Some(16_000));
+        assert_eq!(
+            meter.evidence(now).map(|evidence| evidence.rates),
+            Some(vec![16_000; PLATEAU_INTERVALS])
+        );
+
+        // The same route without the report: nothing waits, so no demand.
+        let mut unreported = Meter::default();
+        unreported.sample(now, &route(20), &counters, false);
+        feed(&mut unreported, &counters, &mut now, 8, 16_000, false, 400);
+        assert!(!unreported.is_throttled(now));
+    }
+
+    /// A writer holding back on a route carrying next to nothing (its peer
+    /// stopped acknowledging, not the route) is not demand.
+    #[test_log::test(switchy_async::test)]
+    async fn a_writer_holding_back_on_an_idle_route_is_not_demand() {
+        for rate in [0, 40, MIN_WAITING_RATE - 1] {
+            let counters = Counters::default();
+            let mut meter = Meter::default();
+            let mut now = Instant::now();
+            meter.sample(now, &route(20), &counters, false);
+            for _ in 0..8 {
+                now += Duration::from_secs(1);
+                counters.sent.fetch_add(rate, Ordering::Relaxed);
+                meter.sample(now, &route(400), &counters, true);
+            }
+            assert_eq!(meter.throughput(), None, "{rate} B/s: measured");
+            assert!(!meter.is_throttled(now), "{rate} B/s: throttled");
+        }
     }
 
     /// A writer stalled by something other than the route (its peer stopped
@@ -466,7 +526,7 @@ mod tests {
             let counters = Counters::default();
             let mut meter = Meter::default();
             let mut now = Instant::now();
-            meter.sample(now, &route(20), &counters);
+            meter.sample(now, &route(20), &counters, false);
             feed(&mut meter, &counters, &mut now, 2, 800_000, true, 20);
             assert_eq!(meter.throughput(), Some(800_000));
 
@@ -557,15 +617,15 @@ mod tests {
         let mut default = Meter::default();
         let start = Instant::now();
         let mut now = start;
-        fast.sample(now, &route(20), &counters);
-        default.sample(now, &route(20), &counters);
+        fast.sample(now, &route(20), &counters, false);
+        default.sample(now, &route(20), &counters, false);
         let mut caught = None;
         for _ in 0..8 {
             now += interval;
             counters.sent.fetch_add(25_000, Ordering::Relaxed);
             counters.blocked.fetch_add(1, Ordering::Relaxed);
-            fast.sample(now, &route(80), &counters);
-            default.sample(now, &route(80), &counters);
+            fast.sample(now, &route(80), &counters, false);
+            default.sample(now, &route(80), &counters, false);
             if fast.is_throttled(now) {
                 caught = Some(now.duration_since(start));
                 break;
@@ -615,7 +675,7 @@ mod tests {
             ..MeterSettings::default()
         });
         let mut now = Instant::now();
-        meter.sample(now, &route(20), &counters);
+        meter.sample(now, &route(20), &counters, false);
         feed(&mut meter, &counters, &mut now, 4, 100_000, true, 80);
         assert!(meter.is_throttled(now));
         assert_eq!(
@@ -636,7 +696,7 @@ mod tests {
             ..MeterSettings::default()
         });
         let mut now = Instant::now();
-        meter.sample(now, &route(20), &counters);
+        meter.sample(now, &route(20), &counters, false);
         feed(
             &mut meter,
             &counters,
@@ -655,7 +715,7 @@ mod tests {
         let counters = Counters::default();
         let mut meter = Meter::default();
         let mut now = Instant::now();
-        meter.sample(now, &route(20), &counters);
+        meter.sample(now, &route(20), &counters, false);
         feed(&mut meter, &counters, &mut now, 4, 50_000, true, 100);
         assert!(meter.is_throttled(now));
         now += THROTTLE_HOLD;

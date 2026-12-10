@@ -100,6 +100,79 @@ pub const fn add_traffic(total: &mut TrafficCounts, traffic: &TrafficCounts) {
     total.datagrams_received += traffic.datagrams_received;
 }
 
+/// A link's writers holding data back for their peer ([`HoldBack`]): how many
+/// hold back now, and how many times one began to.
+#[derive(Debug, Default)]
+pub struct HeldBack {
+    held: AtomicU64,
+    reports: AtomicU64,
+}
+
+impl HeldBack {
+    /// How many writers hold data back now, and how many times one began to
+    /// (ever).
+    pub fn read(&self) -> (u64, u64) {
+        (
+            self.held.load(Ordering::Relaxed),
+            self.reports.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// A writer's report that it holds data back for its peer.
+///
+/// The writer has more to send, but sends no more until the peer
+/// acknowledges what it sent (an application pacing itself by its peer's
+/// credit, say), so its writes never wait on the route and the route does
+/// not see the demand. A link counts a
+/// route with a writer holding back, and carrying at least
+/// [`MeterSettings::min_waiting_rate`](crate::MeterSettings::min_waiting_rate),
+/// as under demand, as it does a route a writer waits on (see the meter's
+/// notes in [`crate::link`]). A report goes to the link's current route.
+///
+/// Made by [`Link::hold_back`](crate::Link::hold_back); dropping it stops
+/// holding back.
+#[derive(Debug)]
+pub struct HoldBack {
+    state: Arc<HeldBack>,
+    held: std::sync::atomic::AtomicBool,
+}
+
+impl HoldBack {
+    /// A report counted in `state`, not holding back.
+    pub(super) const fn new(state: Arc<HeldBack>) -> Self {
+        Self {
+            state,
+            held: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Report whether the writer holds data back now.
+    pub fn set(&self, held: bool) {
+        if self.held.swap(held, Ordering::AcqRel) == held {
+            return;
+        }
+        if held {
+            self.state.held.fetch_add(1, Ordering::Relaxed);
+            self.state.reports.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.state.held.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether it reports holding data back.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for HoldBack {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 /// Held by both halves of a stream; the stream is open while it lives.
 struct OpenGuard(Arc<Counters>);
 
@@ -243,5 +316,32 @@ impl AsyncRead for CountedRecv {
 impl RecvStream for CountedRecv {
     fn stop(&mut self, code: u64) -> io::Result<()> {
         self.inner.stop(code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{HeldBack, HoldBack};
+
+    #[test_log::test]
+    fn a_hold_back_counts_while_held_and_each_time_it_begins() {
+        let state = Arc::new(HeldBack::default());
+        let first = HoldBack::new(state.clone());
+        let second = HoldBack::new(state.clone());
+        first.set(true);
+        first.set(true);
+        assert_eq!(state.read(), (1, 1));
+        second.set(true);
+        first.set(false);
+        assert_eq!(state.read(), (1, 2));
+        assert!(!first.is_held() && second.is_held());
+        first.set(true);
+        assert_eq!(state.read(), (2, 3));
+        // Dropping a report stops it holding back.
+        drop(first);
+        drop(second);
+        assert_eq!(state.read(), (0, 3));
     }
 }

@@ -34,7 +34,7 @@ use super::hub::{Attempt, Hub};
 use super::meter::Meter;
 use super::queue::Queue;
 use super::registry::Registry;
-use super::stream::{ByteTotals, Counters, Reservation, add_traffic};
+use super::stream::{ByteTotals, Counters, HeldBack, Reservation, add_traffic};
 use super::wire::{AckStatus, CAP_DECISIONS, CAP_THROTTLE_EVIDENCE, Control, LinkId, VERSION};
 use super::{LinkEvent, LinkRoute};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, DialContext, Session};
@@ -369,6 +369,8 @@ struct State {
     peer_decision: Option<RouteDecision>,
     /// Whether the dialer has a recorded decision its peer was not sent.
     decision_unsent: bool,
+    /// How many times a writer began holding data back, as of the last tick.
+    held_back_reports: u64,
     /// When the dialer last sent its peer a decision.
     decision_sent_at: Option<Instant>,
     /// How many events the peer's messages may still record now
@@ -421,6 +423,8 @@ pub struct LinkInner {
     hub: Arc<Hub>,
     /// The link's bytes, counted as they move (on routes since gone too).
     bytes: Arc<ByteTotals>,
+    /// Its writers holding data back for the peer ([`Link::hold_back`](super::Link::hold_back)).
+    pub(super) held_back: Arc<HeldBack>,
     opened_at: SystemTime,
     incoming: Queue<(u32, BoxSendStream, BoxRecvStream)>,
     datagrams: Queue<Vec<u8>>,
@@ -457,6 +461,7 @@ impl LinkInner {
             recorder: Recorder::default(),
             hub,
             bytes: Arc::new(ByteTotals::default()),
+            held_back: Arc::default(),
             opened_at: switchy_time::now(),
             incoming: Queue::new(None),
             datagrams: Queue::new(Some(DATAGRAM_BACKLOG)),
@@ -663,7 +668,7 @@ impl LinkInner {
             datagram_pump: false,
             tasks: Vec::new(),
         };
-        route.meter.sample(now, &route.info, &counters);
+        route.meter.sample(now, &route.info, &counters, false);
         route.tasks = self.route_tasks(
             generation,
             session,
@@ -1538,6 +1543,12 @@ impl LinkInner {
             if state.closed.is_some() {
                 return;
             }
+            // A writer holding data back during the interval holds it back
+            // from the current route, where its next bytes go.
+            let (held, reports) = self.held_back.read();
+            let held_back = held > 0 || reports != state.held_back_reports;
+            state.held_back_reports = reports;
+            let current = state.current;
             for (id, route) in &mut state.routes {
                 (route.info, route.paths) = route_info(&route.backend, route.session.as_ref());
                 if route.saw_kind(&route.info.kind.clone()) {
@@ -1549,7 +1560,12 @@ impl LinkInner {
                     self.hub.went_direct(&route.backend);
                 }
                 let strikes = route.meter.strikes();
-                route.meter.sample(now, &route.info, &route.counters);
+                route.meter.sample(
+                    now,
+                    &route.info,
+                    &route.counters,
+                    held_back && current == Some(*id),
+                );
                 if route.meter.strikes() > strikes
                     && let Some(evidence) = route.meter.evidence(now)
                 {
