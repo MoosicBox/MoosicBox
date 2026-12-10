@@ -564,6 +564,10 @@ pub fn populate_global_search_index_sync(
     //
     // This call is blocking.
     index_writer.commit()?;
+    // Merges the commit started keep writing segment files in background
+    // threads; wait for them, so the index's directory is settled before the
+    // next writer (or a recreation, which deletes it) gets the semaphore.
+    index_writer.wait_merging_threads()?;
     drop(binding);
     GLOBAL_SEARCH_READER
         .read()
@@ -677,6 +681,10 @@ pub fn delete_from_global_search_index(
     //
     // This call is blocking.
     index_writer.commit()?;
+    // Merges the commit started keep writing segment files in background
+    // threads; wait for them, so the index's directory is settled before the
+    // next writer (or a recreation, which deletes it) gets the semaphore.
+    index_writer.wait_merging_threads()?;
     drop(binding);
     GLOBAL_SEARCH_READER
         .read()
