@@ -134,6 +134,8 @@ jobs:
               with:
                   command: features
                   workspace-path: .
+                  # Plan with the clippier being tested, not master's.
+                  clippier-version: ""
 
                   # Basic configuration
                   packages: ${{ github.event.inputs.packages }}
@@ -320,6 +322,8 @@ jobs:
               with:
                   command: validate-feature-propagation
                   workspace-path: .
+                  # Validate with the clippier being tested, not master's.
+                  clippier-version: ""
                   skip-on-no-changes: false
 
             - name: Save validation report
