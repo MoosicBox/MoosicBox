@@ -24,7 +24,12 @@
 //!   steady state).
 //! * Corrupt packets are skipped and counted per the decoder's [`ErrorPolicy`].
 
-use std::{fs::File, num::NonZeroU32, path::Path};
+use std::{
+    fs::File,
+    num::NonZeroU32,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use bytes::Bytes;
 use moosicbox_audio_pipeline::{
@@ -174,6 +179,8 @@ const MATROSKA_READER: &str = "matroska";
 /// Reads a container and emits its audio track's compressed packets.
 pub struct SymphoniaDemuxer {
     input: Option<Box<dyn MediaSource>>,
+    /// The upstream failure the input's reads hit, when reading an upstream segment.
+    upstream: Option<UpstreamFailure>,
     hint: Hint,
     track_index: Option<usize>,
     reader: Option<Box<dyn FormatReader>>,
@@ -212,6 +219,7 @@ impl SymphoniaDemuxer {
         let seekable = input.is_seekable();
         Self {
             input: Some(input),
+            upstream: None,
             hint,
             track_index: None,
             reader: None,
@@ -246,7 +254,15 @@ impl SymphoniaDemuxer {
     /// A demuxer reading an upstream segment's bytes.
     #[must_use]
     pub fn from_reader(reader: BlockingByteReader, hint: Hint) -> Self {
-        let mut demuxer = Self::new(Box::new(ReaderSource(reader)), hint);
+        let upstream = UpstreamFailure::default();
+        let mut demuxer = Self::new(
+            Box::new(ReaderSource {
+                reader,
+                upstream: upstream.clone(),
+            }),
+            hint,
+        );
+        demuxer.upstream = Some(upstream);
         demuxer.seekable = true;
         demuxer
     }
@@ -303,6 +319,15 @@ impl SymphoniaDemuxer {
 }
 
 impl SymphoniaDemuxer {
+    /// Why probing failed: the upstream failure its reads hit (which the probe may have
+    /// taken for the end of the stream), else an unsupported stream.
+    fn probe_error(&self, error: SymphoniaError) -> PipelineError {
+        self.upstream
+            .as_ref()
+            .and_then(UpstreamFailure::get)
+            .unwrap_or_else(|| symphonia_error(ErrorKind::Unsupported, error))
+    }
+
     /// Reads the first packet ahead, to count positions from it when it starts before
     /// zero without being trimmed.
     fn read_origin(&mut self) -> Result<()> {
@@ -357,28 +382,62 @@ impl SymphoniaDemuxer {
     }
 }
 
+/// The first upstream failure a [`ReaderSource`] hit, shared with its demuxer.
+///
+/// Symphonia's probe takes a failed read for the end of the stream and reports that it
+/// found no format, so the demuxer looks here for what really went wrong.
+#[derive(Debug, Clone, Default)]
+struct UpstreamFailure(Arc<Mutex<Option<PipelineError>>>);
+
+impl UpstreamFailure {
+    /// Remembers the upstream failure `result` carries, if it is the first.
+    fn record<T>(&self, result: std::io::Result<T>) -> std::io::Result<T> {
+        if let Err(error) = &result
+            && let Some(failure) = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<PipelineError>())
+        {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(|| failure.clone());
+        }
+        result
+    }
+
+    fn get(&self) -> Option<PipelineError> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// `MediaSource` over a [`BlockingByteReader`].
-struct ReaderSource(BlockingByteReader);
+struct ReaderSource {
+    reader: BlockingByteReader,
+    upstream: UpstreamFailure,
+}
 
 impl std::io::Read for ReaderSource {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(buf)
+        self.upstream.record(self.reader.read(buf))
     }
 }
 
 impl std::io::Seek for ReaderSource {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(pos)
+        self.upstream.record(self.reader.seek(pos))
     }
 }
 
 impl MediaSource for ReaderSource {
     fn is_seekable(&self) -> bool {
-        self.0.can_seek()
+        self.reader.can_seek()
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.0.len()
+        self.reader.len()
     }
 }
 
@@ -400,7 +459,7 @@ impl Source for SymphoniaDemuxer {
                 FormatOptions::default(),
                 MetadataOptions::default(),
             )
-            .map_err(|e| symphonia_error(ErrorKind::Unsupported, e))?;
+            .map_err(|error| self.probe_error(error))?;
         self.reader = Some(reader);
         let format = self.select_track()?;
         self.read_origin()?;
@@ -937,6 +996,25 @@ mod tests {
         let error =
             probe(Box::new(std::io::Cursor::new(vec![0u8; 1024])), Hint::new()).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn a_probe_cut_off_by_an_upstream_failure_reports_the_failure() {
+        // Symphonia's probe takes the failed read for the end of the stream and finds no
+        // format in it; the demuxer reports why the stream ended instead.
+        let queue = Arc::new(moosicbox_audio_pipeline::queue::BoundedQueue::new(
+            moosicbox_audio_pipeline::models::QueueId(0),
+            moosicbox_audio_pipeline::models::CostUnit::Bytes,
+            1 << 16,
+        ));
+        queue.fail(PipelineError::new(ErrorKind::Io, "connection reset"));
+        let mut demuxer = SymphoniaDemuxer::from_reader(
+            BlockingByteReader::new(Arc::clone(&queue), None),
+            Hint::new(),
+        );
+        let error = demuxer.start().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Io, "{error}");
+        assert_eq!(error.message, "connection reset");
     }
 
     /// Decoded interleaved samples of `name`, after seeking to frame `seek`.
