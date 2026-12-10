@@ -3,3 +3,9 @@
 features = ["native", "server"]
 one-of   = ["net-switchy", "net-tokio"]
 reason   = "the async client and server need a socket backend"
+
+[[feature-validation.override]]
+dependencies = ["switchy_async", "switchy_tcp"]
+feature      = "simulator"
+reason       = "switchy_http's simulator must not move its reqwest client off Tokio's runtime"
+type         = "allow-missing"

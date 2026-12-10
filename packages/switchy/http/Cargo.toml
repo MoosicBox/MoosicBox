@@ -103,7 +103,7 @@ net-tokio = [
 ]
 
 reqwest   = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
-simulator = ["switchy_async?/simulator", "switchy_tcp?/simulator"]
+simulator = []
 
 json   = ["dep:serde_json", "reqwest?/form", "reqwest?/json", "serde"]
 stream = ["dep:futures-core", "reqwest?/stream"]
