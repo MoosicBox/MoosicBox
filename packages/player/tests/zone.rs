@@ -157,11 +157,15 @@ async fn a_zone_plays_to_every_output_and_survives_a_failing_one() {
         frames_48.abs_diff(96_000) < 64,
         "{frames_48} frames at 48 kHz"
     );
-    // Started together (within a few device periods).
+    // Started together. Each device's clock runs from its creation, so the gap also counts
+    // what each branch sets up before its first block: the 48 kHz branch builds its
+    // resampler once it learns the track's rate, which a coverage build on a loaded runner
+    // stretches past 30 ms. Bound it by the device ring, so an output that started a
+    // whole buffer late still fails.
     let start_44 = first_44 as f64 / 44_100.0;
     let start_48 = first_48 as f64 / 48_000.0;
     assert!(
-        (start_44 - start_48).abs() < 0.03,
+        (start_44 - start_48).abs() < 0.1,
         "{start_44} s vs {start_48} s"
     );
 
