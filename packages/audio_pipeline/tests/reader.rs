@@ -199,3 +199,79 @@ fn stopping_a_pipeline_releases_a_reader_that_retries_interrupted_reads() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the pipeline never stopped: its reader kept retrying");
 }
+
+/// Fails once its reader has started reading.
+struct FailingOnceRead {
+    reading: std::sync::mpsc::Receiver<()>,
+}
+
+impl Source for FailingOnceRead {
+    fn descriptor(&self) -> NodeDescriptor {
+        source_descriptor("failing", PortKind::Bytes)
+    }
+
+    fn start(&mut self) -> Result<FormatInfo> {
+        Ok(FormatInfo::new(Format::Bytes(ByteFormat::default())))
+    }
+
+    fn pull(&mut self, _out: &mut Emitter<'_>) -> Result<Pull> {
+        self.reading.recv().ok();
+        Err(moosicbox_audio_pipeline::PipelineError::new(
+            moosicbox_audio_pipeline::ErrorKind::Io,
+            "connection reset",
+        ))
+    }
+}
+
+/// Reads like symphonia's probe: a failed read is taken for the end of the stream, and
+/// the stream is refused as unrecognized.
+struct Probing {
+    reader: BlockingByteReader,
+    reading: std::sync::mpsc::Sender<()>,
+}
+
+impl Source for Probing {
+    fn descriptor(&self) -> NodeDescriptor {
+        source_descriptor("probing", PortKind::Packets)
+    }
+
+    fn start(&mut self) -> Result<FormatInfo> {
+        self.reading.send(()).ok();
+        let mut buf = [0u8; 64];
+        while let Ok(n) = self.reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+        }
+        Err(moosicbox_audio_pipeline::PipelineError::new(
+            moosicbox_audio_pipeline::ErrorKind::Unsupported,
+            "no suitable format reader found",
+        ))
+    }
+
+    fn pull(&mut self, _out: &mut Emitter<'_>) -> Result<Pull> {
+        Ok(Pull::End)
+    }
+}
+
+#[test]
+fn a_failure_is_reported_rather_than_the_failures_it_causes_downstream() {
+    // The reader fails because the bytes it was reading failed: the pipeline reports why
+    // the bytes failed, not that the reader then failed.
+    let (reading, read) = std::sync::mpsc::channel();
+    let mut builder = PipelineBuilder::new(FailingOnceRead { reading: read });
+    builder.reader(100, |reader| Probing { reader, reading });
+    let handle = builder
+        .start(CaptureSink::new(PortKind::Packets).0)
+        .unwrap();
+    // Once every node has failed, however long the failures took to arrive
+    handle.blocking().wait_exited();
+    let error = handle.blocking().finished().unwrap_err();
+    handle.blocking().stop();
+    assert_eq!(
+        error.kind,
+        moosicbox_audio_pipeline::ErrorKind::Io,
+        "{error}"
+    );
+    assert!(error.to_string().contains("connection reset"), "{error}");
+}

@@ -1208,15 +1208,35 @@ impl Shared {
         self.fail(error);
     }
 
+    /// Fails the pipeline with `error`. The first failure is the one reported: failing
+    /// fails every queue, so the nodes downstream of the one that failed fail in turn
+    /// (a demuxer whose bytes stopped arriving), and their errors are consequences, not
+    /// the cause.
     fn fail(&self, error: &PipelineError) {
         if self.is_stopping() || error.is_cancelled() {
             return;
         }
+        let from = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let from = *state;
+            if from == PipelineState::Failed {
+                return;
+            }
+            if from != PipelineState::Cancelled {
+                *state = PipelineState::Failed;
+            }
+            from
+        };
         self.bus.publish(PipelineEvent::Failed {
             node: error.node,
             message: error.message.clone(),
         });
-        self.set_state(PipelineState::Failed);
+        if from != PipelineState::Cancelled {
+            self.bus.publish(PipelineEvent::StateChanged {
+                from,
+                to: PipelineState::Failed,
+            });
+        }
         self.outcome.replace(Some(Err(error.clone())));
         for (_, clock) in &self.clocks {
             clock.close();
