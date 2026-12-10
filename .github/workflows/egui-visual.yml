@@ -78,7 +78,7 @@ jobs:
             # outgrows the runner's free space.
             - uses: jlumbroso/free-disk-space@main
               with:
-                  tool-cache: true
+                  preinstalled-runtimes: true
 
             - uses: actions/checkout@v6
               with:

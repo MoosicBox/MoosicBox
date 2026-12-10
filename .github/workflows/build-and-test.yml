@@ -509,7 +509,7 @@ jobs:
 
             - uses: jlumbroso/free-disk-space@main
               with:
-                  tool-cache: true
+                  preinstalled-runtimes: true
 
             - uses: dtolnay/rust-toolchain@stable
 

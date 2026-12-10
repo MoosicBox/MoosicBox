@@ -682,7 +682,7 @@ runs:
               )
           uses: jlumbroso/free-disk-space@main
           with:
-              tool-cache: true
+              preinstalled-runtimes: true
 
         - name: Setup Rust toolchain
           if: inputs.command == 'setup'
@@ -725,7 +725,7 @@ runs:
               contains(fromJson(inputs.workspace-toolchains-json).toolchains || '[]', 'free_disk_space')
           uses: jlumbroso/free-disk-space@main
           with:
-              tool-cache: true
+              preinstalled-runtimes: true
 
         - name: Setup Rust toolchain (workspace-setup)
           if: inputs.command == 'workspace-setup'
