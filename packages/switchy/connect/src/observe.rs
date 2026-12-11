@@ -487,6 +487,51 @@ pub struct LinkReport {
     pub closed: Option<CloseReason>,
     /// Its recent events, oldest first.
     pub history: Vec<Observed<LinkEvent>>,
+    /// This side's resumable streams on it, by kind (with the `resume`
+    /// feature, once the link has used them; `None` otherwise).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub resumable: Option<ResumableReport>,
+}
+
+/// One side's resumable streams on a link (see `switchy_connect::resume`,
+/// with the `resume` feature): the bytes they hold until the peer
+/// acknowledges them, and each kind's streams.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ResumableReport {
+    /// Bytes held unacknowledged now, every stream together.
+    pub buffered: u64,
+    /// The most they hold before each stream slows to a frame at a time
+    /// (the link budget).
+    pub budget: u64,
+    /// Every configured kind, in configuration order.
+    pub kinds: Vec<ResumableKindReport>,
+}
+
+/// One kind's resumable streams in a [`ResumableReport`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ResumableKindReport {
+    /// The kind's id on the wire.
+    pub id: u8,
+    /// Its name.
+    pub kind: String,
+    /// Streams open now.
+    pub open: u64,
+    /// Streams opened (or accepted) since the link started.
+    pub opened: u64,
+    /// Bytes this side's applications wrote to them.
+    pub bytes_sent: u64,
+    /// Bytes this side's applications read from them.
+    pub bytes_received: u64,
+    /// Bytes they hold unacknowledged now.
+    pub buffered: u64,
+    /// Streams holding data back now (their window or the link budget is
+    /// full while the application has more to send).
+    pub held_back: u64,
 }
 
 /// A backend, in a report.

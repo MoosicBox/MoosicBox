@@ -140,7 +140,7 @@ pub struct HoldBack {
 
 impl HoldBack {
     /// A report counted in `state`, not holding back.
-    pub(super) const fn new(state: Arc<HeldBack>) -> Self {
+    pub(crate) const fn new(state: Arc<HeldBack>) -> Self {
         Self {
             state,
             held: std::sync::atomic::AtomicBool::new(false),

@@ -83,6 +83,9 @@ simulator = [
 serde = ["dep:serde", "switchy_p2p/serde"]
 # A pipe backend over TCP.
 tcp = ["dep:switchy_tcp", "switchy_tcp/tokio"]
+# Resumable streams over links (`switchy_connect::resume`): byte streams that
+# follow a link from route to route without a byte lost or repeated.
+resume = []
 # In-memory pipes for tests (`switchy_connect::testing`).
 test-utils = ["switchy_p2p/test-utils"]
 tokio      = ["switchy_async/tokio", "switchy_tcp?/tokio"]

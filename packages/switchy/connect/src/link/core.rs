@@ -406,7 +406,7 @@ const fn outcome_kind(outcome: &DecisionOutcome) -> u8 {
 /// A link's shared state.
 pub struct LinkInner {
     pub(super) id: LinkId,
-    pub(super) stable_id: u64,
+    pub(crate) stable_id: u64,
     pub(super) peer: PeerId,
     pub(super) protocol: Vec<u8>,
     policy: RoutePolicy,
@@ -414,23 +414,26 @@ pub struct LinkInner {
     capabilities: u32,
     dialer: Option<Arc<Dialer>>,
     state: Mutex<State>,
-    changed: watch::Sender<u64>,
+    pub(crate) changed: watch::Sender<u64>,
     closed: watch::Sender<Option<CloseReason>>,
     /// The actionable events, for [`LinkInner::next_event`].
     events: Queue<LinkEvent>,
     /// Every event.
     recorder: Recorder<LinkEvent>,
-    hub: Arc<Hub>,
+    pub(crate) hub: Arc<Hub>,
     /// The link's bytes, counted as they move (on routes since gone too).
     bytes: Arc<ByteTotals>,
     /// Its writers holding data back for the peer ([`Link::hold_back`](super::Link::hold_back)).
-    pub(super) held_back: Arc<HeldBack>,
+    pub(crate) held_back: Arc<HeldBack>,
     opened_at: SystemTime,
-    incoming: Queue<(u32, BoxSendStream, BoxRecvStream)>,
+    pub(crate) incoming: Arc<Queue<(u32, BoxSendStream, BoxRecvStream)>>,
     datagrams: Queue<Vec<u8>>,
     datagrams_wanted: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     registry: Weak<Registry>,
+    /// Its resumable streams, once it has used them.
+    #[cfg(feature = "resume")]
+    pub(crate) resume: std::sync::OnceLock<Arc<crate::resume::LinkStreams>>,
 }
 
 impl LinkInner {
@@ -463,11 +466,13 @@ impl LinkInner {
             bytes: Arc::new(ByteTotals::default()),
             held_back: Arc::default(),
             opened_at: switchy_time::now(),
-            incoming: Queue::new(None),
+            incoming: Arc::new(Queue::new(None)),
             datagrams: Queue::new(Some(DATAGRAM_BACKLOG)),
             datagrams_wanted: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
             registry,
+            #[cfg(feature = "resume")]
+            resume: std::sync::OnceLock::new(),
         });
         let weak = Arc::downgrade(&inner);
         let interval = inner.policy.interval.max(Duration::from_millis(1));
@@ -484,12 +489,57 @@ impl LinkInner {
             }
         });
         lock(&inner.tasks).push(ticker);
+        #[cfg(feature = "resume")]
+        if inner.hub.resume_set() {
+            crate::resume::LinkStreams::serve(&inner);
+        }
         inner
     }
 
     /// Whether this side dialed the link.
     pub const fn is_dialer(&self) -> bool {
         self.dialer.is_some()
+    }
+
+    /// Run `task` until the link closes (or is dropped); `false`, with the
+    /// task aborted, when it already has.
+    #[cfg(feature = "resume")]
+    pub(crate) fn hold_task(&self, task: JoinHandle<()>) -> bool {
+        let mut tasks = lock(&self.tasks);
+        if self.is_closed() {
+            drop(tasks);
+            task.abort();
+            return false;
+        }
+        tasks.push(task);
+        true
+    }
+
+    /// The id of the route new streams go to now, when it has one.
+    #[cfg(feature = "resume")]
+    pub(crate) fn current_route(&self) -> Option<u32> {
+        lock(&self.state).current
+    }
+
+    /// The fewest streams the peer may have open on any live route at once
+    /// ([`Session::incoming_stream_limit`]), when a route knows its limit.
+    #[cfg(feature = "resume")]
+    pub(crate) fn incoming_stream_limit(&self) -> Option<usize> {
+        lock(&self.state)
+            .routes
+            .values()
+            .filter(|route| route.draining.is_none())
+            .filter_map(|route| route.session.incoming_stream_limit())
+            .min()
+    }
+
+    /// Whether route `id` is live and not draining.
+    #[cfg(feature = "resume")]
+    pub(crate) fn route_is_up(&self, id: u32) -> bool {
+        lock(&self.state)
+            .routes
+            .get(&id)
+            .is_some_and(|route| route.draining.is_none())
     }
 
     /// Whether the link closed.
@@ -620,6 +670,10 @@ impl LinkInner {
             switches,
             closed: self.close_reason(),
             history: self.recorder.observer().history(),
+            #[cfg(feature = "resume")]
+            resumable: self.resume.get().map(|streams| streams.report()),
+            #[cfg(not(feature = "resume"))]
+            resumable: None,
         }
     }
 
@@ -2159,6 +2213,7 @@ impl Drop for LinkInner {
             }
         }
         self.recorder.close();
+        self.incoming.close();
         for task in self
             .tasks
             .get_mut()

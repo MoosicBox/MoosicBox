@@ -45,6 +45,11 @@ pub struct Hub {
     streaks: Mutex<BTreeMap<u64, Option<Streak>>>,
     /// When the connector started.
     pub started_at: SystemTime,
+    /// How its links' resumable streams behave ([`crate::Connector::set_resume`]).
+    /// `None` until set: links then take no streams as resumable carriers
+    /// until asked to.
+    #[cfg(feature = "resume")]
+    resume: Mutex<Option<Arc<crate::resume::ResumeConfig>>>,
 }
 
 /// How a redial failed, for telling whether the next fails the same way:
@@ -166,7 +171,36 @@ impl Hub {
             next_attempt: AtomicU64::new(1),
             streaks: Mutex::new(BTreeMap::new()),
             started_at: now(),
+            #[cfg(feature = "resume")]
+            resume: Mutex::new(None),
         }
+    }
+
+    /// How links' resumable streams behave from now on.
+    #[cfg(feature = "resume")]
+    pub fn resume_config(&self) -> Arc<crate::resume::ResumeConfig> {
+        self.resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Whether the connector was given a resume configuration: its links
+    /// then take the peer's streams as resumable carriers from the start.
+    #[cfg(feature = "resume")]
+    pub fn resume_set(&self) -> bool {
+        self.resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Replace how links' resumable streams behave (for links that start
+    /// using them from now on).
+    #[cfg(feature = "resume")]
+    pub fn set_resume_config(&self, config: crate::resume::ResumeConfig) {
+        *self.resume.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(config));
     }
 
     fn counters(&self) -> MutexGuard<'_, ConnectorCounters> {

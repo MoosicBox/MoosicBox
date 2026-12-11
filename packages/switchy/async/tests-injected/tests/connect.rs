@@ -313,6 +313,67 @@ fn a_link_over_pipe_backends_carries_streams_both_ways() {
     assert!(executor.counters.timers.load(Ordering::SeqCst) > output);
 }
 
+/// Resumable streams on the injected backend: their tasks, timers and
+/// carriers all run on the test executor.
+#[test]
+fn resumable_streams_cross_a_link_both_ways() {
+    let Some((output, executor)) = run(async {
+        let spawned = install().counters.spawned.load(Ordering::SeqCst);
+        let net = Arc::new(Net::default());
+        let config = switchy_connect::resume::ResumeConfig::default();
+        let a = connector(&net, "a").with_resume(config.clone());
+        let b = connector(&net, "b").with_resume(config);
+        let link = timeout(WITHIN, a.connect(&b.addr(), PROTOCOL))
+            .await
+            .expect("connect in time")
+            .expect("connect");
+        let accepted = timeout(WITHIN, b.accept())
+            .await
+            .expect("accept in time")
+            .expect("a link");
+        let mut client = timeout(
+            WITHIN,
+            link.open_resumable(switchy_connect::resume::DEFAULT_KIND),
+        )
+        .await
+        .expect("open in time")
+        .expect("open");
+        let (kind, mut host) = timeout(WITHIN, accepted.accept_resumable())
+            .await
+            .expect("accept in time")
+            .expect("a stream");
+        assert_eq!(kind, switchy_connect::resume::DEFAULT_KIND);
+        let up = pattern(300 * 1024);
+        client.write_all(&up).await.expect("write");
+        client.shutdown().await.expect("finish");
+        let mut received = Vec::new();
+        timeout(WITHIN, host.read_to_end(&mut received))
+            .await
+            .expect("read in time")
+            .expect("read");
+        assert_eq!(received.len(), up.len());
+        assert!(received == up, "the host read other bytes");
+        host.write_all(b"done").await.expect("reply");
+        host.shutdown().await.expect("finish reply");
+        let mut reply = Vec::new();
+        timeout(WITHIN, client.read_to_end(&mut reply))
+            .await
+            .expect("reply in time")
+            .expect("read reply");
+        assert_eq!(reply, b"done");
+        let report = link.resumable_report();
+        assert_eq!(report.kinds[0].bytes_sent, up.len() as u64);
+        link.close(0, b"done");
+        a.close().await;
+        b.close().await;
+        spawned
+    }) else {
+        return;
+    };
+    // Each stream's task and its carriers' tasks ran on the executor.
+    assert!(executor.counters.spawned.load(Ordering::SeqCst) > output + 4);
+}
+
 /// The decisions `link` recorded as its own, or (`peer`) as its peer's.
 fn decisions(link: &Link, peer: bool) -> Vec<RouteDecision> {
     link.observer()

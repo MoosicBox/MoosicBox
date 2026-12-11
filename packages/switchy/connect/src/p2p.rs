@@ -494,6 +494,12 @@ impl<C: Connection> Session for P2pSession<C> {
         self.connection.max_datagram_size()
     }
 
+    fn incoming_stream_limit(&self) -> Option<usize> {
+        self.connection
+            .incoming_stream_limit()
+            .and_then(|limit| usize::try_from(limit).ok())
+    }
+
     fn send_datagram(&self, data: Vec<u8>) -> Result<(), DatagramError> {
         self.connection.send_datagram(data)
     }

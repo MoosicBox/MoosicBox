@@ -13,6 +13,12 @@
 //!   independent streams (and datagrams when the route does), scores the
 //!   routes it could use by a [`policy::RoutePolicy`], and moves to a better
 //!   one make-before-break, without breaking the streams already open.
+//! * With the `resume` feature, [`Link::open_resumable`] and
+//!   [`Link::accept_resumable`] hand out streams that outlive their route:
+//!   they follow the link to its new route and resume on another when
+//!   theirs fails, without a byte lost or repeated, each of an
+//!   application-defined kind with its own window and limits, within a
+//!   link-wide byte budget and the routes' stream credit (see `resume`).
 //!
 //! # Runtimes
 //!
@@ -51,6 +57,8 @@ pub mod observe;
 pub mod p2p;
 pub mod policy;
 mod record;
+#[cfg(feature = "resume")]
+pub mod resume;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(any(test, feature = "test-utils"))]
@@ -65,6 +73,8 @@ mod link_tests;
 mod observe_tests;
 #[cfg(test)]
 mod peer_tests;
+#[cfg(all(test, feature = "resume"))]
+mod resume_link_tests;
 #[cfg(test)]
 mod test_backend;
 #[cfg(test)]
@@ -76,8 +86,9 @@ pub use backend::{
 pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
 pub use observe::{
     BackendCounters, BackendReport, ConnectorCounters, ConnectorEvent, ConnectorReport,
-    CriterionScore, DecisionOutcome, LinkReport, RouteDecision, RouteReport, ScoredRoute, Security,
-    SwitchReason, ThrottleEvidence, ThrottleSource, TrafficCounts,
+    CriterionScore, DecisionOutcome, LinkReport, ResumableKindReport, ResumableReport,
+    RouteDecision, RouteReport, ScoredRoute, Security, SwitchReason, ThrottleEvidence,
+    ThrottleSource, TrafficCounts,
 };
 pub use p2p::P2pBackend;
 pub use policy::{Candidate, Criterion, MeterSettings, RoutePolicy};

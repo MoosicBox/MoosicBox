@@ -34,6 +34,9 @@
 //! long-lived streams finds which route each is on from
 //! [`Link::open_bi_routed`] / [`Link::accept_bi_routed`] and reopens them on
 //! the new route when it sees that event (or [`LinkEvent::RouteClosed`]).
+//! With the `resume` feature, `Link::open_resumable` does all of that for
+//! a stream: it follows the link from route to route and resumes where it
+//! got to (see `crate::resume`).
 //!
 //! # Protocols on the wire
 //!
@@ -72,12 +75,12 @@
 //! under each route changing (a hole punch). [`Connector::report`] and
 //! [`Link::report`] snapshot it all, [`Connector::counters`] counts it.
 
-mod core;
+pub(crate) mod core;
 mod hub;
 mod meter;
 pub(crate) mod queue;
 mod registry;
-mod stream;
+pub(crate) mod stream;
 mod wire;
 
 use std::collections::BTreeSet;
@@ -289,6 +292,12 @@ impl Connector {
                 closing,
             }),
         }
+    }
+
+    /// What its links share.
+    #[cfg(feature = "resume")]
+    pub(crate) fn hub(&self) -> &Arc<Hub> {
+        &self.inner.hub
     }
 
     /// What happens to it: every connect and each backend's dial in it,
@@ -1119,7 +1128,7 @@ impl LinkEvent {
 /// clone closes it.
 #[derive(Clone)]
 pub struct Link {
-    inner: Arc<LinkInner>,
+    pub(crate) inner: Arc<LinkInner>,
 }
 
 impl std::fmt::Debug for Link {

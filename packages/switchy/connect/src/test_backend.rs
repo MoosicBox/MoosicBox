@@ -40,6 +40,9 @@ pub struct RouteSpec {
     pub datagrams: bool,
     /// Whether it reports [`RouteStats`] (else the link counts bytes itself).
     pub stats: bool,
+    /// The stream credit each side's session reports
+    /// ([`Session::incoming_stream_limit`]); not enforced.
+    pub stream_limit: Option<usize>,
 }
 
 impl RouteSpec {
@@ -50,6 +53,7 @@ impl RouteSpec {
             cap: None,
             datagrams: true,
             stats: true,
+            stream_limit: None,
         }
     }
 
@@ -214,6 +218,10 @@ impl Session for FakeSession {
 
     fn max_datagram_size(&self) -> Option<usize> {
         lock(&self.route.spec).datagrams.then_some(1200)
+    }
+
+    fn incoming_stream_limit(&self) -> Option<usize> {
+        lock(&self.route.spec).stream_limit
     }
 
     fn send_datagram(&self, data: Vec<u8>) -> Result<(), DatagramError> {

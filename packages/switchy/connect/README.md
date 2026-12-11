@@ -6,6 +6,18 @@ provides. A `Link` to a peer carries independent streams and moves to a
 better route (by a configurable `RoutePolicy`) without breaking the streams
 already open.
 
+With the `resume` feature, `Link::open_resumable` / `Link::accept_resumable`
+hand out byte streams that outlive their route: when the link switches or a
+route fails, the stream moves to the link's current route and both sides
+carry on from where the other got to, with no byte lost or repeated. Streams
+have application-defined kinds (each with its own window and per-link
+limit), share a link-wide budget of unacknowledged bytes, stay within the
+stream credit each route's backend reports, report data they hold back to
+the link's throttle meter, and show up in `LinkReport::resumable`. The
+configuration (`resume::ResumeConfig`: kinds, wire tag, budget, resume
+window, handshake timeout) is set on the connector with
+`Connector::set_resume`.
+
 A backend may provide no more than an ordered byte pipe: `upgrade::dial` and
 `upgrade::accept` prove both identities (Noise XX, or, when the pipe is
 encrypted end to end and gives a channel binding, signatures over that
@@ -27,6 +39,8 @@ runtime (`tcp`, and `switchy_p2p`'s `iroh`, bring in Tokio too).
 
 ## Features
 
+- `resume`: resumable streams over links (`switchy_connect::resume`).
+- `serde`: `Serialize`/`Deserialize` for reports, events and counters.
 - `tcp`: `TcpBackend`, a pipe backend over TCP.
 - `simulator`: deterministic tasks, timers, randomness and sockets for the
   switchy simulator.
@@ -39,7 +53,8 @@ iroh or simulated one) and, with `tcp`, `TcpBackend`.
 ## Tests
 
 The tests run on the switchy simulator: links over an in-memory backend
-(route switching, draining, failover, redial, throttling), the pipe upgrade
+(route switching, draining, failover, redial, throttling, and resumable
+streams across failing and throttled routes), the pipe upgrade
 and multiplexer, and links across real backends in one simulation (the
 `switchy_p2p` simulator endpoint, TCP pipes, and both at once, with routes
 healed, slowed and partitioned).

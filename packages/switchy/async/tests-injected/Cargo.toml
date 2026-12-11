@@ -28,7 +28,7 @@ switchy_async = { workspace = true, features = [
 
 [dev-dependencies]
 async-trait     = { workspace = true }
-switchy_connect = { workspace = true, features = ["test-utils"] }
+switchy_connect = { workspace = true, features = ["resume", "test-utils"] }
 switchy_p2p     = { workspace = true }
 
 [features]
