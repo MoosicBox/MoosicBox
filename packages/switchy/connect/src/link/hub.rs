@@ -46,8 +46,7 @@ pub struct Hub {
     /// When the connector started.
     pub started_at: SystemTime,
     /// How its links' resumable streams behave ([`crate::Connector::set_resume`]).
-    /// `None` until set: links then take no streams as resumable carriers
-    /// until asked to.
+    /// `None` until set (the default configuration).
     #[cfg(feature = "resume")]
     resume: Mutex<Option<Arc<crate::resume::ResumeConfig>>>,
 }
@@ -184,16 +183,6 @@ impl Hub {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .unwrap_or_default()
-    }
-
-    /// Whether the connector was given a resume configuration: its links
-    /// then take the peer's streams as resumable carriers from the start.
-    #[cfg(feature = "resume")]
-    pub fn resume_set(&self) -> bool {
-        self.resume
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
     }
 
     /// Replace how links' resumable streams behave (for links that start

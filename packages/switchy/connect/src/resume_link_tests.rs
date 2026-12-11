@@ -76,6 +76,7 @@ async fn a_resumable_stream_survives_its_route_failing() {
     )
     .await;
     assert_eq!(current_backend(&link).as_deref(), Some("one"));
+    accepted.serve_resumable();
     let client = link.open_resumable(SESSION).await.unwrap();
     let (kind, host) = timeout(GUARD, accepted.accept_resumable())
         .await
@@ -150,6 +151,7 @@ async fn a_resumable_stream_follows_its_link_off_a_throttled_route() {
     fast.set_cap(Some(100_000));
     fast.set_rtt(Duration::from_millis(120));
 
+    accepted.serve_resumable();
     let client = link.open_resumable(SESSION).await.unwrap();
     let (_, host) = timeout(GUARD, accepted.accept_resumable())
         .await
@@ -354,6 +356,7 @@ async fn resumable_streams_end_with_their_link() {
     let _clock = Clock::drive();
     let (_a, _b, link, accepted) =
         linked(&[("direct", RouteSpec::direct(20))], &[], &config()).await;
+    accepted.serve_resumable();
     let mut client = link.open_resumable(SESSION).await.unwrap();
     let (_, mut host) = accepted.accept_resumable().await.unwrap();
     client.write_all(b"x").await.unwrap();

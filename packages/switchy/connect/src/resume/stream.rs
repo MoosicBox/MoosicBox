@@ -263,10 +263,11 @@ impl Stream {
             return;
         }
         self.held = held;
+        // The ledger first: whoever sees the link's report sees its count.
+        self.ledger.held_back(self.kind, held);
         if let Some(hold_back) = &self.hold_back {
             hold_back.set(held);
         }
-        self.ledger.held_back(self.kind, held);
     }
 
     /// The application finished writing.

@@ -909,13 +909,14 @@ async fn a_full_window_holds_back_until_the_peer_reads() {
     let (_client_read, client_write) = split(client);
     let bytes = pattern(1024 * 1024, 5);
     let writer = spawn(write_then_finish(client_write, bytes.clone()));
-    // Nobody reads at the host: the window fills and the rest waits.
+    // Nobody reads at the host (past what its in-memory buffer takes): the
+    // window fills and the rest waits, reported to the link and counted in
+    // the ledger with a window's bytes held.
     until("the stream to hold data back", || {
-        link.held_back.read().0 == 1
+        let kind = &client_ledger.report().kinds[0];
+        link.held_back.read().0 == 1 && kind.held_back == 1 && kind.buffered >= 128 * 1024
     })
     .await;
-    assert_eq!(client_ledger.report().kinds[0].held_back, 1);
-    assert!(client_ledger.report().kinds[0].buffered >= 128 * 1024);
     let mut read = Vec::new();
     timeout(GUARD, host.read_to_end(&mut read))
         .await

@@ -489,10 +489,6 @@ impl LinkInner {
             }
         });
         lock(&inner.tasks).push(ticker);
-        #[cfg(feature = "resume")]
-        if inner.hub.resume_set() {
-            crate::resume::LinkStreams::serve(&inner);
-        }
         inner
     }
 

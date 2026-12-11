@@ -331,6 +331,7 @@ fn resumable_streams_cross_a_link_both_ways() {
             .await
             .expect("accept in time")
             .expect("a link");
+        accepted.serve_resumable();
         let mut client = timeout(
             WITHIN,
             link.open_resumable(switchy_connect::resume::DEFAULT_KIND),

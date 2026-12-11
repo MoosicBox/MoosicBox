@@ -105,13 +105,6 @@ impl LinkStreams {
         }
     }
 
-    /// `inner`'s streams, accepting the peer's from now on (a link of a
-    /// connector given a resume configuration starts so).
-    pub fn serve(inner: &Arc<LinkInner>) {
-        let streams = inner.resume.get_or_init(|| Arc::new(Self::new(inner)));
-        streams.accepted(inner);
-    }
-
     /// The accepted streams, accepting them from now on.
     fn accepted(
         &self,
@@ -175,10 +168,7 @@ impl Connector {
     }
 
     /// Run resumable streams as `config` says on links that start using
-    /// them from now on (set it before connecting or accepting). Links made
-    /// from now on also take every stream the peer opens as a resumable
-    /// stream's carrier ([`Link::accept_resumable`]), so the peer's
-    /// resumable streams are answered before anyone asks for them.
+    /// them from now on (set it before connecting or accepting).
     pub fn set_resume(&self, config: ResumeConfig) {
         self.hub().set_resume_config(config);
     }
@@ -280,12 +270,13 @@ impl Link {
     /// The next resumable stream the peer opened, with its kind; `None`
     /// once the link closed.
     ///
-    /// A link of a connector given a resume configuration
-    /// ([`Connector::set_resume`]) takes every stream the peer opens on it
-    /// as a resumable stream's carrier from the start (so
-    /// [`Self::accept_bi`] never sees them, and streams the peer opens wait
-    /// here); on another link the first call starts that. Only the kinds the connector's [`ResumeConfig`] accepts
-    /// are taken, each up to its limit ([`Self::set_accept_limit`]), and
+    /// The first call (or [`Self::serve_resumable`]) starts taking every
+    /// stream the peer opens on the link as a resumable stream's carrier,
+    /// so [`Self::accept_bi`] no longer sees them; streams the peer opened
+    /// before wait for it (as long as their handshake timeout). Set each
+    /// kind's limit for this link ([`Self::set_accept_limit`]) before, so
+    /// the peer is never told otherwise. Only the kinds the connector's
+    /// [`ResumeConfig`] accepts are taken, each up to its limit ([`Self::set_accept_limit`]), and
     /// all of them within the routes' stream credit.
     pub async fn accept_resumable(&self) -> Option<(KindId, DuplexStream)> {
         self.streams()
@@ -294,6 +285,13 @@ impl Link {
             .await
             .recv()
             .await
+    }
+
+    /// Start answering the peer's resumable streams now, before the first
+    /// [`Self::accept_resumable`] (which then hands them over); the
+    /// accepted streams wait for it, a few at a time.
+    pub fn serve_resumable(&self) {
+        let _ = self.streams().accepted(&self.inner);
     }
 
     /// Take up to `limit` resumable streams of `kind` at once on this link
