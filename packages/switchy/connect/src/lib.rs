@@ -22,6 +22,9 @@
 //! * An [`admission::Admission`] decides which peers may join the links a
 //!   connector accepts, refusing a channel with a close code and reason,
 //!   and setting an admitted link's limits before it answers any stream.
+//! * A [`pool::LinkPool`] keeps one live link per application-chosen key:
+//!   concurrent callers share one dial, closed links are dialed again, and
+//!   a peer refusing the protocol (or the dial) is reported to a fallback.
 //!
 //! # Runtimes
 //!
@@ -60,6 +63,7 @@ mod mux;
 pub mod observe;
 pub mod p2p;
 pub mod policy;
+pub mod pool;
 mod record;
 #[cfg(feature = "resume")]
 pub mod resume;
@@ -79,6 +83,8 @@ mod link_tests;
 mod observe_tests;
 #[cfg(test)]
 mod peer_tests;
+#[cfg(test)]
+mod pool_tests;
 #[cfg(all(test, feature = "resume"))]
 mod resume_link_tests;
 #[cfg(test)]
@@ -99,6 +105,7 @@ pub use observe::{
 };
 pub use p2p::P2pBackend;
 pub use policy::{Candidate, Criterion, MeterSettings, RoutePolicy};
+pub use pool::{Dial, LinkPool, PoolError};
 #[cfg(feature = "tcp")]
 pub use tcp::TcpBackend;
 pub use upgrade::UpgradeConfig;
