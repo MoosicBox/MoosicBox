@@ -117,6 +117,15 @@ pub trait Session: Send + Sync + 'static {
         Security::Native { description: None }
     }
 
+    /// What the backend proved about the channel beyond the peer's key, for
+    /// an [`Admission`](crate::admission::Admission) to read
+    /// ([`PeerInfo::credential`](crate::admission::PeerInfo::credential));
+    /// `None` (the default) when nothing. [`Credentialed`](crate::admission::Credentialed)
+    /// attaches one to any session.
+    fn credential(&self) -> Option<crate::admission::Credential> {
+        None
+    }
+
     /// Open a bidirectional stream.
     ///
     /// # Errors

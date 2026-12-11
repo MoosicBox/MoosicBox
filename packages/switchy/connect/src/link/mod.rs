@@ -158,8 +158,12 @@ impl Drop for PendingGuard {
     }
 }
 use self::wire::{AckStatus, CAPABILITIES, Control, LinkId, VERSION};
+use crate::admission::{Admission, Admitted, PeerInfo};
 use crate::backend::{Backend, BoxRecvStream, BoxSendStream, Channel, Session};
 use crate::policy::RoutePolicy;
+
+/// The connector's admission, shared with its accept loops.
+type AdmissionSlot = Arc<RwLock<Option<Arc<dyn Admission>>>>;
 
 /// What a connector needs.
 #[derive(Clone, Debug)]
@@ -179,6 +183,7 @@ struct ConnectorInner {
     /// except in tests that play a peer from before some).
     capabilities: Arc<AtomicU32>,
     protocols: Arc<RwLock<Protocols>>,
+    admission: AdmissionSlot,
     backends: Vec<Arc<dyn Backend>>,
     registry: Arc<Registry>,
     hub: Arc<Hub>,
@@ -252,6 +257,7 @@ impl Connector {
         }));
         let wire = read(&protocols).wire();
         let capabilities = Arc::new(AtomicU32::new(CAPABILITIES));
+        let admission = AdmissionSlot::default();
         let closing = CancellationToken::new();
         let mut tasks = Vec::with_capacity(backends.len());
         let mut forwarders = Vec::with_capacity(backends.len());
@@ -275,6 +281,7 @@ impl Connector {
                 policy: policy.clone(),
                 capabilities: capabilities.clone(),
                 protocols: protocols.clone(),
+                admission: admission.clone(),
             };
             tasks.push(spawn(accept_loop(context)));
         }
@@ -284,6 +291,7 @@ impl Connector {
                 policy,
                 capabilities,
                 protocols,
+                admission,
                 backends,
                 registry,
                 hub,
@@ -388,6 +396,25 @@ impl Connector {
                 log::warn!("{}: setting protocols failed: {error}", backend.name());
             }
         }
+    }
+
+    /// Put every inbound channel to `admission` from now on, before it joins
+    /// or starts a link (see [`crate::admission`]); channels already in
+    /// links stay.
+    pub fn set_admission(&self, admission: impl Admission) {
+        *self
+            .inner
+            .admission
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(admission));
+    }
+
+    /// This connector, putting every inbound channel to `admission`
+    /// ([`Self::set_admission`]).
+    #[must_use]
+    pub fn with_admission(self, admission: impl Admission) -> Self {
+        self.set_admission(admission);
+        self
     }
 
     /// The next raw session a peer opened for one of the raw protocols
@@ -738,6 +765,7 @@ struct Inbound {
     policy: RoutePolicy,
     capabilities: Arc<AtomicU32>,
     protocols: Arc<RwLock<Protocols>>,
+    admission: AdmissionSlot,
 }
 
 impl Inbound {
@@ -861,6 +889,42 @@ async fn channel_session(
     }
 }
 
+/// Put an inbound channel for the link `key` names to the connector's
+/// admission, if it has one; a refused channel's session is closed with
+/// the refusal (without an ack: the dialer reads it as the close reason).
+async fn admit(
+    inbound: &Inbound,
+    session: &Arc<dyn Session>,
+    key: &self::registry::LinkKey,
+) -> Result<Option<Admitted>, ConnectError> {
+    let admission = inbound
+        .admission
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(admission) = admission else {
+        return Ok(None);
+    };
+    let info = PeerInfo {
+        peer: key.0,
+        protocol: key.1.clone(),
+        backend: inbound.backend.name().to_string(),
+        route: session.routes().into_iter().next(),
+        credential: session.credential(),
+        joins: inbound.registry.get(key).map(|inner| inner.stable_id),
+    };
+    match admission.admit(&info).await {
+        Ok(admitted) => Ok(Some(admitted)),
+        Err(refusal) => {
+            session.close(refusal.code, &refusal.reason);
+            Err(ConnectError::handshake(
+                format!("not admitted: {refusal}"),
+                Some(CloseReason::LocallyClosed),
+            ))
+        }
+    }
+}
+
 /// Accept one inbound channel: hand a raw one over, upgrade a pipe, read
 /// the link hello, and join the link it names (or start one).
 async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), ConnectError> {
@@ -895,6 +959,7 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
         ));
     }
     let key = (session.peer(), protocol, link, false);
+    let admitted = admit(inbound, &session, &key).await?;
     let mut busy = false;
     let found = registry.get_or_create(&key, || {
         if !may_create {
@@ -948,6 +1013,7 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
         ));
     }
     inbound.accepted(session.as_ref());
+    admit_into(&inner, created, &session, admitted);
     inner.add_route(Joined {
         backend: inbound.backend.name().to_string(),
         session,
@@ -960,6 +1026,47 @@ async fn accept_channel(channel: Channel, inbound: &Inbound) -> Result<(), Conne
         registry.incoming.push(Link { inner });
     }
     Ok(())
+}
+
+/// Apply what an admitted channel brings (if it was put to an admission): to the link it started (before
+/// anyone can accept the link or its streams), and what it holds until its
+/// session closes.
+fn admit_into(
+    inner: &Arc<LinkInner>,
+    created: bool,
+    session: &Arc<dyn Session>,
+    admitted: Option<Admitted>,
+) {
+    let Some(Admitted {
+        hold,
+        grant,
+        #[cfg(feature = "resume")]
+        accept_limits,
+    }) = admitted
+    else {
+        return;
+    };
+    if created {
+        if let Some(grant) = grant {
+            let _ = inner.grant.set(grant);
+        }
+        #[cfg(feature = "resume")]
+        if !accept_limits.is_empty() {
+            let link = Link {
+                inner: inner.clone(),
+            };
+            for (kind, limit) in accept_limits {
+                link.set_accept_limit(kind, limit);
+            }
+        }
+    }
+    if let Some(hold) = hold {
+        let session = session.clone();
+        drop(spawn(async move {
+            session.closed().await;
+            drop(hold);
+        }));
+    }
 }
 
 /// A route a link has, as reported by [`Link::routes`].
@@ -1171,6 +1278,15 @@ impl Link {
     #[must_use]
     pub fn close_reason(&self) -> Option<CloseReason> {
         self.inner.close_reason()
+    }
+
+    /// What the connector's [`Admission`](crate::admission::Admission)
+    /// granted this link when its first channel was admitted
+    /// ([`Admitted::with_grant`](crate::admission::Admitted::with_grant)):
+    /// `None` on the dialing side, and for a link admitted without one.
+    #[must_use]
+    pub fn grant(&self) -> Option<crate::admission::Credential> {
+        self.inner.grant.get().cloned()
     }
 
     /// A report a writer on this link makes while it holds data back for

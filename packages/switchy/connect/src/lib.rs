@@ -19,6 +19,9 @@
 //!   theirs fails, without a byte lost or repeated, each of an
 //!   application-defined kind with its own window and limits, within a
 //!   link-wide byte budget and the routes' stream credit (see `resume`).
+//! * An [`admission::Admission`] decides which peers may join the links a
+//!   connector accepts, refusing a channel with a close code and reason,
+//!   and setting an admitted link's limits before it answers any stream.
 //!
 //! # Runtimes
 //!
@@ -50,6 +53,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+pub mod admission;
 pub mod backend;
 pub mod link;
 mod mux;
@@ -66,6 +70,8 @@ pub mod testing;
 pub mod upgrade;
 
 #[cfg(test)]
+mod admission_tests;
+#[cfg(test)]
 mod cross_backend_tests;
 #[cfg(test)]
 mod link_tests;
@@ -80,6 +86,7 @@ mod test_backend;
 #[cfg(test)]
 mod tests;
 
+pub use admission::{Admission, Admitted, Credential, PeerInfo, Refusal};
 pub use backend::{
     Backend, BoxRecvStream, BoxSendStream, Channel, DialContext, Pipe, PipeSecurity, Session,
 };

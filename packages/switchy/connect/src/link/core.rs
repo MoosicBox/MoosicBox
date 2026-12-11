@@ -431,6 +431,8 @@ pub struct LinkInner {
     datagrams_wanted: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     registry: Weak<Registry>,
+    /// What the admission of its first channel granted it (accepting side).
+    pub(crate) grant: std::sync::OnceLock<crate::admission::Credential>,
     /// Its resumable streams, once it has used them.
     #[cfg(feature = "resume")]
     pub(crate) resume: std::sync::OnceLock<Arc<crate::resume::LinkStreams>>,
@@ -471,6 +473,7 @@ impl LinkInner {
             datagrams_wanted: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
             registry,
+            grant: std::sync::OnceLock::new(),
             #[cfg(feature = "resume")]
             resume: std::sync::OnceLock::new(),
         });
@@ -2469,12 +2472,29 @@ async fn link_handshake(
             "the peer speaks no link version this side does",
             Some(CloseReason::VersionMismatch),
         )),
-        Ok(_) => Err(ConnectError::handshake("link handshake: no answer", None)),
+        Ok(_) => Err(ConnectError::handshake(
+            "link handshake: no answer",
+            peer_close(session).await,
+        )),
         Err(error) => Err(ConnectError::handshake(
             format!("link handshake: {error}"),
-            None,
+            peer_close(session).await,
         )),
     }
+}
+
+/// How long a dialer whose handshake got no answer waits for the session's
+/// close reason: a peer that refuses a channel (an
+/// [`Admission`](crate::admission::Admission)'s refusal) closes it with
+/// one instead of answering.
+const REFUSAL_GRACE: Duration = Duration::from_secs(1);
+
+/// Why `session` closed, waiting up to [`REFUSAL_GRACE`] for it to.
+async fn peer_close(session: &dyn Session) -> Option<CloseReason> {
+    if let Some(reason) = session.close_reason() {
+        return Some(reason);
+    }
+    timeout(REFUSAL_GRACE, session.closed()).await.ok()
 }
 
 /// How informative a dial error is: the furthest-along failure says most.

@@ -69,6 +69,17 @@ impl Registry {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// The live link named by `key`, if any.
+    pub fn get(&self, key: &LinkKey) -> Option<Arc<LinkInner>> {
+        if self.is_closed() {
+            return None;
+        }
+        self.links()
+            .get(key)
+            .and_then(Weak::upgrade)
+            .filter(|link| !link.is_closed())
+    }
+
     /// The live link named by `key`, or the one `create` makes (then `true`).
     /// `None` when there is none and `create` makes none, or the connector
     /// closed.
