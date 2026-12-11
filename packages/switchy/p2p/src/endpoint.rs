@@ -355,6 +355,18 @@ pub trait Connection: Clone + Send + Sync + 'static {
         None
     }
 
+    /// The most bidirectional streams the peer may have open on it at once
+    /// (the credit this side grants it, [`TransportLimits::max_concurrent_bidi_streams`]
+    /// of the dial or of the accepting endpoint), when the backend knows it.
+    ///
+    /// A peer that opens more waits for credit rather than failing (QUIC
+    /// flow control), so a layer that opens streams for the peer to accept
+    /// on demand can refuse them past this limit instead of letting them
+    /// stall.
+    fn incoming_stream_limit(&self) -> Option<u32> {
+        None
+    }
+
     /// Send an unreliable datagram.
     ///
     /// # Errors

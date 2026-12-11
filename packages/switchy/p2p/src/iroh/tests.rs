@@ -252,7 +252,11 @@ async fn limits_apply_to_dialed_and_accepted_connections() {
     let connection = within(client.connect(&local_addr(&server), ALPN, &limits))
         .await
         .unwrap();
-    let _accepted = within(accepting).await.unwrap();
+    let accepted = within(accepting).await.unwrap();
+    // Each side reports the stream credit it grants: the dial's, and the
+    // accepting endpoint's (unset here).
+    assert_eq!(connection.incoming_stream_limit(), Some(4));
+    assert_eq!(accepted.incoming_stream_limit(), None);
     // Silent past both sides' idle timeouts: iroh keeps connections alive
     // only while they are used.
     let reason = within(connection.closed()).await;

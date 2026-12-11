@@ -258,6 +258,9 @@ struct Shared {
     /// Which relays it was bound with, for its details.
     relay_mode: &'static str,
     log: Arc<EndpointLog>,
+    /// The bidirectional streams a peer may have open on an accepted
+    /// connection (the bound limits), when set.
+    incoming_streams: Option<u32>,
     /// The endpoint's watcher and, with fallback relays, the fallback
     /// watcher: both end when the endpoint closes, or with the last clone.
     watchers: Vec<AbortHandle>,
@@ -361,6 +364,7 @@ impl IrohEndpoint {
                 },
                 endpoint,
                 log,
+                incoming_streams: config.base.limits.max_concurrent_bidi_streams,
                 watchers,
             }),
         })
@@ -588,7 +592,11 @@ impl IrohEndpoint {
         let connection = connecting
             .await
             .map_err(|error| convert::connecting_error(&error))?;
-        Ok(IrohConnection::new(connection, started.elapsed()))
+        Ok(IrohConnection::new(
+            connection,
+            started.elapsed(),
+            limits.max_concurrent_bidi_streams,
+        ))
     }
 
     fn open(&self) -> io::Result<()> {
@@ -798,6 +806,7 @@ impl Endpoint for IrohEndpoint {
             remote,
             inner: Some(Box::new(incoming)),
             log,
+            incoming_streams: self.shared.incoming_streams,
             attempt,
             started: observe::now(),
         })
@@ -865,6 +874,8 @@ pub struct IrohIncoming {
     /// `None` once answered.
     inner: Option<Box<::iroh::endpoint::Incoming>>,
     log: Arc<EndpointLog>,
+    /// [`Shared::incoming_streams`].
+    incoming_streams: Option<u32>,
     attempt: u64,
     started: switchy_time::Instant,
 }
@@ -885,6 +896,7 @@ impl IrohIncoming {
     async fn handshake(
         inner: Box<::iroh::endpoint::Incoming>,
         started: switchy_time::Instant,
+        incoming_streams: Option<u32>,
     ) -> Result<IrohConnection, ConnectError> {
         let accepting = inner.accept().map_err(|error| {
             ConnectError::handshake(&error, Some(convert::close_reason(&error)))
@@ -892,7 +904,11 @@ impl IrohIncoming {
         let connection = accepting
             .await
             .map_err(|error| convert::connecting_error(&error))?;
-        Ok(IrohConnection::new(connection, started.elapsed()))
+        Ok(IrohConnection::new(
+            connection,
+            started.elapsed(),
+            incoming_streams,
+        ))
     }
 }
 
@@ -933,7 +949,7 @@ impl Incoming for IrohIncoming {
             incoming: true,
             armed: true,
         };
-        let accepted = Self::handshake(inner, self.started).await;
+        let accepted = Self::handshake(inner, self.started, self.incoming_streams).await;
         unfinished.armed = false;
         let elapsed = self.started.elapsed();
         let attempt = self.attempt;
@@ -992,6 +1008,8 @@ pub struct IrohConnection {
     remote: PeerId,
     inner: ::iroh::endpoint::Connection,
     log: Arc<ConnectionLog>,
+    /// The bidirectional streams the peer may have open on it, when set.
+    incoming_streams: Option<u32>,
 }
 
 impl fmt::Debug for IrohConnection {
@@ -1006,13 +1024,19 @@ impl fmt::Debug for IrohConnection {
 
 impl IrohConnection {
     /// The connection `inner`, established now after a `handshake` that
-    /// long, recording its paths from now on.
-    fn new(inner: ::iroh::endpoint::Connection, handshake: Duration) -> Self {
+    /// long, recording its paths from now on; the peer may have
+    /// `incoming_streams` bidirectional streams open on it (when set).
+    fn new(
+        inner: ::iroh::endpoint::Connection,
+        handshake: Duration,
+        incoming_streams: Option<u32>,
+    ) -> Self {
         let log = observe::watch_connection(&inner, observe::now(), handshake);
         Self {
             remote: convert::peer_id(&inner.remote_id()),
             inner,
             log,
+            incoming_streams,
         }
     }
 
@@ -1172,6 +1196,10 @@ impl Connection for IrohConnection {
 
     fn max_datagram_size(&self) -> Option<usize> {
         self.inner.max_datagram_size()
+    }
+
+    fn incoming_stream_limit(&self) -> Option<u32> {
+        self.incoming_streams
     }
 
     fn send_datagram(&self, data: Vec<u8>) -> Result<(), DatagramError> {

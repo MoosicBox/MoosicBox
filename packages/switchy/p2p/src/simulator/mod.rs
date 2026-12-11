@@ -1574,6 +1574,10 @@ impl Connection for SimConnection {
         self.op(|conn, _| conn.max_datagram_size()).flatten()
     }
 
+    fn incoming_stream_limit(&self) -> Option<u32> {
+        self.op(|conn, _| conn.local.params.max_streams)
+    }
+
     fn send_datagram(&self, data: Vec<u8>) -> Result<(), DatagramError> {
         self.op(|conn, now| conn.send_datagram(data, now))
             .unwrap_or(Err(DatagramError::Closed(gone())))

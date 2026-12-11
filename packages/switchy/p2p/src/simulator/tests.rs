@@ -560,6 +560,8 @@ fn a_stream_limit_holds_extra_opens_until_streams_finish() {
         b_config.endpoint.limits.max_concurrent_bidi_streams = Some(2);
         let b = SimEndpoint::bind(b_config).unwrap();
         let (dialed, accepted) = connect(&a, &b).await;
+        // The accepting side reports the credit it grants.
+        assert_eq!(accepted.incoming_stream_limit(), Some(2));
         let (mut first, _r1) = dialed.open_bi().await.unwrap();
         let (_second, _r2) = dialed.open_bi().await.unwrap();
         let third = {
