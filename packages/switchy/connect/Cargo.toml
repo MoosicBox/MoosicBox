@@ -41,6 +41,10 @@ snow = { workspace = true, features = [
     "use-curve25519",
 ] }
 
+[[example]]
+name              = "two_nodes"
+required-features = ["resume"]
+
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 # Tests run on the simulator: links measure and switch routes on a clock the

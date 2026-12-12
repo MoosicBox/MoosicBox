@@ -1,33 +1,167 @@
 # Switchy Connect
 
 Connect to hosts by identity over whatever reaches them: hole-punched
-peer-to-peer paths, relays, LAN sockets, or any other transport a backend
-provides. A `Link` to a peer carries independent streams and moves to a
-better route (by a configurable `RoutePolicy`) without breaking the streams
-already open.
+peer-to-peer paths, relays, LAN sockets, or any transport a backend
+provides. A link to a peer carries independent streams over the best route
+it has, moves to a better one without breaking them, and survives losing
+any one route.
 
-With the `resume` feature, `Link::open_resumable` / `Link::accept_resumable`
-hand out byte streams that outlive their route: when the link switches or a
-route fails, the stream moves to the link's current route and both sides
-carry on from where the other got to, with no byte lost or repeated. Streams
-have application-defined kinds (each with its own window and per-link
-limit), share a link-wide budget of unacknowledged bytes, stay within the
-stream credit each route's backend reports, report data they hold back to
-the link's throttle meter, and show up in `LinkReport::resumable`. The
-configuration (`resume::ResumeConfig`: kinds, wire tag, budget, resume
-window, handshake timeout) is set on the connector with
-`Connector::set_resume`.
+## Quick start
 
-A backend may provide no more than an ordered byte pipe: `upgrade::dial` and
-`upgrade::accept` prove both identities (Noise XX, or, when the pipe is
-encrypted end to end and gives a channel binding, signatures over that
-binding), agree on a protocol, and multiplex flow-controlled streams and
-datagrams over it.
+A `Node` wires an identity, its backends and every setting below in one
+builder:
 
-On backends that negotiate protocols themselves (QUIC ALPNs), links use
-their own protocol names (`link_protocol`), so peers without links refuse
-them cleanly, and a `Connector` can hand raw connections for other protocols
-through `accept_raw` on the same endpoint.
+```rust,ignore
+use std::time::Duration;
+use switchy_connect::homes::{Home, Homes};
+use switchy_connect::node::Node;
+use switchy_connect::resume::{DEFAULT_KIND, ResumeConfig};
+use switchy_p2p::{PeerAddr, SecretKey};
+
+// Homed on two relays: a route through each, so losing one loses nothing.
+let homes = Homes::new([
+    Home::new("primary", ["https://relay-a.example"]),
+    Home::new("standby", ["https://relay-b.example"]),
+]);
+let node = Node::builder(SecretKey::generate())
+    .protocol(b"chat/1")
+    .resume(ResumeConfig::default())
+    .dial_timeout(Duration::from_secs(10))
+    .bind_iroh_homes(homes) // the `iroh` feature; or `bind_homes` with your own binder
+    .await?
+    .build();
+
+// Dialing: one link per peer, shared by concurrent callers.
+let link = node.connect(PeerAddr::new(peer_id)).await?;
+let mut stream = link.open_resumable(DEFAULT_KIND).await?;
+
+// Accepting: the links peers open.
+while let Some(link) = node.accept().await {
+    while let Some((kind, stream)) = link.accept_resumable().await { /* ... */ }
+}
+```
+
+`examples/two_nodes.rs` runs the whole story on the switchy simulator (a
+simulated network and clock, in one process, no network needed): two nodes
+homed on two relays link up, open a resumable stream, lose the relay under
+it, and carry on.
+
+```sh
+cargo run -p switchy_connect --example two_nodes --features resume
+```
+
+## The pieces
+
+Every piece the builder wires stays reachable (`Node::connector`,
+`Node::pool`, `Node::homes`), and each can be used on its own.
+
+### Links and routes
+
+- **Identity.** A host is its public key (`switchy_p2p::PeerId`); addresses
+  (`PeerAddr`) are only hints for finding it.
+- **`Connector`**: this host's identity over its backends. `connect` returns
+  a `Link` to a peer; `accept` the links peers open.
+- **`Link`**: one logical connection to a peer. It dials every backend that
+  could reach the peer at once, comes up on the first route, and adds the
+  others as standby routes. Streams (`open_bi`, `accept_bi`) and datagrams
+  go over the current route.
+- **`RoutePolicy`**: how routes are scored (latency, throughput, relayed or
+  direct, a preferred order, throttling), how often, and by how much a
+  candidate must win before the link moves. A move is make-before-break:
+  new streams go to the new route while open ones finish on the old. When
+  the current route fails, the link moves at once; with none left it
+  redials, and closes only after `reconnect_window`.
+- **Throttling.** Each side meters what it sends; a relay's rate limit
+  shows as a throughput plateau with a rising round trip, and the link
+  moves off the throttled route. Either side's evidence counts.
+
+### Backends
+
+A `Backend` is one way of reaching hosts. The least it provides is an
+ordered byte pipe: the connector then proves both identities (Noise XX, or
+signatures over an encrypted pipe's channel binding), agrees on a protocol,
+and multiplexes flow-controlled streams over it (`upgrade`). Backends with
+their own sessions (QUIC) pass them through.
+
+- `P2pBackend`: any `switchy_p2p` endpoint (iroh, or the simulated one).
+- `TcpBackend` (the `tcp` feature): plain TCP pipes.
+- `FedBackend`: never dials; another component that owns an endpoint (a
+  listener with its own protocols and checks) hands it the connections
+  meant for links through its `Feed`.
+
+On backends that negotiate protocols (QUIC ALPNs), links use their own
+protocol names (`link::link_protocol`), so a peer without links refuses
+them cleanly, and raw connections for other protocols are handed over from
+`Connector::accept_raw` on the same endpoint.
+
+### Homes
+
+A relay serves one connection per endpoint id, so to be reachable through
+several relays a host binds one endpoint per `Home` (a named set of
+relays), all with its key. `Homes::bind` (or `NodeBuilder::bind_homes`)
+makes each a backend that dials only through its own home's relays, so a
+link to a peer homed the same way has one route per relay. `Homes::addr`
+adds every home's relays to a peer's address, `Homes::prefer` prefers
+routes by their home's place, and `Homes::dial_with_retry` retries a plain
+one-route dial once through a standby home.
+
+### Resumable streams (the `resume` feature)
+
+`Link::open_resumable` and `Link::accept_resumable` hand out byte streams
+that outlive their route: when the link switches or the route under a
+stream fails, the stream moves to the link's current route and both sides
+carry on from where the other got to, with no byte lost or repeated.
+Streams have application-defined kinds, each with its own window and
+per-link limit, share a link-wide budget of unacknowledged bytes, and stay
+within each route's stream credit. `resume::ResumeConfig` configures them
+(`Connector::set_resume`, `NodeBuilder::resume`).
+
+### Admission
+
+An `Admission` decides which peers may join the links a connector accepts:
+it sees each inbound channel (the peer, the backend, anything the backend
+proved about it as a `Credential`) before the link handshake runs on it,
+and refuses with a close code and reason, or admits, holding a value for
+the channel's lifetime, granting the link a credential (`Link::grant`), and
+setting the link's per-kind stream limits before it answers any stream.
+
+### The pool
+
+A `LinkPool` keeps one live link per application-chosen key: concurrent
+callers share one dial, a closed link is dialed again, and a peer that
+refuses the protocol ends the dial at once. It can remember such a refusal
+for a while (`with_unsupported_memory`), tell a `Fallback` of every refusal
+so the application can go another way, and call a hook on each new link.
+`Node::dial` and `Node::connect` go through the node's pool.
+
+### Overrides
+
+`policy::RoutePolicyOverrides` and `resume::ResumeOverrides` override only
+the knobs an application's configuration names, over the defaults set in
+code. With the `serde` feature they read from any format serde reads
+(`interval_ms`, `throttle_hold_ms`, a kind's `window` by its name...).
+
+### Observability
+
+- **Reports.** `Connector::report` and `Link::report` snapshot everything:
+  backends with their relays and details, each link's routes with every
+  path and its measurements, how each was secured, the latest route
+  decision with each candidate's score by criterion (and the peer's, on the
+  side that follows it), throttle evidence, traffic, resumable streams by
+  kind, and recent history. With `serde` they serialize as they are.
+- **Events.** `Connector::observer` and `Link::observer` stream what
+  happens (dials per backend and why a backend was skipped, routes joining,
+  decisions, switches and why, throttling, paths changing under a route),
+  each with a bounded history.
+- **Counters.** `ConnectorCounters`: dials and their outcomes, routes by
+  kind, hole punches, switches by reason, throttling, bytes.
+- **Text.** Routes, decisions, events, throttle evidence, connector reports
+  and resumable stream reports have `Display` forms for logs and status
+  pages; text a peer chose has its control characters escaped or replaced.
+- **Logs** (the `switchy_log` feature). `logging::LinkLog` logs a link's
+  events as structured records under the application's target and message
+  prefix; `NodeBuilder::link_log` follows every link with one, on tasks the
+  application's own spawner runs (`NodeBuilder::spawner`).
 
 ## Runtimes
 
@@ -35,30 +169,28 @@ Tasks and timers go through `switchy_async`, on the runtime the build
 selects there (the simulator over Tokio over the native runtime). With no
 feature selecting one, connectors run on `switchy_async`'s native runtime
 and must be driven from it: enable `tokio` to drive them from a Tokio
-runtime (`tcp`, and `switchy_p2p`'s `iroh`, bring in Tokio too).
+runtime (`tcp` and `iroh` bring in Tokio too). A plugin loaded as a dynamic
+library can run them on its host's executor (`switchy_async/injected`).
 
 ## Features
 
+- `iroh`: `NodeBuilder::bind_iroh_homes`, an iroh endpoint per home.
 - `resume`: resumable streams over links (`switchy_connect::resume`).
 - `serde`: `Serialize`/`Deserialize` for reports, events and counters, and
-  for `policy::RoutePolicyOverrides` and `resume::ResumeOverrides` (partial
-  overrides read from an application's configuration).
-- `switchy_log`: `logging::LinkLog`, links' events as structured
-  `switchy_log` records under the caller's target and message prefix.
+  for the overrides.
+- `switchy_log`: `logging::LinkLog` and `NodeBuilder::link_log`.
 - `tcp`: `TcpBackend`, a pipe backend over TCP.
 - `simulator`: deterministic tasks, timers, randomness and sockets for the
   switchy simulator.
 - `test-utils`: `testing::pipe_pair`, in-memory pipes for tests.
 - `tokio`: run on Tokio (through `switchy_async`).
 
-Backends in this crate: `P2pBackend` (any `switchy_p2p` endpoint, such as the
-iroh or simulated one) and, with `tcp`, `TcpBackend`.
-
 ## Tests
 
 The tests run on the switchy simulator: links over an in-memory backend
 (route switching, draining, failover, redial, throttling, and resumable
-streams across failing and throttled routes), the pipe upgrade
-and multiplexer, and links across real backends in one simulation (the
+streams across failing and throttled routes), the pipe upgrade and
+multiplexer, links across real backends in one simulation (the
 `switchy_p2p` simulator endpoint, TCP pipes, and both at once, with routes
-healed, slowed and partitioned).
+healed, slowed and partitioned), homes on simulated relays, the pool,
+admission, and nodes linked through two relays that survive one dying.

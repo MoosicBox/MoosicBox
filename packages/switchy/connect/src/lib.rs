@@ -43,7 +43,9 @@
 //!   resumable stream reports have text forms for logs and status output
 //!   (`Display`); with the `switchy_log` feature, `logging::LinkLog` logs a
 //!   link's events as structured records under the caller's target.
-
+//!
+//! See the crate's README for a tour, and `examples/two_nodes.rs` for two
+//! nodes linked through two relays, one of which dies.
 //!
 //! # Runtimes
 //!
