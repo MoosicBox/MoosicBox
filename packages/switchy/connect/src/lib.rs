@@ -22,6 +22,10 @@
 //! * An [`admission::Admission`] decides which peers may join the links a
 //!   connector accepts, refusing a channel with a close code and reason,
 //!   and setting an admitted link's limits before it answers any stream.
+//! * [`homes::Homes`] bind one endpoint per set of relays (each a backend
+//!   dialing through its own), so a link to a peer known at several relays
+//!   has a route through each and survives one going down; a plain dial
+//!   retries once through a standby home ([`homes::Homes::dial_with_retry`]).
 //! * A [`pool::LinkPool`] keeps one live link per application-chosen key:
 //!   concurrent callers share one dial, closed links are dialed again, and
 //!   a peer refusing the protocol (or the dial) is reported to a fallback.
@@ -58,6 +62,7 @@
 
 pub mod admission;
 pub mod backend;
+pub mod homes;
 pub mod link;
 mod mux;
 pub mod observe;
@@ -77,6 +82,8 @@ pub mod upgrade;
 mod admission_tests;
 #[cfg(test)]
 mod cross_backend_tests;
+#[cfg(test)]
+mod homes_tests;
 #[cfg(test)]
 mod link_tests;
 #[cfg(test)]

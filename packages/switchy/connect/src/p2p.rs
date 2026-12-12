@@ -30,7 +30,7 @@ use switchy_async::task::{JoinHandle, spawn};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, Connection, ConnectionEvent, DatagramError, Detail,
     Details, DialOptions, Endpoint, EndpointEvent, Incoming, IncomingAddr, Observer, PeerAddr,
-    PeerId, RouteInfo, TransportLimits,
+    PeerId, RelayHints, RouteInfo, TransportLimits,
 };
 
 use crate::backend::{
@@ -120,6 +120,7 @@ pub struct P2pBackend<E: Endpoint> {
     endpoint: E,
     name: String,
     lookup: bool,
+    relays: RelayHints,
     limits: TransportLimits,
     security: Option<String>,
     admitting: Admitting,
@@ -133,6 +134,7 @@ impl<E: Endpoint> std::fmt::Debug for P2pBackend<E> {
             .field("name", &self.name)
             .field("id", &self.endpoint.id())
             .field("lookup", &self.lookup)
+            .field("relays", &self.relays)
             .finish_non_exhaustive()
     }
 }
@@ -148,6 +150,7 @@ impl<E: Endpoint> P2pBackend<E> {
             endpoint,
             name: DEFAULT_NAME.to_string(),
             lookup: false,
+            relays: RelayHints::All,
             limits: TransportLimits::default(),
             security: None,
             admitting: Admitting {
@@ -175,6 +178,22 @@ impl<E: Endpoint> P2pBackend<E> {
     pub const fn with_lookup(mut self, lookup: bool) -> Self {
         self.lookup = lookup;
         self
+    }
+
+    /// Dial only through the relay hints `relays` lets through: a backend
+    /// over an endpoint homed on some relays leaves the others to the
+    /// endpoints homed there (see [`crate::homes`]). Every other hint is
+    /// used as before, and an endpoint that looks peers up still may.
+    #[must_use]
+    pub fn with_relay_hints(mut self, relays: RelayHints) -> Self {
+        self.relays = relays;
+        self
+    }
+
+    /// The relay hints it dials through ([`Self::with_relay_hints`]).
+    #[must_use]
+    pub const fn relay_hints(&self) -> &RelayHints {
+        &self.relays
     }
 
     /// Limits for the connections it dials when a dial sets none of its own
@@ -338,6 +357,8 @@ impl<E: Endpoint> Backend for P2pBackend<E> {
         if self.endpoint.is_closed() {
             return Err("the endpoint is closed".to_string());
         }
+        // The hints it may use: a refusal names only those.
+        let addr = addr.with_relays_from(&self.relays);
         let usable: Vec<AddrHint> = addr
             .hints
             .iter()
@@ -345,7 +366,7 @@ impl<E: Endpoint> Backend for P2pBackend<E> {
             .cloned()
             .collect();
         if usable.is_empty() && !self.lookup && !self.endpoint.can_look_up() {
-            return Err(unreachable_reason(addr));
+            return Err(unreachable_reason(&addr));
         }
         Ok(usable)
     }
@@ -389,9 +410,10 @@ impl<E: Endpoint> Backend for P2pBackend<E> {
         if let Some(attempt) = context.attempt {
             options = options.with_tag(attempt);
         }
+        let addr = addr.with_relays_from(&self.relays);
         let connection = self
             .endpoint
-            .connect_with(addr, protocol, &limits, options)
+            .connect_with(&addr, protocol, &limits, options)
             .await?;
         Ok(Channel::Session(Box::new(P2pSession {
             connection,
