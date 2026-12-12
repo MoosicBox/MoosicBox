@@ -1291,8 +1291,8 @@ impl Link {
         self.inner.close_reason()
     }
 
-    /// What the connector's [`Admission`](crate::admission::Admission)
-    /// granted this link when its first channel was admitted
+    /// What the connector's [`Admission`] granted this link when its first
+    /// channel was admitted
     /// ([`Admitted::with_grant`](crate::admission::Admitted::with_grant)):
     /// `None` on the dialing side, and for a link admitted without one.
     #[must_use]

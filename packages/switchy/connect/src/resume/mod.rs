@@ -55,10 +55,10 @@
 //! acknowledgements free some).
 //!
 //! A stream whose window or the link budget is full while its application
-//! has more to send holds that data back, and reports so through the link's
-//! [`HoldBack`](crate::link::HoldBack): the link's meter sees paced
-//! resumable traffic as demand on the route without any application
-//! plumbing, and the report clears as soon as the stream can send again.
+//! has more to send holds that data back, and reports so through the
+//! link's [`HoldBack`]: the link's meter sees paced resumable traffic as
+//! demand on the route without any application plumbing, and the report
+//! clears as soon as the stream can send again.
 //!
 //! A route's transport may bound how many streams the peer has open on it
 //! at once ([`Session::incoming_stream_limit`](crate::Session::incoming_stream_limit),
