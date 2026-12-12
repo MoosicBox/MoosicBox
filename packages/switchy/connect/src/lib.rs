@@ -33,10 +33,10 @@
 //!   `resume::ResumeOverrides`) override only the knobs an application's
 //!   configuration names; with `serde`, they read from any format serde
 //!   reads.
-//! * Routes, decisions, link events and resumable stream reports have
-//!   text forms for logs and status output (`Display`); with the
-//!   `switchy_log` feature, `logging::LinkLog` logs a link's events as
-//!   structured records under the caller's target.
+//! * Routes, decisions, link events, throttle evidence and connector and
+//!   resumable stream reports have text forms for logs and status output
+//!   (`Display`); with the `switchy_log` feature, `logging::LinkLog` logs a
+//!   link's events as structured records under the caller's target.
 //!
 //! # Runtimes
 //!
@@ -85,6 +85,7 @@ mod record;
 pub mod resume;
 #[cfg(feature = "serde")]
 mod serde_millis;
+mod status;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(any(test, feature = "test-utils"))]
@@ -112,6 +113,8 @@ mod pool_tests;
 #[cfg(all(test, feature = "resume"))]
 mod resume_link_tests;
 #[cfg(test)]
+mod status_tests;
+#[cfg(test)]
 mod test_backend;
 #[cfg(test)]
 mod tests;
@@ -125,7 +128,7 @@ pub use observe::{
     BackendCounters, BackendReport, ConnectorCounters, ConnectorEvent, ConnectorReport,
     CriterionScore, DecisionOutcome, LinkReport, ResumableKindReport, ResumableReport,
     RouteDecision, RouteReport, ScoredRoute, Security, SwitchReason, ThrottleEvidence,
-    ThrottleSource, TrafficCounts,
+    ThrottleSource, ThrottledRoute, TrafficCounts,
 };
 pub use p2p::P2pBackend;
 pub use policy::{Candidate, Criterion, MeterSettings, RoutePolicy, RoutePolicyOverrides};

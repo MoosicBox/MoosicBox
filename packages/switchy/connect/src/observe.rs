@@ -50,6 +50,7 @@ use switchy_p2p::{
 
 pub use crate::describe::DecisionScores;
 use crate::link::{LinkEvent, LinkRoute};
+pub use crate::status::ThrottledRoute;
 
 /// Something that happened to a connector.
 ///
