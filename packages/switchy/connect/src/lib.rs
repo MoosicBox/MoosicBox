@@ -37,6 +37,11 @@
 //!   identity, homes and other backends, policy, resumable streams,
 //!   admission, protocols, the pool's settings and a task following each
 //!   link, keeping the connector, pool and homes it runs reachable.
+//! * With the `forward` feature, `forward` carries byte streams and
+//!   datagrams to targets a peer names (over links' resumable streams, or
+//!   a plain stream the application's fallback opens), answered by the
+//!   accepting side's resolver, with loopback tunnels and per-forward
+//!   counters; `Node::forward` and `NodeBuilder::forwarding` wire it.
 //! * A [`fed::FedBackend`] is a backend that never dials, fed the channels
 //!   another component accepted (a listener that owns its endpoint).
 //! * Routes, decisions, link events, throttle evidence and connector and
@@ -81,6 +86,8 @@ pub mod admission;
 pub mod backend;
 mod describe;
 pub mod fed;
+#[cfg(feature = "forward")]
+pub mod forward;
 pub mod homes;
 pub mod link;
 #[cfg(feature = "switchy_log")]

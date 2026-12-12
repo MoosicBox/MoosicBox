@@ -77,6 +77,11 @@ fail-on-warnings = [
     "switchy_time/fail-on-warnings",
 ]
 
+# Forwarding (`switchy_connect::forward`): byte streams and datagrams to
+# targets a peer names, over links' resumable streams or a plain fallback,
+# and loopback tunnels.
+forward = ["resume"]
+
 # `NodeBuilder::bind_iroh_homes`: an iroh endpoint per home (`switchy_p2p`'s
 # `iroh`, on Tokio).
 iroh = ["switchy_p2p/iroh"]

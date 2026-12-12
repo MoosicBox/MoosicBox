@@ -29,7 +29,7 @@ use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 /// A node for `secret` homed as `homes` says, one simulated endpoint per
 /// home on node `{prefix}-{index}`, serving [`PROTOCOL`], made by
 /// `configure` from there.
-async fn node(
+pub async fn node(
     prefix: &str,
     secret: SecretKey,
     homes: Homes,

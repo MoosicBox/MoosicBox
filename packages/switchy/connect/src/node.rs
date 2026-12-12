@@ -113,7 +113,7 @@ impl Follower {
 
 /// The spawner a node uses unless [`NodeBuilder::spawner`] names another:
 /// `switchy_async`'s, on the runtime the build selects.
-fn default_spawner() -> Spawner {
+pub(crate) fn default_spawner() -> Spawner {
     Arc::new(|task: Task| drop(switchy_async::task::spawn(task)))
 }
 
@@ -141,6 +141,49 @@ pub struct NodeBuilder<K = PeerId> {
     follow: Option<Follow>,
     spawner: Option<Spawner>,
     dial_timeout: Option<Duration>,
+    #[cfg(feature = "forward")]
+    forward: ForwardBuilder<K>,
+}
+
+/// What a builder knows of forwards.
+#[cfg(feature = "forward")]
+struct ForwardBuilder<K> {
+    /// The wire, when set (or implied by serving or a fallback).
+    config: Option<crate::forward::ForwardConfig>,
+    serving: Option<(
+        Arc<dyn crate::forward::Resolver>,
+        crate::forward::ForwardLimits,
+    )>,
+    fallback: Option<Arc<dyn crate::forward::ForwardFallback<K>>>,
+    on_error: Option<crate::forward::OnError>,
+}
+
+#[cfg(feature = "forward")]
+impl<K> ForwardBuilder<K> {
+    /// `resume` with the forward kind, unless it has it: sized by the
+    /// limits forwards are served within, and taken only when served.
+    fn with_kind(&self, resume: crate::resume::ResumeConfig) -> crate::resume::ResumeConfig {
+        let config = self.config.clone().unwrap_or_default();
+        if resume.kind(config.kind).is_some() {
+            return resume;
+        }
+        let limits = self
+            .serving
+            .as_ref()
+            .map_or_else(crate::forward::ForwardLimits::default, |(_, limits)| {
+                *limits
+            });
+        resume.with_kind(config.stream_kind(&limits, self.serving.is_some()))
+    }
+}
+
+/// A node's forwards ([`Node::forward`], [`Node::accept_stream`]).
+#[cfg(feature = "forward")]
+struct Forwards<K> {
+    config: crate::forward::ForwardConfig,
+    serving: Option<crate::forward::Forwarding>,
+    fallback: Option<Arc<dyn crate::forward::ForwardFallback<K>>>,
+    meters: crate::forward::Meters,
 }
 
 impl<K> fmt::Debug for NodeBuilder<K> {
@@ -189,6 +232,13 @@ where
             follow: None,
             spawner: None,
             dial_timeout: None,
+            #[cfg(feature = "forward")]
+            forward: ForwardBuilder {
+                config: None,
+                serving: None,
+                fallback: None,
+                on_error: None,
+            },
         }
     }
 
@@ -390,6 +440,53 @@ where
         self
     }
 
+    /// Name forwards on the wire as `config` says (its kind, version and
+    /// plain protocol), on both sides; the default [`ForwardConfig`] unless
+    /// set. Setting it (or [`Self::forwarding`], or
+    /// [`Self::forward_fallback`]) adds the forward kind to the resumable
+    /// streams' configuration, unless that already has it.
+    ///
+    /// [`ForwardConfig`]: crate::forward::ForwardConfig
+    #[cfg(feature = "forward")]
+    pub fn forward_config(mut self, config: crate::forward::ForwardConfig) -> Self {
+        self.forward.config = Some(config);
+        self
+    }
+
+    /// Serve forwards on the links it accepts (and plain ones the
+    /// application hands [`Node::forwarding`]), with `resolver` for what
+    /// targets mean, within `limits`: links take up to
+    /// [`ForwardLimits::per_link`](crate::forward::ForwardLimits::per_link)
+    /// at once, and [`Node::accept_stream`] serves them.
+    #[cfg(feature = "forward")]
+    pub fn forwarding(
+        mut self,
+        resolver: impl crate::forward::Resolver,
+        limits: crate::forward::ForwardLimits,
+    ) -> Self {
+        self.forward.serving = Some((Arc::new(resolver), limits));
+        self
+    }
+
+    /// Carry a forward that cannot go over the peer's link on a plain
+    /// stream `fallback` opens ([`Node::forward`]).
+    #[cfg(feature = "forward")]
+    pub fn forward_fallback(mut self, fallback: impl crate::forward::ForwardFallback<K>) -> Self {
+        self.forward.fallback = Some(Arc::new(fallback));
+        self
+    }
+
+    /// Tell `on_error` of each forward it served that ended in failure
+    /// ([`Forwarding::with_on_error`](crate::forward::Forwarding::with_on_error)).
+    #[cfg(feature = "forward")]
+    pub fn forward_errors(
+        mut self,
+        on_error: impl Fn(&crate::forward::ServeError) + Send + Sync + 'static,
+    ) -> Self {
+        self.forward.on_error = Some(Arc::new(on_error));
+        self
+    }
+
     /// The route policy its links will use: the policy, its overrides,
     /// then the homes' preference.
     #[must_use]
@@ -417,10 +514,25 @@ where
         if !self.raw_protocols.is_empty() {
             connector.set_raw_protocols(self.raw_protocols);
         }
+        #[cfg(feature = "forward")]
+        let forwarding = self.forward.config.is_some()
+            || self.forward.serving.is_some()
+            || self.forward.fallback.is_some();
+        #[cfg(not(feature = "forward"))]
+        let forwarding = false;
         #[cfg(feature = "resume")]
-        if self.resume.is_some() || !self.resume_overrides.is_empty() {
-            connector.set_resume(self.resume_overrides.apply(self.resume.unwrap_or_default()));
+        if self.resume.is_some() || !self.resume_overrides.is_empty() || forwarding {
+            let resume = self.resume.unwrap_or_default();
+            #[cfg(feature = "forward")]
+            let resume = if forwarding {
+                self.forward.with_kind(resume)
+            } else {
+                resume
+            };
+            connector.set_resume(self.resume_overrides.apply(resume));
         }
+        #[cfg(not(feature = "resume"))]
+        let _ = forwarding;
         if let Some(admission) = self.admission {
             connector.set_admission(SharedAdmission(admission));
         }
@@ -428,6 +540,26 @@ where
             follow: self.follow,
             spawner: self.spawner.unwrap_or_else(default_spawner),
         });
+        #[cfg(feature = "forward")]
+        let forwards = {
+            let config = self.forward.config.unwrap_or_default();
+            let serving = self.forward.serving.map(|(resolver, limits)| {
+                let spawner = Arc::clone(&follower.spawner);
+                let mut serving =
+                    crate::forward::Forwarding::shared(resolver, config.clone(), limits)
+                        .with_spawner(move |task| spawner(task));
+                if let Some(on_error) = self.forward.on_error {
+                    serving = serving.with_on_error(move |error| on_error(error));
+                }
+                serving
+            });
+            Forwards {
+                config,
+                serving,
+                fallback: self.forward.fallback,
+                meters: crate::forward::Meters::default(),
+            }
+        };
         let mut pool = LinkPool::new(connector);
         if let Some(memory) = self.unsupported_memory {
             pool = pool.with_unsupported_memory(memory);
@@ -451,6 +583,8 @@ where
             follower,
             protocol: self.protocols.into_iter().next(),
             dial_timeout: self.dial_timeout,
+            #[cfg(feature = "forward")]
+            forwards,
         }
     }
 }
@@ -463,6 +597,8 @@ pub struct Node<K = PeerId> {
     follower: Arc<Follower>,
     protocol: Option<Vec<u8>>,
     dial_timeout: Option<Duration>,
+    #[cfg(feature = "forward")]
+    forwards: Forwards<K>,
 }
 
 impl<K> fmt::Debug for Node<K> {
@@ -502,6 +638,31 @@ impl Node {
             dial = dial.with_timeout(timeout);
         }
         self.dial(dial.addr.id, dial).await
+    }
+
+    /// A forward to `target` on `addr`'s peer, over the link
+    /// [`Self::connect`] dials ([`Self::forward`]).
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::forward`]; [`crate::forward::ForwardError::Link`] when
+    ///   the node serves no protocol to dial
+    #[cfg(feature = "forward")]
+    pub async fn forward_to(
+        &self,
+        addr: PeerAddr,
+        target: &[u8],
+    ) -> Result<crate::forward::Forwarded, crate::forward::ForwardError> {
+        let Some(protocol) = &self.protocol else {
+            return Err(crate::forward::ForwardError::Link(PoolError::Connect(
+                ConnectError::dial("the node has no link protocol to dial"),
+            )));
+        };
+        let mut dial = Dial::new(addr, protocol.clone());
+        if let Some(timeout) = self.dial_timeout {
+            dial = dial.with_timeout(timeout);
+        }
+        self.forward(dial.addr.id, dial, target).await
     }
 }
 
@@ -581,5 +742,184 @@ where
     /// ([`LinkPool::close`]).
     pub async fn close(&self, code: u64, reason: &[u8]) {
         self.pool.close(code, reason).await;
+    }
+
+    /// How it names forwards on the wire ([`NodeBuilder::forward_config`]).
+    #[cfg(feature = "forward")]
+    #[must_use]
+    pub const fn forward_config(&self) -> &crate::forward::ForwardConfig {
+        &self.forwards.config
+    }
+
+    /// What serves forwards on its links, when it does
+    /// ([`NodeBuilder::forwarding`]): hand it plain forward connections
+    /// too ([`crate::forward::Forwarding::serve_session`]), within the same
+    /// limits.
+    #[cfg(feature = "forward")]
+    #[must_use]
+    pub const fn forwarding(&self) -> Option<&crate::forward::Forwarding> {
+        self.forwards.serving.as_ref()
+    }
+
+    /// The forwards it opened: the live ones with their target, route and
+    /// bytes, and counts since it was built.
+    #[cfg(feature = "forward")]
+    #[must_use]
+    pub fn forward_report(&self) -> crate::forward::ForwardingReport {
+        self.forwards.meters.report()
+    }
+
+    /// The next resumable stream `link`'s peer opened that is not a
+    /// forward, with its kind; `None` once the link closed. Forwards it
+    /// serves on a task of their own (the [`NodeBuilder::spawner`]'s), when
+    /// it serves forwards ([`NodeBuilder::forwarding`]).
+    #[cfg(feature = "forward")]
+    pub async fn accept_stream(
+        &self,
+        link: &Link,
+    ) -> Option<(crate::resume::KindId, switchy_async::io::DuplexStream)> {
+        loop {
+            let (kind, stream) = link.accept_resumable().await?;
+            if let Some(serving) = &self.forwards.serving
+                && kind == serving.config().kind
+            {
+                let serving = serving.clone();
+                let requester = crate::forward::Requester::of_link(link);
+                (self.follower.spawner)(Box::pin(async move {
+                    if let Err(error) = serving.serve(stream, &requester).await {
+                        serving.ended(&error);
+                    }
+                }));
+                continue;
+            }
+            return Some((kind, stream));
+        }
+    }
+
+    /// A forward to `target` on `key`'s peer: over its link (dialing `dial`
+    /// when it has none, as [`Self::dial`] does), as a resumable stream that
+    /// follows the link between routes; or, when the peer takes no forwards
+    /// on links or the link has no room for another, on a plain stream the
+    /// [`NodeBuilder::forward_fallback`] opens.
+    ///
+    /// # Errors
+    ///
+    /// * See [`crate::forward::ForwardError`]
+    #[cfg(feature = "forward")]
+    pub async fn forward(
+        &self,
+        key: K,
+        dial: Dial,
+        target: &[u8],
+    ) -> Result<crate::forward::Forwarded, crate::forward::ForwardError> {
+        use crate::forward::{ForwardError, ForwardRoute, LinkForward, request_on};
+
+        let reason = match self.forward_over_link(key.clone(), dial, target).await? {
+            LinkForward::Forwarded(forwarded) => return Ok(forwarded),
+            LinkForward::Elsewhere(reason) => reason,
+        };
+        let Some(fallback) = &self.forwards.fallback else {
+            return Err(ForwardError::NoFallback(reason));
+        };
+        let stream = fallback
+            .open(&key, &reason)
+            .await
+            .map_err(ForwardError::Io)?;
+        match request_on(
+            stream,
+            target,
+            &self.forwards.config,
+            ForwardRoute::Plain,
+            Some(&self.forwards.meters),
+        )
+        .await
+        {
+            Ok(Ok(forwarded)) => Ok(forwarded),
+            Ok(Err(refusal)) => Err(ForwardError::Refused(refusal)),
+            Err(error) => Err(ForwardError::Io(error)),
+        }
+    }
+
+    /// [`Self::forward`] over the link only: the forward, or why it must go
+    /// another way (the application's own, say). A link found closed when
+    /// the forward opens is dialed again once.
+    ///
+    /// # Errors
+    ///
+    /// * See [`crate::forward::ForwardError`] (never `NoFallback`)
+    #[cfg(feature = "forward")]
+    pub async fn forward_over_link(
+        &self,
+        key: K,
+        dial: Dial,
+        target: &[u8],
+    ) -> Result<crate::forward::LinkForward, crate::forward::ForwardError> {
+        use crate::forward::{FallbackReason, ForwardError, ForwardRoute, LinkForward, request_on};
+
+        let config = &self.forwards.config;
+        config
+            .check_target(target)
+            .map_err(ForwardError::InvalidTarget)?;
+        let mut redialed = false;
+        let mut link = match self.dial(key.clone(), dial.clone()).await {
+            Ok(link) => link,
+            Err(error) if error.is_unsupported() => {
+                return Ok(LinkForward::Elsewhere(FallbackReason::Unsupported));
+            }
+            Err(error) => return Err(ForwardError::Link(error)),
+        };
+        let stream = loop {
+            match link.peer_accepts(config.kind).await {
+                Ok(true) => {}
+                Ok(false) => return Ok(LinkForward::Elsewhere(FallbackReason::NotTaken)),
+                Err(error) => {
+                    return Ok(LinkForward::Elsewhere(FallbackReason::Unknown(
+                        error.to_string(),
+                    )));
+                }
+            }
+            let error = match link.open_resumable(config.kind).await {
+                Ok(stream) => break stream,
+                Err(error) => error,
+            };
+            let closed = link.close_reason();
+            if closed.is_none()
+                && matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::Unsupported
+                )
+            {
+                // The peer refused this stream; the link is fine.
+                return Ok(LinkForward::Elsewhere(FallbackReason::Busy(
+                    error.to_string(),
+                )));
+            }
+            if redialed {
+                return Err(closed.map_or(ForwardError::Io(error), ForwardError::LinkClosed));
+            }
+            // A stale link: dial it again, once.
+            redialed = true;
+            self.pool.forget(&key, &link);
+            link = match self.dial(key.clone(), dial.clone()).await {
+                Ok(link) => link,
+                Err(error) if error.is_unsupported() => {
+                    return Ok(LinkForward::Elsewhere(FallbackReason::Unsupported));
+                }
+                Err(error) => return Err(ForwardError::Link(error)),
+            };
+        };
+        match request_on(
+            stream,
+            target,
+            config,
+            ForwardRoute::Link,
+            Some(&self.forwards.meters),
+        )
+        .await
+        {
+            Ok(Ok(forwarded)) => Ok(LinkForward::Forwarded(forwarded)),
+            Ok(Err(refusal)) => Err(ForwardError::Refused(refusal)),
+            Err(error) => Err(ForwardError::Io(error)),
+        }
     }
 }
