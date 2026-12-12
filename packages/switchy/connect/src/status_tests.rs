@@ -173,7 +173,7 @@ fn decision(outcome: DecisionOutcome, candidates: Vec<ScoredRoute>) -> RouteDeci
 
 #[test_log::test]
 fn decisions_show_the_outcome_and_in_full_each_candidate() {
-    let mut best = scored(2, "bmux", relayed("https://b.example/"), 5.5, 1.0);
+    let mut best = scored(2, "relay", relayed("https://b.example/"), 5.5, 1.0);
     best.rtt = Some(Duration::from_millis(30));
     let mut worst = scored(1, "n0", RouteKind::Direct, 1.25, 0.0);
     worst.throughput = Some(20_000);
@@ -188,7 +188,7 @@ fn decisions_show_the_outcome_and_in_full_each_candidate() {
     assert_eq!(
         format!("{switched:#}"),
         "switch (throttled) from #1 to #2\n  \
-         #2 bmux: relay https://b.example/, rtt 30ms, score 5.50 (avoid_throttled 1.00x4)\n  \
+         #2 relay: relay https://b.example/, rtt 30ms, score 5.50 (avoid_throttled 1.00x4)\n  \
          #1 n0: direct, 20 kB/s [throttled], score 1.25 (avoid_throttled 0.00x4)"
     );
     let mut kept = decision(DecisionOutcome::Keep, Vec::new());
