@@ -110,7 +110,7 @@ pub mod iroh;
 pub mod observe;
 pub mod route;
 
-pub use addr::{AddrHint, IncomingAddr, PeerAddr};
+pub use addr::{AddrHint, IncomingAddr, PeerAddr, RelayHints, same_relay};
 pub use endpoint::{
     Connection, DialOptions, Endpoint, EndpointConfig, EndpointStatus, Incoming, RecvStream,
     SendStream, Stopped, TransportLimits,
