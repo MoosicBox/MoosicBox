@@ -23,7 +23,7 @@ use crate::homes::{Home, Homes, RetryError};
 use crate::policy::{Criterion, RoutePolicy};
 
 /// Two homes, each on one simulated relay.
-fn two_homes() -> Homes {
+pub fn two_homes() -> Homes {
     Homes::new([
         Home::new("one", [relay_url("relay-one")]),
         Home::new("two", [relay_url("relay-two")]),
@@ -32,7 +32,7 @@ fn two_homes() -> Homes {
 
 /// A simulated endpoint for `secret` on `node`, homed on `home`'s relays,
 /// online on them.
-async fn homed_endpoint(node: &str, secret: &SecretKey, home: &Home) -> SimEndpoint {
+pub async fn homed_endpoint(node: &str, secret: &SecretKey, home: &Home) -> SimEndpoint {
     let endpoint = EndpointConfig::new(secret.clone()).with_protocols(vec![PROTOCOL.to_vec()]);
     let config = home
         .relays

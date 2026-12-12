@@ -106,7 +106,7 @@ impl LinkLog {
     /// Log every event `link` records from now ([`Link::observer`]), and
     /// any it misses ([`Self::missed`]), until it closes: a future to spawn
     /// on whichever task the caller runs such work on.
-    pub fn follow(&self, link: &Link) -> impl Future<Output = ()> + Send + 'static {
+    pub fn follow(&self, link: &Link) -> impl Future<Output = ()> + Send + use<> {
         let log = self.clone();
         let id = link.stable_id();
         let mut recorded = link.observer().subscribe();

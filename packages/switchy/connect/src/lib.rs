@@ -33,10 +33,17 @@
 //!   `resume::ResumeOverrides`) override only the knobs an application's
 //!   configuration names; with `serde`, they read from any format serde
 //!   reads.
+//! * A [`node::Node`] wires all of that from one [`node::NodeBuilder`]:
+//!   identity, homes and other backends, policy, resumable streams,
+//!   admission, protocols, the pool's settings and a task following each
+//!   link, keeping the connector, pool and homes it runs reachable.
+//! * A [`fed::FedBackend`] is a backend that never dials, fed the channels
+//!   another component accepted (a listener that owns its endpoint).
 //! * Routes, decisions, link events, throttle evidence and connector and
 //!   resumable stream reports have text forms for logs and status output
 //!   (`Display`); with the `switchy_log` feature, `logging::LinkLog` logs a
 //!   link's events as structured records under the caller's target.
+
 //!
 //! # Runtimes
 //!
@@ -77,6 +84,7 @@ pub mod link;
 #[cfg(feature = "switchy_log")]
 pub mod logging;
 mod mux;
+pub mod node;
 pub mod observe;
 pub mod p2p;
 pub mod policy;
@@ -104,6 +112,8 @@ mod homes_tests;
 #[cfg(test)]
 mod link_tests;
 #[cfg(test)]
+mod node_tests;
+#[cfg(test)]
 mod observe_tests;
 #[cfg(test)]
 mod overrides_tests;
@@ -126,6 +136,7 @@ pub use backend::{
 };
 pub use fed::{FedBackend, Feed};
 pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
+pub use node::{Node, NodeBuilder};
 pub use observe::{
     BackendCounters, BackendReport, ConnectorCounters, ConnectorEvent, ConnectorReport,
     CriterionScore, DecisionOutcome, LinkReport, ResumableKindReport, ResumableReport,
