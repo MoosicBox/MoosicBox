@@ -20480,6 +20480,7 @@ dependencies = [
  "serde_json",
  "snow",
  "switchy_async",
+ "switchy_log",
  "switchy_network",
  "switchy_p2p",
  "switchy_random",

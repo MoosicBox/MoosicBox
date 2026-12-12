@@ -43,6 +43,8 @@ runtime (`tcp`, and `switchy_p2p`'s `iroh`, bring in Tokio too).
 - `serde`: `Serialize`/`Deserialize` for reports, events and counters, and
   for `policy::RoutePolicyOverrides` and `resume::ResumeOverrides` (partial
   overrides read from an application's configuration).
+- `switchy_log`: `logging::LinkLog`, links' events as structured
+  `switchy_log` records under the caller's target and message prefix.
 - `tcp`: `TcpBackend`, a pipe backend over TCP.
 - `simulator`: deterministic tasks, timers, randomness and sockets for the
   switchy simulator.

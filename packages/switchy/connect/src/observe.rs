@@ -48,6 +48,7 @@ use switchy_p2p::{
     Observed, PeerAddr, PeerId, RelayStatus, RouteInfo, RouteKind,
 };
 
+pub use crate::describe::DecisionScores;
 use crate::link::{LinkEvent, LinkRoute};
 
 /// Something that happened to a connector.
@@ -499,8 +500,11 @@ pub struct LinkReport {
 /// One side's resumable streams on a link (see `switchy_connect::resume`,
 /// with the `resume` feature): the bytes they hold until the peer
 /// acknowledges them, and each kind's streams.
+///
+/// Deserialized, a field it lacks (a report from an older version) is zero.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct ResumableReport {
     /// Bytes held unacknowledged now, every stream together.
     pub buffered: u64,
@@ -512,8 +516,11 @@ pub struct ResumableReport {
 }
 
 /// One kind's resumable streams in a [`ResumableReport`].
+///
+/// Deserialized, a field it lacks (a report from an older version) is zero.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct ResumableKindReport {
     /// The kind's id on the wire.
     pub id: u8,

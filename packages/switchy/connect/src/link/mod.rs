@@ -1268,6 +1268,17 @@ impl Link {
         self.inner.routes()
     }
 
+    /// The route new streams go to now, when it has one (the first of
+    /// [`Self::routes`] when it is current).
+    #[must_use]
+    pub fn current_route(&self) -> Option<LinkRoute> {
+        self.inner
+            .routes()
+            .into_iter()
+            .next()
+            .filter(|route| route.current)
+    }
+
     /// An id for this link, unique within its connector.
     #[must_use]
     pub fn stable_id(&self) -> u64 {

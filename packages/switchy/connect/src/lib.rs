@@ -33,6 +33,10 @@
 //!   `resume::ResumeOverrides`) override only the knobs an application's
 //!   configuration names; with `serde`, they read from any format serde
 //!   reads.
+//! * Routes, decisions, link events and resumable stream reports have
+//!   text forms for logs and status output (`Display`); with the
+//!   `switchy_log` feature, `logging::LinkLog` logs a link's events as
+//!   structured records under the caller's target.
 //!
 //! # Runtimes
 //!
@@ -66,8 +70,11 @@
 
 pub mod admission;
 pub mod backend;
+mod describe;
 pub mod homes;
 pub mod link;
+#[cfg(feature = "switchy_log")]
+pub mod logging;
 mod mux;
 pub mod observe;
 pub mod p2p;
@@ -88,6 +95,8 @@ pub mod upgrade;
 mod admission_tests;
 #[cfg(test)]
 mod cross_backend_tests;
+#[cfg(test)]
+mod describe_tests;
 #[cfg(test)]
 mod homes_tests;
 #[cfg(test)]
