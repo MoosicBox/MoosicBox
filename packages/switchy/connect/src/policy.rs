@@ -454,6 +454,212 @@ impl RoutePolicy {
     }
 }
 
+/// Overrides of a [`RoutePolicy`]'s timing and its [`MeterSettings`].
+///
+/// Each field left `None` keeps the policy's own value: what an application
+/// reads from its configuration to tune links without restating the rest.
+///
+/// [`Self::default`] overrides nothing, so `apply` returns the policy as it
+/// was. The criteria are not overridable here (a custom criterion is a
+/// closure); set [`RoutePolicy::criteria`] in code.
+///
+/// # Configuration
+///
+/// With the `serde` feature it (de)serializes from any format serde reads,
+/// every field optional. Durations are whole milliseconds, under the field's
+/// name with `_ms` appended (`interval_ms`, `settle_ms`, ...); other fields
+/// keep their names. Unknown fields are refused, so a misspelled override
+/// is an error rather than silently ignored. In TOML:
+///
+/// ```toml
+/// interval_ms = 250
+/// settle_ms = 250
+/// plateau_intervals = 3
+/// throttle_hold_ms = 5000
+/// ```
+///
+/// # Example
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use switchy_connect::policy::{RoutePolicy, RoutePolicyOverrides};
+///
+/// let overrides = RoutePolicyOverrides {
+///     interval: Some(Duration::from_millis(250)),
+///     plateau_intervals: Some(3),
+///     ..RoutePolicyOverrides::default()
+/// };
+/// let policy = overrides.apply(RoutePolicy::default());
+/// assert_eq!(policy.interval, Duration::from_millis(250));
+/// assert_eq!(policy.meter.plateau_intervals, 3);
+/// // Everything else is the default's.
+/// assert_eq!(policy.settle, RoutePolicy::default().settle);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+pub struct RoutePolicyOverrides {
+    /// [`RoutePolicy::interval`] (`interval_ms`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "interval_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub interval: Option<Duration>,
+    /// [`RoutePolicy::settle`] (`settle_ms`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "settle_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub settle: Option<Duration>,
+    /// [`RoutePolicy::min_improvement`].
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub min_improvement: Option<f64>,
+    /// [`RoutePolicy::drain`] (`drain_ms`): a limit on how long a replaced
+    /// route keeps its streams. Overrides can only set a limit; a policy
+    /// whose replaced routes keep their streams however long they last is
+    /// set in code (`drain: None`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "drain_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub drain: Option<Duration>,
+    /// [`RoutePolicy::reconnect_window`] (`reconnect_window_ms`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "reconnect_window_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub reconnect_window: Option<Duration>,
+    /// [`MeterSettings::plateau_intervals`]. The span is shortened to fit
+    /// it, unless [`Self::plateau_span`] sets one.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub plateau_intervals: Option<usize>,
+    /// [`MeterSettings::plateau_span`].
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub plateau_span: Option<usize>,
+    /// [`MeterSettings::plateau_band`].
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub plateau_band: Option<f64>,
+    /// [`MeterSettings::rtt_rise`].
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub rtt_rise: Option<f64>,
+    /// [`MeterSettings::min_queue_delay`] (`min_queue_delay_ms`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "min_queue_delay_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub min_queue_delay: Option<Duration>,
+    /// [`MeterSettings::min_waiting_rate`], in bytes per second.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub min_waiting_rate: Option<u64>,
+    /// [`MeterSettings::throttle_hold`] (`throttle_hold_ms`). The longest
+    /// hold is raised to it when shorter, unless
+    /// [`Self::max_throttle_hold`] sets one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "throttle_hold_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub throttle_hold: Option<Duration>,
+    /// [`MeterSettings::max_throttle_hold`] (`max_throttle_hold_ms`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "max_throttle_hold_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub max_throttle_hold: Option<Duration>,
+}
+
+impl RoutePolicyOverrides {
+    /// Whether it overrides nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `policy` with these overrides. Values out of range are kept as given;
+    /// the link measures by [`MeterSettings::sanitized`] settings.
+    #[must_use]
+    pub fn apply(&self, mut policy: RoutePolicy) -> RoutePolicy {
+        if let Some(interval) = self.interval {
+            policy.interval = interval;
+        }
+        if let Some(settle) = self.settle {
+            policy.settle = settle;
+        }
+        if let Some(min_improvement) = self.min_improvement {
+            policy.min_improvement = min_improvement;
+        }
+        if let Some(drain) = self.drain {
+            policy.drain = Some(drain);
+        }
+        if let Some(window) = self.reconnect_window {
+            policy.reconnect_window = window;
+        }
+        policy.meter = self.apply_meter(policy.meter);
+        policy
+    }
+
+    /// `meter` with these overrides of its settings (the policy's own
+    /// overrides, [`Self::interval`] and the rest, do not apply to it).
+    #[must_use]
+    pub fn apply_meter(&self, mut meter: MeterSettings) -> MeterSettings {
+        if let Some(intervals) = self.plateau_intervals {
+            meter.plateau_intervals = intervals;
+            meter.plateau_span = meter.plateau_span.min(intervals);
+        }
+        if let Some(span) = self.plateau_span {
+            meter.plateau_span = span;
+        }
+        if let Some(band) = self.plateau_band {
+            meter.plateau_band = band;
+        }
+        if let Some(rise) = self.rtt_rise {
+            meter.rtt_rise = rise;
+        }
+        if let Some(delay) = self.min_queue_delay {
+            meter.min_queue_delay = delay;
+        }
+        if let Some(rate) = self.min_waiting_rate {
+            meter.min_waiting_rate = rate;
+        }
+        if let Some(hold) = self.throttle_hold {
+            meter.throttle_hold = hold;
+            meter.max_throttle_hold = meter.max_throttle_hold.max(hold);
+        }
+        if let Some(max) = self.max_throttle_hold {
+            meter.max_throttle_hold = max;
+        }
+        meter
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

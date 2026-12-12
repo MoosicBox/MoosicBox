@@ -40,7 +40,9 @@ runtime (`tcp`, and `switchy_p2p`'s `iroh`, bring in Tokio too).
 ## Features
 
 - `resume`: resumable streams over links (`switchy_connect::resume`).
-- `serde`: `Serialize`/`Deserialize` for reports, events and counters.
+- `serde`: `Serialize`/`Deserialize` for reports, events and counters, and
+  for `policy::RoutePolicyOverrides` and `resume::ResumeOverrides` (partial
+  overrides read from an application's configuration).
 - `tcp`: `TcpBackend`, a pipe backend over TCP.
 - `simulator`: deterministic tasks, timers, randomness and sockets for the
   switchy simulator.

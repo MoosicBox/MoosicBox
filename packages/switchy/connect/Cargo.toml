@@ -58,6 +58,7 @@ switchy_p2p = { workspace = true, features = ["simulator"] }
 switchy_tcp = { workspace = true, features = ["simulator"] }
 switchy_time = { workspace = true, features = ["simulator"] }
 test-log = { workspace = true }
+toml = { workspace = true }
 
 [features]
 default = []

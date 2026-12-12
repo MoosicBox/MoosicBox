@@ -29,6 +29,10 @@
 //! * A [`pool::LinkPool`] keeps one live link per application-chosen key:
 //!   concurrent callers share one dial, closed links are dialed again, and
 //!   a peer refusing the protocol (or the dial) is reported to a fallback.
+//! * [`policy::RoutePolicyOverrides`] (and, with `resume`,
+//!   `resume::ResumeOverrides`) override only the knobs an application's
+//!   configuration names; with `serde`, they read from any format serde
+//!   reads.
 //!
 //! # Runtimes
 //!
@@ -72,6 +76,8 @@ pub mod pool;
 mod record;
 #[cfg(feature = "resume")]
 pub mod resume;
+#[cfg(feature = "serde")]
+mod serde_millis;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(any(test, feature = "test-utils"))]
@@ -88,6 +94,8 @@ mod homes_tests;
 mod link_tests;
 #[cfg(test)]
 mod observe_tests;
+#[cfg(test)]
+mod overrides_tests;
 #[cfg(test)]
 mod peer_tests;
 #[cfg(test)]
@@ -111,7 +119,7 @@ pub use observe::{
     ThrottleSource, TrafficCounts,
 };
 pub use p2p::P2pBackend;
-pub use policy::{Candidate, Criterion, MeterSettings, RoutePolicy};
+pub use policy::{Candidate, Criterion, MeterSettings, RoutePolicy, RoutePolicyOverrides};
 pub use pool::{Dial, LinkPool, PoolError};
 #[cfg(feature = "tcp")]
 pub use tcp::TcpBackend;

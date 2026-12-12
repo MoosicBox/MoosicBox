@@ -396,6 +396,172 @@ impl ResumeConfig {
     }
 }
 
+/// Overrides of a [`ResumeConfig`]'s limits and windows.
+///
+/// Each field left `None` keeps the configuration's own value: what an
+/// application reads from its configuration to tune resumable streams
+/// without restating its kinds.
+///
+/// The wire identity (the tag, the kinds' ids and the default kind) is not
+/// overridable: peers with different ones do not understand each other.
+/// Kinds are overridden by name ([`StreamKind::name`]); a name no kind has
+/// is left out ([`Self::unknown_kinds`] lists them). Both sides must agree
+/// on each kind's window, so a window override belongs on both. Check the
+/// result's limits with [`ResumeConfig::fits`].
+///
+/// # Configuration
+///
+/// With the `serde` feature it (de)serializes from any format serde reads,
+/// every field optional. Durations are whole milliseconds under the field's
+/// name with `_ms` appended; unknown fields are refused. In TOML:
+///
+/// ```toml
+/// link_budget = 4194304
+/// resume_window_ms = 10000
+///
+/// [kinds.bulk]
+/// window = 524288
+/// accept = 4
+/// ```
+///
+/// # Example
+///
+/// ```
+/// use switchy_connect::resume::{KindOverrides, ResumeConfig, ResumeOverrides, StreamKind};
+///
+/// let config = ResumeConfig::default().with_kind(StreamKind::new(1, "bulk"));
+/// let overrides = ResumeOverrides {
+///     link_budget: Some(4 * 1024 * 1024),
+///     ..ResumeOverrides::default()
+/// }
+/// .with_kind("bulk", KindOverrides { window: Some(512 * 1024), accept: Some(4) });
+/// let tuned = overrides.apply(config);
+/// assert_eq!(tuned.link_budget, 4 * 1024 * 1024);
+/// assert_eq!(tuned.kind(1).map(|kind| (kind.window, kind.accept)), Some((512 * 1024, Some(4))));
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+pub struct ResumeOverrides {
+    /// [`ResumeConfig::link_budget`], in bytes.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub link_budget: Option<usize>,
+    /// [`ResumeConfig::resume_window`] (`resume_window_ms`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "resume_window_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub resume_window: Option<Duration>,
+    /// [`ResumeConfig::handshake_timeout`] (`handshake_timeout_ms`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "handshake_timeout_ms",
+            with = "crate::serde_millis",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub handshake_timeout: Option<Duration>,
+    /// [`ResumeConfig::stream_credit`]: a credit for routes whose backend
+    /// does not say (overrides can only set one).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub stream_credit: Option<usize>,
+    /// [`ResumeConfig::reserved_streams`] (overrides can only set a
+    /// number).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub reserved_streams: Option<usize>,
+    /// Each kind's overrides, by its name.
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")
+    )]
+    pub kinds: std::collections::BTreeMap<String, KindOverrides>,
+}
+
+/// Overrides of one [`StreamKind`] in [`ResumeOverrides::kinds`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+pub struct KindOverrides {
+    /// [`StreamKind::window`], in bytes.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub window: Option<usize>,
+    /// [`StreamKind::accept`]: how many an acceptor takes on one link at
+    /// once (overrides can only set a number; a kind is turned off in code,
+    /// or on one link with [`Link::set_accept_limit`](crate::Link::set_accept_limit)).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub accept: Option<usize>,
+}
+
+impl ResumeOverrides {
+    /// These overrides with `kind`'s (by its name) set to `overrides`.
+    #[must_use]
+    pub fn with_kind(mut self, kind: impl Into<String>, overrides: KindOverrides) -> Self {
+        self.kinds.insert(kind.into(), overrides);
+        self
+    }
+
+    /// Whether it overrides nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.link_budget.is_none()
+            && self.resume_window.is_none()
+            && self.handshake_timeout.is_none()
+            && self.stream_credit.is_none()
+            && self.reserved_streams.is_none()
+            && self
+                .kinds
+                .values()
+                .all(|kind| *kind == KindOverrides::default())
+    }
+
+    /// The kind names it overrides that `config` has no kind of.
+    #[must_use]
+    pub fn unknown_kinds(&self, config: &ResumeConfig) -> Vec<&str> {
+        self.kinds
+            .keys()
+            .filter(|name| !config.kinds.iter().any(|kind| &kind.name == *name))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// `config` with these overrides.
+    #[must_use]
+    pub fn apply(&self, mut config: ResumeConfig) -> ResumeConfig {
+        if let Some(budget) = self.link_budget {
+            config.link_budget = budget;
+        }
+        if let Some(window) = self.resume_window {
+            config.resume_window = window;
+        }
+        if let Some(timeout) = self.handshake_timeout {
+            config.handshake_timeout = timeout;
+        }
+        if let Some(credit) = self.stream_credit {
+            config.stream_credit = Some(credit);
+        }
+        if let Some(reserved) = self.reserved_streams {
+            config.reserved_streams = Some(reserved);
+        }
+        for kind in &mut config.kinds {
+            let Some(overrides) = self.kinds.get(&kind.name) else {
+                continue;
+            };
+            if let Some(window) = overrides.window {
+                kind.window = window;
+            }
+            if let Some(accept) = overrides.accept {
+                kind.accept = Some(accept);
+            }
+        }
+        config
+    }
+}
+
 /// A carrier's sending half.
 pub type CarrierSend = Pin<Box<dyn AsyncWrite + Send>>;
 /// A carrier's receiving half.
