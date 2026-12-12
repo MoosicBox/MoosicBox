@@ -84,6 +84,11 @@ impl<T> Queue<T> {
         self.state().items.len()
     }
 
+    /// Whether it is closed.
+    pub fn is_closed(&self) -> bool {
+        self.state().closed
+    }
+
     /// Close it: consumers get what is left, then `None`.
     pub fn close(&self) {
         self.state().closed = true;

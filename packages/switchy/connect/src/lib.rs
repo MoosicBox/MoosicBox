@@ -71,6 +71,7 @@
 pub mod admission;
 pub mod backend;
 mod describe;
+pub mod fed;
 pub mod homes;
 pub mod link;
 #[cfg(feature = "switchy_log")]
@@ -123,6 +124,7 @@ pub use admission::{Admission, Admitted, Credential, PeerInfo, Refusal};
 pub use backend::{
     Backend, BoxRecvStream, BoxSendStream, Channel, DialContext, Pipe, PipeSecurity, Session,
 };
+pub use fed::{FedBackend, Feed};
 pub use link::{Connector, ConnectorConfig, Link, LinkEvent, LinkRoute};
 pub use observe::{
     BackendCounters, BackendReport, ConnectorCounters, ConnectorEvent, ConnectorReport,
