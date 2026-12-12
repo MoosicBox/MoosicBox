@@ -45,6 +45,10 @@ snow = { workspace = true, features = [
 name              = "two_nodes"
 required-features = ["resume"]
 
+[[example]]
+name              = "forward"
+required-features = ["forward"]
+
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 # Tests run on the simulator: links measure and switch routes on a clock the

@@ -50,6 +50,14 @@ it, and carry on.
 cargo run -p switchy_connect --example two_nodes --features resume
 ```
 
+`examples/forward.rs` forwards a byte stream and datagrams between two
+such nodes, is refused a target, and keeps its forward through a relay
+dying:
+
+```sh
+cargo run -p switchy_connect --example forward --features forward
+```
+
 ## The pieces
 
 Every piece the builder wires stays reachable (`Node::connector`,
@@ -116,6 +124,59 @@ per-link limit, share a link-wide budget of unacknowledged bytes, and stay
 within each route's stream credit. `resume::ResumeConfig` configures them
 (`Connector::set_resume`, `NodeBuilder::resume`).
 
+### Forwarding (the `forward` feature)
+
+A peer asks for a *target* by name (any bytes, or UTF-8 text) and the
+accepting side decides what the name means and who may reach it: its
+`forward::Resolver` answers with a byte stream to join (a TCP connection),
+a datagram socket (a connected UDP socket), or a refusal (not found,
+forbidden, unavailable with a reason, busy, or a code of the application's
+own). The request, the answer and the length-prefixed datagrams are the
+same on every route, and the protocol's names (its plain protocol, its
+resumable stream kind, its version) are a `forward::ForwardConfig`, so an
+application that already speaks this wire keeps its own.
+
+```rust,ignore
+use switchy_connect::forward::{ForwardConfig, ForwardLimits};
+
+// Accepting: serve forwards on links, up to 8 per link, 256 at once.
+let host = Node::builder(secret)
+    .protocol(b"chat/1")
+    .forwarding(MyResolver, ForwardLimits::new())
+    .build();
+while let Some(link) = host.accept().await {
+    // Forwards are served; other resumable streams come out.
+    while let Some((kind, stream)) = host.accept_stream(&link).await { /* ... */ }
+}
+
+// Requesting: over the link as a resumable stream, or by the fallback.
+let client = Node::builder(secret)
+    .protocol(b"chat/1")
+    .forward_config(ForwardConfig::new())
+    .forward_fallback(MyPlainDial) // a peer without links, or a full link
+    .build();
+let mut forwarded = client.forward_to(PeerAddr::new(host_id), b"api").await?;
+```
+
+- **Over links**, a forward is a resumable stream of its own kind: a
+  forwarded TCP connection survives the link moving between routes, and
+  each link takes up to `ForwardLimits::per_link` at once.
+- **The fallback.** A peer whose links take no forwards (or that has no
+  room on its link for another) is reached on a plain stream the
+  application's `ForwardFallback` opens; `Forwarding::serve_session`
+  serves a plain connection's streams on the other side, and
+  `forward::request` asks on any stream. `Node::forward_over_link` stops at
+  the link, for an application that goes the other way itself.
+- **Limits.** One `Forwarding` serves every route within one limit of
+  forwards at once; one past it is answered busy before its request is
+  read.
+- **Tunnels.** `forward::tunnel::serve` forwards every connection a local
+  listener accepts; `forward::tunnel::offer` offers one forward on a fresh
+  port for one connection that proves itself with a random token.
+- **Counters.** `Node::forward_report` and `Forwarding::report` list the
+  live forwards (target, route, bytes) and count every one; both have text
+  forms for status pages.
+
 ### Admission
 
 An `Admission` decides which peers may join the links a connector accepts:
@@ -174,6 +235,8 @@ library can run them on its host's executor (`switchy_async/injected`).
 
 ## Features
 
+- `forward`: forwarding to named targets over links or a plain fallback,
+  and loopback tunnels (`switchy_connect::forward`; needs `resume`).
 - `iroh`: `NodeBuilder::bind_iroh_homes`, an iroh endpoint per home.
 - `resume`: resumable streams over links (`switchy_connect::resume`).
 - `serde`: `Serialize`/`Deserialize` for reports, events and counters, and
@@ -193,4 +256,6 @@ streams across failing and throttled routes), the pipe upgrade and
 multiplexer, links across real backends in one simulation (the
 `switchy_p2p` simulator endpoint, TCP pipes, and both at once, with routes
 healed, slowed and partitioned), homes on simulated relays, the pool,
-admission, and nodes linked through two relays that survive one dying.
+admission, nodes linked through two relays that survive one dying, and
+forwarding (the wire, answers and refusals, datagrams, busy links and the
+fallback, a forward outliving its relay, tunnels and counters).
