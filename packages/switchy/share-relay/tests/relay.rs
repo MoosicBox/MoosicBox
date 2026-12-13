@@ -1,0 +1,485 @@
+//! A relay, hosts publishing through it, and visitors opening the links,
+//! on loopback: iroh endpoints for hosts, TCP for visitors.
+
+#![allow(clippy::unwrap_used)]
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use pretty_assertions::assert_eq;
+use switchy_connect::forward::{
+    Destination, ForwardLimits, Forwarding, Refusal, Requester, Resolver,
+};
+use switchy_connect::publish::{PublishConfig, Published, Publisher, SECRET_LEN, SlugScheme};
+use switchy_p2p::iroh::IrohEndpoint;
+use switchy_p2p::iroh::test_utils::{local_addr, local_config};
+use switchy_p2p::{EndpointConfig, PeerAddr, SecretKey};
+use switchy_share_relay::front::{
+    DefaultSite, Page, PageText, Screened, Site, Upstream, Visit, load_tls,
+};
+use switchy_share_relay::server::{Running, Server};
+use switchy_share_relay::{PublicBase, ShareRelay};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// An app answering every request with `body`.
+async fn app(body: &'static str) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut byte = [0; 1];
+                while !head.ends_with(b"\r\n\r\n") && socket.read_exact(&mut byte).await.is_ok() {
+                    head.push(byte[0]);
+                }
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    address
+}
+
+/// Resolves the slugs in `live` to `app`, and refuses the rest.
+struct Live {
+    slugs: Mutex<Vec<String>>,
+    app: SocketAddr,
+}
+
+#[async_trait]
+impl Resolver for Live {
+    async fn resolve(&self, _: &Requester, target: &[u8]) -> Result<Destination, Refusal> {
+        let target = String::from_utf8_lossy(target).into_owned();
+        if !self.slugs.lock().unwrap().contains(&target) {
+            return Err(Refusal::NotFound);
+        }
+        tokio::net::TcpStream::connect(self.app)
+            .await
+            .map(Destination::stream)
+            .map_err(|error| Refusal::Unavailable(error.to_string()))
+    }
+}
+
+struct Host {
+    publisher: Arc<Publisher>,
+    live: Arc<Live>,
+    _endpoint: IrohEndpoint,
+}
+
+impl Host {
+    /// A host keyed `secret`, connected to the relay at `relay` and
+    /// answering visitors.
+    async fn connect(
+        relay: &PeerAddr,
+        config: &PublishConfig,
+        secret: SecretKey,
+        body: &'static str,
+    ) -> Self {
+        let endpoint = IrohEndpoint::bind(&switchy_p2p::iroh::IrohConfig {
+            base: EndpointConfig::new(secret),
+            ..local_config(Vec::new())
+        })
+        .await
+        .unwrap();
+        let publisher = Arc::new(
+            Publisher::connect(&endpoint, relay, config.clone(), WAIT)
+                .await
+                .unwrap(),
+        );
+        let live = Arc::new(Live {
+            slugs: Mutex::default(),
+            app: app(body).await,
+        });
+        let forwarding = Forwarding::shared(
+            Arc::clone(&live) as Arc<dyn Resolver>,
+            config.forward.clone(),
+            ForwardLimits::new(),
+        );
+        let serving = Arc::clone(&publisher);
+        tokio::spawn(async move { serving.serve(&forwarding).await });
+        Self {
+            publisher,
+            live,
+            _endpoint: endpoint,
+        }
+    }
+
+    /// Publish `name` with `secret` and let visitors reach it.
+    async fn share(&self, name: &str, secret: u8) -> Published {
+        let published = self
+            .publisher
+            .publish(name, &[secret; SECRET_LEN])
+            .await
+            .unwrap()
+            .unwrap();
+        self.live.slugs.lock().unwrap().push(published.slug.clone());
+        published
+    }
+}
+
+/// A relay with `site`, its links `http://<slug>.share.localhost:<port>/`.
+async fn relay(
+    config: &PublishConfig,
+    site: Arc<dyn Site>,
+) -> (Running<IrohEndpoint>, PeerAddr, PublicBase) {
+    let endpoint = IrohEndpoint::bind(&local_config(vec![config.protocol.clone()]))
+        .await
+        .unwrap();
+    let address = local_addr(&endpoint);
+    let listener = switchy_tcp::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let links =
+        PublicBase::new("http", "share.localhost").with_port(listener.local_addr().unwrap().port());
+    let relay = ShareRelay::new(links.clone(), config.clone());
+    let running = Server::new(relay, site).start(endpoint, listener).unwrap();
+    (running, address, links)
+}
+
+/// `GET /` for `host` through the front at `front`, with `extra` headers.
+async fn get(front: SocketAddr, host: &str, extra: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(front).await.unwrap();
+    stream
+        .write_all(
+            format!("GET / HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(WAIT, stream.read_to_string(&mut response))
+        .await
+        .expect("the relay answered")
+        .unwrap();
+    response
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_published_app_is_reached_by_its_link_until_withdrawn_or_offline() {
+    let config = PublishConfig::new();
+    let (running, address, links) = relay(&config, Arc::new(DefaultSite::default())).await;
+    let front = running.http_addr();
+    let key = SecretKey::generate();
+    let host = Host::connect(&address, &config, key.clone(), "hello").await;
+    let published = host.share("api", 7).await;
+    assert_eq!(
+        published.slug,
+        SlugScheme::new().slug("api", &key.public(), &[7; SECRET_LEN])
+    );
+    assert_eq!(published.url, links.url(&published.slug));
+    let name = links.host_name(&published.slug);
+    let visited = get(front, &name, "").await;
+    assert!(visited.starts_with("HTTP/1.1 200 OK"), "{visited}");
+    assert!(visited.ends_with("hello"), "{visited}");
+    // Many visitors, one connection.
+    for _ in 0..3 {
+        assert!(
+            get(front, &format!("{name}:{}", front.port()), "")
+                .await
+                .ends_with("hello")
+        );
+    }
+    // The bare domain lists nothing; an unknown slug is not found.
+    let index = get(front, "share.localhost", "").await;
+    assert!(index.starts_with("HTTP/1.1 200 OK"), "{index}");
+    assert!(!index.contains(&published.slug), "{index}");
+    let unknown = get(front, "api-aaaaaaaaaaaa.share.localhost", "").await;
+    assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+
+    // Another host publishing the same name with the same secret gets
+    // another slug; withdrawing someone else's slug does nothing.
+    let other = Host::connect(&address, &config, SecretKey::generate(), "other").await;
+    let theirs = other.share("api", 7).await;
+    assert_ne!(theirs.slug, published.slug);
+    other.publisher.withdraw(&published.slug).await.unwrap();
+    assert_eq!(running.relay().len(), 2);
+    assert!(get(front, &name, "").await.ends_with("hello"));
+
+    // The host decides what a slug reaches, every time.
+    host.live.slugs.lock().unwrap().clear();
+    assert!(get(front, &name, "").await.starts_with("HTTP/1.1 404"));
+    host.live.slugs.lock().unwrap().push(published.slug.clone());
+
+    // After a reconnect, publishing again keeps the link.
+    host.publisher.close();
+    until("the slug outlived its host", || running.relay().len() == 1).await;
+    assert!(get(front, &name, "").await.starts_with("HTTP/1.1 404"));
+    let again = Host::connect(&address, &config, key, "hello again").await;
+    assert_eq!(again.share("api", 7).await, published);
+    assert!(get(front, &name, "").await.ends_with("hello again"));
+
+    again.publisher.withdraw(&published.slug).await.unwrap();
+    assert!(get(front, &name, "").await.starts_with("HTTP/1.1 404"));
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn publishes_are_checked_and_blocked_hosts_refused() {
+    let config = PublishConfig::new().with_max_per_host(2).with_slugs(
+        SlugScheme::new()
+            .with_tag(b"test-v1\0".to_vec())
+            .with_max_name(8),
+    );
+    let root = std::env::temp_dir().join(format!(
+        "switchy-share-relay-{}",
+        SecretKey::generate().public()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let blocklist = root.join("blocked.txt");
+    let endpoint = IrohEndpoint::bind(&local_config(vec![config.protocol.clone()]))
+        .await
+        .unwrap();
+    let address = local_addr(&endpoint);
+    let listener = switchy_tcp::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = ShareRelay::new(PublicBase::new("https", "share.localhost"), config.clone());
+    let running = Server::new(relay, Arc::new(DefaultSite::default()))
+        .with_blocklist(&blocklist, Duration::from_millis(50))
+        .start(endpoint, listener)
+        .unwrap();
+    let key = SecretKey::generate();
+    let host = Host::connect(&address, &config, key.clone(), "x").await;
+    let refused = |reason: &str| Err(reason.to_owned());
+    let publish = |name: &'static str, secret: [u8; SECRET_LEN]| {
+        let publisher = Arc::clone(&host.publisher);
+        async move {
+            publisher
+                .publish(name, &secret)
+                .await
+                .unwrap()
+                .map(|published| published.url)
+        }
+    };
+    assert!(
+        publish("one", [1; SECRET_LEN])
+            .await
+            .unwrap()
+            .starts_with("https://one-")
+    );
+    assert_eq!(
+        publish("longer-name", [1; SECRET_LEN]).await,
+        refused("an app name is 1 to 8 lowercase letters, digits and hyphens")
+    );
+    assert!(publish("two", [1; SECRET_LEN]).await.is_ok());
+    assert_eq!(
+        publish("three", [1; SECRET_LEN]).await,
+        refused("this host shares as many apps as the relay allows")
+    );
+    // Publishing again what it has is no new slug.
+    assert!(publish("one", [1; SECRET_LEN]).await.is_ok());
+
+    std::fs::write(&blocklist, format!("# reports\n{}\n", key.public())).unwrap();
+    until("the blocklist was read", || {
+        running.relay().is_blocked(&key.public())
+    })
+    .await;
+    assert!(running.relay().is_empty());
+    assert_eq!(
+        publish("one", [1; SECRET_LEN]).await,
+        refused("this relay doesn't carry this machine's shares")
+    );
+    std::fs::write(&blocklist, "").unwrap();
+    until("the blocklist was read again", || {
+        !running.relay().is_blocked(&key.public())
+    })
+    .await;
+    assert!(publish("one", [1; SECRET_LEN]).await.is_ok());
+    running.stop().await;
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A site that routes only slugs starting with `ok-`, answers `/notice`
+/// itself, uppercases responses, and has its own not-found page.
+struct Custom;
+
+/// Uppercases everything the app sends back.
+struct Marked {
+    inner: Upstream,
+}
+
+impl switchy_async::io::AsyncRead for Marked {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut switchy_async::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        buf.filled_mut()[before..].make_ascii_uppercase();
+        polled
+    }
+}
+
+impl switchy_async::io::AsyncWrite for Marked {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+impl Site for Custom {
+    fn accepts(&self, slug: &str) -> bool {
+        slug.starts_with("ok-")
+    }
+
+    fn screen(&self, visit: &Visit<'_>, head: &[u8]) -> Screened {
+        if head.starts_with(b"GET /notice ") {
+            let body = format!("notice for {}", visit.slug);
+            return Screened::Answer(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_bytes(),
+            );
+        }
+        Screened::Pass(None)
+    }
+
+    fn wrap(&self, _visit: &Visit<'_>, upstream: Upstream) -> Upstream {
+        Box::new(Marked { inner: upstream })
+    }
+
+    fn page(&self, page: &Page<'_>) -> PageText {
+        match page {
+            Page::NotFound { host } => PageText::new("Gone", format!("<p>{host} is gone</p>")),
+            page => switchy_share_relay::front::default_page(page, Some("ops@example.com")),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_routes_screens_wraps_and_words_the_pages() {
+    let config = PublishConfig::new();
+    let (running, address, links) = relay(&config, Arc::new(Custom)).await;
+    let front = running.http_addr();
+    let host = Host::connect(&address, &config, SecretKey::generate(), "wrapped").await;
+    let ok = host.share("ok", 1).await;
+    let other = host.share("other", 1).await;
+    let name = links.host_name(&ok.slug);
+
+    let wrapped = get(front, &name, "").await;
+    assert!(
+        wrapped.starts_with("HTTP/1.1 200 OK\r\nCONTENT-LENGTH: 7"),
+        "{wrapped}"
+    );
+    assert!(wrapped.ends_with("WRAPPED"), "{wrapped}");
+    let mut stream = tokio::net::TcpStream::connect(front).await.unwrap();
+    stream
+        .write_all(format!("GET /notice HTTP/1.1\r\nHost: {name}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut notice = String::new();
+    stream.read_to_string(&mut notice).await.unwrap();
+    assert!(
+        notice.ends_with(&format!("notice for {}", ok.slug)),
+        "{notice}"
+    );
+    // A slug the site doesn't take is the index, with its contact.
+    let index = get(front, &links.host_name(&other.slug), "").await;
+    assert!(index.contains("mailto:ops@example.com"), "{index}");
+    let gone = get(front, "ok-aaaaaaaaaaaa.share.localhost", "").await;
+    assert!(gone.starts_with("HTTP/1.1 404 Not Found"), "{gone}");
+    assert!(
+        gone.contains("<p>ok-aaaaaaaaaaaa.share.localhost is gone</p>"),
+        "{gone}"
+    );
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_port_serves_https_and_http() {
+    use switchy_rustls::rustls;
+    let root = std::env::temp_dir().join(format!(
+        "switchy-share-relay-tls-{}",
+        SecretKey::generate().public()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["*.share.localhost".to_owned()]).unwrap();
+    std::fs::write(root.join("cert.pem"), certified.cert.pem()).unwrap();
+    std::fs::write(root.join("key.pem"), certified.signing_key.serialize_pem()).unwrap();
+    let tls = load_tls(&root.join("cert.pem"), &root.join("key.pem")).unwrap();
+
+    let config = PublishConfig::new();
+    let endpoint = IrohEndpoint::bind(&local_config(vec![config.protocol.clone()]))
+        .await
+        .unwrap();
+    let address = local_addr(&endpoint);
+    let listener = switchy_tcp::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let links = PublicBase::new("https", "share.localhost");
+    let relay = ShareRelay::new(links.clone(), config.clone());
+    let running = Server::new(relay, Arc::new(DefaultSite::default()))
+        .with_tls(tls)
+        .start(endpoint, listener)
+        .unwrap();
+    let front = running.http_addr();
+    let host = Host::connect(&address, &config, SecretKey::generate(), "over tls").await;
+    let published = host.share("api", 1).await;
+    let name = links.host_name(&published.slug);
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(certified.cert.der().clone()).unwrap();
+    let client = Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
+    );
+    let tcp = tokio::net::TcpStream::connect(front).await.unwrap();
+    let server_name = rustls::pki_types::ServerName::try_from(name.clone()).unwrap();
+    let mut stream = switchy_rustls::connect(client, server_name, tcp)
+        .await
+        .unwrap();
+    stream
+        .write_all(
+            format!("GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response).await;
+    let response = String::from_utf8(response).unwrap();
+    assert!(response.ends_with("over tls"), "{response}");
+    // The same port still speaks plain HTTP.
+    assert!(get(front, &name, "").await.ends_with("over tls"));
+    running.stop().await;
+    std::fs::remove_dir_all(&root).unwrap();
+}

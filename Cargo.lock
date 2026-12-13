@@ -20480,6 +20480,7 @@ dependencies = [
  "serde_json",
  "snow",
  "switchy_async",
+ "switchy_digest",
  "switchy_log",
  "switchy_network",
  "switchy_p2p",
@@ -20852,6 +20853,25 @@ dependencies = [
  "test-log",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "switchy_share_relay"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "clap",
+ "httparse",
+ "log 0.4.34",
+ "pretty_assertions",
+ "rcgen",
+ "switchy_async",
+ "switchy_connect",
+ "switchy_p2p",
+ "switchy_rustls",
+ "switchy_tcp",
+ "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]

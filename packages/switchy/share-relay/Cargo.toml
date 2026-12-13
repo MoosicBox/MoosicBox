@@ -1,0 +1,115 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "web-programming::http-server"]
+description = "A public relay for links to apps on machines that dial it, from your own code"
+edition     = { workspace = true }
+keywords    = ["networking", "p2p", "relay", "share", "tunnel"]
+license     = { workspace = true }
+name        = "switchy_share_relay"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[[bin]]
+name              = "switchy-share-relay"
+path              = "src/main.rs"
+required-features = ["bin"]
+
+[[example]]
+name              = "share"
+required-features = ["server"]
+
+[[test]]
+name              = "relay"
+required-features = ["server"]
+
+[dependencies]
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "sync",
+    "time",
+] }
+switchy_connect = { workspace = true, features = ["publish"] }
+switchy_p2p = { workspace = true }
+
+log = { workspace = true }
+
+# The public front (`front` feature).
+httparse       = { workspace = true, optional = true, features = ["std"] }
+switchy_rustls = { workspace = true, optional = true }
+
+# The `switchy-share-relay` binary (`bin` feature).
+clap = { workspace = true, optional = true }
+switchy_tcp = { workspace = true, optional = true, features = ["tokio"] }
+tokio = { workspace = true, optional = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "signal",
+] }
+tracing-subscriber = { workspace = true, optional = true, features = [
+    "env-filter",
+    "fmt",
+] }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+pretty_assertions = { workspace = true }
+rcgen = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "tokio",
+] }
+switchy_connect = { workspace = true, features = ["publish", "tcp"] }
+switchy_p2p = { workspace = true, features = ["iroh", "test-utils"] }
+switchy_rustls = { workspace = true, features = ["tokio"] }
+switchy_tcp = { workspace = true, features = ["tokio"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "switchy_async/fail-on-warnings",
+    "switchy_connect/fail-on-warnings",
+    "switchy_p2p/fail-on-warnings",
+    "switchy_rustls?/fail-on-warnings",
+    "switchy_tcp?/fail-on-warnings",
+]
+
+# The public HTTP(S) front (`switchy_share_relay::front`): visitors routed
+# by host name to slugs, with the application's pages, screening and
+# response wrapping.
+front = ["dep:httparse", "dep:switchy_rustls"]
+
+# A whole relay (`switchy_share_relay::server`): hosts accepted on an
+# endpoint, visitors on a listener, a blocklist file kept current.
+server = ["front"]
+
+# The `switchy-share-relay` binary: a relay on an iroh endpoint and a TCP
+# port, on Tokio.
+bin = [
+    "dep:clap",
+    "dep:switchy_tcp",
+    "dep:tokio",
+    "dep:tracing-subscriber",
+    "server",
+    "switchy_async/tokio",
+    "switchy_connect/tcp",
+    "switchy_p2p/iroh",
+    "switchy_rustls?/tokio",
+]
