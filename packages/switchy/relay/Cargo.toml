@@ -1,0 +1,84 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming"]
+description = "Host an iroh relay server for switchy_p2p and switchy_connect peers from your own code"
+edition     = { workspace = true }
+keywords    = ["iroh", "networking", "p2p", "relay", "server"]
+license     = { workspace = true }
+name        = "switchy_relay"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.5.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[[bin]]
+name              = "switchy-relay"
+path              = "src/main.rs"
+required-features = ["bin"]
+
+[[example]]
+name = "local_relay"
+
+[dependencies]
+switchy_p2p = { workspace = true }
+
+async-trait = { workspace = true }
+# PEM text of certificates.
+base64 = { workspace = true, features = ["std"] }
+# Endpoint ids in iroh-relay's access control callbacks.
+iroh-base = { workspace = true, features = ["key"] }
+# The relay server itself, at the version iroh's clients use.
+iroh-relay = { workspace = true, features = ["server"] }
+log        = { workspace = true }
+# Self-signed certificates for local relays.
+rcgen = { workspace = true }
+# TLS server configurations handed to iroh-relay (its rustls version).
+rustls    = { workspace = true }
+serde     = { workspace = true, optional = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+
+# The `switchy-relay` binary (`bin` feature).
+clap = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "signal",
+] }
+toml = { workspace = true, optional = true, features = ["parse", "serde"] }
+tracing-subscriber = { workspace = true, optional = true, features = [
+    "env-filter",
+    "fmt",
+] }
+
+[dev-dependencies]
+iroh = { workspace = true }
+pretty_assertions = { workspace = true }
+switchy_async = { workspace = true, features = ["io", "tokio"] }
+switchy_connect = { workspace = true, features = ["iroh"] }
+switchy_p2p = { workspace = true, features = ["iroh"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+] }
+
+[features]
+default = []
+
+fail-on-warnings = ["switchy_p2p/fail-on-warnings"]
+
+# `Serialize`/`Deserialize` for the configuration, in iroh-relay's TOML
+# shape, and for metrics snapshots.
+serde = ["dep:serde", "switchy_p2p/serde"]
+
+# `RelayConfig::from_toml` and `RelayConfig::load`: iroh-relay's TOML files.
+toml = ["dep:toml", "serde"]
+
+# The `switchy-relay` binary: `switchy-relay --config relay.toml`.
+bin = ["dep:clap", "dep:tokio", "dep:tracing-subscriber", "toml"]
