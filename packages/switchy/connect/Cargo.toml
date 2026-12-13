@@ -24,6 +24,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_digest = { workspace = true, optional = true }
 switchy_log = { workspace = true, optional = true }
 switchy_p2p = { workspace = true }
 switchy_random = { workspace = true, features = ["rand"] }
@@ -33,6 +34,7 @@ switchy_time = { workspace = true, features = ["std"] }
 async-trait = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true, optional = true, features = ["std"] }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 snow = { workspace = true, features = [
     "default-resolver",
     "std",
@@ -74,6 +76,7 @@ default = []
 
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
+    "switchy_digest?/fail-on-warnings",
     "switchy_log?/fail-on-warnings",
     "switchy_p2p/fail-on-warnings",
     "switchy_random/fail-on-warnings",
@@ -85,6 +88,10 @@ fail-on-warnings = [
 # targets a peer names, over links' resumable streams or a plain fallback,
 # and loopback tunnels.
 forward = ["resume"]
+
+# Publishing (`switchy_connect::publish`): named targets reached through a
+# public relay the host dials, visitors' streams answered as forwards.
+publish = ["dep:serde", "dep:serde_json", "dep:switchy_digest", "forward"]
 
 # `NodeBuilder::bind_iroh_homes` and `NodeBuilder::relays`: an iroh endpoint
 # per home (`switchy_p2p`'s `iroh`, on Tokio).

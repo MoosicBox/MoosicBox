@@ -231,7 +231,34 @@ let mut forwarded = client.forward_to(PeerAddr::new(host_id), b"api").await?;
   live forwards (target, route, bytes) and count every one; both have text
   forms for status pages.
 
-### Admission
+### Publishing (the `publish` feature)
+
+A host behind NAT or a firewall publishes named targets on a public relay
+it dials, and visitors reach them by link: the relay answers each publish
+with `https://<slug>.<domain>/` and, for each visitor, opens a stream on
+the host's connection that is a forward request for the slug, answered by
+the host's `forward::Resolver` like any other forward. The relay's side is
+the `switchy_share_relay` crate.
+
+```rust,ignore
+use switchy_connect::publish::{PublishConfig, Publisher, generate_secret};
+
+let publisher = Publisher::connect(&endpoint, &relay_addr, PublishConfig::new(), timeout).await?;
+let secret = generate_secret()?; // keep it: the same name and secret keep the same link
+let published = publisher.publish("api", &secret).await?.expect("published");
+println!("{}", published.url);
+publisher.serve(&forwarding).await; // until the connection closes
+```
+
+- **Slugs** are `<name>-<token>`, the token a hash of a tag, the host's
+  key and its secret (`publish::SlugScheme`), which the relay checks on
+  every publish: only the host that made a slug can publish it again.
+- **The wire** is a control stream of length-prefixed JSON messages
+  (publish, withdraw; published, withdrawn, refused) and one forward
+  stream per visitor. Its names and limits (protocol, slug tag, token and
+  name lengths, message size, per-host quota, the forward configuration,
+  timeouts, close code) are a `publish::PublishConfig`, so an application
+  that already speaks it keeps its own.
 
 An `Admission` decides which peers may join the links a connector accepts:
 it sees each inbound channel (the peer, the backend, anything the backend
@@ -291,6 +318,8 @@ library can run them on its host's executor (`switchy_async/injected`).
 
 - `forward`: forwarding to named targets over links or a plain fallback,
   and loopback tunnels (`switchy_connect::forward`; needs `resume`).
+- `publish`: publishing named targets on a public relay
+  (`switchy_connect::publish`; needs `forward`).
 - `iroh`: `NodeBuilder::bind_iroh_homes` and `NodeBuilder::relays`, an
   iroh endpoint per home, and `RelayHome::iroh_config`.
 - `resume`: resumable streams over links (`switchy_connect::resume`).
@@ -315,4 +344,5 @@ policies (each mode's homes, their configuration forms, and a link moving
 from n0's relays to the application's when n0's die), the pool,
 admission, nodes linked through two relays that survive one dying, and
 forwarding (the wire, answers and refusals, datagrams, busy links and the
-fallback, a forward outliving its relay, tunnels and counters).
+fallback, a forward outliving its relay, tunnels and counters), and
+publishing (the control messages, slugs, and a publisher against a relay).

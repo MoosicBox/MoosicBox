@@ -47,6 +47,11 @@
 //!   a plain stream the application's fallback opens), answered by the
 //!   accepting side's resolver, with loopback tunnels and per-forward
 //!   counters; `Node::forward` and `NodeBuilder::forwarding` wire it.
+//! * With the `publish` feature, `publish` lets a host behind NAT publish
+//!   named targets on a public relay it dials: the relay gives each a link
+//!   (`https://<slug>.<domain>/`), and answers visitors' streams as
+//!   forwards the host resolves (`publish::Publisher`; the relay's side is
+//!   the `switchy_share_relay` crate).
 //! * A [`fed::FedBackend`] is a backend that never dials, fed the channels
 //!   another component accepted (a listener that owns its endpoint).
 //! * Routes, decisions, link events, throttle evidence and connector and
@@ -103,6 +108,8 @@ pub mod observe;
 pub mod p2p;
 pub mod policy;
 pub mod pool;
+#[cfg(feature = "publish")]
+pub mod publish;
 mod record;
 pub mod relays;
 #[cfg(feature = "resume")]

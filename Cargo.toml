@@ -588,6 +588,7 @@ switchy_async_macros        = { version = "0.5.0", default-features = false, pat
 switchy_connect             = { version = "0.5.0", default-features = false, path = "packages/switchy/connect" }
 switchy_database            = { version = "0.5.0", default-features = false, path = "packages/switchy/database" }
 switchy_database_connection = { version = "0.5.0", default-features = false, path = "packages/switchy/database_connection" }
+switchy_digest              = { version = "0.5.0", default-features = false, path = "packages/switchy/digest" }
 switchy_env                 = { version = "0.5.0", default-features = false, path = "packages/switchy/env" }
 switchy_error_derive        = { version = "0.5.0", default-features = false, path = "packages/switchy/error_derive" }
 switchy_fs                  = { version = "0.5.0", default-features = false, path = "packages/switchy/fs" }
