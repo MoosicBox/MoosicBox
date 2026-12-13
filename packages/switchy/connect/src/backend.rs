@@ -146,7 +146,7 @@ pub trait Session: Send + Sync + 'static {
     /// The most bidirectional streams the peer may have open on it at once
     /// (the credit this side grants), when the backend knows it. A peer
     /// opening more waits for credit rather than failing, so layers that
-    /// accept streams on demand ([`crate::resume`], with the `resume`
+    /// accept streams on demand (`resume`, with the `resume`
     /// feature) refuse them past this instead. `None` (the default): no
     /// known limit.
     fn incoming_stream_limit(&self) -> Option<usize> {

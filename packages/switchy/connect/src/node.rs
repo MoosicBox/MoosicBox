@@ -8,7 +8,7 @@
 //! * **identity**: the [`SecretKey`] peers know this host by;
 //! * **backends**: endpoints bound one per home ([`NodeBuilder::bind_homes`],
 //!   or per home of a relay policy, [`NodeBuilder::bind_relays`]; with the
-//!   `iroh` feature [`NodeBuilder::bind_iroh_homes`] and
+//!   `iroh` feature `NodeBuilder::bind_iroh_homes` and
 //!   `NodeBuilder::relays`), and any
 //!   others ([`NodeBuilder::backend`]: TCP, a
 //!   [`FedBackend`](crate::fed::FedBackend), one of the
@@ -26,7 +26,7 @@
 //!   remembered, who hears of refusals, and a hook on each dialed link;
 //! * **following links**: a task per link, dialed or accepted, that follows
 //!   it until it closes (with the `switchy_log` feature,
-//!   [`NodeBuilder::link_log`] logs its events), spawned by
+//!   `NodeBuilder::link_log` (the `switchy_log` feature) logs its events), spawned by
 //!   [`NodeBuilder::spawner`] (`switchy_async`'s spawn by default).
 //!
 //! Every piece stays reachable: [`Node::connector`], [`Node::pool`] and

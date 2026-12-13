@@ -13,8 +13,8 @@
 //!   independent streams (and datagrams when the route does), scores the
 //!   routes it could use by a [`policy::RoutePolicy`], and moves to a better
 //!   one make-before-break, without breaking the streams already open.
-//! * With the `resume` feature, [`Link::open_resumable`] and
-//!   [`Link::accept_resumable`] hand out streams that outlive their route:
+//! * With the `resume` feature, `Link::open_resumable` and
+//!   `Link::accept_resumable` hand out streams that outlive their route:
 //!   they follow the link to its new route and resume on another when
 //!   theirs fails, without a byte lost or repeated, each of an
 //!   application-defined kind with its own window and limits, within a
