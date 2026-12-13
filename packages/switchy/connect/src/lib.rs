@@ -26,6 +26,11 @@
 //!   dialing through its own), so a link to a peer known at several relays
 //!   has a route through each and survives one going down; a plain dial
 //!   retries once through a standby home ([`homes::Homes::dial_with_retry`]).
+//! * A [`relays::RelayPolicy`] chooses an application's relays (n0's with
+//!   its own as a standby, n0's, its own, custom ones with standbys, or
+//!   none) from code or configuration, and [`relays::Relays`] turns it,
+//!   with the application's own relays, into the homes to bind
+//!   ([`node::NodeBuilder::bind_relays`]).
 //! * A [`pool::LinkPool`] keeps one live link per application-chosen key:
 //!   concurrent callers share one dial, closed links are dialed again, and
 //!   a peer refusing the protocol (or the dial) is reported to a fallback.
@@ -99,6 +104,7 @@ pub mod p2p;
 pub mod policy;
 pub mod pool;
 mod record;
+pub mod relays;
 #[cfg(feature = "resume")]
 pub mod resume;
 #[cfg(feature = "serde")]
@@ -130,6 +136,8 @@ mod overrides_tests;
 mod peer_tests;
 #[cfg(test)]
 mod pool_tests;
+#[cfg(test)]
+mod relays_tests;
 #[cfg(all(test, feature = "resume"))]
 mod resume_link_tests;
 #[cfg(test)]
@@ -155,6 +163,7 @@ pub use observe::{
 pub use p2p::P2pBackend;
 pub use policy::{Candidate, Criterion, MeterSettings, RoutePolicy, RoutePolicyOverrides};
 pub use pool::{Dial, LinkPool, PoolError};
+pub use relays::{AddressLookup, RelayConfig, RelayPolicy, Relays};
 #[cfg(feature = "tcp")]
 pub use tcp::TcpBackend;
 pub use upgrade::UpgradeConfig;

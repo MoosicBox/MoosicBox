@@ -113,6 +113,60 @@ adds every home's relays to a peer's address, `Homes::prefer` prefers
 routes by their home's place, and `Homes::dial_with_retry` retries a plain
 one-route dial once through a standby home.
 
+### Relays
+
+`relays::RelayPolicy` chooses which relays an application's endpoints use,
+in code or from configuration:
+
+- `Auto` (the default): iroh's public relays (run by n0) with n0's
+  address lookup, and the application's own relays as a standby home, so
+  peers stay reachable when n0's relays fail;
+- `N0`: n0's relays and address lookup only;
+- `Own`: the application's own relays only;
+- `Disabled`: direct paths only;
+- `Custom { urls, standby }`: these relays, and standby relays on a second
+  home.
+
+The application names its own relays (the crate has none built in), and
+may name their home, which names their routes in link reports:
+
+```rust,ignore
+use switchy_connect::relays::{AddressLookup, RelayConfig, RelayPolicy, Relays};
+
+let relays = Relays::new(config.relay) // a RelayPolicy or RelayConfig
+    .own(["https://relay.example.com"])
+    .own_name("example")
+    .lookup(AddressLookup::Auto); // or On/Off: publish and look up through n0
+let node = Node::builder(secret)
+    .protocol(b"chat/1")
+    .relays(relays) // the `iroh` feature; or `bind_relays` with your own binder
+    .await?
+    .build();
+```
+
+`Relays::relay_homes` lists the homes to bind (one endpoint per home, the
+primary first; only the primary publishes its address) and `Relays::homes`
+the `Homes` links route through, so under `Auto` a link has a route
+through n0's relays and one through the application's, and moves to the
+latter when n0's fail. An application binding a single endpoint instead
+binds `Relays::single_home`: under `Auto`, n0's relays with the
+application's as fallback relays, which join once the endpoint has had no
+connected relay for `fallback_after` (30 seconds by default) or a relay
+refuses it.
+
+With the `serde` feature, `RelayPolicy` and `RelayConfig` read from any
+format serde reads, tagged by `mode` (`auto`, `n0` or `default`, `own`,
+`disabled`, `custom`):
+
+```toml
+[relay]
+mode = "custom"
+urls = ["https://relay-a.example.com"]
+standby = ["https://relay-b.example.com"]
+lookup = true             # RelayConfig: "auto" (the default), "on"/true, "off"/false
+fallback_after_ms = 10000 # RelayConfig: how long a single endpoint waits for n0's relays
+```
+
 ### Resumable streams (the `resume` feature)
 
 `Link::open_resumable` and `Link::accept_resumable` hand out byte streams
@@ -237,10 +291,11 @@ library can run them on its host's executor (`switchy_async/injected`).
 
 - `forward`: forwarding to named targets over links or a plain fallback,
   and loopback tunnels (`switchy_connect::forward`; needs `resume`).
-- `iroh`: `NodeBuilder::bind_iroh_homes`, an iroh endpoint per home.
+- `iroh`: `NodeBuilder::bind_iroh_homes` and `NodeBuilder::relays`, an
+  iroh endpoint per home, and `RelayHome::iroh_config`.
 - `resume`: resumable streams over links (`switchy_connect::resume`).
 - `serde`: `Serialize`/`Deserialize` for reports, events and counters, and
-  for the overrides.
+  for the overrides and relay policies.
 - `switchy_log`: `logging::LinkLog` and `NodeBuilder::link_log`.
 - `tcp`: `TcpBackend`, a pipe backend over TCP.
 - `simulator`: deterministic tasks, timers, randomness and sockets for the
@@ -255,7 +310,9 @@ The tests run on the switchy simulator: links over an in-memory backend
 streams across failing and throttled routes), the pipe upgrade and
 multiplexer, links across real backends in one simulation (the
 `switchy_p2p` simulator endpoint, TCP pipes, and both at once, with routes
-healed, slowed and partitioned), homes on simulated relays, the pool,
+healed, slowed and partitioned), homes on simulated relays, relay
+policies (each mode's homes, their configuration forms, and a link moving
+from n0's relays to the application's when n0's die), the pool,
 admission, nodes linked through two relays that survive one dying, and
 forwarding (the wire, answers and refusals, datagrams, busy links and the
 fallback, a forward outliving its relay, tunnels and counters).

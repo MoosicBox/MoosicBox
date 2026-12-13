@@ -7,7 +7,9 @@
 //!
 //! * **identity**: the [`SecretKey`] peers know this host by;
 //! * **backends**: endpoints bound one per home ([`NodeBuilder::bind_homes`],
-//!   or with the `iroh` feature [`NodeBuilder::bind_iroh_homes`]), and any
+//!   or per home of a relay policy, [`NodeBuilder::bind_relays`]; with the
+//!   `iroh` feature [`NodeBuilder::bind_iroh_homes`] and
+//!   `NodeBuilder::relays`), and any
 //!   others ([`NodeBuilder::backend`]: TCP, a
 //!   [`FedBackend`](crate::fed::FedBackend), one of the
 //!   application's own);
@@ -68,6 +70,7 @@ use crate::link::{Connector, ConnectorConfig, Link};
 use crate::observe::ConnectorReport;
 use crate::policy::{RoutePolicy, RoutePolicyOverrides};
 use crate::pool::{Dial, DialRefusal, Fallback, LinkPool, PoolError};
+use crate::relays::RelayHome;
 
 /// A task a [`Spawner`] runs.
 pub type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -319,6 +322,67 @@ where
             };
             let config =
                 IrohConfig::new(switchy_p2p::EndpointConfig::new(secret.clone())).with_relay(relay);
+            async move { IrohEndpoint::bind(&config).await }
+        })
+        .await
+    }
+
+    /// Be homed as `relays` says (a [`Relays`](crate::relays::Relays), or
+    /// a bare [`RelayPolicy`](crate::relays::RelayPolicy)): links route
+    /// through [`Relays::homes`](crate::relays::Relays::homes), and `bind`
+    /// binds one endpoint per [`RelayHome`] (called with each home's index
+    /// and the home, the primary first; its future may not borrow the
+    /// home) as that home's backend.
+    ///
+    /// # Errors
+    ///
+    /// The first error `bind` returns; endpoints already bound are dropped.
+    pub async fn bind_relays<E, Error, F>(
+        self,
+        relays: impl Into<crate::relays::Relays>,
+        mut bind: impl FnMut(usize, &RelayHome) -> F,
+    ) -> Result<Self, Error>
+    where
+        E: Endpoint,
+        F: Future<Output = Result<E, Error>>,
+    {
+        let relays = relays.into();
+        let relay_homes = relays.relay_homes();
+        self.bind_homes(relays.homes(), |index, _| bind(index, &relay_homes[index]))
+            .await
+    }
+
+    /// Be homed as `relays` says ([`Self::bind_relays`]), binding an iroh
+    /// endpoint per home with this node's key: on the home's relays, with
+    /// its address lookup ([`RelayHome::iroh_config`]), on iroh's default
+    /// sockets.
+    ///
+    /// ```no_run
+    /// # async fn run(secret: switchy_p2p::SecretKey) -> std::io::Result<()> {
+    /// use switchy_connect::node::Node;
+    /// use switchy_connect::relays::{RelayPolicy, Relays};
+    ///
+    /// let node = Node::builder(secret)
+    ///     .protocol(b"chat/1")
+    ///     .relays(Relays::new(RelayPolicy::Auto).own(["https://relay.example"]))
+    ///     .await?
+    ///     .build();
+    /// # drop(node);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// * The first endpoint that cannot be bound (a relay URL iroh does not
+    ///   accept, say)
+    #[cfg(feature = "iroh")]
+    pub async fn relays(self, relays: impl Into<crate::relays::Relays>) -> std::io::Result<Self> {
+        use switchy_p2p::iroh::IrohEndpoint;
+
+        let secret = self.secret.clone();
+        self.bind_relays(relays, |_, home| {
+            let config = home.iroh_config(switchy_p2p::EndpointConfig::new(secret.clone()));
             async move { IrohEndpoint::bind(&config).await }
         })
         .await
