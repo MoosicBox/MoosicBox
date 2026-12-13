@@ -432,6 +432,24 @@ async fn check_fails_a_configuration_as_bind_would() {
 }
 
 #[test]
+fn address_lookup_follows_the_relays_unless_set() {
+    let config = test_utils::local_config(Vec::new());
+    let urls = vec!["https://relay.example./".to_owned()];
+    for (relay, implied) in [
+        (RelayMode::Default, true),
+        (RelayMode::Fallback { urls: urls.clone() }, true),
+        (RelayMode::Custom { urls }, false),
+        (RelayMode::Disabled, false),
+    ] {
+        let config = config.clone().with_relay(relay);
+        assert_eq!(config.looks_up(), implied);
+        assert!(config.clone().with_lookup(true).looks_up());
+        assert!(!config.clone().with_lookup(false).looks_up());
+        config.with_lookup(!implied).check().unwrap();
+    }
+}
+
+#[test]
 fn keys_convert_to_and_from_irohs() {
     let secret = SecretKey::from_bytes(&[3; 32]);
     let id = secret.public();

@@ -111,7 +111,8 @@ use crate::route::{RelayStatus, RouteInfo};
 /// fallback relays join ([`RelayMode::Fallback`]), by default.
 pub const DEFAULT_FALLBACK_AFTER: Duration = Duration::from_secs(30);
 
-/// Which relays an endpoint may use.
+/// Which relays an endpoint may use. Each mode implies whether the endpoint
+/// uses iroh's address lookup too, unless [`IrohConfig::lookup`] says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RelayMode {
     /// iroh's default relays and address lookup.
@@ -150,6 +151,11 @@ pub struct IrohConfig {
     /// With [`RelayMode::Fallback`], how long the endpoint may go without a
     /// connected home relay before the fallback relays join.
     pub fallback_after: Duration,
+    /// Whether it publishes its address and looks peers up by id through
+    /// iroh's address lookup (n0's); `None` as its relay mode says:
+    /// with [`RelayMode::Default`] and [`RelayMode::Fallback`], not
+    /// otherwise ([`Self::looks_up`]).
+    pub lookup: Option<bool>,
 }
 
 impl IrohConfig {
@@ -162,7 +168,27 @@ impl IrohConfig {
             bind_addr: None,
             external_addrs: Vec::new(),
             fallback_after: DEFAULT_FALLBACK_AFTER,
+            lookup: None,
         }
+    }
+
+    /// This configuration publishing and looking up addresses through
+    /// iroh's address lookup, or not, whatever its relays.
+    #[must_use]
+    pub const fn with_lookup(mut self, lookup: bool) -> Self {
+        self.lookup = Some(lookup);
+        self
+    }
+
+    /// Whether the endpoint publishes its address and looks peers up by id:
+    /// [`Self::lookup`] when set, else whether its relays are iroh's
+    /// default ones.
+    #[must_use]
+    pub fn looks_up(&self) -> bool {
+        self.lookup.unwrap_or(matches!(
+            self.relay,
+            RelayMode::Default | RelayMode::Fallback { .. }
+        ))
     }
 
     /// This configuration with `relay`.
@@ -222,15 +248,14 @@ impl IrohConfig {
                 convert::relay_urls(urls)?;
                 builder
             }
-            RelayMode::Disabled => builder.clear_address_lookup().clear_relay_transports(),
-            RelayMode::Custom { urls } => {
-                builder
-                    .clear_address_lookup()
-                    .relay_mode(::iroh::RelayMode::Custom(::iroh::RelayMap::from_iter(
-                        convert::relay_urls(urls)?,
-                    )))
-            }
+            RelayMode::Disabled => builder.clear_relay_transports(),
+            RelayMode::Custom { urls } => builder.relay_mode(::iroh::RelayMode::Custom(
+                ::iroh::RelayMap::from_iter(convert::relay_urls(urls)?),
+            )),
         };
+        if !self.looks_up() {
+            builder = builder.clear_address_lookup();
+        }
         if let Some(addr) = self.bind_addr {
             builder = builder
                 .clear_ip_transports()
@@ -352,10 +377,7 @@ impl IrohEndpoint {
             shared: Arc::new(Shared {
                 id,
                 relays: config.relay != RelayMode::Disabled,
-                lookup: matches!(
-                    config.relay,
-                    RelayMode::Default | RelayMode::Fallback { .. }
-                ),
+                lookup: config.looks_up(),
                 relay_mode: match config.relay {
                     RelayMode::Default => "default",
                     RelayMode::Disabled => "disabled",
