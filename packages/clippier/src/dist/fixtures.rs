@@ -112,3 +112,16 @@ pub fn stage_all(release: &Release, dist: &DistDir) {
         stage(release, &target, &build, &dist.stage(&target)).unwrap();
     }
 }
+
+/// A release of `tool` with every target staged and archived, and
+/// `SHA256SUMS` written, as the manifest renderers expect.
+pub fn archived(root: &Path) -> (Release, DistDir) {
+    let release = release(root);
+    let dist = DistDir::new(root.join("dist"));
+    stage_all(&release, &dist);
+    for target in release.targets() {
+        crate::dist::archive::write_archive(&dist.stage(&target), &dist.artifacts()).unwrap();
+    }
+    crate::dist::archive::write_checksums(&dist.artifacts()).unwrap();
+    (release, dist)
+}
