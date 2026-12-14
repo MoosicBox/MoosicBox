@@ -283,7 +283,7 @@ pub struct LinuxPackageConfig {
 }
 
 /// How a [`ProductKind::Service`] runs.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ServiceConfig {
     /// The executable the service runs; defaults to the first bin.
