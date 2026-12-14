@@ -1805,6 +1805,12 @@ enum Commands {
         #[arg(short, long, value_enum, default_value_t=OutputType::Json)]
         output: OutputType,
     },
+    /// Build, package and publish executables through distribution channels
+    #[cfg(feature = "dist")]
+    Dist {
+        #[command(subcommand)]
+        command: clippier::dist::cli::DistCommand,
+    },
     /// Prepare and publish stateless Cargo releases
     #[cfg(feature = "release")]
     Release {
@@ -2464,6 +2470,11 @@ async fn run() -> Result<(), BoxError> {
                 output,
             )
             .await?
+        }
+        #[cfg(feature = "dist")]
+        Commands::Dist { command } => {
+            clippier::dist::cli::run(command)?;
+            return Ok(());
         }
         #[cfg(feature = "release")]
         Commands::Release { command } => match command {

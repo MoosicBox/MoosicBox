@@ -98,6 +98,7 @@ toml_edit = { workspace = true, optional = true, features = [
     "parse",
 ] }
 which = { workspace = true, optional = true, features = ["real-sys"] }
+zip = { workspace = true, optional = true, features = ["deflate-flate2"] }
 
 git2 = { workspace = true, optional = true }
 mlua = { workspace = true, optional = true, features = ["lua54", "serialize"] }
@@ -117,6 +118,7 @@ test-log     = { workspace = true }
 default = [
     "cargo-workspace",
     "check",
+    "dist",
     "format",
     "git-diff",
     "machete-verify",
@@ -189,6 +191,17 @@ upgrade = [
     "switchy_async/time",
 ]
 versioning = ["dep:cargo_metadata", "dep:toml_edit"]
+# Binary distribution: build, stage, package and publish executables
+# (archives, deb/rpm/apk, npm, Homebrew, Scoop, winget, AUR, Nix, OCI).
+dist = [
+    "dep:cargo_metadata",
+    "dep:flate2",
+    "dep:semver",
+    "dep:sha2",
+    "dep:tar",
+    "dep:tempfile",
+    "dep:zip",
+]
 
 _tools = ["dep:ignore", "dep:rayon", "dep:toml_edit", "dep:which"]
 _transforms = []

@@ -40,6 +40,8 @@
 //!
 //! # Optional Features
 //!
+//! * `dist` (default) - Binary distribution (`clippier dist`): build, stage, package and
+//!   publish executables as archives, deb/rpm/apk, npm, Homebrew, Scoop, winget, AUR, Nix and OCI
 //! * `git-diff` (default) - Enhanced change analysis using git diff to detect external dependency changes
 //! * `test-utils` - Utilities for testing (automatically enabled when running tests)
 //! * `fail-on-warnings` - Fail build on compiler warnings
@@ -90,6 +92,12 @@ pub mod upgrade;
 /// Stateless Cargo release preparation support.
 #[cfg(feature = "release")]
 pub mod release;
+
+/// Binary distribution: build, stage, package and publish executables
+/// through archives, Linux packages, npm, Homebrew, Scoop, winget, AUR, Nix
+/// and OCI images.
+#[cfg(feature = "dist")]
+pub mod dist;
 
 /// Tool detection and execution infrastructure for linting and formatting.
 ///
