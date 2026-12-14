@@ -470,6 +470,36 @@ impl Refusal {
     }
 }
 
+/// `text` with control and bidirectional-formatting characters escaped
+/// (`escape_debug`), the rest as it is: text a peer chose (a refusal's
+/// reason) can't drive the terminal it is printed to, and honest text reads
+/// the same.
+pub(crate) struct Printable<'a>(pub(crate) &'a str);
+
+impl fmt::Display for Printable<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write as _;
+        for character in self.0.chars() {
+            if unprintable(character) {
+                write!(formatter, "{}", character.escape_debug())?;
+            } else {
+                formatter.write_char(character)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `character` is a control or bidirectional-formatting character.
+pub(crate) const fn unprintable(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// The refusal's text escapes control characters in the peer's reason.
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -478,13 +508,19 @@ impl fmt::Display for Refusal {
             Self::Unavailable(reason) if reason.is_empty() => {
                 f.write_str("the target is unavailable")
             }
-            Self::Unavailable(reason) => write!(f, "the target is unavailable: {reason}"),
+            Self::Unavailable(reason) => {
+                write!(f, "the target is unavailable: {}", Printable(reason))
+            }
             Self::Busy => f.write_str("the host is forwarding too many streams; try again"),
             Self::Other { code, reason } if reason.is_empty() => {
                 write!(f, "the host refused the target (code {code})")
             }
             Self::Other { code, reason } => {
-                write!(f, "the host refused the target (code {code}): {reason}")
+                write!(
+                    f,
+                    "the host refused the target (code {code}): {}",
+                    Printable(reason)
+                )
             }
         }
     }

@@ -2,16 +2,40 @@
 
 use std::fmt;
 
+/// `text` with control and bidirectional-formatting characters escaped
+/// (`escape_debug`), the rest as it is: text a peer chose (a close reason)
+/// can't drive the terminal it is printed to, and honest text reads the
+/// same.
+pub(crate) struct Printable<'a>(pub(crate) &'a str);
+
+impl fmt::Display for Printable<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write as _;
+        for character in self.0.chars() {
+            if character.is_control()
+                || matches!(character, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                write!(formatter, "{}", character.escape_debug())?;
+            } else {
+                formatter.write_char(character)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The close code a peer uses when it accepts none of the protocols offered.
 pub const NO_APPLICATION_PROTOCOL: u64 = 0x100 | 0x78;
 
 /// Why a connection closed.
+///
+/// Its text escapes control characters in what the peer sent (its reason).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum CloseReason {
     /// The peer's application closed it.
-    #[error("closed by peer: {code} ({})", String::from_utf8_lossy(reason))]
+    #[error("closed by peer: {code} ({})", Printable(&String::from_utf8_lossy(reason)))]
     ApplicationClosed {
         /// The application's code.
         code: u64,
@@ -19,7 +43,7 @@ pub enum CloseReason {
         reason: Vec<u8>,
     },
     /// The peer's transport aborted it.
-    #[error("aborted by peer: {code:#x} ({})", String::from_utf8_lossy(reason))]
+    #[error("aborted by peer: {code:#x} ({})", Printable(&String::from_utf8_lossy(reason)))]
     ConnectionClosed {
         /// The transport's code.
         code: u64,
@@ -27,7 +51,7 @@ pub enum CloseReason {
         reason: Vec<u8>,
     },
     /// This side's transport failed.
-    #[error("transport error {code:#x}: {reason}")]
+    #[error("transport error {code:#x}: {}", Printable(reason))]
     TransportError {
         /// The transport's code.
         code: u64,
@@ -47,7 +71,7 @@ pub enum CloseReason {
     #[error("peer doesn't implement any supported version")]
     VersionMismatch,
     /// Anything else.
-    #[error("{message}")]
+    #[error("{}", Printable(message))]
     Other {
         /// What happened.
         message: String,
@@ -129,7 +153,7 @@ impl ConnectError {
 
 impl fmt::Display for ConnectError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
+        Printable(&self.message).fmt(formatter)
     }
 }
 
@@ -267,5 +291,26 @@ mod tests {
             assert_eq!(StreamError::of(&io_error), Some(&error));
         }
         assert_eq!(StreamError::of(&io::Error::other("other")), None);
+    }
+
+    #[test]
+    fn peer_text_is_printed_escaped() {
+        let closed = CloseReason::ApplicationClosed {
+            code: 7,
+            reason: b"it's \x1b]52;c;evil\x07 \xe2\x80\xae done".to_vec(),
+        };
+        assert_eq!(
+            closed.to_string(),
+            "closed by peer: 7 (it's \\u{1b}]52;c;evil\\u{7} \\u{202e} done)"
+        );
+        assert_eq!(
+            CloseReason::ApplicationClosed {
+                code: 0,
+                reason: b"done".to_vec()
+            }
+            .to_string(),
+            "closed by peer: 0 (done)"
+        );
+        assert_eq!(ConnectError::dial("no\nroute").to_string(), "no\\nroute");
     }
 }

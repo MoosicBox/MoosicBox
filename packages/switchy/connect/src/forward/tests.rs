@@ -127,6 +127,11 @@ fn refusals_read_as_text() {
         Refusal::other(18, "tea").unwrap().to_string(),
         "the host refused the target (code 18): tea"
     );
+    // A peer's reason can't write escapes to a terminal.
+    assert_eq!(
+        Refusal::Unavailable("it's \u{1b}]52;c;x\u{7}\u{202e}".to_owned()).to_string(),
+        "the target is unavailable: it's \\u{1b}]52;c;x\\u{7}\\u{202e}"
+    );
 }
 
 #[test]
