@@ -17,7 +17,8 @@ use switchy_p2p::iroh::IrohEndpoint;
 use switchy_p2p::iroh::test_utils::{local_addr, local_config};
 use switchy_p2p::{EndpointConfig, PeerAddr, SecretKey};
 use switchy_share_relay::front::{
-    DefaultSite, Page, PageText, Screened, Site, Upstream, Visit, load_tls,
+    BUSY_REASON, DefaultSite, FrontLimits, Page, PageText, Screened, Site, Upstream, Visit,
+    load_tls,
 };
 use switchy_share_relay::server::{Running, Server};
 use switchy_share_relay::{PublicBase, ShareRelay};
@@ -72,6 +73,19 @@ impl Resolver for Live {
     }
 }
 
+/// An app that accepts connections and never answers or closes them.
+async fn silent_app() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    address
+}
+
 struct Host {
     publisher: Arc<Publisher>,
     live: Arc<Live>,
@@ -87,6 +101,16 @@ impl Host {
         secret: SecretKey,
         body: &'static str,
     ) -> Self {
+        Self::connect_to(relay, config, secret, app(body).await).await
+    }
+
+    /// [`Self::connect`], visitors reaching the app at `app`.
+    async fn connect_to(
+        relay: &PeerAddr,
+        config: &PublishConfig,
+        secret: SecretKey,
+        app: SocketAddr,
+    ) -> Self {
         let endpoint = IrohEndpoint::bind(&switchy_p2p::iroh::IrohConfig {
             base: EndpointConfig::new(secret),
             ..local_config(Vec::new())
@@ -100,7 +124,7 @@ impl Host {
         );
         let live = Arc::new(Live {
             slugs: Mutex::default(),
-            app: app(body).await,
+            app,
         });
         let forwarding = Forwarding::shared(
             Arc::clone(&live) as Arc<dyn Resolver>,
@@ -134,6 +158,15 @@ async fn relay(
     config: &PublishConfig,
     site: Arc<dyn Site>,
 ) -> (Running<IrohEndpoint>, PeerAddr, PublicBase) {
+    relay_with(config, site, FrontLimits::new()).await
+}
+
+/// [`relay`], its front bounded by `limits`.
+async fn relay_with(
+    config: &PublishConfig,
+    site: Arc<dyn Site>,
+    limits: FrontLimits,
+) -> (Running<IrohEndpoint>, PeerAddr, PublicBase) {
     let endpoint = IrohEndpoint::bind(&local_config(vec![config.protocol.clone()]))
         .await
         .unwrap();
@@ -142,7 +175,10 @@ async fn relay(
     let links =
         PublicBase::new("http", "share.localhost").with_port(listener.local_addr().unwrap().port());
     let relay = ShareRelay::new(links.clone(), config.clone());
-    let running = Server::new(relay, site).start(endpoint, listener).unwrap();
+    let running = Server::new(relay, site)
+        .with_limits(limits)
+        .start(endpoint, listener)
+        .unwrap();
     (running, address, links)
 }
 
@@ -482,4 +518,70 @@ async fn one_port_serves_https_and_http() {
     assert!(get(front, &name, "").await.ends_with("over tls"));
     running.stop().await;
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Read what `stream` sends until it closes, within [`WAIT`].
+async fn rest(stream: &mut tokio::net::TcpStream) -> String {
+    let mut rest = Vec::new();
+    tokio::time::timeout(WAIT, stream.read_to_end(&mut rest))
+        .await
+        .expect("the relay closed the connection")
+        .unwrap();
+    String::from_utf8(rest).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_crowded_and_idle_visitors_are_bounded() {
+    let config = PublishConfig::new();
+    let limits = FrontLimits::new()
+        .with_head_timeout(Duration::from_millis(400))
+        .with_max_pending(2)
+        .with_max_per_slug(1)
+        .with_idle_timeout(Some(Duration::from_millis(400)));
+    let (running, address, links) =
+        relay_with(&config, Arc::new(DefaultSite::default()), limits).await;
+    let front = running.http_addr();
+
+    // A visitor that never finishes its head is closed, unanswered.
+    let mut silent = tokio::net::TcpStream::connect(front).await.unwrap();
+    let mut partial = tokio::net::TcpStream::connect(front).await.unwrap();
+    partial.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+    // With both waiting, a third has no room: answered 503 at once.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let crowded = get(front, "share.localhost", "").await;
+    assert!(
+        crowded.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "{crowded}"
+    );
+    assert_eq!(rest(&mut silent).await, "");
+    assert_eq!(rest(&mut partial).await, "");
+    // Room again once they are gone.
+    assert!(
+        get(front, "share.localhost", "")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+
+    // One connection relayed to a slug at a time; an idle one is closed.
+    let host = Host::connect_to(&address, &config, SecretKey::generate(), silent_app().await).await;
+    let published = host.share("api", 1).await;
+    let name = links.host_name(&published.slug);
+    let mut first = tokio::net::TcpStream::connect(front).await.unwrap();
+    first
+        .write_all(format!("GET / HTTP/1.1\r\nHost: {name}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    // Let the relay open the first visit's stream.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let busy = get(front, &name, "").await;
+    assert!(busy.starts_with("HTTP/1.1 502"), "{busy}");
+    assert!(busy.contains(BUSY_REASON), "{busy}");
+    assert_eq!(rest(&mut first).await, "");
+    let mut again = tokio::net::TcpStream::connect(front).await.unwrap();
+    again
+        .write_all(format!("GET / HTTP/1.1\r\nHost: {name}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(rest(&mut again).await, "");
+    running.stop().await;
 }

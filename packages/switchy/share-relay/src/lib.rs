@@ -21,7 +21,8 @@
 //!   streams by slug ([`ShareRelay::open`]).
 //! * With the `front` feature, `front::Front` is the public HTTP(S)
 //!   front: visitors' connections routed by host name, one port serving
-//!   HTTP and HTTPS. What is the application's goes through its
+//!   HTTP and HTTPS, within `front::FrontLimits`. What is the
+//!   application's goes through its
 //!   `front::Site`: screening requests (a notice before a link's first
 //!   page, say), wrapping responses (scoping cookies), and the text of its
 //!   pages.

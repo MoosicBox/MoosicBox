@@ -75,6 +75,13 @@ cargo run -p switchy_share_relay --example share --features server
     unreachable, bad-request and too-large pages.
   `front::DefaultSite` routes everything, with plain pages and an abuse
   contact.
+
+  `front::FrontLimits` (`Front::with_limits`, `Server::with_limits`)
+  bounds visitors: 15 s for a connection's first byte, TLS handshake and
+  request head together; 3,500 connections waiting for that at once (one
+  more is answered `503`); 192 connections relayed to one slug at once;
+  and a relayed connection closed after 10 minutes with no bytes either
+  way.
 - **`server::Server`** (the `server` feature): a whole relay over any
   endpoint and any listener (`switchy_connect::forward::tunnel::Listener`),
   with a blocklist file read again on an interval, every task run by the

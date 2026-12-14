@@ -25,17 +25,35 @@
 //!
 //! The front owns no sockets or tasks and speaks `switchy_async`'s I/O
 //! traits: the embedder accepts connections (or the `server` feature's `Server` does) and
-//! bounds each [`Front::serve`] as it likes. With a TLS configuration, one
+//! hands each to [`Front::serve`]. With a TLS configuration, one
 //! port serves HTTPS and plain HTTP both: a TLS handshake's first byte
 //! (`0x16`) starts no HTTP request.
+//!
+//! # Limits
+//!
+//! A connection that has not yet been routed to a slug is cheap to open and
+//! costly to keep, so the front bounds it ([`FrontLimits`]):
+//!
+//! * its first byte, TLS handshake and request head must all arrive within
+//!   [`FrontLimits::head_timeout`] together, or the connection is closed;
+//! * at most [`FrontLimits::max_pending`] connections wait for that at once;
+//!   one more is answered `503` ([`Page::Overloaded`]) and closed at once;
+//! * at most [`FrontLimits::max_per_slug`] connections are relayed to one
+//!   slug at once; one more is answered as unavailable ([`BUSY_REASON`]);
+//! * a relayed connection with no bytes either way for
+//!   [`FrontLimits::idle_timeout`] is closed.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use switchy_async::time::Instant;
 use switchy_connect::forward::Refusal;
 use switchy_rustls::rustls;
 
@@ -48,6 +66,89 @@ pub const MAX_HEAD: usize = 32 * 1024;
 
 /// The first byte of a TLS handshake record.
 const HANDSHAKE: u8 = 0x16;
+
+/// [`FrontLimits::head_timeout`] by default.
+pub const DEFAULT_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// [`FrontLimits::max_pending`] by default.
+pub const DEFAULT_MAX_PENDING: usize = 3500;
+
+/// [`FrontLimits::max_per_slug`] by default.
+pub const DEFAULT_MAX_PER_SLUG: usize = 192;
+
+/// [`FrontLimits::idle_timeout`] by default.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// How long the front spends answering a connection it has no room for.
+const OVERLOADED_WRITE: Duration = Duration::from_secs(2);
+
+/// How a front bounds visitors' connections (see the [module
+/// documentation](self#limits)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrontLimits {
+    /// How long a connection has, from when the front starts serving it,
+    /// for its first byte, its TLS handshake (when it is HTTPS) and its
+    /// request head, together.
+    pub head_timeout: Duration,
+    /// Connections at most waiting for their request head (or for their
+    /// slug's host to answer) at once, across the front and its clones.
+    pub max_pending: usize,
+    /// Connections at most relayed to one slug at once.
+    pub max_per_slug: usize,
+    /// Close a relayed connection after this long with no bytes either
+    /// way; `None` never does.
+    pub idle_timeout: Option<Duration>,
+}
+
+impl Default for FrontLimits {
+    fn default() -> Self {
+        Self {
+            head_timeout: DEFAULT_HEAD_TIMEOUT,
+            max_pending: DEFAULT_MAX_PENDING,
+            max_per_slug: DEFAULT_MAX_PER_SLUG,
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+        }
+    }
+}
+
+impl FrontLimits {
+    /// The defaults: [`DEFAULT_HEAD_TIMEOUT`], [`DEFAULT_MAX_PENDING`],
+    /// [`DEFAULT_MAX_PER_SLUG`] and [`DEFAULT_IDLE_TIMEOUT`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Request heads (with the first byte and TLS) within `timeout`.
+    #[must_use]
+    pub const fn with_head_timeout(mut self, timeout: Duration) -> Self {
+        self.head_timeout = timeout;
+        self
+    }
+
+    /// At most `max` connections waiting to be routed at once.
+    #[must_use]
+    pub const fn with_max_pending(mut self, max: usize) -> Self {
+        self.max_pending = max;
+        self
+    }
+
+    /// At most `max` connections relayed to one slug at once.
+    #[must_use]
+    pub const fn with_max_per_slug(mut self, max: usize) -> Self {
+        self.max_per_slug = max;
+        self
+    }
+
+    /// Relayed connections closed after `timeout` without bytes (`None`:
+    /// never).
+    #[must_use]
+    pub const fn with_idle_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.idle_timeout = timeout;
+        self
+    }
+}
 
 /// The reason a slug whose host answers with datagrams (a UDP target) is
 /// unreachable from a browser.
@@ -113,6 +214,9 @@ pub enum Page<'a> {
     BadRequest,
     /// The request head is longer than [`MAX_HEAD`] (431).
     TooLarge,
+    /// The front has no room for another connection now
+    /// ([`FrontLimits::max_pending`]) (503).
+    Overloaded,
 }
 
 impl Page<'_> {
@@ -126,6 +230,7 @@ impl Page<'_> {
             Self::Unavailable { .. } => 502,
             Self::BadRequest => 400,
             Self::TooLarge => 431,
+            Self::Overloaded => 503,
         }
     }
 }
@@ -245,6 +350,9 @@ pub fn default_page(page: &Page<'_>, contact: Option<&str>) -> PageText {
         Page::TooLarge => {
             PageText::new("Request too large", "<p>The request head is too large.</p>")
         }
+        Page::Overloaded => {
+            PageText::new("Busy", "<p>The relay is busy; try again in a moment.</p>")
+        }
     }
 }
 
@@ -258,6 +366,7 @@ pub fn render_page(status: u16, title: &str, body: &str) -> Vec<u8> {
         403 => "Forbidden",
         404 => "Not Found",
         431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Bad Gateway",
     };
     let page = format!(
@@ -298,6 +407,9 @@ pub struct Front {
     relay: Arc<ShareRelay>,
     site: Arc<dyn Site>,
     tls: Option<Arc<rustls::ServerConfig>>,
+    limits: FrontLimits,
+    pending: Arc<AtomicUsize>,
+    per_slug: Arc<Mutex<BTreeMap<String, usize>>>,
 }
 
 impl std::fmt::Debug for Front {
@@ -306,6 +418,7 @@ impl std::fmt::Debug for Front {
             .debug_struct("Front")
             .field("relay", &self.relay)
             .field("tls", &self.tls.is_some())
+            .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
 }
@@ -318,7 +431,24 @@ impl Front {
             relay,
             site,
             tls: None,
+            limits: FrontLimits::default(),
+            pending: Arc::default(),
+            per_slug: Arc::default(),
         }
+    }
+
+    /// Bound visitors' connections with `limits` instead of
+    /// [`FrontLimits::default`].
+    #[must_use]
+    pub const fn with_limits(mut self, limits: FrontLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// How it bounds visitors' connections.
+    #[must_use]
+    pub const fn limits(&self) -> &FrontLimits {
+        &self.limits
     }
 
     /// Serve HTTPS with `config` too (a certificate for `*.<domain>`).
@@ -341,8 +471,8 @@ impl Front {
     /// Serve one visitor's connection: HTTPS when it starts a TLS
     /// handshake and the front has a TLS configuration, else HTTP.
     ///
-    /// Returns when either side closes. The caller bounds how long a
-    /// visitor may take to send its request head.
+    /// Returns when either side closes, or when a limit ends the
+    /// connection ([`FrontLimits`]).
     ///
     /// # Errors
     ///
@@ -351,29 +481,55 @@ impl Front {
     ///   certificate, say)
     /// * The request head can't be read (more than [`MAX_HEAD`] bytes, or
     ///   not HTTP), after answering it when possible
+    /// * [`io::ErrorKind::TimedOut`]: the request head did not arrive
+    ///   within [`FrontLimits::head_timeout`], or the relayed connection
+    ///   was idle for [`FrontLimits::idle_timeout`]
+    /// * The front had no room for the connection
+    ///   ([`FrontLimits::max_pending`]), after answering it
     pub async fn serve<C: Stream>(&self, mut client: C) -> io::Result<()> {
+        let Some(pending) = Pending::enter(&self.pending, self.limits.max_pending) else {
+            return Err(self.overloaded(&mut client).await);
+        };
+        let deadline = Instant::now() + self.limits.head_timeout;
         let mut first = [0; 1];
-        if client.read(&mut first).await? == 0 {
+        if within(deadline, client.read(&mut first)).await?? == 0 {
             return Ok(());
         }
         let client = Prefixed::new(first.to_vec(), client);
         match &self.tls {
             Some(config) if first[0] == HANDSHAKE => {
-                let stream = switchy_rustls::accept(Arc::clone(config), client).await?;
-                self.serve_http(stream).await
+                let accepted = switchy_rustls::accept(Arc::clone(config), client);
+                let stream = within(deadline, accepted).await??;
+                self.route(stream, deadline, pending).await
             }
-            _ => self.serve_http(client).await,
+            _ => self.route(client, deadline, pending).await,
         }
     }
 
     /// Serve one visitor's connection as plain HTTP (one already
-    /// decrypted, say).
+    /// decrypted, say), its request head within
+    /// [`FrontLimits::head_timeout`] from now.
     ///
     /// # Errors
     ///
     /// * See [`Self::serve`]
     pub async fn serve_http<C: Stream>(&self, mut client: C) -> io::Result<()> {
-        let Some(head) = self.read_head(&mut client).await? else {
+        let Some(pending) = Pending::enter(&self.pending, self.limits.max_pending) else {
+            return Err(self.overloaded(&mut client).await);
+        };
+        let deadline = Instant::now() + self.limits.head_timeout;
+        self.route(client, deadline, pending).await
+    }
+
+    /// Read the request head by `deadline`, route it to its slug, and relay
+    /// (`pending` held until the slug's host answers).
+    async fn route<C: Stream>(
+        &self,
+        mut client: C,
+        deadline: Instant,
+        pending: Pending,
+    ) -> io::Result<()> {
+        let Some(head) = within(deadline, self.read_head(&mut client)).await?? else {
             return Ok(());
         };
         let Ok(host) = host_of(&head) else {
@@ -409,12 +565,22 @@ impl Front {
                 reason,
             })
         };
-        let refused = match self.relay.open(&slug).await {
+        let Some(in_flight) = SlugGuard::enter(&self.per_slug, &slug, self.limits.max_per_slug)
+        else {
+            drop(pending);
+            client.write_all(&unavailable(BUSY_REASON)).await?;
+            return client.shutdown().await;
+        };
+        let opened = self.relay.open(&slug).await;
+        drop(pending);
+        let refused = match opened {
             Ok(forwarded) if forwarded.datagrams => unavailable(DATAGRAMS_REASON),
             Ok(forwarded) => {
                 let mut upstream = self.site.wrap(&visit, Box::new(forwarded.stream));
                 upstream.write_all(&head).await?;
-                return relay(client, upstream).await;
+                let relayed = relay(client, upstream, self.limits.idle_timeout).await;
+                drop(in_flight);
+                return relayed;
             }
             Err(Refusal::NotFound) => self.response(&Page::NotFound { host: &host }),
             Err(Refusal::Forbidden) => self.response(&Page::Forbidden { host: &host }),
@@ -422,8 +588,30 @@ impl Front {
             Err(Refusal::Unavailable(reason)) => unavailable(&reason),
             Err(refusal) => unavailable(&refusal.to_string()),
         };
+        drop(in_flight);
         client.write_all(&refused).await?;
         client.shutdown().await
+    }
+
+    /// Answer a connection the front has no room for (503) and close it,
+    /// reading what the visitor sent meanwhile (so the answer isn't lost to
+    /// a reset), all within [`OVERLOADED_WRITE`].
+    async fn overloaded<C: Stream>(&self, client: &mut C) -> io::Error {
+        let answered = async {
+            self.answer(client, &Page::Overloaded).await?;
+            let mut sink = [0; 4096];
+            let mut drained = 0;
+            while drained < MAX_HEAD {
+                let read = client.read(&mut sink).await?;
+                if read == 0 {
+                    break;
+                }
+                drained += read;
+            }
+            io::Result::Ok(())
+        };
+        let _ = switchy_async::time::timeout(OVERLOADED_WRITE, answered).await;
+        io::Error::other("too many connections waiting to be routed")
     }
 
     fn response(&self, page: &Page<'_>) -> Vec<u8> {
@@ -468,9 +656,153 @@ impl Front {
     }
 }
 
+/// `future`, unless `deadline` passes first ([`io::ErrorKind::TimedOut`]).
+async fn within<F: Future>(deadline: Instant, future: F) -> io::Result<F::Output> {
+    switchy_async::time::timeout_at(deadline, future)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the request head took too long"))
+}
+
+/// A connection counted against [`FrontLimits::max_pending`] until dropped.
+struct Pending(Arc<AtomicUsize>);
+
+impl Pending {
+    /// Count one more in `count`, unless `max` already are.
+    fn enter(count: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+                (now < max).then_some(now + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(count)))
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A connection counted against [`FrontLimits::max_per_slug`] until
+/// dropped.
+struct SlugGuard {
+    counts: Arc<Mutex<BTreeMap<String, usize>>>,
+    slug: String,
+}
+
+impl SlugGuard {
+    /// Count one more for `slug` in `counts`, unless `max` already are.
+    fn enter(counts: &Arc<Mutex<BTreeMap<String, usize>>>, slug: &str, max: usize) -> Option<Self> {
+        let mut locked = counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = locked.entry(slug.to_owned()).or_default();
+        if *count >= max {
+            if *count == 0 {
+                locked.remove(slug);
+            }
+            return None;
+        }
+        *count += 1;
+        drop(locked);
+        Some(Self {
+            counts: Arc::clone(counts),
+            slug: slug.to_owned(),
+        })
+    }
+}
+
+impl Drop for SlugGuard {
+    fn drop(&mut self) {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.slug) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.slug);
+            }
+        }
+    }
+}
+
+/// A stream counting the bytes read from it into a shared tally, so a
+/// relay can tell when neither side has sent anything for a while.
+struct Counted<S> {
+    inner: S,
+    tally: Arc<AtomicU64>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut this.inner).poll_read(cx, buf);
+        let read = buf.filled().len() - before;
+        if read > 0 {
+            this.tally.fetch_add(read as u64, Ordering::Relaxed);
+        }
+        polled
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
 /// Copy bytes both ways until both directions end, finishing each side's
-/// writing when its input ends (a half-close carries over).
-async fn relay<A: Stream, B: Stream>(a: A, b: B) -> io::Result<()> {
+/// writing when its input ends (a half-close carries over), or until
+/// neither side has sent a byte for `idle` ([`io::ErrorKind::TimedOut`]).
+async fn relay<A: Stream, B: Stream>(a: A, b: B, idle: Option<Duration>) -> io::Result<()> {
+    let Some(idle) = idle else {
+        return copy_both(a, b).await;
+    };
+    let tally = Arc::new(AtomicU64::new(0));
+    let a = Counted {
+        inner: a,
+        tally: Arc::clone(&tally),
+    };
+    let b = Counted {
+        inner: b,
+        tally: Arc::clone(&tally),
+    };
+    let watched = async {
+        let mut seen = tally.load(Ordering::Relaxed);
+        loop {
+            switchy_async::time::sleep(idle).await;
+            let now = tally.load(Ordering::Relaxed);
+            if now == seen {
+                return;
+            }
+            seen = now;
+        }
+    };
+    switchy_async::select! {
+        copied = copy_both(a, b) => copied,
+        () = watched => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the relayed connection was idle too long",
+        )),
+    }
+}
+
+/// Copy bytes both ways until both directions end.
+async fn copy_both<A: Stream, B: Stream>(a: A, b: B) -> io::Result<()> {
     let (mut a_read, mut a_write) = switchy_async::io::split(a);
     let (mut b_read, mut b_write) = switchy_async::io::split(b);
     let forward = async {
@@ -663,6 +995,7 @@ mod tests {
             ),
             (Page::BadRequest, 400),
             (Page::TooLarge, 431),
+            (Page::Overloaded, 503),
         ] {
             assert_eq!(page.status(), status);
         }

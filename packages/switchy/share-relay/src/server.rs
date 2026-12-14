@@ -14,7 +14,7 @@ use switchy_connect::node::{Spawner, Task};
 use switchy_p2p::Endpoint;
 use switchy_rustls::rustls;
 
-use crate::front::{Front, Site};
+use crate::front::{Front, FrontLimits, Site};
 use crate::relay::{ShareRelay, accept_hosts, default_spawner};
 
 /// How often a blocklist file is read again by default.
@@ -58,6 +58,14 @@ impl Server {
     #[must_use]
     pub fn with_tls(mut self, config: Arc<rustls::ServerConfig>) -> Self {
         self.front = self.front.with_tls(config);
+        self
+    }
+
+    /// Bound visitors' connections with `limits` instead of
+    /// [`FrontLimits::default`] (see [`Front::with_limits`]).
+    #[must_use]
+    pub fn with_limits(mut self, limits: FrontLimits) -> Self {
+        self.front = self.front.with_limits(limits);
         self
     }
 
