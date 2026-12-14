@@ -38,7 +38,8 @@ pub struct NpmPackage {
 }
 
 /// Reads the npm packages of `release` from the npm directory, in publish
-/// order: platform packages sorted by name, then the main package.
+/// order: platform packages sorted by name, then the main package and its
+/// aliases.
 ///
 /// # Errors
 ///
@@ -63,7 +64,7 @@ pub fn packages(release: &Release, dist: &DistDir) -> Result<Vec<NpmPackage>> {
         packages.push(read_package(&dir, &manifest)?);
     }
 
-    let main_name = release.product().npm_name(&release.config);
+    let main_names = release.product().npm_main_names(&release.config);
     for package in &packages {
         if package.version != release.plan.version {
             return Err(DistError::Payload(format!(
@@ -75,31 +76,37 @@ pub fn packages(release: &Release, dist: &DistDir) -> Result<Vec<NpmPackage>> {
             )));
         }
     }
-    let (mut ordered, main): (Vec<_>, Vec<_>) = packages
+    let (mut ordered, mut mains): (Vec<_>, Vec<_>) = packages
         .into_iter()
-        .partition(|package| package.name != main_name);
-    let main = main.into_iter().next().ok_or_else(|| {
-        DistError::Payload(format!(
-            "the main npm package {main_name} is missing from {}",
-            npm_dir.display()
-        ))
-    })?;
+        .partition(|package| !main_names.contains(&package.name));
+    for name in &main_names {
+        if !mains.iter().any(|main| &main.name == name) {
+            return Err(DistError::Payload(format!(
+                "the main npm package {name} is missing from {}",
+                npm_dir.display()
+            )));
+        }
+    }
     let local: BTreeSet<&str> = ordered
         .iter()
         .map(|package| package.name.as_str())
         .collect();
-    if let Some(missing) = main
-        .optional_dependencies
-        .iter()
-        .find(|dependency| !local.contains(dependency.as_str()))
-    {
-        return Err(DistError::Payload(format!(
-            "{main_name} depends on {missing}, which is not in {}; package every target first",
-            npm_dir.display()
-        )));
+    for main in &mains {
+        if let Some(missing) = main
+            .optional_dependencies
+            .iter()
+            .find(|dependency| !local.contains(dependency.as_str()))
+        {
+            return Err(DistError::Payload(format!(
+                "{} depends on {missing}, which is not in {}; package every target first",
+                main.name,
+                npm_dir.display()
+            )));
+        }
     }
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
-    ordered.push(main);
+    mains.sort_by_key(|main| main_names.iter().position(|name| *name == main.name));
+    ordered.extend(mains);
     Ok(ordered)
 }
 
@@ -225,7 +232,7 @@ mod tests {
     use super::*;
     use crate::dist::{
         fixtures::{release, stage_all},
-        package::npm::{main_package, platform_package},
+        package::npm::{main_packages, platform_package},
     };
 
     fn strings(args: &[OsString]) -> Vec<&str> {
@@ -267,7 +274,7 @@ mod tests {
         let release = release(root.path());
         let dist = DistDir::new(root.path().join("dist"));
         stage_all(&release, &dist);
-        main_package(&release, &dist).unwrap();
+        main_packages(&release, &dist).unwrap();
         let mut targets = release.targets();
         let last = targets.pop().unwrap();
         for target in &targets {
@@ -317,7 +324,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut release = release(root.path());
         let dist = DistDir::new(root.path().join("dist"));
-        main_package(&release, &dist).unwrap();
+        main_packages(&release, &dist).unwrap();
         release.plan.version = "1.2.4".into();
         let error = packages(&release, &dist).unwrap_err().to_string();
         assert!(error.contains("not version 1.2.4"), "{error}");

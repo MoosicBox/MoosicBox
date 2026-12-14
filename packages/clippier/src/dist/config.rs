@@ -323,6 +323,11 @@ pub struct ProductNpmConfig {
     /// or `{id}-{platform}` without a scope.
     #[serde(default)]
     pub platform_package: Option<String>,
+    /// More names the main package is also published under, each with the
+    /// same launchers and platform dependencies (such as `@bmux/cli` beside
+    /// `bmux`).
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 /// OCI image settings of one product.
@@ -579,6 +584,15 @@ impl ProductConfig {
                 .as_ref()
                 .map_or_else(|| self.id.clone(), |scope| format!("{scope}/{}", self.id))
         })
+    }
+
+    /// Every name the main npm package is published under: [`Self::npm_name`]
+    /// first, then the configured aliases.
+    #[must_use]
+    pub fn npm_main_names(&self, config: &DistConfig) -> Vec<String> {
+        std::iter::once(self.npm_name(config))
+            .chain(self.npm.aliases.iter().cloned())
+            .collect()
     }
 
     /// The npm package name of the binaries for `target`.

@@ -501,7 +501,7 @@ fn package_format(
             .iter()
             .map(|target| package::npm::platform_package(release, dist, target))
             .collect(),
-        PackageFormat::NpmMain => Ok(vec![package::npm::main_package(release, dist)?]),
+        PackageFormat::NpmMain => package::npm::main_packages(release, dist),
         PackageFormat::Oci => Ok(vec![package::oci::context(release, dist)?]),
         PackageFormat::Checksums => Ok(vec![archive::write_checksums(&dist.artifacts())?]),
     }

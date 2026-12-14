@@ -218,8 +218,9 @@ pub fn platform_package(release: &Release, dist: &DistDir, target: &Target) -> R
     Ok(dir)
 }
 
-/// Writes the main npm package of `release` under the npm directory and
-/// returns it.
+/// Writes the main npm package of `release` under the npm directory, once
+/// per name it is published under (see [`crate::dist::ProductConfig::npm_main_names`]),
+/// and returns the package directories.
 ///
 /// The package has one launcher per executable (`bin/<bin>.js`), the
 /// shared resolver `lib/resolve.js`, the README of the plan if the
@@ -231,11 +232,20 @@ pub fn platform_package(release: &Release, dist: &DistDir, target: &Target) -> R
 ///
 /// * [`DistError::Io`] or [`DistError::Json`] if reading the README or
 ///   writing the package fails
-pub fn main_package(release: &Release, dist: &DistDir) -> Result<PathBuf> {
+pub fn main_packages(release: &Release, dist: &DistDir) -> Result<Vec<PathBuf>> {
+    release
+        .product()
+        .npm_main_names(&release.config)
+        .iter()
+        .map(|name| main_package(release, dist, name))
+        .collect()
+}
+
+/// Writes the main npm package of `release` named `name`.
+fn main_package(release: &Release, dist: &DistDir, name: &str) -> Result<PathBuf> {
     let plan = &release.plan;
     let product = release.product();
-    let name = product.npm_name(&release.config);
-    let dir = dist.npm().join(package_dir_name(&name));
+    let dir = dist.npm().join(package_dir_name(name));
 
     let readme = plan
         .readme
@@ -243,7 +253,7 @@ pub fn main_package(release: &Release, dist: &DistDir) -> Result<PathBuf> {
         .map(|readme| release.workspace_root.join(readme))
         .filter(|path| path.is_file());
 
-    let mut manifest = common_fields(release, &name, &plan.description);
+    let mut manifest = common_fields(release, name, &plan.description);
     let mut bins = Map::new();
     for bin in &plan.bins {
         bins.insert(bin.clone(), json!(format!("bin/{bin}.js")));
@@ -265,7 +275,7 @@ pub fn main_package(release: &Release, dist: &DistDir) -> Result<PathBuf> {
     manifest.insert("optionalDependencies".into(), json!(dependencies));
     manifest.insert("publishConfig".into(), publish_config());
 
-    let resolver = resolve_js(release)?;
+    let resolver = resolve_js(release, name)?;
     replace_dir(&dir, |package| {
         write_json(&package.join("package.json"), &Value::Object(manifest))?;
         write_file(&package.join("lib").join("resolve.js"), &resolver)?;
@@ -292,7 +302,7 @@ fn js(value: &impl serde::Serialize) -> Result<String> {
 }
 
 /// The shared resolver of the main package.
-fn resolve_js(release: &Release) -> Result<String> {
+fn resolve_js(release: &Release, main_name: &str) -> Result<String> {
     let product = release.product();
     let packages: std::collections::BTreeMap<String, String> = release
         .targets()
@@ -311,7 +321,7 @@ fn resolve_js(release: &Release) -> Result<String> {
         .map(|bin| (bin.as_str(), binary_path_env(bin)))
         .collect();
     Ok(RESOLVE_JS
-        .replace("@MAIN_PACKAGE@", &js(&product.npm_name(&release.config))?)
+        .replace("@MAIN_PACKAGE@", &js(&main_name)?)
         .replace("@VERSION@", &js(&release.plan.version)?)
         .replace("@PACKAGES@", &js(&packages)?)
         .replace("@OVERRIDES@", &js(&overrides)?))
@@ -570,6 +580,31 @@ mod tests {
     }
 
     #[test]
+    fn aliases_publish_the_same_launchers_under_more_names() {
+        let root = tempfile::tempdir().unwrap();
+        let mut release = release(root.path());
+        release.config.products[0].npm.name = Some("tool".into());
+        release.config.products[0].npm.aliases = vec!["@acme/cli".into()];
+        let dist = DistDir::new(root.path().join("dist"));
+
+        let dirs = main_packages(&release, &dist).unwrap();
+        assert_eq!(
+            dirs,
+            [dist.npm().join("tool"), dist.npm().join("acme__cli")]
+        );
+        let main = read_json(&dirs[0].join("package.json"));
+        let alias = read_json(&dirs[1].join("package.json"));
+        assert_eq!(alias["name"], "@acme/cli");
+        assert_eq!(alias["bin"], main["bin"]);
+        assert_eq!(alias["optionalDependencies"], main["optionalDependencies"]);
+        let resolver = fs::read_to_string(dirs[1].join("lib/resolve.js")).unwrap();
+        assert!(
+            resolver.contains(r#"const MAIN_PACKAGE = "@acme/cli";"#),
+            "{resolver}"
+        );
+    }
+
+    #[test]
     fn main_package_depends_on_every_platform() {
         let root = tempfile::tempdir().unwrap();
         let mut release = release(root.path());
@@ -577,7 +612,7 @@ mod tests {
         release.plan.readme = Some("README.md".into());
         let dist = DistDir::new(root.path().join("dist"));
 
-        let dir = main_package(&release, &dist).unwrap();
+        let dir = main_packages(&release, &dist).unwrap().remove(0);
         assert_eq!(dir, dist.npm().join("acme__tool"));
         let manifest = read_json(&dir.join("package.json"));
         assert_eq!(manifest["name"], "@acme/tool");
@@ -635,7 +670,7 @@ mod tests {
         stage_all(&release, &dist);
         let target: Target = HOST_TARGET.parse().unwrap();
         let platform = platform_package(&release, &dist, &target).unwrap();
-        let main = main_package(&release, &dist).unwrap();
+        let main = main_packages(&release, &dist).unwrap().remove(0);
 
         let packs = root.path().join("packs");
         fs::create_dir(&packs).unwrap();
