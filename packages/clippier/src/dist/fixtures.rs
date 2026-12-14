@@ -104,6 +104,16 @@ pub fn build_outputs(dir: &Path, target: Target) {
     }
 }
 
+/// Whether `program` can be run (it answers `--version`).
+pub fn has_program(program: &str) -> bool {
+    std::process::Command::new(program)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
 /// Stages every target of `release` under `<root>/dist/stage`.
 pub fn stage_all(release: &Release, dist: &DistDir) {
     for target in release.targets() {
