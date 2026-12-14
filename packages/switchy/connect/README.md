@@ -260,6 +260,11 @@ publisher.serve(&forwarding).await; // until the connection closes
 - **Slugs** are `<name>-<token>`, the token a hash of a tag, the host's
   key and its secret (`publish::SlugScheme`), which the relay checks on
   every publish: only the host that made a slug can publish it again.
+- **Long tokens.** `Publisher::publish_with_token_len(name, &secret,
+  publish::LONG_TOKEN_LEN)` asks for a 100-bit token instead of the
+  scheme's (60 bits by default): a different link, which no other host can
+  find, and which the relay keeps for its maker. Links already handed out
+  keep their tokens.
 - **The wire** is a control stream of length-prefixed JSON messages
   (publish, withdraw; published, withdrawn, refused) and one forward
   stream per visitor. Its names and limits (protocol, slug tag, token and

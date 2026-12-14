@@ -25,10 +25,26 @@ fn requests_never_show_their_secret() {
     let request = Request::Publish {
         name: "api".to_owned(),
         secret: encode_secret(&[7; SECRET_LEN]),
+        token_len: None,
     };
     let shown = format!("{request:?}");
     assert!(!shown.contains("0707"), "{shown}");
     assert!(shown.contains("api"), "{shown}");
+}
+
+#[test]
+fn long_tokens_extend_the_same_hash() {
+    let scheme = SlugScheme::new();
+    let host = SecretKey::generate().public();
+    let short = scheme.slug("api", &host, &[1; SECRET_LEN]);
+    let long = scheme.slug_with_token_len("api", &host, &[1; SECRET_LEN], LONG_TOKEN_LEN);
+    assert_eq!(SlugScheme::token_len_of(&short), DEFAULT_TOKEN_LEN);
+    assert_eq!(SlugScheme::token_len_of(&long), LONG_TOKEN_LEN);
+    assert!(long.starts_with(&short));
+    assert!(scheme.valid_token_len("api", LONG_TOKEN_LEN));
+    assert!(!scheme.valid_token_len("api", DEFAULT_TOKEN_LEN - 1));
+    assert!(!scheme.valid_token_len(&"a".repeat(DEFAULT_MAX_NAME), 23));
+    assert!(scheme.valid_token_len(&"a".repeat(DEFAULT_MAX_NAME), 22));
 }
 
 #[test]
@@ -44,8 +60,17 @@ fn control_messages_are_a_length_and_json() {
             Request::Publish {
                 name: "api".to_owned(),
                 secret: encode_secret(&[7; SECRET_LEN]),
+                token_len: None,
             },
             r#"{"op":"publish","app":"api","secret":"07070707070707070707070707070707"}"#,
+        ),
+        (
+            Request::Publish {
+                name: "api".to_owned(),
+                secret: encode_secret(&[7; SECRET_LEN]),
+                token_len: Some(LONG_TOKEN_LEN),
+            },
+            r#"{"op":"publish","app":"api","secret":"07070707070707070707070707070707","token_len":20}"#,
         ),
         (
             Request::Withdraw {
@@ -222,7 +247,7 @@ fn minimal_relay(
         let mut asked = Vec::new();
         while let Some(request) = config.read_message::<_, Request>(&mut recv).await.unwrap() {
             let answer = match request {
-                Request::Publish { name, secret } if name == "api" => {
+                Request::Publish { name, secret, .. } if name == "api" => {
                     let secret = decode_secret(&secret).unwrap();
                     let slug = config.slugs.slug(&name, &connection.remote_id(), &secret);
                     Answer::Published {

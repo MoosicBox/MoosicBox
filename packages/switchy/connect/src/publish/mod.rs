@@ -55,6 +55,18 @@
 //! lowercase ASCII letters, digits and inner hyphens, so with the default
 //! 12-character token a slug is one DNS label.
 //!
+//! ## Long tokens
+//!
+//! A 12-character token is 60 bits: another host could, with enough
+//! computing, find a key and secret that make the same slug, and publish
+//! it in place of its maker (a relay takes the newest publish of a slug).
+//! A host may ask for a longer token ([`Publisher::publish_with_token_len`],
+//! [`LONG_TOKEN_LEN`] or more, up to what keeps the slug one DNS label):
+//! the slug is the same hash, cut longer, so it is a different link, and a
+//! relay refuses to let another host publish over a slug with a token
+//! longer than its scheme's. Links already handed out keep their tokens; a
+//! relay that predates long tokens answers with its own length.
+//!
 //! # Wire format
 //!
 //! ```text
@@ -104,6 +116,11 @@ pub const DEFAULT_SLUG_TAG: &[u8] = b"switchy-publish-v1\0";
 pub const DEFAULT_TOKEN_LEN: usize = 12;
 /// The longest token a slug can have: every character of the hash.
 pub const MAX_TOKEN_LEN: usize = 52;
+/// The token length a host asks for to make a slug no other host can
+/// find: 100 bits ([`Publisher::publish_with_token_len`]).
+pub const LONG_TOKEN_LEN: usize = 20;
+/// The longest slug: one DNS label.
+pub const MAX_SLUG_LEN: usize = 63;
 /// [`SlugScheme::max_name`] by default, so a slug with the default token
 /// stays one DNS label (63 bytes).
 pub const DEFAULT_MAX_NAME: usize = 40;
@@ -190,13 +207,42 @@ impl SlugScheme {
     /// `<name>-<token>` (see the [module documentation](self)).
     #[must_use]
     pub fn slug(&self, name: &str, host: &PeerId, secret: &[u8; SECRET_LEN]) -> String {
+        self.slug_with_token_len(name, host, secret, self.token_len)
+    }
+
+    /// [`Self::slug`] with a token of `token_len` characters (kept within 1
+    /// to [`MAX_TOKEN_LEN`]) instead of [`Self::token_len`]: the same hash,
+    /// cut at another length.
+    #[must_use]
+    pub fn slug_with_token_len(
+        &self,
+        name: &str,
+        host: &PeerId,
+        secret: &[u8; SECRET_LEN],
+        token_len: usize,
+    ) -> String {
         let mut input = Vec::with_capacity(self.tag.len() + 32 + SECRET_LEN);
         input.extend_from_slice(&self.tag);
         input.extend_from_slice(host.as_bytes());
         input.extend_from_slice(secret);
         let token = base32(&switchy_digest::sha256(&input));
-        let length = self.token_len.clamp(1, token.len());
+        let length = token_len.clamp(1, token.len());
         format!("{name}-{}", &token[..length])
+    }
+
+    /// Whether a host may ask for tokens of `token_len` characters for
+    /// `name`: at least [`Self::token_len`], at most [`MAX_TOKEN_LEN`], and
+    /// the slug one DNS label ([`MAX_SLUG_LEN`]).
+    #[must_use]
+    pub fn valid_token_len(&self, name: &str, token_len: usize) -> bool {
+        (self.token_len..=MAX_TOKEN_LEN).contains(&token_len)
+            && name.len() + 1 + token_len <= MAX_SLUG_LEN
+    }
+
+    /// The length of `slug`'s token (what follows its last hyphen).
+    #[must_use]
+    pub fn token_len_of(slug: &str) -> usize {
+        slug.rsplit_once('-').map_or(0, |(_, token)| token.len())
     }
 
     /// The longest slug: the longest name, a hyphen and a token.
@@ -457,6 +503,11 @@ pub enum Request {
         name: String,
         /// The secret, in hex.
         secret: String,
+        /// The token length asked for, when longer than the scheme's
+        /// (see [Long tokens](self#long-tokens)); left off the wire when
+        /// `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_len: Option<usize>,
     },
     /// Withdraw the slug `slug`.
     Withdraw {
@@ -468,10 +519,13 @@ pub enum Request {
 impl fmt::Debug for Request {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Publish { name, .. } => formatter
+            Self::Publish {
+                name, token_len, ..
+            } => formatter
                 .debug_struct("Publish")
                 .field("name", name)
                 .field("secret", &"<redacted>")
+                .field("token_len", token_len)
                 .finish(),
             Self::Withdraw { slug } => formatter
                 .debug_struct("Withdraw")
@@ -650,10 +704,39 @@ impl Publisher {
         name: &str,
         secret: &[u8; SECRET_LEN],
     ) -> io::Result<Result<Published, String>> {
+        self.publish_as(name, secret, None).await
+    }
+
+    /// [`Self::publish`], asking for a token of `token_len` characters
+    /// ([`LONG_TOKEN_LEN`], say) instead of the scheme's: a slug no other
+    /// host can find, and the relay keeps for this host (see [Long
+    /// tokens](self#long-tokens)). It is a different link from the one
+    /// [`Self::publish`] gets for the same name and secret. A relay that
+    /// predates long tokens answers with its own length.
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::publish`]
+    pub async fn publish_with_token_len(
+        &self,
+        name: &str,
+        secret: &[u8; SECRET_LEN],
+        token_len: usize,
+    ) -> io::Result<Result<Published, String>> {
+        self.publish_as(name, secret, Some(token_len)).await
+    }
+
+    async fn publish_as(
+        &self,
+        name: &str,
+        secret: &[u8; SECRET_LEN],
+        token_len: Option<usize>,
+    ) -> io::Result<Result<Published, String>> {
         let answer = self
             .ask(&Request::Publish {
                 name: name.to_owned(),
                 secret: encode_secret(secret),
+                token_len,
             })
             .await?;
         Ok(match answer {

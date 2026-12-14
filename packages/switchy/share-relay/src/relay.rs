@@ -32,6 +32,13 @@ pub enum PublishRefusal {
     },
     /// The secret is not `2 * SECRET_LEN` hex digits.
     InvalidSecret,
+    /// The token length asked for is shorter than the scheme's, or makes a
+    /// slug longer than one DNS label
+    /// ([`SlugScheme::valid_token_len`](switchy_connect::publish::SlugScheme::valid_token_len)).
+    InvalidTokenLen,
+    /// Another host published this slug, with a long token (see
+    /// [Long tokens](switchy_connect::publish#long-tokens)): it stays theirs.
+    Taken,
     /// The host has published as many slugs as the relay allows
     /// ([`PublishConfig::max_per_host`]).
     TooMany,
@@ -46,6 +53,10 @@ impl fmt::Display for PublishRefusal {
                 "an app name is 1 to {max} lowercase letters, digits and hyphens"
             ),
             Self::InvalidSecret => formatter.write_str("a share secret is 32 hex digits"),
+            Self::InvalidTokenLen => {
+                formatter.write_str("that token length makes no valid link for this name")
+            }
+            Self::Taken => formatter.write_str("another machine shares at that link"),
             Self::TooMany => {
                 formatter.write_str("this host shares as many apps as the relay allows")
             }
@@ -390,7 +401,11 @@ impl ShareRelay {
     /// too.
     pub fn answer(&self, session: &Arc<dyn Session>, request: Request) -> Answer {
         match request {
-            Request::Publish { name, secret } => match self.publish(session, &name, &secret) {
+            Request::Publish {
+                name,
+                secret,
+                token_len,
+            } => match self.publish(session, &name, &secret, token_len) {
                 Ok((slug, url)) => Answer::Published { slug, url },
                 Err(refusal) => Answer::Refused {
                     reason: refusal.to_string(),
@@ -408,6 +423,7 @@ impl ShareRelay {
         session: &Arc<dyn Session>,
         name: &str,
         secret: &str,
+        token_len: Option<usize>,
     ) -> Result<(String, String), PublishRefusal> {
         let host = session.peer();
         if self.is_blocked(&host) {
@@ -420,8 +436,35 @@ impl ShareRelay {
             });
         }
         let secret = decode_secret(secret).ok_or(PublishRefusal::InvalidSecret)?;
-        let slug = slugs.slug(name, &host, &secret);
+        let token_len = token_len.unwrap_or(slugs.token_len);
+        if !slugs.valid_token_len(name, token_len) {
+            return Err(PublishRefusal::InvalidTokenLen);
+        }
+        let slug = slugs.slug_with_token_len(name, &host, &secret, token_len);
         let mut shares = self.shares();
+        if let Some(other) = shares
+            .shares
+            .get(&slug)
+            .map(|share| share.host)
+            .filter(|other| *other != host)
+        {
+            // Two hosts making one slug: one found the other's by search.
+            // A long token's slug stays its maker's; a short one goes to
+            // the newest publish, as it always has (refusing would let a
+            // host that found a slug first keep it from its maker).
+            if token_len > slugs.token_len {
+                drop(shares);
+                log::warn!(
+                    "share relay: {host} tried to publish {} over {other}'s",
+                    redacted(&slug)
+                );
+                return Err(PublishRefusal::Taken);
+            }
+            log::warn!(
+                "share relay: {host} published {} over {other}'s",
+                redacted(&slug)
+            );
+        }
         if !shares.shares.contains_key(&slug) && shares.hosted(&host) >= self.config.max_per_host {
             return Err(PublishRefusal::TooMany);
         }

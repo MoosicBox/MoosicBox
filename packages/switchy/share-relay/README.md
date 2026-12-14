@@ -64,7 +64,9 @@ cargo run -p switchy_share_relay --example share --features server
   and 60 s to open the control stream, and control requests answered 64
   in a burst then 8 a second. A host has one live connection: a newer one
   replaces the older. `host_transport_limits` are the QUIC limits to
-  accept hosts with.
+  accept hosts with. A slug published with a long token
+  (`Publisher::publish_with_token_len`) stays its maker's; another host
+  publishing over it is refused.
 - **`PublicBase`**: how links are written (`<scheme>://<slug>.<domain>[:<port>]/`)
   and read back from host names.
 - **`front::Front`** (the `front` feature): the public front. One port
@@ -134,4 +136,7 @@ The tests run relays and hosts on loopback (iroh endpoints for hosts, TCP
 for visitors): links reached until withdrawn, refused, or their host goes
 offline; slugs kept across reconnects and distinct per host; names,
 quotas and the blocklist file; a site's routing, screening, wrapping and
-pages; and HTTPS and HTTP on one port.
+pages; HTTPS and HTTP on one port; slow, crowded and idle visitors cut
+off; hosts' connections replaced and timed out; long tokens kept by their
+makers; and visitors' addresses from the socket, a header or a PROXY
+header.

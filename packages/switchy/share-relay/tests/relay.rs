@@ -628,6 +628,93 @@ async fn a_host_has_one_live_connection_and_must_speak_soon() {
     running.stop().await;
 }
 
+/// A secret that makes `host` the slug `slug` of `name` with tokens of
+/// `token_len` characters, found by search (feasible for tiny tokens).
+fn grind(
+    scheme: &SlugScheme,
+    name: &str,
+    host: &switchy_p2p::PeerId,
+    token_len: usize,
+    slug: &str,
+) -> [u8; SECRET_LEN] {
+    for a in 0..=u8::MAX {
+        for b in 0..=u8::MAX {
+            let mut secret = [0; SECRET_LEN];
+            secret[0] = a;
+            secret[1] = b;
+            if scheme.slug_with_token_len(name, host, &secret, token_len) == slug {
+                return secret;
+            }
+        }
+    }
+    panic!("no secret makes {slug}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_tokens_stay_their_makers() {
+    // One-character tokens, so a slug can be found by search.
+    let scheme = SlugScheme::new().with_token_len(1);
+    let config = PublishConfig::new().with_slugs(scheme.clone());
+    let (running, address, _links) = relay(&config, Arc::new(DefaultSite::default())).await;
+    let maker_key = SecretKey::generate();
+    let maker = Host::connect(&address, &config, maker_key.clone(), "maker").await;
+    let other_key = SecretKey::generate();
+    let other = Host::connect(&address, &config, other_key.clone(), "other").await;
+
+    // A short token's slug goes to the newest publish, as it always has.
+    let short = maker
+        .publisher
+        .publish("api", &[1; SECRET_LEN])
+        .await
+        .unwrap()
+        .unwrap();
+    let found = grind(&scheme, "api", &other_key.public(), 1, &short.slug);
+    let taken = other
+        .publisher
+        .publish("api", &found)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.slug, short.slug);
+
+    // A long one stays its maker's.
+    let long = maker
+        .publisher
+        .publish_with_token_len("api", &[2; SECRET_LEN], 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(long.slug.len(), "api-".len() + 2);
+    let found = grind(&scheme, "api", &other_key.public(), 2, &long.slug);
+    assert_eq!(
+        other
+            .publisher
+            .publish_with_token_len("api", &found, 2)
+            .await
+            .unwrap(),
+        Err("another machine shares at that link".to_owned())
+    );
+    // Its maker publishes it again as ever.
+    assert_eq!(
+        maker
+            .publisher
+            .publish_with_token_len("api", &[2; SECRET_LEN], 2)
+            .await
+            .unwrap(),
+        Ok(long)
+    );
+    // Token lengths that make no slug are refused.
+    assert_eq!(
+        maker
+            .publisher
+            .publish_with_token_len("api", &[2; SECRET_LEN], 60)
+            .await
+            .unwrap(),
+        Err("that token length makes no valid link for this name".to_owned())
+    );
+    running.stop().await;
+}
+
 /// Answers every request with where its visitor came from.
 struct Peers;
 
