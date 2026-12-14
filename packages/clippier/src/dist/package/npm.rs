@@ -646,11 +646,26 @@ mod tests {
                 .current_dir(dir)
                 .env("npm_config_cache", &cache)
                 .env("npm_config_registry", "http://127.0.0.1:9/")
+                .env("npm_config_fetch_retries", "0")
                 .env("npm_config_audit", "false")
                 .env("npm_config_fund", "false")
                 .env("npm_config_update_notifier", "false");
             command
         };
+        // npm accepts both manifests for publishing.
+        for package in [&platform, &main] {
+            let output = npm(root.path())
+                .args(crate::dist::publish::npm::publish_args(
+                    package,
+                    &release.plan,
+                    true,
+                    false,
+                ))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+
         let mut tarballs = Vec::new();
         for package in [&platform, &main] {
             let output = npm(package)
