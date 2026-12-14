@@ -678,6 +678,7 @@ Clippier supports optional features:
 - **`cargo-workspace`** (default): Enable support for Cargo (Rust) workspaces
 - **`node-workspace`** (default): Enable support for Node.js workspaces (npm, pnpm, bun)
 - **`check`** (default): Enable the `check` command for running linters
+- **`dist`** (default): Enable the `dist` command: build, package and publish executables (archives, deb/rpm/apk, npm, Homebrew, Scoop, winget, AUR, Nix, OCI)
 - **`format`** (default): Enable the `fmt` command for running formatters
 - **`git-diff`** (default): Enhanced change analysis using git diff to detect external dependency changes
 - **`publish`** (default): Enable the `publish` command for Cargo workspace crate publishing
@@ -686,6 +687,143 @@ Clippier supports optional features:
 - **`transforms-vendored`** (default): Enable Lua transform scripts with vendored Lua runtime
 - **`transforms-system`**: Enable Lua transform scripts using system Lua installation
 - **`fail-on-warnings`**: Fail build on warnings
+
+## Binary distribution
+
+`clippier dist` releases a workspace's executables through package channels.
+A `[dist]` section in `clippier.toml` names the products (one Cargo package
+and its executables each) and the channels each goes through; everything a
+channel needs is generated from it, and every target is built once, with
+those exact binaries reused by every format.
+
+```toml
+[dist]
+repository    = "acme/tools"                 # GitHub owner/name of the releases
+maintainer    = "Jane Doe <jane@example.com>"
+license-files = ["LICENSE"]
+# packages-url = "https://packages.example.com/tools"   # self-hosted apt/rpm, installers
+
+[dist.npm]
+scope = "@acme"
+
+[dist.homebrew]
+tap = "acme/homebrew-tap"
+
+[dist.scoop]
+bucket = "acme/scoop-bucket"
+
+[dist.winget]
+publisher = "Acme"
+
+[[dist.products]]
+id      = "tool"                 # names archives, packages and the tag `tool-v<version>`
+package = "tool"                 # the Cargo package; bins default to [id]
+formats = ["archive", "deb", "rpm", "npm", "homebrew", "scoop", "winget", "aur", "nix", "binstall", "installer"]
+
+[[dist.products]]
+id      = "toold"
+package = "tool_server"
+kind    = "service"              # Linux packages add a systemd unit, user and state directory
+formats = ["archive", "deb", "rpm", "oci"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[dist.products.service]
+args = ["--port", "8080"]
+
+[dist.products.linux]
+deb-depends = ["libasound2"]
+rpm-depends = ["alsa-lib"]
+```
+
+The default targets are Linux GNU (x86_64, aarch64), Linux musl (x86_64),
+macOS (x86_64, aarch64) and Windows (x86_64). A product's version is its
+package version; its release tag is `<id>-v<version>` unless `tag` sets
+another template (`tag = "v{version}"` for a single-product repository).
+
+The pipeline, with every file of one release under a dist directory
+(`target/dist/<product>` by default):
+
+```bash
+clippier dist plan --tag tool-v1.2.3 --output github   # version, tag, build matrix
+clippier dist build -p tool --target x86_64-unknown-linux-gnu --stage
+clippier dist package -p tool --format archive --format deb --format npm
+clippier dist package -p tool --format npm-main --format checksums
+clippier dist render -p tool                           # Homebrew, Scoop, winget, AUR, Nix, installers
+clippier dist publish -p tool --to github --to npm --dry-run
+clippier dist repo apt --dist target/dist/tool --repo-dir repo --origin acme --gpg-key KEYID
+```
+
+* `stage` copies the build outputs into a flat payload with an
+  `artifacts.json` inventory (sizes and SHA-256 digests); every later step
+  verifies the payload against it (`clippier dist verify <dir>`).
+* Archives are flat and reproducible: `.tar.gz` on Unix, `.zip` on Windows,
+  listed in `SHA256SUMS`.
+* `clippier dist install <payload> --prefix ~/.local` installs a payload into
+  an immutable `lib/<product>/versions/<version>-<target>` directory and
+  points `bin/<executable>` at it; installed versions are never replaced.
+* Publishing skips what already exists and refuses to replace a published
+  asset or version.
+* Linux executables built inside a Nix shell (whose dynamic loader lives in
+  `/nix/store`) are refused at staging: build release binaries the way CI
+  does, or for a musl target.
+
+### Channels
+
+| Format | Produced | Published by |
+| --- | --- | --- |
+| `archive` | `<id>-<version>-<target>.tar.gz` / `.zip` and `SHA256SUMS` | `publish --to github` (GitHub Release) |
+| `deb`, `rpm`, `apk` | nFPM packages; service products add a systemd unit, `sysusers.d` and `tmpfiles.d` | `repo apt` / `repo rpm` (signed repository trees for a package host) |
+| `npm` | `<scope>/<id>-<platform>` packages plus a `<scope>/<id>` main package whose launchers run the installed platform's executable | `publish --to npm` (platform packages first, `--provenance` in GitHub Actions) |
+| `homebrew` | `Formula/<id>.rb` (with a `service` block for services) | `publish --to homebrew` (commits to `[dist.homebrew] tap`) |
+| `scoop` | `bucket/<id>.json` with `checkver`/`autoupdate` | `publish --to scoop` (commits to `[dist.scoop] bucket`) |
+| `winget` | Portable-zip manifests for `<publisher>.<id>` | `publish --to winget` (komac; the first version is submitted by hand) |
+| `aur` | `<id>-bin` `PKGBUILD` and `.SRCINFO` | `publish --to aur` (pushes to `aur@aur.archlinux.org`) |
+| `nix` | A `callPackage`-able derivation of the prebuilt binaries | — (vendor it or send it to an overlay/NUR) |
+| `oci` | A multi-platform `docker buildx` context | the release workflow (GHCR) |
+| `binstall` | The `[package.metadata.binstall]` table to add to the package | — |
+| `installer` | `install.sh` and `install.ps1`, verifying `SHA256SUMS` before extracting | uploaded to the package host by the release workflow |
+
+Environment variables:
+
+* `CLIPPIER_DIST_SIGNING_KEY_FILE` signs deb and rpm packages with an
+  armored private key; nFPM reads its passphrase from `NFPM_PASSPHRASE`.
+* `GPG_PASSPHRASE` unlocks the key given to `repo --gpg-key`.
+* `GH_TOKEN`/`GITHUB_TOKEN` authenticate `gh`, the tap and bucket pushes and
+  komac.
+* `<ID>_DOWNLOAD_URL` makes `install.sh`/`install.ps1` download from a mirror
+  instead of the GitHub release (`<ID>` is the product id in
+  `SCREAMING_SNAKE_CASE`); `<BIN>_BINARY_PATH` makes an npm launcher run
+  another executable.
+
+### Release workflow
+
+`.github/workflows/clippier-dist.yml` in this repository is a reusable
+workflow running the whole pipeline: plan, one build job per target,
+packaging, provenance attestation, and publishing to the requested
+channels. Call it on a product's tags:
+
+```yaml
+on:
+    push:
+        tags: ["*-v[0-9]*"]
+jobs:
+    dist:
+        uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@<commit>
+        with:
+            clippier-ref: <commit>
+            publish: github,npm,homebrew,scoop,aur,winget,repos,oci
+        secrets: inherit
+        permissions:
+            contents: write
+            id-token: write
+            packages: write
+            attestations: write
+```
+
+The workflow's header lists the secrets each channel needs. Channels that
+need a repository of their own (the Homebrew tap, the Scoop bucket) or a
+first manual submission (winget, the AUR) must exist before they are
+published to.
 
 ## Usage
 

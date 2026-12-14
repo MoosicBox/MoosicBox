@@ -1,0 +1,578 @@
+# Reusable binary-distribution pipeline driven by `clippier dist`.
+#
+# Builds one product of the calling repository's `[dist]` configuration
+# (clippier.toml) once per target, packages those exact binaries into every
+# configured format, and publishes them. Call it from a workflow that runs on
+# the product's tags:
+#
+#   on:
+#     push:
+#       tags: ["*-v[0-9]*"]
+#   jobs:
+#     dist:
+#       uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@<sha>
+#       with:
+#         clippier-ref: <sha>
+#         publish: github,npm,homebrew
+#       secrets: inherit
+#       permissions:
+#         contents: write
+#         id-token: write
+#         packages: write
+#         attestations: write
+#
+# Secrets (all optional; a channel is published only when asked for):
+#   HOMEBREW_TAP_TOKEN, SCOOP_BUCKET_TOKEN  push access to the tap/bucket repos
+#   AUR_SSH_PRIVATE_KEY                     an SSH key registered with the AUR
+#   WINGET_TOKEN                            a token komac can open PRs with
+#   NPM_TOKEN                               only without npm trusted publishing
+#   GPG_PRIVATE_KEY, GPG_KEY_ID, GPG_PASSPHRASE   apt/rpm repository signing
+#   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT, R2_BUCKET
+#                                           the package host's bucket
+
+name: Clippier Dist
+
+on:
+    workflow_call:
+        inputs:
+            clippier-ref:
+                description: "MoosicBox git ref clippier is installed from, or `local` to build the caller's packages/clippier"
+                type: string
+                default: master
+            product:
+                description: "Product id; defaults to the one the pushed tag names"
+                type: string
+                default: ""
+            tag:
+                description: "Release tag; defaults to the pushed tag"
+                type: string
+                default: ""
+            channel:
+                description: "stable or nightly"
+                type: string
+                default: stable
+            version:
+                description: "Version override"
+                type: string
+                default: ""
+            publish:
+                description: "Comma-separated channels: github,npm,homebrew,scoop,aur,winget,repos,oci"
+                type: string
+                default: github
+            dry-run:
+                description: "Package everything but publish nothing"
+                type: boolean
+                default: false
+            linux-build-packages:
+                description: "Extra apt packages Linux build runners need (e.g. libasound2-dev)"
+                type: string
+                default: ""
+            build-args:
+                description: "Extra arguments passed to cargo build"
+                type: string
+                default: ""
+            rust-toolchain:
+                description: "Rust toolchain installed before building (a rust-toolchain.toml in the caller still takes precedence)"
+                type: string
+                default: stable
+            extra-rust-targets:
+                description: "More rustup targets build runners need besides the release target (e.g. wasm32-unknown-unknown)"
+                type: string
+                default: ""
+            build-env:
+                description: "KEY=VALUE lines exported to every build job"
+                type: string
+                default: ""
+            packages-prefix:
+                description: "Path of this project on the shared package host (bucket prefix); defaults to the repository name, `/` for the bucket root"
+                type: string
+                default: ""
+        secrets:
+            HOMEBREW_TAP_TOKEN:
+                required: false
+            SCOOP_BUCKET_TOKEN:
+                required: false
+            AUR_SSH_PRIVATE_KEY:
+                required: false
+            WINGET_TOKEN:
+                required: false
+            NPM_TOKEN:
+                required: false
+            GPG_PRIVATE_KEY:
+                required: false
+            GPG_KEY_ID:
+                required: false
+            GPG_PASSPHRASE:
+                required: false
+            R2_ACCESS_KEY_ID:
+                required: false
+            R2_SECRET_ACCESS_KEY:
+                required: false
+            R2_ENDPOINT:
+                required: false
+            R2_BUCKET:
+                required: false
+        outputs:
+            version:
+                description: "The released version"
+                value: ${{ jobs.plan.outputs.version }}
+            tag:
+                description: "The release tag"
+                value: ${{ jobs.plan.outputs.tag }}
+
+env:
+    CARGO_TERM_COLOR: always
+    DIST: ${{ github.workspace }}/dist
+    # Installs clippier unless the cache restored it: `local` builds the
+    # checked-out workspace's packages/clippier (MoosicBox itself); a commit
+    # hash installs that --rev of MoosicBox, anything else that --branch.
+    INSTALL_CLIPPIER: >-
+        command -v clippier >/dev/null 2>&1 || {
+        ref='${{ inputs.clippier-ref }}';
+        if [ "$ref" = local ]; then source='--path packages/clippier';
+        elif printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$'; then source="--git https://github.com/MoosicBox/MoosicBox --rev $ref clippier";
+        else source="--git https://github.com/MoosicBox/MoosicBox --branch $ref clippier"; fi;
+        cargo install --locked $source --no-default-features --features dist; }
+
+jobs:
+    plan:
+        name: Plan
+        runs-on: ubuntu-latest
+        outputs:
+            product: ${{ steps.plan.outputs.product }}
+            version: ${{ steps.plan.outputs.version }}
+            tag: ${{ steps.plan.outputs.tag }}
+            channel: ${{ steps.plan.outputs.channel }}
+            prerelease: ${{ steps.plan.outputs.prerelease }}
+            matrix: ${{ steps.plan.outputs.matrix }}
+            formats: ${{ steps.plan.outputs.formats }}
+            args: ${{ steps.args.outputs.args }}
+        steps:
+            - uses: actions/checkout@v6
+
+            - name: Resolve release arguments
+              id: args
+              shell: bash
+              env:
+                  PRODUCT: ${{ inputs.product }}
+                  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+                  CHANNEL: ${{ inputs.channel }}
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  args="--channel $CHANNEL"
+                  [ -n "$PRODUCT" ] && args="$args --product $PRODUCT"
+                  [ -n "$TAG" ] && args="$args --tag $TAG"
+                  [ -n "$VERSION" ] && args="$args --version $VERSION"
+                  if [ "$CHANNEL" = nightly ] && [ -z "$VERSION" ]; then
+                    args="$args --nightly-id $(date -u +%Y%m%d).${{ github.run_number }}"
+                  fi
+                  echo "args=$args" >> "$GITHUB_OUTPUT"
+
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: ${{ inputs.rust-toolchain }}
+
+            - uses: actions/cache@v5
+              with:
+                  path: ~/.cargo/bin/clippier*
+                  key: clippier-dist-${{ runner.os }}-${{ runner.arch }}-${{ inputs.clippier-ref == 'local' && github.sha || inputs.clippier-ref }}
+
+            - name: Install clippier
+              shell: bash
+              run: eval "$INSTALL_CLIPPIER"
+
+            - name: Plan the release
+              id: plan
+              shell: bash
+              run: clippier dist plan ${{ steps.args.outputs.args }} --output github
+
+    build:
+        name: Build ${{ matrix.target }}
+        needs: plan
+        runs-on: ${{ matrix.runner }}
+        strategy:
+            fail-fast: false
+            matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        steps:
+            - name: Preserve line endings
+              run: git config --global core.autocrlf false
+
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: ${{ inputs.rust-toolchain }}
+
+            - name: Install the Rust toolchain and target
+              shell: bash
+              env:
+                  EXTRA_TARGETS: ${{ inputs.extra-rust-targets }}
+                  BUILD_ENV: ${{ inputs.build-env }}
+              run: |
+                  rustup show active-toolchain || rustup toolchain install
+                  # shellcheck disable=SC2086 # a list of targets
+                  rustup target add '${{ matrix.target }}' $EXTRA_TARGETS
+                  if [ -n "$BUILD_ENV" ]; then printf '%s\n' "$BUILD_ENV" >> "$GITHUB_ENV"; fi
+
+            - name: Install Linux build packages
+              if: matrix.os == 'linux'
+              shell: bash
+              run: |
+                  packages='${{ inputs.linux-build-packages }}'
+                  case '${{ matrix.target }}' in *-musl) packages="$packages musl-tools" ;; esac
+                  if [ -n "${packages// /}" ]; then
+                    sudo apt-get update
+                    # shellcheck disable=SC2086 # argument lists are split on purpose
+                    sudo apt-get install -y --no-install-recommends $packages
+                  fi
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: dist-${{ matrix.target }}
+
+            - uses: actions/cache@v5
+              with:
+                  path: ~/.cargo/bin/clippier*
+                  key: clippier-dist-${{ runner.os }}-${{ runner.arch }}-${{ inputs.clippier-ref == 'local' && github.sha || inputs.clippier-ref }}
+
+            - name: Install clippier
+              shell: bash
+              run: eval "$INSTALL_CLIPPIER"
+
+            - name: Build and stage
+              shell: bash
+              run: clippier dist build ${{ needs.plan.outputs.args }} --dist "$DIST" --target '${{ matrix.target }}' --stage -- ${{ inputs.build-args }}
+
+            - name: Package the archive and npm platform package
+              shell: bash
+              run: |
+                  formats='--format archive'
+                  if ${{ contains(fromJSON(needs.plan.outputs.formats), 'npm') }}; then
+                    formats="$formats --format npm"
+                  fi
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  clippier dist package ${{ needs.plan.outputs.args }} --dist "$DIST" --target '${{ matrix.target }}' $formats
+
+            # Artifact uploads drop Unix permissions; a tarball keeps them.
+            - name: Bundle the target's dist files
+              shell: bash
+              run: tar -cf 'dist-${{ matrix.target }}.tar' -C "$DIST" .
+
+            - uses: actions/upload-artifact@v5
+              with:
+                  name: dist-${{ matrix.target }}
+                  path: dist-${{ matrix.target }}.tar
+                  if-no-files-found: error
+
+    package:
+        name: Package
+        needs: [plan, build]
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            id-token: write
+            attestations: write
+        env:
+            HAS_SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: actions/download-artifact@v6
+              with:
+                  pattern: dist-*
+                  path: bundles
+                  merge-multiple: true
+
+            - name: Merge the targets' dist files
+              run: |
+                  mkdir -p "$DIST"
+                  for bundle in bundles/*.tar; do tar -xf "$bundle" -C "$DIST"; done
+
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: ${{ inputs.rust-toolchain }}
+
+            - uses: actions/cache@v5
+              with:
+                  path: ~/.cargo/bin/clippier*
+                  key: clippier-dist-${{ runner.os }}-${{ runner.arch }}-${{ inputs.clippier-ref == 'local' && github.sha || inputs.clippier-ref }}
+
+            - name: Install clippier
+              shell: bash
+              run: eval "$INSTALL_CLIPPIER"
+
+            - name: Install nFPM
+              if: contains(fromJSON(needs.plan.outputs.formats), 'deb') || contains(fromJSON(needs.plan.outputs.formats), 'rpm') || contains(fromJSON(needs.plan.outputs.formats), 'apk')
+              run: |
+                  curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_x86_64.tar.gz | tar -xz nfpm
+                  sudo mv nfpm /usr/local/bin/nfpm
+
+            - name: Import the package signing key
+              if: env.HAS_SIGNING_KEY == 'true'
+              env:
+                  GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+              run: |
+                  printf '%s' "$GPG_PRIVATE_KEY" > "$RUNNER_TEMP/signing-key.asc"
+                  echo "CLIPPIER_DIST_SIGNING_KEY_FILE=$RUNNER_TEMP/signing-key.asc" >> "$GITHUB_ENV"
+
+            - name: Build Linux packages, npm and OCI contexts
+              env:
+                  NFPM_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+              run: |
+                  formats=''
+                  for format in deb rpm apk; do
+                    if echo '${{ needs.plan.outputs.formats }}' | grep -q "\"$format\""; then formats="$formats --format $format"; fi
+                  done
+                  if echo '${{ needs.plan.outputs.formats }}' | grep -q '"npm"'; then formats="$formats --format npm-main"; fi
+                  if echo '${{ needs.plan.outputs.formats }}' | grep -q '"oci"'; then formats="$formats --format oci"; fi
+                  if [ -n "$formats" ]; then
+                    # shellcheck disable=SC2086 # argument lists are split on purpose
+                    clippier dist package ${{ needs.plan.outputs.args }} --dist "$DIST" $formats
+                  fi
+
+            - name: Remove the signing key
+              if: always()
+              run: rm -f "$RUNNER_TEMP/signing-key.asc"
+
+            - name: Write checksums and render manifests
+              run: |
+                  clippier dist package ${{ needs.plan.outputs.args }} --dist "$DIST" --format checksums
+                  clippier dist render ${{ needs.plan.outputs.args }} --dist "$DIST"
+
+            - name: Attest the release assets
+              if: ${{ !inputs.dry-run }}
+              uses: actions/attest-build-provenance@v3
+              with:
+                  subject-path: dist/artifacts/*
+
+            - name: Bundle the release
+              run: tar -cf release.tar -C "$DIST" .
+
+            - uses: actions/upload-artifact@v5
+              with:
+                  name: release
+                  path: release.tar
+                  if-no-files-found: error
+
+    publish:
+        name: Publish
+        needs: [plan, package]
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+            id-token: write
+        env:
+            ARGS: ${{ needs.plan.outputs.args }}
+            DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+            PUBLISH: ",${{ inputs.publish }},"
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: actions/download-artifact@v6
+              with:
+                  name: release
+
+            - name: Unpack the release
+              run: mkdir -p "$DIST" && tar -xf release.tar -C "$DIST"
+
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: ${{ inputs.rust-toolchain }}
+
+            - uses: actions/cache@v5
+              with:
+                  path: ~/.cargo/bin/clippier*
+                  key: clippier-dist-${{ runner.os }}-${{ runner.arch }}-${{ inputs.clippier-ref == 'local' && github.sha || inputs.clippier-ref }}
+
+            - name: Install clippier
+              shell: bash
+              run: eval "$INSTALL_CLIPPIER"
+
+            - name: GitHub release
+              if: contains(env.PUBLISH, ',github,')
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  clippier dist publish $ARGS --dist "$DIST" --to github $DRY_RUN
+
+            - uses: actions/setup-node@v6
+              if: contains(env.PUBLISH, ',npm,')
+              with:
+                  node-version: "24"
+                  registry-url: "https://registry.npmjs.org"
+
+            - name: npm
+              if: contains(env.PUBLISH, ',npm,')
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+              run: |
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  clippier dist publish $ARGS --dist "$DIST" --to npm $DRY_RUN
+
+            - name: Homebrew tap
+              if: contains(env.PUBLISH, ',homebrew,')
+              env:
+                  GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+              run: |
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  clippier dist publish $ARGS --dist "$DIST" --to homebrew $DRY_RUN
+
+            - name: Scoop bucket
+              if: contains(env.PUBLISH, ',scoop,')
+              env:
+                  GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+              run: |
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  clippier dist publish $ARGS --dist "$DIST" --to scoop $DRY_RUN
+
+            - name: AUR
+              if: contains(env.PUBLISH, ',aur,')
+              env:
+                  AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+              run: |
+                  key="$RUNNER_TEMP/aur-key"
+                  printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$key"
+                  chmod 600 "$key"
+                  ssh-keyscan aur.archlinux.org >> "$RUNNER_TEMP/aur-known-hosts" 2>/dev/null
+                  export GIT_SSH_COMMAND="ssh -i $key -o UserKnownHostsFile=$RUNNER_TEMP/aur-known-hosts -o IdentitiesOnly=yes"
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  clippier dist publish $ARGS --dist "$DIST" --to aur $DRY_RUN
+                  rm -f "$key"
+
+            - name: winget
+              if: contains(env.PUBLISH, ',winget,')
+              env:
+                  GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+              run: |
+                  curl -fsSL https://github.com/russellbanks/Komac/releases/latest/download/komac-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+                  sudo install komac /usr/local/bin/komac
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  clippier dist publish $ARGS --dist "$DIST" --to winget $DRY_RUN
+
+    repos:
+        name: Package repositories
+        needs: [plan, package]
+        if: contains(format(',{0},', inputs.publish), ',repos,')
+        runs-on: ubuntu-latest
+        env:
+            CHANNEL: ${{ needs.plan.outputs.channel }}
+            PRODUCT: ${{ needs.plan.outputs.product }}
+            VERSION: ${{ needs.plan.outputs.version }}
+            AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+            AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+            AWS_REGION: auto
+            R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+            R2_BUCKET: ${{ secrets.R2_BUCKET }}
+            PREFIX: ${{ inputs.packages-prefix || github.event.repository.name }}
+        # Repository metadata is rebuilt from the bucket's copy; two
+        # releases must not do that at once.
+        concurrency:
+            group: clippier-dist-repos-${{ github.repository }}
+            cancel-in-progress: false
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: actions/download-artifact@v6
+              with:
+                  name: release
+
+            - name: Unpack the release
+              run: mkdir -p "$DIST" && tar -xf release.tar -C "$DIST"
+
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: ${{ inputs.rust-toolchain }}
+
+            - uses: actions/cache@v5
+              with:
+                  path: ~/.cargo/bin/clippier*
+                  key: clippier-dist-${{ runner.os }}-${{ runner.arch }}-${{ inputs.clippier-ref == 'local' && github.sha || inputs.clippier-ref }}
+
+            - name: Install clippier
+              shell: bash
+              run: eval "$INSTALL_CLIPPIER"
+
+            - name: Install repository tools
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg awscli
+
+            - name: Import the repository signing key
+              env:
+                  GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+              run: |
+                  test -n "$GPG_PRIVATE_KEY" || { echo "GPG_PRIVATE_KEY is required to sign repositories" >&2; exit 1; }
+                  printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+
+            - name: Synchronize, update and upload the repositories
+              env:
+                  GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+                  GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+              run: |
+                  test -n "$R2_ENDPOINT" && test -n "$R2_BUCKET"
+                  s3() { aws --endpoint-url "$R2_ENDPOINT" s3 "$@"; }
+                  root="s3://$R2_BUCKET"
+                  [ "$PREFIX" = / ] || root="$root/${PREFIX#/}"
+                  mkdir -p repo
+                  s3 sync "$root/$CHANNEL/apt" "repo/$CHANNEL/apt" --only-show-errors
+                  s3 sync "$root/$CHANNEL/rpm" "repo/$CHANNEL/rpm" --only-show-errors
+                  origin="${GITHUB_REPOSITORY#*/}"
+                  for kind in apt rpm; do
+                    clippier dist repo "$kind" --dist "$DIST" --repo-dir repo --channel "$CHANNEL" --origin "$origin" --gpg-key "$GPG_KEY_ID"
+                  done
+                  if ${{ inputs.dry-run }}; then
+                    find repo -type f | sort
+                    exit 0
+                  fi
+                  s3 sync "repo/$CHANNEL/apt" "$root/$CHANNEL/apt" --only-show-errors
+                  s3 sync "repo/$CHANNEL/rpm" "$root/$CHANNEL/rpm" --only-show-errors
+                  s3 cp "$DIST/artifacts" "$root/$CHANNEL/$PRODUCT/$VERSION" --recursive --only-show-errors
+                  if [ -d "$DIST/manifests/installer" ]; then
+                    s3 cp "$DIST/manifests/installer" "$root/$CHANNEL/$PRODUCT" --recursive --only-show-errors
+                  fi
+                  s3 cp "$DIST/manifests/latest/latest.json" "$root/$CHANNEL/$PRODUCT/latest.json"
+
+    oci:
+        name: OCI image
+        needs: [plan, package]
+        if: contains(format(',{0},', inputs.publish), ',oci,') && contains(fromJSON(needs.plan.outputs.formats), 'oci')
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: write
+        steps:
+            - uses: actions/download-artifact@v6
+              with:
+                  name: release
+
+            - name: Unpack the release
+              run: mkdir -p "$DIST" && tar -xf release.tar -C "$DIST"
+
+            - uses: docker/setup-qemu-action@v3
+            - uses: docker/setup-buildx-action@v3
+
+            - uses: docker/login-action@v3
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ github.token }}
+
+            - name: Build and push
+              env:
+                  PRODUCT: ${{ needs.plan.outputs.product }}
+                  VERSION: ${{ needs.plan.outputs.version }}
+                  CHANNEL: ${{ needs.plan.outputs.channel }}
+              run: |
+                  image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PRODUCT"
+                  platforms=''
+                  for arch in amd64 arm64; do
+                    [ -d "$DIST/oci/$arch" ] && platforms="${platforms:+$platforms,}linux/$arch"
+                  done
+                  floating=latest
+                  [ "$CHANNEL" = nightly ] && floating=nightly
+                  push=--push
+                  ${{ inputs.dry-run }} && push=
+                  # shellcheck disable=SC2086 # argument lists are split on purpose
+                  docker buildx build "$DIST/oci" --platform "$platforms" \
+                    --tag "$image:$VERSION" --tag "$image:$floating" $push
