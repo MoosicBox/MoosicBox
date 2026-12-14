@@ -3,8 +3,9 @@
 //! komac opens a pull request to `microsoft/winget-pkgs` that adds the new
 //! version of a package from its installer URLs, reusing the metadata of
 //! the previous version. It needs `GITHUB_TOKEN` (or `GH_TOKEN`) with the
-//! `public_repo` scope. A package's first version cannot be added this way:
-//! submit the manifests of `clippier dist render winget` instead.
+//! `public_repo` scope. A package winget does not have yet is submitted
+//! from the manifests of `clippier dist render winget` (`komac submit`);
+//! winget's moderators review a new package before it is published.
 
 use std::process::{Command, Stdio};
 
@@ -20,9 +21,8 @@ use crate::dist::{
 /// # Errors
 ///
 /// * [`DistError::Config`] if no GitHub token is set
-/// * [`DistError::Config`] if the package is not in winget yet, explaining
-///   how to submit its first version
-/// * [`DistError::Payload`] if the release has no Windows targets
+/// * [`DistError::Payload`] if the release has no Windows targets, or the
+///   package is new and its manifests have not been rendered
 /// * [`DistError::Spawn`] or [`DistError::Command`] if komac fails
 pub fn publish(release: &Release, dist: &DistDir, options: PublishOptions) -> Result<()> {
     let token = ["GITHUB_TOKEN", "GH_TOKEN"]
@@ -33,13 +33,17 @@ pub fn publish(release: &Release, dist: &DistDir, options: PublishOptions) -> Re
         })?;
     let id = release.product().winget_id(&release.config);
 
-    let versions =
-        komac(&token, &["list-versions", &id, "--json"], false).map_err(|error| match &error {
-            DistError::Command { stderr, .. } if is_missing_package(stderr) => {
-                first_submission(release, dist, &id)
-            }
-            _ => error,
-        })?;
+    let versions = match komac(&token, &["list-versions", &id, "--json"], false) {
+        Ok(versions) => versions,
+        Err(DistError::Command { stderr, .. }) if is_missing_package(&stderr) => {
+            let args = submit_args(release, dist, options)?;
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            println!("{id} is new to winget; submitting its first version for review");
+            komac(&token, &args, true)?;
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     let versions: Vec<String> = serde_json::from_str(versions.trim())
         .map_err(|source| DistError::json(format!("komac list-versions {id}"), source))?;
     if versions.contains(&release.plan.version) {
@@ -101,17 +105,30 @@ fn is_missing_package(stderr: &str) -> bool {
     stderr.contains("does not exist in microsoft/winget-pkgs")
 }
 
-/// The error explaining how to submit the first version of a package.
-fn first_submission(release: &Release, dist: &DistDir, id: &str) -> DistError {
+/// The `komac submit` arguments that submit the rendered manifests of a
+/// package winget does not have yet.
+///
+/// # Errors
+///
+/// * [`DistError::Payload`] if the manifests have not been rendered
+fn submit_args(release: &Release, dist: &DistDir, options: PublishOptions) -> Result<Vec<String>> {
     let manifests = manifest_dir(&dist.manifests("winget"), release);
-    DistError::Config(format!(
-        "{id} is not in winget yet, and komac only adds versions to existing packages. \
-         Submit the first version yourself: run `clippier dist render winget` and open a pull \
-         request to microsoft/winget-pkgs adding {} at the same path (or run `komac submit {}`); \
-         later versions are published automatically",
-        manifests.display(),
-        manifests.display()
-    ))
+    if !manifests.is_dir() {
+        return Err(DistError::Payload(format!(
+            "{} is missing; run `clippier dist render winget` first",
+            manifests.display()
+        )));
+    }
+    Ok(vec![
+        "submit".to_string(),
+        manifests.display().to_string(),
+        if options.dry_run {
+            "--dry-run"
+        } else {
+            "--yes"
+        }
+        .to_string(),
+    ])
 }
 
 /// Runs komac with `args`, passing it the GitHub token in its environment.
@@ -179,15 +196,20 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_package_explains_the_first_submission() {
+    fn a_new_package_submits_its_rendered_manifests() {
         let root = tempfile::tempdir().unwrap();
         let (release, dist) = archived(root.path());
         assert!(is_missing_package(
             "Error: \n   0: Acme.tool does not exist in microsoft/winget-pkgs\n"
         ));
         assert!(!is_missing_package("Error: rate limited"));
-        let message = first_submission(&release, &dist, "Acme.tool").to_string();
-        assert!(message.contains("manifests/a/Acme/tool/1.2.3"), "{message}");
-        assert!(message.contains("microsoft/winget-pkgs"), "{message}");
+        assert!(submit_args(&release, &dist, PublishOptions::default()).is_err());
+        crate::dist::render::winget::render(&release, &dist).unwrap();
+        let args = submit_args(&release, &dist, PublishOptions::default()).unwrap();
+        assert_eq!(args[0], "submit");
+        assert!(args[1].ends_with("manifests/a/Acme/tool/1.2.3"), "{args:?}");
+        assert_eq!(args[2], "--yes");
+        let dry_run = submit_args(&release, &dist, PublishOptions { dry_run: true }).unwrap();
+        assert_eq!(dry_run[2], "--dry-run");
     }
 }

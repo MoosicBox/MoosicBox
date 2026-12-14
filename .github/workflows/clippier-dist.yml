@@ -22,7 +22,9 @@
 #         attestations: write
 #
 # Secrets (all optional; a channel is published only when asked for):
-#   HOMEBREW_TAP_TOKEN, SCOOP_BUCKET_TOKEN  push access to the tap/bucket repos
+#   HOMEBREW_TAP_DEPLOY_KEY, SCOOP_BUCKET_DEPLOY_KEY
+#                                           write deploy keys of the tap/bucket repos
+#   HOMEBREW_TAP_TOKEN, SCOOP_BUCKET_TOKEN  or tokens that can push to them
 #   AUR_SSH_PRIVATE_KEY                     an SSH key registered with the AUR
 #   WINGET_TOKEN                            a token komac can open PRs with
 #   NPM_TOKEN                               only without npm trusted publishing
@@ -88,6 +90,10 @@ on:
                 type: string
                 default: ""
         secrets:
+            HOMEBREW_TAP_DEPLOY_KEY:
+                required: false
+            SCOOP_BUCKET_DEPLOY_KEY:
+                required: false
             HOMEBREW_TAP_TOKEN:
                 required: false
             SCOOP_BUCKET_TOKEN:
@@ -388,6 +394,22 @@ jobs:
               shell: bash
               run: eval "$INSTALL_CLIPPIER"
 
+            # `with_deploy_key KEY` makes Git reach GitHub over SSH with KEY.
+            - name: Define the deploy key helper
+              run: |
+                  cat > "$RUNNER_TEMP/deploy-key.sh" <<'SH'
+                  with_deploy_key() {
+                    key="$RUNNER_TEMP/deploy-key-$$"
+                    printf '%s\n' "$1" > "$key"
+                    chmod 600 "$key"
+                    ssh-keyscan github.com > "$RUNNER_TEMP/github-known-hosts" 2>/dev/null
+                    export GIT_SSH_COMMAND="ssh -i $key -o UserKnownHostsFile=$RUNNER_TEMP/github-known-hosts -o IdentitiesOnly=yes"
+                    export CLIPPIER_DIST_GITHUB_PROTOCOL=ssh
+                    unset GH_TOKEN
+                  }
+                  SH
+                  echo "BASH_ENV=$RUNNER_TEMP/deploy-key.sh" >> "$GITHUB_ENV"
+
             - name: GitHub release
               if: contains(env.PUBLISH, ',github,')
               env:
@@ -413,16 +435,24 @@ jobs:
             - name: Homebrew tap
               if: contains(env.PUBLISH, ',homebrew,')
               env:
+                  DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
                   GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
               run: |
+                  if [ -n "$DEPLOY_KEY" ]; then
+                    with_deploy_key "$DEPLOY_KEY"
+                  fi
                   # shellcheck disable=SC2086 # argument lists are split on purpose
                   clippier dist publish $ARGS --dist "$DIST" --to homebrew $DRY_RUN
 
             - name: Scoop bucket
               if: contains(env.PUBLISH, ',scoop,')
               env:
+                  DEPLOY_KEY: ${{ secrets.SCOOP_BUCKET_DEPLOY_KEY }}
                   GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
               run: |
+                  if [ -n "$DEPLOY_KEY" ]; then
+                    with_deploy_key "$DEPLOY_KEY"
+                  fi
                   # shellcheck disable=SC2086 # argument lists are split on purpose
                   clippier dist publish $ARGS --dist "$DIST" --to scoop $DRY_RUN
 

@@ -776,7 +776,7 @@ clippier dist repo apt --dist target/dist/tool --repo-dir repo --origin acme --g
 | `npm` | `<scope>/<id>-<platform>` packages plus a `<scope>/<id>` main package whose launchers run the installed platform's executable | `publish --to npm` (platform packages first, `--provenance` in GitHub Actions) |
 | `homebrew` | `Formula/<id>.rb` (with a `service` block for services) | `publish --to homebrew` (commits to `[dist.homebrew] tap`) |
 | `scoop` | `bucket/<id>.json` with `checkver`/`autoupdate` | `publish --to scoop` (commits to `[dist.scoop] bucket`) |
-| `winget` | Portable-zip manifests for `<publisher>.<id>` | `publish --to winget` (komac; the first version is submitted by hand) |
+| `winget` | Portable-zip manifests for `<publisher>.<id>` | `publish --to winget` (komac; a new package's first version is submitted for moderator review) |
 | `aur` | `<id>-bin` `PKGBUILD` and `.SRCINFO` | `publish --to aur` (pushes to `aur@aur.archlinux.org`) |
 | `nix` | A `callPackage`-able derivation of the prebuilt binaries | — (vendor it or send it to an overlay/NUR) |
 | `oci` | A multi-platform `docker buildx` context | the release workflow (GHCR) |
@@ -789,7 +789,9 @@ Environment variables:
   armored private key; nFPM reads its passphrase from `NFPM_PASSPHRASE`.
 * `GPG_PASSPHRASE` unlocks the key given to `repo --gpg-key`.
 * `GH_TOKEN`/`GITHUB_TOKEN` authenticate `gh`, the tap and bucket pushes and
-  komac.
+  komac. With `CLIPPIER_DIST_GITHUB_PROTOCOL=ssh` the tap and bucket are
+  pushed over SSH instead, with the key `GIT_SSH_COMMAND` names (such as a
+  deploy key with write access).
 * `<ID>_DOWNLOAD_URL` makes `install.sh`/`install.ps1` download from a mirror
   instead of the GitHub release (`<ID>` is the product id in
   `SCREAMING_SNAKE_CASE`); `<BIN>_BINARY_PATH` makes an npm launcher run
@@ -820,10 +822,10 @@ jobs:
             attestations: write
 ```
 
-The workflow's header lists the secrets each channel needs. Channels that
-need a repository of their own (the Homebrew tap, the Scoop bucket) or a
-first manual submission (winget, the AUR) must exist before they are
-published to.
+The workflow's header lists the secrets each channel needs. The Homebrew
+tap and Scoop bucket repositories must exist, and the AUR account must have
+the workflow's SSH key; a new AUR package is created by its first push, and
+a new winget package is submitted for review by its first release.
 
 ## Usage
 

@@ -40,6 +40,20 @@ pub enum GitChannel {
     Aur,
 }
 
+/// Set to `ssh` to reach GitHub repositories over SSH (with the key in
+/// `GIT_SSH_COMMAND`, such as a repository deploy key) instead of HTTPS
+/// with `GH_TOKEN`/`GITHUB_TOKEN`.
+pub const GITHUB_PROTOCOL_ENV: &str = "CLIPPIER_DIST_GITHUB_PROTOCOL";
+
+/// The clone URL of GitHub `repository` over SSH or HTTPS.
+fn github_remote(repository: &str, ssh: bool) -> String {
+    if ssh {
+        format!("git@github.com:{repository}.git")
+    } else {
+        format!("https://github.com/{repository}.git")
+    }
+}
+
 /// Files to commit to a repository.
 #[derive(Debug, Clone)]
 pub struct Publication {
@@ -63,7 +77,12 @@ impl Publication {
     /// * [`DistError::Payload`] if the manifests have not been rendered
     pub fn of(release: &Release, dist: &DistDir, channel: GitChannel) -> Result<Self> {
         let id = &release.plan.product;
-        let github = |repository: &str| format!("https://github.com/{repository}.git");
+        let github = |repository: &str| {
+            github_remote(
+                repository,
+                std::env::var(GITHUB_PROTOCOL_ENV).is_ok_and(|protocol| protocol == "ssh"),
+            )
+        };
         let rendered = |path: PathBuf, channel: &str| {
             if path.exists() {
                 Ok(path)
@@ -325,6 +344,11 @@ mod tests {
         let scoop = Publication::of(&release, &dist, GitChannel::Scoop).unwrap();
         assert_eq!(scoop.remote, "https://github.com/acme/scoop-bucket.git");
         assert_eq!(scoop.files[0].1, "bucket/tool.json");
+
+        assert_eq!(
+            github_remote("acme/homebrew-tap", true),
+            "git@github.com:acme/homebrew-tap.git"
+        );
 
         let aur = Publication::of(&release, &dist, GitChannel::Aur).unwrap();
         assert_eq!(aur.remote, "ssh://aur@aur.archlinux.org/tool-bin.git");
