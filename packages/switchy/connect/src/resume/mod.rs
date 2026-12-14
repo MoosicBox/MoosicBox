@@ -1004,11 +1004,28 @@ impl Acceptor {
     /// kind, for whoever serves that kind), or a new carrier for a stream
     /// already open, or a question about which kinds it takes (`None`).
     ///
+    /// The whole of it (the header, and any answer that goes back before
+    /// the stream is set up) takes at most
+    /// [`ResumeConfig::handshake_timeout`].
+    ///
     /// # Errors
     ///
-    /// * A malformed or late header
+    /// * A malformed or late header, or an answer the peer did not take in
+    ///   time
     /// * A carrier that fails before its stream is set up
-    pub async fn accept(&self, mut carrier: Carrier) -> io::Result<Option<(KindId, DuplexStream)>> {
+    pub async fn accept(&self, carrier: Carrier) -> io::Result<Option<(KindId, DuplexStream)>> {
+        timeout(
+            self.inner.config.handshake_timeout,
+            self.accept_within(carrier),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "stream setup timed out"))?
+    }
+
+    async fn accept_within(
+        &self,
+        mut carrier: Carrier,
+    ) -> io::Result<Option<(KindId, DuplexStream)>> {
         let config = &self.inner.config;
         let header = timeout(
             config.handshake_timeout,
