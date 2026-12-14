@@ -14,7 +14,7 @@ version     = "0.6.0"
 examples = true
 
 [[bin]]
-name              = "moosicbox_lb"
+name              = "moosicbox-lb"
 path              = "src/main.rs"
 required-features = []
 

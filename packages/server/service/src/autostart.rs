@@ -95,8 +95,8 @@ mod tests {
     #[test]
     fn needs_an_absolute_path_to_an_existing_binary() {
         for program in [
-            "moosicbox_server",
-            "/nonexistent/moosicbox/moosicbox_server",
+            "moosicbox-server",
+            "/nonexistent/moosicbox/moosicbox-server",
         ] {
             assert!(matches!(
                 StartAtLogin::new(Path::new(program), &[]),

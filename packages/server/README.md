@@ -93,19 +93,19 @@ build. See [Dependencies and local evaluation](#dependencies-and-local-evaluatio
 Start the server (defaults to port 8000):
 
 ```bash
-moosicbox_server
+moosicbox-server
 ```
 
 Or specify a custom port:
 
 ```bash
-moosicbox_server 8001
+moosicbox-server 8001
 ```
 
 Or using cargo:
 
 ```bash
-cargo run --bin moosicbox_server --features "all-apis,all-formats,all-sources" -- 8001
+cargo run --bin moosicbox-server --features "all-apis,all-formats,all-sources" -- 8001
 ```
 
 ### Development Mode
@@ -113,7 +113,7 @@ cargo run --bin moosicbox_server --features "all-apis,all-formats,all-sources" -
 Run with debug logging:
 
 ```bash
-RUST_BACKTRACE=1 RUST_LOG="moosicbox=debug" moosicbox_server 8001
+RUST_BACKTRACE=1 RUST_LOG="moosicbox=debug" moosicbox-server 8001
 ```
 
 ### Production Deployment
@@ -123,7 +123,7 @@ With tunnel server integration:
 ```bash
 WS_HOST="wss://tunnel.moosicbox.com/ws" \
 TUNNEL_ACCESS_TOKEN='your_access_token' \
-moosicbox_server 8001
+moosicbox-server 8001
 ```
 
 Note: `STATIC_TOKEN` must be set at compile-time when using the `static-token-auth` feature.
@@ -144,9 +144,9 @@ optional features help, both off by default:
 ```bash
 cargo install --path packages/server --features "tray,autostart"
 
-moosicbox_server start-at-login on 8001   # start at login on port 8001
-moosicbox_server start-at-login status
-moosicbox_server start-at-login off
+moosicbox-server start-at-login on 8001   # start at login on port 8001
+moosicbox-server start-at-login status
+moosicbox-server start-at-login off
 ```
 
 The tray icon only appears when there is a desktop session (on Linux, `DISPLAY` or
@@ -160,12 +160,12 @@ binary. It takes the service kind (`systemd`, `launchd` or `windows`, defaulting
 current platform), any `--env KEY=VALUE` settings, then the server's own arguments:
 
 ```bash
-moosicbox_server service-file systemd --env BIND_ADDR=127.0.0.1 8001 \
+moosicbox-server service-file systemd --env BIND_ADDR=127.0.0.1 8001 \
     > ~/.config/systemd/user/moosicbox-server.service
 ```
 
 The files can also be written by hand, as below. Replace the path with where
-`moosicbox_server` is installed.
+`moosicbox-server` is installed.
 
 #### Linux (systemd user service)
 
@@ -179,7 +179,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart="/home/you/.cargo/bin/moosicbox_server" "8001"
+ExecStart="/home/you/.cargo/bin/moosicbox-server" "8001"
 Restart=on-failure
 RestartSec=5
 
@@ -211,7 +211,7 @@ Save as `~/Library/LaunchAgents/com.moosicbox.server.plist`:
     <string>com.moosicbox.server</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/you/.cargo/bin/moosicbox_server</string>
+        <string>/Users/you/.cargo/bin/moosicbox-server</string>
         <string>8001</string>
     </array>
     <key>RunAtLoad</key>
@@ -240,7 +240,7 @@ that opens:
 
 ```bat
 @echo off
-start "MoosicBox server" /min "C:\Users\you\.cargo\bin\moosicbox_server.exe" "8001"
+start "MoosicBox server" /min "C:\Users\you\.cargo\bin\moosicbox-server.exe" "8001"
 ```
 
 It runs the next time you log in, in a minimized window. Delete the file to stop it.
@@ -361,7 +361,7 @@ No additional setup required. Database file created automatically.
 
 ```bash
 # Enable PostgreSQL support with features
-cargo run --bin moosicbox_server --features "all-apis,all-formats,all-sources,postgres-sqlx" -- 8001
+cargo run --bin moosicbox-server --features "all-apis,all-formats,all-sources,postgres-sqlx" -- 8001
 
 # Connection string configured via switchy_database_connection
 # See documentation for database connection configuration
@@ -492,7 +492,7 @@ curl "http://localhost:8001/audio-zone"
 Enable detailed logging:
 
 ```bash
-RUST_LOG="moosicbox_server=debug,moosicbox_audio=debug" moosicbox_server 8001
+RUST_LOG="moosicbox_server=debug,moosicbox_audio=debug" moosicbox-server 8001
 ```
 
 ## See Also

@@ -43,10 +43,10 @@ sudo apt install build-essential libssl-dev pkg-config libpq-dev
 # Clone and build
 git clone https://github.com/MoosicBox/MoosicBox.git
 cd MoosicBox
-TUNNEL_ACCESS_TOKEN=your-secure-token cargo build --release --bin moosicbox_tunnel_server
+TUNNEL_ACCESS_TOKEN=your-secure-token cargo build --release --bin moosicbox-tunnel-server
 
 # Install binary
-sudo cp target/release/moosicbox_tunnel_server /usr/local/bin/
+sudo cp target/release/moosicbox-tunnel-server /usr/local/bin/
 ```
 
 ### Database Setup
@@ -68,16 +68,16 @@ sudo -u postgres createuser moosicbox
 
 ```bash
 # Start tunnel server on default port 8000
-moosicbox_tunnel_server
+moosicbox-tunnel-server
 
 # Start on custom port
-moosicbox_tunnel_server 8443
+moosicbox-tunnel-server 8443
 
 # With environment variables
 export PORT=8443
 export BIND_ADDR=0.0.0.0
 export DATABASE_URL=postgresql://user:pass@localhost/moosicbox_tunnel
-moosicbox_tunnel_server
+moosicbox-tunnel-server
 ```
 
 ### Environment Variables
@@ -165,20 +165,20 @@ export TOKIO_CONSOLE=0  # Turns off the tokio console in `console-subscriber` bu
 
 ```bash
 # Build with all features
-TUNNEL_ACCESS_TOKEN=your-secure-token cargo build --release --bin moosicbox_tunnel_server
+TUNNEL_ACCESS_TOKEN=your-secure-token cargo build --release --bin moosicbox-tunnel-server
 
 # Build with specific features
-TUNNEL_ACCESS_TOKEN=your-secure-token cargo build --release --bin moosicbox_tunnel_server --features postgres-raw
+TUNNEL_ACCESS_TOKEN=your-secure-token cargo build --release --bin moosicbox-tunnel-server --features postgres-raw
 ```
 
 ### Running in Development
 
 ```bash
 # Run with debug logging
-TUNNEL_ACCESS_TOKEN=your-secure-token RUST_LOG=debug cargo run --bin moosicbox_tunnel_server
+TUNNEL_ACCESS_TOKEN=your-secure-token RUST_LOG=debug cargo run --bin moosicbox-tunnel-server
 
 # Run with tokio console
-TUNNEL_ACCESS_TOKEN=your-secure-token cargo run --bin moosicbox_tunnel_server --features console-subscriber
+TUNNEL_ACCESS_TOKEN=your-secure-token cargo run --bin moosicbox-tunnel-server --features console-subscriber
 ```
 
 ## Implementation Notes

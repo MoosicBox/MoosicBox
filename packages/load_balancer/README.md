@@ -28,13 +28,13 @@ cargo install --path packages/load_balancer
 Start the load balancer:
 
 ```bash
-moosicbox_lb
+moosicbox-lb
 ```
 
 Or using cargo:
 
 ```bash
-cargo run --bin moosicbox_lb
+cargo run --bin moosicbox-lb
 ```
 
 ### Library API
@@ -135,7 +135,7 @@ export SSL_KEY_PATH="./key.pem"
 Run with detailed logging:
 
 ```bash
-RUST_LOG="moosicbox_load_balancer=debug" moosicbox_lb
+RUST_LOG="moosicbox_load_balancer=debug" moosicbox-lb
 ```
 
 ### Testing Load Balancing
@@ -144,14 +144,14 @@ You can test the load balancer by starting multiple backend servers:
 
 ```bash
 # Terminal 1: Start first backend
-cargo run --bin moosicbox_server -- 8001
+cargo run --bin moosicbox-server -- 8001
 
 # Terminal 2: Start second backend
-cargo run --bin moosicbox_server -- 8002
+cargo run --bin moosicbox-server -- 8002
 
 # Terminal 3: Start load balancer
 export CLUSTERS="*:127.0.0.1:8001,127.0.0.1:8002"
-cargo run --bin moosicbox_lb
+cargo run --bin moosicbox-lb
 ```
 
 ## Production Deployment
@@ -162,13 +162,13 @@ cargo run --bin moosicbox_lb
 FROM rust:bookworm AS builder
 WORKDIR /app
 COPY . .
-RUN cargo build --release --bin moosicbox_lb
+RUN cargo build --release --bin moosicbox-lb
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /app/target/release/moosicbox_lb /usr/local/bin/
+COPY --from=builder /app/target/release/moosicbox-lb /usr/local/bin/
 EXPOSE 6188 6189
-CMD ["moosicbox_lb"]
+CMD ["moosicbox-lb"]
 ```
 
 ### Kubernetes Deployment
@@ -215,7 +215,7 @@ spec:
 The load balancer logs to `moosicbox_lb.log` and stdout. Enable debug logging for detailed information:
 
 ```bash
-RUST_LOG="moosicbox_load_balancer=debug" moosicbox_lb
+RUST_LOG="moosicbox_load_balancer=debug" moosicbox-lb
 ```
 
 Logs include:

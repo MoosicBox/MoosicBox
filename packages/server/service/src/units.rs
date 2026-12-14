@@ -300,7 +300,7 @@ mod tests {
     use super::*;
 
     fn spec() -> LaunchSpec {
-        let mut spec = LaunchSpec::new("/opt/moosicbox/bin/moosicbox_server");
+        let mut spec = LaunchSpec::new("/opt/moosicbox/bin/moosicbox-server");
         spec.args.push("8001".to_string());
         spec.env
             .insert("BIND_ADDR".to_string(), "127.0.0.1".to_string());
@@ -319,7 +319,7 @@ mod tests {
              [Service]\n\
              Type=simple\n\
              Environment=\"BIND_ADDR=127.0.0.1\"\n\
-             ExecStart=\"/opt/moosicbox/bin/moosicbox_server\" \"8001\"\n\
+             ExecStart=\"/opt/moosicbox/bin/moosicbox-server\" \"8001\"\n\
              Restart=on-failure\n\
              RestartSec=5\n\
              \n\
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn systemd_environment_keeps_dollar_signs_literal() {
-        let mut spec = LaunchSpec::new("/usr/bin/moosicbox_server");
+        let mut spec = LaunchSpec::new("/usr/bin/moosicbox-server");
         spec.env
             .insert("DB_PASSWORD".to_string(), "pa$w%rd".to_string());
         let unit = systemd_user_unit(&spec);
@@ -361,7 +361,7 @@ mod tests {
     <string>com.moosicbox.server</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/moosicbox/bin/moosicbox_server</string>
+        <string>/opt/moosicbox/bin/moosicbox-server</string>
         <string>8001</string>
     </array>
     <key>EnvironmentVariables</key>
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn launchd_plist_leaves_out_an_empty_environment() {
-        let plist = launchd_plist(&LaunchSpec::new("/usr/local/bin/moosicbox_server"));
+        let plist = launchd_plist(&LaunchSpec::new("/usr/local/bin/moosicbox-server"));
         assert!(!plist.contains("EnvironmentVariables"));
     }
 
@@ -396,14 +396,14 @@ mod tests {
 
     #[test]
     fn windows_script_starts_the_server_minimized() {
-        let mut spec = LaunchSpec::new(r"C:\Program Files\MoosicBox\moosicbox_server.exe");
+        let mut spec = LaunchSpec::new(r"C:\Program Files\MoosicBox\moosicbox-server.exe");
         spec.args.push("8001".to_string());
         spec.env.insert("PORT_NOTE".to_string(), "100%".to_string());
         assert_eq!(
             windows_startup_script(&spec),
             "@echo off\r\n\
              set \"PORT_NOTE=100%%\"\r\n\
-             start \"MoosicBox server\" /min \"C:\\Program Files\\MoosicBox\\moosicbox_server.exe\" \"8001\"\r\n"
+             start \"MoosicBox server\" /min \"C:\\Program Files\\MoosicBox\\moosicbox-server.exe\" \"8001\"\r\n"
         );
     }
 

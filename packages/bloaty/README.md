@@ -48,7 +48,7 @@ enabled features, so individual deltas must not be assumed to be additive.
 ```bash
 bloaty \
   --package moosicbox_server \
-  --target moosicbox_server \
+  --target moosicbox-server \
   --profile release \
   --baseline none \
   --feature qobuz
@@ -69,7 +69,7 @@ Named scenarios use `NAME=FEATURE_SPECIFICATION`:
 ```bash
 bloaty \
   --package moosicbox_server \
-  --target moosicbox_server \
+  --target moosicbox-server \
   --baseline none \
   --scenario sources=qobuz,tidal \
   --scenario all-sources=all-sources

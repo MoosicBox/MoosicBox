@@ -63,13 +63,13 @@ brew install portaudio
 Start the native app:
 
 ```bash
-moosicbox_app_native
+moosicbox-app-native
 ```
 
 Or using cargo:
 
 ```bash
-cargo run --bin moosicbox_app_native --features "default"
+cargo run --bin moosicbox-app-native --features "default"
 ```
 
 ### Library Integration API
@@ -144,7 +144,7 @@ select the renderer's `feedback` feature and turn on info logging:
 RUST_LOG=info cargo run -p moosicbox_app_native -p hyperchad_renderer_egui \
     --no-default-features \
     --features moosicbox_app_native/dev,moosicbox_app_native/egui-wgpu,moosicbox_app_native/all-decoders,moosicbox_app_native/cpal,hyperchad_renderer_egui/feedback \
-    --bin moosicbox_app_native -- serve
+    --bin moosicbox-app-native -- serve
 ```
 
 The startup log then contains `HyperChad native platform window=Ok("AppKit")
@@ -159,7 +159,7 @@ only), then add its printed `url` under Settings:
 cargo build -p moosicbox_server --no-default-features \
     --features all-apis,all-formats,all-sources,sqlite-sqlx
 python3 packages/hyperchad/renderer/egui/scripts/seeded_server.py \
-    --server target/debug/moosicbox_server --root /tmp/moosicbox-seeded
+    --server target/debug/moosicbox-server --root /tmp/moosicbox-seeded
 ```
 
 Worth checking on a Mac, since the Linux suite cannot: Retina scaling (a scale
@@ -421,13 +421,13 @@ The interface and keyboard shortcuts are currently determined by the UI backend 
 
 ```bash
 # Enable detailed logging
-RUST_LOG=moosicbox_app_native=debug moosicbox_app_native
+RUST_LOG=moosicbox_app_native=debug moosicbox-app-native
 
 # Audio debugging
-RUST_LOG=moosicbox_audio=debug moosicbox_app_native
+RUST_LOG=moosicbox_audio=debug moosicbox-app-native
 
 # Network debugging
-RUST_LOG=moosicbox_http=debug moosicbox_app_native
+RUST_LOG=moosicbox_http=debug moosicbox-app-native
 ```
 
 ### Performance Issues

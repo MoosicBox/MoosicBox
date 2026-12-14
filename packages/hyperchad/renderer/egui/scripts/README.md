@@ -8,7 +8,7 @@ packages/hyperchad/renderer/egui/scripts/run-visual-suite
 
 It enters `nix develop .#egui-visual-test` when it is not already inside it,
 builds what the scenarios need (the app with `dev,egui-wgpu,x11,wayland`, the
-`egui_acceptance` and `feedback` examples, and `moosicbox_server`, each with the
+`egui_acceptance` and `feedback` examples, and `moosicbox-server`, each with the
 renderer's `feedback` feature), runs every scenario in `scenarios/` on its own
 private Xvfb (Wayland scenarios: a private headless sway), compares every
 capture with its reference screenshot and writes everything to
@@ -215,7 +215,7 @@ manifest. Review the new PNGs before committing them.
 
 ## Seeded server
 
-App scenarios with `"server": "seeded"` run against a real `moosicbox_server`
+App scenarios with `"server": "seeded"` run against a real `moosicbox-server`
 (`seeded_server.py`) with a temporary HOME, so its config and library SQLite
 databases are fresh. The library is generated deterministically: three
 artists, four albums and nine ~30 s FLAC sine tones with Vorbis comments and a
@@ -223,7 +223,7 @@ PNG cover per album. It is scanned album by album through the server's own
 `/scan/run-scan-path`, so album and artist IDs are fixed (`EXPECTED_*_IDS`).
 The suite seeds once per run and gives each scenario its own copy of the server
 on a random loopback port. Run one by hand with
-`python3 seeded_server.py --server target/debug/moosicbox_server --root /tmp/x`.
+`python3 seeded_server.py --server target/debug/moosicbox-server --root /tmp/x`.
 
 Its YouTube is a stand-in (`fake_youtube.py`): the server's
 `YOUTUBE_INNERTUBE_URL` points at a local server answering InnerTube with the
@@ -397,7 +397,7 @@ READY as evidence and never supplies screenshot/baseline aliases.
 
 ```sh
 python3 -B packages/hyperchad/renderer/egui/scripts/native-screenshot.py \
-  --kind moosicbox --executable /absolute/frozen/moosicbox_app_native \
+  --kind moosicbox --executable /absolute/frozen/moosicbox-app-native \
   --artifacts /tmp/fresh-interaction \
   --interaction-plan /absolute/reviewed-plan.json -- serve
 ```

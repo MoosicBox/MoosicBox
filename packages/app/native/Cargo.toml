@@ -16,7 +16,7 @@ examples = false
 tests    = false
 
 [[bin]]
-name              = "moosicbox_app_native"
+name              = "moosicbox-app-native"
 path              = "src/main.rs"
 required-features = []
 

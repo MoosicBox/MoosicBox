@@ -2,7 +2,7 @@
 authors     = { workspace = true }
 build       = "build.rs"
 categories  = ["network-programming"]
-default-run = "moosicbox_tunnel_server"
+default-run = "moosicbox-tunnel-server"
 description = "MoosicBox tunnel server package"
 edition     = { workspace = true }
 keywords    = ["api", "server", "tunnel", "websocket"]
@@ -17,7 +17,7 @@ examples = false
 tests    = false
 
 [[bin]]
-name = "moosicbox_tunnel_server"
+name = "moosicbox-tunnel-server"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A real `moosicbox_server` with a small seeded library, for app scenarios.
+"""A real `moosicbox-server` with a small seeded library, for app scenarios.
 
 The library is generated deterministically at run time: FLAC sine tones with
 Vorbis comments (artist, album, title, track number, date) and a PNG cover per
@@ -20,7 +20,7 @@ the sign-in needs a reconnect from the start.
 
 Standalone use (prints the URL and keeps serving until interrupted):
 
-    python3 seeded_server.py --server target/debug/moosicbox_server --root /tmp/seeded
+    python3 seeded_server.py --server target/debug/moosicbox-server --root /tmp/seeded
 """
 
 import argparse
@@ -291,7 +291,7 @@ class SeededServer:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(
-                    f"moosicbox_server exited ({self.process.returncode}); see {self.root / 'server.log'}"
+                    f"moosicbox-server exited ({self.process.returncode}); see {self.root / 'server.log'}"
                 )
             try:
                 self.request("GET", "/config/profiles", timeout=2)
@@ -299,7 +299,7 @@ class SeededServer:
             except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
                 time.sleep(0.2)
         else:
-            raise TimeoutError("moosicbox_server did not become ready")
+            raise TimeoutError("moosicbox-server did not become ready")
         if self.youtube_sign_in is not None:
             self.sign_in_to_youtube(self.youtube_sign_in)
         return self

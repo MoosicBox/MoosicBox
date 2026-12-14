@@ -16,7 +16,7 @@ examples = false
 tests    = false
 
 [[bin]]
-name              = "moosicbox_server"
+name              = "moosicbox-server"
 path              = "src/main.rs"
 required-features = []
 

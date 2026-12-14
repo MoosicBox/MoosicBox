@@ -49,7 +49,7 @@ import visual_compare  # noqa: E402
 TARGETS = {
     "app": {
         "kind": "moosicbox",
-        "path": "target/debug/moosicbox_app_native",
+        "path": "target/debug/moosicbox-app-native",
         "args": ["serve"],
         "build": [
             "cargo", "build", "-p", "moosicbox_app_native",
@@ -62,7 +62,7 @@ TARGETS = {
             # server's YouTube is a stand-in (fake_youtube.py)
             "moosicbox_app_native/youtube,"
             "moosicbox_app_native/cpal,hyperchad_renderer_egui/feedback",
-            "--bin", "moosicbox_app_native",
+            "--bin", "moosicbox-app-native",
         ],
     },
     "acceptance": {
@@ -88,7 +88,7 @@ TARGETS = {
         ],
     },
     "server": {
-        "path": "target/debug/moosicbox_server",
+        "path": "target/debug/moosicbox-server",
         "build": [
             "cargo", "build", "-p", "moosicbox_server", "--no-default-features",
             # No audio output: the server needs none, and the app plays to a

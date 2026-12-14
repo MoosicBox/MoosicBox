@@ -101,7 +101,7 @@ def arguments(argv=None):
     )
     parser.add_argument(
         "--connection",
-        help="Seeded mode: persist this loopback moosicbox_server URL as the app's "
+        help="Seeded mode: persist this loopback moosicbox-server URL as the app's "
         "only connection",
     )
     parser.add_argument(

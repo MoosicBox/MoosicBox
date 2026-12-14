@@ -8,7 +8,7 @@ Run in the hyperchad-web shell after a visual suite run:
         --egui-run target/egui-visual/<run>
 
 It builds the app with the vanilla-js HTML renderer (into its own target
-directory), serves it against a copy of that run's seeded moosicbox_server,
+directory), serves it against a copy of that run's seeded moosicbox-server,
 measures every page in `parity.json` in headless Chromium (html_parity.mjs)
 and compares rectangles by element id, and by anchor href where the href is
 unique on the page, with the egui `state.json` captured by the matching
@@ -33,13 +33,13 @@ SCRIPTS = Path(__file__).resolve().parent
 REPOSITORY = SCRIPTS.parents[4]
 WEB = REPOSITORY / "packages/hyperchad/renderer/vanilla_js/web"
 TARGET_DIR = REPOSITORY / "target/egui-visual-html"
-APP = TARGET_DIR / "debug/moosicbox_app_native"
+APP = TARGET_DIR / "debug/moosicbox-app-native"
 # The actix HTML server reads PORT at compile time (default_env_u16!), not at
 # run time, so the parity build bakes in its own port.
 HTML_PORT = 47913
 BUILD = [
     "cargo", "build", "-p", "moosicbox_app_native", "--no-default-features",
-    "--features", "dev,vanilla-js,actix", "--bin", "moosicbox_app_native",
+    "--features", "dev,vanilla-js,actix", "--bin", "moosicbox-app-native",
     "--target-dir", str(TARGET_DIR),
 ]  # fmt: skip
 

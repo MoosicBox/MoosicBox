@@ -123,9 +123,9 @@
                         <Component Id='binary0' Guid='*'>
                             <File
                                 Id='exe0'
-                                Name='moosicbox_app_native.exe'
+                                Name='moosicbox-app-native.exe'
                                 DiskId='1'
-                                Source='$(var.CargoTargetBinDir)\moosicbox_app_native.exe'
+                                Source='$(var.CargoTargetBinDir)\moosicbox-app-native.exe'
                                 KeyPath='yes'/>
                         </Component>
                     </Directory>

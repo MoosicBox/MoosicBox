@@ -34,11 +34,11 @@ subcommands.
 ```rust
 use moosicbox_server_service::units::{LaunchSpec, ServiceKind};
 
-let mut spec = LaunchSpec::new("/usr/local/bin/moosicbox_server");
+let mut spec = LaunchSpec::new("/usr/local/bin/moosicbox-server");
 spec.args.push("8001".to_string());
 
 let unit = ServiceKind::Systemd.generate(&spec);
-assert!(unit.contains("ExecStart=\"/usr/local/bin/moosicbox_server\" \"8001\""));
+assert!(unit.contains("ExecStart=\"/usr/local/bin/moosicbox-server\" \"8001\""));
 println!("{}", ServiceKind::Systemd.install_hint());
 ```
 

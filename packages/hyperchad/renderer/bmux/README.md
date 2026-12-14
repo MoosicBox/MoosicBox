@@ -37,7 +37,7 @@ cargo test -p moosicbox_app_native --no-default-features --features bmux --test 
 cargo test -p hyperchad_renderer_bmux --test native_assets
 python3 packages/app/native/tests/test_bmux_pty_acceptance.py
 python3 packages/app/native/tests/bmux_pty_acceptance.py \
-  /absolute/path/to/moosicbox_app_native --protocol kitty --artifacts /tmp/bmux-native-kitty
+  /absolute/path/to/moosicbox-app-native --protocol kitty --artifacts /tmp/bmux-native-kitty
 # Repeat with --protocol text, --protocol sixel, and --protocol iterm2.
 # These emulate capabilities and decode artifacts; no physical-terminal claim.
 ```

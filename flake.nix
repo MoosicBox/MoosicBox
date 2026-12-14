@@ -916,8 +916,8 @@
           # The server finds yt-dlp on its PATH (the YouTube provider's default
           # `SYSTEM` provisioning).
           postInstall = ''
-            if [ -e "$out/bin/moosicbox_server" ]; then
-              wrapProgram "$out/bin/moosicbox_server" \
+            if [ -e "$out/bin/moosicbox-server" ]; then
+              wrapProgram "$out/bin/moosicbox-server" \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ ytDlp ]}
             fi
           '';
