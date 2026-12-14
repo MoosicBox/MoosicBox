@@ -82,6 +82,13 @@ cargo run -p switchy_share_relay --example share --features server
   more is answered `503`); 192 connections relayed to one slug at once;
   and a relayed connection closed after 10 minutes with no bytes either
   way.
+
+  `Visit::peer` is where the visitor came from, for a site to pass on (an
+  `X-Forwarded-For` it adds, say): the connection's peer
+  (`Front::serve_from`; `Server` hands it over), or, behind a proxy you
+  trust, a header it sets (`ClientAddr::Header("Fly-Client-IP")`) or a
+  PROXY protocol header (`ClientAddr::ProxyProtocol`), set with
+  `with_client_addr`.
 - **`server::Server`** (the `server` feature): a whole relay over any
   endpoint and any listener (`switchy_connect::forward::tunnel::Listener`),
   with a blocklist file read again on an interval, every task run by the

@@ -14,7 +14,7 @@ use switchy_connect::node::{Spawner, Task};
 use switchy_p2p::Endpoint;
 use switchy_rustls::rustls;
 
-use crate::front::{Front, FrontLimits, Site};
+use crate::front::{ClientAddr, Front, FrontLimits, Site};
 use crate::relay::{ShareRelay, accept_hosts, default_spawner};
 
 /// How often a blocklist file is read again by default.
@@ -66,6 +66,15 @@ impl Server {
     #[must_use]
     pub fn with_limits(mut self, limits: FrontLimits) -> Self {
         self.front = self.front.with_limits(limits);
+        self
+    }
+
+    /// Read visitors' addresses as `client_addr` says (see
+    /// [`Front::with_client_addr`]); by default, from the connections the
+    /// listener accepts.
+    #[must_use]
+    pub fn with_client_addr(mut self, client_addr: ClientAddr) -> Self {
+        self.front = self.front.with_client_addr(client_addr);
         self
     }
 
@@ -150,13 +159,13 @@ impl Server {
 /// Serve every visitor `listener` accepts, each in its own task.
 async fn visitors<L: Listener>(listener: L, front: Front, spawner: Spawner) {
     loop {
-        let Ok(stream) = listener.accept().await else {
+        let Ok((stream, peer)) = listener.accept_from().await else {
             switchy_async::time::sleep(ACCEPT_RETRY).await;
             continue;
         };
         let front = front.clone();
         spawner(Box::pin(async move {
-            if let Err(error) = front.serve(stream).await {
+            if let Err(error) = front.serve_from(stream, peer).await {
                 log::debug!("share relay: a visit ended: {error}");
             }
         }));

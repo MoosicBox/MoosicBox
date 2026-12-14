@@ -47,6 +47,17 @@ pub trait Listener: Send + Sync + 'static {
     /// * The listener failed (a tunnel ends with it)
     async fn accept(&self) -> io::Result<Self::Stream>;
 
+    /// The next connection, with where it came from when the listener
+    /// knows (a TCP peer's address); by default [`Self::accept`]'s, from
+    /// nowhere known.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::accept`]
+    async fn accept_from(&self) -> io::Result<(Self::Stream, Option<SocketAddr>)> {
+        self.accept().await.map(|stream| (stream, None))
+    }
+
     /// Where it listens.
     ///
     /// # Errors
@@ -61,9 +72,13 @@ impl Listener for switchy_tcp::TcpListener {
     type Stream = switchy_tcp::TcpStream;
 
     async fn accept(&self) -> io::Result<Self::Stream> {
+        self.accept_from().await.map(|(stream, _)| stream)
+    }
+
+    async fn accept_from(&self) -> io::Result<(Self::Stream, Option<SocketAddr>)> {
         switchy_tcp::GenericTcpListener::accept(self)
             .await
-            .map(|(stream, _)| stream)
+            .map(|(stream, peer)| (stream, Some(peer)))
             .map_err(|error| match error {
                 switchy_tcp::Error::IO(error) => error,
                 error => io::Error::other(error.to_string()),

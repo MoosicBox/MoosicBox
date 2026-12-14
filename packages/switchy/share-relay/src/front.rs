@@ -29,6 +29,13 @@
 //! port serves HTTPS and plain HTTP both: a TLS handshake's first byte
 //! (`0x16`) starts no HTTP request.
 //!
+//! # Visitors' addresses
+//!
+//! [`Visit::peer`] is where a visitor's connection came from, for a site
+//! to pass on (an `X-Forwarded-For` it adds, say): the connection's own
+//! peer ([`Front::serve_from`]) unless the front is told to trust a proxy
+//! in front of it to name the client ([`ClientAddr`]).
+//!
 //! # Limits
 //!
 //! A connection that has not yet been routed to a slug is cheap to open and
@@ -45,6 +52,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -185,6 +193,34 @@ pub struct Visit<'a> {
     /// Whether the relay's links are `https` ([`PublicBase::secure`]):
     /// cookies may be `Secure`, and HSTS applies.
     pub secure: bool,
+    /// Where the visitor's connection came from, as the front's
+    /// [`ClientAddr`] says to read it; `None` when unknown (a connection
+    /// served without its peer, or a trusted proxy that named none). From
+    /// a header, the port is 0.
+    pub peer: Option<SocketAddr>,
+}
+
+/// Where a front reads a visitor's address from ([`Visit::peer`]).
+///
+/// Trust a proxy's word only when every connection comes through that
+/// proxy: a visitor reaching the front directly could otherwise name any
+/// address it likes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClientAddr {
+    /// The connection's own peer, as the embedder hands it over
+    /// ([`Front::serve_from`]).
+    #[default]
+    Socket,
+    /// The IP address in this request header, which a proxy in front sets
+    /// (`Fly-Client-IP`, say). A request with none, more than one, or one
+    /// that is not an IP address has no peer.
+    Header(String),
+    /// A PROXY protocol header (version 1 or 2) that a proxy in front
+    /// sends before anything else on every connection; a connection
+    /// without one is closed. A `LOCAL` (or `UNKNOWN`) header keeps the
+    /// connection's own peer.
+    ProxyProtocol,
 }
 
 /// A page the front answers with.
@@ -408,6 +444,7 @@ pub struct Front {
     site: Arc<dyn Site>,
     tls: Option<Arc<rustls::ServerConfig>>,
     limits: FrontLimits,
+    client_addr: ClientAddr,
     pending: Arc<AtomicUsize>,
     per_slug: Arc<Mutex<BTreeMap<String, usize>>>,
 }
@@ -419,6 +456,7 @@ impl std::fmt::Debug for Front {
             .field("relay", &self.relay)
             .field("tls", &self.tls.is_some())
             .field("limits", &self.limits)
+            .field("client_addr", &self.client_addr)
             .finish_non_exhaustive()
     }
 }
@@ -432,6 +470,7 @@ impl Front {
             site,
             tls: None,
             limits: FrontLimits::default(),
+            client_addr: ClientAddr::default(),
             pending: Arc::default(),
             per_slug: Arc::default(),
         }
@@ -449,6 +488,20 @@ impl Front {
     #[must_use]
     pub const fn limits(&self) -> &FrontLimits {
         &self.limits
+    }
+
+    /// Read visitors' addresses as `client_addr` says instead of from
+    /// their connections ([`ClientAddr::Socket`]).
+    #[must_use]
+    pub fn with_client_addr(mut self, client_addr: ClientAddr) -> Self {
+        self.client_addr = client_addr;
+        self
+    }
+
+    /// Where it reads visitors' addresses from.
+    #[must_use]
+    pub const fn client_addr(&self) -> &ClientAddr {
+        &self.client_addr
     }
 
     /// Serve HTTPS with `config` too (a certificate for `*.<domain>`).
@@ -486,11 +539,34 @@ impl Front {
     ///   was idle for [`FrontLimits::idle_timeout`]
     /// * The front had no room for the connection
     ///   ([`FrontLimits::max_pending`]), after answering it
-    pub async fn serve<C: Stream>(&self, mut client: C) -> io::Result<()> {
+    pub async fn serve<C: Stream>(&self, client: C) -> io::Result<()> {
+        self.serve_from(client, None).await
+    }
+
+    /// [`Self::serve`] for a connection from `peer` ([`Visit::peer`],
+    /// unless the front reads visitors' addresses elsewhere:
+    /// [`ClientAddr`]).
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::serve`]
+    /// * With [`ClientAddr::ProxyProtocol`]: no valid PROXY header
+    pub async fn serve_from<C: Stream>(
+        &self,
+        mut client: C,
+        peer: Option<SocketAddr>,
+    ) -> io::Result<()> {
         let Some(pending) = Pending::enter(&self.pending, self.limits.max_pending) else {
             return Err(self.overloaded(&mut client).await);
         };
         let deadline = Instant::now() + self.limits.head_timeout;
+        let peer = if self.client_addr == ClientAddr::ProxyProtocol {
+            within(deadline, read_proxy_header(&mut client))
+                .await??
+                .map_or(peer, Some)
+        } else {
+            peer
+        };
         let mut first = [0; 1];
         if within(deadline, client.read(&mut first)).await?? == 0 {
             return Ok(());
@@ -500,9 +576,9 @@ impl Front {
             Some(config) if first[0] == HANDSHAKE => {
                 let accepted = switchy_rustls::accept(Arc::clone(config), client);
                 let stream = within(deadline, accepted).await??;
-                self.route(stream, deadline, pending).await
+                self.route(stream, deadline, peer, pending).await
             }
-            _ => self.route(client, deadline, pending).await,
+            _ => self.route(client, deadline, peer, pending).await,
         }
     }
 
@@ -513,12 +589,27 @@ impl Front {
     /// # Errors
     ///
     /// * See [`Self::serve`]
-    pub async fn serve_http<C: Stream>(&self, mut client: C) -> io::Result<()> {
+    pub async fn serve_http<C: Stream>(&self, client: C) -> io::Result<()> {
+        self.serve_http_from(client, None).await
+    }
+
+    /// [`Self::serve_http`] for a connection from `peer` (see
+    /// [`Self::serve_from`]; a PROXY header has been read already, if
+    /// there was one).
+    ///
+    /// # Errors
+    ///
+    /// * See [`Self::serve`]
+    pub async fn serve_http_from<C: Stream>(
+        &self,
+        mut client: C,
+        peer: Option<SocketAddr>,
+    ) -> io::Result<()> {
         let Some(pending) = Pending::enter(&self.pending, self.limits.max_pending) else {
             return Err(self.overloaded(&mut client).await);
         };
         let deadline = Instant::now() + self.limits.head_timeout;
-        self.route(client, deadline, pending).await
+        self.route(client, deadline, peer, pending).await
     }
 
     /// Read the request head by `deadline`, route it to its slug, and relay
@@ -527,6 +618,7 @@ impl Front {
         &self,
         mut client: C,
         deadline: Instant,
+        peer: Option<SocketAddr>,
         pending: Pending,
     ) -> io::Result<()> {
         let Some(head) = within(deadline, self.read_head(&mut client)).await?? else {
@@ -546,9 +638,14 @@ impl Front {
         let Some(slug) = slug else {
             return self.answer(&mut client, &Page::Index).await;
         };
+        let peer = match &self.client_addr {
+            ClientAddr::Header(name) => client_ip_of(&head, name).map(|ip| SocketAddr::new(ip, 0)),
+            ClientAddr::Socket | ClientAddr::ProxyProtocol => peer,
+        };
         let visit = Visit {
             slug: &slug,
             secure: self.links().secure(),
+            peer,
         };
         let head = match self.site.screen(&visit, &head) {
             Screened::Pass(None) => head,
@@ -839,6 +936,99 @@ fn host_of(head: &[u8]) -> Result<Option<String>, Malformed> {
     Ok(host.map(|host| host.trim().to_owned()))
 }
 
+/// The IP address in the one `name` header of a complete request head;
+/// `None` when there is none, more than one, or it is not an IP address.
+fn client_ip_of(head: &[u8], name: &str) -> Option<IpAddr> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut request = httparse::Request::new(&mut headers);
+    request.parse(head).ok()?;
+    let mut values = request
+        .headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case(name));
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    std::str::from_utf8(value.value).ok()?.trim().parse().ok()
+}
+
+/// The PROXY protocol version 2 signature.
+const PROXY_V2: [u8; 12] = *b"\r\n\r\n\0\r\nQUIT\n";
+
+/// The longest PROXY protocol version 1 header.
+const PROXY_V1_MAX: usize = 107;
+
+/// The most of a PROXY protocol version 2 header's addresses (and TLVs)
+/// read.
+const PROXY_V2_MAX: usize = 4096;
+
+/// Read a PROXY protocol header (version 1 or 2) from the start of
+/// `client`: the client's address, or `None` for a `LOCAL` or `UNKNOWN`
+/// one (the connection's own peer stands).
+async fn read_proxy_header<C: Stream>(client: &mut C) -> io::Result<Option<SocketAddr>> {
+    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+    let mut start = [0; 12];
+    client.read_exact(&mut start).await?;
+    if start == PROXY_V2 {
+        let mut fixed = [0; 4];
+        client.read_exact(&mut fixed).await?;
+        let [version_command, family, high, low] = fixed;
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        if version_command >> 4 != 2 || length > PROXY_V2_MAX {
+            return Err(invalid("invalid PROXY header"));
+        }
+        let mut rest = vec![0; length];
+        client.read_exact(&mut rest).await?;
+        return match (version_command & 0x0f, family >> 4) {
+            (1, 1) if rest.len() >= 12 => {
+                let ip = Ipv4Addr::new(rest[0], rest[1], rest[2], rest[3]);
+                let port = u16::from_be_bytes([rest[8], rest[9]]);
+                Ok(Some(SocketAddr::new(IpAddr::V4(ip), port)))
+            }
+            (1, 2) if rest.len() >= 36 => {
+                let mut octets = [0; 16];
+                octets.copy_from_slice(&rest[..16]);
+                let port = u16::from_be_bytes([rest[32], rest[33]]);
+                Ok(Some(SocketAddr::new(
+                    IpAddr::V6(Ipv6Addr::from(octets)),
+                    port,
+                )))
+            }
+            // LOCAL (the proxy's own connection), or no address the front
+            // reads: the socket's peer stands.
+            (0 | 1, _) => Ok(None),
+            _ => Err(invalid("invalid PROXY header")),
+        };
+    }
+    if !start.starts_with(b"PROXY ") {
+        return Err(invalid("no PROXY header"));
+    }
+    let mut line = start.to_vec();
+    while !line.ends_with(b"\r\n") {
+        if line.len() >= PROXY_V1_MAX {
+            return Err(invalid("invalid PROXY header"));
+        }
+        let mut byte = [0; 1];
+        client.read_exact(&mut byte).await?;
+        line.push(byte[0]);
+    }
+    let line = std::str::from_utf8(&line[..line.len() - 2])
+        .map_err(|_| invalid("invalid PROXY header"))?;
+    let fields: Vec<&str> = line.split(' ').collect();
+    match fields.as_slice() {
+        ["PROXY", "UNKNOWN", ..] => Ok(None),
+        ["PROXY", "TCP4" | "TCP6", source, _, port, _] => {
+            let ip: IpAddr = source
+                .parse()
+                .map_err(|_| invalid("invalid PROXY header"))?;
+            let port: u16 = port.parse().map_err(|_| invalid("invalid PROXY header"))?;
+            Ok(Some(SocketAddr::new(ip, port)))
+        }
+        _ => Err(invalid("invalid PROXY header")),
+    }
+}
+
 /// A stream that yields `prefix` before the rest of `inner`: bytes already
 /// read to decide what the connection is, given back.
 #[derive(Debug)]
@@ -1009,6 +1199,65 @@ mod tests {
         );
         assert_eq!(host_of(b"GET / HTTP/1.1\r\n\r\n").ok(), Some(None));
         assert!(host_of(b"NOT HTTP\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn client_ips_are_read_from_one_trusted_header() {
+        let ip = |head: &[u8]| client_ip_of(head, "fly-client-ip");
+        assert_eq!(
+            ip(b"GET / HTTP/1.1\r\nHost: a\r\nFly-Client-IP: 203.0.113.9\r\n\r\n"),
+            Some("203.0.113.9".parse().unwrap())
+        );
+        assert_eq!(
+            ip(b"GET / HTTP/1.1\r\nfly-client-ip:  2001:db8::1 \r\n\r\n"),
+            Some("2001:db8::1".parse().unwrap())
+        );
+        assert_eq!(ip(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"), None);
+        assert_eq!(ip(b"GET / HTTP/1.1\r\nFly-Client-IP: nope\r\n\r\n"), None);
+        assert_eq!(
+            ip(b"GET / HTTP/1.1\r\nFly-Client-IP: 1.1.1.1\r\nFly-Client-IP: 2.2.2.2\r\n\r\n"),
+            None
+        );
+    }
+
+    async fn proxied(header: &[u8]) -> (io::Result<Option<SocketAddr>>, Vec<u8>) {
+        let (mut near, mut far) = switchy_async::io::duplex(1024);
+        far.write_all(header).await.unwrap();
+        far.write_all(b"GET").await.unwrap();
+        drop(far);
+        let read = read_proxy_header(&mut near).await;
+        let mut rest = Vec::new();
+        let _ = near.read_to_end(&mut rest).await;
+        (read, rest)
+    }
+
+    #[switchy_async::test]
+    async fn proxy_headers_name_the_client() {
+        let (read, rest) = proxied(b"PROXY TCP4 203.0.113.9 10.0.0.1 51234 443\r\n").await;
+        assert_eq!(read.unwrap(), Some("203.0.113.9:51234".parse().unwrap()));
+        assert_eq!(rest, b"GET");
+        let (read, _) = proxied(b"PROXY TCP6 2001:db8::1 2001:db8::2 4000 443\r\n").await;
+        assert_eq!(read.unwrap(), Some("[2001:db8::1]:4000".parse().unwrap()));
+        let (read, rest) = proxied(b"PROXY UNKNOWN\r\n").await;
+        assert_eq!(read.unwrap(), None);
+        assert_eq!(rest, b"GET");
+        let mut v2 = PROXY_V2.to_vec();
+        v2.extend_from_slice(&[
+            0x21, 0x11, 0, 12, 198, 51, 100, 7, 10, 0, 0, 1, 0x1f, 0x90, 1, 187,
+        ]);
+        let (read, rest) = proxied(&v2).await;
+        assert_eq!(read.unwrap(), Some("198.51.100.7:8080".parse().unwrap()));
+        assert_eq!(rest, b"GET");
+        let mut local = PROXY_V2.to_vec();
+        local.extend_from_slice(&[0x20, 0x00, 0, 0]);
+        assert_eq!(proxied(&local).await.0.unwrap(), None);
+        assert!(proxied(b"GET / HTTP/1.1\r\n\r\n").await.0.is_err());
+        assert!(
+            proxied(b"PROXY TCP4 nope 10.0.0.1 1 2\r\n")
+                .await
+                .0
+                .is_err()
+        );
     }
 
     #[test]

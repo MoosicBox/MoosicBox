@@ -17,8 +17,8 @@ use switchy_p2p::iroh::IrohEndpoint;
 use switchy_p2p::iroh::test_utils::{local_addr, local_config};
 use switchy_p2p::{EndpointConfig, PeerAddr, SecretKey};
 use switchy_share_relay::front::{
-    BUSY_REASON, DefaultSite, FrontLimits, Page, PageText, Screened, Site, Upstream, Visit,
-    load_tls,
+    BUSY_REASON, ClientAddr, DefaultSite, FrontLimits, Page, PageText, Screened, Site, Upstream,
+    Visit, load_tls,
 };
 use switchy_share_relay::server::{Running, Server};
 use switchy_share_relay::{PublicBase, ShareRelay};
@@ -583,5 +583,97 @@ async fn slow_crowded_and_idle_visitors_are_bounded() {
         .await
         .unwrap();
     assert_eq!(rest(&mut again).await, "");
+    running.stop().await;
+}
+
+/// Answers every request with where its visitor came from.
+struct Peers;
+
+impl Site for Peers {
+    fn screen(&self, visit: &Visit<'_>, _head: &[u8]) -> Screened {
+        let body = format!("{:?}", visit.peer);
+        Screened::Answer(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+        )
+    }
+}
+
+/// A relay whose front reads visitors' addresses as `client_addr` says.
+async fn front_reading(client_addr: ClientAddr) -> Running<IrohEndpoint> {
+    let config = PublishConfig::new();
+    let endpoint = IrohEndpoint::bind(&local_config(vec![config.protocol.clone()]))
+        .await
+        .unwrap();
+    let listener = switchy_tcp::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = ShareRelay::new(PublicBase::new("http", "share.localhost"), config);
+    Server::new(relay, Arc::new(Peers))
+        .with_client_addr(client_addr)
+        .start(endpoint, listener)
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn visits_carry_where_the_visitor_came_from() {
+    // The connection's own peer, by default.
+    let running = front_reading(ClientAddr::Socket).await;
+    let mut stream = tokio::net::TcpStream::connect(running.http_addr())
+        .await
+        .unwrap();
+    let local = stream.local_addr().unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x.share.localhost\r\nX-Client-IP: 1.2.3.4\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(rest(&mut stream).await.ends_with(&format!("Some({local})")));
+    running.stop().await;
+
+    // A trusted proxy's header.
+    let running = front_reading(ClientAddr::Header("x-client-ip".to_owned())).await;
+    let named = get(
+        running.http_addr(),
+        "x.share.localhost",
+        "X-Client-IP: 203.0.113.9\r\n",
+    )
+    .await;
+    assert!(named.ends_with("Some(203.0.113.9:0)"), "{named}");
+    let unnamed = get(running.http_addr(), "x.share.localhost", "").await;
+    assert!(unnamed.ends_with("None"), "{unnamed}");
+    running.stop().await;
+
+    // A PROXY protocol header.
+    let running = front_reading(ClientAddr::ProxyProtocol).await;
+    let mut stream = tokio::net::TcpStream::connect(running.http_addr())
+        .await
+        .unwrap();
+    stream
+        .write_all(
+            b"PROXY TCP4 198.51.100.7 10.0.0.1 40000 80\r\n\
+              GET / HTTP/1.1\r\nHost: x.share.localhost\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert!(
+        rest(&mut stream)
+            .await
+            .ends_with("Some(198.51.100.7:40000)")
+    );
+    // Without one, nothing is answered: the connection is closed (reset,
+    // with the request unread).
+    let mut stream = tokio::net::TcpStream::connect(running.http_addr())
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x.share.localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(WAIT, stream.read_to_end(&mut answer))
+        .await
+        .expect("the relay closed the connection");
+    assert!(read.is_err() || answer.is_empty(), "{answer:?}");
     running.stop().await;
 }
