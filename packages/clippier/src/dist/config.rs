@@ -37,6 +37,10 @@ pub const CONFIG_FILE: &str = "clippier.toml";
 /// The default release tag template of a product.
 pub const DEFAULT_TAG: &str = "{id}-v{version}";
 
+/// The placeholder of a service's state directory in configured values.
+#[allow(clippy::literal_string_with_formatting_args)]
+pub const STATE_DIR_PLACEHOLDER: &str = "{state_dir}";
+
 /// The placeholder of the version in tag templates.
 #[allow(clippy::literal_string_with_formatting_args)]
 pub const VERSION_PLACEHOLDER: &str = "{version}";

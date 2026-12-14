@@ -32,8 +32,12 @@ pub fn tmpfiles_path(release: &Release) -> String {
 }
 
 /// Substitutes `{state_dir}` in a configured value.
-fn expand(release: &Release, value: &str) -> String {
-    value.replace("{state_dir}", &release.product().service_state_dir())
+#[must_use]
+pub fn expand(release: &Release, value: &str) -> String {
+    value.replace(
+        crate::dist::config::STATE_DIR_PLACEHOLDER,
+        &release.product().service_state_dir(),
+    )
 }
 
 /// Quotes one `ExecStart=` word for systemd when it needs it.

@@ -51,10 +51,6 @@ pub const DISTROLESS_CC: &str = "gcr.io/distroless/cc-debian12:nonroot";
 /// The directory executables are installed to in the image.
 const BIN_DIR: &str = "/usr/local/bin";
 
-/// The placeholder of the service state directory in configured values.
-#[allow(clippy::literal_string_with_formatting_args)]
-const STATE_DIR_PLACEHOLDER: &str = "{state_dir}";
-
 /// The architectures images are built for, with Docker's names for them.
 const PLATFORMS: [(Arch, &str); 2] = [(Arch::X86_64, "amd64"), (Arch::Aarch64, "arm64")];
 
@@ -92,7 +88,10 @@ fn dockerfile(release: &Release, base: &Base) -> String {
     let oci = &product.oci;
     let service = product.kind == ProductKind::Service;
     let state_dir = product.service_state_dir();
-    let expand = |value: &str| value.replace(STATE_DIR_PLACEHOLDER, &state_dir);
+    let expand = |value: &str| super::service::expand(release, value);
+    // A service's own environment and arguments are the image's defaults;
+    // `[oci]` settings add to and override them.
+    let service_config = product.service.clone().unwrap_or_default();
     let json = |words: &[String]| {
         serde_json::to_string(words).expect("serializing strings to JSON cannot fail")
     };
@@ -161,7 +160,7 @@ fn dockerfile(release: &Release, base: &Base) -> String {
     if service {
         environment.insert("HOME".to_string(), state_dir.clone());
     }
-    for (key, value) in &oci.environment {
+    for (key, value) in service_config.environment.iter().chain(&oci.environment) {
         environment.insert(key.clone(), expand(value));
     }
     for (key, value) in &environment {
@@ -183,8 +182,13 @@ fn dockerfile(release: &Release, base: &Base) -> String {
         "ENTRYPOINT {}",
         json(&[format!("{BIN_DIR}/{entrypoint}")])
     ));
-    if !oci.args.is_empty() {
-        let args: Vec<String> = oci.args.iter().map(|a| expand(a)).collect();
+    let args = if oci.args.is_empty() {
+        &service_config.args
+    } else {
+        &oci.args
+    };
+    if !args.is_empty() {
+        let args: Vec<String> = args.iter().map(|a| expand(a)).collect();
         line(&format!("CMD {}", json(&args)));
     }
     file
@@ -299,9 +303,11 @@ LABEL \
       org.opencontainers.image.version="1.2.3"
 COPY ${TARGETARCH}/ /usr/local/bin/
 ENV HOME="/var/lib/tool"
+ENV TOOL_DATA="/var/lib/tool"
 USER nonroot:nonroot
 WORKDIR /var/lib/tool
 ENTRYPOINT ["/usr/local/bin/tool"]
+CMD ["--port","8001"]
 "#
         );
     }
