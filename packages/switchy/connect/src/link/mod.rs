@@ -242,8 +242,32 @@ impl std::fmt::Debug for Connector {
 impl Connector {
     /// A connector over `backends`, which it starts accepting on (so it must
     /// be made inside a `switchy_async` runtime).
+    ///
+    /// It admits every channel until [`Self::set_admission`]; to put even
+    /// the first inbound channel to an admission, make it with
+    /// [`Self::new_admitting`].
     #[must_use]
     pub fn new(config: ConnectorConfig, backends: Vec<Arc<dyn Backend>>) -> Self {
+        Self::start(config, backends, None)
+    }
+
+    /// [`Self::new`], putting every inbound channel to `admission` from the
+    /// start: it is in place before the connector accepts anything, so no
+    /// channel slips in unchecked.
+    #[must_use]
+    pub fn new_admitting(
+        config: ConnectorConfig,
+        backends: Vec<Arc<dyn Backend>>,
+        admission: impl Admission,
+    ) -> Self {
+        Self::start(config, backends, Some(Arc::new(admission)))
+    }
+
+    fn start(
+        config: ConnectorConfig,
+        backends: Vec<Arc<dyn Backend>>,
+        admission: Option<Arc<dyn Admission>>,
+    ) -> Self {
         let ConnectorConfig {
             secret,
             protocols,
@@ -257,7 +281,7 @@ impl Connector {
         }));
         let wire = read(&protocols).wire();
         let capabilities = Arc::new(AtomicU32::new(CAPABILITIES));
-        let admission = AdmissionSlot::default();
+        let admission: AdmissionSlot = Arc::new(RwLock::new(admission));
         let closing = CancellationToken::new();
         let mut tasks = Vec::with_capacity(backends.len());
         let mut forwarders = Vec::with_capacity(backends.len());
@@ -410,7 +434,8 @@ impl Connector {
     }
 
     /// This connector, putting every inbound channel to `admission`
-    /// ([`Self::set_admission`]).
+    /// ([`Self::set_admission`]); a channel accepted before it was set was
+    /// not put to it ([`Self::new_admitting`] has no such gap).
     #[must_use]
     pub fn with_admission(self, admission: impl Admission) -> Self {
         self.set_admission(admission);

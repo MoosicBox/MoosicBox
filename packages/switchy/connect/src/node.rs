@@ -567,14 +567,18 @@ where
     #[must_use]
     pub fn build(self) -> Node<K> {
         let policy = self.route_policy();
-        let connector = Connector::new(
-            ConnectorConfig {
-                secret: self.secret,
-                protocols: self.protocols.clone(),
-                policy,
-            },
-            self.backends,
-        );
+        let config = ConnectorConfig {
+            secret: self.secret,
+            protocols: self.protocols.clone(),
+            policy,
+        };
+        // The admission is in place before anything is accepted.
+        let connector = match self.admission {
+            Some(admission) => {
+                Connector::new_admitting(config, self.backends, SharedAdmission(admission))
+            }
+            None => Connector::new(config, self.backends),
+        };
         if !self.raw_protocols.is_empty() {
             connector.set_raw_protocols(self.raw_protocols);
         }
@@ -597,9 +601,6 @@ where
         }
         #[cfg(not(feature = "resume"))]
         let _ = forwarding;
-        if let Some(admission) = self.admission {
-            connector.set_admission(SharedAdmission(admission));
-        }
         let follower = Arc::new(Follower {
             follow: self.follow,
             spawner: self.spawner.unwrap_or_else(default_spawner),

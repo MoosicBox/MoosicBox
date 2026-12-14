@@ -273,6 +273,9 @@ proved about it as a `Credential`) before the link handshake runs on it,
 and refuses with a close code and reason, or admits, holding a value for
 the channel's lifetime, granting the link a credential (`Link::grant`), and
 setting the link's per-kind stream limits before it answers any stream.
+`NodeBuilder::admission` (or `Connector::new_admitting`) puts it in place
+before the connector accepts anything; `Connector::set_admission` applies
+from then on.
 
 ### The pool
 
