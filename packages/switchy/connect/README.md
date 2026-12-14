@@ -265,7 +265,9 @@ publisher.serve(&forwarding).await; // until the connection closes
   stream per visitor. Its names and limits (protocol, slug tag, token and
   name lengths, message size, per-host quota, the forward configuration,
   timeouts, close code) are a `publish::PublishConfig`, so an application
-  that already speaks it keeps its own.
+  that already speaks it keeps its own. A host waits
+  `PublishConfig::answer_timeout` (30 s by default) for each answer, then
+  closes the connection.
 
 An `Admission` decides which peers may join the links a connector accepts:
 it sees each inbound channel (the peer, the backend, anything the backend

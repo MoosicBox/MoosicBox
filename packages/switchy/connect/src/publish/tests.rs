@@ -21,6 +21,17 @@ fn fixed(byte: u8) -> PeerId {
 // ---- The wire -------------------------------------------------------------------
 
 #[test]
+fn requests_never_show_their_secret() {
+    let request = Request::Publish {
+        name: "api".to_owned(),
+        secret: encode_secret(&[7; SECRET_LEN]),
+    };
+    let shown = format!("{request:?}");
+    assert!(!shown.contains("0707"), "{shown}");
+    assert!(shown.contains("api"), "{shown}");
+}
+
+#[test]
 fn control_messages_are_a_length_and_json() {
     let config = PublishConfig::new();
     let framed = |json: &str| {

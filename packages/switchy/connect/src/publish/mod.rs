@@ -89,7 +89,7 @@ use switchy_async::sync::Mutex;
 use switchy_p2p::{Endpoint, PeerAddr, PeerId, TransportLimits};
 
 use crate::backend::{BoxRecvStream, BoxSendStream, Session};
-use crate::forward::{ForwardConfig, ForwardRoute, Forwarding, Requester};
+use crate::forward::{ForwardConfig, ForwardRoute, Forwarding, Printable, Requester};
 use crate::p2p::P2pSession;
 
 #[cfg(test)]
@@ -115,6 +115,8 @@ pub const DEFAULT_MAX_MESSAGE: u32 = 16 * 1024;
 pub const DEFAULT_MAX_PER_HOST: usize = 64;
 /// [`PublishConfig::open_timeout`] by default.
 pub const DEFAULT_OPEN_TIMEOUT: Duration = Duration::from_secs(20);
+/// [`PublishConfig::answer_timeout`] by default.
+pub const DEFAULT_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// [`PublishConfig::close_code`] by default.
 pub const DONE: u64 = 0;
 
@@ -279,6 +281,11 @@ pub struct PublishConfig {
     pub forward: ForwardConfig,
     /// How long a relay waits for a host's answer on a visitor's stream.
     pub open_timeout: Duration,
+    /// How long a host waits for the relay's answer on the control stream
+    /// ([`Publisher::publish`], [`Publisher::withdraw`]); past it, the
+    /// connection is closed (the stream's answers would no longer match
+    /// its requests).
+    pub answer_timeout: Duration,
     /// The code a connection is closed with when either side is done.
     pub close_code: u64,
     /// The reason it is closed with.
@@ -294,6 +301,7 @@ impl Default for PublishConfig {
             max_per_host: DEFAULT_MAX_PER_HOST,
             forward: ForwardConfig::new().with_text_targets(true),
             open_timeout: DEFAULT_OPEN_TIMEOUT,
+            answer_timeout: DEFAULT_ANSWER_TIMEOUT,
             close_code: DONE,
             close_reason: b"done".to_vec(),
         }
@@ -304,8 +312,9 @@ impl PublishConfig {
     /// The defaults: [`DEFAULT_PROTOCOL`], the default [`SlugScheme`],
     /// messages of up to [`DEFAULT_MAX_MESSAGE`] bytes,
     /// [`DEFAULT_MAX_PER_HOST`] slugs per host, visitors' streams asked for
-    /// as forwards with UTF-8 targets, [`DEFAULT_OPEN_TIMEOUT`], and
-    /// connections closed with [`DONE`] (`done`).
+    /// as forwards with UTF-8 targets, [`DEFAULT_OPEN_TIMEOUT`],
+    /// [`DEFAULT_ANSWER_TIMEOUT`], and connections closed with [`DONE`]
+    /// (`done`).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -350,6 +359,13 @@ impl PublishConfig {
     #[must_use]
     pub const fn with_open_timeout(mut self, timeout: Duration) -> Self {
         self.open_timeout = timeout;
+        self
+    }
+
+    /// A host waits `timeout` for the relay's answer on the control stream.
+    #[must_use]
+    pub const fn with_answer_timeout(mut self, timeout: Duration) -> Self {
+        self.answer_timeout = timeout;
         self
     }
 
@@ -429,7 +445,9 @@ impl PublishConfig {
 }
 
 /// What a host asks on the control stream.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Its `Debug` form leaves the secret out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Request {
     /// Publish `name` made with `secret` (in hex, [`encode_secret`]).
@@ -445,6 +463,22 @@ pub enum Request {
         /// The slug.
         slug: String,
     },
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Publish { name, .. } => formatter
+                .debug_struct("Publish")
+                .field("name", name)
+                .field("secret", &"<redacted>")
+                .finish(),
+            Self::Withdraw { slug } => formatter
+                .debug_struct("Withdraw")
+                .field("slug", slug)
+                .finish(),
+        }
+    }
 }
 
 /// The relay's answer to a [`Request`].
@@ -575,8 +609,20 @@ impl Publisher {
     async fn ask(&self, request: &Request) -> io::Result<Answer> {
         let mut control = self.control.lock().await;
         let (send, recv) = &mut *control;
-        self.config.write_message(send, request).await?;
-        let answer = self.config.read_message(recv).await?;
+        let exchange = async {
+            self.config.write_message(send, request).await?;
+            self.config.read_message(recv).await
+        };
+        let Ok(answer) = switchy_async::time::timeout(self.config.answer_timeout, exchange).await
+        else {
+            // A late answer would be read as the next request's.
+            self.close();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the relay did not answer in time",
+            ));
+        };
+        let answer = answer?;
         drop(control);
         answer.ok_or_else(|| {
             io::Error::new(
@@ -588,7 +634,7 @@ impl Publisher {
 
     /// Publish `name` made with `secret`. The outer result is the
     /// connection; the inner one the relay's answer: the slug and link, or
-    /// why it refused.
+    /// why it refused (control characters in the relay's reason escaped).
     ///
     /// Publishing a name again with the same secret (after a reconnect, or
     /// a relay restart) gets the same slug.
@@ -597,6 +643,8 @@ impl Publisher {
     ///
     /// * The control stream failed, or the relay answered with something
     ///   unreadable
+    /// * [`io::ErrorKind::TimedOut`]: the relay did not answer within
+    ///   [`PublishConfig::answer_timeout`] (the connection is closed)
     pub async fn publish(
         &self,
         name: &str,
@@ -610,7 +658,7 @@ impl Publisher {
             .await?;
         Ok(match answer {
             Answer::Published { slug, url } => Ok(Published { slug, url }),
-            Answer::Refused { reason } => Err(reason),
+            Answer::Refused { reason } => Err(Printable(&reason).to_string()),
             Answer::Withdrawn => Err("the relay answered out of turn".to_owned()),
         })
     }
@@ -621,6 +669,7 @@ impl Publisher {
     ///
     /// * The control stream failed, or the relay answered with something
     ///   unreadable
+    /// * [`io::ErrorKind::TimedOut`]: see [`Self::publish`]
     pub async fn withdraw(&self, slug: &str) -> io::Result<()> {
         self.ask(&Request::Withdraw {
             slug: slug.to_owned(),
