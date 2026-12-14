@@ -197,6 +197,7 @@ dist = [
     "dep:cargo_metadata",
     "dep:flate2",
     "dep:semver",
+    "dep:serde_yaml",
     "dep:sha2",
     "dep:tar",
     "dep:tempfile",
