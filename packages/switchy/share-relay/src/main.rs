@@ -26,7 +26,7 @@ use switchy_p2p::iroh::{IrohConfig, IrohEndpoint, RelayMode};
 use switchy_p2p::{Endpoint as _, EndpointConfig};
 use switchy_share_relay::front::{DefaultSite, load_tls};
 use switchy_share_relay::server::{BLOCKLIST_INTERVAL, Server};
-use switchy_share_relay::{PublicBase, ShareRelay, load_or_create_key};
+use switchy_share_relay::{PublicBase, ShareRelay, host_transport_limits, load_or_create_key};
 use tracing_subscriber::EnvFilter;
 
 /// A public relay for links to apps on machines that dial it.
@@ -74,9 +74,9 @@ struct Cli {
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let key = load_or_create_key(&cli.key_file)?;
     let config = PublishConfig::new();
-    let mut iroh =
-        IrohConfig::new(EndpointConfig::new(key).with_protocols(vec![config.protocol.clone()]))
-            .with_bind_addr(cli.quic);
+    let mut base = EndpointConfig::new(key).with_protocols(vec![config.protocol.clone()]);
+    base.limits = host_transport_limits();
+    let mut iroh = IrohConfig::new(base).with_bind_addr(cli.quic);
     if !cli.iroh_relays {
         iroh = iroh.with_relay(RelayMode::Disabled);
     }

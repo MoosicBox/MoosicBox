@@ -17,6 +17,7 @@
 //!   ([`ShareRelay::serve_host`], or [`accept_hosts`] on an endpoint),
 //!   checks every publish (the slug's token binds the host's key and a
 //!   secret it keeps; names, secrets, a per-host quota and a blocklist),
+//!   bounds hosts' connections ([`HostLimits`]),
 //!   answers with links written by a [`PublicBase`], and opens visitors'
 //!   streams by slug ([`ShareRelay::open`]).
 //! * With the `front` feature, `front::Front` is the public HTTP(S)
@@ -91,4 +92,8 @@ pub mod server;
 
 pub use self::files::{load_or_create_key, parse_blocked, read_blocklist};
 pub use self::links::PublicBase;
-pub use self::relay::{PublishRefusal, ShareRelay, accept_hosts};
+pub use self::relay::{
+    DEFAULT_CONTROL_BURST, DEFAULT_CONTROL_PER_SECOND, DEFAULT_CONTROL_TIMEOUT,
+    DEFAULT_HOST_HANDSHAKE_TIMEOUT, DEFAULT_MAX_HOSTS, DEFAULT_MAX_HOSTS_PER_IP, HostLimits,
+    PublishRefusal, ShareRelay, accept_hosts, host_transport_limits,
+};

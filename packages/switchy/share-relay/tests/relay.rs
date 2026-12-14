@@ -21,7 +21,7 @@ use switchy_share_relay::front::{
     Visit, load_tls,
 };
 use switchy_share_relay::server::{Running, Server};
-use switchy_share_relay::{PublicBase, ShareRelay};
+use switchy_share_relay::{HostLimits, PublicBase, ShareRelay};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -583,6 +583,48 @@ async fn slow_crowded_and_idle_visitors_are_bounded() {
         .await
         .unwrap();
     assert_eq!(rest(&mut again).await, "");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_has_one_live_connection_and_must_speak_soon() {
+    let config = PublishConfig::new();
+    let endpoint = IrohEndpoint::bind(&local_config(vec![config.protocol.clone()]))
+        .await
+        .unwrap();
+    let address = local_addr(&endpoint);
+    let listener = switchy_tcp::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let links =
+        PublicBase::new("http", "share.localhost").with_port(listener.local_addr().unwrap().port());
+    let relay = ShareRelay::with_limits(
+        links.clone(),
+        config.clone(),
+        HostLimits::new().with_control_timeout(Duration::from_millis(500)),
+    );
+    let running = Server::new(relay, Arc::new(DefaultSite::default()))
+        .start(endpoint, listener)
+        .unwrap();
+    let front = running.http_addr();
+
+    // The same host connecting again replaces its older connection, whose
+    // slugs go offline; publishing again on the new one brings them back.
+    let key = SecretKey::generate();
+    let first = Host::connect(&address, &config, key.clone(), "first").await;
+    let published = first.share("api", 1).await;
+    let second = Host::connect(&address, &config, key, "second").await;
+    let again = second.share("api", 1).await;
+    assert_eq!(again, published);
+    until("the older connection closed", || {
+        first.publisher.is_closed()
+    })
+    .await;
+    let name = links.host_name(&published.slug);
+    assert!(get(front, &name, "").await.ends_with("second"));
+    assert_eq!(running.relay().len(), 1);
+
+    // A host that never opens its control stream is let go.
+    let idle = Host::connect(&address, &config, SecretKey::generate(), "idle").await;
+    until("the silent host was closed", || idle.publisher.is_closed()).await;
     running.stop().await;
 }
 

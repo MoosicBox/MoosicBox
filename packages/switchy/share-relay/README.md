@@ -59,7 +59,12 @@ cargo run -p switchy_share_relay --example share --features server
   relay restarts. Names, secrets, a per-host quota (`max_per_host`) and a
   blocklist (`set_blocked`) are checked on every publish; a host whose
   connection closes takes its slugs offline with it. The relay never lists
-  what it carries.
+  what it carries. `HostLimits` (`ShareRelay::with_limits`) bounds hosts:
+  10,000 connections at once and 64 per IP address, 30 s for a handshake
+  and 60 s to open the control stream, and control requests answered 64
+  in a burst then 8 a second. A host has one live connection: a newer one
+  replaces the older. `host_transport_limits` are the QUIC limits to
+  accept hosts with.
 - **`PublicBase`**: how links are written (`<scheme>://<slug>.<domain>[:<port>]/`)
   and read back from host names.
 - **`front::Front`** (the `front` feature): the public front. One port
