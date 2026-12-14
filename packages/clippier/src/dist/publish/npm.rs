@@ -63,7 +63,7 @@ pub fn packages(release: &Release, dist: &DistDir) -> Result<Vec<NpmPackage>> {
         packages.push(read_package(&dir, &manifest)?);
     }
 
-    let main_name = release.product().npm_name();
+    let main_name = release.product().npm_name(&release.config);
     for package in &packages {
         if package.version != release.plan.version {
             return Err(DistError::Payload(format!(
@@ -299,7 +299,7 @@ mod tests {
                 "@acme/tool-linux-x64",
                 "@acme/tool-linux-x64-musl",
                 "@acme/tool-win32-x64",
-                "tool"
+                "@acme/tool"
             ]
         );
     }

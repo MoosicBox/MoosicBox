@@ -234,8 +234,8 @@ pub fn platform_package(release: &Release, dist: &DistDir, target: &Target) -> R
 pub fn main_package(release: &Release, dist: &DistDir) -> Result<PathBuf> {
     let plan = &release.plan;
     let product = release.product();
-    let name = product.npm_name();
-    let dir = dist.npm().join(package_dir_name(name));
+    let name = product.npm_name(&release.config);
+    let dir = dist.npm().join(package_dir_name(&name));
 
     let readme = plan
         .readme
@@ -243,7 +243,7 @@ pub fn main_package(release: &Release, dist: &DistDir) -> Result<PathBuf> {
         .map(|readme| release.workspace_root.join(readme))
         .filter(|path| path.is_file());
 
-    let mut manifest = common_fields(release, name, &plan.description);
+    let mut manifest = common_fields(release, &name, &plan.description);
     let mut bins = Map::new();
     for bin in &plan.bins {
         bins.insert(bin.clone(), json!(format!("bin/{bin}.js")));
@@ -311,7 +311,7 @@ fn resolve_js(release: &Release) -> Result<String> {
         .map(|bin| (bin.as_str(), binary_path_env(bin)))
         .collect();
     Ok(RESOLVE_JS
-        .replace("@MAIN_PACKAGE@", &js(&product.npm_name())?)
+        .replace("@MAIN_PACKAGE@", &js(&product.npm_name(&release.config))?)
         .replace("@VERSION@", &js(&release.plan.version)?)
         .replace("@PACKAGES@", &js(&packages)?)
         .replace("@OVERRIDES@", &js(&overrides)?))
@@ -578,9 +578,9 @@ mod tests {
         let dist = DistDir::new(root.path().join("dist"));
 
         let dir = main_package(&release, &dist).unwrap();
-        assert_eq!(dir, dist.npm().join("tool"));
+        assert_eq!(dir, dist.npm().join("acme__tool"));
         let manifest = read_json(&dir.join("package.json"));
-        assert_eq!(manifest["name"], "tool");
+        assert_eq!(manifest["name"], "@acme/tool");
         assert_eq!(
             manifest["bin"],
             json!({"tool": "bin/tool.js", "tool-helper": "bin/tool-helper.js"})
@@ -727,7 +727,10 @@ mod tests {
         }
 
         // Without the platform package the launcher names what is missing.
-        fs::remove_dir_all(project.join("node_modules/@acme")).unwrap();
+        fs::remove_dir_all(
+            project.join(format!("node_modules/@acme/tool-{}", target.npm_platform())),
+        )
+        .unwrap();
         let output = Command::new(bin_dir.join("tool")).output().unwrap();
         assert_eq!(output.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&output.stderr);

@@ -314,7 +314,8 @@ pub struct ServiceConfig {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ProductNpmConfig {
-    /// The main package name; defaults to the product id.
+    /// The main package name; defaults to `{scope}/{id}`, or the product id
+    /// without a scope.
     #[serde(default)]
     pub name: Option<String>,
     /// Template of platform package names; `{scope}`, `{id}` and
@@ -567,10 +568,17 @@ impl ProductConfig {
             .unwrap_or_else(|| format!("/var/lib/{}", self.id))
     }
 
-    /// The main npm package name.
+    /// The main npm package name: the configured name, else the product
+    /// id under the workspace's npm scope, else the bare product id.
     #[must_use]
-    pub fn npm_name(&self) -> &str {
-        self.npm.name.as_deref().unwrap_or(&self.id)
+    pub fn npm_name(&self, config: &DistConfig) -> String {
+        self.npm.name.clone().unwrap_or_else(|| {
+            config
+                .npm
+                .scope
+                .as_ref()
+                .map_or_else(|| self.id.clone(), |scope| format!("{scope}/{}", self.id))
+        })
     }
 
     /// The npm package name of the binaries for `target`.
