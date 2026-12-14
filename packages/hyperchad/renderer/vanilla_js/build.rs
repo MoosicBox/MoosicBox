@@ -6,11 +6,16 @@ use std::str::FromStr;
 use hyperchad_renderer_vanilla_js_hash::PLUGIN_HASH_HEX;
 
 fn main() {
-    let output = Command::new("git")
+    // A build outside a git checkout (a published crate, a Nix package) has no
+    // commit to name, so it's left empty rather than failing the build
+    let git_hash = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .output()
-        .unwrap();
-    let git_hash = String::from_utf8(output.stdout).unwrap().trim().to_string();
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|hash| hash.trim().to_string())
+        .unwrap_or_default();
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let manifest_dir = PathBuf::from_str(&manifest_dir).unwrap();
