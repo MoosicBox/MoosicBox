@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_audio_decoder"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = true
@@ -22,15 +22,15 @@ symphonia      = { workspace = true }
 thiserror      = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-async-trait            = { workspace = true }
-criterion              = { workspace = true }
-futures                = { workspace = true }
-moosicbox_stream_utils = { workspace = true, features = ["http-range-source"] }
+async-trait                   = { workspace = true }
+criterion                     = { workspace = true }
+futures                       = { workspace = true }
+moosicbox_stream_utils        = { workspace = true, features = ["http-range-source"] }
 moosicbox_stream_utils_models = { workspace = true }
-pretty_assertions      = { workspace = true }
-switchy_async          = { workspace = true, features = ["macros", "tokio"] }
-switchy_thread         = { workspace = true, features = ["std"] }
-test-log               = { workspace = true }
+pretty_assertions             = { workspace = true }
+switchy_async                 = { workspace = true, features = ["macros", "tokio"] }
+switchy_thread                = { workspace = true, features = ["std"] }
+test-log                      = { workspace = true }
 
 [features]
 default = []
@@ -43,10 +43,10 @@ fail-on-warnings = [
 all-formats    = ["all-os-formats", "mp3"]
 all-os-formats = ["aac", "flac", "opus"]
 
-aac          = []
-flac         = []
-mp3          = []
-opus         = ["dep:moosicbox_opus"]
+aac  = []
+flac = []
+mp3  = []
+opus = ["dep:moosicbox_opus"]
 
 [[bench]]
 harness = false

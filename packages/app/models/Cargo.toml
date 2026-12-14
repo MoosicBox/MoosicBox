@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_app_models"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -20,7 +20,12 @@ serde = { workspace = true, features = ["std"] }
 moosicbox_media_api_api = { workspace = true, optional = true }
 
 [features]
-default = ["auth-poll", "auth-secret", "auth-username-password", "media-api-api"]
+default = [
+    "auth-poll",
+    "auth-secret",
+    "auth-username-password",
+    "media-api-api",
+]
 
 fail-on-warnings = ["moosicbox_media_api_api?/fail-on-warnings"]
 

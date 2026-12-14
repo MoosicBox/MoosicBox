@@ -8,13 +8,13 @@ license     = { workspace = true }
 name        = "moosicbox_stream_utils"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = true
 
 [dependencies]
-moosicbox_assert         = { workspace = true }
+moosicbox_assert = { workspace = true }
 moosicbox_audio_pipeline = { workspace = true, optional = true }
 moosicbox_stream_utils_models = { workspace = true, optional = true }
 switchy_async = { workspace = true, features = [
@@ -60,9 +60,8 @@ http-range-source = [
     "stalled-monitor",
     "switchy_async/util",
 ]
-stalled-monitor   = ["dep:thiserror", "switchy_async/sync", "switchy_async/time"]
+stalled-monitor = ["dep:thiserror", "switchy_async/sync", "switchy_async/time"]
 
 [[test]]
 name = "basic_tests"
 path = "tests/basic/mod.rs"
-

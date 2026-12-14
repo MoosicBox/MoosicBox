@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_log_runtime"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [dependencies]
 switchy_error_derive = { workspace = true }

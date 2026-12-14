@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "switchy_random"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = true
@@ -32,12 +32,17 @@ getrandom_04 = { workspace = true, optional = true }
 test-log = { workspace = true }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(getrandom_backend, values("custom"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(getrandom_backend, values("custom"))',
+] }
 
 [features]
 default = ["getrandom", "log", "rand", "simulator"]
 
-fail-on-warnings = ["switchy_log/fail-on-warnings", "switchy_simulation?/fail-on-warnings"]
+fail-on-warnings = [
+    "switchy_log/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
+]
 
 # Without a switchy_log subscriber, log messages reach the `log` crate's logger.
 log = ["switchy_log/log"]

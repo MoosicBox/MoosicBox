@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_tunnel_sender"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -56,8 +56,8 @@ tokio-tungstenite = { workspace = true }
 [dev-dependencies]
 futures-util              = { workspace = true }
 moosicbox_media_api       = { workspace = true, features = ["test-utils"] }
-moosicbox_video_models    = { workspace = true }
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }
+moosicbox_video_models    = { workspace = true }
 pretty_assertions         = { workspace = true }
 switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
 switchy_async             = { workspace = true, features = ["macros", "tokio"] }
@@ -101,22 +101,10 @@ all-os-encoders = [
     "moosicbox_files/all-os-encoders",
 ]
 
-encoder-aac = [
-    "format-aac",
-    "moosicbox_files/encoder-aac",
-]
-encoder-flac = [
-    "format-flac",
-    "moosicbox_files/encoder-flac",
-]
-encoder-mp3 = [
-    "format-mp3",
-    "moosicbox_files/encoder-mp3",
-]
-encoder-opus = [
-    "format-opus",
-    "moosicbox_files/encoder-opus",
-]
+encoder-aac  = ["format-aac", "moosicbox_files/encoder-aac"]
+encoder-flac = ["format-flac", "moosicbox_files/encoder-flac"]
+encoder-mp3  = ["format-mp3", "moosicbox_files/encoder-mp3"]
+encoder-opus = ["format-opus", "moosicbox_files/encoder-opus"]
 
 all-formats = [
     "all-os-formats",

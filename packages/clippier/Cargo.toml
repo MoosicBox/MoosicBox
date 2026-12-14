@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "clippier"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = true
@@ -134,11 +134,11 @@ native-ci = ["dep:serde_yaml", "dep:sha2"]
 machete = [
     "dep:bmux_tui",
     "dep:ignore",
-    "dep:rayon",
-    "dep:tempfile",
     "dep:proc-macro2",
     "dep:quote",
+    "dep:rayon",
     "dep:syn",
+    "dep:tempfile",
     "dep:toml_edit",
 ]
 # Explicit execution-backed verification; ordinary analysis never enables this.

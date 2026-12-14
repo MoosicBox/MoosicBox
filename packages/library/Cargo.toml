@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_library"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -21,8 +21,8 @@ moosicbox_json_utils = { workspace = true, features = [
     "serde_json",
 ] }
 moosicbox_library_models = { workspace = true, features = ["db"] }
-moosicbox_menu_models = { workspace = true }
 moosicbox_media_api = { workspace = true, optional = true }
+moosicbox_menu_models = { workspace = true }
 moosicbox_music_api = { workspace = true, optional = true }
 moosicbox_music_api_models = { workspace = true, features = ["api-search"] }
 moosicbox_music_models = { workspace = true }
@@ -77,8 +77,8 @@ fail-on-warnings = [
     "moosicbox_auth?/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_library_models/fail-on-warnings",
-    "moosicbox_menu_models/fail-on-warnings",
     "moosicbox_media_api?/fail-on-warnings",
+    "moosicbox_menu_models/fail-on-warnings",
     "moosicbox_music_api?/fail-on-warnings",
     "moosicbox_music_api_models/fail-on-warnings",
     "moosicbox_music_models/fail-on-warnings",
@@ -100,8 +100,8 @@ api = [
     "dep:moosicbox_music_api",
     "moosicbox_auth?/api",
     "moosicbox_library_models/api",
-    "moosicbox_menu_models/api",
     "moosicbox_media_api?/api",
+    "moosicbox_menu_models/api",
     "moosicbox_music_api?/api",
     "moosicbox_music_api_models/api",
     "moosicbox_music_models/api",
@@ -112,8 +112,8 @@ openapi = [
     "dep:utoipa",
     "moosicbox_auth?/openapi",
     "moosicbox_library_models/openapi",
-    "moosicbox_menu_models/openapi",
     "moosicbox_media_api?/openapi",
+    "moosicbox_menu_models/openapi",
     "moosicbox_music_api?/openapi",
     "moosicbox_music_api_models/openapi",
     "moosicbox_music_models/openapi",

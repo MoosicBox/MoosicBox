@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_video_models"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -28,11 +28,13 @@ serde_json = { workspace = true, features = ["std"] }
 thiserror  = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-pretty_assertions           = { workspace = true }
-switchy_async               = { workspace = true, features = ["macros", "tokio"] }
-switchy_database            = { workspace = true, features = ["raw-sql"] }
-switchy_database_connection = { workspace = true, features = ["sqlite-rusqlite"] }
-test-log                    = { workspace = true }
+pretty_assertions = { workspace = true }
+switchy_async = { workspace = true, features = ["macros", "tokio"] }
+switchy_database = { workspace = true, features = ["raw-sql"] }
+switchy_database_connection = { workspace = true, features = [
+    "sqlite-rusqlite",
+] }
+test-log = { workspace = true }
 
 [features]
 default = ["db", "openapi"]

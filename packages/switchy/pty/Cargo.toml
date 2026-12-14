@@ -13,7 +13,7 @@ license = { workspace = true }
 name = "switchy_pty"
 readme = "README.md"
 repository = { workspace = true }
-version = "0.5.0"
+version = "0.6.0"
 
 [package.metadata.workspaces]
 group = "switchy"

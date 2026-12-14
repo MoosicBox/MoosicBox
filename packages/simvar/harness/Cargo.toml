@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "simvar_harness"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -61,16 +61,16 @@ fail-on-warnings = [
     "switchy_web_server?/fail-on-warnings",
 ]
 
-async = ["switchy/async"]
-database = ["switchy/database", "switchy/database-connection"]
-fs = ["switchy/fs", "switchy/fs-tokio"]
+async                = ["switchy/async"]
+database             = ["switchy/database", "switchy/database-connection"]
+fs                   = ["switchy/fs", "switchy/fs-tokio"]
 fs-simulator-real-fs = ["switchy/fs-simulator-real-fs"]
-http = ["switchy/http"]
-mdns = ["switchy/mdns"]
-random = ["switchy/random"]
-tcp = ["switchy/tcp"]
-telemetry = ["switchy/telemetry"]
-thread = ["switchy/thread", "switchy/thread-simulator"]
+http                 = ["switchy/http"]
+mdns                 = ["switchy/mdns"]
+random               = ["switchy/random"]
+tcp                  = ["switchy/tcp"]
+telemetry            = ["switchy/telemetry"]
+thread               = ["switchy/thread", "switchy/thread-simulator"]
 # The run always keeps a simulated clock (switchy's `time` is always enabled above); this
 # feature only remains for compatibility.
 time = ["switchy/time"]

@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_scan"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = true
@@ -124,13 +124,6 @@ local = [
     "dep:mp3-duration",
     "dep:switchy_env",
 ]
-watch = [
-    "dep:moosicbox_profiles",
-    "dep:notify",
-    "local",
-    "switchy_async/macros",
-    "switchy_async/time",
-]
 openapi = [
     "dep:utoipa",
     "moosicbox_auth?/openapi",
@@ -143,6 +136,13 @@ openapi = [
     "moosicbox_paging/openapi",
     "moosicbox_scan_models/openapi",
     "moosicbox_search/openapi",
+]
+watch = [
+    "dep:moosicbox_profiles",
+    "dep:notify",
+    "local",
+    "switchy_async/macros",
+    "switchy_async/time",
 ]
 
 all-formats = [

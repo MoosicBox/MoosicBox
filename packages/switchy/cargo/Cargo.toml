@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "switchy_cargo"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -19,11 +19,11 @@ clap           = { workspace = true }
 # Line numbers of findings.
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote       = { workspace = true }
-semver         = { workspace = true, features = ["std"] }
-serde          = { workspace = true, features = ["std"] }
-serde_json     = { workspace = true, features = ["std"] }
-syn            = { workspace = true, features = ["full", "parsing", "printing", "visit"] }
-toml           = { workspace = true }
+semver      = { workspace = true, features = ["std"] }
+serde       = { workspace = true, features = ["std"] }
+serde_json  = { workspace = true, features = ["std"] }
+syn         = { workspace = true, features = ["full", "parsing", "printing", "visit"] }
+toml        = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

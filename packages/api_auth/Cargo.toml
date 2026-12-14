@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_api_auth"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -20,8 +20,13 @@ thiserror     = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
-switchy_async     = { workspace = true, features = ["macros", "sync", "time", "tokio"] }
-test-log          = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "macros",
+    "sync",
+    "time",
+    "tokio",
+] }
+test-log = { workspace = true }
 
 [features]
 default = ["all-auth"]
@@ -37,5 +42,5 @@ auth-poll = [
     "switchy_async/time",
     "switchy_async/tokio",
 ]
-auth-secret            = ["_auth"]
+auth-secret = ["_auth"]
 auth-username-password = ["_auth"]

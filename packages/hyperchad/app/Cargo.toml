@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "hyperchad_app"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = false
@@ -86,7 +86,7 @@ fail-on-warnings = [
     "switchy_env/fail-on-warnings",
 ]
 
-bmux        = ["dep:cap-std", "dep:hyperchad_renderer_bmux", "dep:libc", "logic"]
+bmux = ["dep:cap-std", "dep:hyperchad_renderer_bmux", "dep:libc", "logic"]
 bmux-images = ["bmux", "hyperchad_renderer_bmux/all-protocols"]
 egui = [
     "dep:hyperchad_renderer_egui",

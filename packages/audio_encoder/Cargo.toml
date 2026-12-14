@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_audio_encoder"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.5.0"
+version     = "0.6.0"
 
 [package.metadata]
 examples = true
@@ -31,17 +31,17 @@ mp3lame-encoder = { workspace = true, optional = true }
 
 moosicbox_audio_pipeline = { workspace = true }
 
-bytes     = { workspace = true }
+bytes = { workspace = true }
 
 [dev-dependencies]
 libc                     = { workspace = true }
 moosicbox_audio_decoder  = { workspace = true, features = ["all-formats"] }
 moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
+switchy_async            = { workspace = true, features = ["macros", "tokio"] }
+switchy_fs               = { workspace = true, features = ["simulator-real-fs"] }
 symphonia                = { workspace = true }
 tempfile                 = { workspace = true }
-switchy_async = { workspace = true, features = ["macros", "tokio"] }
-switchy_fs    = { workspace = true, features = ["simulator-real-fs"] }
-test-log      = { workspace = true }
+test-log                 = { workspace = true }
 
 [features]
 default = ["aac", "flac", "mp3", "opus"]
@@ -52,7 +52,7 @@ fail-on-warnings = [
     "moosicbox_opus_native?/fail-on-warnings",
 ]
 
-aac = ["dep:fdk-aac"]
+aac  = ["dep:fdk-aac"]
 flac = ["dep:flacenc"]
-mp3 = ["dep:mp3lame-encoder"]
+mp3  = ["dep:mp3lame-encoder"]
 opus = ["dep:moosicbox_ogg_opus", "dep:moosicbox_opus_native"]

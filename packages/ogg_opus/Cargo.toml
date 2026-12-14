@@ -8,7 +8,7 @@ license     = { workspace = true }
 name        = "moosicbox_ogg_opus"
 readme      = "README.md"
 repository  = { workspace = true }
-version     = "0.1.0"
+version     = "0.6.0"
 
 [features]
 default          = []
