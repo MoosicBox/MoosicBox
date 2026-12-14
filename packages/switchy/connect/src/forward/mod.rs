@@ -67,7 +67,10 @@
 //!
 //! A [`Destination::Stream`] (a TCP connection, say) is joined to the
 //! stream: finishing one direction half-closes the service in that
-//! direction, as TCP does; a failure on either ends both.
+//! direction, as TCP does; a failure on either ends both. The resolver is
+//! asked once per forward, so a joined forward outlives a change of mind
+//! unless its destination carries a stop signal ([`Stoppable`],
+//! [`Destination::stream_until`]): when it completes, the forward ends.
 //!
 //! A [`Destination::Datagrams`] (a UDP socket the resolver connected for
 //! this stream alone) carries datagrams instead, each framed by its length
@@ -90,6 +93,7 @@
 
 mod meter;
 mod serve;
+mod stop;
 pub mod tunnel;
 
 #[cfg(test)]
@@ -110,6 +114,7 @@ pub(crate) use self::meter::Meters;
 pub use self::meter::{ForwardReport, ForwardRoute, ForwardStream, ForwardingReport};
 pub(crate) use self::serve::OnError;
 pub use self::serve::{Forwarding, ServeError};
+pub use self::stop::Stoppable;
 
 /// [`ForwardConfig::protocol`] by default.
 pub const DEFAULT_PROTOCOL: &[u8] = b"switchy-forward/1";
@@ -669,6 +674,12 @@ pub trait Resolver: Send + Sync + 'static {
     /// the target (connecting to it, with a timeout of the resolver's
     /// choosing) is part of it, so a target that cannot be reached is
     /// answered as [`Refusal::Unavailable`] with the reason.
+    ///
+    /// A forward joined stays joined until either side ends it; to end it
+    /// when the target is no longer the requester's to reach (a grant
+    /// revoked or expired), answer with a destination that stops on a
+    /// signal ([`Destination::stream_until`],
+    /// [`Destination::datagrams_until`]).
     async fn resolve(&self, requester: &Requester, target: &[u8]) -> Result<Destination, Refusal>;
 }
 

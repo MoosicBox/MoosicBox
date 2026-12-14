@@ -8,8 +8,10 @@
 //! reaches the relay's public port, which routes the request by its host
 //! name to the host's connection, opens a stream to the slug there, and
 //! relays bytes both ways. The host decides on every stream whether the
-//! slug still reaches anything, so expiry and revocation take effect at
-//! once.
+//! slug still reaches anything, so expiry and revocation stop new visits
+//! at once; streams already joined end when the host's resolver joined
+//! them with a stop signal
+//! ([`switchy_connect::forward::Destination::stream_until`]).
 //!
 //! * [`ShareRelay`] is the core: it serves hosts' connections
 //!   ([`ShareRelay::serve_host`], or [`accept_hosts`] on an endpoint),

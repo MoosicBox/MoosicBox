@@ -230,6 +230,13 @@ let mut forwarded = client.forward_to(PeerAddr::new(host_id), b"api").await?;
 - **Counters.** `Node::forward_report` and `Forwarding::report` list the
   live forwards (target, route, bytes) and count every one; both have text
   forms for status pages.
+- **Ending joined forwards.** The resolver is asked once per forward; to
+  end forwards already joined when the target stops being the requester's
+  (a grant revoked or expired), answer with `Destination::stream_until(stream,
+  stop)` or `Destination::datagrams_until(socket, stop)` (a
+  `forward::Stoppable`): when the `stop` future completes, the forward ends.
+- **Peer text.** Refusal reasons and close reasons a peer sent are printed
+  with control characters escaped, so they can't drive a terminal.
 
 ### Publishing (the `publish` feature)
 
