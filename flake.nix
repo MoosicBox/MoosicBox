@@ -241,6 +241,25 @@
           ]
         );
 
+        # ===== PACKAGES =====
+
+        # One package per shipped executable (nix/packages.nix), built with the
+        # same stable toolchain as the dev shells.
+        rustToolchainMinimal = pkgs.rust-bin.stable.latest.minimal;
+        shippedPackages = import ./nix/packages.nix {
+          inherit
+            pkgs
+            ytDlp
+            audioPackages
+            eguiPackages
+            ;
+          gitRev = self.rev or self.dirtyRev or "";
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = rustToolchainMinimal;
+            rustc = rustToolchainMinimal;
+          };
+        };
+
         # ===== SHELL BUILDERS =====
 
         # Basic shell for non-GUI components
@@ -900,28 +919,25 @@
 
         };
 
-        # The yt-dlp the server package and devShells use, on its own: the
-        # nightly YouTube live tests put it on the PATH
-        # (.github/workflows/youtube-live.yml).
-        packages.yt-dlp = ytDlp;
-
-        packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "moosicbox";
-          version = "0.1.0";
-          src = ./.;
-          cargoLock.lockFile = ./Cargo.lock;
-          buildInputs = baseBuildTools ++ audioPackages;
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-          doCheck = false;
-          # The server finds yt-dlp on its PATH (the YouTube provider's default
-          # `SYSTEM` provisioning).
-          postInstall = ''
-            if [ -e "$out/bin/moosicbox-server" ]; then
-              wrapProgram "$out/bin/moosicbox-server" \
-                --prefix PATH : ${pkgs.lib.makeBinPath [ ytDlp ]}
-            fi
-          '';
+        packages = shippedPackages // {
+          default = shippedPackages.moosicbox-server;
+          # The yt-dlp the server package and devShells use, on its own: the
+          # nightly YouTube live tests put it on the PATH
+          # (.github/workflows/youtube-live.yml).
+          yt-dlp = ytDlp;
         };
       }
-    );
+    )
+    // {
+      # The shipped executables, built with this flake's nixpkgs.
+      overlays.default =
+        _final: prev:
+        builtins.removeAttrs self.packages.${prev.stdenv.hostPlatform.system} [
+          "default"
+          "yt-dlp"
+        ];
+
+      nixosModules.moosicbox-server = import ./nix/modules/moosicbox-server.nix { inherit self; };
+      nixosModules.default = self.nixosModules.moosicbox-server;
+    };
 }
