@@ -49,6 +49,7 @@ exclude = ["/packages/clippier/md/tests/parity/fixtures/**"]
 [dist]
 license-files = ["LICENSE"]
 maintainer    = "Braden Steffaniak <BradenSteffaniak@gmail.com>"
+packages-url  = "https://packages.bmux.dev/moosicbox"
 repository    = "MoosicBox/MoosicBox"
 vendor        = "MoosicBox"
 
