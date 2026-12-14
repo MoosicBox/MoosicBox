@@ -1,7 +1,10 @@
 //! Resolving what one product release is: version, tag, channel and the
 //! build matrix.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +56,9 @@ pub struct ReleasePlan {
     pub package: String,
     /// The shipped executables.
     pub bins: Vec<String>,
+    /// Cargo features the build enables: the product's, plus every feature
+    /// a shipped executable requires (`required-features`).
+    pub features: Vec<String>,
     /// The release version.
     pub version: String,
     /// The Git tag and GitHub release name.
@@ -217,17 +223,19 @@ pub fn plan(
     };
     let package = package_version(product)?;
 
+    let mut features: BTreeSet<String> = product.features.iter().cloned().collect();
     for bin in product.bins() {
-        let exists = package
+        let target = package
             .targets
             .iter()
-            .any(|target| target.name == bin && target.is_bin());
-        if !exists {
-            return Err(DistError::Config(format!(
-                "product `{}` bin `{bin}` is not a binary target of `{}`",
-                product.id, product.package
-            )));
-        }
+            .find(|target| target.name == bin && target.is_bin())
+            .ok_or_else(|| {
+                DistError::Config(format!(
+                    "product `{}` bin `{bin}` is not a binary target of `{}`",
+                    product.id, product.package
+                ))
+            })?;
+        features.extend(target.required_features.iter().cloned());
     }
 
     let cargo_version = package.version.to_string();
@@ -280,6 +288,7 @@ pub fn plan(
         product: product.id.clone(),
         package: product.package.clone(),
         bins: product.bins().map(str::to_string).collect(),
+        features: features.into_iter().collect(),
         tag: product.tag(&version),
         prerelease,
         channel: options.channel,

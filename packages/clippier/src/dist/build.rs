@@ -50,8 +50,8 @@ pub fn build_command(release: &Release, target: &Target, options: &BuildOptions)
     if product.no_default_features {
         command.arg("--no-default-features");
     }
-    if !product.features.is_empty() {
-        command.args(["--features", &product.features.join(",")]);
+    if !release.plan.features.is_empty() {
+        command.args(["--features", &release.plan.features.join(",")]);
     }
     command.args(&options.extra_args);
     command
