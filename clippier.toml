@@ -42,3 +42,214 @@ indentation = "preserve"
 
 [tools.clippier-md.files]
 exclude = ["/packages/clippier/md/tests/parity/fixtures/**"]
+
+# Binary distribution (`clippier dist`): the executables this workspace
+# releases and the channels each one goes through. A product is released by
+# pushing its tag, `<id>-v<version>` (see .github/workflows/dist-release.yml).
+[dist]
+license-files = ["LICENSE"]
+maintainer    = "Braden Steffaniak <BradenSteffaniak@gmail.com>"
+repository    = "MoosicBox/MoosicBox"
+vendor        = "MoosicBox"
+
+[dist.npm]
+scope = "@moosicbox"
+
+[dist.homebrew]
+tap = "MoosicBox/homebrew-tap"
+
+[dist.scoop]
+bucket = "MoosicBox/scoop-bucket"
+
+[dist.winget]
+publisher = "MoosicBox"
+
+# The MoosicBox server: a service. Linux packages run it under systemd as the
+# `moosicbox-server` user with its state in /var/lib/moosicbox-server.
+[[dist.products]]
+description = "MoosicBox music server"
+formats = [
+    "archive",
+    "aur",
+    "binstall",
+    "deb",
+    "homebrew",
+    "installer",
+    "nix",
+    "oci",
+    "rpm",
+    "scoop",
+    "winget",
+]
+id = "moosicbox-server"
+kind = "service"
+package = "moosicbox_server"
+targets = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+[dist.products.linux]
+arch-depends    = ["alsa-lib"]
+arch-optdepends = ["yt-dlp: YouTube playback"]
+deb-depends     = ["libasound2 | libasound2t64"]
+deb-recommends  = ["yt-dlp"]
+rpm-depends     = ["alsa-lib"]
+rpm-recommends  = ["yt-dlp"]
+
+[dist.products.service]
+
+[dist.products.oci]
+expose   = [8000]
+packages = ["ca-certificates", "libasound2"]
+volumes  = ["/var/lib/moosicbox-server"]
+
+[[dist.products]]
+bins        = ["moosicbox-lb"]
+description = "MoosicBox load balancer"
+formats     = ["archive", "deb", "installer", "nix", "oci", "rpm"]
+id          = "moosicbox-lb"
+kind        = "service"
+package     = "moosicbox_load_balancer"
+targets     = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+
+[dist.products.service]
+
+[[dist.products]]
+description = "Relay server for switchy_p2p and switchy_connect peers"
+formats     = ["archive", "binstall", "deb", "installer", "nix", "oci", "rpm"]
+id          = "switchy-relay"
+kind        = "service"
+package     = "switchy_relay"
+targets     = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+
+[dist.products.service]
+
+[[dist.products]]
+description = "Public relay serving links to apps on machines that dial it"
+formats     = ["archive", "binstall", "deb", "installer", "nix", "oci", "rpm"]
+id          = "switchy-share-relay"
+kind        = "service"
+package     = "switchy_share_relay"
+targets     = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+
+[dist.products.service]
+
+# Developer tools: every channel.
+[[dist.products]]
+description = "Cargo workspace CI planning, linting, releasing and distribution"
+formats = [
+    "apk",
+    "archive",
+    "aur",
+    "binstall",
+    "deb",
+    "homebrew",
+    "installer",
+    "nix",
+    "npm",
+    "rpm",
+    "scoop",
+    "winget",
+]
+id = "clippier"
+package = "clippier"
+
+[[dist.products]]
+description = "Run CI/CD workflows locally and across providers"
+formats = [
+    "apk",
+    "archive",
+    "aur",
+    "binstall",
+    "deb",
+    "homebrew",
+    "installer",
+    "nix",
+    "npm",
+    "rpm",
+    "scoop",
+    "winget",
+]
+id = "gpipe"
+package = "gpipe"
+
+[[dist.products]]
+description = "Binary size analysis for Rust workspaces"
+formats = [
+    "apk",
+    "archive",
+    "aur",
+    "binstall",
+    "deb",
+    "homebrew",
+    "installer",
+    "nix",
+    "npm",
+    "rpm",
+    "scoop",
+    "winget",
+]
+id = "bloaty"
+package = "bloaty"
+
+[[dist.products]]
+description = "Run and inspect switchy_schema database migrations"
+formats = [
+    "apk",
+    "archive",
+    "aur",
+    "binstall",
+    "deb",
+    "homebrew",
+    "installer",
+    "nix",
+    "npm",
+    "rpm",
+    "scoop",
+    "winget",
+]
+id = "switchy-migrate"
+package = "switchy_schema_cli"
+
+[[dist.products]]
+description = "Find a free unused port"
+features = ["rand"]
+formats = [
+    "apk",
+    "archive",
+    "aur",
+    "binstall",
+    "deb",
+    "homebrew",
+    "installer",
+    "nix",
+    "npm",
+    "rpm",
+    "scoop",
+    "winget",
+]
+id = "openport"
+package = "openport"
+
+[[dist.products]]
+description = "Watch, filter and browse logs in the terminal"
+formats = [
+    "apk",
+    "archive",
+    "aur",
+    "binstall",
+    "deb",
+    "homebrew",
+    "installer",
+    "nix",
+    "npm",
+    "rpm",
+    "scoop",
+    "winget",
+]
+id = "moosicbox-log-watch"
+package = "moosicbox_log_watch"

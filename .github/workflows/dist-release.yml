@@ -1,0 +1,54 @@
+# Releases one `[dist]` product of clippier.toml (see `clippier dist
+# products`) through the channels in the repository variable DIST_PUBLISH
+# (comma-separated: github,npm,homebrew,scoop,aur,winget,repos,oci;
+# default github). Push the product's tag to release it:
+#
+#   git tag openport-v0.6.0 && git push origin openport-v0.6.0
+
+name: Dist Release
+
+on:
+    push:
+        tags:
+            - "*-v[0-9]*"
+    workflow_dispatch:
+        inputs:
+            product:
+                description: "Product id"
+                type: string
+                required: true
+            channel:
+                description: "Release channel"
+                type: choice
+                options: [nightly, stable]
+                default: nightly
+            publish:
+                description: "Channels to publish to (defaults to vars.DIST_PUBLISH or github)"
+                type: string
+                default: ""
+            dry-run:
+                description: "Package everything but publish nothing"
+                type: boolean
+                default: true
+
+concurrency:
+    group: dist-release-${{ github.ref }}-${{ inputs.product }}
+    cancel-in-progress: false
+
+jobs:
+    dist:
+        uses: ./.github/workflows/clippier-dist.yml
+        with:
+            clippier-ref: local
+            product: ${{ inputs.product }}
+            channel: ${{ inputs.channel || 'stable' }}
+            publish: ${{ inputs.publish || vars.DIST_PUBLISH || 'github' }}
+            dry-run: ${{ inputs.dry-run || false }}
+            linux-build-packages: libasound2-dev pkg-config
+            packages-prefix: moosicbox
+        secrets: inherit
+        permissions:
+            contents: write
+            id-token: write
+            packages: write
+            attestations: write
