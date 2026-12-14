@@ -920,6 +920,10 @@ async fn copy_both<A: Stream, B: Stream>(a: A, b: B) -> io::Result<()> {
 struct Malformed;
 
 /// The `Host` header of a complete request head; `None` when it has none.
+///
+/// A head with more than one `Host`, or whose target is not a path (an
+/// absolute URL naming another host, say), is malformed: the front routes
+/// by `Host`, and the app must not see a different one.
 fn host_of(head: &[u8]) -> Result<Option<String>, Malformed> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut request = httparse::Request::new(&mut headers);
@@ -927,10 +931,21 @@ fn host_of(head: &[u8]) -> Result<Option<String>, Malformed> {
         Ok(httparse::Status::Complete(_)) => {}
         Ok(httparse::Status::Partial) | Err(_) => return Err(Malformed),
     }
-    let host = request
+    if !request
+        .path
+        .is_some_and(|path| path.starts_with('/') || path == "*")
+    {
+        return Err(Malformed);
+    }
+    let mut hosts = request
         .headers
         .iter()
-        .find(|header| header.name.eq_ignore_ascii_case("host"))
+        .filter(|header| header.name.eq_ignore_ascii_case("host"));
+    let first = hosts.next();
+    if hosts.next().is_some() {
+        return Err(Malformed);
+    }
+    let host = first
         .map(|header| std::str::from_utf8(header.value).map_err(|_| Malformed))
         .transpose()?;
     Ok(host.map(|host| host.trim().to_owned()))
@@ -1199,6 +1214,9 @@ mod tests {
         );
         assert_eq!(host_of(b"GET / HTTP/1.1\r\n\r\n").ok(), Some(None));
         assert!(host_of(b"NOT HTTP\r\n\r\n").is_err());
+        assert!(host_of(b"GET / HTTP/1.1\r\nHost: a.b\r\nHost: c.d\r\n\r\n").is_err());
+        assert!(host_of(b"GET http://c.d/ HTTP/1.1\r\nHost: a.b\r\n\r\n").is_err());
+        assert!(host_of(b"OPTIONS * HTTP/1.1\r\nHost: a.b\r\n\r\n").is_ok());
     }
 
     #[test]
