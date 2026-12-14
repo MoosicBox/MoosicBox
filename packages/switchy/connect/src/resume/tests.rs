@@ -580,7 +580,14 @@ async fn frames_round_trip_and_malformed_ones_are_refused() {
 async fn a_stream_refuses_data_past_what_it_received_and_acks_of_unsent_bytes() {
     let (events, _) = mpsc::unbounded_channel::<Event>();
     let config = config(Some(8), None);
-    let mut stream = Stream::new([0; 16], (0, SESSION_WINDOW), ledger(&config), None, events);
+    let mut stream = Stream::new(
+        [0; 16],
+        (0, SESSION_WINDOW),
+        config.resume_window,
+        ledger(&config),
+        None,
+        events,
+    );
     assert!(
         stream
             .frame(Frame::Data {

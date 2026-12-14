@@ -134,7 +134,7 @@ use switchy_async::io::{
     AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream,
 };
 use switchy_async::sync::{mpsc, watch};
-use switchy_async::time::timeout;
+use switchy_async::time::{Instant, timeout};
 
 pub use self::ledger::Ledger;
 pub(crate) use self::link::LinkStreams;
@@ -175,6 +175,49 @@ pub const MAX_FRAME: usize = wire::MAX_FRAME;
 
 /// Carriers of one link an acceptor sets up at once.
 const MAX_PENDING_CARRIERS: usize = 16;
+
+/// Resumes of one link's streams an acceptor takes in a burst; past it,
+/// [`RESUMES_PER_SECOND`] (a resume past that is refused as busy, and the
+/// opener tries again later). A link that moves resumes each of its
+/// streams once.
+const RESUME_BURST: u64 = 64;
+/// Resumes per second an acceptor takes once its burst is spent.
+const RESUMES_PER_SECOND: u64 = 16;
+
+/// A token bucket for one link's resumes, in millionths of a token.
+struct Resumes {
+    micro_tokens: u64,
+    at: Instant,
+}
+
+impl Resumes {
+    const WHOLE: u64 = 1_000_000;
+
+    fn new() -> Self {
+        Self {
+            micro_tokens: RESUME_BURST * Self::WHOLE,
+            at: Instant::now(),
+        }
+    }
+
+    /// Take a token, unless none is left.
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let elapsed =
+            u64::try_from(now.saturating_duration_since(self.at).as_micros()).unwrap_or(u64::MAX);
+        self.at = now;
+        self.micro_tokens = elapsed
+            .saturating_mul(RESUMES_PER_SECOND)
+            .saturating_add(self.micro_tokens)
+            .min(RESUME_BURST * Self::WHOLE);
+        if self.micro_tokens >= Self::WHOLE {
+            self.micro_tokens -= Self::WHOLE;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// One kind of stream: what an application's streams of it carry decides
 /// who serves them on the accepting side.
@@ -650,7 +693,14 @@ pub async fn open(
     let header = Header::new_stream(kind, config.default_kind, id);
     let received = stream::handshake(&mut carrier, &header, &config).await?;
     let (events_tx, events) = mpsc::unbounded_channel();
-    let mut stream = Stream::new(id, (index, window), ledger, opener.hold_back(), events_tx);
+    let mut stream = Stream::new(
+        id,
+        (index, window),
+        config.resume_window,
+        ledger,
+        opener.hold_back(),
+        events_tx,
+    );
     stream.attach(carrier, received, false)?;
     let (app, ours) = switchy_async::io::duplex(stream::APP_BUFFER);
     spawn_stream(
@@ -772,6 +822,8 @@ struct AcceptorInner {
     hold_back: Option<HoldBackFn>,
     /// Whether it warned that its limits exceed a route's credit.
     warned: AtomicBool,
+    /// Resumes it takes.
+    resumes: Mutex<Resumes>,
 }
 
 impl std::fmt::Debug for Acceptor {
@@ -808,6 +860,7 @@ impl Acceptor {
                 credit: None,
                 hold_back: None,
                 warned: AtomicBool::new(false),
+                resumes: Mutex::new(Resumes::new()),
             }),
         }
     }
@@ -976,6 +1029,12 @@ impl Acceptor {
                     Self::refuse(carrier, STATUS_UNKNOWN).await?;
                     return Ok(None);
                 };
+                // A peer resuming over and over makes its streams drop and
+                // resend their windows each time: only so many.
+                if !lock(&self.inner.resumes).take() {
+                    Self::refuse(carrier, STATUS_BUSY).await?;
+                    return Ok(None);
+                }
                 let attach = Attach {
                     carrier,
                     received: header.received,
@@ -1006,6 +1065,7 @@ impl Acceptor {
         let mut stream = Stream::new(
             header.id,
             (index, spec.window),
+            config.resume_window,
             Arc::clone(&self.inner.ledger),
             hold_back,
             events_tx,
