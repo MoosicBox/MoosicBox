@@ -36,6 +36,7 @@ pub mod error;
 pub mod inventory;
 pub mod package;
 pub mod plan;
+pub mod portability;
 pub mod publish;
 pub mod render;
 pub mod target;

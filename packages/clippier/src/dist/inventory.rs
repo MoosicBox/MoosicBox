@@ -258,6 +258,9 @@ pub fn stage(
                 source.display()
             )));
         }
+        if target.os() == super::target::Os::Linux {
+            super::portability::check_linux_executable(&source)?;
+        }
         members.push((source, name, true));
     }
     let product = release.product();
