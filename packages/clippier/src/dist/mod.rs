@@ -43,8 +43,6 @@ pub mod target;
 #[cfg(test)]
 pub(crate) mod fixtures;
 
-// Helpers used by the packaging, rendering and publishing lanes.
-#[allow(dead_code)]
 mod util;
 
 pub use config::{DistConfig, Format, ProductConfig, ProductKind};
