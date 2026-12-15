@@ -420,19 +420,29 @@ fn output_ends_once_the_console_is_closed() {
     assert!(text.contains("done-writing"));
 }
 
-/// Opening terminals from many threads at once succeeds (macOS's kernel can ask for an open
-/// again when they race, which must not surface as an error).
+/// Opening terminals from many threads at once, while others hold and close theirs, succeeds
+/// (macOS's kernel can ask for an open again, or fail it with `ENXIO`, when opens race each
+/// other or a close, which must not surface as an error).
 #[test]
 fn terminals_open_concurrently() {
     let failures = Arc::new(AtomicUsize::new(0));
     let threads: Vec<_> = (0..16)
-        .map(|_| {
+        .map(|thread| {
             let failures = Arc::clone(&failures);
             std::thread::spawn(move || {
-                for _ in 0..40 {
-                    if let Err(error) = PtyPair::open(PtySize::new(80, 24)) {
-                        eprintln!("open failed: {error:?}");
-                        failures.fetch_add(1, Ordering::Relaxed);
+                let mut held = Vec::new();
+                for open in 0..40 {
+                    match PtyPair::open(PtySize::new(80, 24)) {
+                        Ok(pair) => held.push(pair),
+                        Err(error) => {
+                            eprintln!("open failed: {error:?}");
+                            failures.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    // Hold a few terminals and close them at different times per thread, so
+                    // the number open climbs and falls while other threads open more.
+                    if (open + thread) % 5 == 4 {
+                        held.clear();
                     }
                 }
             })

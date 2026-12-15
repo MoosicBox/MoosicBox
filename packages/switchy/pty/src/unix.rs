@@ -776,8 +776,29 @@ fn close_on_exec(fd: RawFd) -> io::Result<()> {
 /// macOS's internal "open the device again" status (`EREDRIVEOPEN` in XNU), which `openpty`
 /// lets through when terminals are opened concurrently. The open is simply retried.
 const REDRIVE_OPEN: i32 = -6;
-/// Attempts at opening a terminal pair while the kernel asks for the open again.
+/// Attempts at opening a terminal pair while the kernel reports a race with other opens.
 const OPEN_ATTEMPTS: usize = 32;
+
+/// Whether `openpty` failed because it raced other terminals being opened or closed, so that
+/// opening again can succeed. Both statuses come from XNU's `/dev/ptmx` open (`ptcopen`),
+/// which hands out the slot `ptmx_clone` picked under the devfs lock only after dropping it:
+///
+/// * [`REDRIVE_OPEN`]: another open took the same slot first.
+/// * `ENXIO` (macOS only): every slot was taken, so `ptmx_clone` picked the one past the end
+///   of the slot table, but another terminal was closed before the slot was allocated. With
+///   a slot free again the table is not grown, the picked slot is out of range, and
+///   `ptmx_get_ioctl` fails ("minor number out of range"). The next open takes the freed
+///   slot. It only happens while the table must grow, as terminals reach a new peak since
+///   boot, so on freshly booted machines such as CI runners. `ENXIO` also means the
+///   system's limit (`kern.tty.ptmx_max`) is reached, which retries do not change: they
+///   fail the same way and the error is returned.
+///
+/// With the master open, the rest of `openpty` (grant, unlock, name and opening the slave)
+/// cannot fail with either status, so a retry only ever repeats a failed master open.
+fn open_raced(error: &io::Error) -> bool {
+    let status = error.raw_os_error();
+    status == Some(REDRIVE_OPEN) || (cfg!(target_vendor = "apple") && status == Some(libc::ENXIO))
+}
 
 fn open_fds(size: PtySize) -> io::Result<(OwnedFd, OwnedFd)> {
     let mut master: libc::c_int = -1;
@@ -803,7 +824,7 @@ fn open_fds(size: PtySize) -> io::Result<(OwnedFd, OwnedFd)> {
             break;
         }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(REDRIVE_OPEN) || attempt == OPEN_ATTEMPTS {
+        if !open_raced(&error) || attempt == OPEN_ATTEMPTS {
             return Err(error);
         }
     }
