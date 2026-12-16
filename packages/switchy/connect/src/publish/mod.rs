@@ -64,8 +64,10 @@
 //! [`LONG_TOKEN_LEN`] or more, up to what keeps the slug one DNS label):
 //! the slug is the same hash, cut longer, so it is a different link, and a
 //! relay refuses to let another host publish over a slug with a token
-//! longer than its scheme's. Links already handed out keep their tokens; a
-//! relay that predates long tokens answers with its own length.
+//! longer than its scheme's, or of [`SlugScheme::kept_token_len`] or more
+//! (so a scheme whose tokens are long by default keeps every slug its
+//! maker's). Links already handed out keep their tokens; a relay that
+//! predates long tokens answers with its own length.
 //!
 //! # Wire format
 //!
@@ -148,6 +150,11 @@ pub struct SlugScheme {
     pub token_len: usize,
     /// The longest name.
     pub max_name: usize,
+    /// Tokens at least this long make slugs that stay their maker's: a
+    /// relay refuses to let another host publish over one (as it does for
+    /// any token longer than [`Self::token_len`]); see
+    /// [Long tokens](self#long-tokens).
+    pub kept_token_len: usize,
 }
 
 impl Default for SlugScheme {
@@ -156,13 +163,15 @@ impl Default for SlugScheme {
             tag: DEFAULT_SLUG_TAG.to_vec(),
             token_len: DEFAULT_TOKEN_LEN,
             max_name: DEFAULT_MAX_NAME,
+            kept_token_len: LONG_TOKEN_LEN,
         }
     }
 }
 
 impl SlugScheme {
-    /// The defaults: [`DEFAULT_SLUG_TAG`], [`DEFAULT_TOKEN_LEN`] and
-    /// [`DEFAULT_MAX_NAME`].
+    /// The defaults: [`DEFAULT_SLUG_TAG`], [`DEFAULT_TOKEN_LEN`],
+    /// [`DEFAULT_MAX_NAME`] and [`LONG_TOKEN_LEN`] for
+    /// [`Self::kept_token_len`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -188,6 +197,23 @@ impl SlugScheme {
     pub const fn with_max_name(mut self, max_name: usize) -> Self {
         self.max_name = max_name;
         self
+    }
+
+    /// Slugs with tokens of at least `kept_token_len` characters stay
+    /// their maker's ([`Self::kept_token_len`]).
+    #[must_use]
+    pub const fn with_kept_token_len(mut self, kept_token_len: usize) -> Self {
+        self.kept_token_len = kept_token_len;
+        self
+    }
+
+    /// Whether a slug with a token of `token_len` characters stays its
+    /// maker's: it is longer than [`Self::token_len`], or at least
+    /// [`Self::kept_token_len`]. Another host's publish of such a slug is
+    /// refused; any other slug goes to the newest publish.
+    #[must_use]
+    pub const fn keeps(&self, token_len: usize) -> bool {
+        token_len > self.token_len || token_len >= self.kept_token_len
     }
 
     /// Whether `name` can lead a slug: 1 to [`Self::max_name`] lowercase

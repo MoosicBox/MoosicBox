@@ -715,6 +715,39 @@ async fn long_tokens_stay_their_makers() {
     running.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheme_with_long_tokens_keeps_every_slug_its_makers() {
+    // Every token is at least the kept length (two characters here, so a
+    // slug can be found by search), so even default-length ones stay put.
+    let scheme = SlugScheme::new().with_token_len(2).with_kept_token_len(2);
+    let config = PublishConfig::new().with_slugs(scheme.clone());
+    let (running, address, _links) = relay(&config, Arc::new(DefaultSite::default())).await;
+    let maker = Host::connect(&address, &config, SecretKey::generate(), "maker").await;
+    let other_key = SecretKey::generate();
+    let other = Host::connect(&address, &config, other_key.clone(), "other").await;
+
+    let published = maker
+        .publisher
+        .publish("api", &[1; SECRET_LEN])
+        .await
+        .unwrap()
+        .unwrap();
+    let found = grind(&scheme, "api", &other_key.public(), 2, &published.slug);
+    assert_eq!(
+        other.publisher.publish("api", &found).await.unwrap(),
+        Err("another machine shares at that link".to_owned())
+    );
+    assert_eq!(
+        maker
+            .publisher
+            .publish("api", &[1; SECRET_LEN])
+            .await
+            .unwrap(),
+        Ok(published)
+    );
+    running.stop().await;
+}
+
 /// Answers every request with where its visitor came from.
 struct Peers;
 

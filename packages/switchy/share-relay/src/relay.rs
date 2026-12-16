@@ -452,7 +452,7 @@ impl ShareRelay {
             // A long token's slug stays its maker's; a short one goes to
             // the newest publish, as it always has (refusing would let a
             // host that found a slug first keep it from its maker).
-            if token_len > slugs.token_len {
+            if slugs.keeps(token_len) {
                 drop(shares);
                 log::warn!(
                     "share relay: {host} tried to publish {} over {other}'s",

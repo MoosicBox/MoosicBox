@@ -396,3 +396,16 @@ fn a_relay_refusing_the_protocol_is_an_error() {
         );
     });
 }
+
+#[test]
+fn a_scheme_keeps_long_tokens_and_tokens_longer_than_its_own() {
+    let scheme = SlugScheme::new();
+    assert!(!scheme.keeps(DEFAULT_TOKEN_LEN));
+    assert!(scheme.keeps(DEFAULT_TOKEN_LEN + 1));
+    assert!(scheme.keeps(LONG_TOKEN_LEN));
+    let long = SlugScheme::new().with_token_len(LONG_TOKEN_LEN);
+    assert!(long.keeps(LONG_TOKEN_LEN));
+    let unkept = SlugScheme::new().with_kept_token_len(MAX_TOKEN_LEN + 1);
+    assert!(!unkept.keeps(DEFAULT_TOKEN_LEN));
+    assert!(unkept.keeps(LONG_TOKEN_LEN));
+}

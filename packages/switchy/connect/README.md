@@ -264,7 +264,9 @@ publisher.serve(&forwarding).await; // until the connection closes
   publish::LONG_TOKEN_LEN)` asks for a 100-bit token instead of the
   scheme's (60 bits by default): a different link, which no other host can
   find, and which the relay keeps for its maker. Links already handed out
-  keep their tokens.
+  keep their tokens. A scheme whose tokens are `LONG_TOKEN_LEN` by default
+  (`SlugScheme::with_token_len`) keeps every slug its maker's
+  (`SlugScheme::kept_token_len`).
 - **The wire** is a control stream of length-prefixed JSON messages
   (publish, withdraw; published, withdrawn, refused) and one forward
   stream per visitor. Its names and limits (protocol, slug tag, token and
