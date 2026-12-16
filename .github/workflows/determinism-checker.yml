@@ -212,12 +212,11 @@ jobs:
 
                       ### ⚙️ Verification:
                       All changes have been verified with:
-                      - `cargo fmt`
+                      - `clippier fmt`
                       - `cargo test`
                       - `cargo test -p simvar` (simulator compatibility)
                       - `cargo clippy --all-targets -- -D warnings`
                       - `clippier machete check`
-                      - `prettier` and `taplo` formatting
 
                       ### 📝 Review Guidelines:
                       1. **Verify Correctness**: Ensure replacements maintain the same behavior

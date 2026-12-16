@@ -181,8 +181,8 @@ nix develop .#fltk-renderer --command cargo build -p hyperchad
 # Run tests with appropriate environment
 nix develop .#tauri-hyperchad-vanilla-js --command cargo test -p moosicbox_app
 
-# Format code (any environment)
-nix develop .#ci --command cargo fmt
+# Format changed files from the workspace root
+clippier fmt
 
 # Lint code (any environment)
 nix develop .#ci --command cargo clippy

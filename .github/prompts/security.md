@@ -321,12 +321,10 @@ Skip the following when scanning:
 
 Before creating ANY commit, you MUST run:
 
-1. Run `cargo fmt`
+1. Run `clippier fmt`
 2. Run `cargo test` to verify all tests pass
 3. Run `cargo clippy --all-targets -- -D warnings`
 4. Run `~/.cargo/bin/clippier machete check` from workspace root
-5. Run `npx prettier --write "**/*.{md,yaml,yml}"` from workspace root
-6. Run `~/.cargo/bin/taplo format` from workspace root
 
 If ANY check fails, fix the issues before committing.
 NEVER commit code that doesn't pass all checks.

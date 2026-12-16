@@ -266,11 +266,10 @@ jobs:
 
                       ### ⚙️ Verification:
                       All changes have been verified with:
-                      - `cargo fmt`
+                      - `clippier fmt`
                       - `cargo test`
                       - `cargo clippy --all-targets -- -D warnings`
                       - `clippier machete check`
-                      - `prettier` and `taplo` formatting
 
                       ### 📝 Review Guidelines:
                       1. **Verify Fixes**: Ensure security fixes don't break functionality

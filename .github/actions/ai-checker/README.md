@@ -550,7 +550,7 @@ Automated code review on PR open/sync.
 ### Built-in Profiles
 
 - `auto`: Auto-detect from repo files
-- `rust`: cargo fmt, clippy, machete, prettier, taplo
+- `rust`: clippier fmt, clippy, machete
 - `typescript`: prettier, eslint, tsc
 - `python`: black, ruff, mypy
 - `go`: gofmt, golangci-lint
@@ -569,13 +569,8 @@ setup:
 # Verification steps (run before each commit)
 verification:
     format:
-        - name: Format Rust
-          run: cargo fmt
-          when: rust_files_changed
-
-        - name: Format Markdown
-          run: npx prettier --write "**/*.md"
-          when: markdown_files_changed
+        - name: Format changed files
+          run: clippier fmt
 
     lint:
         - name: Clippy

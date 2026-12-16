@@ -336,7 +336,7 @@ jobs:
 
                       Guidelines for the summary:
                       - **Questions**: "I'll explain [topic] in the context of [file/code]"
-                      - **Commands**: "I'll [action] by [approach]" (e.g., "I'll format all README files using prettier and commit to this PR branch")
+                      - **Commands**: "I'll [action] by [approach]" (e.g., "I'll format changed files using clippier fmt and commit to this PR branch")
                       - **Unclear requests**: "I need clarification on [specific aspect]"
                       - Keep it brief but specific - mention the scope (1 file vs all files, etc.)
                       - Write ONLY the understanding text (no markdown formatting, no prefix)
@@ -371,11 +371,9 @@ jobs:
                            Before creating ANY commit, you MUST run the following verification checklist from AGENTS.md:
 
                            MANDATORY CHECKS (ALWAYS REQUIRED):
-                           1. Run `cargo fmt` (format all code - NOT --check)
+                           1. Run `clippier fmt` from the workspace root
                            2. Run `cargo clippy --all-targets -- -D warnings` (zero warnings policy)
                            3. Run `~/.cargo/bin/clippier machete check` from workspace root (detect unused dependencies)
-                           4. Run `npx prettier --write "**/*.{md,yaml,yml}"` from workspace root (format markdown and YAML files)
-                           5. Run `~/.cargo/bin/taplo format` from workspace root (format all TOML files)
 
                            ADDITIONAL CHECKS (when applicable):
                            4. Run `cargo build -p [package]` if changes affect specific package

@@ -71,7 +71,7 @@ The music server exposes SQLite/PostgreSQL configurations. The reusable database
 ## Development
 
 ```sh
-cargo fmt
+clippier fmt
 cargo test --locked -p simvar_harness --lib
 cargo clippy --all-targets
 ```

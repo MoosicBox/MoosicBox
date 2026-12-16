@@ -31,7 +31,7 @@ restrictions on destructive or otherwise high-risk operations.
 - **Rust test**: `cargo test` (all packages), `cargo test -p <package>` (single package)
 - **Rust lint**: `cargo clippy --all-targets`
 - **Rust lint enforce no warnings**: `cargo clippy --all-targets -- -D warnings`
-- **Format**: `cargo fmt` (Rust) for ALL packages in the workspace
+- **Format**: `clippier fmt` from the workspace root (changed files only)
 
 ## Android App
 

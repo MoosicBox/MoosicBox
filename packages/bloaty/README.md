@@ -320,7 +320,7 @@ failures rather than terminal-only side effects.
 ## Development
 
 ```bash
-cargo fmt --all
+clippier fmt
 cargo test -p bloaty
 cargo clippy -p bloaty --all-targets -- -D warnings
 ```
