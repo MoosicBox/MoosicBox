@@ -1,11 +1,11 @@
 //! Windows named pipes, through the runtime's completion port (as `tokio::net::windows::named_pipe`).
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, c_void},
     io,
     os::windows::{
         ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
+        io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle},
     },
 };
 
@@ -146,6 +146,26 @@ impl ServerOptions {
     ///
     /// * The OS error (an existing first instance, ...), or outside a runtime
     pub fn create(&self, addr: impl AsRef<OsStr>) -> io::Result<NamedPipeServer> {
+        // SAFETY: null security attributes are the default ones.
+        unsafe { self.create_with_security_attributes_raw(addr, std::ptr::null_mut()) }
+    }
+
+    /// As [`Self::create`], with the security attributes `attrs` points to (as
+    /// `tokio::net::windows::named_pipe::ServerOptions::create_with_security_attributes_raw`).
+    ///
+    /// # Safety
+    ///
+    /// `attrs` is null (as [`Self::create`]) or points to a valid `SECURITY_ATTRIBUTES`
+    /// that outlives the call.
+    ///
+    /// # Errors
+    ///
+    /// * The OS error (an existing first instance, ...), or outside a runtime
+    pub unsafe fn create_with_security_attributes_raw(
+        &self,
+        addr: impl AsRef<OsStr>,
+        attrs: *mut c_void,
+    ) -> io::Result<NamedPipeServer> {
         let name = wide(addr.as_ref());
         let mut open_mode = FILE_FLAG_OVERLAPPED;
         open_mode |= match (self.access_inbound, self.access_outbound) {
@@ -173,7 +193,8 @@ impl ServerOptions {
         if self.reject_remote_clients {
             pipe_mode |= PIPE_REJECT_REMOTE_CLIENTS;
         }
-        // SAFETY: `name` is a null-terminated wide string; the handle is new and owned here.
+        // SAFETY: `name` is a null-terminated wide string, `attrs` is null or valid (the
+        // caller's contract); the handle is new and owned here.
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -183,7 +204,7 @@ impl ServerOptions {
                 self.out_buffer_size,
                 self.in_buffer_size,
                 self.default_timeout,
-                std::ptr::null(),
+                attrs.cast_const().cast(),
             )
         };
         if handle == INVALID_HANDLE_VALUE {
@@ -230,6 +251,13 @@ impl NamedPipeServer {
 impl AsRawHandle for NamedPipeServer {
     fn as_raw_handle(&self) -> RawHandle {
         self.io.raw_handle()
+    }
+}
+
+impl AsHandle for NamedPipeServer {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        // SAFETY: the handle is owned by `self`, so it stays open while it is borrowed.
+        unsafe { BorrowedHandle::borrow_raw(self.io.raw_handle()) }
     }
 }
 
@@ -326,6 +354,13 @@ pub struct NamedPipeClient {
 impl AsRawHandle for NamedPipeClient {
     fn as_raw_handle(&self) -> RawHandle {
         self.io.raw_handle()
+    }
+}
+
+impl AsHandle for NamedPipeClient {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        // SAFETY: the handle is owned by `self`, so it stays open while it is borrowed.
+        unsafe { BorrowedHandle::borrow_raw(self.io.raw_handle()) }
     }
 }
 
