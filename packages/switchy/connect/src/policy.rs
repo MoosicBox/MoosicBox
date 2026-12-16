@@ -251,6 +251,12 @@ impl MeterSettings {
     /// About how long a route must be under load before a throttle on it is
     /// caught, when the meter reads it every `interval`:
     /// `interval * plateau_intervals` (sanitized).
+    ///
+    /// That holds while the route's round trip is no longer than `interval`.
+    /// The meter measures a route over rounds of readings lasting at least
+    /// its round trip, so behind a queue whose round trip outgrows `interval`,
+    /// each of the plateau's readings lasts the round trip rounded up to
+    /// whole intervals.
     #[must_use]
     pub fn detection_window(&self, interval: Duration) -> Duration {
         let intervals = u32::try_from(self.sanitized().plateau_intervals).unwrap_or(u32::MAX);
@@ -262,15 +268,25 @@ impl MeterSettings {
     /// [`Self::plateau_span`] consecutive ones is within
     /// [`Self::plateau_band`] of those span rates' mean.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // Byte rates are far below 2^52 (exact in f64).
     pub fn is_plateau(&self, rates: &[u64]) -> bool {
+        let timed: Vec<(u64, f64)> = rates.iter().map(|rate| (*rate, 1.0)).collect();
+        self.is_plateau_over(&timed)
+    }
+
+    /// [`Self::is_plateau`] over readings that may have lasted different
+    /// times: `readings` are each one's rate and how many seconds it lasted,
+    /// and the rate over consecutive ones is what they sent over how long
+    /// they lasted.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Byte rates are far below 2^52 (exact in f64).
+    pub(crate) fn is_plateau_over(&self, readings: &[(u64, f64)]) -> bool {
         let settings = self.sanitized();
-        if rates.len() != settings.plateau_intervals {
+        if readings.len() != settings.plateau_intervals {
             return false;
         }
-        let spans: Vec<f64> = rates
+        let spans: Vec<f64> = readings
             .windows(settings.plateau_span)
-            .map(|span| span.iter().sum::<u64>() as f64 / settings.plateau_span as f64)
+            .map(mean_rate)
             .collect();
         let mean = spans.iter().sum::<f64>() / spans.len() as f64;
         mean > 0.0
@@ -287,6 +303,19 @@ impl MeterSettings {
         rtt.as_secs_f64() >= min_rtt.as_secs_f64() * self.rtt_rise
             && rtt.saturating_sub(min_rtt) >= self.min_queue_delay
     }
+}
+
+/// The rate over consecutive `readings` (each one's rate in bytes per
+/// second, and how many seconds it lasted): what they sent over how long
+/// they lasted; zero over no time.
+#[allow(clippy::cast_precision_loss)] // Byte rates are far below 2^52 (exact in f64).
+pub(crate) fn mean_rate(readings: &[(u64, f64)]) -> f64 {
+    let (sent, seconds) = readings
+        .iter()
+        .fold((0.0, 0.0), |(sent, seconds), (rate, elapsed)| {
+            (sent + *rate as f64 * elapsed, seconds + elapsed)
+        });
+    if seconds > 0.0 { sent / seconds } else { 0.0 }
 }
 
 impl Default for RoutePolicy {

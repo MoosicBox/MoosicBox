@@ -20,8 +20,27 @@
 //! or the write was abandoned after it had to wait. On a route that carries
 //! next to nothing meanwhile, such a writer is not demand; a writer behind a
 //! route that is out of capacity sees the route keep carrying bytes.) The
-//! route's throughput is the mean of its recent demand intervals (or,
+//! route's throughput is the mean rate over its recent demand rounds (or,
 //! before it has any, the backend's bandwidth estimate).
+//!
+//! # Rounds of a round trip
+//!
+//! The meter measures a route over *rounds*: consecutive readings that
+//! together last at least the route's round trip (a single reading while
+//! the round trip is no longer than the interval). A round has demand when
+//! any of its readings would: a write had to wait during it, or a writer
+//! was waiting at one of its readings or held data back during it, while
+//! the route carried at least [`MIN_WAITING_RATE`] over the whole round.
+//!
+//! A writer paced by its peer's acknowledgements sends what its window
+//! allows, then waits a round trip for the acknowledgements before sending
+//! more. Behind a queue whose round trip has outgrown the interval, one
+//! interval catches the window going out (and the writer holding back the
+//! rest), and the next catches only the wait: judged alone, every other
+//! interval would be idle, no run of demand intervals would ever form, and
+//! the route would neither be measured at the rate it carries nor caught
+//! throttling. Over a round trip the window and the wait even out to the
+//! rate the route actually carries.
 //!
 //! # Throttling
 //!
@@ -29,8 +48,8 @@
 //! however much is queued, while the queue (and so the round-trip time)
 //! grows. The link calls a route throttled when, at once:
 //!
-//! * for [`PLATEAU_INTERVALS`] intervals in a row there was demand on it;
-//! * its rate over each [`PLATEAU_SPAN`] consecutive intervals of those
+//! * for [`PLATEAU_INTERVALS`] rounds in a row there was demand on it;
+//! * its rate over each [`PLATEAU_SPAN`] consecutive rounds of those
 //!   stayed within [`PLATEAU_BAND`] of their mean (a plateau: a
 //!   congestion-controlled path still probing for more bandwidth climbs or
 //!   swings by more than that); and
@@ -38,13 +57,14 @@
 //!   had, and at least [`MIN_QUEUE_DELAY`] above it (the queue is building
 //!   behind the limit).
 //!
-//! The plateau is judged over spans of intervals rather than single ones
+//! The plateau is judged over spans of rounds rather than single ones
 //! because a transport sends in bursts (a congestion window's worth per
 //! round trip, each packet whole): behind a limit of a dozen packets a
-//! second, one interval may catch a burst more than the next even though
+//! second, one round may catch a burst more than the next even though
 //! the rate that gets through never changes. Over a span, the bursts even
-//! out; a path that is still speeding up, or whose rate swings over
-//! several intervals, does not.
+//! out (its rate is what its rounds sent over how long they lasted); a path
+//! that is still speeding up, or whose rate swings over several rounds,
+//! does not.
 //!
 //! An idle route (no demand) or a merely distant one (its round trip high
 //! but steady, so never far above its lowest) is never called throttled,
@@ -78,7 +98,7 @@ use switchy_p2p::RouteInfo;
 
 use super::stream::Counters;
 use crate::observe::{ThrottleEvidence, ThrottleSource};
-use crate::policy::MeterSettings;
+use crate::policy::{MeterSettings, mean_rate};
 
 /// Consecutive demand intervals whose rates must plateau. One flat interval
 /// happens by chance; four (four seconds at the default interval) is a
@@ -163,11 +183,19 @@ pub fn is_queueing(rtt: Duration, min_rtt: Duration) -> bool {
 pub struct Meter {
     /// How it measures (sanitized: see [`MeterSettings::sanitized`]).
     settings: MeterSettings,
+    /// The bytes the route had sent when the open round began.
     last_bytes: Option<u64>,
+    /// How many writes on the route had had to wait when the open round began.
     last_blocked: u64,
+    /// When the open round began.
     last_at: Option<Instant>,
-    /// The rates of the latest consecutive demand intervals.
-    window: VecDeque<u64>,
+    /// Whether a writer was still waiting at a reading within the open round.
+    round_waiting: bool,
+    /// Whether a writer reported holding data back within the open round.
+    round_held_back: bool,
+    /// The latest consecutive demand rounds: each one's rate, and how many
+    /// seconds it lasted.
+    window: VecDeque<(u64, f64)>,
     min_rtt: Option<Duration>,
     measured: Option<u64>,
     estimate: Option<u64>,
@@ -189,6 +217,9 @@ impl Meter {
     /// Take this interval's reading of a route reporting `route`, whose
     /// streams' counters are `counters`; `held_back` when a writer reported
     /// holding data back for its peer on the route during the interval.
+    ///
+    /// Readings add up to a round until it lasts at least the route's round
+    /// trip (see the module notes); only then is the round measured.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
@@ -215,36 +246,42 @@ impl Meter {
         let blocked = counters.blocked.load(Ordering::Relaxed);
         let waiting = counters.waiting.load(Ordering::Relaxed) > 0;
         let (Some(last_bytes), Some(last_at)) = (self.last_bytes, self.last_at) else {
-            self.last_bytes = Some(bytes);
-            self.last_blocked = blocked;
-            self.last_at = Some(now);
+            self.begin_round(now, bytes, blocked);
             return;
         };
-        let elapsed = now.duration_since(last_at).as_secs_f64();
-        let was_blocked = blocked > self.last_blocked;
-        self.last_bytes = Some(bytes);
-        self.last_blocked = blocked;
-        self.last_at = Some(now);
-        if elapsed <= 0.0 {
+        let round = now.duration_since(last_at);
+        if round.is_zero() {
+            self.begin_round(now, bytes, blocked);
             return;
         }
+        self.round_waiting |= waiting;
+        self.round_held_back |= held_back;
+        // A writer paced by its peer's acknowledgements sends a window, then
+        // waits a round trip for them: a round shorter than the round trip
+        // catches the window or the wait, and neither is the route's rate.
+        if route.rtt.is_some_and(|rtt| round < rtt) {
+            return;
+        }
+        let was_blocked = blocked > self.last_blocked;
+        let (waiting, held_back) = (self.round_waiting, self.round_held_back);
+        self.begin_round(now, bytes, blocked);
+        let elapsed = round.as_secs_f64();
         let rate = (bytes.saturating_sub(last_bytes) as f64 / elapsed) as u64;
         if !(was_blocked || (waiting || held_back) && rate >= self.settings.min_waiting_rate) {
             self.window.clear();
             return;
         }
         log::trace!(
-            "demand interval: {rate} B/s, rtt {:?} (lowest {:?})",
+            "demand round of {round:?}: {rate} B/s, rtt {:?} (lowest {:?})",
             route.rtt,
             self.min_rtt
         );
-        self.window.push_back(rate);
+        self.window.push_back((rate, elapsed));
         while self.window.len() > self.settings.plateau_intervals {
             self.window.pop_front();
         }
-        let mean = self.window.iter().sum::<u64>() as f64 / self.window.len() as f64;
-        self.measured = Some(mean as u64);
-        if self.settings.is_plateau(self.window.make_contiguous())
+        self.measured = Some(mean_rate(self.window.make_contiguous()) as u64);
+        if self.settings.is_plateau_over(self.window.make_contiguous())
             && let (Some(rtt), Some(min_rtt)) = (route.rtt, self.min_rtt)
             && self.settings.is_queueing(rtt, min_rtt)
         {
@@ -264,13 +301,23 @@ impl Meter {
             }
             self.evidence = Some(ThrottleEvidence {
                 source: ThrottleSource::Local,
-                rates: self.window.iter().copied().collect(),
+                rates: self.window.iter().map(|(rate, _)| *rate).collect(),
                 rtt: Some(rtt),
                 min_rtt: Some(min_rtt),
                 hold,
                 strikes: self.strikes,
             });
         }
+    }
+
+    /// Begin a new round at `now`, the route having sent `bytes` and had
+    /// `blocked` writes wait.
+    const fn begin_round(&mut self, now: Instant, bytes: u64, blocked: u64) {
+        self.last_bytes = Some(bytes);
+        self.last_blocked = blocked;
+        self.last_at = Some(now);
+        self.round_waiting = false;
+        self.round_held_back = false;
     }
 
     /// Its sustained throughput, in bytes per second.
@@ -542,6 +589,126 @@ mod tests {
                 "{rate} B/s while a writer waits: measured nothing more"
             );
             assert!(!meter.is_throttled(now), "{rate} B/s: throttled");
+        }
+    }
+
+    /// Read `meter` every `interval`, `readings` times from `start`, on a
+    /// route whose round trip is `rtt_ms` and whose writer is paced by its
+    /// peer's acknowledgements: it sends `window` bytes at once, holding the
+    /// rest of what it has back, then waits a round trip for the
+    /// acknowledgements before sending the next window. Returns whether the
+    /// meter caught the throttle, and when.
+    #[allow(clippy::too_many_arguments)] // Each is one of the scenario's knobs.
+    fn paced(
+        meter: &mut Meter,
+        counters: &Counters,
+        start: Instant,
+        interval: Duration,
+        rtt_ms: u64,
+        window: u64,
+        readings: u32,
+    ) -> Option<Duration> {
+        let rtt = Duration::from_millis(rtt_ms);
+        let mut next_window = start + rtt;
+        for reading in 1..=readings {
+            let now = start + interval * reading;
+            let mut held_back = false;
+            while next_window <= now {
+                counters.sent.fetch_add(window, Ordering::Relaxed);
+                held_back = true;
+                next_window += rtt;
+            }
+            meter.sample(now, &route(rtt_ms), counters, held_back);
+            if meter.is_throttled(now) {
+                return Some(now.duration_since(start));
+            }
+        }
+        None
+    }
+
+    /// Behind a throttled relay's queue the round trip (400ms) outgrows the
+    /// interval (250ms), and a writer paced by acknowledgements sends a
+    /// window, then waits the round trip: one interval catches the window,
+    /// the next only the wait. Judged interval by interval, every other one
+    /// is idle and the plateau never forms; judged over rounds of at least
+    /// a round trip, the route is caught carrying the rate it carries.
+    #[test_log::test(switchy_async::test)]
+    async fn a_round_trip_longer_than_the_interval_is_measured_over_rounds() {
+        let settings = MeterSettings {
+            plateau_intervals: 4,
+            plateau_band: 0.35,
+            ..MeterSettings::default()
+        };
+        let interval = Duration::from_millis(250);
+        let counters = Counters::default();
+        let mut meter = Meter::new(settings);
+        let start = Instant::now();
+        meter.sample(start, &route(20), &counters, false);
+
+        // 6,400 bytes a 400ms round trip: 16,000 bytes a second.
+        let mut now = start + interval;
+        meter.sample(now, &route(400), &counters, false);
+        assert_eq!(
+            meter.throughput(),
+            None,
+            "a reading shorter than the round trip measures nothing yet"
+        );
+        now += interval;
+        counters.sent.fetch_add(6_400, Ordering::Relaxed);
+        meter.sample(now, &route(400), &counters, true);
+        assert_eq!(meter.throughput(), Some(12_800), "one window in 500ms");
+
+        let mut meter = Meter::new(settings);
+        meter.sample(start, &route(20), &counters, false);
+        let caught = paced(&mut meter, &counters, start, interval, 400, 6_400, 40);
+        // Four rounds of two readings each.
+        assert_eq!(caught, Some(Duration::from_secs(2)));
+        assert_eq!(meter.throughput(), Some(16_000));
+        let evidence = meter.evidence(start + Duration::from_secs(2));
+        assert_eq!(
+            evidence.map(|evidence| evidence.rates),
+            Some(vec![12_800, 12_800, 12_800, 25_600])
+        );
+    }
+
+    /// The same at the default settings: a writer behind a queue whose round
+    /// trip (2s) is twice the default interval sends a window every other
+    /// reading, and is caught throttling (where every other reading would
+    /// otherwise have cleared the plateau).
+    #[test_log::test(switchy_async::test)]
+    async fn a_round_trip_longer_than_the_default_interval_is_caught() {
+        let interval = crate::RoutePolicy::default().interval;
+        let counters = Counters::default();
+        let mut meter = Meter::default();
+        let start = Instant::now();
+        meter.sample(start, &route(20), &counters, false);
+        let caught = paced(&mut meter, &counters, start, interval, 2_000, 32_000, 40);
+        assert_eq!(caught, Some(Duration::from_secs(8)));
+        assert_eq!(meter.throughput(), Some(16_000));
+        assert_eq!(
+            meter
+                .evidence(start + Duration::from_secs(8))
+                .map(|evidence| evidence.rates),
+            Some(vec![16_000; PLATEAU_INTERVALS])
+        );
+    }
+
+    /// Rounds of a long round trip do not make an idle route, or one whose
+    /// writer holds back while it carries next to nothing, into demand.
+    #[test_log::test(switchy_async::test)]
+    async fn a_long_round_trip_does_not_make_an_idle_route_demand() {
+        let interval = Duration::from_millis(250);
+        for (window, label) in [(0, "idle"), (40, "carrying next to nothing")] {
+            let counters = Counters::default();
+            let mut meter = Meter::default();
+            let start = Instant::now();
+            meter.sample(start, &route(20), &counters, false);
+            assert_eq!(
+                paced(&mut meter, &counters, start, interval, 900, window, 80),
+                None,
+                "{label}: throttled"
+            );
+            assert_eq!(meter.throughput(), None, "{label}: measured");
         }
     }
 
