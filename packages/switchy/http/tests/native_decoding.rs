@@ -1,6 +1,8 @@
 //! The async client's content decoding: `gzip` and `deflate` (zlib and raw) bodies
-//! are decoded by `switchy_deflate`, `Accept-Encoding` is offered, and a request that
-//! sets its own `Accept-Encoding` gets the body untouched.
+//! are decoded by `switchy_deflate` (and with the `brotli` and `zstd` features, `br`
+//! and `zstd` bodies by `switchy_brotli` and `switchy_zstd`), `Accept-Encoding` lists
+//! the enabled codings, and a request that sets its own `Accept-Encoding` gets the
+//! body untouched.
 #![cfg(all(feature = "native", feature = "gzip", feature = "deflate"))]
 #![allow(clippy::unwrap_used)]
 
@@ -36,8 +38,40 @@ fn encode(coding: &str, data: &[u8]) -> Vec<u8> {
             e.write_all(data).unwrap();
             e.finish().unwrap()
         }
+        #[cfg(feature = "brotli")]
+        "br" => {
+            let mut out = Vec::new();
+            {
+                let mut writer = brotli::CompressorWriter::new(&mut out, 4096, 9, 22);
+                writer.write_all(data).unwrap();
+            }
+            out
+        }
+        #[cfg(feature = "zstd")]
+        "zstd" => zstd::bulk::compress(data, 19).unwrap(),
+        #[cfg(feature = "zstd")]
+        "zstd-huge-window" => {
+            // A frame declaring a 16 MiB window, the data in one raw block.
+            let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 14 << 3];
+            let header = u32::try_from(data.len()).unwrap() << 3 | 1;
+            frame.extend_from_slice(&header.to_le_bytes()[..3]);
+            frame.extend_from_slice(data);
+            frame
+        }
         _ => data.to_vec(),
     }
+}
+
+/// The `Accept-Encoding` the client offers in this build.
+fn offered() -> String {
+    let mut codings = vec!["gzip", "deflate"];
+    if cfg!(feature = "brotli") {
+        codings.push("br");
+    }
+    if cfg!(feature = "zstd") {
+        codings.push("zstd");
+    }
+    codings.join(", ")
 }
 
 /// A keep-alive server answering `/<coding>` with the body in that coding, recording
@@ -72,6 +106,7 @@ fn server() -> (String, Arc<Mutex<Vec<Option<String>>>>) {
                             }
                             "empty" => ("gzip", Vec::new()),
                             "raw-deflate" => ("deflate", encode("raw-deflate", &body())),
+                            "zstd-huge-window" => ("zstd", encode("zstd-huge-window", &body())),
                             other => (other, encode(other, &body())),
                         };
                         let head = format!(
@@ -118,7 +153,7 @@ async fn gzip_and_deflate_bodies_are_decoded() {
         seen.lock()
             .unwrap()
             .iter()
-            .all(|value| value.as_deref() == Some("gzip, deflate"))
+            .all(|value| value.as_deref() == Some(offered().as_str()))
     );
     // An empty body with a coding is just empty.
     let empty = client.get(&format!("{base}/empty")).send().await.unwrap();
@@ -183,4 +218,38 @@ async fn explicit_accept_encoding_or_disabled_decoding_passes_bodies_through() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen[0].as_deref(), Some("gzip"));
     assert_eq!(seen[1], None);
+}
+
+#[cfg(all(feature = "brotli", feature = "zstd"))]
+#[switchy_async::test(real_time)]
+async fn brotli_and_zstd_bodies_are_decoded() {
+    let (base, seen) = server();
+    let client = Client::builder().no_proxy().build().unwrap();
+    for coding in ["br", "zstd"] {
+        let response = client
+            .get(&format!("{base}/{coding}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers().get("content-encoding"), None);
+        assert_eq!(response.content_length(), None);
+        let decoded = response.bytes_limited(1 << 20).await.unwrap();
+        assert_eq!(decoded, body(), "{coding}");
+    }
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|value| value.as_deref() == Some("gzip, deflate, br, zstd"))
+    );
+    // A zstd window past RFC 9659's 8 MiB is refused.
+    let error = client
+        .get(&format!("{base}/zstd-huge-window"))
+        .send()
+        .await
+        .unwrap()
+        .bytes_limited(1 << 20)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::ContentDecoding(_)), "{error}");
 }

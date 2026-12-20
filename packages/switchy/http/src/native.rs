@@ -56,7 +56,12 @@ use crate::common::{Proxies, proxy_authorization};
 const READ_CHUNK: usize = 16 * 1024;
 const MAX_DRAIN: u64 = 64 * 1024;
 /// Whether this build can decode content codings.
-const DECODING: bool = cfg!(any(feature = "gzip", feature = "deflate"));
+const DECODING: bool = cfg!(any(
+    feature = "gzip",
+    feature = "deflate",
+    feature = "brotli",
+    feature = "zstd"
+));
 
 type Tcp = crate::net::TcpStream;
 
@@ -619,10 +624,15 @@ impl RequestBuilder {
         let mut body = Some(self.body);
         let decode =
             inner.decompress && !headers.contains("accept-encoding") && !headers.contains("range");
-        #[cfg(any(feature = "gzip", feature = "deflate"))]
+        #[cfg(any(
+            feature = "gzip",
+            feature = "deflate",
+            feature = "brotli",
+            feature = "zstd"
+        ))]
         if decode {
             headers
-                .append("Accept-Encoding", crate::decoding::ACCEPT_ENCODING)
+                .append("Accept-Encoding", crate::decoding::accept_encoding())
                 .map_err(Error::Protocol)?;
         }
         #[cfg(feature = "cookies")]
@@ -929,7 +939,12 @@ impl Client {
             },
             deadline,
             client: self.clone(),
-            #[cfg(any(feature = "gzip", feature = "deflate"))]
+            #[cfg(any(
+                feature = "gzip",
+                feature = "deflate",
+                feature = "brotli",
+                feature = "zstd"
+            ))]
             decoding: None,
         })
     }
@@ -1094,7 +1109,12 @@ impl Client {
                         },
                         deadline,
                         client: self.clone(),
-                        #[cfg(any(feature = "gzip", feature = "deflate"))]
+                        #[cfg(any(
+                            feature = "gzip",
+                            feature = "deflate",
+                            feature = "brotli",
+                            feature = "zstd"
+                        ))]
                         decoding: None,
                     };
                     response.release_if_done();
@@ -1340,12 +1360,22 @@ pub struct Response {
     body: Body,
     deadline: Option<Instant>,
     client: Client,
-    #[cfg(any(feature = "gzip", feature = "deflate"))]
+    #[cfg(any(
+        feature = "gzip",
+        feature = "deflate",
+        feature = "brotli",
+        feature = "zstd"
+    ))]
     decoding: Option<Decoding>,
 }
 
 /// A response body being content-decoded.
-#[cfg(any(feature = "gzip", feature = "deflate"))]
+#[cfg(any(
+    feature = "gzip",
+    feature = "deflate",
+    feature = "brotli",
+    feature = "zstd"
+))]
 #[derive(Debug)]
 struct Decoding {
     decoder: crate::decoding::ContentDecoder,
@@ -1424,11 +1454,21 @@ impl Response {
 
     /// Start decoding the body if `decode` and its `Content-Encoding` is supported.
     #[cfg_attr(
-        not(any(feature = "gzip", feature = "deflate")),
+        not(any(
+            feature = "gzip",
+            feature = "deflate",
+            feature = "brotli",
+            feature = "zstd"
+        )),
         allow(unused_mut, clippy::missing_const_for_fn)
     )]
     fn decoded(mut self, decode: bool) -> Self {
-        #[cfg(any(feature = "gzip", feature = "deflate"))]
+        #[cfg(any(
+            feature = "gzip",
+            feature = "deflate",
+            feature = "brotli",
+            feature = "zstd"
+        ))]
         if decode {
             self.decoding = crate::decoding::ContentDecoder::for_headers(&mut self.head.headers)
                 .map(|decoder| Decoding {
@@ -1438,14 +1478,24 @@ impl Response {
                     received: false,
                 });
         }
-        #[cfg(not(any(feature = "gzip", feature = "deflate")))]
+        #[cfg(not(any(
+            feature = "gzip",
+            feature = "deflate",
+            feature = "brotli",
+            feature = "zstd"
+        )))]
         let _ = decode;
         self
     }
 
     /// The next piece of the (decoded) body.
     async fn next_decoded(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        #[cfg(any(feature = "gzip", feature = "deflate"))]
+        #[cfg(any(
+            feature = "gzip",
+            feature = "deflate",
+            feature = "brotli",
+            feature = "zstd"
+        ))]
         if let Some(mut decoding) = self.decoding.take() {
             loop {
                 if !decoding.raw.is_empty() {

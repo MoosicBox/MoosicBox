@@ -20646,6 +20646,7 @@ name = "switchy_http"
 version = "0.6.0"
 dependencies = [
  "async-trait",
+ "brotli 9.0.0",
  "bytes",
  "flate2",
  "futures-core",
@@ -20658,6 +20659,7 @@ dependencies = [
  "serde_json",
  "strum 0.28.0",
  "switchy_async",
+ "switchy_brotli",
  "switchy_deflate",
  "switchy_http_cookie",
  "switchy_http_models",
@@ -20666,8 +20668,10 @@ dependencies = [
  "switchy_tcp",
  "switchy_time",
  "switchy_url",
+ "switchy_zstd",
  "test-log",
  "thiserror 2.0.21",
+ "zstd 0.14.3",
 ]
 
 [[package]]

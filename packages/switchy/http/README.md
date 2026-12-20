@@ -328,8 +328,9 @@ Enables streaming response support for handling large responses.
 
 Enable automatic decompression of HTTP responses: through reqwest with the `reqwest`
 feature, and with owned decoders for `native` (`switchy_deflate` for `gzip` and
-`deflate`; `Accept-Encoding` is offered unless the request sets its own, and
-`ClientBuilder::decompress(false)` turns it off):
+`deflate`, `switchy_brotli` for `br`, `switchy_zstd` for `zstd` with windows up to
+8 MiB as RFC 9659 allows; `Accept-Encoding` lists the enabled codings unless the
+request sets its own, and `ClientBuilder::decompress(false)` turns it off):
 
 - `brotli` - Brotli decompression
 - `deflate` - Deflate decompression
