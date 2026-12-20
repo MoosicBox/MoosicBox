@@ -188,6 +188,7 @@ default-members = [
     "packages/switchy/thread",
     "packages/switchy/time",
     "packages/switchy/upnp",
+    "packages/switchy/url",
     "packages/switchy/uuid",
     "packages/switchy/web_server",
     "packages/switchy/web_server/actix",
@@ -411,6 +412,7 @@ members = [
     "packages/switchy/thread",
     "packages/switchy/time",
     "packages/switchy/upnp",
+    "packages/switchy/url",
     "packages/switchy/uuid",
     "packages/switchy/web_server",
     "packages/switchy/web_server/actix",
@@ -613,6 +615,7 @@ switchy_telemetry           = { version = "0.6.0", default-features = false, pat
 switchy_thread              = { version = "0.6.0", default-features = false, path = "packages/switchy/thread" }
 switchy_time                = { version = "0.6.0", default-features = false, path = "packages/switchy/time" }
 switchy_upnp                = { version = "0.6.0", default-features = false, path = "packages/switchy/upnp" }
+switchy_url                 = { version = "0.6.0", default-features = false, path = "packages/switchy/url" }
 switchy_uuid                = { version = "0.6.0", default-features = false, path = "packages/switchy/uuid" }
 
 # Internal HyperChad

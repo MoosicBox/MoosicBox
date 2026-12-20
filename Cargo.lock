@@ -20963,6 +20963,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_url"
+version = "0.6.0"
+
+[[package]]
 name = "switchy_uuid"
 version = "0.6.0"
 dependencies = [
