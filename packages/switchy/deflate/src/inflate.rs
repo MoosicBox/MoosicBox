@@ -1,629 +1,1040 @@
-//! A streaming DEFLATE decoder (RFC 1951).
+//! Decompression (RFC 1951), resumable whenever the output space runs out.
 //!
-//! Input arrives in pieces through [`Inflater::push`]. Decoding resumes at the last whole
-//! symbol: a block header or a symbol that is cut off by the end of the input is decoded
-//! again once more input arrives, so no partial state beyond a bit position is kept.
+//! [`Inflater`] reads from a slice holding the whole compressed stream (or, inside
+//! [`crate::StreamInflater`], the input received so far) and writes into a caller-sized
+//! output slice that keeps the last [`HISTORY`] bytes for back-references.
 
-use crate::Error;
+// Bit-buffer arithmetic narrows values whose ranges the format bounds.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_lossless,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
-const WINDOW: usize = 32 * 1024;
-const MAX_BITS: usize = 15;
-const FAST_BITS: u32 = 10;
+use std::fmt;
 
-/// Base lengths for length codes 257-285 (RFC 1951 section 3.2.5).
-const LENGTH_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-const LENGTH_EXTRA: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-const DIST_BASE: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-const DIST_EXTRA: [u8; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
-/// The order code length code lengths are sent in (section 3.2.7).
-const CLEN_ORDER: [usize; 19] = [
-    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-];
+use crate::Format;
+use crate::checksum::{Adler32, Crc32};
+use crate::tables::{
+    CODE_LENGTH_ORDER, CODE_LENGTH_SYMBOLS, DIST_BASE, DIST_EXTRA, END_OF_BLOCK,
+    FIXED_DIST_LENGTHS, FIXED_LITLEN_LENGTHS, LENGTH_BASE, LENGTH_EXTRA, MAX_CODE_BITS, MAX_MATCH,
+};
 
-/// A canonical Huffman code: a lookup table for codes of up to `FAST_BITS` bits and the
-/// per-length counts and sorted symbols for longer ones (as in zlib's `puff`).
-#[derive(Debug, Clone)]
-struct Huffman {
-    /// Indexed by the next `FAST_BITS` input bits: `symbol << 4 | length`, or 0.
-    fast: Vec<u16>,
-    count: [u16; MAX_BITS + 1],
-    symbols: Vec<u16>,
+/// How much output a caller that recycles its output buffer must keep before the write
+/// position: the farthest a DEFLATE match reaches back.
+pub const HISTORY: usize = crate::tables::MAX_DISTANCE;
+
+/// Why a stream could not be decompressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InflateError {
+    /// The input ended inside the stream.
+    Truncated,
+    /// The zlib or gzip header is malformed or names an unsupported method or dictionary.
+    Header,
+    /// A block of the reserved type 3.
+    BlockType,
+    /// A stored block whose length and its complement disagree.
+    StoredLength,
+    /// Over-subscribed, incomplete or otherwise unusable Huffman code lengths.
+    Codes,
+    /// A code that the block's Huffman code leaves unassigned, or a reserved symbol.
+    Symbol,
+    /// A match reaching back before the start of the output.
+    Distance,
+    /// The output's checksum or length disagrees with the trailer.
+    Checksum,
+    /// The output would exceed the caller's limit.
+    Limit,
 }
 
-impl Huffman {
-    /// Build from code lengths. Incomplete codes are allowed only when they have a single
-    /// code (as RFC 1951 permits for distance codes); oversubscribed codes are errors.
-    #[allow(clippy::cast_possible_truncation)]
-    fn new(lengths: &[u8]) -> Result<Self, Error> {
-        let mut count = [0u16; MAX_BITS + 1];
-        for &len in lengths {
-            count[usize::from(len)] += 1;
-        }
-        count[0] = 0;
-        let mut left: i32 = 1;
-        for &c in &count[1..] {
-            left <<= 1;
-            left -= i32::from(c);
-            if left < 0 {
-                return Err(Error::InvalidHuffmanCode);
-            }
-        }
-        let used: u16 = count[1..].iter().sum();
-        if left > 0 && used > 1 {
-            return Err(Error::InvalidHuffmanCode);
-        }
-        let mut offsets = [0u16; MAX_BITS + 2];
-        for len in 1..=MAX_BITS {
-            offsets[len + 1] = offsets[len] + count[len];
-        }
-        let mut symbols = vec![0u16; usize::from(used)];
-        for (symbol, &len) in lengths.iter().enumerate() {
-            if len != 0 {
-                let slot = &mut offsets[usize::from(len)];
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    symbols[usize::from(*slot)] = symbol as u16;
-                }
-                *slot += 1;
-            }
-        }
-        // The fast table: walk codes in canonical order, reversing each for LSB-first
-        // lookup.
-        let mut fast = vec![0u16; 1 << FAST_BITS];
-        let mut code: u32 = 0;
-        let mut index = 0usize;
-        for len in 1..=MAX_BITS as u32 {
-            for _ in 0..count[len as usize] {
-                if len <= FAST_BITS {
-                    let reversed = reverse(code, len);
-                    let mut fill = reversed as usize;
-                    while fill < fast.len() {
-                        fast[fill] = (symbols[index] << 4) | len as u16;
-                        fill += 1 << len;
-                    }
-                }
-                code += 1;
-                index += 1;
-            }
-            code <<= 1;
-        }
-        Ok(Self {
-            fast,
-            count,
-            symbols,
+impl fmt::Display for InflateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Truncated => "compressed data ends early",
+            Self::Header => "invalid compressed stream header",
+            Self::BlockType => "invalid compressed block type",
+            Self::StoredLength => "invalid stored block length",
+            Self::Codes => "invalid Huffman code lengths",
+            Self::Symbol => "invalid compressed symbol",
+            Self::Distance => "compressed match distance too far back",
+            Self::Checksum => "compressed data checksum mismatch",
+            Self::Limit => "decompressed data exceeds limit",
         })
     }
 }
 
-const fn reverse(mut code: u32, len: u32) -> u32 {
-    let mut out = 0;
-    let mut i = 0;
-    while i < len {
-        out = (out << 1) | (code & 1);
-        code >>= 1;
-        i += 1;
-    }
-    out
-}
+impl std::error::Error for InflateError {}
 
-/// Reads bits LSB-first from a slice, failing with `None` when it runs out.
-struct Bits<'a> {
-    data: &'a [u8],
-    /// Position in bits.
-    pos: usize,
-}
-
-impl Bits<'_> {
-    fn need(&self, n: u32) -> Option<()> {
-        (self.pos + n as usize <= self.data.len() * 8).then_some(())
-    }
-
-    fn peek(&self, n: u32) -> u32 {
-        // Up to 32 bits, padding with zeros past the end.
-        let byte = self.pos / 8;
-        let mut word: u64 = 0;
-        for i in 0..5 {
-            word |= u64::from(*self.data.get(byte + i).unwrap_or(&0)) << (8 * i);
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        let value = (word >> (self.pos % 8)) as u32;
-        if n >= 32 {
-            value
-        } else {
-            value & ((1 << n) - 1)
-        }
-    }
-
-    fn bits(&mut self, n: u32) -> Option<u32> {
-        if n == 0 {
-            return Some(0);
-        }
-        self.need(n)?;
-        let value = self.peek(n);
-        self.pos += n as usize;
-        Some(value)
-    }
-
-    const fn available(&self) -> usize {
-        self.data.len() * 8 - self.pos
-    }
-
-    /// Decode one symbol. `Ok(None)` means more input is needed.
-    fn decode(&mut self, code: &Huffman) -> Result<Option<u16>, Error> {
-        let entry = code.fast[self.peek(FAST_BITS) as usize];
-        if entry != 0 {
-            let len = usize::from(entry & 0xF);
-            if len > self.available() {
-                return Ok(None);
-            }
-            self.pos += len;
-            return Ok(Some(entry >> 4));
-        }
-        // Slow path: canonical decoding bit by bit (codes longer than FAST_BITS, or an
-        // incomplete code's unused space).
-        let mut code_value: i32 = 0;
-        let mut first: i32 = 0;
-        let mut index: i32 = 0;
-        for len in 1..=MAX_BITS {
-            if len > self.available() {
-                return Ok(None);
-            }
-            code_value |=
-                i32::from(self.data[(self.pos + len - 1) / 8] >> ((self.pos + len - 1) % 8) & 1);
-            let count = i32::from(code.count[len]);
-            if code_value - count < first {
-                self.pos += len;
-                #[allow(clippy::cast_sign_loss)]
-                return Ok(Some(code.symbols[(index + code_value - first) as usize]));
-            }
-            index += count;
-            first += count;
-            first <<= 1;
-            code_value <<= 1;
-        }
-        Err(Error::InvalidHuffmanCode)
-    }
-}
-
-#[derive(Debug, Clone)]
-enum State {
-    /// Before a block header.
-    Header,
-    /// Inside a stored block with this many bytes left.
-    Stored(u16),
-    /// Inside a Huffman block.
-    Huffman { literal: Huffman, distance: Huffman },
-    /// After the final block.
+/// What an [`Inflater::inflate`] call stopped at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// The output slice is full; call again with room after the write position.
+    OutputFull,
+    /// The stream (and its trailer) is complete.
     Done,
 }
 
-/// A streaming raw DEFLATE decoder with an output limit.
+/// What the core stopped at, including running out of input when streaming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    OutputFull,
+    NeedInput,
+    Done,
+}
+
+/// A bit-reader position to rewind to when streaming input runs out mid-symbol.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    pos: usize,
+    bits: u64,
+    count: u32,
+    last_block: bool,
+}
+
+// Decode table entries: code length (bits 0-3), extra bits (4-7), kind (8-10), value (16-31).
+// A subtable entry holds its index bits where a code length would be.
+const KIND_LITERAL: u32 = 0;
+const KIND_LENGTH: u32 = 1;
+const KIND_END: u32 = 2;
+const KIND_SUBTABLE: u32 = 3;
+const KIND_INVALID: u32 = 4;
+const INVALID_ENTRY: u32 = KIND_INVALID << 8;
+
+const LITLEN_BITS: u32 = 11;
+const DIST_BITS: u32 = 8;
+const CODE_LENGTH_BITS: u32 = 7;
+
+const fn entry(value: u32, kind: u32, extra: u32) -> u32 {
+    (value << 16) | (kind << 8) | (extra << 4)
+}
+const fn entry_len(entry: u32) -> u32 {
+    entry & 0xf
+}
+const fn entry_extra(entry: u32) -> u32 {
+    (entry >> 4) & 0xf
+}
+const fn entry_kind(entry: u32) -> u32 {
+    (entry >> 8) & 0x7
+}
+const fn entry_value(entry: u32) -> usize {
+    (entry >> 16) as usize
+}
+
+fn litlen_entry(symbol: usize) -> u32 {
+    match symbol {
+        0..END_OF_BLOCK => entry(symbol as u32, KIND_LITERAL, 0),
+        END_OF_BLOCK => entry(0, KIND_END, 0),
+        257..=285 => {
+            let i = symbol - 257;
+            entry(
+                u32::from(LENGTH_BASE[i]),
+                KIND_LENGTH,
+                u32::from(LENGTH_EXTRA[i]),
+            )
+        }
+        _ => INVALID_ENTRY,
+    }
+}
+
+fn dist_entry(symbol: usize) -> u32 {
+    if symbol < DIST_BASE.len() {
+        entry(
+            u32::from(DIST_BASE[symbol]),
+            KIND_LITERAL,
+            u32::from(DIST_EXTRA[symbol]),
+        )
+    } else {
+        INVALID_ENTRY
+    }
+}
+
+const fn code_length_entry(symbol: usize) -> u32 {
+    entry(symbol as u32, KIND_LITERAL, 0)
+}
+
+/// Fill `table` with a two-level lookup for the canonical code `lengths` describe.
+/// An incomplete code is accepted only as a single one-bit code (or, if `allow_empty`,
+/// no code at all); its unassigned codes decode as invalid.
+fn build_table(
+    lengths: &[u8],
+    root: u32,
+    table: &mut Vec<u32>,
+    entry_for: fn(usize) -> u32,
+    allow_incomplete: bool,
+) -> Result<(), InflateError> {
+    let mut count = [0_u16; 16];
+    for &length in lengths {
+        count[usize::from(length)] += 1;
+    }
+    count[0] = 0;
+    let mut left: i32 = 1;
+    for &n in &count[1..] {
+        left = (left << 1) - i32::from(n);
+        if left < 0 {
+            return Err(InflateError::Codes);
+        }
+    }
+    let codes: u16 = count.iter().sum();
+    if left > 0 && !(allow_incomplete && (codes == 0 || (codes == 1 && count[1] == 1))) {
+        return Err(InflateError::Codes);
+    }
+    let mut next = [0_u32; 16];
+    let mut code = 0_u32;
+    for bits in 1..16 {
+        code = (code + u32::from(count[bits - 1])) << 1;
+        next[bits] = code;
+    }
+    // Reversed (LSB-first) codes, and the longest code under each root prefix.
+    let main = 1_usize << root;
+    let mut reversed = [0_u16; 288];
+    let mut longest = [0_u8; 1 << LITLEN_BITS];
+    for (symbol, &length) in lengths.iter().enumerate() {
+        if length > 0 {
+            let canonical = next[usize::from(length)];
+            next[usize::from(length)] += 1;
+            let r = (canonical as u16).reverse_bits() >> (16 - u32::from(length));
+            reversed[symbol] = r;
+            if u32::from(length) > root {
+                let prefix = usize::from(r) & (main - 1);
+                longest[prefix] = longest[prefix].max(length);
+            }
+        }
+    }
+    table.clear();
+    table.resize(main, INVALID_ENTRY);
+    for prefix in 0..main {
+        if longest[prefix] > 0 {
+            let bits = u32::from(longest[prefix]) - root;
+            let start = table.len();
+            table[prefix] = entry(start as u32, KIND_SUBTABLE, 0) | bits;
+            table.resize(start + (1 << bits), INVALID_ENTRY);
+        }
+    }
+    for (symbol, &length) in lengths.iter().enumerate() {
+        if length == 0 {
+            continue;
+        }
+        let length = u32::from(length);
+        let value = entry_for(symbol) | length;
+        let r = usize::from(reversed[symbol]);
+        if length <= root {
+            for i in (r..main).step_by(1 << length) {
+                table[i] = value;
+            }
+        } else {
+            let pointer = table[r & (main - 1)];
+            let start = entry_value(pointer);
+            let size = 1_usize << entry_len(pointer);
+            for i in ((r >> root)..size).step_by(1 << (length - root)) {
+                table[start + i] = value;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Header,
+    BlockHeader,
+    Stored(usize),
+    Huffman,
+    Trailer,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Checksum {
+    None,
+    /// [`Format::ZlibOrRaw`] before its header shows which it is.
+    Pending,
+    Adler(Adler32),
+    Crc(Crc32),
+}
+
+/// A DEFLATE decompressor for one stream. The caller passes the complete compressed input
+/// on every call; output may arrive in as many calls as the caller has room for.
 #[derive(Debug, Clone)]
 pub struct Inflater {
-    state: State,
+    format: Format,
+    stage: Stage,
+    pos: usize,
+    bits: u64,
+    count: u32,
     last_block: bool,
-    /// Unconsumed input.
-    input: Vec<u8>,
-    /// Bit position within `input` (always < 8 after compaction).
-    bit: usize,
-    /// The last `WINDOW` bytes of output, for back-references.
-    window: Vec<u8>,
+    pending: Option<(usize, usize)>,
+    litlen: Vec<u32>,
+    dist: Vec<u32>,
+    checksum: Checksum,
     produced: u64,
-    max_output: u64,
+    /// Running out of input yields [`Step::NeedInput`] (after rewinding to the last whole
+    /// symbol or header) instead of [`InflateError::Truncated`].
+    streaming: bool,
 }
 
 impl Inflater {
-    /// A decoder that fails once its output passes `max_output` bytes.
+    /// A decoder for one stream in `format`.
     #[must_use]
-    pub fn new(max_output: u64) -> Self {
+    pub const fn new(format: Format) -> Self {
         Self {
-            state: State::Header,
+            format,
+            stage: Stage::Header,
+            pos: 0,
+            bits: 0,
+            count: 0,
             last_block: false,
-            input: Vec::new(),
-            bit: 0,
-            window: Vec::with_capacity(WINDOW * 2),
+            pending: None,
+            litlen: Vec::new(),
+            dist: Vec::new(),
+            checksum: match format {
+                Format::Raw => Checksum::None,
+                Format::Zlib => Checksum::Adler(Adler32::new()),
+                Format::Gzip => Checksum::Crc(Crc32::new()),
+                Format::ZlibOrRaw => Checksum::Pending,
+            },
             produced: 0,
-            max_output,
+            streaming: false,
         }
     }
 
-    /// Whether the final block has been decoded.
-    #[must_use]
-    pub const fn is_done(&self) -> bool {
-        matches!(self.state, State::Done)
+    /// A decoder fed input in pieces: running out of input is not an error.
+    pub(crate) const fn streaming(format: Format) -> Self {
+        let mut inflater = Self::new(format);
+        inflater.streaming = true;
+        inflater
     }
 
-    /// Total bytes produced so far.
+    /// Whether the stream (and its trailer) is complete.
+    #[must_use]
+    pub fn is_done(&self) -> bool {
+        self.stage == Stage::Done
+    }
+
+    /// Output bytes produced so far.
     #[must_use]
     pub const fn total_out(&self) -> u64 {
         self.produced
     }
 
-    /// Input bytes after the end of the stream (whole bytes past the final block, which
-    /// ends at a byte boundary for the purpose of what follows it).
+    /// Forget the first `n` input bytes, which the caller dropped from its buffer.
+    pub(crate) const fn rebase(&mut self, n: usize) {
+        self.pos -= n;
+    }
+
+    /// The input position up to which bytes were loaded into the bit buffer.
+    pub(crate) const fn loaded(&self) -> usize {
+        self.pos
+    }
+
+    const fn mark(&self) -> Mark {
+        Mark {
+            pos: self.pos,
+            bits: self.bits,
+            count: self.count,
+            last_block: self.last_block,
+        }
+    }
+
+    const fn rewind(&mut self, mark: Mark) {
+        self.pos = mark.pos;
+        self.bits = mark.bits;
+        self.count = mark.count;
+        self.last_block = mark.last_block;
+    }
+
+    /// In streaming mode, turn running out of input into a rewind to `mark`.
+    fn resumable<T>(
+        &mut self,
+        mark: Mark,
+        result: Result<T, InflateError>,
+    ) -> Result<Option<T>, InflateError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(InflateError::Truncated) if self.streaming => {
+                self.rewind(mark);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Accept the stream without verifying its checksum (PNG readers conventionally do).
     #[must_use]
-    pub fn trailing(&self) -> &[u8] {
-        if self.is_done() {
-            &self.input[self.bit.div_ceil(8)..]
-        } else {
-            &[]
-        }
+    pub const fn ignoring_checksum(mut self) -> Self {
+        self.checksum = Checksum::None;
+        self
     }
 
-    /// Take the bytes after the end of the stream, leaving none.
-    pub fn take_trailing(&mut self) -> Vec<u8> {
-        if !self.is_done() {
-            return Vec::new();
-        }
-        let start = self.bit.div_ceil(8);
-        let rest = self.input.split_off(start.min(self.input.len()));
-        self.input.clear();
-        self.bit = 0;
-        rest
+    /// Input bytes consumed so far (once [`Status::Done`], the stream's length).
+    #[must_use]
+    pub const fn consumed(&self) -> usize {
+        self.pos - (self.count / 8) as usize
     }
 
-    /// Fail if the stream has not ended (the input was truncated).
+    /// Decompress more of `input` into `out[*filled..]`, advancing `filled`.
+    /// `out[..*filled]` must hold the stream's most recent output (all of it, or at least
+    /// the last [`HISTORY`] bytes): matches copy from there.
     ///
     /// # Errors
-    ///
-    /// * [`Error::Truncated`] if the final block has not been decoded
-    pub const fn finish(&self) -> Result<(), Error> {
-        if self.is_done() {
-            Ok(())
-        } else {
-            Err(Error::Truncated)
-        }
-    }
-
-    fn emit(&mut self, bytes: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
-        self.produced += bytes.len() as u64;
-        if self.produced > self.max_output {
-            return Err(Error::OutputLimit);
-        }
-        out.extend_from_slice(bytes);
-        self.window.extend_from_slice(bytes);
-        if self.window.len() >= WINDOW * 2 {
-            self.window.drain(..self.window.len() - WINDOW);
-        }
-        Ok(())
-    }
-
-    fn copy(&mut self, distance: usize, length: usize, out: &mut Vec<u8>) -> Result<(), Error> {
-        if distance > self.window.len() {
-            return Err(Error::InvalidDistance);
-        }
-        self.produced += length as u64;
-        if self.produced > self.max_output {
-            return Err(Error::OutputLimit);
-        }
-        let start = self.window.len() - distance;
-        if distance >= length {
-            out.extend_from_slice(&self.window[start..start + length]);
-            self.window.extend_from_within(start..start + length);
-        } else {
-            // Overlapping copy: byte by byte (runs repeat the last `distance` bytes).
-            for i in 0..length {
-                let byte = self.window[start + i];
-                self.window.push(byte);
-                out.push(byte);
-            }
-        }
-        if self.window.len() >= WINDOW * 2 {
-            self.window.drain(..self.window.len() - WINDOW);
-        }
-        Ok(())
-    }
-
-    /// Decode as much of `input` (appended to any held back) as possible, appending the
-    /// output to `out`. Input past the end of the stream is kept (see
-    /// [`Inflater::trailing`]).
-    ///
-    /// # Errors
-    ///
-    /// * [`Error::OutputLimit`] once the output passes the limit
-    /// * [`Error::InvalidBlockType`], [`Error::InvalidStoredLength`],
-    ///   [`Error::InvalidHuffmanCode`], [`Error::InvalidCodeLengths`],
-    ///   [`Error::InvalidSymbol`] or [`Error::InvalidDistance`] for corrupt data
-    pub fn push(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
-        self.input.extend_from_slice(input);
-        let result = self.run(out);
-        // Drop consumed whole bytes.
-        let consumed = self.bit / 8;
-        if consumed > 0 && !self.is_done() {
-            self.input.drain(..consumed);
-            self.bit %= 8;
-        }
-        result
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn run(&mut self, out: &mut Vec<u8>) -> Result<(), Error> {
-        loop {
-            match &self.state {
-                State::Done => return Ok(()),
-                State::Header => {
-                    let input = std::mem::take(&mut self.input);
-                    let mut bits = Bits {
-                        data: &input,
-                        pos: self.bit,
-                    };
-                    let header = read_header(&mut bits);
-                    let pos = bits.pos;
-                    self.input = input;
-                    let Some((last, state)) = header? else {
-                        return Ok(());
-                    };
-                    self.bit = pos;
-                    self.last_block = last;
-                    self.state = state;
-                }
-                State::Stored(left) => {
-                    let left = usize::from(*left);
-                    if left == 0 {
-                        self.end_block();
-                        continue;
-                    }
-                    let start = self.bit / 8;
-                    let take = left.min(self.input.len() - start);
-                    if take == 0 {
-                        return Ok(());
-                    }
-                    let chunk = self.input[start..start + take].to_vec();
-                    self.emit(&chunk, out)?;
-                    self.bit += take * 8;
-                    let left = left - take;
-                    if left == 0 {
-                        self.end_block();
-                    } else {
-                        #[allow(clippy::cast_possible_truncation)]
-                        {
-                            self.state = State::Stored(left as u16);
-                        }
-                        return Ok(());
-                    }
-                }
-                State::Huffman { .. } => {
-                    let State::Huffman { literal, distance } =
-                        std::mem::replace(&mut self.state, State::Header)
-                    else {
-                        unreachable!()
-                    };
-                    let input = std::mem::take(&mut self.input);
-                    let result = self.huffman_block(&input, &literal, &distance, out);
-                    self.input = input;
-                    match result {
-                        Ok(true) => self.end_block(),
-                        Ok(false) => {
-                            self.state = State::Huffman { literal, distance };
-                            return Ok(());
-                        }
-                        Err(error) => {
-                            self.state = State::Huffman { literal, distance };
-                            return Err(error);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn end_block(&mut self) {
-        self.state = if self.last_block {
-            State::Done
-        } else {
-            State::Header
-        };
-    }
-
-    /// Decode symbols until the end of the block (`Ok(true)`) or of the input
-    /// (`Ok(false)`).
-    fn huffman_block(
+    /// Returns an error for a malformed or truncated stream; the inflater is then unusable.
+    pub fn inflate(
         &mut self,
         input: &[u8],
-        literal: &Huffman,
-        distance: &Huffman,
-        out: &mut Vec<u8>,
-    ) -> Result<bool, Error> {
-        let mut bits = Bits {
-            data: input,
-            pos: self.bit,
-        };
-        let mut literals = Vec::new();
-        let result = loop {
-            let Some(symbol) = bits.decode(literal)? else {
-                break Ok(false);
-            };
-            if symbol < 256 {
-                #[allow(clippy::cast_possible_truncation)]
-                literals.push(symbol as u8);
-                if literals.len() >= 4096 {
-                    self.emit(&literals, out)?;
-                    literals.clear();
-                }
-                self.bit = bits.pos;
-                continue;
-            }
-            if symbol == 256 {
-                self.bit = bits.pos;
-                break Ok(true);
-            }
-            let index = usize::from(symbol - 257);
-            if index >= 29 {
-                return Err(Error::InvalidSymbol);
-            }
-            let Some(extra) = bits.bits(u32::from(LENGTH_EXTRA[index])) else {
-                break Ok(false);
-            };
-            let length = usize::from(LENGTH_BASE[index]) + extra as usize;
-            let Some(dist_symbol) = bits.decode(distance)? else {
-                break Ok(false);
-            };
-            let dist_index = usize::from(dist_symbol);
-            if dist_index >= 30 {
-                return Err(Error::InvalidDistance);
-            }
-            let Some(extra) = bits.bits(u32::from(DIST_EXTRA[dist_index])) else {
-                break Ok(false);
-            };
-            let dist = usize::from(DIST_BASE[dist_index]) + extra as usize;
-            if !literals.is_empty() {
-                self.emit(&literals, out)?;
-                literals.clear();
-            }
-            self.copy(dist, length, out)?;
-            self.bit = bits.pos;
-        };
-        if !literals.is_empty() {
-            self.emit(&literals, out)?;
+        out: &mut [u8],
+        filled: &mut usize,
+    ) -> Result<Status, InflateError> {
+        match self.step(input, out, filled)? {
+            Step::OutputFull => Ok(Status::OutputFull),
+            Step::Done => Ok(Status::Done),
+            // Only a streaming decoder asks for more input.
+            Step::NeedInput => Err(InflateError::Truncated),
         }
+    }
+
+    /// [`Inflater::inflate`], reporting a streaming decoder's need for more input.
+    pub(crate) fn step(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        filled: &mut usize,
+    ) -> Result<Step, InflateError> {
+        let start = *filled;
+        let result = self.run(input, out, filled);
+        let produced = &out[start..*filled];
+        self.produced += produced.len() as u64;
+        match &mut self.checksum {
+            Checksum::None | Checksum::Pending => {}
+            Checksum::Adler(adler) => adler.update(produced),
+            Checksum::Crc(crc) => crc.update(produced),
+        }
+        let step = result?;
+        if self.stage == Stage::Trailer {
+            let mark = self.mark();
+            let result = self.trailer(input);
+            if self.resumable(mark, result)?.is_none() {
+                return Ok(Step::NeedInput);
+            }
+        }
+        Ok(if self.stage == Stage::Done {
+            Step::Done
+        } else {
+            step
+        })
+    }
+
+    fn run(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        filled: &mut usize,
+    ) -> Result<Step, InflateError> {
+        loop {
+            match self.stage {
+                Stage::Header => {
+                    let mark = self.mark();
+                    let result = self.header(input);
+                    if self.resumable(mark, result)?.is_none() {
+                        return Ok(Step::NeedInput);
+                    }
+                    self.stage = Stage::BlockHeader;
+                }
+                Stage::BlockHeader => {
+                    if self.last_block {
+                        self.align();
+                        self.stage = Stage::Trailer;
+                        return Ok(Step::Done);
+                    }
+                    let mark = self.mark();
+                    let result = self.block_header(input);
+                    if self.resumable(mark, result)?.is_none() {
+                        return Ok(Step::NeedInput);
+                    }
+                }
+                Stage::Stored(remaining) => {
+                    let n = self.stored(input, out, filled, remaining);
+                    if n < remaining {
+                        self.stage = Stage::Stored(remaining - n);
+                        return if *filled == out.len() {
+                            Ok(Step::OutputFull)
+                        } else if self.streaming {
+                            Ok(Step::NeedInput)
+                        } else {
+                            Err(InflateError::Truncated)
+                        };
+                    }
+                    self.stage = Stage::BlockHeader;
+                }
+                Stage::Huffman => match self.huffman(input, out, filled)? {
+                    Step::Done => self.stage = Stage::BlockHeader,
+                    step => return Ok(step),
+                },
+                Stage::Trailer | Stage::Done => return Ok(Step::Done),
+            }
+        }
+    }
+
+    // --- Bit input -------------------------------------------------------------------
+
+    /// Top up the bit buffer to at least 56 bits, or with all remaining input.
+    #[inline]
+    fn refill(&mut self, input: &[u8]) {
+        if let Some(word) = input.get(self.pos..self.pos + 8) {
+            let word = u64::from_le_bytes(word.try_into().unwrap_or([0; 8]));
+            self.bits |= word << self.count;
+            self.pos += ((63 - self.count) >> 3) as usize;
+            self.count |= 0x38; // At least 56 bits.
+        } else {
+            while self.count <= 56 {
+                let Some(&byte) = input.get(self.pos) else {
+                    break;
+                };
+                self.bits |= u64::from(byte) << self.count;
+                self.pos += 1;
+                self.count += 8;
+            }
+        }
+    }
+
+    #[inline]
+    const fn consume(&mut self, n: u32) {
+        self.bits >>= n;
+        self.count -= n;
+    }
+
+    fn take(&mut self, input: &[u8], n: u32) -> Result<u32, InflateError> {
+        if self.count < n {
+            self.refill(input);
+            if self.count < n {
+                return Err(InflateError::Truncated);
+            }
+        }
+        let value = (self.bits & ((1 << n) - 1)) as u32;
+        self.consume(n);
+        Ok(value)
+    }
+
+    const fn align(&mut self) {
+        let partial = self.count % 8;
+        self.consume(partial);
+    }
+
+    fn byte(&mut self, input: &[u8]) -> Result<u8, InflateError> {
+        self.take(input, 8).map(|b| b as u8)
+    }
+
+    // --- Framing -----------------------------------------------------------------------
+
+    fn header(&mut self, input: &[u8]) -> Result<(), InflateError> {
+        match self.format {
+            Format::Raw => Ok(()),
+            Format::Zlib => {
+                let cmf = self.byte(input)?;
+                let flg = self.byte(input)?;
+                if zlib_header(cmf, flg) {
+                    Ok(())
+                } else {
+                    Err(InflateError::Header)
+                }
+            }
+            Format::ZlibOrRaw => {
+                // Nothing has been read yet, so the bit buffer is empty.
+                let (Some(&cmf), Some(&flg)) = (input.get(self.pos), input.get(self.pos + 1))
+                else {
+                    return Err(InflateError::Truncated);
+                };
+                let zlib = zlib_header(cmf, flg);
+                if zlib {
+                    self.pos += 2;
+                }
+                self.format = if zlib { Format::Zlib } else { Format::Raw };
+                if matches!(self.checksum, Checksum::Pending) {
+                    self.checksum = if zlib {
+                        Checksum::Adler(Adler32::new())
+                    } else {
+                        Checksum::None
+                    };
+                }
+                Ok(())
+            }
+            Format::Gzip => {
+                let mut fixed = [0_u8; 10];
+                for byte in &mut fixed {
+                    *byte = self.byte(input)?;
+                }
+                let flags = fixed[3];
+                if fixed[..3] != [0x1f, 0x8b, 8] || flags & 0xe0 != 0 {
+                    return Err(InflateError::Header);
+                }
+                if flags & 0x04 != 0 {
+                    let len = u32::from(self.byte(input)?) | u32::from(self.byte(input)?) << 8;
+                    for _ in 0..len {
+                        self.byte(input)?;
+                    }
+                }
+                for flag in [0x08, 0x10] {
+                    if flags & flag != 0 {
+                        while self.byte(input)? != 0 {}
+                    }
+                }
+                if flags & 0x02 != 0 {
+                    self.byte(input)?;
+                    self.byte(input)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn trailer(&mut self, input: &[u8]) -> Result<(), InflateError> {
+        match self.format {
+            Format::Raw | Format::ZlibOrRaw => {}
+            Format::Zlib => {
+                let mut stored = 0_u32;
+                for _ in 0..4 {
+                    stored = stored << 8 | u32::from(self.byte(input)?);
+                }
+                if let Checksum::Adler(adler) = self.checksum
+                    && adler.finish() != stored
+                {
+                    return Err(InflateError::Checksum);
+                }
+            }
+            Format::Gzip => {
+                let mut word = [0_u8; 8];
+                for byte in &mut word {
+                    *byte = self.byte(input)?;
+                }
+                let crc = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+                let size = u32::from_le_bytes([word[4], word[5], word[6], word[7]]);
+                if let Checksum::Crc(computed) = self.checksum
+                    && (computed.finish() != crc || self.produced as u32 != size)
+                {
+                    return Err(InflateError::Checksum);
+                }
+            }
+        }
+        self.stage = Stage::Done;
+        Ok(())
+    }
+
+    // --- Blocks ------------------------------------------------------------------------
+
+    fn block_header(&mut self, input: &[u8]) -> Result<(), InflateError> {
+        let header = self.take(input, 3)?;
+        self.last_block = header & 1 == 1;
+        match header >> 1 {
+            0 => {
+                self.align();
+                let len = self.take(input, 16)?;
+                let complement = self.take(input, 16)?;
+                if len != !complement & 0xffff {
+                    return Err(InflateError::StoredLength);
+                }
+                self.stage = Stage::Stored(len as usize);
+            }
+            1 => {
+                build_table(
+                    &FIXED_LITLEN_LENGTHS,
+                    LITLEN_BITS,
+                    &mut self.litlen,
+                    litlen_entry,
+                    false,
+                )?;
+                build_table(
+                    &FIXED_DIST_LENGTHS,
+                    DIST_BITS,
+                    &mut self.dist,
+                    dist_entry,
+                    false,
+                )?;
+                self.stage = Stage::Huffman;
+            }
+            2 => {
+                self.dynamic_tables(input)?;
+                self.stage = Stage::Huffman;
+            }
+            _ => return Err(InflateError::BlockType),
+        }
+        Ok(())
+    }
+
+    fn dynamic_tables(&mut self, input: &[u8]) -> Result<(), InflateError> {
+        let litlen_count = self.take(input, 5)? as usize + 257;
+        let dist_count = self.take(input, 5)? as usize + 1;
+        let code_length_count = self.take(input, 4)? as usize + 4;
+        if litlen_count > 286 || dist_count > 30 {
+            return Err(InflateError::Codes);
+        }
+        let mut code_lengths = [0_u8; CODE_LENGTH_SYMBOLS];
+        for &symbol in &CODE_LENGTH_ORDER[..code_length_count] {
+            code_lengths[symbol] = self.take(input, 3)? as u8;
+        }
+        let mut table = Vec::with_capacity(1 << CODE_LENGTH_BITS);
+        build_table(
+            &code_lengths,
+            CODE_LENGTH_BITS,
+            &mut table,
+            code_length_entry,
+            false,
+        )?;
+        let mut lengths = [0_u8; 286 + 30];
+        let total = litlen_count + dist_count;
+        let mut i = 0;
+        while i < total {
+            if self.count < 14 {
+                self.refill(input);
+            }
+            let e = table[(self.bits & ((1 << CODE_LENGTH_BITS) - 1)) as usize];
+            let len = entry_len(e);
+            if entry_kind(e) == KIND_INVALID {
+                return Err(InflateError::Codes);
+            }
+            if len > self.count {
+                return Err(InflateError::Truncated);
+            }
+            self.consume(len);
+            let (value, repeat) = match entry_value(e) {
+                symbol @ 0..=15 => (symbol as u8, 1),
+                16 => {
+                    let previous = *lengths[..i].last().ok_or(InflateError::Codes)?;
+                    (previous, 3 + self.take(input, 2)? as usize)
+                }
+                17 => (0, 3 + self.take(input, 3)? as usize),
+                _ => (0, 11 + self.take(input, 7)? as usize),
+            };
+            if i + repeat > total {
+                return Err(InflateError::Codes);
+            }
+            lengths[i..i + repeat].fill(value);
+            i += repeat;
+        }
+        if lengths[END_OF_BLOCK] == 0 {
+            return Err(InflateError::Codes);
+        }
+        build_table(
+            &lengths[..litlen_count],
+            LITLEN_BITS,
+            &mut self.litlen,
+            litlen_entry,
+            true,
+        )?;
+        build_table(
+            &lengths[litlen_count..total],
+            DIST_BITS,
+            &mut self.dist,
+            dist_entry,
+            true,
+        )
+    }
+
+    fn stored(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        filled: &mut usize,
+        remaining: usize,
+    ) -> usize {
+        let room = out.len() - *filled;
+        let n = remaining.min(room);
+        let mut copied = 0;
+        // Whole bytes still in the bit buffer come first.
+        while copied < n && self.count >= 8 {
+            out[*filled] = self.bits as u8;
+            self.consume(8);
+            *filled += 1;
+            copied += 1;
+        }
+        if copied == n {
+            return copied;
+        }
+        // The bit buffer is empty, but may hold bits of the input bytes copied next.
+        self.bits = 0;
+        let direct = (n - copied).min(input.len() - self.pos);
+        out[*filled..*filled + direct].copy_from_slice(&input[self.pos..self.pos + direct]);
+        self.pos += direct;
+        *filled += direct;
+        copied + direct
+    }
+
+    /// Decode symbols until the block ends (`true`) or the output is full (`false`).
+    fn huffman(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        filled: &mut usize,
+    ) -> Result<Step, InflateError> {
+        let mut pos = *filled;
+        let result = self.huffman_at(input, out, &mut pos);
+        *filled = pos;
         result
     }
-}
 
-/// Read a block header, including a dynamic block's code tables. `Ok(None)` means more
-/// input is needed (nothing is consumed).
-fn read_header(bits: &mut Bits<'_>) -> Result<Option<(bool, State)>, Error> {
-    let start = bits.pos;
-    let result = read_header_inner(bits);
-    if !matches!(result, Ok(Some(_))) {
-        bits.pos = start;
-    }
-    result
-}
-
-fn read_header_inner(bits: &mut Bits<'_>) -> Result<Option<(bool, State)>, Error> {
-    let Some(last) = bits.bits(1) else {
-        return Ok(None);
-    };
-    let Some(kind) = bits.bits(2) else {
-        return Ok(None);
-    };
-    let state = match kind {
-        0 => {
-            // Stored: skip to a byte boundary, then LEN and NLEN.
-            let skip = (8 - bits.pos % 8) % 8;
-            #[allow(clippy::cast_possible_truncation)]
-            if bits.bits(skip as u32).is_none() {
-                return Ok(None);
+    #[allow(clippy::items_after_statements)]
+    fn huffman_at(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        pos: &mut usize,
+    ) -> Result<Step, InflateError> {
+        if let Some((length, distance)) = self.pending.take() {
+            let n = length.min(out.len() - *pos);
+            copy_match(out, *pos, distance, n);
+            *pos += n;
+            if n < length {
+                self.pending = Some((length - n, distance));
+                return Ok(Step::OutputFull);
             }
-            let (Some(len), Some(nlen)) = (bits.bits(16), bits.bits(16)) else {
-                return Ok(None);
-            };
-            if len != !nlen & 0xFFFF {
-                return Err(Error::InvalidStoredLength);
+        }
+        // Fast loop: each iteration writes at most one match (with up to 8 bytes of slack
+        // past it) and reads at most 48 bits, refilled from 8 whole input bytes.
+        let litlen = &self.litlen[..];
+        let dist = &self.dist[..];
+        let (mut bits, mut count, mut in_pos) = (self.bits, self.count, self.pos);
+        const OUT_SLACK: usize = MAX_MATCH + 8;
+        let mut fast_result = None;
+        while in_pos + 8 <= input.len() && *pos + OUT_SLACK <= out.len() {
+            let word = u64::from_le_bytes(input[in_pos..in_pos + 8].try_into().unwrap_or([0; 8]));
+            bits |= word << count;
+            in_pos += ((63 - count) >> 3) as usize;
+            count |= 0x38;
+
+            let mut e = litlen[(bits & ((1 << LITLEN_BITS) - 1)) as usize];
+            if entry_kind(e) == KIND_SUBTABLE {
+                let index = (bits >> LITLEN_BITS) & ((1 << entry_len(e)) - 1);
+                e = litlen[entry_value(e) + index as usize];
             }
-            #[allow(clippy::cast_possible_truncation)]
-            let len = len as u16;
-            State::Stored(len)
-        }
-        1 => {
-            let (literal, distance) = fixed_codes();
-            State::Huffman { literal, distance }
-        }
-        2 => {
-            let Some((literal, distance)) = dynamic_codes(bits)? else {
-                return Ok(None);
-            };
-            State::Huffman { literal, distance }
-        }
-        _ => return Err(Error::InvalidBlockType),
-    };
-    Ok(Some((last == 1, state)))
-}
-
-fn fixed_codes() -> (Huffman, Huffman) {
-    let mut lengths = [0u8; 288];
-    lengths[..144].fill(8);
-    lengths[144..256].fill(9);
-    lengths[256..280].fill(7);
-    lengths[280..].fill(8);
-    // The fixed codes are always valid.
-    let literal = Huffman::new(&lengths).unwrap_or_else(|_| unreachable!());
-    let distance = Huffman::new(&[5u8; 32]).unwrap_or_else(|_| unreachable!());
-    (literal, distance)
-}
-
-fn dynamic_codes(bits: &mut Bits<'_>) -> Result<Option<(Huffman, Huffman)>, Error> {
-    let (Some(hlit), Some(hdist), Some(hclen)) = (bits.bits(5), bits.bits(5), bits.bits(4)) else {
-        return Ok(None);
-    };
-    let hlit = hlit as usize + 257;
-    let hdist = hdist as usize + 1;
-    let hclen = hclen as usize + 4;
-    if hlit > 286 || hdist > 30 {
-        return Err(Error::InvalidCodeLengths);
-    }
-    let mut clen_lengths = [0u8; 19];
-    for &index in &CLEN_ORDER[..hclen] {
-        let Some(len) = bits.bits(3) else {
-            return Ok(None);
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            clen_lengths[index] = len as u8;
-        }
-    }
-    let clen = Huffman::new(&clen_lengths)?;
-    let mut lengths = vec![0u8; hlit + hdist];
-    let mut index = 0;
-    while index < lengths.len() {
-        let Some(symbol) = bits.decode(&clen)? else {
-            return Ok(None);
-        };
-        let (value, repeat) = match symbol {
-            0..=15 => {
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    lengths[index] = symbol as u8;
+            let len = entry_len(e);
+            bits >>= len;
+            count -= len;
+            match entry_kind(e) {
+                KIND_LITERAL => {
+                    out[*pos] = entry_value(e) as u8;
+                    *pos += 1;
+                    // A second literal fits in the bits left without refilling.
+                    let e2 = litlen[(bits & ((1 << LITLEN_BITS) - 1)) as usize];
+                    if entry_kind(e2) == KIND_LITERAL {
+                        let len2 = entry_len(e2);
+                        bits >>= len2;
+                        count -= len2;
+                        out[*pos] = entry_value(e2) as u8;
+                        *pos += 1;
+                    }
                 }
-                index += 1;
-                continue;
-            }
-            16 => {
-                if index == 0 {
-                    return Err(Error::InvalidCodeLengths);
+                KIND_LENGTH => {
+                    let extra = entry_extra(e);
+                    let length = entry_value(e) + (bits & ((1 << extra) - 1)) as usize;
+                    bits >>= extra;
+                    count -= extra;
+                    let mut d = dist[(bits & ((1 << DIST_BITS) - 1)) as usize];
+                    if entry_kind(d) == KIND_SUBTABLE {
+                        let index = (bits >> DIST_BITS) & ((1 << entry_len(d)) - 1);
+                        d = dist[entry_value(d) + index as usize];
+                    }
+                    if entry_kind(d) == KIND_INVALID {
+                        fast_result = Some(Err(InflateError::Symbol));
+                        break;
+                    }
+                    let dlen = entry_len(d);
+                    bits >>= dlen;
+                    count -= dlen;
+                    let dextra = entry_extra(d);
+                    let distance = entry_value(d) + (bits & ((1 << dextra) - 1)) as usize;
+                    bits >>= dextra;
+                    count -= dextra;
+                    if distance > *pos {
+                        fast_result = Some(Err(InflateError::Distance));
+                        break;
+                    }
+                    copy_match_fast(out, *pos, distance, length);
+                    *pos += length;
                 }
-                let Some(extra) = bits.bits(2) else {
-                    return Ok(None);
-                };
-                (lengths[index - 1], 3 + extra as usize)
+                KIND_END => {
+                    fast_result = Some(Ok(Step::Done));
+                    break;
+                }
+                _ => {
+                    fast_result = Some(Err(InflateError::Symbol));
+                    break;
+                }
             }
-            17 => {
-                let Some(extra) = bits.bits(3) else {
-                    return Ok(None);
-                };
-                (0, 3 + extra as usize)
-            }
-            18 => {
-                let Some(extra) = bits.bits(7) else {
-                    return Ok(None);
-                };
-                (0, 11 + extra as usize)
-            }
-            _ => return Err(Error::InvalidCodeLengths),
-        };
-        if index + repeat > lengths.len() {
-            return Err(Error::InvalidCodeLengths);
         }
-        lengths[index..index + repeat].fill(value);
-        index += repeat;
+        // Give back whole bytes the bit buffer holds beyond what it needs.
+        self.bits = bits;
+        self.count = count;
+        self.pos = in_pos;
+        if let Some(result) = fast_result {
+            return result;
+        }
+        self.huffman_slow(input, out, pos)
     }
-    if lengths[256] == 0 {
-        // No end-of-block code.
-        return Err(Error::InvalidCodeLengths);
+
+    /// Symbol by symbol, checking input and output space at every step.
+    fn huffman_slow(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        pos: &mut usize,
+    ) -> Result<Step, InflateError> {
+        loop {
+            if *pos == out.len() {
+                return Ok(Step::OutputFull);
+            }
+            let mark = self.mark();
+            let result = self.slow_symbol(input, out, pos);
+            match self.resumable(mark, result)? {
+                None => return Ok(Step::NeedInput),
+                Some(None) => {}
+                Some(Some(step)) => return Ok(step),
+            }
+        }
     }
-    let literal = Huffman::new(&lengths[..hlit])?;
-    let distance = Huffman::new(&lengths[hlit..])?;
-    Ok(Some((literal, distance)))
+
+    /// Decode one symbol: `None` to go on, or the block's end or a full output. Nothing is
+    /// written unless the whole symbol (with its extra bits and distance) was read.
+    fn slow_symbol(
+        &mut self,
+        input: &[u8],
+        out: &mut [u8],
+        pos: &mut usize,
+    ) -> Result<Option<Step>, InflateError> {
+        if self.count < 48 {
+            self.refill(input);
+        }
+        let mut e = self.litlen[(self.bits & ((1 << LITLEN_BITS) - 1)) as usize];
+        if entry_kind(e) == KIND_SUBTABLE {
+            let index = (self.bits >> LITLEN_BITS) & ((1 << entry_len(e)) - 1);
+            e = self.litlen[entry_value(e) + index as usize];
+        }
+        let len = entry_len(e);
+        match entry_kind(e) {
+            KIND_INVALID => Err(self.unassigned(e)),
+            _ if len > self.count => Err(InflateError::Truncated),
+            KIND_LITERAL => {
+                self.consume(len);
+                out[*pos] = entry_value(e) as u8;
+                *pos += 1;
+                Ok(None)
+            }
+            KIND_END => {
+                self.consume(len);
+                Ok(Some(Step::Done))
+            }
+            _ => {
+                self.consume(len);
+                let extra = entry_extra(e);
+                let length = entry_value(e) + self.take(input, extra)? as usize;
+                if self.count < 28 {
+                    self.refill(input);
+                }
+                let mut d = self.dist[(self.bits & ((1 << DIST_BITS) - 1)) as usize];
+                if entry_kind(d) == KIND_SUBTABLE {
+                    let index = (self.bits >> DIST_BITS) & ((1 << entry_len(d)) - 1);
+                    d = self.dist[entry_value(d) + index as usize];
+                }
+                let dlen = entry_len(d);
+                if entry_kind(d) == KIND_INVALID {
+                    return Err(self.unassigned(d));
+                }
+                if dlen > self.count {
+                    return Err(InflateError::Truncated);
+                }
+                self.consume(dlen);
+                let distance = entry_value(d) + self.take(input, entry_extra(d))? as usize;
+                if distance > *pos {
+                    return Err(InflateError::Distance);
+                }
+                let n = length.min(out.len() - *pos);
+                copy_match(out, *pos, distance, n);
+                *pos += n;
+                if n < length {
+                    self.pending = Some((length - n, distance));
+                    return Ok(Some(Step::OutputFull));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// A reserved symbol, or a code the block's Huffman code leaves unassigned (whose
+    /// length is unknown: with fewer bits left than any code has, the input may simply
+    /// have been cut short).
+    const fn unassigned(&self, entry: u32) -> InflateError {
+        let len = entry_len(entry);
+        if (len > 0 && len <= self.count) || self.count >= MAX_CODE_BITS as u32 {
+            InflateError::Symbol
+        } else {
+            InflateError::Truncated
+        }
+    }
+}
+
+/// Whether `cmf` and `flg` are a zlib header for DEFLATE without a preset dictionary.
+const fn zlib_header(cmf: u8, flg: u8) -> bool {
+    cmf & 0x0f == 8
+        && cmf >> 4 <= 7
+        && ((cmf as u16) << 8 | flg as u16).is_multiple_of(31)
+        && flg & 0x20 == 0
+}
+
+/// Copy a match of `length` bytes from `distance` back, byte-exact (no writes past it).
+fn copy_match(out: &mut [u8], pos: usize, distance: usize, length: usize) {
+    let src = pos - distance;
+    if distance >= length {
+        out.copy_within(src..src + length, pos);
+    } else if distance == 1 {
+        let byte = out[src];
+        out[pos..pos + length].fill(byte);
+    } else {
+        // Overlapping: the copied prefix repeats with period `distance`; double it.
+        let mut copied = 0;
+        while copied < length {
+            let n = (pos + copied - src).min(length - copied);
+            out.copy_within(src..src + n, pos + copied);
+            copied += n;
+        }
+    }
+}
+
+/// [`copy_match`], allowed to write up to 8 bytes past the match.
+#[inline]
+fn copy_match_fast(out: &mut [u8], pos: usize, distance: usize, length: usize) {
+    if distance >= 8 {
+        let src = pos - distance;
+        let mut i = 0;
+        while i < length {
+            let word: [u8; 8] = out[src + i..src + i + 8].try_into().unwrap_or([0; 8]);
+            out[pos + i..pos + i + 8].copy_from_slice(&word);
+            i += 8;
+        }
+    } else {
+        copy_match(out, pos, distance, length);
+    }
+}
+
+/// Decompress a complete stream, failing if it would produce more than `limit` bytes.
+///
+/// # Errors
+/// Returns an error for a malformed or truncated stream or one exceeding `limit`.
+pub fn decompress(format: Format, input: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
+    let mut inflater = Inflater::new(format);
+    let mut out = Vec::new();
+    let mut filled = 0;
+    // One byte past the limit tells "exactly the limit" from "more".
+    let cap = limit.saturating_add(1);
+    let mut size = input.len().saturating_mul(4).max(1024).min(cap);
+    loop {
+        out.try_reserve_exact(size - out.len())
+            .map_err(|_| InflateError::Limit)?;
+        out.resize(size, 0);
+        let status = inflater.inflate(input, &mut out, &mut filled)?;
+        if filled > limit {
+            return Err(InflateError::Limit);
+        }
+        if status == Status::Done {
+            out.truncate(filled);
+            return Ok(out);
+        }
+        size = size.saturating_mul(2).min(cap);
+    }
 }

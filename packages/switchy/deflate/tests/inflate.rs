@@ -5,7 +5,7 @@
 
 use std::io::Write as _;
 
-use switchy_deflate::{Decoder, Error, Format, Inflater, gunzip, inflate, zlib_decompress};
+use switchy_deflate::{Decoder, Error, Format, StreamInflater, gunzip, inflate, zlib_decompress};
 
 const LIMIT: u64 = 64 << 20;
 
@@ -274,7 +274,7 @@ fn byte_at_a_time_resumes_everywhere() {
     let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
     raw.write_all(&data).unwrap();
     let raw = raw.finish().unwrap();
-    let mut inflater = Inflater::new(LIMIT);
+    let mut inflater = StreamInflater::new(LIMIT);
     let mut out = Vec::new();
     for byte in &raw {
         inflater.push(std::slice::from_ref(byte), &mut out).unwrap();

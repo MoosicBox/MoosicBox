@@ -1,9 +1,9 @@
 [package]
 authors     = { workspace = true }
 categories  = ["compression", "encoding"]
-description = "Switchy owned streaming DEFLATE, zlib and gzip decompression with output limits"
+description = "Switchy owned DEFLATE, zlib and gzip compression and streaming decompression with output limits"
 edition     = { workspace = true }
-keywords    = ["decompression", "deflate", "gzip", "inflate", "zlib"]
+keywords    = ["compression", "deflate", "gzip", "inflate", "zlib"]
 license     = { workspace = true }
 name        = "switchy_deflate"
 readme      = "README.md"
@@ -20,6 +20,8 @@ group = "switchy"
 
 [dev-dependencies]
 flate2 = { workspace = true }
+# The vendored fixtures record decompressed outputs as SHA-256 digests.
+switchy_digest = { workspace = true, features = ["std"] }
 
 [features]
 default = []

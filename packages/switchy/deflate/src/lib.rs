@@ -1,15 +1,25 @@
-//! Owned, streaming decompression for DEFLATE (RFC 1951), zlib (RFC 1950) and gzip
-//! (RFC 1952), with a hard limit on output size.
+//! Owned DEFLATE (RFC 1951) compression and decompression, with the zlib (RFC 1950) and
+//! gzip (RFC 1952) framings and their checksums, and a hard limit on output size.
 //!
-//! * [`Inflater`] decodes raw DEFLATE.
-//! * [`Decoder`] adds the zlib or gzip container (header, checksum, size), or detects
-//!   zlib versus raw DEFLATE as browsers do for the HTTP `deflate` coding.
-//! * [`inflate`], [`zlib_decompress`] and [`gunzip`] decode a whole buffer.
+//! Decompression comes in two shapes:
 //!
-//! Everything is sans-IO: bytes go in through `push`, decoded bytes come out, and the
-//! input may be split anywhere.
+//! * [`Inflater`] decodes a stream held whole in memory into a caller-sized output buffer,
+//!   in as many steps as the caller likes (so it can bound memory and poll for
+//!   cancellation); [`decompress`] runs it to the end under a size limit.
+//! * [`StreamInflater`] (raw DEFLATE) and [`Decoder`] (with the zlib or gzip container,
+//!   or zlib-or-raw detection as browsers do for the HTTP `deflate` coding) take input in
+//!   pieces split anywhere, sans-IO; [`inflate`], [`zlib_decompress`] and [`gunzip`] decode
+//!   a whole buffer through them.
+//!
+//! Compression: [`compress`] in one call, or [`Deflater`] fed in pieces, at a [`Level`].
 //!
 //! ```rust
+//! use switchy_deflate::{Format, Level, compress, decompress};
+//!
+//! let data = b"hello hello hello hello";
+//! let packed = compress(Format::Gzip, Level::Balanced, data);
+//! assert_eq!(decompress(Format::Gzip, &packed, 1024).unwrap(), data);
+//!
 //! // "hello" as a stored DEFLATE block.
 //! let raw = [0x01, 0x05, 0x00, 0xFA, 0xFF, b'h', b'e', b'l', b'l', b'o'];
 //! assert_eq!(switchy_deflate::inflate(&raw, 1024).unwrap(), b"hello");
@@ -18,13 +28,18 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-mod checksum;
+pub mod checksum;
 mod container;
-mod inflate;
+mod deflate;
+pub mod inflate;
+mod stream;
+mod tables;
 
 pub use checksum::{Adler32, Crc32, adler32, crc32};
 pub use container::{Decoder, Format};
-pub use inflate::Inflater;
+pub use deflate::{Deflater, Level, compress, stored_size};
+pub use inflate::{InflateError, Inflater, Status, decompress};
+pub use stream::StreamInflater;
 
 /// Why data could not be decompressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +91,28 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<InflateError> for Error {
+    fn from(error: InflateError) -> Self {
+        match error {
+            InflateError::Truncated => Self::Truncated,
+            InflateError::Header => Self::InvalidHeader,
+            InflateError::BlockType => Self::InvalidBlockType,
+            InflateError::StoredLength => Self::InvalidStoredLength,
+            InflateError::Codes => Self::InvalidCodeLengths,
+            InflateError::Symbol => Self::InvalidSymbol,
+            InflateError::Distance => Self::InvalidDistance,
+            InflateError::Checksum => Self::ChecksumMismatch,
+            InflateError::Limit => Self::OutputLimit,
+        }
+    }
+}
+
+impl From<InflateError> for std::io::Error {
+    fn from(error: InflateError) -> Self {
+        Self::new(std::io::ErrorKind::InvalidData, error)
+    }
+}
 
 impl From<Error> for std::io::Error {
     fn from(error: Error) -> Self {

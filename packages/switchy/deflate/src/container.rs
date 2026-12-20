@@ -1,6 +1,6 @@
 //! The zlib (RFC 1950) and gzip (RFC 1952) containers around DEFLATE.
 
-use crate::{Adler32, Crc32, Error, Inflater};
+use crate::{Adler32, Crc32, Error, StreamInflater};
 
 /// The most bytes a gzip header (with its optional name, comment and extra field) may
 /// take.
@@ -36,7 +36,7 @@ pub struct Decoder {
     format: Format,
     phase: Phase,
     zlib: bool,
-    inflater: Inflater,
+    inflater: StreamInflater,
     buffer: Vec<u8>,
     crc: Crc32,
     adler: Adler32,
@@ -58,7 +58,7 @@ impl Decoder {
                 Phase::Header
             },
             zlib: format == Format::Zlib,
-            inflater: Inflater::new(max_output),
+            inflater: StreamInflater::new(max_output),
             buffer: Vec::new(),
             crc: Crc32::new(),
             adler: Adler32::new(),
@@ -172,7 +172,7 @@ impl Decoder {
 
     fn next_member(&mut self) {
         self.produced_before += self.member_out;
-        self.inflater = Inflater::new(self.max_output.saturating_sub(self.produced_before));
+        self.inflater = StreamInflater::new(self.max_output.saturating_sub(self.produced_before));
         self.crc = Crc32::new();
         self.member_out = 0;
         self.phase = Phase::Header;

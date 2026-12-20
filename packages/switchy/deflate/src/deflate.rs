@@ -1,0 +1,1262 @@
+//! Compression (RFC 1951): LZ77 tokens under per-block Huffman codes.
+
+// Token packing and bit output narrow values whose ranges the format bounds.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_lossless,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names
+)]
+
+use crate::Format;
+use crate::checksum::{Adler32, Crc32};
+use crate::tables::{
+    CODE_LENGTH_ORDER, CODE_LENGTH_SYMBOLS, DIST_BASE, DIST_EXTRA, DIST_SYMBOLS, END_OF_BLOCK,
+    FIXED_DIST_LENGTHS, FIXED_LITLEN_LENGTHS, LENGTH_BASE, LENGTH_EXTRA, LENGTH_SYMBOL,
+    LITLEN_SYMBOLS, MAX_CODE_BITS, MAX_CODE_LENGTH_BITS, MAX_DISTANCE, MAX_MATCH, MIN_MATCH,
+    canonical_codes, dist_symbol, merged_codes,
+};
+
+/// How hard to look for repeated data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// No compression: stored blocks.
+    Store,
+    /// Runs of a repeated byte only, as matches one byte back. Filtered image rows are
+    /// mostly small values and runs, so this suits PNG at a fraction of the cost of search.
+    RunLength,
+    /// Greedy matching with one probe per position, for data compressed on every request.
+    Fast,
+    /// Lazy matching over longer hash chains: zlib's default trade-off.
+    Balanced,
+    /// Lazy matching over the longest hash chains, as zlib's level 9: the smallest output,
+    /// at several times [`Level::Balanced`]'s cost on repetitive data.
+    Best,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Search {
+    /// Hash chain links followed per position.
+    chain: usize,
+    /// Stop searching at a match this long.
+    nice: usize,
+    /// Look for a better match at the next position only below this length.
+    lazy: usize,
+    /// Follow a quarter of the chain once the current match is this long.
+    good: usize,
+}
+
+impl Level {
+    /// The level nearest zlib's numeric `level` (0 stores; 1-3 are fast; 4-6 balanced; 7
+    /// and above best).
+    #[must_use]
+    pub const fn from_zlib(level: u8) -> Self {
+        match level {
+            0 => Self::Store,
+            1..=3 => Self::Fast,
+            4..=6 => Self::Balanced,
+            _ => Self::Best,
+        }
+    }
+
+    /// Lazy matching parameters, for the levels that search hash chains.
+    const fn search(self) -> Option<Search> {
+        match self {
+            Self::Store | Self::RunLength | Self::Fast => None,
+            // miniz's level 6: 128 candidates, a quarter of them once a match reaches 32 bytes,
+            // and a deferred decision on every match shorter than 128.
+            Self::Balanced => Some(Search {
+                chain: 128,
+                nice: 258,
+                lazy: 128,
+                good: 32,
+            }),
+            // zlib's level 9: 4096 candidates, a quarter of them past 32 bytes, always lazy.
+            Self::Best => Some(Search {
+                chain: 4096,
+                nice: 258,
+                lazy: 258,
+                good: 32,
+            }),
+        }
+    }
+}
+
+const WINDOW: usize = MAX_DISTANCE;
+/// Matches are only sought where a whole longest match (and a hashing word) fits.
+const LOOKAHEAD: usize = MAX_MATCH + 8;
+const HASH_BITS: u32 = 15;
+const GREEDY_HASH_BITS: u32 = 14;
+const NO_POSITION: u32 = 0;
+/// A block ends once it holds this many tokens.
+const BLOCK_TOKENS: usize = 1 << 15;
+/// Runs shorter than this cost less as literals.
+const MIN_RUN: usize = 4;
+const MATCH_FLAG: u32 = 1 << 31;
+
+/// The tokens of the block being built, with their symbol frequencies.
+#[derive(Debug, Clone)]
+struct Block {
+    tokens: Box<[u32]>,
+    len: usize,
+    litlen_freq: [u32; LITLEN_SYMBOLS],
+    dist_freq: [u32; DIST_SYMBOLS],
+}
+
+impl Block {
+    /// A block for up to `BLOCK_TOKENS`, or fewer when the whole input is known to be small.
+    fn new(expected: usize) -> Self {
+        Self {
+            tokens: vec![0; expected.min(BLOCK_TOKENS)].into_boxed_slice(),
+            len: 0,
+            litlen_freq: [0; LITLEN_SYMBOLS],
+            dist_freq: [0; DIST_SYMBOLS],
+        }
+    }
+
+    /// Room for at least one more token.
+    #[inline]
+    const fn has_room(&self) -> bool {
+        self.len < self.tokens.len()
+    }
+
+    fn tokens(&self) -> &[u32] {
+        &self.tokens[..self.len]
+    }
+
+    #[inline]
+    fn literal(&mut self, byte: u8) {
+        self.tokens[self.len] = u32::from(byte);
+        self.len += 1;
+        self.litlen_freq[usize::from(byte)] += 1;
+    }
+
+    #[inline]
+    fn matched(&mut self, length: usize, distance: usize) {
+        self.tokens[self.len] =
+            MATCH_FLAG | ((distance as u32 - 1) << 9) | (length - MIN_MATCH) as u32;
+        self.len += 1;
+        self.litlen_freq[257 + usize::from(LENGTH_SYMBOL[length - MIN_MATCH])] += 1;
+        self.dist_freq[dist_symbol(distance)] += 1;
+    }
+
+    const fn clear(&mut self) {
+        self.len = 0;
+        self.litlen_freq = [0; LITLEN_SYMBOLS];
+        self.dist_freq = [0; DIST_SYMBOLS];
+    }
+}
+
+/// Hash chains over window positions (stored plus one; zero is "none").
+#[derive(Debug, Clone)]
+struct Chains {
+    head: Vec<u32>,
+    prev: Vec<u32>,
+}
+
+/// The chain a position belongs to, from its first three bytes (the low bytes of `word`).
+#[inline]
+const fn hash_word(word: u32) -> usize {
+    ((word & 0x00ff_ffff).wrapping_mul(0x9e37_79b1) >> (32 - HASH_BITS)) as usize
+}
+
+#[inline]
+fn hash(w: &[u8], pos: usize) -> usize {
+    w.get(pos..pos + 4).map_or_else(
+        || {
+            let third = u32::from(w[pos + 2]) << 16;
+            hash_word(u32::from(w[pos]) | u32::from(w[pos + 1]) << 8 | third)
+        },
+        |word| hash_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]])),
+    )
+}
+
+impl Chains {
+    fn new() -> Self {
+        Self {
+            head: vec![NO_POSITION; 1 << HASH_BITS],
+            prev: vec![NO_POSITION; WINDOW],
+        }
+    }
+
+    /// Link `pos` into its chain and return the previous head.
+    #[inline]
+    fn insert(&mut self, w: &[u8], pos: usize) -> u32 {
+        let h = hash(w, pos);
+        let head = self.head[h];
+        self.prev[pos % WINDOW] = head;
+        self.head[h] = pos as u32 + 1;
+        head
+    }
+
+    fn slide(&mut self) {
+        let shift = WINDOW as u32;
+        for entry in self.head.iter_mut().chain(self.prev.iter_mut()) {
+            *entry = entry.saturating_sub(shift);
+        }
+    }
+
+    /// The longest match for `pos` along the chain from `candidate`, if longer than `best`.
+    #[inline]
+    fn longest(
+        &self,
+        w: &[u8],
+        pos: usize,
+        mut candidate: u32,
+        mut best: usize,
+        search: Search,
+    ) -> Option<(usize, usize)> {
+        let max = MAX_MATCH.min(w.len() - pos);
+        if best >= max || candidate == NO_POSITION || max < 4 {
+            return None;
+        }
+        let w = &w[..pos + max];
+        let first = read_u32(w, pos) & 0x00ff_ffff;
+        let mut chain = if best >= search.good {
+            search.chain / 4
+        } else {
+            search.chain
+        };
+        let mut found = None;
+        while candidate != NO_POSITION && chain > 0 {
+            let c = candidate as usize - 1;
+            if c >= pos || pos - c > MAX_DISTANCE {
+                break;
+            }
+            // The two bytes ending where a longer match must reach reject most candidates.
+            if read_u16(w, c + best - 1) == read_u16(w, pos + best - 1)
+                && read_u32(w, c) & 0x00ff_ffff == first
+            {
+                let length = common_prefix(w, c, pos, max);
+                if length > best {
+                    best = length;
+                    found = Some((length, pos - c));
+                    if length >= search.nice || length == max {
+                        break;
+                    }
+                }
+            }
+            candidate = self.prev[c % WINDOW];
+            chain -= 1;
+        }
+        found
+    }
+}
+
+#[inline]
+const fn read_u32(w: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([w[i], w[i + 1], w[i + 2], w[i + 3]])
+}
+
+#[inline]
+const fn read_u16(w: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([w[i], w[i + 1]])
+}
+
+#[inline]
+fn read_u64(w: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(w[i..i + 8].try_into().unwrap_or([0; 8]))
+}
+
+/// How many leading bytes the strings at `a` and `b` share, up to `max` (`b + max` is
+/// within `w`, and `a < b`).
+#[inline]
+fn common_prefix(w: &[u8], a: usize, b: usize, max: usize) -> usize {
+    let mut n = 0;
+    while n + 8 <= max {
+        let x = read_u64(w, a + n) ^ read_u64(w, b + n);
+        if x != 0 {
+            return n + (x.trailing_zeros() / 8) as usize;
+        }
+        n += 8;
+    }
+    while n < max && w[a + n] == w[b + n] {
+        n += 1;
+    }
+    n
+}
+
+/// Lazy matching state carried between calls: whether the byte before the next position
+/// is still to be emitted, and the match found starting there.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pending {
+    literal: bool,
+    matched: Option<(usize, usize)>,
+}
+
+/// Little-endian bit output.
+#[derive(Debug, Clone, Copy, Default)]
+struct BitWriter {
+    bits: u64,
+    count: u32,
+}
+
+impl BitWriter {
+    #[inline]
+    fn put(&mut self, bits: u32, n: u32, out: &mut Vec<u8>) {
+        self.bits |= u64::from(bits) << self.count;
+        self.count += n;
+        if self.count >= 32 {
+            out.extend_from_slice(&(self.bits as u32).to_le_bytes());
+            self.bits >>= 32;
+            self.count -= 32;
+        }
+    }
+
+    fn flush(&mut self, out: &mut Vec<u8>) {
+        let bytes = self.count.div_ceil(8);
+        out.extend_from_slice(&self.bits.to_le_bytes()[..bytes as usize]);
+        *self = Self::default();
+    }
+}
+
+/// A streaming compressor: feed input with [`Deflater::write`], end with
+/// [`Deflater::finish`]; both append compressed bytes to the caller's buffer.
+#[derive(Debug, Clone)]
+pub struct Deflater {
+    format: Format,
+    level: Level,
+    started: bool,
+    engine: Engine,
+    adler: Adler32,
+    crc: Crc32,
+    size: u32,
+}
+
+#[derive(Debug, Clone)]
+enum Engine {
+    Search(Box<Lz77>),
+    Runs(Box<RunCoder>),
+    Store(StoreCoder),
+}
+
+impl Deflater {
+    /// A compressor for `format` at `level`.
+    #[must_use]
+    pub fn new(format: Format, level: Level) -> Self {
+        Self::with_expected_size(format, level, usize::MAX)
+    }
+
+    /// A compressor sized for about `size` bytes of input (it accepts any amount).
+    #[must_use]
+    pub fn with_expected_size(format: Format, level: Level, size: usize) -> Self {
+        Self {
+            format,
+            level,
+            started: false,
+            engine: match level {
+                Level::Store => Engine::Store(StoreCoder::default()),
+                Level::RunLength => Engine::Runs(Box::new(RunCoder::new(size > RUN_BLOCK))),
+                Level::Fast | Level::Balanced | Level::Best => {
+                    Engine::Search(Box::new(Lz77::new(level, size)))
+                }
+            },
+            adler: Adler32::new(),
+            crc: Crc32::new(),
+            size: 0,
+        }
+    }
+
+    /// Compress `data`, appending whatever output is ready to `out`.
+    pub fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        self.header(out);
+        match self.format {
+            Format::Raw => {}
+            Format::Zlib | Format::ZlibOrRaw => self.adler.update(data),
+            Format::Gzip => {
+                self.crc.update(data);
+                self.size = self.size.wrapping_add(data.len() as u32);
+            }
+        }
+        match &mut self.engine {
+            Engine::Search(lz77) => lz77.write(data, out),
+            Engine::Runs(runs) => runs.write(data, out),
+            Engine::Store(store) => store.write(data, out),
+        }
+    }
+
+    /// Compress the rest and append the end of the stream to `out`.
+    pub fn finish(mut self, out: &mut Vec<u8>) {
+        self.header(out);
+        match &mut self.engine {
+            Engine::Search(lz77) => lz77.finish(out),
+            Engine::Runs(runs) => runs.finish(out),
+            Engine::Store(store) => store.finish(out),
+        }
+        match self.format {
+            Format::Raw => {}
+            Format::Zlib | Format::ZlibOrRaw => {
+                out.extend_from_slice(&self.adler.finish().to_be_bytes());
+            }
+            Format::Gzip => {
+                out.extend_from_slice(&self.crc.finish().to_le_bytes());
+                out.extend_from_slice(&self.size.to_le_bytes());
+            }
+        }
+    }
+
+    fn header(&mut self, out: &mut Vec<u8>) {
+        if std::mem::replace(&mut self.started, true) {
+            return;
+        }
+        match self.format {
+            Format::Raw => {}
+            // 32 KiB window; the level hint is informational.
+            Format::Zlib | Format::ZlibOrRaw => out.extend_from_slice(match self.level {
+                Level::Store | Level::RunLength | Level::Fast => &[0x78, 0x01],
+                Level::Balanced => &[0x78, 0x9c],
+                Level::Best => &[0x78, 0xda],
+            }),
+            // No name, time or extra fields; "unknown" operating system.
+            Format::Gzip => out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]),
+        }
+        if let Engine::Runs(runs) = &mut self.engine {
+            runs.start(out);
+        }
+    }
+}
+
+/// LZ77 with hash chains: tokens buffered per block, each block in its cheapest encoding.
+#[derive(Debug, Clone)]
+struct Lz77 {
+    level: Level,
+    window: Vec<u8>,
+    /// Next window position to tokenize.
+    pos: usize,
+    /// Window position of the first byte the current block covers, while the window still
+    /// holds it (a block may only be stored while its bytes are at hand).
+    block_start: Option<usize>,
+    chains: Chains,
+    pending: Pending,
+    block: Block,
+    bits: BitWriter,
+}
+
+impl Lz77 {
+    fn new(level: Level, size: usize) -> Self {
+        Self {
+            level,
+            window: Vec::with_capacity(size.min(2 * WINDOW)),
+            pos: 0,
+            block_start: Some(0),
+            chains: if level == Level::Fast {
+                Chains {
+                    head: vec![NO_POSITION; 1 << GREEDY_HASH_BITS],
+                    prev: Vec::new(),
+                }
+            } else {
+                Chains::new()
+            },
+            pending: Pending::default(),
+            block: Block::new(size.max(64)),
+            bits: BitWriter::default(),
+        }
+    }
+
+    fn write(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
+        while !data.is_empty() {
+            if self.window.len() == 2 * WINDOW {
+                self.tokenize(false, out);
+                self.slide();
+            }
+            let n = data.len().min(2 * WINDOW - self.window.len());
+            self.window.extend_from_slice(&data[..n]);
+            data = &data[n..];
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        self.tokenize(true, out);
+        self.end_block(true, out);
+        self.bits.flush(out);
+    }
+
+    /// Drop the older half of a full window, keeping a whole match distance of history.
+    fn slide(&mut self) {
+        self.window.drain(..WINDOW);
+        self.pos -= WINDOW;
+        self.block_start = self.block_start.and_then(|start| start.checked_sub(WINDOW));
+        self.chains.slide();
+    }
+
+    /// Tokenize the window up to where lookahead runs out (everything, if `last`).
+    fn tokenize(&mut self, last: bool, out: &mut Vec<u8>) {
+        let end = if last {
+            self.window.len()
+        } else {
+            self.window.len().saturating_sub(LOOKAHEAD)
+        };
+        while self.pos < end {
+            if !self.block.has_room() {
+                self.end_block(false, out);
+            }
+            let w = &self.window;
+            self.pos = match self.level.search() {
+                None => greedy(w, self.pos, end, &mut self.chains.head, &mut self.block),
+                Some(search) => lazy(
+                    w,
+                    self.pos,
+                    end,
+                    &mut self.chains,
+                    &mut self.block,
+                    &mut self.pending,
+                    search,
+                ),
+            };
+        }
+        if last {
+            let pending = std::mem::take(&mut self.pending);
+            match pending.matched {
+                Some((length, distance)) => self.block.matched(length, distance),
+                None if pending.literal => self.block.literal(self.window[self.pos - 1]),
+                None => {}
+            }
+        }
+    }
+
+    /// Emit the tokens so far as one block, in whichever encoding is smallest.
+    fn end_block(&mut self, last: bool, out: &mut Vec<u8>) {
+        // Raw bytes the tokens cover: everything before pos, less a held-back byte.
+        let covered = self.pos - usize::from(self.pending.literal);
+        if !last && self.block.len == 0 {
+            return;
+        }
+        let block = &mut self.block;
+        block.litlen_freq[END_OF_BLOCK] = 1;
+        let mut litlen_lengths = [0_u8; LITLEN_SYMBOLS];
+        let mut dist_lengths = [0_u8; DIST_SYMBOLS];
+        huffman_lengths(&block.litlen_freq, MAX_CODE_BITS, &mut litlen_lengths);
+        huffman_lengths(&block.dist_freq, MAX_CODE_BITS, &mut dist_lengths);
+        let header = DynamicHeader::new(&litlen_lengths, &dist_lengths);
+
+        let extra: u64 = block.litlen_freq[257..]
+            .iter()
+            .zip(LENGTH_EXTRA)
+            .chain(block.dist_freq.iter().zip(DIST_EXTRA))
+            .map(|(&f, e)| u64::from(f) * u64::from(e))
+            .sum();
+        let cost = |litlen: &[u8], dist: &[u8]| -> u64 {
+            let weigh = |freq: &[u32], lengths: &[u8]| -> u64 {
+                freq.iter()
+                    .zip(lengths)
+                    .map(|(&f, &n)| u64::from(f) * u64::from(n))
+                    .sum()
+            };
+            weigh(&block.litlen_freq, litlen) + weigh(&block.dist_freq, dist) + extra
+        };
+        let dynamic = 3 + header.bits() + cost(&litlen_lengths, &dist_lengths);
+        let fixed = 3 + cost(
+            &FIXED_LITLEN_LENGTHS[..LITLEN_SYMBOLS],
+            &FIXED_DIST_LENGTHS[..DIST_SYMBOLS],
+        );
+        let raw = self.block_start.map(|start| &self.window[start..covered]);
+        let stored = raw.map_or(u64::MAX, |raw| {
+            let blocks = raw.len().div_ceil(0xffff).max(1) as u64;
+            blocks * (3 + 7 + 32) + 8 * raw.len() as u64
+        });
+
+        let last_bit = u32::from(last);
+        if let Some(raw) = raw.filter(|_| stored < dynamic.min(fixed)) {
+            let mut chunks = raw.chunks(0xffff).peekable();
+            if chunks.peek().is_none() {
+                stored_block(&mut self.bits, &[], last_bit, out);
+            }
+            while let Some(chunk) = chunks.next() {
+                let final_bit = if chunks.peek().is_none() { last_bit } else { 0 };
+                stored_block(&mut self.bits, chunk, final_bit, out);
+            }
+        } else {
+            let codes = if fixed <= dynamic {
+                self.bits.put(last_bit | 1 << 1, 3, out);
+                Codes::new(&FIXED_LITLEN_LENGTHS, &FIXED_DIST_LENGTHS)
+            } else {
+                self.bits.put(last_bit | 2 << 1, 3, out);
+                header.write(&mut self.bits, out);
+                Codes::new(&litlen_lengths, &dist_lengths)
+            };
+            emit(block.tokens(), &codes, &mut self.bits, out);
+        }
+        block.clear();
+        self.block_start = Some(covered);
+    }
+}
+
+/// Literal/length code lengths for the first run-length block: Huffman lengths for a model of
+/// filtered image rows (signed residuals falling off geometrically, a heavy tail, and runs
+/// of up to 258), as [`run_length_model`] computes them.
+const RUN_LENGTH_CODE: [u8; LITLEN_SYMBOLS] = [
+    3, 4, 4, 5, 5, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9,
+    9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
+    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
+    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 10, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8,
+    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 5, 5, 4, 4, 15, 15, 8, 8, 8, 9, 9,
+    9, 9, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 13, 13, 14, 14, 14, 14, 14, 15, 15, 14, 7,
+];
+
+/// [`RUN_LENGTH_CODE`]'s codes, merged with their lengths.
+const RUN_LENGTH_CODES: [u32; LITLEN_SYMBOLS] = merged_codes(&RUN_LENGTH_CODE);
+/// The run-length coder's distance code: symbols 0 and 1, one bit each; 0 is distance 1.
+const DISTANCE_ONE: u32 = merged_codes(&[1, 1])[0];
+
+/// Symbol frequencies the run-length code is the Huffman code of.
+#[cfg(test)]
+pub fn run_length_model() -> [u32; LITLEN_SYMBOLS] {
+    let mut freq = [0_u32; LITLEN_SYMBOLS];
+    let decay = |base: f64, ratio: f64, n: u32| {
+        let mut value = base;
+        for _ in 0..n {
+            value *= ratio;
+        }
+        value
+    };
+    for (byte, f) in freq[..END_OF_BLOCK].iter_mut().enumerate() {
+        let residual = u32::from((byte as u8 as i8).unsigned_abs());
+        *f = (decay(1.0e6, 0.6, residual) + decay(1.0e5, 0.95, residual) + 2500.0) as u32;
+    }
+    freq[END_OF_BLOCK] = 1;
+    for (i, &base) in crate::tables::LENGTH_BASE.iter().enumerate() {
+        let base = usize::from(base);
+        freq[257 + i] = match base {
+            0..MIN_RUN => 1,
+            MAX_MATCH => 60_000,
+            _ => decay(4.0e4, 0.93, base as u32) as u32 + 400,
+        };
+    }
+    freq
+}
+
+/// Bytes of input per run-length block: each block's code is the Huffman code of the
+/// previous block's symbols, so the stream adapts in one pass.
+const RUN_BLOCK: usize = 1 << 18;
+/// The longest run-length code, so that four literals fit the bit buffer at once.
+const RUN_LITERAL_BITS: u8 = 12;
+
+/// Run-length coding in one pass: literals, and runs of zero bytes (filtered image rows'
+/// commonest value) as matches one back. Each block is coded with the Huffman code of the
+/// symbols of the block before it; the first with [`RUN_LENGTH_CODE`].
+#[derive(Debug, Clone)]
+struct RunCoder {
+    /// The current block's codes: bits in the low half, length in the high half.
+    litlen: [u32; LITLEN_SYMBOLS],
+    distance_one: u32,
+    /// Whether to count symbols for later blocks' codes (not for input of one block).
+    adaptive: bool,
+    /// Symbols of the current block, for the next block's code.
+    freq: [u32; LITLEN_SYMBOLS],
+    /// Input bytes in the current block.
+    block_bytes: usize,
+    /// Zero bytes seen but not yet emitted.
+    run: usize,
+    acc: u64,
+    count: u32,
+    /// Output staged for whole-word stores, `staged` bytes of it so far.
+    stage: Box<[u8; STAGE + 8]>,
+    staged: usize,
+}
+
+/// Output staged before it is appended to the caller's buffer.
+const STAGE: usize = 4096;
+
+impl RunCoder {
+    fn new(adaptive: bool) -> Self {
+        let mut coder = Self {
+            adaptive,
+            litlen: [0; LITLEN_SYMBOLS],
+            distance_one: 0,
+            freq: [0; LITLEN_SYMBOLS],
+            block_bytes: 0,
+            run: 0,
+            acc: 0,
+            count: 0,
+            stage: Box::new([0; STAGE + 8]),
+            staged: 0,
+        };
+        coder.litlen = RUN_LENGTH_CODES;
+        coder.distance_one = DISTANCE_ONE;
+        coder
+    }
+
+    fn use_code(&mut self, lengths: &[u8; LITLEN_SYMBOLS]) {
+        let codes = Codes::new(lengths, &[1, 1]);
+        self.litlen.copy_from_slice(&codes.litlen[..LITLEN_SYMBOLS]);
+        self.distance_one = codes.dist[0];
+    }
+
+    /// Open a block (not final) announcing `lengths`.
+    fn open_block(&mut self, lengths: &[u8; LITLEN_SYMBOLS], out: &mut Vec<u8>) {
+        self.spill(out);
+        let mut bits = BitWriter {
+            bits: self.acc,
+            count: self.count,
+        };
+        bits.put(2 << 1, 3, out);
+        DynamicHeader::new(lengths, &[1, 1]).write(&mut bits, out);
+        self.acc = bits.bits;
+        self.count = bits.count;
+        self.flush(out);
+    }
+
+    fn start(&mut self, out: &mut Vec<u8>) {
+        self.open_block(&RUN_LENGTH_CODE, out);
+    }
+
+    /// End the block and open the next with the code of its symbols.
+    fn next_block(&mut self, out: &mut Vec<u8>) {
+        self.end_run(out);
+        self.put(self.litlen[END_OF_BLOCK]);
+        self.flush(out);
+        self.freq[END_OF_BLOCK] = 1;
+        // Every symbol keeps a code: the next block may use any of them.
+        for f in &mut self.freq {
+            *f = f.saturating_mul(4).max(1);
+        }
+        let mut lengths = [0; LITLEN_SYMBOLS];
+        huffman_lengths(&self.freq, RUN_LITERAL_BITS, &mut lengths);
+        self.open_block(&lengths, out);
+        self.use_code(&lengths);
+        self.freq = [0; LITLEN_SYMBOLS];
+        self.block_bytes = 0;
+    }
+
+    /// Add a merged code (bits low, length high).
+    #[inline]
+    fn put(&mut self, code: u32) {
+        self.put_bits(u64::from(code & 0xffff), code >> 16);
+    }
+
+    #[inline]
+    const fn put_bits(&mut self, bits: u64, n: u32) {
+        self.acc |= bits << self.count;
+        self.count += n;
+    }
+
+    /// Stage the whole bytes of the bit buffer (it holds at most 63 bits).
+    #[inline]
+    fn flush(&mut self, out: &mut Vec<u8>) {
+        let whole = self.count / 8;
+        self.stage[self.staged..self.staged + 8].copy_from_slice(&self.acc.to_le_bytes());
+        self.staged += whole as usize;
+        self.acc = self.acc.checked_shr(whole * 8).unwrap_or(0);
+        self.count -= whole * 8;
+        if self.staged >= STAGE {
+            self.spill(out);
+        }
+    }
+
+    /// Append the staged output.
+    fn spill(&mut self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.stage[..self.staged]);
+        self.staged = 0;
+    }
+
+    /// Up to four literals (codes of at most `RUN_LITERAL_BITS`, so at most 48 bits; the
+    /// buffer holds at most 7 between flushes).
+    #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
+    #[inline(always)]
+    fn literals(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        debug_assert!(bytes.len() <= 4);
+        for &byte in bytes {
+            if self.adaptive {
+                self.freq[usize::from(byte)] += 1;
+            }
+            self.put(self.litlen[usize::from(byte)]);
+        }
+        self.flush(out);
+    }
+
+    /// Emit the pending zeros: runs as matches one back after a literal zero, or literals.
+    #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
+    #[inline(always)]
+    fn end_run(&mut self, out: &mut Vec<u8>) {
+        if self.run < 1 + MIN_RUN {
+            let zeros = std::mem::take(&mut self.run);
+            self.literals(&[0; MIN_RUN][..zeros], out);
+            return;
+        }
+        self.literals(&[0], out);
+        self.run -= 1;
+        while self.run >= MIN_RUN {
+            let length = self.run.min(MAX_MATCH);
+            let l = usize::from(LENGTH_SYMBOL[length - MIN_MATCH]);
+            let code = self.litlen[257 + l];
+            let n = code >> 16;
+            let extra = (length - usize::from(crate::tables::LENGTH_BASE[l])) as u32;
+            self.freq[257 + l] += 1;
+            self.put_bits(
+                u64::from(code & 0xffff | extra << n),
+                n + u32::from(LENGTH_EXTRA[l]),
+            );
+            self.put(self.distance_one);
+            self.flush(out);
+            self.run -= length;
+        }
+        let rest = std::mem::take(&mut self.run);
+        self.literals(&[0; MIN_RUN][..rest], out);
+    }
+
+    fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        let (words, rest) = data.as_chunks::<8>();
+        for chunk in words {
+            if self.block_bytes >= RUN_BLOCK && self.adaptive {
+                self.next_block(out);
+            }
+            self.block_bytes += 8;
+            let word = u64::from_le_bytes(*chunk);
+            if word == 0 {
+                self.run += 8;
+                continue;
+            }
+            // Zero bytes before the first nonzero one continue the run; those after the last
+            // nonzero one start the next.
+            let leading = (word.trailing_zeros() / 8) as usize;
+            let trailing = (word.leading_zeros() / 8) as usize;
+            let body = &chunk[leading..8 - trailing];
+            if self.run + leading > MIN_RUN {
+                self.run += leading;
+                self.end_run(out);
+                for group in body.chunks(4) {
+                    self.literals(group, out);
+                }
+            } else {
+                // Too few zeros for a run: they are literals ahead of the body.
+                let zeros = self.run + leading;
+                let mut bytes = [0_u8; 2 * MIN_RUN + 8];
+                bytes[zeros..zeros + body.len()].copy_from_slice(body);
+                for group in bytes[..zeros + body.len()].chunks(4) {
+                    self.literals(group, out);
+                }
+            }
+            self.run = trailing;
+        }
+        for &byte in rest {
+            self.block_bytes += 1;
+            if byte == 0 {
+                self.run += 1;
+            } else {
+                self.end_run(out);
+                self.literals(&[byte], out);
+            }
+        }
+        self.spill(out);
+    }
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        self.end_run(out);
+        self.put(self.litlen[END_OF_BLOCK]);
+        self.flush(out);
+        // An empty final block: fixed code, end of block.
+        self.put_bits(1 | 1 << 1, 3);
+        self.put_bits(0, 7);
+        self.flush(out);
+        self.spill(out);
+        if self.count > 0 {
+            out.push(self.acc as u8);
+            self.acc = 0;
+            self.count = 0;
+        }
+    }
+}
+
+/// Stored blocks only: input passes through in blocks of up to 65535 bytes.
+#[derive(Debug, Clone, Default)]
+struct StoreCoder {
+    buffer: Vec<u8>,
+}
+
+impl StoreCoder {
+    const BLOCK: usize = 0xffff;
+
+    /// A full block is written once more input shows it is not the last.
+    fn write(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
+        while !data.is_empty() {
+            if self.buffer.len() == Self::BLOCK {
+                stored_block(&mut BitWriter::default(), &self.buffer, 0, out);
+                self.buffer.clear();
+            }
+            let n = data.len().min(Self::BLOCK - self.buffer.len());
+            self.buffer.extend_from_slice(&data[..n]);
+            data = &data[n..];
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        stored_block(&mut BitWriter::default(), &self.buffer, 1, out);
+        self.buffer.clear();
+    }
+}
+
+/// The size of `len` bytes in stored blocks, framing included.
+#[must_use]
+pub fn stored_size(format: Format, len: usize) -> usize {
+    let framing = match format {
+        Format::Raw => 0,
+        Format::Zlib | Format::ZlibOrRaw => 6,
+        Format::Gzip => 18,
+    };
+    framing + len + 5 * len.div_ceil(StoreCoder::BLOCK).max(1)
+}
+
+/// Greedy matching with a single probe per position, inlined for speed: the first match
+/// found is taken, and the positions it covers are not hashed.
+/// Greedy matching with a single probe per position: the first match found is taken, and
+/// the positions it covers are not hashed. A small table of the latest position per hash
+/// stays in the fastest cache.
+fn greedy(w: &[u8], mut pos: usize, end: usize, head: &mut [u32], block: &mut Block) -> usize {
+    while pos < end && block.has_room() {
+        if pos + 4 > w.len() {
+            block.literal(w[pos]);
+            pos += 1;
+            continue;
+        }
+        let word = read_u32(w, pos);
+        let h =
+            ((word & 0x00ff_ffff).wrapping_mul(0x9e37_79b1) >> (32 - GREEDY_HASH_BITS)) as usize;
+        let candidate = head[h];
+        head[h] = pos as u32 + 1;
+        if candidate != NO_POSITION {
+            let c = candidate as usize - 1;
+            if c < pos && pos - c <= MAX_DISTANCE && (read_u32(w, c) ^ word).trailing_zeros() >= 24
+            {
+                let max = MAX_MATCH.min(w.len() - pos);
+                let length =
+                    MIN_MATCH + common_prefix(w, c + MIN_MATCH, pos + MIN_MATCH, max - MIN_MATCH);
+                block.matched(length, pos - c);
+                pos += length;
+                continue;
+            }
+        }
+        block.literal(w[pos]);
+        pos += 1;
+    }
+    pos
+}
+
+fn lazy(
+    w: &[u8],
+    mut pos: usize,
+    end: usize,
+    chains: &mut Chains,
+    block: &mut Block,
+    pending: &mut Pending,
+    search: Search,
+) -> usize {
+    while pos < end && block.has_room() {
+        let current = if pos + MIN_MATCH <= w.len() {
+            let head = chains.insert(w, pos);
+            let previous = pending.matched.map_or(MIN_MATCH - 1, |(length, _)| length);
+            if previous < search.lazy {
+                chains
+                    .longest(w, pos, head, previous, search)
+                    // A three-byte match far back costs more than its literals.
+                    .filter(|&(length, distance)| length > MIN_MATCH || distance < 8192)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        match (pending.matched.take(), current) {
+            (Some((length, distance)), better) if better.is_none_or(|(l, _)| l <= length) => {
+                // The match at pos - 1 stands; hash the positions it covers.
+                block.matched(length, distance);
+                for p in pos + 1..(pos - 1 + length).min(w.len() + 1 - MIN_MATCH) {
+                    chains.insert(w, p);
+                }
+                pending.literal = false;
+                pos = pos - 1 + length;
+            }
+            (_, found) => {
+                if std::mem::replace(&mut pending.literal, true) {
+                    block.literal(w[pos - 1]);
+                }
+                pending.matched = found;
+                pos += 1;
+            }
+        }
+    }
+    pos
+}
+
+fn stored_block(bits: &mut BitWriter, bytes: &[u8], final_bit: u32, out: &mut Vec<u8>) {
+    bits.put(final_bit, 3, out);
+    bits.flush(out);
+    let len = bytes.len() as u16;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&(!len).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// A block's codes, merged with their lengths: code in the low 16 bits, length above.
+struct Codes {
+    litlen: [u32; 288],
+    dist: [u32; 32],
+}
+
+impl Codes {
+    fn new(litlen_lengths: &[u8], dist_lengths: &[u8]) -> Self {
+        let mut litlen_codes = [0_u16; 288];
+        let mut dist_codes = [0_u16; 32];
+        canonical_codes(litlen_lengths, &mut litlen_codes[..litlen_lengths.len()]);
+        canonical_codes(dist_lengths, &mut dist_codes[..dist_lengths.len()]);
+        let merge = |code: u16, length: u8| u32::from(code) | u32::from(length) << 16;
+        let mut codes = Self {
+            litlen: [0; 288],
+            dist: [0; 32],
+        };
+        for (i, &length) in litlen_lengths.iter().enumerate() {
+            codes.litlen[i] = merge(litlen_codes[i], length);
+        }
+        for (i, &length) in dist_lengths.iter().enumerate() {
+            codes.dist[i] = merge(dist_codes[i], length);
+        }
+        codes
+    }
+}
+
+fn emit(tokens: &[u32], codes: &Codes, bits: &mut BitWriter, out: &mut Vec<u8>) {
+    // At most 48 bits per token: write whole words into room made up front, advancing by
+    // the whole bytes each token completes.
+    let start = out.len();
+    out.resize(start + tokens.len() * 6 + 16, 0);
+    let buf = &mut out[start..];
+    let (mut acc, mut count, mut at) = (bits.bits, bits.count, 0);
+    for &token in tokens {
+        if token & MATCH_FLAG == 0 {
+            let c = codes.litlen[token as usize];
+            acc |= u64::from(c & 0xffff) << count;
+            count += c >> 16;
+        } else {
+            let length = (token & 0x1ff) as usize + MIN_MATCH;
+            let distance = ((token >> 9) & 0x7fff) as usize + 1;
+            let l = usize::from(LENGTH_SYMBOL[length - MIN_MATCH]);
+            let c = codes.litlen[257 + l];
+            let n = c >> 16;
+            let extra = (length - usize::from(LENGTH_BASE[l])) as u64;
+            acc |= (u64::from(c & 0xffff) | extra << n) << count;
+            count += n + u32::from(LENGTH_EXTRA[l]);
+            let d = dist_symbol(distance);
+            let c = codes.dist[d];
+            let n = c >> 16;
+            let extra = (distance - usize::from(DIST_BASE[d])) as u64;
+            acc |= (u64::from(c & 0xffff) | extra << n) << count;
+            count += n + u32::from(DIST_EXTRA[d]);
+        }
+        buf[at..at + 8].copy_from_slice(&acc.to_le_bytes());
+        let whole = count / 8;
+        at += whole as usize;
+        acc = acc.checked_shr(whole * 8).unwrap_or(0);
+        count -= whole * 8;
+    }
+    out.truncate(start + at);
+    *bits = BitWriter { bits: acc, count };
+    let c = codes.litlen[END_OF_BLOCK];
+    bits.put(c & 0xffff, c >> 16, out);
+}
+
+/// Huffman code lengths no longer than `limit` for `freqs`. At least two symbols get codes
+/// (zlib's rule: some decoders reject a one-code alphabet), so unused ones may be included.
+fn huffman_lengths(freqs: &[u32], limit: u8, lengths: &mut [u8]) {
+    lengths.fill(0);
+    let mut leaves: Vec<(u32, u16)> = freqs
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| f > 0)
+        .map(|(s, &f)| (f, s as u16))
+        .collect();
+    let unused = freqs.iter().enumerate().filter(|&(_, &f)| f == 0);
+    for (filler, _) in unused.take(2_usize.saturating_sub(leaves.len())) {
+        leaves.push((0, filler as u16));
+    }
+    leaves.sort_unstable();
+    let n = leaves.len();
+    // Two-queue Huffman construction: leaves in frequency order, merged nodes in creation
+    // order (which is also frequency order). Nodes 0..n are leaves.
+    let mut weight: Vec<u64> = leaves.iter().map(|&(f, _)| u64::from(f)).collect();
+    let mut parent = vec![0_usize; 2 * n - 1];
+    let (mut next_leaf, mut next_node) = (0, n);
+    for node in n..2 * n - 1 {
+        let mut pick = || {
+            if next_leaf < n && (next_node >= node || weight[next_leaf] <= weight[next_node]) {
+                next_leaf += 1;
+                next_leaf - 1
+            } else {
+                next_node += 1;
+                next_node - 1
+            }
+        };
+        let (a, b) = (pick(), pick());
+        weight.push(weight[a] + weight[b]);
+        parent[a] = node;
+        parent[b] = node;
+    }
+    // Depths, root first, clamped to the limit; then repair the Kraft sum.
+    let mut depth = vec![0_u32; 2 * n - 1];
+    let mut count = [0_u32; 16];
+    for node in (0..2 * n - 2).rev() {
+        depth[node] = depth[parent[node]] + 1;
+    }
+    for &d in &depth[..n] {
+        count[d.min(u32::from(limit)) as usize] += 1;
+    }
+    let limit = usize::from(limit);
+    let mut total: u32 = (1..=limit).map(|i| count[i] << (limit - i)).sum();
+    while total > 1 << limit {
+        count[limit] -= 1;
+        if let Some(i) = (1..limit).rev().find(|&i| count[i] != 0) {
+            count[i] -= 1;
+            count[i + 1] += 2;
+        }
+        total -= 1;
+    }
+    // Shortest codes to the most frequent symbols.
+    let mut lengths_by_rank =
+        (1..=limit).flat_map(|bits| std::iter::repeat_n(bits as u8, count[bits] as usize));
+    for &(_, symbol) in leaves.iter().rev() {
+        lengths[usize::from(symbol)] = lengths_by_rank.next().unwrap_or(limit as u8);
+    }
+}
+
+/// A dynamic block's code length header (RFC 1951 3.2.7).
+struct DynamicHeader {
+    litlen_count: usize,
+    dist_count: usize,
+    code_length_count: usize,
+    /// Run-length coded code lengths: (symbol, extra bits value).
+    items: Vec<(u8, u8)>,
+    lengths: [u8; CODE_LENGTH_SYMBOLS],
+    codes: [u16; CODE_LENGTH_SYMBOLS],
+}
+
+impl DynamicHeader {
+    fn new(litlen: &[u8], dist: &[u8]) -> Self {
+        let litlen_count = 257.max(litlen.iter().rposition(|&l| l > 0).map_or(0, |i| i + 1));
+        let dist_count = 1.max(dist.iter().rposition(|&l| l > 0).map_or(0, |i| i + 1));
+        let all: Vec<u8> = litlen[..litlen_count]
+            .iter()
+            .chain(&dist[..dist_count])
+            .copied()
+            .collect();
+        let mut items = Vec::new();
+        let mut i = 0;
+        while i < all.len() {
+            let value = all[i];
+            let run = all[i..].iter().take_while(|&&l| l == value).count();
+            if value == 0 && run >= 3 {
+                let n = run.min(138);
+                items.push(if n >= 11 {
+                    (18, (n - 11) as u8)
+                } else {
+                    (17, (n - 3) as u8)
+                });
+                i += n;
+            } else if value != 0 && run >= 4 {
+                items.push((value, 0));
+                i += 1;
+                let mut repeats = run - 1;
+                while repeats >= 3 {
+                    let n = repeats.min(6);
+                    items.push((16, (n - 3) as u8));
+                    i += n;
+                    repeats -= n;
+                }
+            } else {
+                items.push((value, 0));
+                i += 1;
+            }
+        }
+        let mut freq = [0_u32; CODE_LENGTH_SYMBOLS];
+        for &(symbol, _) in &items {
+            freq[usize::from(symbol)] += 1;
+        }
+        let mut lengths = [0_u8; CODE_LENGTH_SYMBOLS];
+        huffman_lengths(&freq, MAX_CODE_LENGTH_BITS, &mut lengths);
+        let mut codes = [0_u16; CODE_LENGTH_SYMBOLS];
+        canonical_codes(&lengths, &mut codes);
+        let code_length_count = 4.max(
+            CODE_LENGTH_ORDER
+                .iter()
+                .rposition(|&s| lengths[s] > 0)
+                .map_or(0, |i| i + 1),
+        );
+        Self {
+            litlen_count,
+            dist_count,
+            code_length_count,
+            items,
+            lengths,
+            codes,
+        }
+    }
+
+    const EXTRA_BITS: [u32; 3] = [2, 3, 7];
+
+    fn item_extra(symbol: u8) -> u32 {
+        if symbol >= 16 {
+            Self::EXTRA_BITS[usize::from(symbol - 16)]
+        } else {
+            0
+        }
+    }
+
+    fn bits(&self) -> u64 {
+        let items: u64 = self
+            .items
+            .iter()
+            .map(|&(s, _)| u64::from(self.lengths[usize::from(s)]) + u64::from(Self::item_extra(s)))
+            .sum();
+        5 + 5 + 4 + 3 * self.code_length_count as u64 + items
+    }
+
+    fn write(&self, bits: &mut BitWriter, out: &mut Vec<u8>) {
+        bits.put((self.litlen_count - 257) as u32, 5, out);
+        bits.put((self.dist_count - 1) as u32, 5, out);
+        bits.put((self.code_length_count - 4) as u32, 4, out);
+        for &symbol in &CODE_LENGTH_ORDER[..self.code_length_count] {
+            bits.put(u32::from(self.lengths[symbol]), 3, out);
+        }
+        for &(symbol, extra) in &self.items {
+            let s = usize::from(symbol);
+            bits.put(u32::from(self.codes[s]), u32::from(self.lengths[s]), out);
+            bits.put(u32::from(extra), Self::item_extra(symbol), out);
+        }
+    }
+}
+
+/// Compress `data` in one call.
+#[must_use]
+pub fn compress(format: Format, level: Level, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() / 2 + 64);
+    let mut deflater = Deflater::with_expected_size(format, level, data.len());
+    deflater.write(data, &mut out);
+    deflater.finish(&mut out);
+    if level != Level::Store && out.len() > stored_size(format, data.len()) {
+        // Run-length coding grows incompressible data; never more than storing it.
+        return compress(format, Level::Store, data);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_length_code_is_the_huffman_code_of_its_model() {
+        let mut lengths = [0; LITLEN_SYMBOLS];
+        huffman_lengths(&run_length_model(), MAX_CODE_BITS, &mut lengths);
+        assert_eq!(lengths, RUN_LENGTH_CODE);
+    }
+
+    #[test]
+    fn compile_time_codes_match_the_canonical_codes() {
+        let codes = Codes::new(&RUN_LENGTH_CODE, &[1, 1]);
+        assert_eq!(codes.litlen[..LITLEN_SYMBOLS], RUN_LENGTH_CODES);
+        assert_eq!(codes.dist[0], DISTANCE_ONE);
+    }
+}

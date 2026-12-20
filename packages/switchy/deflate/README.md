@@ -1,31 +1,124 @@
 # Switchy Deflate
 
-Owned, streaming decompression for DEFLATE (RFC 1951), zlib (RFC 1950) and gzip
-(RFC 1952). No dependencies.
+Owned DEFLATE (RFC 1951) compression and decompression with the zlib (RFC 1950)
+and gzip (RFC 1952) framings, CRC-32 and Adler-32. No dependencies. This is the
+single DEFLATE implementation for MoosicBox, bmux and trowser; it is a superset of
+`bmux_deflate` (see the mapping below).
 
-- `Inflater`: raw DEFLATE. Input may be split anywhere; decoding resumes at the
-  last whole symbol (or block header), so only a bit position and the 32 KiB
-  window are kept between pushes.
-- `Decoder`: the zlib or gzip container around it, with Adler-32 / CRC-32 and
-  `ISIZE` checks. `Format::Gzip` decodes concatenated members and ignores
-  anything else after a member; `Format::ZlibOrRaw` accepts zlib or raw DEFLATE,
-  as browsers do for `Content-Encoding: deflate`.
-- Every decoder takes an output limit and fails with `Error::OutputLimit` past
-  it, so a decompression bomb costs at most the limit.
-- `crc32` / `Crc32` (slicing-by-8) and `adler32` / `Adler32`.
+## Decompression
+
+- `Inflater`: the core decoder. It reads a stream held whole in memory and writes
+  into a caller-sized output slice, stopping with `Status::OutputFull` whenever the
+  slice is full, so callers bound memory and poll for cancellation between steps.
+  The slice must keep the last `inflate::HISTORY` (32 KiB) bytes before the write
+  position. `decompress(format, input, limit)` runs it to the end.
+  `Inflater::ignoring_checksum` skips the Adler-32 / CRC-32 check (as PNG readers
+  do).
+- `StreamInflater`: raw DEFLATE fed in pieces split anywhere. When the input runs
+  out mid-symbol or mid-header, the core rewinds to the last whole symbol and waits,
+  so only the unread input and a window of recent output are kept between pushes.
+- `Decoder`: the zlib or gzip container around `StreamInflater`, with Adler-32 /
+  CRC-32 and `ISIZE` checks and the gzip `FHCRC` header check. `Format::Gzip`
+  decodes concatenated members and ignores anything else after a member;
+  `Format::ZlibOrRaw` accepts zlib or raw DEFLATE, as browsers do for
+  `Content-Encoding: deflate`. `inflate`, `zlib_decompress` and `gunzip` decode a
+  whole buffer through it.
+- Every decoder takes an output limit (`decompress`, `StreamInflater`, `Decoder`)
+  or a caller-sized buffer (`Inflater`), so a decompression bomb costs at most the
+  limit.
+
+## Compression
+
+`compress(format, level, data)` in one call, or `Deflater::new(format, level)` fed
+with `write` and ended with `finish`, both appending to a caller's buffer.
+`Deflater::with_expected_size` sizes the hash tables for small inputs.
+`stored_size(format, len)` is the size of `len` bytes in stored blocks; `compress`
+never returns more.
+
+| `Level`     | Method                                                     | zlib levels    |
+| ----------- | ---------------------------------------------------------- | -------------- |
+| `Store`     | Stored blocks                                              | 0              |
+| `RunLength` | Runs of one byte as distance-1 matches (filtered PNG rows) | (`Z_RLE`)      |
+| `Fast`      | Greedy, one probe per position                             | 1-3            |
+| `Balanced`  | Lazy matching, 128-candidate chains (miniz level 6)        | 4-6            |
+| `Best`      | Lazy matching, 4096-candidate chains (zlib level 9)        | 7-9            |
+
+`Level::from_zlib(n)` maps a numeric level. Each block is written in the cheapest
+of stored, fixed or dynamic Huffman form.
 
 ```rust
-let raw = [0x01, 0x05, 0x00, 0xFA, 0xFF, b'h', b'e', b'l', b'l', b'o'];
-assert_eq!(switchy_deflate::inflate(&raw, 1024).unwrap(), b"hello");
+use switchy_deflate::{Format, Level, compress, decompress};
+
+let packed = compress(Format::Gzip, Level::Balanced, b"hello hello hello");
+assert_eq!(decompress(Format::Gzip, &packed, 1024).unwrap(), b"hello hello hello");
 ```
+
+## Migrating from `bmux_deflate`
+
+Everything `bmux_deflate` exports exists here with the same name, signature and
+behaviour, so switching is a rename of the crate path (`bmux_deflate::` to
+`switchy_deflate::`):
+
+| `bmux_deflate`                                          | `switchy_deflate`                                              |
+| ------------------------------------------------------- | -------------------------------------------------------------- |
+| `Format::{Raw, Zlib, Gzip}`                             | same, plus `Format::ZlibOrRaw`                                 |
+| `compress(format, level, data) -> Vec<u8>`              | same                                                           |
+| `Deflater::{new, with_expected_size, write, finish}`    | same                                                           |
+| `Level::{Store, RunLength, Fast, Balanced}`             | same, plus `Level::Best` and `Level::from_zlib`                |
+| `stored_size(format, len)`                              | same                                                           |
+| `Inflater::{new, ignoring_checksum, consumed, inflate}` | same, plus `is_done` and `total_out`                           |
+| `Status::{OutputFull, Done}`                            | same                                                           |
+| `InflateError` (all variants)                           | same, plus `From<InflateError>` for `Error` and `io::Error`    |
+| `decompress(format, input, limit: usize)`               | same                                                           |
+| `inflate::HISTORY`                                      | same                                                           |
+| `checksum::{Crc32, Adler32, crc32, adler32}`            | same (also at the root), plus `value(&self)` beside `finish`   |
+
+Outputs are byte-identical to `bmux_deflate`'s at every level (the compressor is
+the same algorithm). Exhaustive `match`es on `Format` or `Level` need an arm for
+`Format::ZlibOrRaw` (it compresses as zlib) and `Level::Best`. The one behavioural
+difference is a fix: `bmux_deflate`'s inflater could index past an output slice
+shorter than 266 bytes (for example `decompress` with a limit under 265); here it
+decodes correctly.
+
+The previous `switchy_deflate::Inflater` (push-based raw DEFLATE with a limit) is
+now `StreamInflater`; `Decoder` and the whole-buffer functions are unchanged.
+
+## Performance
+
+Measured with an out-of-tree harness (release build, best of several runs, one
+core) against `bmux_deflate` at the same revision, the previous `switchy_deflate`
+and `flate2` (miniz_oxide) for reference:
+
+| Data                     | Operation                     | bmux_deflate | switchy_deflate      | flate2    |
+| ------------------------ | ----------------------------- | ------------ | -------------------- | --------- |
+| Rust source (8.4 MB)     | compress `Fast`               | 351 MB/s     | 349 MB/s             |           |
+|                          | compress `Balanced` / level 6 | 39 MB/s      | 36 MB/s              | 38 MB/s   |
+|                          | decompress (slice)            | 1161 MB/s    | 1163 MB/s            | 635 MB/s  |
+|                          | gzip `Decoder`, 16 KiB pushes |              | 839 MB/s (was 342)   |           |
+| Image-like rows (8.4 MB) | compress `Fast`               | 2052 MB/s    | 2426 MB/s            |           |
+|                          | decompress (slice)            | 7037 MB/s    | 7016 MB/s            | 7437 MB/s |
+|                          | gzip `Decoder`, 16 KiB pushes |              | 2474 MB/s (was 1010) |           |
+
+Compressed sizes are identical to `bmux_deflate`'s; `Best` is about 1% smaller
+than `Balanced` on text at a quarter of the speed.
 
 ## Tests
 
-`tests/inflate.rs` covers hand-built RFC 1951 blocks (stored, fixed, invalid),
-gzip files written by GNU gzip (`tests/data`, including a two-member file and a
-header with `FNAME`), every optional gzip header field, zlib / raw detection, and
-differential tests against flate2's encoder (a dev-dependency only) at levels 0-9
-with the input split at several sizes and one byte at a time.
+- `tests/inflate.rs`: hand-built RFC 1951 blocks (stored, fixed, invalid), gzip
+  files written by GNU gzip (`tests/data`, including a two-member file and a header
+  with `FNAME`), every optional gzip header field, zlib / raw detection, and
+  differential tests against flate2's encoder (a dev-dependency only) at levels 0-9
+  with the input split at several sizes and one byte at a time.
+- `tests/conformance.rs` and `tests/reference.rs` (from `bmux_deflate`):
+  hand-assembled streams for each block type and malformation, compression round
+  trips, and the `tests/fixtures` streams written by zlib and flate2 at many
+  settings with their expected outcomes and the expected outcomes of deterministic
+  corruptions of each (`expected.tsv`, `mutations.tsv`, produced by bmux's
+  `tools/codec-reference`; refresh them there and copy the directory).
+- `tests/streaming.rs`: every fixture through `Decoder` at splits from one byte up,
+  exact output limits while streaming, corruptions agreeing with the slice decoder,
+  tiny output buffers and limits, and round trips at every level through every
+  decoder.
 
 ## Installation
 

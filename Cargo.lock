@@ -20581,6 +20581,7 @@ name = "switchy_deflate"
 version = "0.6.0"
 dependencies = [
  "flate2",
+ "switchy_digest",
 ]
 
 [[package]]
