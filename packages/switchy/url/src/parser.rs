@@ -105,13 +105,13 @@ pub fn is_special(scheme: &str) -> bool {
 }
 
 /// Whether `s` is exactly a Windows drive letter (`normalized` requires `:`).
-fn is_windows_drive_letter(s: &str, normalized: bool) -> bool {
+const fn is_windows_drive_letter(s: &str, normalized: bool) -> bool {
     let b = s.as_bytes();
     b.len() == 2 && b[0].is_ascii_alphabetic() && (b[1] == b':' || (!normalized && b[1] == b'|'))
 }
 
 /// Whether the code points `s` start with a Windows drive letter.
-fn starts_with_windows_drive_letter(s: &[char]) -> bool {
+const fn starts_with_windows_drive_letter(s: &[char]) -> bool {
     s.len() >= 2
         && s[0].is_ascii_alphabetic()
         && (s[1] == ':' || s[1] == '|')
