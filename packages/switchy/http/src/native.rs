@@ -106,6 +106,8 @@ pub struct ClientBuilder {
     pool: PoolConfig,
     http2: Http2Options,
     decompress: bool,
+    #[cfg(feature = "cookies")]
+    cookies: Option<Arc<Mutex<switchy_http_cookie::CookieJar>>>,
 }
 
 impl Default for ClientBuilder {
@@ -125,6 +127,8 @@ impl Default for ClientBuilder {
                 prior_knowledge: false,
             },
             decompress: true,
+            #[cfg(feature = "cookies")]
+            cookies: None,
         }
     }
 }
@@ -228,6 +232,24 @@ impl ClientBuilder {
         self
     }
 
+    /// Keep cookies in `jar` (feature `cookies`): `Set-Cookie` fields of every response
+    /// (redirects included) are stored, and matching cookies are sent with every request
+    /// that does not set its own `Cookie`. The client has no notion of sites, so every
+    /// request counts as same-site and top-level. Times come from `switchy_time`.
+    #[cfg(feature = "cookies")]
+    #[must_use]
+    pub fn cookie_store(mut self, jar: Arc<Mutex<switchy_http_cookie::CookieJar>>) -> Self {
+        self.cookies = Some(jar);
+        self
+    }
+
+    /// Keep cookies in a new, empty jar (see [`ClientBuilder::cookie_store`]).
+    #[cfg(feature = "cookies")]
+    #[must_use]
+    pub fn cookies(self) -> Self {
+        self.cookie_store(Arc::default())
+    }
+
     /// Decode `gzip` and `deflate` response bodies (features `gzip` and `deflate`),
     /// offering them in `Accept-Encoding` unless the request sets `Accept-Encoding` or
     /// `Range` itself. On by default; without the features this does nothing.
@@ -268,6 +290,8 @@ impl ClientBuilder {
                 },
                 pool_config: self.pool,
                 decompress: self.decompress && DECODING,
+                #[cfg(feature = "cookies")]
+                cookies: self.cookies,
                 pool: Mutex::new(Pool::default()),
             }),
         })
@@ -378,6 +402,8 @@ struct Inner {
     http2: Http2Options,
     pool_config: PoolConfig,
     decompress: bool,
+    #[cfg(feature = "cookies")]
+    cookies: Option<Arc<Mutex<switchy_http_cookie::CookieJar>>>,
     pool: Mutex<Pool>,
 }
 
@@ -444,6 +470,52 @@ impl Client {
             body: Vec::new(),
             timeout: self.inner.timeout,
             error: None,
+        }
+    }
+
+    /// The cookie jar, if the client keeps cookies.
+    #[cfg(feature = "cookies")]
+    #[must_use]
+    pub fn cookie_jar(&self) -> Option<Arc<Mutex<switchy_http_cookie::CookieJar>>> {
+        self.inner.cookies.clone()
+    }
+
+    /// Replace the request's `Cookie` with the jar's cookies for `url`.
+    #[cfg(feature = "cookies")]
+    fn add_cookies(&self, url: &Url, headers: &mut Headers) -> Result<(), Error> {
+        let Some(jar) = &self.inner.cookies else {
+            return Ok(());
+        };
+        headers.remove("cookie");
+        let Ok(url) = switchy_url::Url::parse(&url.to_string()) else {
+            return Ok(());
+        };
+        let value = jar
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .header_now(&url, switchy_http_cookie::Context::SAME_SITE_HTTP);
+        if let Some(value) = value {
+            headers.append("Cookie", value).map_err(Error::Protocol)?;
+        }
+        Ok(())
+    }
+
+    /// Store a response's `Set-Cookie` fields for `url`.
+    #[cfg(feature = "cookies")]
+    fn store_cookies(&self, url: &Url, headers: &Headers) {
+        let Some(jar) = &self.inner.cookies else {
+            return;
+        };
+        let Ok(url) = switchy_url::Url::parse(&url.to_string()) else {
+            return;
+        };
+        let mut jar = jar
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for value in headers.get_all("set-cookie") {
+            if let Ok(value) = std::str::from_utf8(value) {
+                let _ = jar.set_now(&url, value, switchy_http_cookie::Context::SAME_SITE_HTTP);
+            }
         }
     }
 
@@ -553,14 +625,22 @@ impl RequestBuilder {
                 .append("Accept-Encoding", crate::decoding::ACCEPT_ENCODING)
                 .map_err(Error::Protocol)?;
         }
+        #[cfg(feature = "cookies")]
+        let own_cookie = headers.contains("cookie");
         let mut followed = 0;
         loop {
+            #[cfg(feature = "cookies")]
+            if !own_cookie {
+                self.client.add_cookies(&url, &mut headers)?;
+            }
             let response = within(
                 deadline,
                 self.client
                     .exchange(&method, &url, &headers, body.as_deref(), deadline),
             )
             .await??;
+            #[cfg(feature = "cookies")]
+            self.client.store_cookies(&url, &response.head.headers);
             let location = response.head.headers.get("location").map(str::to_owned);
             let hop = match redirect::next_hop(
                 &url,
@@ -1343,6 +1423,10 @@ impl Response {
     }
 
     /// Start decoding the body if `decode` and its `Content-Encoding` is supported.
+    #[cfg_attr(
+        not(any(feature = "gzip", feature = "deflate")),
+        allow(unused_mut, clippy::missing_const_for_fn)
+    )]
     fn decoded(mut self, decode: bool) -> Self {
         #[cfg(any(feature = "gzip", feature = "deflate"))]
         if decode {

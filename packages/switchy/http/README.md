@@ -301,6 +301,11 @@ actix underneath. TLS is `rustls` with the operating system's trust store
   dropped responses cancel their stream, and idle connections close after the pool
   idle timeout. `ClientBuilder::http2(false)` turns it off and
   `http2_prior_knowledge(true)` speaks h2c on cleartext `http` URLs.
+- `cookies`: an RFC 6265bis cookie jar for `native`
+  ([`switchy_http_cookie`](cookie/README.md)): `ClientBuilder::cookies()` or
+  `cookie_store(jar)` stores every response's `Set-Cookie` (redirects included) and
+  sends matching cookies with each request that does not set its own `Cookie`.
+  `cookies-psl` adds the Public Suffix List.
 - `server`: `switchy_http::server`, an HTTP/1.1 server with WebSocket upgrades that
   refuses request-smuggling framings.
 - Sockets for `native` and `server`: `net-switchy` (`switchy_async::net`, switchy's own

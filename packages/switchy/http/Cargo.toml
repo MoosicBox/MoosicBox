@@ -18,8 +18,10 @@ group = "switchy"
 
 [dependencies]
 switchy_deflate     = { workspace = true, optional = true }
+switchy_http_cookie = { workspace = true, optional = true, features = ["time"] }
 switchy_http_models = { workspace = true }
 switchy_http_wire   = { workspace = true, optional = true }
+switchy_url         = { workspace = true, optional = true }
 
 # blocking / native
 rustls                   = { workspace = true, optional = true }
@@ -64,10 +66,12 @@ default = ["json", "reqwest", "simulator", "stream"]
 fail-on-warnings = [
     "switchy_async?/fail-on-warnings",
     "switchy_deflate?/fail-on-warnings",
+    "switchy_http_cookie?/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
     "switchy_http_wire?/fail-on-warnings",
     "switchy_rustls?/fail-on-warnings",
     "switchy_tcp?/fail-on-warnings",
+    "switchy_url?/fail-on-warnings",
 ]
 
 # Blocking HTTP/1.1 client over std sockets and rustls (`switchy_http::blocking`).
@@ -89,6 +93,10 @@ native = [
 ]
 # HTTP/2 for the async client: ALPN `h2` on TLS connections, multiplexed per origin.
 http2 = ["native", "switchy_http_wire/http2"]
+# A cookie jar for the async client (`ClientBuilder::cookie_store`).
+cookies = ["dep:switchy_http_cookie", "dep:switchy_url", "native"]
+# The Public Suffix List for the cookie jar (rejects `Domain=co.uk` and the like).
+cookies-psl = ["cookies", "switchy_http_cookie?/psl"]
 # Async HTTP/1.1 server with WebSocket upgrades (`switchy_http::server`).
 server = ["native", "switchy_async/macros"]
 # Sockets from switchy's own runtime (`switchy_async::net`, the native backend).

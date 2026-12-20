@@ -1,0 +1,42 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "web-programming"]
+description = "Switchy RFC 6265bis cookie jar: Set-Cookie parsing, storage and retrieval, SameSite, prefixes and the Public Suffix List"
+edition     = { workspace = true }
+keywords    = ["cookie", "http", "psl", "samesite"]
+license     = { workspace = true }
+name        = "switchy_http_cookie"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_url = { workspace = true }
+
+serde        = { workspace = true, optional = true, features = ["derive", "std"] }
+switchy_time = { workspace = true, optional = true, features = ["std"] }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "switchy_time?/fail-on-warnings",
+    "switchy_url/fail-on-warnings",
+]
+
+# The Public Suffix List, for rejecting `Domain` attributes that are public suffixes
+# and computing registrable domains (`switchy_http_cookie::psl`).
+psl = []
+# Serialize stored cookies for persistence.
+serde = ["dep:serde"]
+# `*_now` helpers that read the clock from `switchy_time` (which follows the simulator).
+time = ["dep:switchy_time"]

@@ -160,6 +160,7 @@ default-members = [
     "packages/switchy/fs",
     "packages/switchy/fs/examples/temp_dir",
     "packages/switchy/http",
+    "packages/switchy/http/cookie",
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
     "packages/switchy/http/wire",
@@ -385,6 +386,7 @@ members = [
     "packages/switchy/fs",
     "packages/switchy/fs/examples/temp_dir",
     "packages/switchy/http",
+    "packages/switchy/http/cookie",
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
     "packages/switchy/http/wire",
@@ -600,6 +602,7 @@ switchy_env                 = { version = "0.6.0", default-features = false, pat
 switchy_error_derive        = { version = "0.6.0", default-features = false, path = "packages/switchy/error_derive" }
 switchy_fs                  = { version = "0.6.0", default-features = false, path = "packages/switchy/fs" }
 switchy_http                = { version = "0.6.0", default-features = false, path = "packages/switchy/http" }
+switchy_http_cookie         = { version = "0.6.0", default-features = false, path = "packages/switchy/http/cookie" }
 switchy_http_models         = { version = "0.6.0", default-features = false, path = "packages/switchy/http/models" }
 switchy_http_wire           = { version = "0.6.0", default-features = false, path = "packages/switchy/http/wire" }
 switchy_log                 = { version = "0.6.0", default-features = false, path = "packages/switchy/log" }

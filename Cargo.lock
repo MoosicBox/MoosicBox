@@ -20651,13 +20651,25 @@ dependencies = [
  "strum 0.28.0",
  "switchy_async",
  "switchy_deflate",
+ "switchy_http_cookie",
  "switchy_http_models",
  "switchy_http_wire",
  "switchy_rustls",
  "switchy_tcp",
  "switchy_time",
+ "switchy_url",
  "test-log",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "switchy_http_cookie"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "switchy_time",
+ "switchy_url",
 ]
 
 [[package]]
