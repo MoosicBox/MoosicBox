@@ -53,6 +53,11 @@ use switchy_rustls::ClientTlsStream;
 pub use crate::common::{Error, platform_tls};
 use crate::common::{Proxies, proxy_authorization};
 
+#[cfg(feature = "cache")]
+mod cache;
+#[cfg(feature = "cache")]
+pub use cache::{BoxedStorage, SharedCache};
+
 const READ_CHUNK: usize = 16 * 1024;
 const MAX_DRAIN: u64 = 64 * 1024;
 /// Whether this build can decode content codings.
@@ -113,6 +118,8 @@ pub struct ClientBuilder {
     decompress: bool,
     #[cfg(feature = "cookies")]
     cookies: Option<Arc<Mutex<switchy_http_cookie::CookieJar>>>,
+    #[cfg(feature = "cache")]
+    cache: Option<cache::SharedCache>,
 }
 
 impl Default for ClientBuilder {
@@ -134,6 +141,8 @@ impl Default for ClientBuilder {
             decompress: true,
             #[cfg(feature = "cookies")]
             cookies: None,
+            #[cfg(feature = "cache")]
+            cache: None,
         }
     }
 }
@@ -255,7 +264,36 @@ impl ClientBuilder {
         self.cookie_store(Arc::default())
     }
 
-    /// Decode `gzip` and `deflate` response bodies (features `gzip` and `deflate`),
+    /// Keep responses in an HTTP cache (RFC 9111) over `storage`: fresh responses are
+    /// served from it, stale ones revalidated with `If-None-Match` /
+    /// `If-Modified-Since`, following `Cache-Control` and `Vary`.
+    #[cfg(feature = "cache")]
+    #[must_use]
+    pub fn cache(self, storage: impl switchy_http_cache::Storage + Send + 'static) -> Self {
+        self.cache_store(Arc::new(Mutex::new(switchy_http_cache::HttpCache::new(
+            cache::BoxedStorage::new(storage),
+            switchy_http_cache::Policy::default(),
+        ))))
+    }
+
+    /// Keep responses in an in-memory cache of at most `max_bytes` (see
+    /// [`ClientBuilder::cache`]).
+    #[cfg(feature = "cache")]
+    #[must_use]
+    pub fn memory_cache(self, max_bytes: usize) -> Self {
+        self.cache(switchy_http_cache::MemoryStorage::new(max_bytes))
+    }
+
+    /// Share `cache` (which may be shared with other clients).
+    #[cfg(feature = "cache")]
+    #[must_use]
+    pub fn cache_store(mut self, cache: cache::SharedCache) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Decode `gzip`, `deflate`, `br` and `zstd` response bodies (features `gzip`,
+    /// `deflate`, `brotli` and `zstd`),
     /// offering them in `Accept-Encoding` unless the request sets `Accept-Encoding` or
     /// `Range` itself. On by default; without the features this does nothing.
     #[must_use]
@@ -297,6 +335,8 @@ impl ClientBuilder {
                 decompress: self.decompress && DECODING,
                 #[cfg(feature = "cookies")]
                 cookies: self.cookies,
+                #[cfg(feature = "cache")]
+                cache: self.cache,
                 pool: Mutex::new(Pool::default()),
             }),
         })
@@ -409,6 +449,8 @@ struct Inner {
     decompress: bool,
     #[cfg(feature = "cookies")]
     cookies: Option<Arc<Mutex<switchy_http_cookie::CookieJar>>>,
+    #[cfg(feature = "cache")]
+    cache: Option<cache::SharedCache>,
     pool: Mutex<Pool>,
 }
 
@@ -486,6 +528,13 @@ impl Client {
     }
 
     /// Replace the request's `Cookie` with the jar's cookies for `url`.
+    /// The client's HTTP cache, if it has one.
+    #[cfg(feature = "cache")]
+    #[must_use]
+    pub fn http_cache(&self) -> Option<cache::SharedCache> {
+        self.inner.cache.clone()
+    }
+
     #[cfg(feature = "cookies")]
     fn add_cookies(&self, url: &Url, headers: &mut Headers) -> Result<(), Error> {
         let Some(jar) = &self.inner.cookies else {
@@ -643,6 +692,12 @@ impl RequestBuilder {
             if !own_cookie {
                 self.client.add_cookies(&url, &mut headers)?;
             }
+            #[cfg(feature = "cache")]
+            let response = self
+                .client
+                .fetch(&method, &url, &headers, body.as_deref(), deadline)
+                .await?;
+            #[cfg(not(feature = "cache"))]
             let response = within(
                 deadline,
                 self.client
@@ -946,6 +1001,8 @@ impl Client {
                 feature = "zstd"
             ))]
             decoding: None,
+            #[cfg(feature = "cache")]
+            cache_fill: None,
         })
     }
 
@@ -1116,6 +1173,8 @@ impl Client {
                             feature = "zstd"
                         ))]
                         decoding: None,
+                        #[cfg(feature = "cache")]
+                        cache_fill: None,
                     };
                     response.release_if_done();
                     return Ok(response);
@@ -1350,6 +1409,9 @@ enum Body {
     },
     #[cfg(feature = "http2")]
     H2 { stream: H2Stream, empty: bool },
+    /// A body already in memory (served from the cache), taken on the first read.
+    #[cfg(feature = "cache")]
+    Memory(Option<Vec<u8>>),
 }
 
 /// A response: the head now, the body on demand, bounded by the request's deadline.
@@ -1367,6 +1429,9 @@ pub struct Response {
         feature = "zstd"
     ))]
     decoding: Option<Decoding>,
+    /// The response being read for the cache.
+    #[cfg(feature = "cache")]
+    cache_fill: Option<Box<cache::Fill>>,
 }
 
 /// A response body being content-decoded.
@@ -1407,6 +1472,8 @@ impl Response {
             Body::H1 { .. } => self.head.version.as_str(),
             #[cfg(feature = "http2")]
             Body::H2 { .. } => "HTTP/2",
+            #[cfg(feature = "cache")]
+            Body::Memory(_) => self.head.version.as_str(),
         }
     }
 
@@ -1427,6 +1494,8 @@ impl Response {
                 .headers
                 .get("content-length")
                 .and_then(|value| value.parse().ok()),
+            #[cfg(feature = "cache")]
+            Body::Memory(body) => Some(body.as_ref().map_or(0, |body| body.len() as u64)),
         }
     }
 
@@ -1485,11 +1554,23 @@ impl Response {
             feature = "zstd"
         )))]
         let _ = decode;
+        #[cfg(feature = "cache")]
+        if let Some(fill) = &mut self.cache_fill {
+            // Store what the caller reads: the decoded body under the decoded head.
+            fill.response.headers = self.head.headers.clone();
+        }
         self
     }
 
-    /// The next piece of the (decoded) body.
+    /// The next piece of the (decoded) body, kept for the cache if it is being filled.
     async fn next_decoded(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let chunk = self.next_content().await?;
+        #[cfg(feature = "cache")]
+        self.fill_cache(chunk.as_deref());
+        Ok(chunk)
+    }
+
+    async fn next_content(&mut self) -> Result<Option<Vec<u8>>, Error> {
         #[cfg(any(
             feature = "gzip",
             feature = "deflate",
@@ -1541,6 +1622,8 @@ impl Response {
                 }
                 chunk
             }
+            #[cfg(feature = "cache")]
+            Body::Memory(body) => Ok(body.take().filter(|body| !body.is_empty())),
         }
     }
 

@@ -20661,6 +20661,7 @@ dependencies = [
  "switchy_async",
  "switchy_brotli",
  "switchy_deflate",
+ "switchy_http_cache",
  "switchy_http_cookie",
  "switchy_http_models",
  "switchy_http_wire",

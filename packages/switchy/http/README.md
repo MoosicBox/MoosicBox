@@ -324,6 +324,22 @@ Adds JSON serialization/deserialization support using `serde_json`.
 
 Enables streaming response support for handling large responses.
 
+### `cache` Feature
+
+An HTTP cache (RFC 9111) for the async client, on `switchy_http_cache`:
+`ClientBuilder::memory_cache(max_bytes)`, `ClientBuilder::cache(storage)` for any
+`switchy_http_cache::Storage`, or `ClientBuilder::cache_store(shared)` to share one
+`SharedCache` between clients (`Client::http_cache` returns it). Fresh responses are
+served from the cache with an `Age` field; stale ones are revalidated with
+`If-None-Match` / `If-Modified-Since` and a 304 freshens the stored entry; request
+`Cache-Control` directives (`no-cache`, `max-age`, `min-fresh`, `max-stale`,
+`only-if-cached`, which answers 504 when nothing is stored) and `Vary` are honoured;
+`no-store` and other unstorable responses pass through; successful unsafe requests
+invalidate the target, `Location` and `Content-Location`. Responses are stored
+(decoded, up to 16 MiB) once their body has been read to the end. Times come from
+`switchy_time`, so the cache follows the simulator's clock. `stale-while-revalidate`
+serves the stale entry without a background revalidation.
+
 ### Compression Features
 
 Enable automatic decompression of HTTP responses: through reqwest with the `reqwest`
