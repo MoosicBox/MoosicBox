@@ -1,0 +1,27 @@
+[package]
+authors     = { workspace = true }
+categories  = ["compression", "encoding"]
+description = "Switchy owned streaming Brotli (RFC 7932) decompression with output limits"
+edition     = { workspace = true }
+keywords    = ["brotli", "decompression", "rfc7932"]
+license     = { workspace = true }
+name        = "switchy_brotli"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[dev-dependencies]
+brotli = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = []

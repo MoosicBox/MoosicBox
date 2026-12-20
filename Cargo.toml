@@ -145,6 +145,7 @@ default-members = [
     "packages/switchy/async/examples/cancel",
     "packages/switchy/async/examples/simulated",
     "packages/switchy/async/macros",
+    "packages/switchy/brotli",
     "packages/switchy/cargo",
     "packages/switchy/clock_probe",
     "packages/switchy/connect",
@@ -372,6 +373,7 @@ members = [
     "packages/switchy/async/examples/simulated",
     "packages/switchy/async/macros",
     "packages/switchy/async/tests-injected",
+    "packages/switchy/brotli",
     "packages/switchy/cargo",
     "packages/switchy/clock_probe",
     "packages/switchy/connect",
@@ -595,6 +597,7 @@ ed25519-dalek               = { version = "3.0.0", default-features = false }
 switchy                     = { version = "0.6.0", default-features = false, path = "packages/switchy" }
 switchy_async               = { version = "0.6.0", default-features = false, path = "packages/switchy/async" }
 switchy_async_macros        = { version = "0.6.0", default-features = false, path = "packages/switchy/async/macros" }
+switchy_brotli              = { version = "0.6.0", default-features = false, path = "packages/switchy/brotli" }
 switchy_connect             = { version = "0.6.0", default-features = false, path = "packages/switchy/connect" }
 switchy_database            = { version = "0.6.0", default-features = false, path = "packages/switchy/database" }
 switchy_database_connection = { version = "0.6.0", default-features = false, path = "packages/switchy/database_connection" }
@@ -711,6 +714,9 @@ bmux_text_edit = { version = "0.0.1-alpha.4", default-features = false }
 bmux_tui = { version = "0.0.1-alpha.4", default-features = false }
 bmux_tui_components = { version = "0.0.1-alpha.4", default-features = false }
 bmux_tui_runtime = { version = "0.0.1-alpha.4", default-features = false }
+# Reference encoder/decoder for switchy_brotli's differential tests only (already in
+# the lock through reqwest).
+brotli = { version = "9.0.0", default-features = false, features = ["std"] }
 btparse = "0.2.0"
 bumpalo = "3.20.3"
 bytes = "1.12.1"

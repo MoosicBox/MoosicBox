@@ -20447,6 +20447,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_brotli"
+version = "0.6.0"
+dependencies = [
+ "brotli 9.0.0",
+]
+
+[[package]]
 name = "switchy_cargo"
 version = "0.6.0"
 dependencies = [
