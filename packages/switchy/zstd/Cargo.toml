@@ -1,0 +1,27 @@
+[package]
+authors     = { workspace = true }
+categories  = ["compression", "encoding"]
+description = "Switchy owned streaming Zstandard (RFC 8878) decompression with output and window limits"
+edition     = { workspace = true }
+keywords    = ["decompression", "rfc8878", "zstandard", "zstd"]
+license     = { workspace = true }
+name        = "switchy_zstd"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[dev-dependencies]
+zstd = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = []

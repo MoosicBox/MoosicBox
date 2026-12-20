@@ -209,6 +209,7 @@ default-members = [
     "packages/switchy/web_server/examples/query_extractor_standalone",
     "packages/switchy/web_server/examples/simple_get",
     "packages/switchy/web_server/simulator",
+    "packages/switchy/zstd",
     "packages/tidal",
     "packages/tunnel",
     "packages/tunnel_sender",
@@ -437,6 +438,7 @@ members = [
     "packages/switchy/web_server/examples/query_extractor_standalone",
     "packages/switchy/web_server/examples/simple_get",
     "packages/switchy/web_server/simulator",
+    "packages/switchy/zstd",
     "packages/tidal",
     "packages/tunnel",
     "packages/tunnel_sender",
@@ -629,6 +631,7 @@ switchy_time                = { version = "0.6.0", default-features = false, pat
 switchy_upnp                = { version = "0.6.0", default-features = false, path = "packages/switchy/upnp" }
 switchy_url                 = { version = "0.6.0", default-features = false, path = "packages/switchy/url" }
 switchy_uuid                = { version = "0.6.0", default-features = false, path = "packages/switchy/uuid" }
+switchy_zstd                = { version = "0.6.0", default-features = false, path = "packages/switchy/zstd" }
 
 # Internal HyperChad
 hyperchad                          = { version = "0.6.0", default-features = false, path = "packages/hyperchad" }
@@ -982,6 +985,11 @@ webp                 = "0.3.1"
 which                = { version = "8.0.6", default-features = false }
 xml                  = "1.4.0"
 zip                  = { version = "9.9.0", default-features = false }
+# Reference zstd (libzstd) for switchy_zstd's differential tests only (already in the
+# lock).
+zstd = { version = "0.14.3", default-features = false, features = [
+    "zdict_builder",
+] }
 
 # Benchmarking
 criterion = { version = "0.8.2", default-features = false, features = [

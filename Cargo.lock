@@ -21184,6 +21184,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_zstd"
+version = "0.6.0"
+dependencies = [
+ "zstd 0.14.3",
+]
+
+[[package]]
 name = "symlink"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
