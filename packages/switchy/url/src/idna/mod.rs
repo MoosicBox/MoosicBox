@@ -4,16 +4,18 @@
 //! `CheckBidi=true`, `CheckJoiners=true`, `UseSTD3ASCIIRules=false`,
 //! `Transitional_Processing=false`, `VerifyDnsLength=false`, `IgnoreInvalidPunycode=false`.
 
-mod nfc;
 mod punycode;
 #[allow(clippy::large_stack_arrays)]
 mod tables;
 
 use std::cmp::Ordering;
 
+use switchy_unicode_normalization::{canonical_combining_class, is_nfc, nfc};
+
 use tables::{BIDI_CLASSES, IDNA_MAPPING_DATA, IDNA_RANGES, JOINING_TYPES, MARKS};
 
-/// The Unicode version of the IDNA and normalization tables.
+/// The Unicode version of the IDNA tables (normalization comes from
+/// `switchy_unicode_normalization`, at the same version).
 pub const UNICODE_VERSION: &str = "18.0.0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,14 +115,15 @@ const VIRAMA: u8 = 9;
 /// are kept; validation rejects them.
 fn map(input: &str, out: &mut Vec<char>) {
     out.clear();
+    let mut mapped = String::with_capacity(input.len());
     for c in input.chars() {
         match status(c) {
-            Status::Valid | Status::Deviation | Status::Disallowed => out.push(c),
+            Status::Valid | Status::Deviation | Status::Disallowed => mapped.push(c),
             Status::Ignored => {}
-            Status::Mapped(s) => out.extend(s.chars()),
+            Status::Mapped(s) => mapped.push_str(s),
         }
     }
-    nfc::nfc(out);
+    out.extend(nfc(&mapped).chars());
 }
 
 /// RFC 5892 Appendix A.1 and A.2 (`ContextJ`).
@@ -129,7 +132,7 @@ fn check_joiners(label: &[char]) -> bool {
         if c != '\u{200C}' && c != '\u{200D}' {
             continue;
         }
-        if i > 0 && nfc::combining_class(label[i - 1]) == VIRAMA {
+        if i > 0 && canonical_combining_class(label[i - 1]) == VIRAMA {
             continue;
         }
         if c == '\u{200D}' {
@@ -267,7 +270,7 @@ fn process(input: &str) -> Option<Vec<Label>> {
                 });
                 continue;
             }
-            if !nfc::is_nfc(&decoded) || !valid_label(&decoded) {
+            if !is_nfc(&decoded.iter().collect::<String>()) || !valid_label(&decoded) {
                 error = true;
             }
             labels.push(Label {
@@ -345,6 +348,14 @@ pub fn to_unicode(input: &str) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalization_matches_unicode_version() {
+        assert_eq!(
+            UNICODE_VERSION,
+            switchy_unicode_normalization::UNICODE_VERSION
+        );
+    }
 
     #[test]
     fn basics() {

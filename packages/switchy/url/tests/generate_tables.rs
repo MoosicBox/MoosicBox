@@ -5,7 +5,6 @@
 //!
 //! * <https://www.unicode.org/Public/idna/latest/IdnaMappingTable.txt>
 //! * <https://www.unicode.org/Public/UCD/latest/ucd/UnicodeData.txt>
-//! * <https://www.unicode.org/Public/UCD/latest/ucd/DerivedNormalizationProps.txt>
 //! * <https://www.unicode.org/Public/UCD/latest/ucd/extracted/DerivedBidiClass.txt>
 //! * <https://www.unicode.org/Public/UCD/latest/ucd/extracted/DerivedJoiningType.txt>
 //!
@@ -94,7 +93,6 @@ fn generate_tables() {
     );
     let idna = read(&dir, "IdnaMappingTable.txt");
     let unicode_data = read(&dir, "UnicodeData.txt");
-    let norm_props = read(&dir, "DerivedNormalizationProps.txt");
     let bidi = read(&dir, "DerivedBidiClass.txt");
     let joining = read(&dir, "DerivedJoiningType.txt");
 
@@ -172,99 +170,19 @@ fn generate_tables() {
     )
     .unwrap();
 
-    // ---- UnicodeData: combining classes, decompositions, marks -------------------------
-    let mut ccc: BTreeMap<u32, u8> = BTreeMap::new();
-    let mut decomp: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    // ---- UnicodeData: marks ----------------------------------------------------------------
+    // Normalization data (combining classes, decompositions, compositions) comes from
+    // switchy_unicode_normalization.
     let mut marks: BTreeSet<u32> = BTreeSet::new();
     for line in unicode_data.lines() {
         let f: Vec<&str> = line.split(';').collect();
         if f.len() < 6 {
             continue;
         }
-        let cp = u32::from_str_radix(f[0], 16).unwrap();
-        let class: u8 = f[3].parse().unwrap();
-        if class != 0 {
-            ccc.insert(cp, class);
-        }
         if f[2].starts_with('M') {
-            marks.insert(cp);
-        }
-        if !f[5].is_empty() && !f[5].starts_with('<') {
-            decomp.insert(
-                cp,
-                f[5].split_whitespace()
-                    .map(|h| u32::from_str_radix(h, 16).unwrap())
-                    .collect(),
-            );
+            marks.insert(u32::from_str_radix(f[0], 16).unwrap());
         }
     }
-    let mut exclusions: BTreeSet<u32> = BTreeSet::new();
-    for (first, last, fields) in ucd_lines(&norm_props) {
-        if fields[0] == "Full_Composition_Exclusion" {
-            exclusions.extend(first..=last);
-        }
-    }
-
-    let items: Vec<String> = collapse(ccc.iter().map(|(&c, &v)| (c, v)))
-        .into_iter()
-        .map(|(f, l, v)| format!("(0x{f:X}, 0x{l:X}, {v})"))
-        .collect();
-    out.push_str("/// Canonical combining classes other than 0: `(first, last, class)` ranges.\n");
-    emit_slice(&mut out, "pub static CCC: &[(u32, u32, u8)]", &items);
-
-    // Full canonical decompositions (recursively expanded), Hangul excluded.
-    fn expand(cp: u32, decomp: &BTreeMap<u32, Vec<u32>>, out: &mut Vec<u32>) {
-        if let Some(d) = decomp.get(&cp) {
-            for &c in d {
-                expand(c, decomp, out);
-            }
-        } else {
-            out.push(cp);
-        }
-    }
-    let mut decomp_data = String::new();
-    let mut items = Vec::new();
-    for &cp in decomp.keys() {
-        let mut full = Vec::new();
-        expand(cp, &decomp, &mut full);
-        let s: String = full.iter().map(|&c| char::from_u32(c).unwrap()).collect();
-        let offset = decomp_data.len();
-        decomp_data.push_str(&s);
-        assert!(s.len() < 256);
-        items.push(format!(
-            "(0x{cp:X}, 0x{:X})",
-            ((offset as u32) << 8) | s.len() as u32
-        ));
-    }
-    out.push_str(
-        "/// Full canonical decompositions: `(code point, offset << 8 | byte length)` into\n\
-         /// [`DECOMPOSITION_DATA`]. Hangul syllables are decomposed algorithmically.\n",
-    );
-    emit_slice(&mut out, "pub static DECOMPOSITIONS: &[(u32, u32)]", &items);
-    writeln!(
-        out,
-        "/// Concatenated decompositions.\npub static DECOMPOSITION_DATA: &str = \"{}\";\n",
-        escape(&decomp_data)
-    )
-    .unwrap();
-
-    // Primary composites: canonical pair decompositions not excluded from composition.
-    let mut pairs: Vec<(u32, u32, u32)> = decomp
-        .iter()
-        .filter(|(cp, d)| d.len() == 2 && !exclusions.contains(cp))
-        .map(|(&cp, d)| (d[0], d[1], cp))
-        .collect();
-    pairs.sort_unstable();
-    let items: Vec<String> = pairs
-        .iter()
-        .map(|&(a, b, c)| format!("(0x{a:X}, 0x{b:X}, 0x{c:X})"))
-        .collect();
-    out.push_str("/// Canonical composition pairs: `(first, second, composite)` sorted.\n");
-    emit_slice(
-        &mut out,
-        "pub static COMPOSITIONS: &[(u32, u32, u32)]",
-        &items,
-    );
 
     let items: Vec<String> = collapse(marks.iter().map(|&c| (c, 1u8)))
         .into_iter()

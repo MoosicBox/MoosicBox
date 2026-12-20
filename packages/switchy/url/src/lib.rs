@@ -1,4 +1,4 @@
-//! The WHATWG URL Standard, owned and dependency-free.
+//! The WHATWG URL Standard, owned, with no third-party dependencies.
 //!
 //! * [`Url`] parses (`new URL(input, base)`), serializes, and exposes every getter and
 //!   setter of the standard's `URL` interface with its exact semantics. A `Url` is one
