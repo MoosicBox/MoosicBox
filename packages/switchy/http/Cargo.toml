@@ -120,6 +120,11 @@ net-switchy = [
     "switchy_async/net",
     "switchy_rustls/native",
 ]
+# Simulated sockets from the switchy simulator (`switchy_tcp`'s simulator), for
+# deterministic tests of the async client and server. This selects the simulator backend
+# of `switchy_async` for the whole build, so build it in a cargo invocation of its own.
+# Ignored when `net-switchy` or `net-tokio` is enabled too.
+net-simulator = ["dep:switchy_tcp", "native", "switchy_tcp/simulator"]
 # Sockets from Tokio (`switchy_tcp`), for programs still on the Tokio backend. Ignored when
 # `net-switchy` is enabled too.
 net-tokio = [

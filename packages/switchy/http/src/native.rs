@@ -425,6 +425,15 @@ impl Drop for Probe {
     }
 }
 
+// The simulator's sockets are large; it is a test backend, so they stay unboxed.
+#[cfg_attr(
+    all(
+        feature = "net-simulator",
+        not(feature = "net-switchy"),
+        not(feature = "net-tokio")
+    ),
+    allow(clippy::large_enum_variant)
+)]
 enum Acquired {
     Idle(Transport, Slot),
     /// A place for a new connection; `true` if it probes for HTTP/2 (see `Probe`).
@@ -1324,6 +1333,15 @@ async fn tunnel(
 
 /// A connection, plain or TLS. It is a byte stream, so it can carry an upgraded protocol
 /// (see [`Response::upgrade`]).
+// The simulator's sockets are large; it is a test backend, so they stay unboxed.
+#[cfg_attr(
+    all(
+        feature = "net-simulator",
+        not(feature = "net-switchy"),
+        not(feature = "net-tokio")
+    ),
+    allow(clippy::large_enum_variant)
+)]
 pub enum Transport {
     /// Plain TCP.
     Plain(Tcp),
@@ -1399,6 +1417,15 @@ impl Drop for H2Stream {
 }
 
 #[derive(Debug)]
+// The simulator's sockets are large; it is a test backend, so they stay unboxed.
+#[cfg_attr(
+    all(
+        feature = "net-simulator",
+        not(feature = "net-switchy"),
+        not(feature = "net-tokio")
+    ),
+    allow(clippy::large_enum_variant)
+)]
 enum Body {
     H1 {
         decoder: BodyDecoder,

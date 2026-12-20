@@ -309,8 +309,14 @@ actix underneath. TLS is `rustls` with the operating system's trust store
 - `server`: `switchy_http::server`, an HTTP/1.1 server with WebSocket upgrades that
   refuses request-smuggling framings.
 - Sockets for `native` and `server`: `net-switchy` (`switchy_async::net`, switchy's own
-  runtime) or `net-tokio` (`switchy_tcp` on Tokio, for programs not yet on the native
-  backend). One of them is required.
+  runtime), `net-tokio` (`switchy_tcp` on Tokio, for programs not yet on the native
+  backend) or `net-simulator` (`switchy_tcp`'s simulated TCP under the switchy
+  simulator, for deterministic tests; it selects the simulator backend for the whole
+  build, so build it in its own cargo invocation). One of them is required.
+  `tests/native_h2_simulated.rs` runs the HTTP/2 client (prior knowledge, multiplexed
+  requests, a request body past the flow-control window) on it:
+  `cargo test -p switchy_http --no-default-features --features net-simulator,http2
+  --test native_h2_simulated`.
 
 ### `simulator` Feature
 
