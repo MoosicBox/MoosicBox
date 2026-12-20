@@ -20665,6 +20665,9 @@ dependencies = [
 [[package]]
 name = "switchy_http_wire"
 version = "0.6.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "switchy_log"

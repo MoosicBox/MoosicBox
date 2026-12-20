@@ -26,6 +26,27 @@ streams, or the simulator.
 - **WebSocket** (RFC 6455): handshake keys and validation, frame encoding and
   decoding, masking, fragmentation, control frames, close codes, message size
   limits.
+- **HTTP/2** (RFC 9113, feature `http2`): a frame codec for every frame type,
+  the connection preface, `SETTINGS` negotiation, the stream state machine,
+  connection and stream flow control (with `WINDOW_UPDATE` granting as data is
+  released), `HEADERS` / `CONTINUATION` assembly and splitting, `PING`,
+  `GOAWAY` and `RST_STREAM`, and field validation (RFC 9113 section 8). Priority
+  signals are parsed and ignored; server push is disabled. `h2::Connection` is
+  the state machine for either role: bytes in, events out, bytes to write out.
+- **HPACK** (RFC 7541): integers, the static and dynamic tables, size updates,
+  the canonical Huffman code, an encoder (indexing policy, never-indexed
+  sensitive fields, Huffman when shorter) and a strictly validating decoder.
+
+## Conformance
+
+- RFC 7541 Appendix C examples (C.1-C.6): all pass (unit tests in `h2::hpack`).
+- [hpack-test-case](https://github.com/http2jp/hpack-test-case) stories 00-19
+  from five encoders (925 header blocks) decode exactly; the raw stories round
+  trip through our encoder at table sizes 0, 256 and 4096
+  (`tests/h2.rs`, data in `tests/data/hpack-test-case`).
+- RFC 9113 connection rules (preface, first frame, settings validation, stream
+  identifier rules, header block interleaving, flow-control errors, malformed
+  messages, frames after reset) are covered by `tests/h2.rs`.
 
 ## Installation
 

@@ -11,11 +11,15 @@
 //! * [`Url`] parses absolute URLs and resolves references (RFC 3986).
 //! * [`redirect`] decides whether and how to follow a redirect (RFC 9110 section 15.4).
 //! * [`ws`] is the WebSocket protocol (RFC 6455).
+//! * `h2` (feature `http2`) is HTTP/2 (RFC 9113) with HPACK (RFC 7541): frames, the
+//!   connection and stream state machine, flow control and header compression.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
 mod body;
+#[cfg(feature = "http2")]
+pub mod h2;
 mod head;
 pub mod redirect;
 mod sha1;

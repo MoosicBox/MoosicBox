@@ -18,7 +18,13 @@ group = "switchy"
 
 [dependencies]
 
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+
 [features]
 default = []
 
 fail-on-warnings = []
+
+# HTTP/2 framing, HPACK and the connection state machine (`switchy_http_wire::h2`).
+http2 = []
