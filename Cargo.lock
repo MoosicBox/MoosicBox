@@ -20663,6 +20663,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_http_cache"
+version = "0.6.0"
+dependencies = [
+ "switchy_http_wire",
+]
+
+[[package]]
 name = "switchy_http_cookie"
 version = "0.6.0"
 dependencies = [

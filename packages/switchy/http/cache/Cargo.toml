@@ -1,0 +1,25 @@
+[package]
+authors     = { workspace = true }
+categories  = ["caching", "network-programming", "web-programming"]
+description = "Switchy RFC 9111 HTTP cache: sans-IO storing, freshness, validation and Vary, with a storage trait"
+edition     = { workspace = true }
+keywords    = ["cache", "http", "rfc9111"]
+license     = { workspace = true }
+name        = "switchy_http_cache"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_http_wire = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["switchy_http_wire/fail-on-warnings"]
