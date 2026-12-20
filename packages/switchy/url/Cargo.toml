@@ -1,14 +1,19 @@
 [package]
-authors     = { workspace = true }
-categories  = ["encoding", "network-programming", "parser-implementations", "web-programming"]
+authors = { workspace = true }
+categories = [
+    "encoding",
+    "network-programming",
+    "parser-implementations",
+    "web-programming",
+]
 description = "Switchy WHATWG URL Standard: URL parsing, serialization, setters, IDNA and URLSearchParams"
-edition     = { workspace = true }
-keywords    = ["idna", "url", "whatwg"]
-license     = { workspace = true }
-name        = "switchy_url"
-readme      = "README.md"
-repository  = { workspace = true }
-version     = "0.6.0"
+edition = { workspace = true }
+keywords = ["idna", "url", "whatwg"]
+license = { workspace = true }
+name = "switchy_url"
+readme = "README.md"
+repository = { workspace = true }
+version = "0.6.0"
 
 [package.metadata]
 examples = false
