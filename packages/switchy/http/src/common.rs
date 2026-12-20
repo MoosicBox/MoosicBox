@@ -34,6 +34,9 @@ pub enum Error {
     /// The HTTP/2 connection or stream failed (a reset, `GOAWAY`, or protocol error).
     #[error("HTTP/2: {0}")]
     Http2(String),
+    /// The response body could not be content-decoded (`gzip`, `deflate`).
+    #[error("content decoding: {0}")]
+    ContentDecoding(String),
     /// The response status is a client or server error ([`Response::error_for_status`]).
     #[error("HTTP status {0}")]
     Status(u16),

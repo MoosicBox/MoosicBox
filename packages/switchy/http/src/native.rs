@@ -55,6 +55,8 @@ use crate::common::{Proxies, proxy_authorization};
 
 const READ_CHUNK: usize = 16 * 1024;
 const MAX_DRAIN: u64 = 64 * 1024;
+/// Whether this build can decode content codings.
+const DECODING: bool = cfg!(any(feature = "gzip", feature = "deflate"));
 
 type Tcp = crate::net::TcpStream;
 
@@ -81,6 +83,15 @@ impl Default for PoolConfig {
     }
 }
 
+/// When HTTP/2 is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Http2Options {
+    /// Offer `h2` through ALPN on TLS connections.
+    alpn: bool,
+    /// Speak HTTP/2 directly on cleartext connections.
+    prior_knowledge: bool,
+}
+
 /// Configures a [`Client`].
 #[derive(Debug, Clone)]
 pub struct ClientBuilder {
@@ -93,8 +104,8 @@ pub struct ClientBuilder {
     limits: Limits,
     tls: Option<Arc<rustls::ClientConfig>>,
     pool: PoolConfig,
-    http2: bool,
-    http2_prior_knowledge: bool,
+    http2: Http2Options,
+    decompress: bool,
 }
 
 impl Default for ClientBuilder {
@@ -109,8 +120,11 @@ impl Default for ClientBuilder {
             limits: Limits::DEFAULT,
             tls: None,
             pool: PoolConfig::default(),
-            http2: cfg!(feature = "http2"),
-            http2_prior_knowledge: false,
+            http2: Http2Options {
+                alpn: cfg!(feature = "http2"),
+                prior_knowledge: false,
+            },
+            decompress: true,
         }
     }
 }
@@ -202,7 +216,7 @@ impl ClientBuilder {
     /// feature; without it this does nothing).
     #[must_use]
     pub const fn http2(mut self, enabled: bool) -> Self {
-        self.http2 = enabled;
+        self.http2.alpn = enabled;
         self
     }
 
@@ -210,7 +224,16 @@ impl ClientBuilder {
     /// knowledge, RFC 9113 section 3.3). Needs the `http2` feature.
     #[must_use]
     pub const fn http2_prior_knowledge(mut self, enabled: bool) -> Self {
-        self.http2_prior_knowledge = enabled;
+        self.http2.prior_knowledge = enabled;
+        self
+    }
+
+    /// Decode `gzip` and `deflate` response bodies (features `gzip` and `deflate`),
+    /// offering them in `Accept-Encoding` unless the request sets `Accept-Encoding` or
+    /// `Range` itself. On by default; without the features this does nothing.
+    #[must_use]
+    pub const fn decompress(mut self, enabled: bool) -> Self {
+        self.decompress = enabled;
         self
     }
 
@@ -239,9 +262,12 @@ impl ClientBuilder {
                 limits: self.limits,
                 tls_h1: Arc::new(h1),
                 tls_h2: Arc::new(h2),
-                http2: self.http2 && cfg!(feature = "http2"),
-                http2_prior_knowledge: self.http2_prior_knowledge && cfg!(feature = "http2"),
+                http2: Http2Options {
+                    alpn: self.http2.alpn && cfg!(feature = "http2"),
+                    prior_knowledge: self.http2.prior_knowledge && cfg!(feature = "http2"),
+                },
                 pool_config: self.pool,
+                decompress: self.decompress && DECODING,
                 pool: Mutex::new(Pool::default()),
             }),
         })
@@ -349,9 +375,9 @@ struct Inner {
     limits: Limits,
     tls_h1: Arc<rustls::ClientConfig>,
     tls_h2: Arc<rustls::ClientConfig>,
-    http2: bool,
-    http2_prior_knowledge: bool,
+    http2: Http2Options,
     pool_config: PoolConfig,
+    decompress: bool,
     pool: Mutex<Pool>,
 }
 
@@ -519,6 +545,14 @@ impl RequestBuilder {
         let mut method = self.method;
         let mut headers = self.headers;
         let mut body = Some(self.body);
+        let decode =
+            inner.decompress && !headers.contains("accept-encoding") && !headers.contains("range");
+        #[cfg(any(feature = "gzip", feature = "deflate"))]
+        if decode {
+            headers
+                .append("Accept-Encoding", crate::decoding::ACCEPT_ENCODING)
+                .map_err(Error::Protocol)?;
+        }
         let mut followed = 0;
         loop {
             let response = within(
@@ -538,9 +572,9 @@ impl RequestBuilder {
                 inner.https_only,
             ) {
                 Ok(Some(hop)) => hop,
-                Ok(None) => return Ok(response),
+                Ok(None) => return Ok(response.decoded(decode)),
                 Err(redirect::Refusal::TooManyRedirects) if inner.redirect_limit == 0 => {
-                    return Ok(response);
+                    return Ok(response.decoded(decode));
                 }
                 Err(refusal) => return Err(Error::Redirect(refusal)),
             };
@@ -614,8 +648,8 @@ impl Client {
         // HTTP/2 is possible over TLS (ALPN) or with prior knowledge, never through a
         // forwarding proxy.
         let h2_possible = !forward
-            && ((inner.http2 && url.scheme().is_secure())
-                || (inner.http2_prior_knowledge && !url.scheme().is_secure()));
+            && ((inner.http2.alpn && url.scheme().is_secure())
+                || (inner.http2.prior_knowledge && !url.scheme().is_secure()));
 
         #[cfg(feature = "http2")]
         let mut refusals = 0;
@@ -815,6 +849,8 @@ impl Client {
             },
             deadline,
             client: self.clone(),
+            #[cfg(any(feature = "gzip", feature = "deflate"))]
+            decoding: None,
         })
     }
 
@@ -978,6 +1014,8 @@ impl Client {
                         },
                         deadline,
                         client: self.clone(),
+                        #[cfg(any(feature = "gzip", feature = "deflate"))]
+                        decoding: None,
                     };
                     response.release_if_done();
                     return Ok(response);
@@ -1222,6 +1260,21 @@ pub struct Response {
     body: Body,
     deadline: Option<Instant>,
     client: Client,
+    #[cfg(any(feature = "gzip", feature = "deflate"))]
+    decoding: Option<Decoding>,
+}
+
+/// A response body being content-decoded.
+#[cfg(any(feature = "gzip", feature = "deflate"))]
+#[derive(Debug)]
+struct Decoding {
+    decoder: crate::decoding::ContentDecoder,
+    /// Encoded bytes not yet decoded.
+    raw: Vec<u8>,
+    /// The encoded body has ended.
+    raw_done: bool,
+    /// Any encoded bytes arrived (an empty body is not a truncated stream).
+    received: bool,
 }
 
 impl Response {
@@ -1286,7 +1339,58 @@ impl Response {
     ///
     /// * [`Error::Timeout`] past the request's deadline, or any read or protocol error
     pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        within(self.deadline, self.next_chunk()).await?
+        within(self.deadline, self.next_decoded()).await?
+    }
+
+    /// Start decoding the body if `decode` and its `Content-Encoding` is supported.
+    fn decoded(mut self, decode: bool) -> Self {
+        #[cfg(any(feature = "gzip", feature = "deflate"))]
+        if decode {
+            self.decoding = crate::decoding::ContentDecoder::for_headers(&mut self.head.headers)
+                .map(|decoder| Decoding {
+                    decoder,
+                    raw: Vec::new(),
+                    raw_done: false,
+                    received: false,
+                });
+        }
+        #[cfg(not(any(feature = "gzip", feature = "deflate")))]
+        let _ = decode;
+        self
+    }
+
+    /// The next piece of the (decoded) body.
+    async fn next_decoded(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        #[cfg(any(feature = "gzip", feature = "deflate"))]
+        if let Some(mut decoding) = self.decoding.take() {
+            loop {
+                if !decoding.raw.is_empty() {
+                    let out = decoding
+                        .decoder
+                        .push(&mut decoding.raw)
+                        .map_err(Error::ContentDecoding)?;
+                    if !out.is_empty() {
+                        self.decoding = Some(decoding);
+                        return Ok(Some(out));
+                    }
+                }
+                if decoding.raw_done {
+                    if !decoding.received {
+                        return Ok(None);
+                    }
+                    let out = decoding.decoder.finish().map_err(Error::ContentDecoding)?;
+                    return Ok((!out.is_empty()).then_some(out));
+                }
+                match self.next_chunk().await? {
+                    Some(chunk) => {
+                        decoding.received = true;
+                        decoding.raw.extend_from_slice(&chunk);
+                    }
+                    None => decoding.raw_done = true,
+                }
+            }
+        }
+        self.next_chunk().await
     }
 
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {

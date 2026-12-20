@@ -17,6 +17,7 @@ examples = true
 group = "switchy"
 
 [dependencies]
+switchy_deflate     = { workspace = true, optional = true }
 switchy_http_models = { workspace = true }
 switchy_http_wire   = { workspace = true, optional = true }
 
@@ -45,6 +46,7 @@ strum       = { workspace = true, features = ["derive", "std"] }
 thiserror   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+flate2 = { workspace = true }
 futures-util = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
@@ -61,6 +63,7 @@ default = ["json", "reqwest", "simulator", "stream"]
 
 fail-on-warnings = [
     "switchy_async?/fail-on-warnings",
+    "switchy_deflate?/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
     "switchy_http_wire?/fail-on-warnings",
     "switchy_rustls?/fail-on-warnings",
@@ -110,10 +113,11 @@ simulator = []
 json   = ["dep:serde_json", "reqwest?/form", "reqwest?/json", "serde"]
 stream = ["dep:futures-core", "reqwest?/stream"]
 
-# Compression (decompression) features
+# Compression (decompression) features: reqwest's, and owned decoders for `native`
+# (`switchy_deflate` for gzip and deflate).
 brotli  = ["reqwest?/brotli"]
-deflate = ["reqwest?/deflate"]
-gzip    = ["reqwest?/gzip"]
+deflate = ["dep:switchy_deflate", "reqwest?/deflate"]
+gzip    = ["dep:switchy_deflate", "reqwest?/gzip"]
 zstd    = ["reqwest?/zstd"]
 
 serde = ["dep:serde", "switchy_http_models/serde"]

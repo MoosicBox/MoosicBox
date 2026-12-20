@@ -20577,6 +20577,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_deflate"
+version = "0.6.0"
+dependencies = [
+ "flate2",
+]
+
+[[package]]
 name = "switchy_digest"
 version = "0.6.0"
 
@@ -20632,6 +20639,7 @@ version = "0.6.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "flate2",
  "futures-core",
  "futures-util",
  "paste",
@@ -20642,6 +20650,7 @@ dependencies = [
  "serde_json",
  "strum 0.28.0",
  "switchy_async",
+ "switchy_deflate",
  "switchy_http_models",
  "switchy_http_wire",
  "switchy_rustls",

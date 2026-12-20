@@ -1,0 +1,27 @@
+[package]
+authors     = { workspace = true }
+categories  = ["compression", "encoding"]
+description = "Switchy owned streaming DEFLATE, zlib and gzip decompression with output limits"
+edition     = { workspace = true }
+keywords    = ["decompression", "deflate", "gzip", "inflate", "zlib"]
+license     = { workspace = true }
+name        = "switchy_deflate"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[dev-dependencies]
+flate2 = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = []

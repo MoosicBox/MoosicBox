@@ -81,6 +81,8 @@ pub use switchy_http_models as models;
 pub mod blocking;
 #[cfg(any(feature = "blocking", feature = "native"))]
 mod common;
+#[cfg(all(feature = "native", any(feature = "gzip", feature = "deflate")))]
+mod decoding;
 #[cfg(all(feature = "native", feature = "http2"))]
 mod h2_client;
 #[cfg(feature = "native")]

@@ -321,7 +321,10 @@ Enables streaming response support for handling large responses.
 
 ### Compression Features
 
-Enable automatic decompression of HTTP responses (requires `reqwest` feature):
+Enable automatic decompression of HTTP responses: through reqwest with the `reqwest`
+feature, and with owned decoders for `native` (`switchy_deflate` for `gzip` and
+`deflate`; `Accept-Encoding` is offered unless the request sets its own, and
+`ClientBuilder::decompress(false)` turns it off):
 
 - `brotli` - Brotli decompression
 - `deflate` - Deflate decompression
