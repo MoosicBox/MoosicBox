@@ -20984,6 +20984,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_unicode_normalization"
+version = "0.6.0"
+dependencies = [
+ "switchy_deflate",
+]
+
+[[package]]
 name = "switchy_upnp"
 version = "0.6.0"
 dependencies = [

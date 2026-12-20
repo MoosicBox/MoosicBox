@@ -1,0 +1,28 @@
+[package]
+authors     = { workspace = true }
+categories  = ["internationalization", "text-processing"]
+description = "Switchy owned Unicode normalization (NFC, NFD, NFKC, NFKD), NFKC_Casefold and case folding"
+edition     = { workspace = true }
+keywords    = ["casefold", "nfc", "nfkc", "normalization", "unicode"]
+license     = { workspace = true }
+name        = "switchy_unicode_normalization"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+
+[dev-dependencies]
+# The vendored Unicode test files are gzip-compressed.
+switchy_deflate = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = []

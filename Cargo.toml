@@ -191,6 +191,7 @@ default-members = [
     "packages/switchy/telemetry",
     "packages/switchy/thread",
     "packages/switchy/time",
+    "packages/switchy/unicode_normalization",
     "packages/switchy/upnp",
     "packages/switchy/url",
     "packages/switchy/uuid",
@@ -420,6 +421,7 @@ members = [
     "packages/switchy/telemetry",
     "packages/switchy/thread",
     "packages/switchy/time",
+    "packages/switchy/unicode_normalization",
     "packages/switchy/upnp",
     "packages/switchy/url",
     "packages/switchy/uuid",
@@ -595,43 +597,44 @@ switchy_web_server_cors            = { version = "0.6.0", default-features = fal
 switchy_web_server_simulator       = { version = "0.6.0", default-features = false, path = "packages/switchy/web_server/simulator" }
 
 # Internal Switchy
-ed25519-dalek               = { version = "3.0.0", default-features = false }
-switchy                     = { version = "0.6.0", default-features = false, path = "packages/switchy" }
-switchy_async               = { version = "0.6.0", default-features = false, path = "packages/switchy/async" }
-switchy_async_macros        = { version = "0.6.0", default-features = false, path = "packages/switchy/async/macros" }
-switchy_brotli              = { version = "0.6.0", default-features = false, path = "packages/switchy/brotli" }
-switchy_connect             = { version = "0.6.0", default-features = false, path = "packages/switchy/connect" }
-switchy_database            = { version = "0.6.0", default-features = false, path = "packages/switchy/database" }
-switchy_database_connection = { version = "0.6.0", default-features = false, path = "packages/switchy/database_connection" }
-switchy_deflate             = { version = "0.6.0", default-features = false, path = "packages/switchy/deflate" }
-switchy_digest              = { version = "0.6.0", default-features = false, path = "packages/switchy/digest" }
-switchy_env                 = { version = "0.6.0", default-features = false, path = "packages/switchy/env" }
-switchy_error_derive        = { version = "0.6.0", default-features = false, path = "packages/switchy/error_derive" }
-switchy_fs                  = { version = "0.6.0", default-features = false, path = "packages/switchy/fs" }
-switchy_http                = { version = "0.6.0", default-features = false, path = "packages/switchy/http" }
-switchy_http_cache          = { version = "0.6.0", default-features = false, path = "packages/switchy/http/cache" }
-switchy_http_cookie         = { version = "0.6.0", default-features = false, path = "packages/switchy/http/cookie" }
-switchy_http_models         = { version = "0.6.0", default-features = false, path = "packages/switchy/http/models" }
-switchy_http_wire           = { version = "0.6.0", default-features = false, path = "packages/switchy/http/wire" }
-switchy_log                 = { version = "0.6.0", default-features = false, path = "packages/switchy/log" }
-switchy_macro_toolkit       = { version = "0.6.0", default-features = false, path = "packages/switchy/macro_toolkit" }
-switchy_mdns                = { version = "0.6.0", default-features = false, path = "packages/switchy/mdns" }
-switchy_network             = { version = "0.6.0", default-features = false, path = "packages/switchy/network" }
-switchy_p2p                 = { version = "0.6.0", default-features = false, path = "packages/switchy/p2p" }
-switchy_random              = { version = "0.6.0", default-features = false, path = "packages/switchy/random" }
-switchy_regex               = { version = "0.6.0", default-features = false, path = "packages/switchy/regex" }
-switchy_rustls              = { version = "0.6.0", default-features = false, path = "packages/switchy/rustls" }
-switchy_schema              = { version = "0.6.0", default-features = false, path = "packages/switchy/schema" }
-switchy_schema_test_utils   = { version = "0.6.0", default-features = false, path = "packages/switchy/schema/test_utils" }
-switchy_simulation          = { version = "0.6.0", default-features = false, path = "packages/switchy/simulation" }
-switchy_tcp                 = { version = "0.6.0", default-features = false, path = "packages/switchy/tcp" }
-switchy_telemetry           = { version = "0.6.0", default-features = false, path = "packages/switchy/telemetry" }
-switchy_thread              = { version = "0.6.0", default-features = false, path = "packages/switchy/thread" }
-switchy_time                = { version = "0.6.0", default-features = false, path = "packages/switchy/time" }
-switchy_upnp                = { version = "0.6.0", default-features = false, path = "packages/switchy/upnp" }
-switchy_url                 = { version = "0.6.0", default-features = false, path = "packages/switchy/url" }
-switchy_uuid                = { version = "0.6.0", default-features = false, path = "packages/switchy/uuid" }
-switchy_zstd                = { version = "0.6.0", default-features = false, path = "packages/switchy/zstd" }
+ed25519-dalek                 = { version = "3.0.0", default-features = false }
+switchy                       = { version = "0.6.0", default-features = false, path = "packages/switchy" }
+switchy_async                 = { version = "0.6.0", default-features = false, path = "packages/switchy/async" }
+switchy_async_macros          = { version = "0.6.0", default-features = false, path = "packages/switchy/async/macros" }
+switchy_brotli                = { version = "0.6.0", default-features = false, path = "packages/switchy/brotli" }
+switchy_connect               = { version = "0.6.0", default-features = false, path = "packages/switchy/connect" }
+switchy_database              = { version = "0.6.0", default-features = false, path = "packages/switchy/database" }
+switchy_database_connection   = { version = "0.6.0", default-features = false, path = "packages/switchy/database_connection" }
+switchy_deflate               = { version = "0.6.0", default-features = false, path = "packages/switchy/deflate" }
+switchy_digest                = { version = "0.6.0", default-features = false, path = "packages/switchy/digest" }
+switchy_env                   = { version = "0.6.0", default-features = false, path = "packages/switchy/env" }
+switchy_error_derive          = { version = "0.6.0", default-features = false, path = "packages/switchy/error_derive" }
+switchy_fs                    = { version = "0.6.0", default-features = false, path = "packages/switchy/fs" }
+switchy_http                  = { version = "0.6.0", default-features = false, path = "packages/switchy/http" }
+switchy_http_cache            = { version = "0.6.0", default-features = false, path = "packages/switchy/http/cache" }
+switchy_http_cookie           = { version = "0.6.0", default-features = false, path = "packages/switchy/http/cookie" }
+switchy_http_models           = { version = "0.6.0", default-features = false, path = "packages/switchy/http/models" }
+switchy_http_wire             = { version = "0.6.0", default-features = false, path = "packages/switchy/http/wire" }
+switchy_log                   = { version = "0.6.0", default-features = false, path = "packages/switchy/log" }
+switchy_macro_toolkit         = { version = "0.6.0", default-features = false, path = "packages/switchy/macro_toolkit" }
+switchy_mdns                  = { version = "0.6.0", default-features = false, path = "packages/switchy/mdns" }
+switchy_network               = { version = "0.6.0", default-features = false, path = "packages/switchy/network" }
+switchy_p2p                   = { version = "0.6.0", default-features = false, path = "packages/switchy/p2p" }
+switchy_random                = { version = "0.6.0", default-features = false, path = "packages/switchy/random" }
+switchy_regex                 = { version = "0.6.0", default-features = false, path = "packages/switchy/regex" }
+switchy_rustls                = { version = "0.6.0", default-features = false, path = "packages/switchy/rustls" }
+switchy_schema                = { version = "0.6.0", default-features = false, path = "packages/switchy/schema" }
+switchy_schema_test_utils     = { version = "0.6.0", default-features = false, path = "packages/switchy/schema/test_utils" }
+switchy_simulation            = { version = "0.6.0", default-features = false, path = "packages/switchy/simulation" }
+switchy_tcp                   = { version = "0.6.0", default-features = false, path = "packages/switchy/tcp" }
+switchy_telemetry             = { version = "0.6.0", default-features = false, path = "packages/switchy/telemetry" }
+switchy_thread                = { version = "0.6.0", default-features = false, path = "packages/switchy/thread" }
+switchy_time                  = { version = "0.6.0", default-features = false, path = "packages/switchy/time" }
+switchy_unicode_normalization = { version = "0.6.0", default-features = false, path = "packages/switchy/unicode_normalization" }
+switchy_upnp                  = { version = "0.6.0", default-features = false, path = "packages/switchy/upnp" }
+switchy_url                   = { version = "0.6.0", default-features = false, path = "packages/switchy/url" }
+switchy_uuid                  = { version = "0.6.0", default-features = false, path = "packages/switchy/uuid" }
+switchy_zstd                  = { version = "0.6.0", default-features = false, path = "packages/switchy/zstd" }
 
 # Internal HyperChad
 hyperchad                          = { version = "0.6.0", default-features = false, path = "packages/hyperchad" }
