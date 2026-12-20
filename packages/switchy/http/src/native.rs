@@ -1,10 +1,16 @@
-//! Async HTTP/1.1 client over [`crate::net`] sockets and rustls (`switchy_rustls`).
+//! Async HTTP/1.1 and HTTP/2 client over [`crate::net`] sockets and rustls
+//! (`switchy_rustls`).
 //!
-//! The protocol is [`switchy_http_wire`]; this module supplies the async transport. Policy
+//! The protocols are [`switchy_http_wire`]; this module supplies the async transport. Policy
 //! is explicit and the same as [`crate::blocking`]: a per-request deadline covering
 //! connect, request and the whole body; a connect timeout; a redirect limit; `https_only`;
-//! proxies from the environment; the operating system's trust store. Idle keep-alive
-//! connections are reused per origin.
+//! proxies from the environment; the operating system's trust store.
+//!
+//! Connections are pooled per origin. HTTP/1.1 connections are kept alive and reused,
+//! with an idle timeout, a cap on idle connections per host and a cap on connections per
+//! host (requests beyond it wait for a connection to free up). With the `http2` feature,
+//! TLS connections offer `h2` through ALPN; an HTTP/2 connection carries every request
+//! to its origin concurrently, multiplexed on one connection.
 //!
 //! ```rust,no_run
 //! # async fn demo() -> Result<(), switchy_http::native::Error> {
@@ -25,10 +31,12 @@
 //! ```
 
 use std::{
+    collections::BTreeMap,
+    future::poll_fn,
     io,
     pin::Pin,
-    sync::{Arc, Mutex},
-    task::{Context, Poll},
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -46,10 +54,32 @@ pub use crate::common::{Error, platform_tls};
 use crate::common::{Proxies, proxy_authorization};
 
 const READ_CHUNK: usize = 16 * 1024;
-const MAX_IDLE: usize = 8;
 const MAX_DRAIN: u64 = 64 * 1024;
 
 type Tcp = crate::net::TcpStream;
+
+/// Connection pool limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolConfig {
+    /// Idle HTTP/1.1 connections kept per host.
+    pub max_idle_per_host: usize,
+    /// How long an idle connection (HTTP/1.1, or HTTP/2 with no streams) is kept.
+    pub idle_timeout: Option<Duration>,
+    /// Connections open at once per host (in use, idle or HTTP/2). Requests beyond it
+    /// wait for one to be released.
+    pub max_connections_per_host: usize,
+}
+
+impl Default for PoolConfig {
+    /// Browser-like limits: 6 connections per host, 6 kept idle, 90 seconds idle.
+    fn default() -> Self {
+        Self {
+            max_idle_per_host: 6,
+            idle_timeout: Some(Duration::from_secs(90)),
+            max_connections_per_host: 6,
+        }
+    }
+}
 
 /// Configures a [`Client`].
 #[derive(Debug, Clone)]
@@ -62,6 +92,9 @@ pub struct ClientBuilder {
     proxies: Option<Proxies>,
     limits: Limits,
     tls: Option<Arc<rustls::ClientConfig>>,
+    pool: PoolConfig,
+    http2: bool,
+    http2_prior_knowledge: bool,
 }
 
 impl Default for ClientBuilder {
@@ -75,6 +108,9 @@ impl Default for ClientBuilder {
             proxies: None,
             limits: Limits::DEFAULT,
             tls: None,
+            pool: PoolConfig::default(),
+            http2: cfg!(feature = "http2"),
+            http2_prior_knowledge: false,
         }
     }
 }
@@ -147,10 +183,34 @@ impl ClientBuilder {
         self
     }
 
-    /// Use this TLS configuration instead of the platform verifier.
+    /// Use this TLS configuration instead of the platform verifier. Its ALPN protocols
+    /// are replaced by the client's.
     #[must_use]
     pub fn tls_config(mut self, config: Arc<rustls::ClientConfig>) -> Self {
         self.tls = Some(config);
+        self
+    }
+
+    /// Connection pool limits.
+    #[must_use]
+    pub const fn pool(mut self, pool: PoolConfig) -> Self {
+        self.pool = pool;
+        self
+    }
+
+    /// Offer HTTP/2 through ALPN on TLS connections (on by default with the `http2`
+    /// feature; without it this does nothing).
+    #[must_use]
+    pub const fn http2(mut self, enabled: bool) -> Self {
+        self.http2 = enabled;
+        self
+    }
+
+    /// Speak HTTP/2 without negotiation on cleartext `http` connections (h2c with prior
+    /// knowledge, RFC 9113 section 3.3). Needs the `http2` feature.
+    #[must_use]
+    pub const fn http2_prior_knowledge(mut self, enabled: bool) -> Self {
+        self.http2_prior_knowledge = enabled;
         self
     }
 
@@ -160,14 +220,14 @@ impl ClientBuilder {
     ///
     /// * [`Error::Tls`] if the platform certificate verifier cannot be set up
     pub fn build(self) -> Result<Client, Error> {
-        let tls = match self.tls {
-            Some(config) => {
-                let mut config = (*config).clone();
-                config.alpn_protocols = vec![b"http/1.1".to_vec()];
-                Arc::new(config)
-            }
-            None => Arc::new(platform_tls()?),
+        let base = match self.tls {
+            Some(config) => (*config).clone(),
+            None => platform_tls()?,
         };
+        let mut h1 = base.clone();
+        h1.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut h2 = base;
+        h2.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Ok(Client {
             inner: Arc::new(Inner {
                 timeout: self.timeout,
@@ -177,11 +237,105 @@ impl ClientBuilder {
                 user_agent: self.user_agent,
                 proxies: self.proxies.unwrap_or_else(Proxies::from_env),
                 limits: self.limits,
-                tls,
-                idle: Mutex::new(Vec::new()),
+                tls_h1: Arc::new(h1),
+                tls_h2: Arc::new(h2),
+                http2: self.http2 && cfg!(feature = "http2"),
+                http2_prior_knowledge: self.http2_prior_knowledge && cfg!(feature = "http2"),
+                pool_config: self.pool,
+                pool: Mutex::new(Pool::default()),
             }),
         })
     }
+}
+
+// ---- the pool ----
+
+type IdleEntry = (Transport, Slot, Instant);
+
+#[derive(Default)]
+struct Host {
+    idle: Vec<IdleEntry>,
+    open: usize,
+    waiters: Vec<Waker>,
+    #[cfg(feature = "http2")]
+    h2: Option<crate::h2_client::H2Connection>,
+    /// A connection that may negotiate HTTP/2 is being set up: other requests wait for
+    /// it rather than open their own.
+    probing: bool,
+    /// ALPN chose HTTP/1.1 here before, so requests do not wait for a probe.
+    h1_only: bool,
+}
+
+#[derive(Default)]
+struct Pool {
+    hosts: BTreeMap<String, Host>,
+}
+
+impl std::fmt::Debug for Pool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map()
+            .entries(
+                self.hosts
+                    .iter()
+                    .map(|(key, host)| (key, (host.open, host.idle.len()))),
+            )
+            .finish()
+    }
+}
+
+/// One counted connection to a host. Dropping it frees the place for another.
+struct Slot {
+    inner: Weak<Inner>,
+    key: String,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            let mut pool = inner.lock_pool();
+            if let Some(host) = pool.hosts.get_mut(&self.key) {
+                host.open = host.open.saturating_sub(1);
+                for waker in host.waiters.drain(..) {
+                    waker.wake();
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Slot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Slot").field(&self.key).finish()
+    }
+}
+
+/// Clears a host's `probing` flag and wakes the requests waiting on it, however the
+/// probing connection attempt ends.
+struct Probe {
+    inner: Weak<Inner>,
+    key: String,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.upgrade() {
+            let mut pool = inner.lock_pool();
+            if let Some(host) = pool.hosts.get_mut(&self.key) {
+                host.probing = false;
+                for waker in host.waiters.drain(..) {
+                    waker.wake();
+                }
+            }
+        }
+    }
+}
+
+enum Acquired {
+    Idle(Transport, Slot),
+    /// A place for a new connection; `true` if it probes for HTTP/2 (see `Probe`).
+    New(Slot, bool),
+    #[cfg(feature = "http2")]
+    H2(crate::h2_client::H2Connection),
 }
 
 #[derive(Debug)]
@@ -193,11 +347,23 @@ struct Inner {
     user_agent: Option<String>,
     proxies: Proxies,
     limits: Limits,
-    tls: Arc<rustls::ClientConfig>,
-    idle: Mutex<Vec<(String, Transport)>>,
+    tls_h1: Arc<rustls::ClientConfig>,
+    tls_h2: Arc<rustls::ClientConfig>,
+    http2: bool,
+    http2_prior_knowledge: bool,
+    pool_config: PoolConfig,
+    pool: Mutex<Pool>,
 }
 
-/// An async HTTP/1.1 client. Cloning shares configuration and idle connections.
+impl Inner {
+    fn lock_pool(&self) -> MutexGuard<'_, Pool> {
+        self.pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// An async HTTP client. Cloning shares configuration and pooled connections.
 #[derive(Debug, Clone)]
 pub struct Client {
     inner: Arc<Inner>,
@@ -253,6 +419,19 @@ impl Client {
             timeout: self.inner.timeout,
             error: None,
         }
+    }
+
+    /// How many connections to `origin` (such as `http://127.0.0.1:8080`, scheme and
+    /// authority as the URL spells them) are open: in use, idle, or HTTP/2.
+    #[must_use]
+    pub fn open_connections(&self, origin: &str) -> usize {
+        self.inner
+            .lock_pool()
+            .hosts
+            .iter()
+            .filter(|(key, _)| key.split('|').next() == Some(origin))
+            .map(|(_, host)| host.open)
+            .sum()
     }
 }
 
@@ -387,6 +566,25 @@ async fn within<T>(deadline: Option<Instant>, future: impl Future<Output = T>) -
     }
 }
 
+/// Whether a request may be retried on a fresh connection after a reused one failed
+/// before any response.
+fn idempotent(method: &str) -> bool {
+    matches!(
+        method,
+        "GET" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE"
+    )
+}
+
+/// One request, ready for either protocol.
+struct Exchange<'a> {
+    method: &'a str,
+    url: &'a Url,
+    headers: &'a Headers,
+    body: &'a [u8],
+    #[cfg(feature = "http2")]
+    deadline: Option<Instant>,
+}
+
 impl Client {
     async fn exchange(
         &self,
@@ -399,6 +597,111 @@ impl Client {
         let inner = &self.inner;
         let proxy = inner.proxies.for_url(url).cloned();
         let forward = proxy.is_some() && url.scheme() == Scheme::Http;
+        let request = Exchange {
+            method,
+            url,
+            headers,
+            body: body.unwrap_or_default(),
+            #[cfg(feature = "http2")]
+            deadline,
+        };
+        let key = format!(
+            "{}://{}|{}",
+            url.scheme().as_str(),
+            url.authority(),
+            proxy.as_ref().map_or_default(Url::authority)
+        );
+        // HTTP/2 is possible over TLS (ALPN) or with prior knowledge, never through a
+        // forwarding proxy.
+        let h2_possible = !forward
+            && ((inner.http2 && url.scheme().is_secure())
+                || (inner.http2_prior_knowledge && !url.scheme().is_secure()));
+
+        #[cfg(feature = "http2")]
+        let mut refusals = 0;
+        loop {
+            let (transport, slot, reused) = match self.acquire(&key, h2_possible).await {
+                #[cfg(feature = "http2")]
+                Acquired::H2(connection) => match self.h2_exchange(&connection, &request).await {
+                    Err(None) if refusals < 2 => {
+                        refusals += 1;
+                        continue;
+                    }
+                    Err(None) => {
+                        return Err(Error::Http2("request refused by the server".to_owned()));
+                    }
+                    Err(Some(error)) => return Err(error),
+                    Ok(response) => return Ok(response),
+                },
+                Acquired::Idle(transport, slot) => (transport, slot, true),
+                Acquired::New(slot, probing) => {
+                    let probe = probing.then(|| Probe {
+                        inner: Arc::downgrade(inner),
+                        key: key.clone(),
+                    });
+                    let (transport, h2) = self.connect(url, proxy.as_ref(), h2_possible).await?;
+                    #[cfg(feature = "http2")]
+                    if h2 {
+                        let connection = crate::h2_client::H2Connection::start(
+                            transport,
+                            slot,
+                            inner.pool_config.idle_timeout,
+                        );
+                        if let Some(host) = inner.lock_pool().hosts.get_mut(&key) {
+                            host.h2 = Some(connection.clone());
+                        }
+                        drop(probe);
+                        match self.h2_exchange(&connection, &request).await {
+                            Err(None) if refusals < 2 => {
+                                refusals += 1;
+                                continue;
+                            }
+                            Err(None) => {
+                                return Err(Error::Http2(
+                                    "request refused by the server".to_owned(),
+                                ));
+                            }
+                            Err(Some(error)) => return Err(error),
+                            Ok(response) => return Ok(response),
+                        }
+                    }
+                    #[cfg(not(feature = "http2"))]
+                    let _ = h2;
+                    if let Some(probe) = probe {
+                        if let Some(host) = inner.lock_pool().hosts.get_mut(&key) {
+                            host.h1_only = true;
+                        }
+                        drop(probe);
+                    }
+                    (transport, slot, false)
+                }
+            };
+            let bytes = self.h1_request(&request, proxy.as_ref(), forward)?;
+            match self
+                .round_trip(transport, slot, &bytes, method, &key, deadline)
+                .await
+            {
+                Err(Error::Io(_) | Error::Protocol(switchy_http_wire::Error::IncompleteBody))
+                    if reused && idempotent(method) => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn h1_request(
+        &self,
+        request: &Exchange<'_>,
+        proxy: Option<&Url>,
+        forward: bool,
+    ) -> Result<Vec<u8>, Error> {
+        let inner = &self.inner;
+        let Exchange {
+            method,
+            url,
+            headers,
+            body,
+            ..
+        } = *request;
         let target = if forward {
             let mut absolute = url.clone();
             absolute.clear_fragment();
@@ -421,7 +724,7 @@ impl Client {
         if !headers.contains("accept") {
             fields.append("Accept", "*/*").map_err(Error::Protocol)?;
         }
-        if forward && let Some(authorization) = proxy.as_ref().and_then(proxy_authorization) {
+        if forward && let Some(authorization) = proxy.and_then(proxy_authorization) {
             fields
                 .append("Proxy-Authorization", authorization)
                 .map_err(Error::Protocol)?;
@@ -434,7 +737,6 @@ impl Client {
                 fields.append(name, value).map_err(Error::Protocol)?;
             }
         }
-        let body = body.unwrap_or_default();
         if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
             fields
                 .append("Content-Length", body.len().to_string())
@@ -443,44 +745,164 @@ impl Client {
         let mut bytes = Vec::new();
         head.encode(&mut bytes);
         bytes.extend_from_slice(body);
+        Ok(bytes)
+    }
 
-        let key = format!(
-            "{}://{}|{}",
+    /// Send a request on an HTTP/2 connection. `Err(None)` means the request was not
+    /// processed (the connection was full or the server refused the stream) and may be
+    /// retried.
+    #[cfg(feature = "http2")]
+    async fn h2_exchange(
+        &self,
+        connection: &crate::h2_client::H2Connection,
+        request: &Exchange<'_>,
+    ) -> Result<Response, Option<Error>> {
+        use crate::h2_client::OpenError;
+
+        let Exchange {
+            method,
+            url,
+            headers,
+            body,
+            deadline,
+        } = *request;
+        let protocol = |error| Some(Error::Protocol(error));
+        let mut extra = headers.clone();
+        if let Some(agent) = &self.inner.user_agent
+            && !extra.contains("user-agent")
+        {
+            extra.append("User-Agent", agent).map_err(protocol)?;
+        }
+        if !extra.contains("accept") {
+            extra.append("Accept", "*/*").map_err(protocol)?;
+        }
+        extra.remove("content-length");
+        if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+            extra
+                .append("content-length", body.len().to_string())
+                .map_err(protocol)?;
+        }
+        let fields = switchy_http_wire::h2::request_fields(
+            method,
             url.scheme().as_str(),
-            url.authority(),
-            proxy.as_ref().map_or_default(Url::authority)
+            &url.authority(),
+            &url.request_target(),
+            &extra,
         );
-        if let Some(transport) = self.take_idle(&key) {
-            match self
-                .round_trip(transport, &bytes, method, &key, deadline)
-                .await
-            {
-                Err(Error::Io(_) | Error::Protocol(switchy_http_wire::Error::IncompleteBody))
-                    if matches!(method, "GET" | "HEAD" | "OPTIONS" | "PUT" | "DELETE") => {}
-                result => return result,
-            }
+        let stream = match connection.send(&fields, body) {
+            Ok(stream) => stream,
+            Err(OpenError::Unavailable) => return Err(None),
+            Err(OpenError::Failed(error)) => return Err(Some(error)),
+        };
+        let mut guard = H2Stream {
+            connection: connection.clone(),
+            stream,
+            done: false,
+        };
+        let (status, headers) = connection.head(stream).await?;
+        let mut head = Head::new(status);
+        head.headers = headers;
+        let empty = method == "HEAD" || status == 204 || status == 304;
+        if empty {
+            guard.done = true;
+            connection.cancel(stream);
         }
-        let transport = self.connect(url, proxy.as_ref()).await?;
-        self.round_trip(transport, &bytes, method, &key, deadline)
-            .await
+        Ok(Response {
+            head,
+            body: Body::H2 {
+                stream: guard,
+                empty,
+            },
+            deadline,
+            client: self.clone(),
+        })
     }
 
-    fn take_idle(&self, key: &str) -> Option<Transport> {
-        let mut idle = self.inner.idle.lock().ok()?;
-        let index = idle.iter().position(|(origin, _)| origin == key)?;
-        Some(idle.swap_remove(index).1)
-    }
-
-    fn put_idle(&self, key: String, transport: Transport) {
-        if let Ok(mut idle) = self.inner.idle.lock() {
-            if idle.len() >= MAX_IDLE {
-                idle.remove(0);
+    /// An idle HTTP/1.1 connection, a usable HTTP/2 connection, or a place for a new
+    /// connection, waiting while the host is at its connection limit.
+    async fn acquire(&self, key: &str, h2_possible: bool) -> Acquired {
+        let inner = &self.inner;
+        #[cfg(not(feature = "http2"))]
+        let _ = h2_possible;
+        poll_fn(|cx| {
+            // Expired idle connections are dropped outside the lock: their slots lock
+            // the pool to give their place back.
+            let expired: Vec<IdleEntry> =
+                inner.pool_config.idle_timeout.map_or_default(|timeout| {
+                    let now = Instant::now();
+                    let mut pool = inner.lock_pool();
+                    let host = pool.hosts.entry(key.to_owned()).or_default();
+                    let (old, fresh) = std::mem::take(&mut host.idle)
+                        .into_iter()
+                        .partition(|entry: &IdleEntry| now.duration_since(entry.2) >= timeout);
+                    host.idle = fresh;
+                    drop(pool);
+                    old
+                });
+            drop(expired);
+            let mut pool = inner.lock_pool();
+            let host = pool.hosts.entry(key.to_owned()).or_default();
+            #[cfg(feature = "http2")]
+            if h2_possible && let Some(connection) = &host.h2 {
+                if connection.is_usable() {
+                    return Poll::Ready(Acquired::H2(connection.clone()));
+                }
+                host.h2 = None;
             }
-            idle.push((key, transport));
-        }
+            if let Some((transport, slot, _)) = host.idle.pop() {
+                return Poll::Ready(Acquired::Idle(transport, slot));
+            }
+            let probe = h2_possible && !host.h1_only;
+            if probe && host.probing {
+                // Wait for the probe: it may become an HTTP/2 connection for everyone.
+                host.waiters.push(cx.waker().clone());
+                return Poll::Pending;
+            }
+            if host.open < inner.pool_config.max_connections_per_host.max(1) {
+                host.open += 1;
+                host.probing |= probe;
+                return Poll::Ready(Acquired::New(
+                    Slot {
+                        inner: Arc::downgrade(inner),
+                        key: key.to_owned(),
+                    },
+                    probe,
+                ));
+            }
+            host.waiters.push(cx.waker().clone());
+            drop(pool);
+            Poll::Pending
+        })
+        .await
     }
 
-    async fn connect(&self, url: &Url, proxy: Option<&Url>) -> Result<Transport, Error> {
+    fn put_idle(&self, key: &str, transport: Transport, slot: Slot) {
+        let mut pool = self.inner.lock_pool();
+        let host = pool.hosts.entry(key.to_owned()).or_default();
+        let max = self.inner.pool_config.max_idle_per_host;
+        if max == 0 {
+            drop(pool);
+            drop((transport, slot));
+            return;
+        }
+        let evicted = (host.idle.len() >= max).then(|| host.idle.remove(0));
+        host.idle.push((transport, slot, Instant::now()));
+        // A waiting request may take the idle connection now.
+        for waker in host.waiters.drain(..) {
+            waker.wake();
+        }
+        drop(pool);
+        drop(evicted);
+    }
+
+    /// Connect, tunnelling through `proxy` and negotiating TLS as needed. Returns
+    /// whether ALPN (or prior knowledge, for cleartext) selected HTTP/2.
+    async fn connect(
+        &self,
+        url: &Url,
+        proxy: Option<&Url>,
+        offer_h2: bool,
+    ) -> Result<(Transport, bool), Error> {
         let inner = &self.inner;
         let connect_deadline = inner.connect_timeout.map(|t| Instant::now() + t);
         within(connect_deadline, async {
@@ -498,17 +920,23 @@ impl Client {
                 tunnel(&mut tcp, url, proxy, inner.limits).await?;
             }
             if !url.scheme().is_secure() {
-                return Ok(tcp);
+                return Ok((tcp, offer_h2));
             }
             let Transport::Plain(tcp) = tcp else {
                 unreachable!("TLS is only layered on a plain connection")
             };
             let name = rustls::pki_types::ServerName::try_from(url.host_str())
                 .map_err(|_| Error::Url(switchy_http_wire::Error::InvalidHost))?;
-            let tls = switchy_rustls::connect(Arc::clone(&inner.tls), name, tcp)
+            let config = if offer_h2 {
+                Arc::clone(&inner.tls_h2)
+            } else {
+                Arc::clone(&inner.tls_h1)
+            };
+            let tls = switchy_rustls::connect(config, name, tcp)
                 .await
                 .map_err(Error::io)?;
-            Ok(Transport::Tls(Box::new(tls)))
+            let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+            Ok((Transport::Tls(Box::new(tls)), h2))
         })
         .await?
     }
@@ -516,6 +944,7 @@ impl Client {
     async fn round_trip(
         &self,
         mut transport: Transport,
+        slot: Slot,
         request: &[u8],
         method: &str,
         key: &str,
@@ -540,13 +969,15 @@ impl Client {
                     let decoder = BodyDecoder::new(kind, limits, None).map_err(Error::Protocol)?;
                     let mut response = Response {
                         head,
-                        decoder,
-                        pending: buffer,
-                        transport: Some(transport),
-                        reusable,
+                        body: Body::H1 {
+                            decoder,
+                            pending: buffer,
+                            transport: Some((transport, slot)),
+                            reusable,
+                            key: key.to_owned(),
+                        },
                         deadline,
                         client: self.clone(),
-                        key: key.to_owned(),
                     };
                     response.release_if_done();
                     return Ok(response);
@@ -604,7 +1035,7 @@ impl Client {
         if self.inner.https_only && url.scheme() != Scheme::Wss {
             return Err(Error::Refused("https_only").into());
         }
-        let mut transport = self.connect(url, None).await?;
+        let (mut transport, _) = self.connect(url, None, false).await?;
         let key = ws::client_key(crate::ws::nonce());
         let mut extra = headers.clone();
         if let Some(agent) = &self.inner.user_agent
@@ -752,18 +1183,45 @@ impl AsyncWrite for Transport {
     }
 }
 
+/// An HTTP/2 stream a response reads; dropping it early cancels the stream.
+#[cfg(feature = "http2")]
+#[derive(Debug)]
+struct H2Stream {
+    connection: crate::h2_client::H2Connection,
+    stream: u32,
+    done: bool,
+}
+
+#[cfg(feature = "http2")]
+impl Drop for H2Stream {
+    fn drop(&mut self) {
+        if !self.done {
+            self.connection.cancel(self.stream);
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Body {
+    H1 {
+        decoder: BodyDecoder,
+        pending: Vec<u8>,
+        transport: Option<(Transport, Slot)>,
+        reusable: bool,
+        key: String,
+    },
+    #[cfg(feature = "http2")]
+    H2 { stream: H2Stream, empty: bool },
+}
+
 /// A response: the head now, the body on demand, bounded by the request's deadline.
-/// Reading the body to its end returns the connection for reuse.
+/// Reading an HTTP/1.1 body to its end returns the connection for reuse.
 #[derive(Debug)]
 pub struct Response {
     head: Head,
-    decoder: BodyDecoder,
-    pending: Vec<u8>,
-    transport: Option<Transport>,
-    reusable: bool,
+    body: Body,
     deadline: Option<Instant>,
     client: Client,
-    key: String,
 }
 
 impl Response {
@@ -779,13 +1237,33 @@ impl Response {
         &self.head.headers
     }
 
+    /// The protocol the response came over: `"HTTP/1.1"`, `"HTTP/1.0"` or `"HTTP/2"`.
+    #[must_use]
+    pub const fn http_version(&self) -> &'static str {
+        match &self.body {
+            Body::H1 { .. } => self.head.version.as_str(),
+            #[cfg(feature = "http2")]
+            Body::H2 { .. } => "HTTP/2",
+        }
+    }
+
     /// The declared body length, if the body is length-delimited.
     #[must_use]
     pub fn content_length(&self) -> Option<u64> {
-        match switchy_http_wire::response_body("GET", &self.head) {
-            Ok(BodyKind::Length(length)) => Some(length),
-            Ok(BodyKind::Empty) => Some(0),
-            _ => None,
+        match &self.body {
+            Body::H1 { .. } => match switchy_http_wire::response_body("GET", &self.head) {
+                Ok(BodyKind::Length(length)) => Some(length),
+                Ok(BodyKind::Empty) => Some(0),
+                _ => None,
+            },
+            #[cfg(feature = "http2")]
+            Body::H2 { empty: true, .. } => Some(0),
+            #[cfg(feature = "http2")]
+            Body::H2 { .. } => self
+                .head
+                .headers
+                .get("content-length")
+                .and_then(|value| value.parse().ok()),
         }
     }
 
@@ -812,35 +1290,59 @@ impl Response {
     }
 
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        match &mut self.body {
+            Body::H1 { .. } => self.next_h1_chunk().await,
+            #[cfg(feature = "http2")]
+            Body::H2 { stream, empty } => {
+                if *empty || stream.done {
+                    return Ok(None);
+                }
+                let chunk = stream.connection.data(stream.stream).await;
+                if !matches!(chunk, Ok(Some(_))) {
+                    stream.done = true;
+                }
+                chunk
+            }
+        }
+    }
+
+    async fn next_h1_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        #[allow(irrefutable_let_patterns)]
+        let Body::H1 {
+            decoder,
+            pending,
+            transport,
+            ..
+        } = &mut self.body
+        else {
+            return Ok(None);
+        };
         let mut out = Vec::new();
-        while out.is_empty() && !self.decoder.is_done() {
-            if !self.pending.is_empty() {
-                let used = self
-                    .decoder
-                    .decode(&self.pending, &mut out)
-                    .map_err(Error::Protocol)?;
-                self.pending.drain(..used);
-                if !out.is_empty() || self.decoder.is_done() {
+        while out.is_empty() && !decoder.is_done() {
+            if !pending.is_empty() {
+                let used = decoder.decode(pending, &mut out).map_err(Error::Protocol)?;
+                pending.drain(..used);
+                if !out.is_empty() || decoder.is_done() {
                     break;
                 }
             }
-            let Some(transport) = self.transport.as_mut() else {
+            let Some((connection, _)) = transport.as_mut() else {
                 return Err(Error::Protocol(switchy_http_wire::Error::IncompleteBody));
             };
             let mut chunk = vec![0; READ_CHUNK];
-            let read = match transport.read(&mut chunk).await {
+            let read = match connection.read(&mut chunk).await {
                 Ok(read) => read,
                 Err(error) => {
-                    self.transport = None;
+                    *transport = None;
                     return Err(Error::io(error));
                 }
             };
             if read == 0 {
-                self.transport = None;
-                self.decoder.finish().map_err(Error::Protocol)?;
+                *transport = None;
+                decoder.finish().map_err(Error::Protocol)?;
                 break;
             }
-            self.pending.extend_from_slice(&chunk[..read]);
+            pending.extend_from_slice(&chunk[..read]);
         }
         self.release_if_done();
         Ok((!out.is_empty()).then_some(out))
@@ -866,20 +1368,29 @@ impl Response {
     }
 
     /// The connection after a `101 Switching Protocols` response, with any bytes already
-    /// read past the head, for the upgraded protocol to take over.
+    /// read past the head, for the upgraded protocol to take over. The connection leaves
+    /// the pool.
     ///
     /// # Errors
     ///
-    /// * [`Error::Status`] if the status is not 101
+    /// * [`Error::Status`] if the status is not 101 (HTTP/2 never upgrades)
     pub fn upgrade(mut self) -> Result<(Head, Transport, Vec<u8>), Error> {
         if self.head.status != 101 {
             return Err(Error::Status(self.head.status));
         }
-        let transport = self
-            .transport
+        #[allow(irrefutable_let_patterns)]
+        let Body::H1 {
+            transport, pending, ..
+        } = &mut self.body
+        else {
+            return Err(Error::Status(self.head.status));
+        };
+        let (transport, slot) = transport
             .take()
             .ok_or(Error::Protocol(switchy_http_wire::Error::IncompleteBody))?;
-        Ok((self.head, transport, std::mem::take(&mut self.pending)))
+        let pending = std::mem::take(pending);
+        drop(slot);
+        Ok((self.head, transport, pending))
     }
 
     async fn discard(mut self) {
@@ -892,13 +1403,19 @@ impl Response {
     }
 
     fn release_if_done(&mut self) {
-        if self.decoder.is_done()
-            && self.reusable
-            && self.pending.is_empty()
-            && let Some(transport) = self.transport.take()
+        if let Body::H1 {
+            decoder,
+            pending,
+            transport,
+            reusable,
+            key,
+        } = &mut self.body
+            && decoder.is_done()
+            && *reusable
+            && pending.is_empty()
+            && let Some((connection, slot)) = transport.take()
         {
-            self.client
-                .put_idle(std::mem::take(&mut self.key), transport);
+            self.client.put_idle(key, connection, slot);
         }
     }
 }

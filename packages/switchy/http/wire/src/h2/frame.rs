@@ -281,7 +281,7 @@ impl FrameHeader {
     }
 }
 
-fn read_u32(bytes: &[u8]) -> u32 {
+const fn read_u32(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
@@ -301,7 +301,7 @@ fn strip_padding(stream: u32, payload: &[u8]) -> Result<&[u8], FrameError> {
     Ok(&rest[..rest.len() - usize::from(pad)])
 }
 
-fn parse_priority(bytes: &[u8]) -> Priority {
+const fn parse_priority(bytes: &[u8]) -> Priority {
     let word = read_u32(bytes);
     Priority {
         exclusive: word & 0x8000_0000 != 0,
@@ -447,7 +447,9 @@ pub fn decode_payload(header: FrameHeader, payload: &[u8]) -> Result<Frame, Fram
                 ));
             }
             let settings = payload
-                .chunks_exact(6)
+                .as_chunks::<6>()
+                .0
+                .iter()
                 .map(|entry| {
                     Setting::from_wire(
                         u16::from_be_bytes([entry[0], entry[1]]),

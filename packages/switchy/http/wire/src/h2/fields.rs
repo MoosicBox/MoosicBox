@@ -307,8 +307,7 @@ pub fn request_head(fields: &[Field]) -> Result<RequestHead, Error> {
         fields
             .iter()
             .find(|f| f.name == name)
-            .map(|f| String::from_utf8_lossy(&f.value).into_owned())
-            .unwrap_or_default()
+            .map_or_default(|f| String::from_utf8_lossy(&f.value).into_owned())
     };
     Ok(RequestHead {
         method: get(b":method"),

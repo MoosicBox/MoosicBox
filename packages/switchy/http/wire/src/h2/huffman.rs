@@ -551,7 +551,7 @@ mod tests {
         // Empty input is the empty string.
         out.clear();
         decode(&[], &mut out).unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out, Vec::<u8>::new());
     }
 
     fn to_hex(bytes: &[u8]) -> String {

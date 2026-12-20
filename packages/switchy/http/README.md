@@ -290,6 +290,17 @@ actix underneath. TLS is `rustls` with the operating system's trust store
   reuse.
 - `native`: `switchy_http::native`, the same client over `switchy_tcp` and
   `switchy_rustls`, plus WebSocket connections (`Client::websocket`, `switchy_http::ws`).
+  Connections are pooled per origin (`PoolConfig`): keep-alive reuse, an idle
+  timeout, a cap on idle connections per host, and a cap on open connections per host
+  (6 by default; requests past it wait for a connection).
+- `http2`: HTTP/2 for `native` (the sans-IO `switchy_http_wire::h2`). TLS
+  connections offer `h2` and `http/1.1` through ALPN; an HTTP/2 connection carries
+  every request to its origin, multiplexed, driven by one `switchy_async` task.
+  Concurrent first requests wait for the first connection instead of each opening
+  one, refused streams (`REFUSED_STREAM`, `GOAWAY`) are retried on a new connection,
+  dropped responses cancel their stream, and idle connections close after the pool
+  idle timeout. `ClientBuilder::http2(false)` turns it off and
+  `http2_prior_knowledge(true)` speaks h2c on cleartext `http` URLs.
 - `server`: `switchy_http::server`, an HTTP/1.1 server with WebSocket upgrades that
   refuses request-smuggling framings.
 - Sockets for `native` and `server`: `net-switchy` (`switchy_async::net`, switchy's own

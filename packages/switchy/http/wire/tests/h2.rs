@@ -988,7 +988,7 @@ fn unknown_frames_are_ignored_and_frames_after_reset_too() {
             },
         ]))
         .unwrap();
-    assert!(events(&mut server).is_empty());
+    assert_eq!(events(&mut server), Vec::new());
 }
 
 #[test]
