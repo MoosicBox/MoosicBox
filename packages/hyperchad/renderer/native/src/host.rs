@@ -663,6 +663,13 @@ impl<C: Calc> NativeHost<C> {
             element_defaults.apply_to_node(node);
         });
         hide_dropdown_options(&mut roots);
+        // The page itself scrolls when it is taller than the window, as a
+        // browser's viewport does, unless the app chose its overflow.
+        for root in &mut roots {
+            if root.overflow_y == hyperchad_transformer::models::LayoutOverflow::Expand {
+                root.overflow_y = hyperchad_transformer::models::LayoutOverflow::Auto;
+            }
+        }
         let paths = key_paths(&self.document);
         for root in &mut roots {
             if let Err(error) = calculate_layout(&self.calculator, root, viewport) {

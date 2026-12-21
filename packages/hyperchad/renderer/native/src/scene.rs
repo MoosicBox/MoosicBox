@@ -154,8 +154,10 @@ fn side(border: Option<(hyperchad_color::Color, f32)>) -> BorderSide {
     })
 }
 
-const fn scrolls(overflow: LayoutOverflow) -> bool {
-    matches!(overflow, LayoutOverflow::Scroll | LayoutOverflow::Auto)
+/// Whether an axis scrolls: always for `scroll`, and for `auto` while its content
+/// reaches past it (`max` is how far it can scroll).
+fn scrolls(overflow: LayoutOverflow, max: f32) -> bool {
+    overflow == LayoutOverflow::Scroll || (overflow == LayoutOverflow::Auto && max > 0.0)
 }
 
 const fn clips(overflow: LayoutOverflow) -> bool {
@@ -436,15 +438,17 @@ impl SceneBuilder {
                 };
                 let id = self.builder.assign(key);
                 let inherited = inherited.resolve(node);
-                let scroll =
-                    (scrolls(node.overflow_x) || scrolls(node.overflow_y)).then(|| Scroll {
-                        axes: ScrollAxes {
-                            x: scrolls(node.overflow_x),
-                            y: scrolls(node.overflow_y),
-                        },
-                        content_width: geometry.scroll_extent.width(),
-                        content_height: geometry.scroll_extent.height(),
-                    });
+                // `scroll` always scrolls; `auto` only while its content overflows,
+                // so a page that fits never nests its inner scrollers in its own.
+                let axes = ScrollAxes {
+                    x: scrolls(node.overflow_x, geometry.scroll_max.x),
+                    y: scrolls(node.overflow_y, geometry.scroll_max.y),
+                };
+                let scroll = (axes.x || axes.y).then(|| Scroll {
+                    axes,
+                    content_width: geometry.scroll_extent.width(),
+                    content_height: geometry.scroll_extent.height(),
+                });
                 let data = NodeData {
                     style: style(node, geometry),
                     content: content(node, &inherited),
