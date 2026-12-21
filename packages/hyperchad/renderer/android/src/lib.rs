@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub use jni;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
 pub use session::{ANDROID_CALCULATOR_DEFAULTS, AppConfig, AppRoutes, Session};
@@ -84,18 +84,30 @@ fn lock(session: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `HyperChadNative.create(textClass, dataDir)`: starts the app `app` builds and
-/// returns the session's handle. `textClass` is the toolkit's `HyperChadText`
-/// class and `dataDir` the app's private files directory.
+/// `HyperChadNative.create(context, textClass, dataDir)`: starts the app `app`
+/// builds and returns the session's handle.
+///
+/// `context` is the application's `Context`, `textClass` the toolkit's
+/// `HyperChadText` class and `dataDir` the app's private files directory.
 #[must_use]
 pub fn create(
     mut env: EnvUnowned<'_>,
+    context: &JObject<'_>,
     text_class: &JClass<'_>,
     data_dir: &JString<'_>,
     app: impl FnOnce(&AppEnvironment) -> AppConfig,
 ) -> jlong {
     logger::init();
     env.with_env(|env: &mut Env<'_>| -> Result<jlong, HostError> {
+        // HTTPS to a remote origin is verified by Android's trust store, which
+        // the verifier reaches through the app's context.
+        #[cfg(all(feature = "remote", target_os = "android"))]
+        {
+            let context = env.new_local_ref(context)?;
+            rustls_platform_verifier::android::init_with_env(env, context)?;
+        }
+        #[cfg(not(all(feature = "remote", target_os = "android")))]
+        let _ = context;
         let vm = env.get_java_vm()?;
         let class = env.new_global_ref(text_class)?;
         let metrics = text::AndroidFontMetrics::new(vm, class);
@@ -224,10 +236,11 @@ macro_rules! export_app {
         pub extern "system" fn Java_com_hyperchad_android_HyperChadNative_create<'local>(
             env: $crate::jni::EnvUnowned<'local>,
             _class: $crate::jni::objects::JClass<'local>,
+            context: $crate::jni::objects::JObject<'local>,
             text_class: $crate::jni::objects::JClass<'local>,
             data_dir: $crate::jni::objects::JString<'local>,
         ) -> $crate::jni::sys::jlong {
-            $crate::create(env, &text_class, &data_dir, $app)
+            $crate::create(env, &context, &text_class, &data_dir, $app)
         }
 
         #[unsafe(no_mangle)]

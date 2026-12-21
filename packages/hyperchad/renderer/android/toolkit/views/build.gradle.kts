@@ -22,5 +22,12 @@ android {
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
 
 dependencies {
+    // A remote app verifies HTTPS with Android's trust store through
+    // rustls-platform-verifier, whose Kotlin half must be the version of the
+    // `rustls-platform-verifier-android` crate Cargo resolved; the app's settings
+    // read it from `cargo metadata` (see the crate README).
+    (findProperty("hyperchad.rustlsPlatformVerifier") as String?)?.let {
+        implementation("org.rustls:rustls-platform-verifier:$it")
+    }
     testImplementation("junit:junit:4.13.2")
 }

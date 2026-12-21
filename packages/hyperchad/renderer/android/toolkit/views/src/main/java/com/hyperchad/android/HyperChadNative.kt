@@ -7,10 +7,11 @@ package com.hyperchad.android
  */
 object HyperChadNative {
     /**
-     * Starts the app and returns its session handle; [textClass] measures text
-     * and [dataDir] is the app's private files directory.
+     * Starts the app and returns its session handle; [context] is the
+     * application's context, [textClass] measures text and [dataDir] is the
+     * app's private files directory.
      */
-    @JvmStatic external fun create(textClass: Class<*>, dataDir: String): Long
+    @JvmStatic external fun create(context: android.content.Context, textClass: Class<*>, dataDir: String): Long
 
     /** The descriptor that becomes readable when the session wants a frame. */
     @JvmStatic external fun wakeFd(handle: Long): Int

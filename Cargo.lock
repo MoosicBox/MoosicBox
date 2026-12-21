@@ -8578,6 +8578,7 @@ dependencies = [
  "jni 0.22.4",
  "libc",
  "log 0.4.34",
+ "rustls-platform-verifier",
  "switchy_async",
 ]
 

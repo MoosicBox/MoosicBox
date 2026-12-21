@@ -34,8 +34,16 @@ jni   = { workspace = true }
 libc  = { workspace = true }
 log   = { workspace = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-platform-verifier = { workspace = true, optional = true }
+
 [features]
 default = []
+
+# Apps whose routes a server answers (`AppRoutes::Remote`): HTTPS verified with
+# Android's own trust store. The app's APK must also carry the verifier's Kotlin
+# half (`org.rustls:rustls-platform-verifier`); see the README.
+remote = ["dep:rustls-platform-verifier", "hyperchad_router/remote"]
 
 fail-on-warnings = [
     "hyperchad_color/fail-on-warnings",

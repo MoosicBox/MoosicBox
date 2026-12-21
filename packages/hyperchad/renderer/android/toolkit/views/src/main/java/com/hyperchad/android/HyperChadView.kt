@@ -49,7 +49,7 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
     /** Starts the app; its native library must already be loaded. */
     fun start() {
         if (handle != 0L) return
-        handle = HyperChadNative.create(HyperChadText::class.java, context.filesDir.absolutePath)
+        handle = HyperChadNative.create(context.applicationContext, HyperChadText::class.java, context.filesDir.absolutePath)
         val fd = ParcelFileDescriptor.fromFd(HyperChadNative.wakeFd(handle))
         wakeFd = fd
         Looper.getMainLooper().queue.addOnFileDescriptorEventListener(

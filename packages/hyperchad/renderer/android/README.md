@@ -28,6 +28,26 @@ toolkit is chosen by the app, not by this crate:
 - Rust measures text by calling `com.hyperchad.android.HyperChadText.measure`, so
   lines wrap exactly where Android draws them.
 
+## Remote apps and HTTPS
+
+A remote app enables the `remote` feature. Its HTTPS connections are then
+verified by Android's own trust store through `rustls-platform-verifier`, whose
+Kotlin half the APK must carry at the version Cargo resolved for the
+`rustls-platform-verifier-android` crate. In the app's Gradle settings:
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        maven { url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/") }
+    }
+}
+// `version` comes from `cargo metadata` (package `rustls-platform-verifier-android`).
+gradle.beforeProject { extensions.extraProperties["hyperchad.rustlsPlatformVerifier"] = version }
+```
+
+The Views toolkit then depends on `org.rustls:rustls-platform-verifier` at that
+version.
+
 ## Building
 
 The toolkit and an example app live in `toolkit/` (a Gradle project). Build them
