@@ -1,0 +1,47 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui"]
+description = "HyperChad native renderer runtime shared by native UI toolkits"
+edition     = { workspace = true }
+keywords    = ["gui", "mobile", "native", "render", "renderer"]
+license     = { workspace = true }
+name        = "hyperchad_renderer_native"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+[dependencies]
+hyperchad_actions = { workspace = true, features = ["handler", "logic"] }
+hyperchad_color = { workspace = true }
+hyperchad_renderer = { workspace = true, features = ["canvas"] }
+hyperchad_router = { workspace = true }
+hyperchad_transformer = { workspace = true, features = [
+    "html",
+    "layout-offset",
+    "logic",
+] }
+switchy_http_models = { workspace = true }
+
+emath     = { workspace = true }
+flume     = { workspace = true }
+profiling = { workspace = true, optional = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "hyperchad_actions/fail-on-warnings",
+    "hyperchad_color/fail-on-warnings",
+    "hyperchad_renderer/fail-on-warnings",
+    "hyperchad_router/fail-on-warnings",
+    "hyperchad_transformer/fail-on-warnings",
+    "switchy_http_models/fail-on-warnings",
+]
+
+profiling = ["dep:profiling", "hyperchad_transformer/profiling"]

@@ -8,11 +8,23 @@ use std::sync::{Arc, Mutex};
 
 use flume::{Receiver, Sender};
 use hyperchad_renderer::View;
+use hyperchad_renderer::canvas::CanvasUpdate;
 
-use crate::canvas::CanvasCommand;
 use crate::document::{
     Document, DocumentError, ElementStamp, MutationSummary, RequestTicket, ViewOrigin,
 };
+
+/// Payload for the backend's ordered UI mailbox; not a separate transport.
+#[derive(Clone, Debug)]
+pub enum CanvasCommand {
+    /// Resolve the current target when this command reaches the UI thread.
+    Update(CanvasUpdate),
+    /// Reject if the target no longer has this complete document stamp.
+    Stamped {
+        stamp: ElementStamp,
+        update: CanvasUpdate,
+    },
+}
 
 /// Commands already supported by the document, not placeholders for future subsystems.
 #[derive(Debug)]
@@ -547,100 +559,6 @@ mod tests {
         assert_eq!(batch.results.len(), 1);
         assert!(!batch.has_more);
         assert_eq!(document.roots()[0].str_id.as_deref(), Some("accepted"));
-    }
-
-    fn canvas_view(id: usize) -> View {
-        View {
-            primary: Some(Container {
-                id,
-                str_id: Some("drawing".into()),
-                element: hyperchad_transformer::Element::Canvas,
-                ..Container::default()
-            }),
-            ..View::default()
-        }
-    }
-
-    fn clear_canvas() -> hyperchad_renderer::canvas::CanvasUpdate {
-        hyperchad_renderer::canvas::CanvasUpdate {
-            target: "drawing".into(),
-            canvas_actions: vec![hyperchad_renderer::canvas::CanvasAction::Clear],
-        }
-    }
-
-    #[test]
-    fn document_canvas_document_commands_apply_at_their_fifo_positions() {
-        use crate::canvas::CanvasAdapter;
-
-        let (handle, mut inbox) = document_channel();
-        handle
-            .submit(DocumentCommand::Apply {
-                view: canvas_view(1),
-                origin: ViewOrigin::Navigation,
-            })
-            .unwrap();
-        handle
-            .submit(DocumentCommand::Canvas(CanvasCommand::Update(
-                clear_canvas(),
-            )))
-            .unwrap();
-        handle
-            .submit(DocumentCommand::Apply {
-                view: canvas_view(2),
-                origin: ViewOrigin::Navigation,
-            })
-            .unwrap();
-        handle
-            .submit(DocumentCommand::Canvas(CanvasCommand::Update(
-                clear_canvas(),
-            )))
-            .unwrap();
-        let mut document = Document::new();
-        let mut adapter = CanvasAdapter::new();
-        let mut observed = Vec::new();
-        let batch = inbox.drain(&mut document, 4, |document, command| {
-            let stamp = adapter.apply_command(document, command)?;
-            observed.push((document.get(stamp.key).unwrap().id, stamp));
-            Ok(stamp)
-        });
-        assert_eq!(observed.len(), 2);
-        assert_eq!(observed[0].0, 1);
-        assert_eq!(observed[1].0, 2);
-        assert_ne!(observed[0].1.key, observed[1].1.key);
-        assert!(!document.is_current(observed[0].1));
-        assert!(document.is_current(observed[1].1));
-        assert!(matches!(
-            batch.results.as_slice(),
-            [
-                CommandOutcome::Document(Ok(_)),
-                CommandOutcome::Canvas(Ok(_)),
-                CommandOutcome::Document(Ok(_)),
-                CommandOutcome::Canvas(Ok(_))
-            ]
-        ));
-        // A delayed producer explicitly stamped for the replaced generation must not
-        // be silently rebound to the current element bearing the same string ID.
-        handle
-            .submit(DocumentCommand::Canvas(CanvasCommand::Stamped {
-                stamp: observed[0].1,
-                update: clear_canvas(),
-            }))
-            .unwrap();
-        handle.submit(command("after-canvas-error")).unwrap();
-        let batch = inbox.drain(&mut document, 2, |document, command| {
-            adapter.apply_command(document, command)
-        });
-        assert!(matches!(
-            batch.results.as_slice(),
-            [
-                CommandOutcome::Canvas(Err(_)),
-                CommandOutcome::Document(Ok(_))
-            ]
-        ));
-        assert_eq!(
-            document.roots()[0].str_id.as_deref(),
-            Some("after-canvas-error")
-        );
     }
 
     #[test]

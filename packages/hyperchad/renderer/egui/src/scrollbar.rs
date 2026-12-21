@@ -329,6 +329,79 @@ mod tests {
     use crate::geometry::GeometryViewport;
     use hyperchad_transformer::{Container, models::LayoutOverflow};
 
+    /// Runs the shared calculator with a scrollbar gutter, without text.
+    fn calculate(tree: &mut Container) {
+        use hyperchad_transformer::layout::{
+            Calc as _,
+            calc::{Calculator, CalculatorDefaults},
+            font::{FontMetrics, FontMetricsBounds},
+        };
+
+        struct NoText;
+        impl FontMetrics for NoText {
+            fn measure_text(
+                &self,
+                _: &hyperchad_transformer::layout::font::TextMeasureRequest<'_>,
+            ) -> Result<FontMetricsBounds, hyperchad_transformer::layout::font::TextMeasureError>
+            {
+                Ok(FontMetricsBounds { rows: Vec::new() })
+            }
+        }
+        let defaults = CalculatorDefaults {
+            font_size: 14.0,
+            font_margin_top: 0.0,
+            font_margin_bottom: 0.0,
+            h1_font_size: 28.0,
+            h1_font_margin_top: 0.0,
+            h1_font_margin_bottom: 0.0,
+            h2_font_size: 21.0,
+            h2_font_margin_top: 0.0,
+            h2_font_margin_bottom: 0.0,
+            h3_font_size: 18.0,
+            h3_font_margin_top: 0.0,
+            h3_font_margin_bottom: 0.0,
+            h4_font_size: 14.0,
+            h4_font_margin_top: 0.0,
+            h4_font_margin_bottom: 0.0,
+            h5_font_size: 12.0,
+            h5_font_margin_top: 0.0,
+            h5_font_margin_bottom: 0.0,
+            h6_font_size: 10.0,
+            h6_font_margin_top: 0.0,
+            h6_font_margin_bottom: 0.0,
+            plain_headings: false,
+            plain_lists: false,
+        };
+        Calculator::new(NoText, defaults)
+            .with_scrollbar_size(SCROLLBAR_GUTTER_WIDTH)
+            .calc(tree);
+    }
+
+    #[test]
+    fn the_bar_fills_a_calculated_gutter_between_padding_and_border() {
+        let mut tree: Container = "<div sx-width=\"300\" sx-height=\"200\"><div sx-width=\"200\" sx-height=\"100\" sx-padding=\"4\" sx-border=\"2, #000000\" sx-overflow-y=\"scroll\"><div sx-height=\"300\"></div></div></div>".parse().unwrap();
+        tree.calculated_width = Some(300.0);
+        tree.calculated_height = Some(200.0);
+        calculate(&mut tree);
+        let snapshot = GeometrySnapshot::build_roots(
+            std::slice::from_ref(&tree),
+            GeometryViewport {
+                rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0)),
+                zoom: 1.0,
+            },
+            1,
+            &BTreeMap::new(),
+            |path, _| Some(path.len() * 10 + path.last().copied().unwrap_or(0)),
+        )
+        .unwrap();
+        let bars = Scrollbar::of(snapshot.node(30).unwrap());
+        assert_eq!(bars.len(), 1);
+        assert_eq!(
+            bars[0].track,
+            Rect::from_min_max(pos2(188.0, 2.0), pos2(198.0, 98.0))
+        );
+    }
+
     fn scroller(offset: Vec2) -> GeometrySnapshot<usize> {
         let tree = Container {
             id: 1,

@@ -1,6 +1,6 @@
-//! Geometry projected from HyperChad's calculated tree, never from egui layout.
+//! Geometry projected from HyperChad's calculated tree, never from a toolkit's layout.
 //!
-//! Coordinates are egui logical points. Boxes follow the calculator's border-box
+//! Coordinates are logical points. Boxes follow the calculator's border-box
 //! model: the border box holds borders, the scrollbar gutter, padding and content.
 //! The padding box is inside the borders and before the gutter, which sits at its
 //! right/bottom edge as in CSS. Children are positioned from the content box.
@@ -11,14 +11,14 @@
 
 use std::collections::BTreeMap;
 
-use eframe::egui::{Pos2, Rect, Vec2, vec2};
+use emath::{Pos2, Rect, Vec2, vec2};
 use hyperchad_transformer::{
     Container,
     layout::{StickyAxis, sticky_offset},
     models::{LayoutOverflow, Position, Visibility},
 };
 
-/// Viewport in egui points and document-to-point scaling (not native DPI).
+/// Viewport in logical points and document-to-point scaling (not native DPI).
 #[derive(Clone, Copy, Debug)]
 pub struct GeometryViewport {
     /// Visible viewport, including its screen origin.
@@ -56,13 +56,13 @@ pub struct GeometryTransform {
 }
 
 impl GeometryTransform {
-    /// Projects a content-local document point to egui screen points.
+    /// Projects a content-local document point to logical screen points.
     #[must_use]
     pub fn to_screen(self, local: Pos2) -> Pos2 {
         self.origin + local.to_vec2() * self.scale
     }
 
-    /// Unprojects an egui screen point to content-local document coordinates.
+    /// Unprojects a logical screen point to content-local document coordinates.
     #[must_use]
     pub fn to_local(self, screen: Pos2) -> Pos2 {
         ((screen - self.origin) / self.scale).to_pos2()
@@ -864,7 +864,7 @@ const fn clip_axes(mut rect: Rect, clip: Rect, overflow: (LayoutOverflow, Layout
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::pos2;
+    use emath::pos2;
 
     fn node(id: usize, x: f32, y: f32, width: f32, height: f32) -> Container {
         Container {
@@ -891,7 +891,10 @@ mod tests {
         .unwrap()
     }
 
-    /// Runs the shared calculator as egui configures it, without text.
+    /// The scrollbar gutter egui reserves; any toolkit width works for these tests.
+    const SCROLLBAR_GUTTER_WIDTH: f32 = 10.0;
+
+    /// Runs the shared calculator with a scrollbar gutter, without text.
     fn calculate(tree: &mut Container) {
         use hyperchad_transformer::layout::{
             Calc as _,
@@ -935,14 +938,12 @@ mod tests {
             plain_lists: false,
         };
         Calculator::new(NoText, defaults)
-            .with_scrollbar_size(crate::scrollbar::SCROLLBAR_GUTTER_WIDTH)
+            .with_scrollbar_size(SCROLLBAR_GUTTER_WIDTH)
             .calc(tree);
     }
 
     #[test]
-    fn calculated_scroll_gutter_narrows_content_and_holds_the_bar() {
-        use crate::scrollbar::{SCROLLBAR_GUTTER_WIDTH, Scrollbar};
-
+    fn calculated_scroll_gutter_narrows_content() {
         let mut tree: Container = "<div sx-width=\"300\" sx-height=\"200\"><div sx-width=\"200\" sx-height=\"100\" sx-padding=\"4\" sx-border=\"2, #000000\" sx-overflow-y=\"scroll\"><div sx-height=\"300\"></div></div></div>".parse().unwrap();
         tree.calculated_width = Some(300.0);
         tree.calculated_height = Some(200.0);
@@ -975,13 +976,6 @@ mod tests {
         );
         assert_eq!(pane.scrollbar_gutter, vec2(SCROLLBAR_GUTTER_WIDTH, 0.0));
         assert_eq!(snapshot.node(40).unwrap().border_box.width(), 178.0);
-        // The bar fills the gutter, between the padding box and the border.
-        let bars = Scrollbar::of(pane);
-        assert_eq!(bars.len(), 1);
-        assert_eq!(
-            bars[0].track,
-            Rect::from_min_max(pos2(188.0, 2.0), pos2(198.0, 98.0))
-        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ group = "hyperchad"
 hyperchad_actions = { workspace = true, features = ["handler", "logic"] }
 hyperchad_color = { workspace = true, features = ["egui"] }
 hyperchad_renderer = { workspace = true, features = ["canvas"] }
+hyperchad_renderer_native = { workspace = true }
 hyperchad_router = { workspace = true }
 hyperchad_transformer = { workspace = true, features = [
     "html",
@@ -61,6 +62,7 @@ fail-on-warnings = [
     "hyperchad_actions/fail-on-warnings",
     "hyperchad_color/fail-on-warnings",
     "hyperchad_renderer/fail-on-warnings",
+    "hyperchad_renderer_native/fail-on-warnings",
     "hyperchad_router/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
     "switchy_async/fail-on-warnings",
@@ -73,7 +75,11 @@ wgpu = ["dep:egui-wgpu", "eframe/wgpu", "egui-wgpu/default"]
 wayland = ["eframe/wayland"]
 x11     = ["eframe/x11"]
 
-profiling = ["dep:profiling", "hyperchad_transformer/profiling"]
+profiling = [
+    "dep:profiling",
+    "hyperchad_renderer_native/profiling",
+    "hyperchad_transformer/profiling",
+]
 profiling-puffin = [
     "hyperchad_renderer/profiling-puffin",
     "hyperchad_transformer/profiling-puffin",

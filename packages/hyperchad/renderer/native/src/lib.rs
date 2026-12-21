@@ -1,0 +1,30 @@
+//! Toolkit-neutral runtime for native `HyperChad` renderers.
+//!
+//! A native renderer keeps one document on its UI thread, projects geometry from
+//! `HyperChad`'s calculated layout, routes input through that geometry, runs actions
+//! and completes route and form requests. None of that depends on how pixels are
+//! drawn, so it lives here and each UI toolkit (egui today; Android and iOS hosts
+//! next) supplies only painting, platform input and text measurement.
+//!
+//! Coordinates are logical points in [`emath`] types, which carry no GUI toolkit.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+pub use emath;
+
+/// Persistent shared-handler action execution.
+pub mod action_runtime;
+/// UI-owned document reconciliation and stable element identities.
+pub mod document;
+/// Persistent ordered event routing and native input contracts.
+pub mod events;
+/// Captured form submissions and control value events.
+pub mod forms;
+/// Shared calculated geometry projection.
+pub mod geometry;
+/// Scoped asynchronous route and form completion transport.
+pub mod routing;
+/// Nonblocking document command transport.
+pub mod runtime;

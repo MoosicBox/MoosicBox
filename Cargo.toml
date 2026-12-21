@@ -65,6 +65,7 @@ default-members = [
     "packages/hyperchad/renderer/html/lambda",
     "packages/hyperchad/renderer/html/web_server",
     "packages/hyperchad/renderer/html/web_server/examples/basic_web_server",
+    "packages/hyperchad/renderer/native",
     "packages/hyperchad/renderer/vanilla_js",
     "packages/hyperchad/renderer/vanilla_js/hash",
     "packages/hyperchad/router",
@@ -289,6 +290,7 @@ members = [
     "packages/hyperchad/renderer/html/lambda",
     "packages/hyperchad/renderer/html/web_server",
     "packages/hyperchad/renderer/html/web_server/examples/basic_web_server",
+    "packages/hyperchad/renderer/native",
     "packages/hyperchad/renderer/vanilla_js",
     "packages/hyperchad/renderer/vanilla_js/hash",
     "packages/hyperchad/router",
@@ -655,6 +657,7 @@ hyperchad_renderer_html_cdn        = { version = "0.6.0", default-features = fal
 hyperchad_renderer_html_http       = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/html/http" }
 hyperchad_renderer_html_lambda     = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/html/lambda" }
 hyperchad_renderer_html_web_server = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/html/web_server" }
+hyperchad_renderer_native          = { version = "0.1.0", default-features = false, path = "packages/hyperchad/renderer/native" }
 hyperchad_renderer_vanilla_js      = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/vanilla_js" }
 hyperchad_renderer_vanilla_js_hash = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/vanilla_js/hash" }
 hyperchad_router                   = { version = "0.6.0", default-features = false, path = "packages/hyperchad/router" }
@@ -755,6 +758,8 @@ cap-std = { version = "4.0.3", default-features = false }
 duckdb  = { version = "=1.4.2", default-features = false }
 eframe  = { version = "0.37.0", default-features = false }
 egui    = { version = "0.37.0", default-features = false }
+# Keep in lockstep with egui: the native runtime's geometry types are egui's while they match.
+emath = { version = "0.37.0", default-features = false }
 # Keep in lockstep with eframe: egui-wgpu must match eframe's egui and wgpu versions.
 egui-wgpu = { version = "0.37.0", default-features = false }
 egui_extras = { version = "0.37.0", default-features = false }

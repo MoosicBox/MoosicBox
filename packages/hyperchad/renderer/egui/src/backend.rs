@@ -79,10 +79,32 @@ impl NativeKeyboardState {
             code: physical_key.and_then(physical_code).map(str::to_owned),
             pressed: *pressed,
             repeat: *repeat,
-            modifiers: *modifiers,
+            modifiers: native_modifiers(*modifiers),
             composing: self.composing,
             editing_consumed,
         })
+    }
+}
+
+/// The native runtime's modifier state for egui's.
+const fn native_modifiers(modifiers: egui::Modifiers) -> crate::events::Modifiers {
+    crate::events::Modifiers {
+        alt: modifiers.alt,
+        ctrl: modifiers.ctrl,
+        shift: modifiers.shift,
+        mac_cmd: modifiers.mac_cmd,
+        command: modifiers.command,
+    }
+}
+
+/// The native runtime's pointer button for egui's.
+const fn native_pointer_button(button: egui::PointerButton) -> crate::events::PointerButton {
+    match button {
+        egui::PointerButton::Primary => crate::events::PointerButton::Primary,
+        egui::PointerButton::Secondary => crate::events::PointerButton::Secondary,
+        egui::PointerButton::Middle => crate::events::PointerButton::Middle,
+        egui::PointerButton::Extra1 => crate::events::PointerButton::Extra1,
+        egui::PointerButton::Extra2 => crate::events::PointerButton::Extra2,
     }
 }
 
@@ -1900,9 +1922,9 @@ impl<C: EguiCalc + Clone> BackendFrame<C> {
                     self.pending_inputs.push(InputEvent::Pointer(PointerEvent {
                         gesture,
                         position: pos,
-                        button,
+                        button: native_pointer_button(button),
                         pressed,
-                        modifiers,
+                        modifiers: native_modifiers(modifiers),
                         native_widget,
                         touch: touching,
                     }));

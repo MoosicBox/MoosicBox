@@ -8598,6 +8598,7 @@ dependencies = [
  "hyperchad_actions",
  "hyperchad_color",
  "hyperchad_renderer",
+ "hyperchad_renderer_native",
  "hyperchad_router",
  "hyperchad_transformer",
  "image",
@@ -8755,6 +8756,21 @@ dependencies = [
  "moosicbox_env_utils",
  "switchy_env",
  "switchy_web_server",
+]
+
+[[package]]
+name = "hyperchad_renderer_native"
+version = "0.1.0"
+dependencies = [
+ "emath",
+ "flume",
+ "hyperchad_actions",
+ "hyperchad_color",
+ "hyperchad_renderer",
+ "hyperchad_router",
+ "hyperchad_transformer",
+ "profiling",
+ "switchy_http_models",
 ]
 
 [[package]]

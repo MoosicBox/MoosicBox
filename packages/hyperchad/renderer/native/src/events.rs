@@ -5,14 +5,14 @@
 //! editing; mark their pointer input with `native_widget` and report activation
 //! separately using the same gesture ID. Raw release routes `Click`/`ClickOutside`;
 //! native pointer activation only acknowledges that gesture. Do not report it as
-//! an uncorrelated activation. All positions are egui logical screen points.
+//! an uncorrelated activation. All positions are logical screen points.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{Modifiers, PointerButton, Pos2, Rect, Vec2};
+use emath::{Pos2, Rect, Vec2};
 use hyperchad_actions::{Action, ActionTrigger};
 
 use crate::document::{Document, ElementKey, ElementStamp};
@@ -67,11 +67,74 @@ pub struct UiEvent {
     pub pointer: Option<PointerEvent>,
 }
 
+/// Modifier keys held during an input event.
+///
+/// `command` is the platform's shortcut modifier: Cmd on Apple platforms and Ctrl
+/// elsewhere. `mac_cmd` is the Apple Cmd key itself and is false on other platforms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent modifier keys, each pressed or not"
+)]
+pub struct Modifiers {
+    /// Alt (Option on Apple platforms).
+    pub alt: bool,
+    /// Control.
+    pub ctrl: bool,
+    /// Shift.
+    pub shift: bool,
+    /// The Apple Cmd key.
+    pub mac_cmd: bool,
+    /// The platform's shortcut modifier.
+    pub command: bool,
+}
+
+impl Modifiers {
+    /// No modifier held.
+    pub const NONE: Self = Self {
+        alt: false,
+        ctrl: false,
+        shift: false,
+        mac_cmd: false,
+        command: false,
+    };
+    /// Only Alt held.
+    pub const ALT: Self = Self {
+        alt: true,
+        ..Self::NONE
+    };
+    /// Only Control held.
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        ..Self::NONE
+    };
+    /// Only Shift held.
+    pub const SHIFT: Self = Self {
+        shift: true,
+        ..Self::NONE
+    };
+}
+
+/// A pointer button. Touches report `Primary`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerButton {
+    /// The main button: left mouse button, or a touch.
+    Primary,
+    /// The secondary button, usually right; opens context menus.
+    Secondary,
+    /// The middle button or wheel press.
+    Middle,
+    /// The first extra button, usually "back".
+    Extra1,
+    /// The second extra button, usually "forward".
+    Extra2,
+}
+
 /// Full normalized keyboard metadata supplied by the native integration.
 ///
-/// egui's `Key` enum cannot reconstruct arbitrary Unicode logical keys or native
+/// Toolkit key enums cannot reconstruct arbitrary Unicode logical keys or native
 /// physical codes. The adapter must provide these strings rather than debug-print
-/// an egui key. Text/IME mutation belongs to the widget, never this router.
+/// a toolkit key. Text/IME mutation belongs to the widget, never this router.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -99,7 +162,7 @@ pub struct KeyboardEvent {
 pub struct PointerEvent {
     /// Correlates down/up and native activation; caller-owned monotonically unique ID.
     pub gesture: u64,
-    /// Screen position in egui points.
+    /// Screen position in logical points.
     pub position: Pos2,
     /// Native button (only primary produces `Click`/`ClickOutside`).
     pub button: PointerButton,
@@ -222,7 +285,7 @@ const MAX_ABANDONED_GESTURES: usize = 16;
 
 /// How far, in points, a press on an `fx-drop` element must move to drag it.
 ///
-/// Further than egui's click distance, so a drag never also activates a
+/// Further than a toolkit's usual click distance (egui's is 6), so a drag never also activates a
 /// native widget it started on.
 pub const DRAG_THRESHOLD: f32 = 8.0;
 
@@ -1425,7 +1488,7 @@ mod tests {
     use super::*;
     use crate::document::ViewOrigin;
     use crate::geometry::GeometryViewport;
-    use eframe::egui::{Rect, pos2, vec2};
+    use emath::{Rect, pos2, vec2};
     use hyperchad_actions::ActionType;
     use hyperchad_renderer::View;
     use hyperchad_transformer::{

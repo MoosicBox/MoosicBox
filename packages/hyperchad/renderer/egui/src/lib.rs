@@ -90,24 +90,16 @@ pub mod layout;
 
 pub use eframe;
 
-/// Persistent shared-handler action execution.
-pub mod action_runtime;
+/// The toolkit-neutral native runtime: document, events, actions, geometry,
+/// routing and command transport.
+pub use hyperchad_renderer_native::{action_runtime, document, events, geometry, routing, runtime};
+
 /// UI-owned document frame core and canonical native renderer.
 pub mod backend;
 /// Retained canvas command application and painting.
 pub mod canvas;
-/// UI-owned document reconciliation and stable element identities.
-pub mod document;
-/// Persistent ordered event routing and native input contracts.
-pub mod events;
-/// Shared calculated geometry projection.
-pub mod geometry;
 /// Generation-checked image resource state and worker completions.
 pub mod resources;
-/// Scoped asynchronous route and form completion transport.
-pub mod routing;
-/// Nonblocking document command transport.
-pub mod runtime;
 /// Scrollbars: geometry, paint, thumb dragging and keyboard scrolling.
 pub mod scrollbar;
 /// Projected native widgets and state adapters.

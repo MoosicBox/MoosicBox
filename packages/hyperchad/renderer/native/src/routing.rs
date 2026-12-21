@@ -33,14 +33,14 @@ use std::{
 use hyperchad_renderer::{Content, ResponseNavigation, View};
 use hyperchad_router::{RequestInfo, RouteRequest, Router};
 use hyperchad_transformer::models::{Selector, SwapStrategy};
-pub use switchy_http::models::Method;
+pub use switchy_http_models::Method;
 
 use crate::{
     document::{
         Document, DocumentError, ElementKey, ElementStamp, MutationSummary, RequestTicket,
         ViewOrigin,
     },
-    widgets::forms::{FormEntry, FormSubmission, FormValue},
+    forms::{FormEntry, FormSubmission, FormValue},
 };
 
 /// Request causality for native lifecycle events. Initial navigation is App-owned.
@@ -505,7 +505,7 @@ fn load_delay(route: &hyperchad_transformer::models::Route) -> Option<u64> {
 #[derive(Default)]
 struct AutomaticChain {
     admissions: u8,
-    motion: Option<(eframe::egui::Rect, Vec<(ElementKey, eframe::egui::Vec2)>)>,
+    motion: Option<(emath::Rect, Vec<(ElementKey, emath::Vec2)>)>,
 }
 
 /// UI-owned admission and stale-result gate. Every queue is bounded by capacity;
@@ -541,11 +541,11 @@ impl Routing {
     /// Hidden load nodes remain eligible; revealed nodes require resolved geometry.
     /// `load delay:` routes wait their delay from when the source first appears
     /// (`now_ms` is host time); see [`Self::automatic_wake`] for when to wake.
-    pub(crate) fn automatic_requests(
+    pub fn automatic_requests(
         &mut self,
         document: &Document,
         geometry: &crate::geometry::GeometrySnapshot<ElementKey>,
-        viewport: eframe::egui::Rect,
+        viewport: emath::Rect,
         now_ms: u64,
     ) -> Vec<RequestContext> {
         self.automatic_wake = None;
@@ -569,24 +569,23 @@ impl Routing {
             let Some(source) = document.stamp(key) else {
                 continue;
             };
-            if !self.automatic.contains_key(&key) {
-                let Some(chain) = self.next_chain.checked_add(1) else {
-                    break;
-                };
-                self.next_chain = chain;
-                self.automatic.insert(
-                    key,
-                    AutomaticRoute {
+            let entry = match self.automatic.entry(key) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    let Some(chain) = self.next_chain.checked_add(1) else {
+                        break;
+                    };
+                    self.next_chain = chain;
+                    vacant.insert(AutomaticRoute {
                         source,
                         route: route.clone(),
                         near: false,
                         phase: AutomaticPhase::Ready,
                         chain,
                         armed: None,
-                    },
-                );
-            }
-            let entry = self.automatic.get_mut(&key).unwrap();
+                    })
+                }
+            };
             let armed = *entry.armed.get_or_insert(now_ms);
             let delay = load_delay(route);
             if let Some(due) = delay.map(|delay| armed.saturating_add(delay))
@@ -607,7 +606,7 @@ impl Routing {
                 let mut parent = node.parent;
                 while let Some(ancestor) = parent.and_then(|key| geometry.node(key)) {
                     visible &= ancestor.visible;
-                    if ancestor.scroll_offset != eframe::egui::Vec2::ZERO {
+                    if ancestor.scroll_offset != emath::Vec2::ZERO {
                         offsets.push((ancestor.key, ancestor.scroll_offset));
                     }
                     parent = ancestor.parent;
@@ -624,7 +623,7 @@ impl Routing {
                     && node.border_box.is_positive()
                     && node
                         .border_box
-                        .intersects(clip.expand2(eframe::egui::vec2(0.0, margin)))
+                        .intersects(clip.expand2(emath::vec2(0.0, margin)))
             } else {
                 false
             };
@@ -672,11 +671,13 @@ impl Routing {
 
     /// Earliest host time, in milliseconds, a waiting `load delay:` route is due.
     #[allow(clippy::must_use_candidate)] // Option is already must_use.
-    pub(crate) const fn automatic_wake(&self) -> Option<u64> {
+    pub const fn automatic_wake(&self) -> Option<u64> {
         self.automatic_wake
     }
 
-    pub(crate) fn automatic_admission_failed(&mut self, source: ElementStamp) {
+    /// Marks a ready automatic route failed when the host could not admit it,
+    /// so it is not collected again until revealed anew.
+    pub fn automatic_admission_failed(&mut self, source: ElementStamp) {
         if let Some(entry) = self.automatic.get_mut(&source.key)
             && entry.source == source
             && entry.phase == AutomaticPhase::Ready
@@ -685,7 +686,9 @@ impl Routing {
         }
     }
 
-    pub(crate) fn retry_revealed(&mut self, source: ElementStamp) {
+    /// Makes a failed or ready automatic route eligible again when its source is
+    /// revealed, restarting its chain's admission budget.
+    pub fn retry_revealed(&mut self, source: ElementStamp) {
         if let Some(entry) = self.automatic.get_mut(&source.key)
             && entry.source == source
             && matches!(entry.phase, AutomaticPhase::Failed | AutomaticPhase::Ready)
@@ -1542,7 +1545,7 @@ fn request_size(context: &RequestContext) -> usize {
     }
     size
 }
-fn multipart_boundary(entries: &[crate::widgets::forms::FormEntry]) -> String {
+fn multipart_boundary(entries: &[crate::forms::FormEntry]) -> String {
     // Deterministic boundary, collision-checked against all entry data.
     let mut boundary = "hyperchad-native-form".to_owned();
     while entries.iter().any(|entry| {
@@ -1564,7 +1567,7 @@ fn multipart_boundary(entries: &[crate::widgets::forms::FormEntry]) -> String {
 }
 
 fn form_query(
-    entries: Vec<crate::widgets::forms::FormEntry>,
+    entries: Vec<crate::forms::FormEntry>,
 ) -> Result<Vec<(String, String)>, RoutingError> {
     entries
         .into_iter()
@@ -1594,7 +1597,7 @@ fn validate_form_size(submission: &FormSubmission, max_bytes: usize) -> Result<(
 }
 
 fn urlencoded_body(
-    entries: Vec<crate::widgets::forms::FormEntry>,
+    entries: Vec<crate::forms::FormEntry>,
     max_bytes: usize,
 ) -> Result<Vec<u8>, RoutingError> {
     let mut body = Vec::new();
@@ -1676,7 +1679,7 @@ fn decode(value: &str) -> Result<String, RoutingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widgets::forms::{FormEntry, FormFile};
+    use crate::forms::{FormEntry, FormFile};
     use hyperchad_transformer::Container;
     use std::task::{Context, Waker};
 
@@ -2133,10 +2136,7 @@ mod tests {
         crate::geometry::GeometrySnapshot::build_roots(
             document.roots(),
             crate::geometry::GeometryViewport {
-                rect: eframe::egui::Rect::from_min_size(
-                    eframe::egui::Pos2::ZERO,
-                    eframe::egui::vec2(400.0, 300.0),
-                ),
+                rect: emath::Rect::from_min_size(emath::Pos2::ZERO, emath::vec2(400.0, 300.0)),
                 zoom: 1.0,
             },
             0,
@@ -2155,10 +2155,7 @@ mod tests {
         routing.automatic_requests(
             document,
             &automatic_geometry(document),
-            eframe::egui::Rect::from_min_size(
-                eframe::egui::Pos2::ZERO,
-                eframe::egui::vec2(400.0, 300.0),
-            ),
+            emath::Rect::from_min_size(emath::Pos2::ZERO, emath::vec2(400.0, 300.0)),
             0,
         )
     }
@@ -2214,10 +2211,7 @@ mod tests {
         );
         let mut away = document.roots().to_vec();
         away[0].children[0].calculated_y = Some(1000.0);
-        let viewport = eframe::egui::Rect::from_min_size(
-            eframe::egui::Pos2::ZERO,
-            eframe::egui::vec2(400.0, 300.0),
-        );
+        let viewport = emath::Rect::from_min_size(emath::Pos2::ZERO, emath::vec2(400.0, 300.0));
         let geometry = crate::geometry::GeometrySnapshot::build_roots(
             &away,
             crate::geometry::GeometryViewport {

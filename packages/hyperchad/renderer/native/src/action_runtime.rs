@@ -307,7 +307,8 @@ impl UiStates {
     }
 
     /// The states and their revision, unless `seen` is already current.
-    pub(crate) fn changed_since(&self, seen: u64) -> Option<(u64, UiStateMap)> {
+    #[allow(clippy::must_use_candidate)] // Option is already must_use.
+    pub fn changed_since(&self, seen: u64) -> Option<(u64, UiStateMap)> {
         let states = self.lock();
         (states.0 != seen).then(|| states.clone())
     }
