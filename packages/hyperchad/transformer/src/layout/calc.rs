@@ -2799,6 +2799,17 @@ macro_rules! flex_on_axis {
                         let start = start.calc(*relative_size, view_width, view_height);
                         let end = end.calc(*relative_size, view_width, view_height);
                         paste!(child.[<calculated_ $size>]) = Some((remaining_container_size - start - end - inset).max(0.0));
+                    } else if let Some(preferred) = paste!(child.[<calculated_preferred_ $size>]) {
+                        // At most one inset and no size: shrink to fit the
+                        // content, as in CSS, within the room the inset leaves.
+                        let offset = child
+                            .$x
+                            .as_ref()
+                            .or(child.$y.as_ref())
+                            .map_or(0.0, |inset| inset.calc(*relative_size, view_width, view_height));
+                        let margin = paste!(child.[<margin_ $unit>]()).unwrap_or_default();
+                        let fit = (preferred - inset - margin).min(remaining_container_size - offset - inset);
+                        paste!(child.[<calculated_ $size>]) = Some(fit.max(0.0));
                     } else {
                         paste!(child.[<calculated_ $size>]) = Some((remaining_container_size - inset).max(0.0));
                     }
@@ -9634,8 +9645,8 @@ mod test {
                         ..container.children[0].clone()
                     },
                     Container {
-                        calculated_width: Some(100.0),
-                        calculated_height: Some(50.0),
+                        calculated_width: Some(0.0),
+                        calculated_height: Some(0.0),
                         calculated_x: Some(0.0),
                         calculated_y: Some(0.0),
                         position: Some(Position::Absolute),
@@ -9686,8 +9697,8 @@ mod test {
                             ..container.children[0].children[0].clone()
                         },
                         Container {
-                            calculated_width: Some(100.0),
-                            calculated_height: Some(50.0),
+                            calculated_width: Some(0.0),
+                            calculated_height: Some(0.0),
                             calculated_x: Some(30.0),
                             calculated_y: Some(0.0),
                             position: Some(Position::Absolute),
@@ -9732,8 +9743,8 @@ mod test {
                         ..container.children[0].clone()
                     },
                     Container {
-                        calculated_width: Some(100.0),
-                        calculated_height: Some(50.0),
+                        calculated_width: Some(0.0),
+                        calculated_height: Some(0.0),
                         calculated_x: Some(30.0),
                         calculated_y: Some(0.0),
                         position: Some(Position::Absolute),
@@ -9789,6 +9800,41 @@ mod test {
                 ..container
             },
         );
+    }
+
+    /// An absolute box with no size and at most one inset per axis shrinks to fit
+    /// its content, as in CSS, instead of filling its containing block: a pill
+    /// anchored by `right` and `bottom` stays a pill.
+    #[test_log::test]
+    fn absolute_boxes_without_a_size_shrink_to_fit_their_content() {
+        let mut container = Container {
+            children: vec![Container {
+                position: Some(Position::Absolute),
+                right: Some(Number::Integer(8)),
+                bottom: Some(Number::Integer(10)),
+                padding_left: Some(Number::Integer(3)),
+                padding_right: Some(Number::Integer(3)),
+                padding_top: Some(Number::Integer(3)),
+                padding_bottom: Some(Number::Integer(3)),
+                children: vec![Container {
+                    width: Some(Number::Integer(40)),
+                    height: Some(Number::Integer(20)),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            calculated_width: Some(400.0),
+            calculated_height: Some(300.0),
+            position: Some(Position::Relative),
+            ..Default::default()
+        };
+        CALCULATOR.calc(&mut container);
+        let pill = &container.children[0];
+        assert_eq!(pill.calculated_width, Some(40.0));
+        assert_eq!(pill.calculated_height, Some(20.0));
+        // Anchored to the right and bottom edges by its insets.
+        assert_eq!(pill.calculated_x, Some(400.0 - 8.0 - 46.0));
+        assert_eq!(pill.calculated_y, Some(300.0 - 10.0 - 26.0));
     }
 
     #[test_log::test]
@@ -10595,7 +10641,7 @@ mod test {
             &Container {
                 children: vec![Container {
                     calculated_width: Some(70.0),
-                    calculated_height: Some(35.0),
+                    calculated_height: Some(0.0),
                     calculated_x: Some(0.0),
                     calculated_y: Some(0.0),
                     calculated_padding_left: Some(10.0),
@@ -10635,7 +10681,7 @@ mod test {
             &Container {
                 children: vec![Container {
                     calculated_width: Some(20.0),
-                    calculated_height: Some(50.0),
+                    calculated_height: Some(0.0),
                     calculated_x: Some(100.0 - 20.0 - 10.0 - 20.0 - 5.0),
                     calculated_y: Some(0.0),
                     calculated_padding_left: Some(10.0),
