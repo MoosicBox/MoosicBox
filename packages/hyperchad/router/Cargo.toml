@@ -88,5 +88,6 @@ switchy_async = { workspace = true, features = [
     "time",
     "tokio",
 ] }
+tempfile = { workspace = true }
 test-log = { workspace = true }
 tokio = { workspace = true }

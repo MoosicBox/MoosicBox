@@ -51,6 +51,7 @@ pub struct RemoteOrigin {
     base: String,
     client: switchy_http::native::Client,
     cookies: Mutex<BTreeMap<String, String>>,
+    cookie_file: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for RemoteOrigin {
@@ -95,7 +96,46 @@ impl RemoteOrigin {
             base,
             client,
             cookies: Mutex::new(BTreeMap::new()),
+            cookie_file: None,
         })
+    }
+
+    /// Keeps the server's cookies in `path` (one `name=value` per line), so a
+    /// session survives the app restarting. Cookies already in the file are
+    /// loaded now; the file is rewritten whenever the server changes one.
+    ///
+    /// The file holds session credentials: keep it in storage only the app can
+    /// read, such as Android's app-private files directory.
+    #[must_use]
+    pub fn with_cookie_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        let path = path.into();
+        if let Ok(saved) = std::fs::read_to_string(&path) {
+            self.set_cookies(saved.lines().filter_map(|line| {
+                line.split_once('=')
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            }));
+        }
+        self.cookie_file = Some(path);
+        self
+    }
+
+    fn save_cookies(&self, cookies: &BTreeMap<String, String>) {
+        let Some(path) = &self.cookie_file else {
+            return;
+        };
+        let mut contents = String::new();
+        for (name, value) in cookies {
+            contents.push_str(name);
+            contents.push('=');
+            contents.push_str(value);
+            contents.push('\n');
+        }
+        if let Err(error) = std::fs::write(path, contents) {
+            log::warn!(
+                "remote origin: could not save cookies to {}: {error}",
+                path.display()
+            );
+        }
     }
 
     /// The server's base URL.
@@ -155,10 +195,16 @@ impl RemoteOrigin {
             .cookies
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if expired {
-            cookies.remove(name.trim());
+        let changed = if expired {
+            cookies.remove(name.trim()).is_some()
         } else {
-            cookies.insert(name.trim().to_owned(), value.trim().to_owned());
+            cookies
+                .insert(name.trim().to_owned(), value.trim().to_owned())
+                .as_deref()
+                != Some(value.trim())
+        };
+        if changed {
+            self.save_cookies(&cookies);
         }
     }
 
@@ -397,6 +443,31 @@ mod tests {
         assert_eq!(
             view.response.navigation,
             Some(ResponseNavigation::Internal("/lobby".into()))
+        );
+    }
+
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn a_cookie_file_keeps_the_session_across_restarts() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("cookies");
+        let (base, _received) = serve_once(view_response(
+            &View::default(),
+            "set-cookie: session=abc123; HttpOnly\r\n",
+        ));
+        RemoteOrigin::new(&base)
+            .unwrap()
+            .with_cookie_file(&file)
+            .request(RouteRequest::from_path(
+                "/login",
+                crate::RequestInfo::default(),
+            ))
+            .await
+            .unwrap();
+        // A new origin, as after the app restarts, starts with the saved session.
+        let restarted = RemoteOrigin::new(&base).unwrap().with_cookie_file(&file);
+        assert_eq!(
+            restarted.cookies().get("session").map(String::as_str),
+            Some("abc123")
         );
     }
 

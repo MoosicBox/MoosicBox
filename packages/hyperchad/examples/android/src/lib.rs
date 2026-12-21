@@ -13,10 +13,12 @@ use hyperchad::{
     template::{Containers, container},
 };
 
-hyperchad_renderer_android::export_app!(|| hyperchad_renderer_android::AppConfig {
-    routes: hyperchad_renderer_android::AppRoutes::Bundled(router()),
-    initial_route: "/".to_owned(),
-    background: None,
+hyperchad_renderer_android::export_app!(|_: &hyperchad_renderer_android::AppEnvironment| {
+    hyperchad_renderer_android::AppConfig {
+        routes: hyperchad_renderer_android::AppRoutes::Bundled(router()),
+        initial_route: "/".to_owned(),
+        background: None,
+    }
 });
 
 fn page(title: &str, body: &Containers) -> View {

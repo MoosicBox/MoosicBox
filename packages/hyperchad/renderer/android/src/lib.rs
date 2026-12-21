@@ -7,8 +7,10 @@
 //! methods an app's library provides with [`export_app!`]:
 //!
 //! ```rust,ignore
-//! hyperchad_renderer_android::export_app!(|| hyperchad_renderer_android::AppConfig {
-//!     routes: hyperchad_renderer_android::AppRoutes::Bundled(my_app::router()),
+//! use hyperchad_renderer_android::{AppConfig, AppEnvironment, AppRoutes};
+//!
+//! hyperchad_renderer_android::export_app!(|_env: &AppEnvironment| AppConfig {
+//!     routes: AppRoutes::Bundled(my_app::router()),
 //!     initial_route: "/".to_owned(),
 //!     background: None,
 //! });
@@ -26,6 +28,7 @@ pub mod session;
 pub mod text;
 pub mod wake;
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub use jni;
@@ -33,6 +36,14 @@ use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
 pub use session::{ANDROID_CALCULATOR_DEFAULTS, AppConfig, AppRoutes, Session};
+
+/// What the platform tells an app when it starts.
+#[derive(Clone, Debug)]
+pub struct AppEnvironment {
+    /// The app's private files directory, for state it keeps across restarts
+    /// (such as a remote origin's cookie file).
+    pub data_dir: PathBuf,
+}
 
 /// Why a native call failed; thrown to Kotlin as a `RuntimeException`.
 #[derive(Debug)]
@@ -73,20 +84,25 @@ fn lock(session: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `HyperChadNative.create(textClass)`: starts the app `app` builds and returns
-/// the session's handle. `textClass` is the toolkit's `HyperChadText` class.
+/// `HyperChadNative.create(textClass, dataDir)`: starts the app `app` builds and
+/// returns the session's handle. `textClass` is the toolkit's `HyperChadText`
+/// class and `dataDir` the app's private files directory.
 #[must_use]
 pub fn create(
     mut env: EnvUnowned<'_>,
     text_class: &JClass<'_>,
-    app: impl FnOnce() -> AppConfig,
+    data_dir: &JString<'_>,
+    app: impl FnOnce(&AppEnvironment) -> AppConfig,
 ) -> jlong {
     logger::init();
     env.with_env(|env: &mut Env<'_>| -> Result<jlong, HostError> {
         let vm = env.get_java_vm()?;
         let class = env.new_global_ref(text_class)?;
         let metrics = text::AndroidFontMetrics::new(vm, class);
-        let session = Session::new(app(), metrics).map_err(HostError)?;
+        let environment = AppEnvironment {
+            data_dir: PathBuf::from(data_dir.to_string()),
+        };
+        let session = Session::new(app(&environment), metrics).map_err(HostError)?;
         Ok(Box::into_raw(Box::new(Mutex::new(session))) as jlong)
     })
     .resolve::<Policy>()
@@ -199,8 +215,8 @@ pub unsafe fn destroy(mut env: EnvUnowned<'_>, handle: jlong) {
 }
 
 /// Exports the JNI methods of `com.hyperchad.android.HyperChadNative` for the
-/// app `$app` (an expression of type `impl FnOnce() -> AppConfig`) from the
-/// app's own `cdylib`.
+/// app `$app` (an expression of type `impl FnOnce(&AppEnvironment) -> AppConfig`)
+/// from the app's own `cdylib`.
 #[macro_export]
 macro_rules! export_app {
     ($app:expr) => {
@@ -209,8 +225,9 @@ macro_rules! export_app {
             env: $crate::jni::EnvUnowned<'local>,
             _class: $crate::jni::objects::JClass<'local>,
             text_class: $crate::jni::objects::JClass<'local>,
+            data_dir: $crate::jni::objects::JString<'local>,
         ) -> $crate::jni::sys::jlong {
-            $crate::create(env, &text_class, $app)
+            $crate::create(env, &text_class, &data_dir, $app)
         }
 
         #[unsafe(no_mangle)]

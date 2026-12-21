@@ -8855,6 +8855,7 @@ dependencies = [
  "switchy",
  "switchy_async",
  "switchy_http",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
  "tokio",

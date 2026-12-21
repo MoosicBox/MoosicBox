@@ -6,8 +6,11 @@ package com.hyperchad.android
  * `System.loadLibrary("my_app")`) before creating a [HyperChadView].
  */
 object HyperChadNative {
-    /** Starts the app and returns its session handle; [textClass] measures text. */
-    @JvmStatic external fun create(textClass: Class<*>): Long
+    /**
+     * Starts the app and returns its session handle; [textClass] measures text
+     * and [dataDir] is the app's private files directory.
+     */
+    @JvmStatic external fun create(textClass: Class<*>, dataDir: String): Long
 
     /** The descriptor that becomes readable when the session wants a frame. */
     @JvmStatic external fun wakeFd(handle: Long): Int
