@@ -1,0 +1,100 @@
+name: HyperChad iOS
+
+on:
+    push:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/**
+            - Cargo.toml
+            - Cargo.lock
+            - .github/workflows/hyperchad-ios.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/**
+            - Cargo.toml
+            - Cargo.lock
+            - .github/workflows/hyperchad-ios.yml
+            - "!**/*.md"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    ios:
+        name: iOS host, UIKit toolkit and example app
+        runs-on: macos-15
+        timeout-minutes: 90
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: clippy
+                  targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: hyperchad-ios
+
+            - name: iOS host tests and clippy
+              run: |
+                  cargo test -p hyperchad_renderer_ios --features fail-on-warnings
+                  cargo clippy -p hyperchad_renderer_ios --all-targets --features remote -- -D warnings
+
+            - name: Check for iOS devices and simulators (bundled and remote)
+              run: |
+                  for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+                      cargo check -p hyperchad_mobile_example --target "$target" --features fail-on-warnings
+                      cargo check -p hyperchad_renderer_ios --target "$target" --features remote,fail-on-warnings
+                  done
+
+            # The Swift protocol decoder reads the fixture the Rust codec writes,
+            # so the two halves can't drift.
+            - name: Swift protocol tests
+              working-directory: packages/hyperchad/renderer/ios/toolkit
+              run: swift test
+
+            - name: UIKit toolkit for the iOS Simulator
+              working-directory: packages/hyperchad/renderer/ios/toolkit
+              run: >
+                  xcodebuild -scheme HyperChadUIKit
+                  -destination 'generic/platform=iOS Simulator'
+                  -derivedDataPath "$RUNNER_TEMP/derived"
+                  build
+
+            # Builds the mobile example, launches it on a simulator and drives it
+            # from its home page to its form and back.
+            - name: Example app on a simulator
+              run: |
+                  example=packages/hyperchad/renderer/ios/toolkit/Example
+                  "$example/build.sh" --run
+                  sleep 15
+                  "$example/drive.sh" shot "$RUNNER_TEMP/home.png"
+                  "$example/drive.sh" tap 200 400
+                  sleep 5
+                  "$example/drive.sh" shot "$RUNNER_TEMP/form.png"
+                  if cmp -s "$RUNNER_TEMP/home.png" "$RUNNER_TEMP/form.png"; then
+                      echo "tapping the form link changed nothing" >&2
+                      exit 1
+                  fi
+                  "$example/drive.sh" back
+                  sleep 5
+                  xcrun simctl spawn booted launchctl list | grep -q com.hyperchad.example
+
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: hyperchad-ios-screenshots
+                  path: ${{ runner.temp }}/*.png
+                  retention-days: 7
