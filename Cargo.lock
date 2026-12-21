@@ -8797,6 +8797,7 @@ dependencies = [
 name = "hyperchad_renderer_native"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "emath",
  "flume",
  "hyperchad_actions",

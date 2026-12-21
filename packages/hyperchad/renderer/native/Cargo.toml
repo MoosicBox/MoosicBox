@@ -35,6 +35,7 @@ switchy_async = { workspace = true, optional = true, features = [
     "tokio",
 ] }
 
+async-trait = { workspace = true, optional = true }
 emath     = { workspace = true }
 flume     = { workspace = true }
 libc      = { workspace = true, optional = true }
@@ -56,7 +57,7 @@ fail-on-warnings = [
 ]
 
 # Running an app for a platform host (`session`, `wake`): Android, iOS.
-app = ["dep:libc", "dep:switchy_async"]
+app = ["dep:async-trait", "dep:libc", "dep:switchy_async"]
 # The C interface to an app session (`ffi`): the iOS toolkits, Flutter.
 ffi = ["app", "hyperchad_transformer/layout"]
 

@@ -107,6 +107,26 @@ pub unsafe fn create(
     measure_context: *mut c_void,
     app: impl FnOnce(&AppEnvironment) -> AppConfig,
 ) -> *mut Handle {
+    // SAFETY: forwarded from the caller.
+    unsafe { create_with(data_dir, measure, measure_context, app, |_| {}) }
+}
+
+/// [`create`], then `setup` with the session before its first frame.
+///
+/// A bundled app hands the session its action handler, element defaults and UI
+/// states there, and takes its renderer
+/// ([`crate::session::Session::renderer`]) for what it pushes.
+///
+/// # Safety
+///
+/// As [`create`].
+pub unsafe fn create_with(
+    data_dir: *const c_char,
+    measure: MeasureFn,
+    measure_context: *mut c_void,
+    app: impl FnOnce(&AppEnvironment) -> AppConfig,
+    setup: impl FnOnce(&mut Session),
+) -> *mut Handle {
     logger::init();
     if data_dir.is_null() {
         log::error!("hyperchad: no data directory");
@@ -124,7 +144,8 @@ pub unsafe fn create(
         // Mobile toolkits' scroll indicators overlay the content: no gutter.
         Calculator::new(metrics, MOBILE_CALCULATOR_DEFAULTS).with_scrollbar_size(0.0),
     ) {
-        Ok(session) => {
+        Ok(mut session) => {
+            setup(&mut session);
             let inputs = session.input_queue();
             Box::into_raw(Box::new(Handle {
                 session: Mutex::new(session),
@@ -275,6 +296,9 @@ pub unsafe fn destroy(value: *mut Handle) {
 #[macro_export]
 macro_rules! export_ffi_app {
     ($app:expr) => {
+        $crate::export_ffi_app!($app, |_: &mut $crate::ffi::Session| {});
+    };
+    ($app:expr, $setup:expr) => {
         /// Starts the app; see `hyperchad.h`.
         ///
         /// # Safety
@@ -287,7 +311,7 @@ macro_rules! export_ffi_app {
             measure_context: *mut ::std::ffi::c_void,
         ) -> *mut $crate::ffi::Handle {
             // SAFETY: forwarded from the toolkit.
-            unsafe { $crate::ffi::create(data_dir, measure, measure_context, $app) }
+            unsafe { $crate::ffi::create_with(data_dir, measure, measure_context, $app, $setup) }
         }
 
         /// See `hyperchad.h`.

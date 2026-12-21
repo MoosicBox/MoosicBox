@@ -73,6 +73,16 @@ pub struct AppConfig {
         std::collections::BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>,
 }
 
+/// A bundled app's handler for its custom actions (`ActionType::Custom`).
+///
+/// It runs in the app's own process and returns true if it handled the action;
+/// actions it doesn't handle go to the toolkit as `action:<name>` effects.
+///
+/// Called on the thread that runs frames, so it must not block (send the
+/// action to the app's own tasks instead).
+pub type ActionHandler =
+    Arc<dyn Fn(&str, Option<&hyperchad_actions::logic::Value>) -> bool + Send + Sync>;
+
 /// Where the toolkit sends input, from any thread, without waiting for a frame
 /// in progress: the next frame applies it.
 #[derive(Clone)]
@@ -113,6 +123,10 @@ pub struct Session<M: FontMetrics> {
     triggers: std::collections::BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>,
     /// Whether the toolkit was last told the app can go back.
     can_go_back: Option<bool>,
+    /// The app's own handler for custom actions.
+    action_handler: Option<ActionHandler>,
+    /// Events the app emits ([`SessionRenderer::emit_event`]) for the next frame.
+    events: (flume::Sender<AppEvent>, flume::Receiver<AppEvent>),
     // Runs the route worker, the first navigation and pushed pages.
     _runtime: switchy_async::runtime::Runtime,
 }
@@ -208,8 +222,37 @@ impl<M: FontMetrics> Session<M> {
             origin: routes,
             triggers: app.responsive_triggers,
             can_go_back: None,
+            action_handler: None,
+            events: flume::unbounded(),
             _runtime: runtime,
         })
+    }
+
+    /// Handles the app's custom actions in its own process ([`ActionHandler`]).
+    pub fn set_action_handler(&mut self, handler: ActionHandler) {
+        self.action_handler = Some(handler);
+    }
+
+    /// Gives elements the app's default styles, before the first frame.
+    pub fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
+        self.host.set_element_defaults(defaults);
+    }
+
+    /// Sets the value the UI state `key` starts with.
+    pub fn set_initial_ui_state(&self, key: &str, value: &str) {
+        self.host.set_initial_ui_state(key, value);
+    }
+
+    /// A renderer for what a bundled app pushes on its own: pages and partial
+    /// updates, canvas updates and events, as the app's `Renderer` on other
+    /// platforms. Its setup methods do nothing: the session has its settings.
+    #[must_use]
+    pub fn renderer(&self) -> SessionRenderer {
+        SessionRenderer {
+            handle: self.host.handle(),
+            events: self.events.0.clone(),
+            wake: self.wake.waker(),
+        }
     }
 
     /// The descriptor the toolkit watches to know when to run a frame.
@@ -255,6 +298,9 @@ impl<M: FontMetrics> Session<M> {
             let (name, value) = message.global_event();
             self.host.dispatch_global(name, value);
         }
+        while let Ok((name, value)) = self.events.1.try_recv() {
+            self.host.dispatch_global(&name, value.as_deref());
+        }
         // Breakpoints a remote origin's server sent with its views.
         for (name, trigger) in self.origin.responsive_triggers() {
             if self.triggers.get(&name) != Some(&trigger) {
@@ -286,13 +332,19 @@ impl<M: FontMetrics> Session<M> {
     /// for the browser), `action:<name>` (a custom action) and `back:<0|1>`
     /// (whether the app now has a page to go back to) strings.
     pub fn take_effects(&mut self) -> Vec<String> {
+        let action_handler = self.action_handler.clone();
         let mut effects: Vec<String> = self
             .host
             .take_effects()
             .into_iter()
-            .map(|effect| match effect {
-                HostEffect::OpenExternal(url) => format!("open:{url}"),
-                HostEffect::Custom(name, _) => format!("action:{name}"),
+            .filter_map(|effect| match effect {
+                HostEffect::OpenExternal(url) => Some(format!("open:{url}")),
+                HostEffect::Custom(name, value) => {
+                    let handled = action_handler
+                        .as_ref()
+                        .is_some_and(|handler| handler(&name, value.as_ref()));
+                    (!handled).then(|| format!("action:{name}"))
+                }
             })
             .collect();
         let can_go_back = self.host.can_go_back();
@@ -301,6 +353,100 @@ impl<M: FontMetrics> Session<M> {
             effects.push(format!("back:{}", u8::from(can_go_back)));
         }
         effects
+    }
+}
+
+/// An event the app emits: its name and value.
+type AppEvent = (String, Option<String>);
+
+/// What a bundled app pushes to its session ([`Session::renderer`]).
+#[derive(Clone)]
+pub struct SessionRenderer {
+    handle: DocumentHandle,
+    events: flume::Sender<(String, Option<String>)>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+fn boxed(error: impl std::fmt::Display) -> Box<dyn std::error::Error + Send> {
+    Box::new(std::io::Error::other(error.to_string()))
+}
+
+/// The toolkit runs the window; there is nothing to run here.
+struct NoRunner;
+
+impl hyperchad_renderer::RenderRunner for NoRunner {
+    fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Send + 'static>> {
+        Ok(())
+    }
+}
+
+impl hyperchad_renderer::ToRenderRunner for SessionRenderer {
+    fn to_runner(
+        self,
+        _handle: hyperchad_renderer::Handle,
+    ) -> Result<Box<dyn hyperchad_renderer::RenderRunner>, Box<dyn std::error::Error + Send>> {
+        Ok(Box::new(NoRunner))
+    }
+}
+
+#[async_trait::async_trait]
+impl hyperchad_renderer::Renderer for SessionRenderer {
+    async fn init(
+        &mut self,
+        _width: f32,
+        _height: f32,
+        _x: Option<i32>,
+        _y: Option<i32>,
+        _background: Option<hyperchad_renderer::Color>,
+        _title: Option<&str>,
+        _description: Option<&str>,
+        _viewport: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + 'static>> {
+        Ok(())
+    }
+
+    fn add_responsive_trigger(
+        &mut self,
+        _name: String,
+        _trigger: hyperchad_transformer::ResponsiveTrigger,
+    ) {
+    }
+
+    fn set_element_defaults(&mut self, _defaults: hyperchad_renderer::ElementDefaults) {}
+
+    async fn emit_event(
+        &self,
+        event_name: String,
+        event_value: Option<String>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + 'static>> {
+        self.events.send((event_name, event_value)).map_err(boxed)?;
+        (self.wake)();
+        Ok(())
+    }
+
+    async fn render(
+        &self,
+        view: hyperchad_renderer::View,
+    ) -> Result<(), Box<dyn std::error::Error + Send + 'static>> {
+        self.handle
+            .submit_async(DocumentCommand::Apply {
+                view,
+                origin: ViewOrigin::Navigation,
+            })
+            .await
+            .map_err(boxed)
+    }
+
+    async fn render_canvas(
+        &self,
+        update: hyperchad_renderer::canvas::CanvasUpdate,
+    ) -> Result<(), Box<dyn std::error::Error + Send + 'static>> {
+        self.handle
+            .submit_async(DocumentCommand::Canvas(
+                crate::runtime::CanvasCommand::Update(update),
+            ))
+            .await
+            .map_err(boxed)
     }
 }
 
@@ -373,6 +519,45 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn pages_the_app_pushes_through_its_renderer_are_shown() {
+        let router = Router::new().with_route("/", |_: RouteRequest| async {
+            page("<div><span>first</span></div>")
+        });
+        let mut session = Session::new(
+            AppConfig {
+                routes: AppRoutes::Bundled(router),
+                initial_route: "/".to_owned(),
+                background: None,
+                live: None,
+                responsive_triggers: std::collections::BTreeMap::new(),
+            },
+            Calculator::new(Fixed, MOBILE_CALCULATOR_DEFAULTS),
+        )
+        .unwrap();
+        session
+            .input_queue()
+            .push(&codec::encode_input(&Input::Resize {
+                width: 400.0,
+                height: 300.0,
+                scale: 2.0,
+            }))
+            .unwrap();
+        let mut scene = Scene::new();
+        frames_until(&mut session, &mut scene, |scene| texts(scene) == ["first"]);
+
+        let renderer = session.renderer();
+        let Content::View(view) = page("<div><span>pushed</span></div>") else {
+            unreachable!()
+        };
+        switchy_async::runtime::Builder::new()
+            .build()
+            .unwrap()
+            .block_on(hyperchad_renderer::Renderer::render(&renderer, *view))
+            .unwrap();
+        frames_until(&mut session, &mut scene, |scene| texts(scene) == ["pushed"]);
     }
 
     #[test]

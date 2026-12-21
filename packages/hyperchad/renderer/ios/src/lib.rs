@@ -38,6 +38,9 @@ macro_rules! export_app {
     ($app:expr) => {
         $crate::__export_ffi_app!($app);
     };
+    ($app:expr, $setup:expr) => {
+        $crate::__export_ffi_app!($app, $setup);
+    };
 }
 
 #[doc(hidden)]

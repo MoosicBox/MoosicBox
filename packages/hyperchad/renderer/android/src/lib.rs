@@ -107,11 +107,28 @@ fn lock(session: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
 /// `HyperChadText` class and `dataDir` the app's private files directory.
 #[must_use]
 pub fn create(
+    env: EnvUnowned<'_>,
+    context: &JObject<'_>,
+    text_class: &JClass<'_>,
+    data_dir: &JString<'_>,
+    app: impl FnOnce(&AppEnvironment) -> AppConfig,
+) -> jlong {
+    create_with(env, context, text_class, data_dir, app, |_| {})
+}
+
+/// [`create`], then `setup` with the session before its first frame.
+///
+/// A bundled app hands the session its action handler, element defaults and UI
+/// states there, and takes its renderer ([`Session::renderer`]) for what it
+/// pushes.
+#[must_use]
+pub fn create_with(
     mut env: EnvUnowned<'_>,
     context: &JObject<'_>,
     text_class: &JClass<'_>,
     data_dir: &JString<'_>,
     app: impl FnOnce(&AppEnvironment) -> AppConfig,
+    setup: impl FnOnce(&mut Session),
 ) -> jlong {
     logger::init();
     env.with_env(|env: &mut Env<'_>| -> Result<jlong, HostError> {
@@ -130,7 +147,8 @@ pub fn create(
         let environment = AppEnvironment {
             data_dir: PathBuf::from(data_dir.to_string()),
         };
-        let session = session::start(app(&environment), metrics).map_err(HostError)?;
+        let mut session = session::start(app(&environment), metrics).map_err(HostError)?;
+        setup(&mut session);
         let inputs = session.input_queue();
         Ok(Box::into_raw(Box::new(Handle {
             session: Mutex::new(session),
@@ -248,12 +266,18 @@ pub unsafe fn destroy(mut env: EnvUnowned<'_>, handle: jlong) {
     .resolve::<Policy>();
 }
 
-/// Exports the JNI methods of `com.hyperchad.android.HyperChadNative` for the
-/// app `$app` (an expression of type `impl FnOnce(&AppEnvironment) -> AppConfig`)
-/// from the app's own `cdylib`.
+/// Exports the JNI methods of `com.hyperchad.android.HyperChadNative` for an app.
+///
+/// `$app` is an expression of type `impl FnOnce(&AppEnvironment) -> AppConfig`,
+/// exported from the app's own `cdylib`. An optional `$setup`
+/// (`impl FnOnce(&mut Session)`) runs before the first frame, as in
+/// [`create_with`].
 #[macro_export]
 macro_rules! export_app {
     ($app:expr) => {
+        $crate::export_app!($app, |_: &mut $crate::Session| {});
+    };
+    ($app:expr, $setup:expr) => {
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_com_hyperchad_android_HyperChadNative_create<'local>(
             env: $crate::jni::EnvUnowned<'local>,
@@ -262,7 +286,7 @@ macro_rules! export_app {
             text_class: $crate::jni::objects::JClass<'local>,
             data_dir: $crate::jni::objects::JString<'local>,
         ) -> $crate::jni::sys::jlong {
-            $crate::create(env, &context, &text_class, &data_dir, $app)
+            $crate::create_with(env, &context, &text_class, &data_dir, $app, $setup)
         }
 
         #[unsafe(no_mangle)]
