@@ -209,6 +209,10 @@ fn no_catastrophic_backtracking() {
 #[test]
 fn automata_match_the_specification() {
     let patterns = [
+        ("", ""),
+        ("(?:)", ""),
+        ("a|", ""),
+        ("()|b", ""),
         ("a|ab", ""),
         ("(a|ab)(c|bcd)(d*)", ""),
         ("(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2})", "g"),

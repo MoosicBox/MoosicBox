@@ -12,7 +12,6 @@
 //! search records the match and carries on only along paths that rank above it, which is what the
 //! NFA simulation would report.
 
-use crate::hir::Look;
 use crate::look::{self, LookSet};
 use crate::nfa::{Nfa, State, StateId, UnitClasses};
 use crate::unit::Unit;
@@ -34,11 +33,7 @@ struct Epsilons {
 impl Epsilons {
     /// Whether the path's assertions hold at `at`.
     fn hold<U: Unit>(self, haystack: &[U], at: usize) -> bool {
-        self.looks.is_empty()
-            || Look::ALL
-                .iter()
-                .filter(|&&l| self.looks.contains(l))
-                .all(|&l| look::holds(l, haystack, at))
+        self.looks.is_empty() || self.looks.iter().all(|l| look::holds(l, haystack, at))
     }
 
     /// Unsets the path's cleared slots, then sets its slots to `at`.

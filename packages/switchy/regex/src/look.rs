@@ -29,6 +29,19 @@ impl LookSet {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// The assertions in the set.
+    pub fn iter(self) -> impl Iterator<Item = Look> {
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Look::ALL.get(i).copied()
+        })
+    }
 }
 
 /// Whether code unit `u` is an ASCII word character.

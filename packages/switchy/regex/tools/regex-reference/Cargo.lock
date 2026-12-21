@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "switchy_regex"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "syn"

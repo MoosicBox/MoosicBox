@@ -100,11 +100,9 @@ impl Lowerer<'_> {
                 negate,
                 strings,
             } => self.class(set, *negate, strings),
-            Node::Seq(items) => {
-                Hir::Concat(items.iter().map(|n| self.node(n)).collect::<Option<_>>()?)
-            }
+            Node::Seq(items) => concat(items.iter().map(|n| self.node(n)).collect::<Option<_>>()?),
             Node::Alt(items) => {
-                Hir::Alternation(items.iter().map(|n| self.node(n)).collect::<Option<_>>()?)
+                alternation(items.iter().map(|n| self.node(n)).collect::<Option<_>>()?)
             }
             Node::Start => Hir::Look(if self.flags.multiline {
                 Look::StartLineEs
@@ -176,7 +174,7 @@ impl Lowerer<'_> {
         }
         let mut alternatives: Vec<Hir> = strings
             .iter()
-            .map(|s| Hir::Concat(s.iter().map(|&c| self.set(&self.char_set(c))).collect()))
+            .map(|s| concat(s.iter().map(|&c| self.set(&self.char_set(c))).collect()))
             .collect();
         alternatives.push(single);
         Hir::Alternation(alternatives)
@@ -285,6 +283,24 @@ impl Lowerer<'_> {
                 }
             }
         }
+    }
+}
+
+/// A concatenation the NFA compiler accepts: none is empty, one is itself.
+fn concat(mut items: Vec<Hir>) -> Hir {
+    match items.len() {
+        0 => Hir::Empty,
+        1 => items.pop().unwrap_or(Hir::Empty),
+        _ => Hir::Concat(items),
+    }
+}
+
+/// An alternation the NFA compiler accepts: none never matches, one is itself.
+fn alternation(mut items: Vec<Hir>) -> Hir {
+    match items.len() {
+        0 => Hir::fail(),
+        1 => items.pop().unwrap_or_else(Hir::fail),
+        _ => Hir::Alternation(items),
     }
 }
 

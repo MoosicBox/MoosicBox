@@ -47,8 +47,42 @@ SSE2 (x86-64), several literals at once by nibble tables (Teddy: NEON table look
 byte shuffles when the CPU has them), in `src/simd.rs`, or a portable fallback. Search caches
 come from `src/pool.rs`: the first searching thread owns one behind a single compare-exchange,
 other threads share a locked stack of spares. Those two modules are the crate's only unsafe
-code, checked with Miri (Stacked and Tree Borrows, aarch64 and x86-64).
+code (`simd.rs` also views a UTF-16 haystack as its bytes), checked with Miri (Stacked and Tree
+Borrows, aarch64 and x86-64).
 Patterns anchored at either end search only from that end.
+
+## ECMAScript patterns
+
+`switchy_regex::ecma` is a second front end over the same engines, for JavaScript engines:
+
+```rust
+use switchy_regex::ecma::{Builtin, Flags, Regex};
+
+let pattern: Vec<u16> = r"(?<y>\d{4})-(?<m>\d{2})".encode_utf16().collect();
+let re = Regex::new(&pattern, Flags { unicode: true, ..Flags::default() }, &Builtin).unwrap();
+let text: Vec<u16> = "on 2024-05".encode_utf16().collect();
+let caps = re.exec_utf16(&text, 0, false).unwrap().unwrap();
+assert_eq!(caps[1], Some((3, 7)));
+```
+
+- Syntax and meaning follow ECMA-262 §22.2: flags `i m s u v`, Annex B syntax without `u` / `v`,
+  `v`-mode set operations and `\q{}` strings, named groups (duplicates allowed in different
+  alternatives), `Canonicalize` case folding, groups cleared at each quantifier iteration, empty
+  iterations rejected. Patterns are UTF-16 code units, as `RegExp` sources are.
+- Haystacks are UTF-16 (`exec_utf16`) or Latin-1 (`exec_latin1`, one byte per code unit), from a
+  start index, optionally sticky, as `RegExpBuiltinExec` searches (by code points in Unicode
+  mode).
+- Patterns without back references or lookaround are lowered to the shared expression and run
+  on the automata, in linear time. Classes become code unit sets (code points as units,
+  surrogate pairs, or lone surrogates guarded by assertions); the NFA's transitions take 16-bit
+  units, classified by two-level tables, and literal prefilters scan a UTF-16 haystack's bytes
+  with the same SIMD scanners, keeping unit-aligned hits. The rest (and quantifiers whose body
+  can match empty over a range of counts) run on a matcher that follows the specification's
+  continuation semantics, with a step budget.
+- Unicode data (properties, case mappings, identifier characters) comes from the caller through
+  `UnicodeData`; `Builtin` serves this crate's Unicode 16 tables.
+- `src/ecma/tests.rs` checks the automata against the specification matcher at every start
+  position of a set of haystacks, and patterns exponential for a backtracker over 30 000 units.
 
 ## Evidence
 
