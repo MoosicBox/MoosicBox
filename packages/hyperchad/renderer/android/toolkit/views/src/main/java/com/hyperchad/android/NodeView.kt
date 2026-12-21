@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
-import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextWatcher
 import android.util.LruCache
@@ -32,7 +31,6 @@ import android.widget.Spinner
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -428,23 +426,11 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
     private fun drawText(canvas: Canvas, text: Text) {
         // The measured width, rounded up: rounding the view's width down to whole
         // pixels would make a line that exactly fits break.
-        val widthPx = max(1, ceil(rect.width * HyperChadText.density).toInt() + 1)
-        val key = Pair(text, widthPx)
+        val key = Pair(text, rect.width)
         val layout = if (textLayoutKey == key) {
             textLayout
         } else {
-            val paint = HyperChadText.paint(text.families.joinToString(","), text.weight, text.italic, text.size, text.color.argb)
-            paint.isUnderlineText = text.underline
-            paint.isStrikeThruText = text.strikethrough
-            val align = when (text.align) {
-                TextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
-                TextAlign.END -> Layout.Alignment.ALIGN_OPPOSITE
-                else -> Layout.Alignment.ALIGN_NORMAL
-            }
-            // A run that must not wrap is laid out wide enough for one line.
-            val layoutWidth = if (text.wrap == TextWrap.WRAP) widthPx else
-                max(widthPx, ceil(paint.measureText(text.content)).toInt() + 1)
-            HyperChadText.layout(text.content, paint, layoutWidth, align, text.wrap == TextWrap.ELLIPSIS).also {
+            HyperChadText.textLayout(text, rect.width).also {
                 textLayout = it
                 textLayoutKey = key
             }

@@ -60,6 +60,29 @@ object HyperChadText {
             .build()
 
     /**
+     * The layout a text node draws: [text] in a box [widthDp] logical points
+     * wide, with the lines Rust measured. Every Android toolkit draws text
+     * nodes with it.
+     */
+    fun textLayout(text: Text, widthDp: Float): StaticLayout {
+        // The measured width, rounded up: rounding the box's width down to whole
+        // pixels would make a line that exactly fits break.
+        val widthPx = max(1, ceil(widthDp * density).toInt() + 1)
+        val paint = paint(text.families.joinToString(","), text.weight, text.italic, text.size, text.color.argb)
+        paint.isUnderlineText = text.underline
+        paint.isStrikeThruText = text.strikethrough
+        val align = when (text.align) {
+            TextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+            TextAlign.END -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
+        }
+        // A run that must not wrap is laid out wide enough for one line.
+        val layoutWidth = if (text.wrap == TextWrap.WRAP) widthPx else
+            max(widthPx, ceil(paint.measureText(text.content)).toInt() + 1)
+        return layout(text.content, paint, layoutWidth, align, text.wrap == TextWrap.ELLIPSIS)
+    }
+
+    /**
      * Each line's width and height in logical points, flattened as
      * `[width0, height0, width1, height1, ...]`. Called by Rust's layout.
      */
