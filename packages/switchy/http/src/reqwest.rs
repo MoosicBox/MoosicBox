@@ -341,6 +341,15 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    /// Run `future` on a Tokio runtime, which reqwest needs whatever backend the build
+    /// selects (the simulator, with `--all-features`).
+    fn on_tokio<F: std::future::Future>(future: F) -> F::Output {
+        switchy_async::GenericRuntime::block_on(
+            &switchy_async::tokio::runtime::Runtime::new(),
+            future,
+        )
+    }
+
     /// Accepts connections on a local port and never responds.
     fn silent_server() -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -352,34 +361,38 @@ mod tests {
         (addr, handle)
     }
 
-    #[test_log::test(switchy_async::test(real_time))]
-    async fn test_client_timeout_elapses() {
-        let (addr, _server) = silent_server();
-        let client = crate::ReqwestClient::builder()
-            .timeout(Duration::from_millis(100))
-            .build()
-            .unwrap();
-        let error = client
-            .get(&format!("http://{addr}/"))
-            .send()
-            .await
-            .err()
-            .expect("request to a silent server should time out");
-        assert!(error.is_timeout(), "{error:?}");
+    #[test_log::test]
+    fn test_client_timeout_elapses() {
+        on_tokio(async {
+            let (addr, _server) = silent_server();
+            let client = crate::ReqwestClient::builder()
+                .timeout(Duration::from_millis(100))
+                .build()
+                .unwrap();
+            let error = client
+                .get(&format!("http://{addr}/"))
+                .send()
+                .await
+                .err()
+                .expect("request to a silent server should time out");
+            assert!(error.is_timeout(), "{error:?}");
+        });
     }
 
-    #[test_log::test(switchy_async::test(real_time))]
-    async fn test_request_timeout_overrides_client() {
-        let (addr, _server) = silent_server();
-        let client = crate::ReqwestClient::new();
-        let error = client
-            .get(&format!("http://{addr}/"))
-            .timeout(Duration::from_millis(100))
-            .send()
-            .await
-            .err()
-            .expect("request to a silent server should time out");
-        assert!(error.is_timeout(), "{error:?}");
+    #[test_log::test]
+    fn test_request_timeout_overrides_client() {
+        on_tokio(async {
+            let (addr, _server) = silent_server();
+            let client = crate::ReqwestClient::new();
+            let error = client
+                .get(&format!("http://{addr}/"))
+                .timeout(Duration::from_millis(100))
+                .send()
+                .await
+                .err()
+                .expect("request to a silent server should time out");
+            assert!(error.is_timeout(), "{error:?}");
+        });
     }
 
     /// Answers one request on a local port with `204`, and hands over the
@@ -428,24 +441,26 @@ mod tests {
     }
 
     #[cfg(feature = "json")]
-    #[test_log::test(switchy_async::test(real_time))]
-    async fn test_json_body_is_sent_as_json() {
-        let (addr, server) = recording_server();
-        let response = crate::ReqwestClient::new()
-            .post(&format!("http://{addr}/items"))
-            .json(&serde_json::json!({"type": "VIDEO"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NoContent);
+    #[test_log::test]
+    fn test_json_body_is_sent_as_json() {
+        on_tokio(async {
+            let (addr, server) = recording_server();
+            let response = crate::ReqwestClient::new()
+                .post(&format!("http://{addr}/items"))
+                .json(&serde_json::json!({"type": "VIDEO"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NoContent);
 
-        let request = server.join().unwrap().to_ascii_lowercase();
-        assert!(
-            request.contains("content-type: application/json\r\n"),
-            "{request}"
-        );
-        assert_eq!(request.matches("content-type").count(), 1, "{request}");
-        assert!(request.ends_with(r#"{"type":"video"}"#), "{request}");
+            let request = server.join().unwrap().to_ascii_lowercase();
+            assert!(
+                request.contains("content-type: application/json\r\n"),
+                "{request}"
+            );
+            assert_eq!(request.matches("content-type").count(), 1, "{request}");
+            assert!(request.ends_with(r#"{"type":"video"}"#), "{request}");
+        });
     }
 
     #[test_log::test]

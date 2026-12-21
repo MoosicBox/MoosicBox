@@ -3,8 +3,16 @@
 //! and `zstd` bodies by `switchy_brotli` and `switchy_zstd`), `Accept-Encoding` lists
 //! the enabled codings, and a request that sets its own `Accept-Encoding` gets the
 //! body untouched.
-#![cfg(all(feature = "native", feature = "gzip", feature = "deflate"))]
+// Loopback sockets: switchy's or Tokio's (the simulator's TCP cannot reach them).
+#![cfg(all(
+    feature = "native",
+    feature = "gzip",
+    feature = "deflate",
+    any(feature = "net-switchy", feature = "net-tokio")
+))]
 #![allow(clippy::unwrap_used)]
+
+mod common;
 
 use std::{
     io::{Read, Write},
@@ -132,124 +140,132 @@ fn server() -> (String, Arc<Mutex<Vec<Option<String>>>>) {
     (base, seen)
 }
 
-#[switchy_async::test(real_time)]
-async fn gzip_and_deflate_bodies_are_decoded() {
-    let (base, seen) = server();
-    let client = Client::builder().no_proxy().build().unwrap();
-    for coding in ["gzip", "deflate", "raw-deflate", "identity"] {
+#[test]
+fn gzip_and_deflate_bodies_are_decoded() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = Client::builder().no_proxy().build().unwrap();
+        for coding in ["gzip", "deflate", "raw-deflate", "identity"] {
+            let response = client
+                .get(&format!("{base}/{coding}"))
+                .send()
+                .await
+                .unwrap();
+            if coding != "identity" {
+                assert_eq!(response.headers().get("content-encoding"), None);
+                assert_eq!(response.content_length(), None);
+            }
+            let decoded = response.bytes_limited(1 << 20).await.unwrap();
+            assert_eq!(decoded, body(), "{coding}");
+        }
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|value| value.as_deref() == Some(offered().as_str()))
+        );
+        // An empty body with a coding is just empty.
+        let empty = client.get(&format!("{base}/empty")).send().await.unwrap();
+        assert_eq!(empty.bytes_limited(16).await.unwrap(), b"");
+        // The decoded size counts against the limit.
+        let error = client
+            .get(&format!("{base}/gzip"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_limited(1000)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Protocol(switchy_http_wire::Error::BodyTooLarge)
+        ));
+    });
+}
+
+#[test]
+fn corrupt_bodies_fail() {
+    common::block_on(async {
+        let (base, _) = server();
+        let client = Client::builder().no_proxy().build().unwrap();
+        let error = client
+            .get(&format!("{base}/corrupt"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_limited(1 << 20)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::ContentDecoding(_)), "{error}");
+    });
+}
+
+#[test]
+fn explicit_accept_encoding_or_disabled_decoding_passes_bodies_through() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = Client::builder().no_proxy().build().unwrap();
         let response = client
-            .get(&format!("{base}/{coding}"))
+            .get(&format!("{base}/gzip"))
+            .header("Accept-Encoding", "gzip")
             .send()
             .await
             .unwrap();
-        if coding != "identity" {
-            assert_eq!(response.headers().get("content-encoding"), None);
-            assert_eq!(response.content_length(), None);
-        }
-        let decoded = response.bytes_limited(1 << 20).await.unwrap();
-        assert_eq!(decoded, body(), "{coding}");
-    }
-    assert!(
-        seen.lock()
+        assert_eq!(response.headers().get("content-encoding"), Some("gzip"));
+        let raw = response.bytes_limited(1 << 20).await.unwrap();
+        assert_eq!(raw, encode("gzip", &body()));
+        let client = Client::builder()
+            .no_proxy()
+            .decompress(false)
+            .build()
+            .unwrap();
+        let raw = client
+            .get(&format!("{base}/gzip"))
+            .send()
+            .await
             .unwrap()
-            .iter()
-            .all(|value| value.as_deref() == Some(offered().as_str()))
-    );
-    // An empty body with a coding is just empty.
-    let empty = client.get(&format!("{base}/empty")).send().await.unwrap();
-    assert_eq!(empty.bytes_limited(16).await.unwrap(), b"");
-    // The decoded size counts against the limit.
-    let error = client
-        .get(&format!("{base}/gzip"))
-        .send()
-        .await
-        .unwrap()
-        .bytes_limited(1000)
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        Error::Protocol(switchy_http_wire::Error::BodyTooLarge)
-    ));
-}
-
-#[switchy_async::test(real_time)]
-async fn corrupt_bodies_fail() {
-    let (base, _) = server();
-    let client = Client::builder().no_proxy().build().unwrap();
-    let error = client
-        .get(&format!("{base}/corrupt"))
-        .send()
-        .await
-        .unwrap()
-        .bytes_limited(1 << 20)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, Error::ContentDecoding(_)), "{error}");
-}
-
-#[switchy_async::test(real_time)]
-async fn explicit_accept_encoding_or_disabled_decoding_passes_bodies_through() {
-    let (base, seen) = server();
-    let client = Client::builder().no_proxy().build().unwrap();
-    let response = client
-        .get(&format!("{base}/gzip"))
-        .header("Accept-Encoding", "gzip")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.headers().get("content-encoding"), Some("gzip"));
-    let raw = response.bytes_limited(1 << 20).await.unwrap();
-    assert_eq!(raw, encode("gzip", &body()));
-    let client = Client::builder()
-        .no_proxy()
-        .decompress(false)
-        .build()
-        .unwrap();
-    let raw = client
-        .get(&format!("{base}/gzip"))
-        .send()
-        .await
-        .unwrap()
-        .bytes_limited(1 << 20)
-        .await
-        .unwrap();
-    assert_eq!(raw, encode("gzip", &body()));
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen[0].as_deref(), Some("gzip"));
-    assert_eq!(seen[1], None);
+            .bytes_limited(1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(raw, encode("gzip", &body()));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].as_deref(), Some("gzip"));
+        assert_eq!(seen[1], None);
+    });
 }
 
 #[cfg(all(feature = "brotli", feature = "zstd"))]
-#[switchy_async::test(real_time)]
-async fn brotli_and_zstd_bodies_are_decoded() {
-    let (base, seen) = server();
-    let client = Client::builder().no_proxy().build().unwrap();
-    for coding in ["br", "zstd"] {
-        let response = client
-            .get(&format!("{base}/{coding}"))
+#[test]
+fn brotli_and_zstd_bodies_are_decoded() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = Client::builder().no_proxy().build().unwrap();
+        for coding in ["br", "zstd"] {
+            let response = client
+                .get(&format!("{base}/{coding}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.headers().get("content-encoding"), None);
+            assert_eq!(response.content_length(), None);
+            let decoded = response.bytes_limited(1 << 20).await.unwrap();
+            assert_eq!(decoded, body(), "{coding}");
+        }
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|value| value.as_deref() == Some("gzip, deflate, br, zstd"))
+        );
+        // A zstd window past RFC 9659's 8 MiB is refused.
+        let error = client
+            .get(&format!("{base}/zstd-huge-window"))
             .send()
             .await
-            .unwrap();
-        assert_eq!(response.headers().get("content-encoding"), None);
-        assert_eq!(response.content_length(), None);
-        let decoded = response.bytes_limited(1 << 20).await.unwrap();
-        assert_eq!(decoded, body(), "{coding}");
-    }
-    assert!(
-        seen.lock()
             .unwrap()
-            .iter()
-            .all(|value| value.as_deref() == Some("gzip, deflate, br, zstd"))
-    );
-    // A zstd window past RFC 9659's 8 MiB is refused.
-    let error = client
-        .get(&format!("{base}/zstd-huge-window"))
-        .send()
-        .await
-        .unwrap()
-        .bytes_limited(1 << 20)
-        .await
-        .unwrap_err();
-    assert!(matches!(error, Error::ContentDecoding(_)), "{error}");
+            .bytes_limited(1 << 20)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::ContentDecoding(_)), "{error}");
+    });
 }

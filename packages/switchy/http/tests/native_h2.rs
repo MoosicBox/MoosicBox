@@ -2,8 +2,15 @@
 //! multiplexing on one connection, flow control on large bodies, request bodies, and
 //! fallback to HTTP/1.1. The servers are blocking threads running the sans-IO
 //! `switchy_http_wire::h2::Connection`.
-#![cfg(all(feature = "native", feature = "http2"))]
+// Loopback sockets: switchy's or Tokio's (the simulator's TCP cannot reach them).
+#![cfg(all(
+    feature = "native",
+    feature = "http2",
+    any(feature = "net-switchy", feature = "net-tokio")
+))]
 #![allow(clippy::unwrap_used)]
+
+mod common;
 
 use std::{
     collections::BTreeMap,
@@ -193,121 +200,129 @@ fn echo_path() -> Arc<Respond> {
     })
 }
 
-#[switchy_async::test(real_time)]
-async fn alpn_negotiates_h2_and_multiplexes() {
-    let (port, accepted) = tls_server(&[b"h2", b"http/1.1"], echo_path());
-    let client = Client::builder()
-        .no_proxy()
-        .tls_config(client_config())
-        .build()
-        .unwrap();
-    let requests = (0..20).map(|i| {
-        let client = client.clone();
-        async move {
-            let response = client
-                .get(&format!("https://localhost:{port}/item/{i}"))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.http_version(), "HTTP/2");
-            assert_eq!(response.status(), 200);
-            let path = format!("/item/{i}");
-            assert_eq!(response.headers().get("x-path"), Some(path.as_str()));
-            response.bytes_limited(1024).await.unwrap()
+#[test]
+fn alpn_negotiates_h2_and_multiplexes() {
+    common::block_on(async {
+        let (port, accepted) = tls_server(&[b"h2", b"http/1.1"], echo_path());
+        let client = Client::builder()
+            .no_proxy()
+            .tls_config(client_config())
+            .build()
+            .unwrap();
+        let requests = (0..20).map(|i| {
+            let client = client.clone();
+            async move {
+                let response = client
+                    .get(&format!("https://localhost:{port}/item/{i}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.http_version(), "HTTP/2");
+                assert_eq!(response.status(), 200);
+                let path = format!("/item/{i}");
+                assert_eq!(response.headers().get("x-path"), Some(path.as_str()));
+                response.bytes_limited(1024).await.unwrap()
+            }
+        });
+        let bodies = futures_util::future::join_all(requests).await;
+        for (i, body) in bodies.iter().enumerate() {
+            assert_eq!(body, format!("/item/{i}").as_bytes());
         }
+        // Every request shared one connection.
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            client.open_connections(&format!("https://localhost:{port}")),
+            1
+        );
     });
-    let bodies = futures_util::future::join_all(requests).await;
-    for (i, body) in bodies.iter().enumerate() {
-        assert_eq!(body, format!("/item/{i}").as_bytes());
-    }
-    // Every request shared one connection.
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        client.open_connections(&format!("https://localhost:{port}")),
-        1
-    );
 }
 
-#[switchy_async::test(real_time)]
-async fn alpn_falls_back_to_http11() {
-    let (port, _) = tls_server(&[b"http/1.1"], echo_path());
-    let client = Client::builder()
-        .no_proxy()
-        .tls_config(client_config())
-        .build()
-        .unwrap();
-    let response = client
-        .get(&format!("https://localhost:{port}/"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.http_version(), "HTTP/1.1");
-    assert_eq!(response.bytes_limited(16).await.unwrap(), b"h1");
-}
-
-#[switchy_async::test(real_time)]
-async fn http2_can_be_disabled() {
-    let (port, _) = tls_server(&[b"h2", b"http/1.1"], echo_path());
-    let client = Client::builder()
-        .no_proxy()
-        .tls_config(client_config())
-        .http2(false)
-        .build()
-        .unwrap();
-    let response = client
-        .get(&format!("https://localhost:{port}/"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.http_version(), "HTTP/1.1");
-}
-
-#[switchy_async::test(real_time)]
-async fn prior_knowledge_large_bodies_and_uploads() {
-    let big: Arc<Respond> = Arc::new(|head, body| match head.path.as_str() {
-        "/big" => (200, (0..3_000_000u32).map(|i| (i % 251) as u8).collect()),
-        "/upload" => (200, body.len().to_string().into_bytes()),
-        "/empty" => (204, Vec::new()),
-        _ => (404, Vec::new()),
+#[test]
+fn alpn_falls_back_to_http11() {
+    common::block_on(async {
+        let (port, _) = tls_server(&[b"http/1.1"], echo_path());
+        let client = Client::builder()
+            .no_proxy()
+            .tls_config(client_config())
+            .build()
+            .unwrap();
+        let response = client
+            .get(&format!("https://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.http_version(), "HTTP/1.1");
+        assert_eq!(response.bytes_limited(16).await.unwrap(), b"h1");
     });
-    let (port, accepted) = h2c_server(big);
-    let client = Client::builder()
-        .no_proxy()
-        .http2_prior_knowledge(true)
-        .build()
-        .unwrap();
-    let base = format!("http://127.0.0.1:{port}");
-    // 3 MB is larger than the stream window, so the client must keep granting it.
-    let body = client
-        .get(&format!("{base}/big"))
-        .send()
-        .await
-        .unwrap()
-        .bytes_limited(4_000_000)
-        .await
-        .unwrap();
-    assert_eq!(body.len(), 3_000_000);
-    assert!(body.iter().enumerate().all(|(i, &b)| b == (i % 251) as u8));
-    // A request body larger than the server's initial window.
-    let upload = client
-        .post(&format!("{base}/upload"))
-        .body(vec![9; 200_000])
-        .send()
-        .await
-        .unwrap()
-        .bytes_limited(64)
-        .await
-        .unwrap();
-    assert_eq!(upload, b"200000");
-    let empty = client.get(&format!("{base}/empty")).send().await.unwrap();
-    assert_eq!(empty.status(), 204);
-    assert_eq!(empty.content_length(), Some(0));
-    let missing = client.get(&format!("{base}/nope")).send().await.unwrap();
-    assert_eq!(missing.status(), 404);
-    // A response dropped unread cancels its stream; the connection carries on.
-    let dropped = client.get(&format!("{base}/big")).send().await.unwrap();
-    drop(dropped);
-    let again = client.get(&format!("{base}/upload")).send().await.unwrap();
-    assert_eq!(again.status(), 200);
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn http2_can_be_disabled() {
+    common::block_on(async {
+        let (port, _) = tls_server(&[b"h2", b"http/1.1"], echo_path());
+        let client = Client::builder()
+            .no_proxy()
+            .tls_config(client_config())
+            .http2(false)
+            .build()
+            .unwrap();
+        let response = client
+            .get(&format!("https://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.http_version(), "HTTP/1.1");
+    });
+}
+
+#[test]
+fn prior_knowledge_large_bodies_and_uploads() {
+    common::block_on(async {
+        let big: Arc<Respond> = Arc::new(|head, body| match head.path.as_str() {
+            "/big" => (200, (0..3_000_000u32).map(|i| (i % 251) as u8).collect()),
+            "/upload" => (200, body.len().to_string().into_bytes()),
+            "/empty" => (204, Vec::new()),
+            _ => (404, Vec::new()),
+        });
+        let (port, accepted) = h2c_server(big);
+        let client = Client::builder()
+            .no_proxy()
+            .http2_prior_knowledge(true)
+            .build()
+            .unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        // 3 MB is larger than the stream window, so the client must keep granting it.
+        let body = client
+            .get(&format!("{base}/big"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_limited(4_000_000)
+            .await
+            .unwrap();
+        assert_eq!(body.len(), 3_000_000);
+        assert!(body.iter().enumerate().all(|(i, &b)| b == (i % 251) as u8));
+        // A request body larger than the server's initial window.
+        let upload = client
+            .post(&format!("{base}/upload"))
+            .body(vec![9; 200_000])
+            .send()
+            .await
+            .unwrap()
+            .bytes_limited(64)
+            .await
+            .unwrap();
+        assert_eq!(upload, b"200000");
+        let empty = client.get(&format!("{base}/empty")).send().await.unwrap();
+        assert_eq!(empty.status(), 204);
+        assert_eq!(empty.content_length(), Some(0));
+        let missing = client.get(&format!("{base}/nope")).send().await.unwrap();
+        assert_eq!(missing.status(), 404);
+        // A response dropped unread cancels its stream; the connection carries on.
+        let dropped = client.get(&format!("{base}/big")).send().await.unwrap();
+        drop(dropped);
+        let again = client.get(&format!("{base}/upload")).send().await.unwrap();
+        assert_eq!(again.status(), 200);
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    });
 }

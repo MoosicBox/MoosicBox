@@ -1,8 +1,15 @@
 //! The async client's HTTP cache against a loopback server that counts requests:
 //! freshness, conditional revalidation (`If-None-Match`, `If-Modified-Since`), request
 //! `Cache-Control` directives, `Vary`, `no-store` and invalidation by unsafe methods.
-#![cfg(all(feature = "native", feature = "cache"))]
+// Loopback sockets: switchy's or Tokio's (the simulator's TCP cannot reach them).
+#![cfg(all(
+    feature = "native",
+    feature = "cache",
+    any(feature = "net-switchy", feature = "net-tokio")
+))]
 #![allow(clippy::unwrap_used)]
+
+mod common;
 
 use std::{
     collections::BTreeMap,
@@ -168,116 +175,126 @@ fn client() -> Client {
         .unwrap()
 }
 
-#[switchy_async::test(real_time)]
-async fn fresh_responses_are_served_from_the_cache() {
-    let (base, seen) = server();
-    let client = client();
-    let url = format!("{base}/fresh");
-    assert_eq!(get(&client, &url, &[]).await.1, "fresh body");
-    let (status, body, age) = get(&client, &url, &[]).await;
-    assert_eq!((status, body.as_str()), (200, "fresh body"));
-    assert!(age.is_some(), "a cached response carries Age");
-    assert_eq!(hits(&seen, "/fresh"), 1);
-    // Without a cache every request reaches the server.
-    let plain = Client::builder().no_proxy().build().unwrap();
-    get(&plain, &url, &[]).await;
-    assert_eq!(hits(&seen, "/fresh"), 2);
+#[test]
+fn fresh_responses_are_served_from_the_cache() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = client();
+        let url = format!("{base}/fresh");
+        assert_eq!(get(&client, &url, &[]).await.1, "fresh body");
+        let (status, body, age) = get(&client, &url, &[]).await;
+        assert_eq!((status, body.as_str()), (200, "fresh body"));
+        assert!(age.is_some(), "a cached response carries Age");
+        assert_eq!(hits(&seen, "/fresh"), 1);
+        // Without a cache every request reaches the server.
+        let plain = Client::builder().no_proxy().build().unwrap();
+        get(&plain, &url, &[]).await;
+        assert_eq!(hits(&seen, "/fresh"), 2);
+    });
 }
 
-#[switchy_async::test(real_time)]
-async fn stale_responses_are_revalidated() {
-    let (base, seen) = server();
-    let client = client();
-    for _ in 0..3 {
-        assert_eq!(
-            get(&client, &format!("{base}/etag"), &[]).await.1,
-            "etag body"
-        );
-        assert_eq!(
-            get(&client, &format!("{base}/modified"), &[]).await.1,
-            "modified body"
-        );
-    }
-    // Every request went out (no-cache / max-age=0), but only the first unconditionally.
-    assert_eq!(hits(&seen, "/etag"), 3);
-    assert_eq!(hits(&seen, "/modified"), 3);
-    let seen = seen.lock().unwrap();
-    let etag: Vec<_> = seen.conditions.iter().filter(|c| c.0 == "/etag").collect();
-    assert_eq!(etag[0].1, None);
-    assert!(etag[1..].iter().all(|c| c.1.as_deref() == Some("\"v1\"")));
-    let modified: Vec<_> = seen
-        .conditions
-        .iter()
-        .filter(|c| c.0 == "/modified")
-        .collect();
-    assert_eq!(modified[0].2, None);
-    assert!(
-        modified[1..]
+#[test]
+fn stale_responses_are_revalidated() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = client();
+        for _ in 0..3 {
+            assert_eq!(
+                get(&client, &format!("{base}/etag"), &[]).await.1,
+                "etag body"
+            );
+            assert_eq!(
+                get(&client, &format!("{base}/modified"), &[]).await.1,
+                "modified body"
+            );
+        }
+        // Every request went out (no-cache / max-age=0), but only the first unconditionally.
+        assert_eq!(hits(&seen, "/etag"), 3);
+        assert_eq!(hits(&seen, "/modified"), 3);
+        let seen = seen.lock().unwrap();
+        let etag: Vec<_> = seen.conditions.iter().filter(|c| c.0 == "/etag").collect();
+        assert_eq!(etag[0].1, None);
+        assert!(etag[1..].iter().all(|c| c.1.as_deref() == Some("\"v1\"")));
+        let modified: Vec<_> = seen
+            .conditions
             .iter()
-            .all(|c| c.2.as_deref() == Some("Mon, 01 Jan 2024 00:00:00 GMT"))
-    );
+            .filter(|c| c.0 == "/modified")
+            .collect();
+        assert_eq!(modified[0].2, None);
+        assert!(
+            modified[1..]
+                .iter()
+                .all(|c| c.2.as_deref() == Some("Mon, 01 Jan 2024 00:00:00 GMT"))
+        );
+    });
 }
 
-#[switchy_async::test(real_time)]
-async fn request_directives_are_honoured() {
-    let (base, seen) = server();
-    let client = client();
-    let url = format!("{base}/fresh");
-    // only-if-cached with nothing stored: 504 without touching the network.
-    let (status, _, _) = get(&client, &url, &[("Cache-Control", "only-if-cached")]).await;
-    assert_eq!(status, 504);
-    assert_eq!(hits(&seen, "/fresh"), 0);
-    get(&client, &url, &[]).await;
-    assert_eq!(hits(&seen, "/fresh"), 1);
-    // only-if-cached with a fresh entry: served.
-    let (status, body, _) = get(&client, &url, &[("Cache-Control", "only-if-cached")]).await;
-    assert_eq!((status, body.as_str()), (200, "fresh body"));
-    // no-cache forces a trip to the server (the entry has no validator to send).
-    get(&client, &url, &[("Cache-Control", "no-cache")]).await;
-    assert_eq!(hits(&seen, "/fresh"), 2);
-    // max-age=30 accepts the (young) stored response; so does max-age=0 while its age
-    // is still 0 seconds.
-    get(&client, &url, &[("Cache-Control", "max-age=30")]).await;
-    assert_eq!(hits(&seen, "/fresh"), 2);
-    // min-fresh asks for more freshness than the 60 seconds the entry has.
-    get(&client, &url, &[("Cache-Control", "min-fresh=120")]).await;
-    assert_eq!(hits(&seen, "/fresh"), 3);
+#[test]
+fn request_directives_are_honoured() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = client();
+        let url = format!("{base}/fresh");
+        // only-if-cached with nothing stored: 504 without touching the network.
+        let (status, _, _) = get(&client, &url, &[("Cache-Control", "only-if-cached")]).await;
+        assert_eq!(status, 504);
+        assert_eq!(hits(&seen, "/fresh"), 0);
+        get(&client, &url, &[]).await;
+        assert_eq!(hits(&seen, "/fresh"), 1);
+        // only-if-cached with a fresh entry: served.
+        let (status, body, _) = get(&client, &url, &[("Cache-Control", "only-if-cached")]).await;
+        assert_eq!((status, body.as_str()), (200, "fresh body"));
+        // no-cache forces a trip to the server (the entry has no validator to send).
+        get(&client, &url, &[("Cache-Control", "no-cache")]).await;
+        assert_eq!(hits(&seen, "/fresh"), 2);
+        // max-age=30 accepts the (young) stored response; so does max-age=0 while its age
+        // is still 0 seconds.
+        get(&client, &url, &[("Cache-Control", "max-age=30")]).await;
+        assert_eq!(hits(&seen, "/fresh"), 2);
+        // min-fresh asks for more freshness than the 60 seconds the entry has.
+        get(&client, &url, &[("Cache-Control", "min-fresh=120")]).await;
+        assert_eq!(hits(&seen, "/fresh"), 3);
+    });
 }
 
-#[switchy_async::test(real_time)]
-async fn vary_keeps_one_entry_per_variant() {
-    let (base, seen) = server();
-    let client = client();
-    let url = format!("{base}/vary");
-    for (lang, expected_hits) in [("en", 1), ("en", 1), ("fr", 2), ("en", 2), ("fr", 2)] {
-        let body = get(&client, &url, &[("X-Lang", lang)]).await.1;
-        assert_eq!(body, format!("hello in {lang}"));
-        assert_eq!(hits(&seen, "/vary"), expected_hits, "{lang}");
-    }
+#[test]
+fn vary_keeps_one_entry_per_variant() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = client();
+        let url = format!("{base}/vary");
+        for (lang, expected_hits) in [("en", 1), ("en", 1), ("fr", 2), ("en", 2), ("fr", 2)] {
+            let body = get(&client, &url, &[("X-Lang", lang)]).await.1;
+            assert_eq!(body, format!("hello in {lang}"));
+            assert_eq!(hits(&seen, "/vary"), expected_hits, "{lang}");
+        }
+    });
 }
 
-#[switchy_async::test(real_time)]
-async fn no_store_and_unsafe_methods() {
-    let (base, seen) = server();
-    let client = client();
-    get(&client, &format!("{base}/no-store"), &[]).await;
-    get(&client, &format!("{base}/no-store"), &[]).await;
-    assert_eq!(hits(&seen, "/no-store"), 2);
-    let url = format!("{base}/fresh");
-    get(&client, &url, &[]).await;
-    get(&client, &url, &[]).await;
-    assert_eq!(hits(&seen, "/fresh"), 1);
-    // A successful POST to the URL invalidates what is stored for it.
-    let response = client.post(&url).body("x").send().await.unwrap();
-    response.bytes_limited(1024).await.unwrap();
-    get(&client, &url, &[]).await;
-    assert_eq!(hits(&seen, "/fresh"), 3);
-    // The cache is the client's, and can be cleared.
-    let cache = client.http_cache().unwrap();
-    {
-        use switchy_http_cache::Storage as _;
-        cache.lock().unwrap().storage().clear();
-    }
-    get(&client, &url, &[]).await;
-    assert_eq!(hits(&seen, "/fresh"), 4);
+#[test]
+fn no_store_and_unsafe_methods() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = client();
+        get(&client, &format!("{base}/no-store"), &[]).await;
+        get(&client, &format!("{base}/no-store"), &[]).await;
+        assert_eq!(hits(&seen, "/no-store"), 2);
+        let url = format!("{base}/fresh");
+        get(&client, &url, &[]).await;
+        get(&client, &url, &[]).await;
+        assert_eq!(hits(&seen, "/fresh"), 1);
+        // A successful POST to the URL invalidates what is stored for it.
+        let response = client.post(&url).body("x").send().await.unwrap();
+        response.bytes_limited(1024).await.unwrap();
+        get(&client, &url, &[]).await;
+        assert_eq!(hits(&seen, "/fresh"), 3);
+        // The cache is the client's, and can be cleared.
+        let cache = client.http_cache().unwrap();
+        {
+            use switchy_http_cache::Storage as _;
+            cache.lock().unwrap().storage().clear();
+        }
+        get(&client, &url, &[]).await;
+        assert_eq!(hits(&seen, "/fresh"), 4);
+    });
 }

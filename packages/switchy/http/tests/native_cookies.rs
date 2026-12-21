@@ -1,7 +1,13 @@
 //! The async client's cookie jar: cookies set by responses (redirects included) are
 //! sent back, scoped by path and `Secure`.
-#![cfg(feature = "cookies")]
+// Loopback sockets: switchy's or Tokio's (the simulator's TCP cannot reach them).
+#![cfg(all(
+    feature = "cookies",
+    any(feature = "net-switchy", feature = "net-tokio")
+))]
 #![allow(clippy::unwrap_used)]
+
+mod common;
 
 use std::{
     io::{Read, Write},
@@ -67,44 +73,46 @@ fn server() -> (String, Seen) {
     (base, seen)
 }
 
-#[switchy_async::test(real_time)]
-async fn cookies_round_trip_through_redirects() {
-    let (base, seen) = server();
-    let client = Client::builder().no_proxy().cookies().build().unwrap();
-    let response = client.get(&format!("{base}/login")).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    drop(response);
-    client.get(&format!("{base}/other")).send().await.unwrap();
-    client.get(&format!("{base}/logout")).send().await.unwrap();
-    client
-        .get(&format!("{base}/account/x"))
-        .send()
-        .await
-        .unwrap();
-    // A request with its own Cookie keeps it.
-    client
-        .get(&format!("{base}/mine"))
-        .header("Cookie", "mine=1")
-        .send()
-        .await
-        .unwrap();
-    let seen = seen.lock().unwrap().clone();
-    let cookie = |target: &str| {
-        seen.iter()
-            .find(|(t, _)| t == target)
-            .and_then(|(_, c)| c.clone())
-    };
-    assert_eq!(cookie("/login"), None);
-    // The redirect's cookies reach the redirect target; the Secure one (set over
-    // loopback, which counts as secure) is sent too.
-    assert_eq!(
-        cookie("/account/home").as_deref(),
-        Some("scoped=1; sid=abc; secure=1")
-    );
-    assert_eq!(cookie("/other").as_deref(), Some("sid=abc; secure=1"));
-    // After logout deleted `sid`.
-    assert_eq!(cookie("/account/x").as_deref(), Some("scoped=1; secure=1"));
-    assert_eq!(cookie("/mine").as_deref(), Some("mine=1"));
-    let jar = client.cookie_jar().unwrap();
-    assert_eq!(jar.lock().unwrap().len(), 2);
+#[test]
+fn cookies_round_trip_through_redirects() {
+    common::block_on(async {
+        let (base, seen) = server();
+        let client = Client::builder().no_proxy().cookies().build().unwrap();
+        let response = client.get(&format!("{base}/login")).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        drop(response);
+        client.get(&format!("{base}/other")).send().await.unwrap();
+        client.get(&format!("{base}/logout")).send().await.unwrap();
+        client
+            .get(&format!("{base}/account/x"))
+            .send()
+            .await
+            .unwrap();
+        // A request with its own Cookie keeps it.
+        client
+            .get(&format!("{base}/mine"))
+            .header("Cookie", "mine=1")
+            .send()
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let cookie = |target: &str| {
+            seen.iter()
+                .find(|(t, _)| t == target)
+                .and_then(|(_, c)| c.clone())
+        };
+        assert_eq!(cookie("/login"), None);
+        // The redirect's cookies reach the redirect target; the Secure one (set over
+        // loopback, which counts as secure) is sent too.
+        assert_eq!(
+            cookie("/account/home").as_deref(),
+            Some("scoped=1; sid=abc; secure=1")
+        );
+        assert_eq!(cookie("/other").as_deref(), Some("sid=abc; secure=1"));
+        // After logout deleted `sid`.
+        assert_eq!(cookie("/account/x").as_deref(), Some("scoped=1; secure=1"));
+        assert_eq!(cookie("/mine").as_deref(), Some("mine=1"));
+        let jar = client.cookie_jar().unwrap();
+        assert_eq!(jar.lock().unwrap().len(), 2);
+    });
 }
