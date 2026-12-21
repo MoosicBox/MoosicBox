@@ -111,6 +111,17 @@ large images.
 Compressed sizes are identical to `bmux_deflate`'s; `Best` is about 1% smaller
 than `Balanced` on text at a quarter of the speed.
 
+## Known gaps
+
+- `Balanced` on small, noisy images (rendered gradients, 300x300 SVG islands) takes 1.2-1.4x
+  miniz_oxide's time at the same size. The time goes to walking hash chains whose candidates
+  fail on their first compared bytes (cache misses on the links and the window); miniz's
+  128 probes are the same number of candidates, so cutting the chain is no fix (44
+  candidates was faster but up to 7% larger). Positions stored relative to the window, as
+  miniz does, would avoid sliding and halve the link table.
+- `RunLength` (PNG `Fast`) is about 1.4x fdeflate's coding time; its output is 3-12%
+  smaller. fdeflate's Adler-32 dispatches to AVX2 at run time, which needs `unsafe`.
+
 ## Tests
 
 - `tests/inflate.rs`: hand-built RFC 1951 blocks (stored, fixed, invalid), gzip
