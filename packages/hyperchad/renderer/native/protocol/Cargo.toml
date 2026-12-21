@@ -1,0 +1,24 @@
+[package]
+authors     = { workspace = true }
+categories  = ["encoding", "gui"]
+description = "Wire protocol between HyperChad's native runtime and platform UI toolkits"
+edition     = { workspace = true }
+keywords    = ["gui", "mobile", "native", "protocol", "renderer"]
+license     = { workspace = true }
+name        = "hyperchad_renderer_native_protocol"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+[dependencies]
+
+[features]
+default = []
+
+fail-on-warnings = []

@@ -8774,6 +8774,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperchad_renderer_native_protocol"
+version = "0.1.0"
+
+[[package]]
 name = "hyperchad_renderer_vanilla_js"
 version = "0.6.0"
 dependencies = [
