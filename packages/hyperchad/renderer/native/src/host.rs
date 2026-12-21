@@ -85,6 +85,8 @@ pub struct NativeHost<C> {
     geometry_dirty: bool,
     ui_state_revision: u64,
     routed: Vec<UiEvent>,
+    /// The document revision the event router last reconciled with.
+    events_revision: Option<u64>,
     last_release: Option<u64>,
     extra_patches: Vec<Patch>,
     effects: Vec<HostEffect>,
@@ -143,6 +145,7 @@ impl<C: Calc> NativeHost<C> {
                 geometry_dirty: false,
                 ui_state_revision: 0,
                 routed: Vec::new(),
+                events_revision: None,
                 last_release: None,
                 extra_patches: Vec::new(),
                 effects: Vec::new(),
@@ -336,6 +339,33 @@ impl<C: Calc> NativeHost<C> {
     }
 
     fn route_input(&mut self, event: InputEvent) {
+        if self.geometry.is_none() {
+            return;
+        }
+        // Admitting a request between frames changes the document; the router
+        // must see that change before it routes anything against it.
+        if self.events_revision != Some(self.document.revision()) {
+            self.events_revision = Some(self.document.revision());
+            match self.events.reconcile(&self.document) {
+                Ok(events) => self.routed.extend(events),
+                Err(error) => {
+                    let message = error.to_string();
+                    self.diagnose(message);
+                    return;
+                }
+            }
+            let Some(geometry) = &self.geometry else {
+                return;
+            };
+            match self.events.refresh_geometry(&self.document, geometry) {
+                Ok(events) => self.routed.extend(events),
+                Err(error) => {
+                    let message = error.to_string();
+                    self.diagnose(message);
+                    return;
+                }
+            }
+        }
         let Some(geometry) = &self.geometry else {
             return;
         };
@@ -367,9 +397,11 @@ impl<C: Calc> NativeHost<C> {
     /// A tap or accessibility activation of a node: its click actions, then its
     /// route, link or form submission.
     fn activate(&mut self, key: ElementKey) {
-        // A tap's release already routed its click; acknowledge it instead.
-        let gesture = self.last_release.take();
-        self.widget(key, WidgetEventKind::Activate { gesture });
+        // A tap's release already routed its click actions; only an activation
+        // without a pointer (accessibility, keyboard) routes them here.
+        if self.last_release.take().is_none() {
+            self.widget(key, WidgetEventKind::Activate { gesture: None });
+        }
         let (Some(source), Some(node)) =
             (self.document.stamp(key), self.document.get(key).cloned())
         else {
@@ -481,6 +513,8 @@ impl<C: Calc> NativeHost<C> {
         };
         let mut entries = Vec::new();
         self.collect_entries(form, &mut entries);
+        // A form without its own route navigates to its response, as a browser does.
+        let navigates = node.route.is_none();
         let submission = FormSubmission {
             form: stamp,
             submitter,
@@ -492,7 +526,11 @@ impl<C: Calc> NativeHost<C> {
         };
         match RequestContext::form_submission(submission, &self.current_url, MAX_REQUEST_BYTES) {
             Ok(requests) => {
-                for request in requests {
+                for mut request in requests {
+                    if navigates {
+                        request.trigger = Trigger::Navigation;
+                        "navigation".clone_into(&mut request.scope);
+                    }
                     self.admit(request);
                 }
             }
@@ -806,6 +844,7 @@ impl<C: Calc> NativeHost<C> {
     pub fn frame(&mut self, now_ms: u64) -> Option<Frame> {
         if self.drain() {
             self.layout_dirty = true;
+            self.events_revision = Some(self.document.revision());
             match self.events.reconcile(&self.document) {
                 Ok(events) => self.routed.extend(events),
                 Err(error) => self.diagnose(error.to_string()),
@@ -1175,7 +1214,9 @@ mod tests {
                 .and_then(|query| query.get("q").cloned()),
             Some("scrabble".to_owned())
         );
+        // The response replaced the page; it was not swapped into the form.
         assert_eq!(harness.texts(), ["results"]);
+        assert_eq!(harness.host.current_url(), "/search");
     }
 
     #[test]
