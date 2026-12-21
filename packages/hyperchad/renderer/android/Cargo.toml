@@ -30,6 +30,9 @@ libc  = { workspace = true }
 log   = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
+# The process's JVM and context, for Rust crates that reach Android APIs
+# themselves (audio output, TLS verification, ...).
+ndk-context              = { workspace = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 
 [features]

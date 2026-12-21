@@ -94,6 +94,28 @@ unsafe fn session<'a>(value: jlong) -> Result<&'a Mutex<Session>, HostError> {
     Ok(&unsafe { handle(value) }?.session)
 }
 
+/// Hands `ndk-context` the process's JVM and the app's context, once: Rust
+/// crates that reach Android APIs themselves (audio output through `AAudio`,
+/// TLS verification, ...) find them there, as in an app `android-activity`
+/// starts.
+#[cfg(target_os = "android")]
+fn init_ndk_context(env: &Env<'_>, context: &JObject<'_>) -> Result<(), HostError> {
+    static INITIALIZED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if INITIALIZED.get().is_some() {
+        return Ok(());
+    }
+    let vm = env.get_java_vm()?;
+    // The application context lives as long as the process: its global
+    // reference is never released.
+    let context = env.new_global_ref(context)?.into_raw();
+    INITIALIZED.get_or_init(|| {
+        // SAFETY: a JVM and a global reference that outlive the process's use of
+        // them; set once.
+        unsafe { ndk_context::initialize_android_context(vm.get_raw().cast(), context.cast()) };
+    });
+    Ok(())
+}
+
 fn lock(session: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
     session
         .lock()
@@ -141,6 +163,8 @@ pub fn create_with(
         }
         #[cfg(not(all(feature = "remote", target_os = "android")))]
         let _ = context;
+        #[cfg(target_os = "android")]
+        init_ndk_context(env, context)?;
         let vm = env.get_java_vm()?;
         let class = env.new_global_ref(text_class)?;
         let metrics = text::AndroidFontMetrics::new(vm, class);

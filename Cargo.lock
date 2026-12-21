@@ -8578,6 +8578,7 @@ dependencies = [
  "jni 0.22.4",
  "libc",
  "log 0.4.34",
+ "ndk-context",
  "rustls-platform-verifier",
 ]
 
@@ -11511,6 +11512,26 @@ dependencies = [
 [[package]]
 name = "moosicbox_app_client"
 version = "0.6.0"
+
+[[package]]
+name = "moosicbox_app_mobile"
+version = "0.6.0"
+dependencies = [
+ "flume",
+ "hyperchad",
+ "hyperchad_renderer_android",
+ "hyperchad_renderer_ios",
+ "hyperchad_renderer_native",
+ "hyperchad_transformer",
+ "log 0.4.34",
+ "moosicbox_app_native",
+ "moosicbox_app_native_bundled",
+ "moosicbox_app_native_ui",
+ "moosicbox_app_state",
+ "moosicbox_assert",
+ "moosicbox_config",
+ "switchy",
+]
 
 [[package]]
 name = "moosicbox_app_models"
