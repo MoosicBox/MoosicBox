@@ -56,6 +56,15 @@
           ];
         };
 
+        # The same toolchain with the Rust std for iOS devices and simulators.
+        rustToolchainIos = rustToolchain.override {
+          targets = [
+            "aarch64-apple-ios"
+            "aarch64-apple-ios-sim"
+            "x86_64-apple-ios"
+          ];
+        };
+
         rustToolchainNightly = pkgs.rust-bin.nightly.latest.default.override {
           extensions = [ "llvm-tools-preview" ];
         };
@@ -922,6 +931,34 @@
           android-emulator = mkAndroidShell {
             name = "Android Emulator";
             sdk = androidEmulatorPackages;
+          };
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          # ===== IOS DEVELOPMENT =====
+
+          # Rust for iOS devices and simulators. Xcode (from the App Store or
+          # xcode-select) compiles, signs and runs the apps; this shell adds no C
+          # toolchain of its own, so `cc` and `xcrun` are Xcode's.
+          ios = pkgs.mkShellNoCC {
+            buildInputs = [ rustToolchainIos ];
+            shellHook = ''
+              # Xcode, not a Nix SDK an outer shell exported, nor the Command
+              # Line Tools (which have no iOS SDK).
+              unset DEVELOPER_DIR SDKROOT MACOSX_DEPLOYMENT_TARGET \
+                CC CXX LD AR NIX_CFLAGS_COMPILE NIX_LDFLAGS NIX_CC NIX_BINTOOLS
+              DEVELOPER_DIR="$(/usr/bin/xcode-select -p 2>/dev/null)"
+              case "$DEVELOPER_DIR" in
+                *Xcode*.app*) ;;
+                *) DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ;;
+              esac
+              export DEVELOPER_DIR
+              export PATH="/usr/bin:$PATH"
+              if [ -z "''${MOOSICBOX_SHELL_QUIET:-}" ]; then
+                echo "📱 MoosicBox iOS Environment"
+                echo "Rust: $(rustc --version)"
+                echo "Xcode: $(xcodebuild -version | head -1)"
+              fi
+            '';
           };
 
         };
