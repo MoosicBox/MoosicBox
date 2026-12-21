@@ -113,7 +113,10 @@ layout-offset = ["layout"]
 logic = ["hyperchad_actions/logic"]
 
 html = ["dep:tl", "hyperchad_actions/serde", "std"]
-simd = ["tl?/simd"]
+
+# Serde for views, so a remote origin can send them to a native client.
+serde = ["hyperchad_transformer_models/serde"]
+simd  = ["tl?/simd"]
 
 benchmark           = ["std"]
 format              = ["dep:xml", "std"]

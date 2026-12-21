@@ -2295,6 +2295,7 @@ impl From<i64> for Flex {
 
 /// Conditions that trigger responsive layout changes.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum ResponsiveTrigger {
     /// Triggered when container width is at most the specified value.
     MaxWidth(Number),
@@ -2316,6 +2317,7 @@ impl ResponsiveTrigger {
 
 /// Configuration override applied when a condition is met.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ConfigOverride {
     /// Condition that must be satisfied for overrides to apply.
     pub condition: OverrideCondition,
@@ -2327,6 +2329,7 @@ pub struct ConfigOverride {
 
 /// Condition type for configuration overrides.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum OverrideCondition {
     /// Condition based on responsive target name.
     ResponsiveTarget {
@@ -2459,6 +2462,7 @@ impl From<&str> for OverrideCondition {
 #[strum_discriminants(derive(EnumIter))]
 #[strum_discriminants(name(OverrideItemType))]
 #[strum_discriminants(vis(pub(crate)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum OverrideItem {
     /// Element ID override.
     StrId(String),
@@ -3114,6 +3118,7 @@ macro_rules! override_item {
 /// The main building block for constructing UI layouts. Contains all layout and styling
 /// properties needed for rendering, along with child containers forming a tree structure.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Container {
     /// Unique numeric identifier.
     pub id: usize,
@@ -3245,99 +3250,131 @@ pub struct Container {
     pub overrides: Vec<ConfigOverride>,
     /// Calculated left margin in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_margin_left: Option<f32>,
     /// Calculated right margin in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_margin_right: Option<f32>,
     /// Calculated top margin in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_margin_top: Option<f32>,
     /// Calculated bottom margin in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_margin_bottom: Option<f32>,
     /// Calculated left padding in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_padding_left: Option<f32>,
     /// Calculated right padding in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_padding_right: Option<f32>,
     /// Calculated top padding in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_padding_top: Option<f32>,
     /// Calculated bottom padding in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_padding_bottom: Option<f32>,
     /// Calculated minimum width in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_min_width: Option<f32>,
     /// Calculated minimum width based on children (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_child_min_width: Option<f32>,
     /// Calculated maximum width in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_max_width: Option<f32>,
     /// Calculated preferred width in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_preferred_width: Option<f32>,
     /// Calculated final width in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_width: Option<f32>,
     /// Calculated minimum height in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_min_height: Option<f32>,
     /// Calculated minimum height based on children (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_child_min_height: Option<f32>,
     /// Calculated maximum height in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_max_height: Option<f32>,
     /// Calculated preferred height in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_preferred_height: Option<f32>,
     /// Calculated final height in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_height: Option<f32>,
     /// Calculated x-coordinate position in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_x: Option<f32>,
     /// Calculated y-coordinate position in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_y: Option<f32>,
     /// Calculated layout position (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_position: Option<hyperchad_transformer_models::LayoutPosition>,
     /// Calculated top border with resolved color and pixel width (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_top: Option<(Color, f32)>,
     /// Calculated right border with resolved color and pixel width (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_right: Option<(Color, f32)>,
     /// Calculated bottom border with resolved color and pixel width (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_bottom: Option<(Color, f32)>,
     /// Calculated left border with resolved color and pixel width (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_left: Option<(Color, f32)>,
     /// Calculated top-left border radius in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_top_left_radius: Option<f32>,
     /// Calculated top-right border radius in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_top_right_radius: Option<f32>,
     /// Calculated bottom-left border radius in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_bottom_left_radius: Option<f32>,
     /// Calculated bottom-right border radius in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_border_bottom_right_radius: Option<f32>,
     /// Calculated column gap in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_column_gap: Option<f32>,
     /// Calculated row gap in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_row_gap: Option<f32>,
     /// Calculated opacity value (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_opacity: Option<f32>,
     /// Resolved `translate_x` in pixels (requires `layout` feature).
     ///
@@ -3346,15 +3383,18 @@ pub struct Container {
     /// painted border box, its descendants and hit testing by it.
     /// Percentages resolve against the element's own border-box width.
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_translate_x: Option<f32>,
     /// Resolved `translate_y` in pixels (requires `layout` feature).
     ///
     /// Paint-only, like `calculated_translate_x`; percentages resolve against
     /// the element's own border-box height.
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_translate_y: Option<f32>,
     /// Calculated font size in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_font_size: Option<f32>,
     /// Logical wrap width used for the text node's committed measured geometry.
     ///
@@ -3362,6 +3402,7 @@ pub struct Container {
     /// means no authoritative text measurement is available. This is transient
     /// layout metadata, not an authored attribute.
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_text_wrap_width: Option<f32>,
     /// Natural size (width, height) of replaced content, such as a decoded
     /// image, in logical pixels.
@@ -3371,24 +3412,30 @@ pub struct Container {
     /// intrinsic aspect ratio, like an HTML `<img>`. This is transient layout
     /// input, not an authored attribute.
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub intrinsic_size: Option<(f32, f32)>,
     /// Whether the calculator lays out this block container's inline content
     /// in line boxes, as a wrapping row (see the calculator's inline
     /// formatting). The authored element is still a block container. This
     /// is transient layout metadata, not an authored attribute.
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_line_boxes: bool,
     /// Right scrollbar offset in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub scrollbar_right: Option<f32>,
     /// Bottom scrollbar offset in pixels (requires `layout` feature).
     #[cfg(feature = "layout")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub scrollbar_bottom: Option<f32>,
     /// Calculated x-axis offset for scrolling (requires `layout-offset` feature).
     #[cfg(feature = "layout-offset")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_offset_x: Option<f32>,
     /// Calculated y-axis offset for scrolling (requires `layout-offset` feature).
     #[cfg(feature = "layout-offset")]
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub calculated_offset_y: Option<f32>,
 }
 
@@ -4735,6 +4782,7 @@ impl Container {
 ///
 /// Represents different HTML elements that can be used in a container,
 /// with element-specific properties like image sources, anchor hrefs, etc.
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Element {
     /// Generic div container (default).
     #[default]
@@ -6518,6 +6566,7 @@ impl Container {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 /// HTML heading level sizes.
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum HeaderSize {
     /// Level 1 heading.
     H1,
@@ -6574,6 +6623,7 @@ impl From<HeaderSize> for Number {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// HTML input element types with associated properties.
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Input {
     /// Checkbox input.
     Checkbox {

@@ -116,6 +116,7 @@ impl Content {
 
 /// Container with selector for targeted DOM replacement
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ReplaceContainer {
     /// CSS selector to target DOM element for replacement
     pub selector: Selector,
@@ -308,6 +309,7 @@ impl NavigationClock {
 
 /// Unified view structure - handles full pages, partials, and composite responses
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct View {
     /// Primary content (swaps to triggering element)
     /// None = fragments-only response
@@ -326,10 +328,12 @@ pub struct View {
     pub delete_selectors: Vec<Selector>,
 
     /// Renderer-neutral response effects for web renderers.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub response: ResponseMetadata,
 
     /// When the navigation that produced this view started, if it came from one.
     /// `None` always applies. See [`NavigationSequence`].
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub sequence: Option<NavigationSequence>,
 
     /// Page title to show once this view applies (the document or window
@@ -884,6 +888,50 @@ pub trait HtmlTagRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "serde", feature = "json"))]
+    #[test]
+    fn a_view_survives_serialization_for_a_remote_client() {
+        use hyperchad_transformer::{ConfigOverride, OverrideCondition, OverrideItem};
+
+        let mut primary: Container = r##"<div id="page" sx-padding="12" sx-background="#ff0000" hx-get="/next" hx-trigger="click"><span sx-color="#00ff00">hello</span></div>"##
+            .parse()
+            .unwrap();
+        primary.children[0].overrides.push(ConfigOverride {
+            condition: OverrideCondition::All(vec![
+                OverrideCondition::ResponsiveTarget {
+                    name: "narrow".into(),
+                },
+                OverrideCondition::UiState {
+                    key: "drawer".into(),
+                    value: "open".into(),
+                },
+            ]),
+            overrides: vec![OverrideItem::Hidden(true)],
+            default: Some(OverrideItem::Hidden(false)),
+        });
+        let view = View {
+            primary: Some(primary),
+            fragments: vec![ReplaceContainer {
+                selector: Selector::Id("status".into()),
+                container: Container {
+                    str_id: Some("status".into()),
+                    ..Container::default()
+                },
+            }],
+            delete_selectors: vec![Selector::Id("old".into())],
+            title: Some("Words".into()),
+            ..View::default()
+        };
+        let json = serde_json::to_string(&view).unwrap();
+        let decoded: View = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.primary, view.primary);
+        assert_eq!(decoded.fragments.len(), 1);
+        assert_eq!(decoded.fragments[0].selector, view.fragments[0].selector);
+        assert_eq!(decoded.fragments[0].container, view.fragments[0].container);
+        assert_eq!(decoded.delete_selectors, view.delete_selectors);
+        assert_eq!(decoded.title, view.title);
+    }
 
     #[test_log::test]
     fn views_carry_an_optional_title_through_every_builder() {
