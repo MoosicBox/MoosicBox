@@ -17,8 +17,12 @@ toolkit is chosen by the app, not by this crate:
 ## How it fits together
 
 - An app's Rust library exports the JNI methods of
-  `com.hyperchad.android.HyperChadNative` with `export_app!`, naming its router
-  and first page. The app runs bundled: its routes answer in process.
+  `com.hyperchad.android.HyperChadNative` with `export_app!`, naming where its
+  routes are answered and its first page:
+  - `AppRoutes::Bundled(router)`: in process, with no network or server.
+  - `AppRoutes::Remote(origin)`: by a server, as a thin client, for example a
+    `hyperchad_router::remote::RemoteOrigin` pointed at a server built with
+    `renderer-html-native-views`.
 - The toolkit watches the session's wake descriptor on its main `Looper`, so Rust
   never calls into Java to wake it; it then calls `frame` and applies the frame.
 - Rust measures text by calling `com.hyperchad.android.HyperChadText.measure`, so

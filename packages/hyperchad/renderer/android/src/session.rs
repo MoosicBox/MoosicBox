@@ -40,10 +40,20 @@ pub const ANDROID_CALCULATOR_DEFAULTS: CalculatorDefaults = CalculatorDefaults {
     plain_lists: false,
 };
 
+/// Where an app's routes are answered.
+pub enum AppRoutes {
+    /// In this process: the app is bundled, with no network or server. Pages the
+    /// router pushes (`navigate_send`) are shown too.
+    Bundled(Router),
+    /// By a server: the app is a thin client of `origin` (for example a
+    /// `hyperchad_router::remote::RemoteOrigin`).
+    Remote(Arc<dyn Origin>),
+}
+
 /// What an app gives the Android host.
 pub struct AppConfig {
-    /// The app's routes. A bundled app answers them in process.
-    pub router: Router,
+    /// The app's routes.
+    pub routes: AppRoutes,
     /// The first page to show.
     pub initial_route: String,
     /// The window background.
@@ -85,18 +95,23 @@ impl Session {
         )
         .map_err(|error| format!("route coordinator: {error}"))?;
         host.set_background(app.background);
-        host.set_navigation_clock(app.router.navigation_clock().clone());
+        let (origin, pushed): (Arc<dyn Origin>, Option<Router>) = match app.routes {
+            AppRoutes::Bundled(router) => {
+                host.set_navigation_clock(router.navigation_clock().clone());
+                (Arc::new(router.clone()), Some(router))
+            }
+            AppRoutes::Remote(origin) => (origin, None),
+        };
         // Its own worker threads run the tasks: the toolkit's thread never blocks on it.
         let runtime = switchy_async::runtime::Builder::new()
             .flavor(switchy_async::RuntimeFlavor::MultiThread)
             .worker_threads(2)
             .build()
             .map_err(|error| format!("async runtime: {error}"))?;
-        let router = app.router;
-        runtime.spawn(worker.run(router.clone()));
+        runtime.spawn(worker.run(origin.clone()));
         // The first page, answered by the origin like any other request.
         let handle = host.handle();
-        let first = router.clone();
+        let first = origin;
         let initial = app.initial_route;
         runtime.spawn(async move {
             match first
@@ -108,13 +123,15 @@ impl Session {
                 Err(error) => log::error!("hyperchad android: {initial}: {error}"),
             }
         });
-        // Pages the app pushes itself, such as after a background change.
-        let handle = host.handle();
-        runtime.spawn(async move {
-            while let Some(content) = router.wait_for_navigation().await {
-                submit_view(&handle, content);
-            }
-        });
+        // Pages a bundled app pushes itself, such as after a background change.
+        if let Some(router) = pushed {
+            let handle = host.handle();
+            runtime.spawn(async move {
+                while let Some(content) = router.wait_for_navigation().await {
+                    submit_view(&handle, content);
+                }
+            });
+        }
         Ok(Self {
             host,
             wake,

@@ -8,7 +8,7 @@
 //!
 //! ```rust,ignore
 //! hyperchad_renderer_android::export_app!(|| hyperchad_renderer_android::AppConfig {
-//!     router: my_app::router(),
+//!     routes: hyperchad_renderer_android::AppRoutes::Bundled(my_app::router()),
 //!     initial_route: "/".to_owned(),
 //!     background: None,
 //! });
@@ -32,7 +32,7 @@ pub use jni;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
-pub use session::{ANDROID_CALCULATOR_DEFAULTS, AppConfig, Session};
+pub use session::{ANDROID_CALCULATOR_DEFAULTS, AppConfig, AppRoutes, Session};
 
 /// Why a native call failed; thrown to Kotlin as a `RuntimeException`.
 #[derive(Debug)]

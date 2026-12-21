@@ -14,7 +14,7 @@ use hyperchad::{
 };
 
 hyperchad_renderer_android::export_app!(|| hyperchad_renderer_android::AppConfig {
-    router: router(),
+    routes: hyperchad_renderer_android::AppRoutes::Bundled(router()),
     initial_route: "/".to_owned(),
     background: None,
 });
