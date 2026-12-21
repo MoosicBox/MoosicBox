@@ -1,0 +1,18 @@
+name: hyperchad_flutter
+description: HyperChad's Flutter toolkit. A HyperChad app's routes, layout and actions run in Rust; these widgets show the result.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+  flutter: ">=3.38.0"
+
+dependencies:
+  ffi: ^2.1.4
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter

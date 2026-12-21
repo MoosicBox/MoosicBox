@@ -1,8 +1,9 @@
 //! A `HyperChad` app shown with native views on Android and iOS.
 //!
 //! [`router`] holds its pages. Built for Android, the library exports the app to
-//! the Android toolkits (`hyperchad_renderer_android::export_app!`); built for
-//! iOS, to the iOS toolkits (`hyperchad_renderer_ios::export_app!`).
+//! the Android toolkits (`hyperchad_renderer_android::export_app!`), or to
+//! Flutter with the `flutter` feature; built for iOS, to the iOS toolkits and
+//! Flutter (`hyperchad_renderer_ios::export_app!`).
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -14,7 +15,7 @@ use hyperchad::{
     template::{Containers, container},
 };
 
-#[cfg(all(target_os = "android", not(feature = "egui")))]
+#[cfg(all(target_os = "android", not(any(feature = "egui", feature = "flutter"))))]
 hyperchad_renderer_android::export_app!(|_: &hyperchad_renderer_android::AppEnvironment| {
     hyperchad_renderer_android::AppConfig {
         routes: hyperchad_renderer_android::AppRoutes::Bundled(router()),
@@ -59,6 +60,19 @@ fn android_main(app: hyperchad::renderer_egui::android::AndroidApp) {
         .handle_serve()
         .expect("the egui app runs");
 }
+
+// With the `flutter` feature on Android: the C interface the Flutter toolkit
+// loads, as the iOS build always exports.
+#[cfg(all(target_os = "android", feature = "flutter"))]
+hyperchad_renderer_native::export_ffi_app!(|_: &hyperchad_renderer_native::ffi::AppEnvironment| {
+    hyperchad_renderer_native::ffi::AppConfig {
+        routes: hyperchad_renderer_native::ffi::AppRoutes::Bundled(router()),
+        initial_route: "/".to_owned(),
+        background: None,
+        live: None,
+        responsive_triggers: std::collections::BTreeMap::new(),
+    }
+});
 
 #[cfg(target_os = "ios")]
 hyperchad_renderer_ios::export_app!(|_: &hyperchad_renderer_ios::AppEnvironment| {
@@ -110,6 +124,8 @@ fn home() -> View {
                 "Native views",
                 &if cfg!(feature = "egui") {
                     "Every box, line of text and control here is drawn by egui, laid out in Rust.".to_owned()
+                } else if cfg!(feature = "flutter") {
+                    "Every box, line of text and control here is a Flutter widget, laid out in Rust.".to_owned()
                 } else {
                     format!("Every box, line of text and control here is a real {PLATFORM} view, laid out in Rust.")
                 },

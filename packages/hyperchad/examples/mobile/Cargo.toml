@@ -32,6 +32,8 @@ switchy = { workspace = true, optional = true, features = [
 
 [target.'cfg(target_os = "android")'.dependencies]
 hyperchad_renderer_android = { workspace = true }
+# The C interface the Flutter toolkit loads (the `flutter` feature).
+hyperchad_renderer_native = { workspace = true, optional = true, features = ["ffi"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 hyperchad_renderer_ios = { workspace = true }
@@ -47,9 +49,14 @@ egui = [
     "hyperchad/renderer-egui-android",
 ]
 
+# On Android, export the app to the Flutter toolkit (the C interface, as on
+# iOS) instead of the native-view toolkits; its pages name Flutter.
+flutter = ["dep:hyperchad_renderer_native"]
+
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
     "hyperchad_renderer_android/fail-on-warnings",
     "hyperchad_renderer_ios/fail-on-warnings",
+    "hyperchad_renderer_native?/fail-on-warnings",
     "switchy?/fail-on-warnings",
 ]

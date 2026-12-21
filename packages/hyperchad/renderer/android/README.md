@@ -23,6 +23,10 @@ protocol's parity corpus (`hyperchad_renderer_native_protocol`'s
 `fixtures/corpus`) to the scene the Rust reference reaches. The iOS host
 (`hyperchad_renderer_ios`) runs the same session with UIKit.
 
+Flutter (`hyperchad_flutter`, in `../flutter`) is a third toolkit: the app's
+library exports the native runtime's C interface (`export_ffi_app!`, as on iOS)
+instead of the JNI one, and Flutter widgets show the scene.
+
 An app can also skip native widgets and draw everything with the egui renderer
 (`hyperchad_renderer_egui`'s `android` feature), as on the desktop:
 

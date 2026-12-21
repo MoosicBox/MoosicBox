@@ -1,0 +1,12 @@
+// Links the app's Rust static library (`build-rust.sh` builds it): the mobile
+// example with its `flutter` feature, exporting the C interface the Flutter
+// toolkit looks up in the app's own executable. `-force_load` keeps its
+// exports, which nothing in the app references directly.
+HYPERCHAD_RUST_TARGET[sdk=iphonesimulator*][arch=arm64] = aarch64-apple-ios-sim
+HYPERCHAD_RUST_TARGET[sdk=iphonesimulator*][arch=x86_64] = x86_64-apple-ios
+HYPERCHAD_RUST_TARGET[sdk=iphoneos*] = aarch64-apple-ios
+HYPERCHAD_RUST_PROFILE = debug
+HYPERCHAD_RUST_LIBRARY = $(PROJECT_DIR)/../../../../../../target/flutter/$(HYPERCHAD_RUST_TARGET)/$(HYPERCHAD_RUST_PROFILE)/libhyperchad_mobile_example.a
+OTHER_LDFLAGS = $(inherited) -force_load "$(HYPERCHAD_RUST_LIBRARY)" -framework CoreText -framework Security -framework SystemConfiguration
+// The Rust library is built for one architecture at a time.
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64

@@ -1,0 +1,54 @@
+name: HyperChad Flutter
+
+on:
+    push:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/renderer/flutter/**
+            - packages/hyperchad/renderer/native/protocol/fixtures/**
+            - .github/workflows/hyperchad-flutter.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/renderer/flutter/**
+            - packages/hyperchad/renderer/native/protocol/fixtures/**
+            - .github/workflows/hyperchad-flutter.yml
+            - "!**/*.md"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    flutter:
+        name: Flutter toolkit
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: subosito/flutter-action@v2
+              with:
+                  flutter-version: "3.38.3"
+                  channel: stable
+
+            # The Dart protocol decoder reads the fixtures the Rust codec writes
+            # and replays the parity corpus to the reference scene.
+            - name: Analyze and test
+              working-directory: packages/hyperchad/renderer/flutter
+              run: |
+                  flutter pub get
+                  flutter analyze
+                  flutter test
+
+            - name: Analyze the example
+              working-directory: packages/hyperchad/renderer/flutter/example
+              run: |
+                  flutter pub get
+                  flutter analyze

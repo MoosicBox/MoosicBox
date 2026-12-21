@@ -39,3 +39,9 @@ packages/hyperchad/renderer/ios/toolkit/Example/build.sh --run
 
 This builds the static library for the simulator, the UIKit toolkit and a small
 app around it, then installs and launches it on a booted simulator.
+
+## Flutter
+
+The `flutter` feature exports the app to the Flutter toolkit instead (the C
+interface on Android; iOS always exports it). The Flutter example app is
+`packages/hyperchad/renderer/flutter/example`; see that toolkit's README.
