@@ -269,7 +269,7 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
                 is Patch.Update -> nodes[patch.id]?.bind(patch.data)
                 is Patch.SetRect -> nodes[patch.id]?.let { it.rect = patch.rect; it.requestLayout() }
                 is Patch.SetScroll -> nodes[patch.id]?.scrollContentTo(patch.x, patch.y)
-                is Patch.SetBackground -> setBackgroundColor(patch.color?.argb ?: 0)
+                is Patch.SetBackground -> setWindowBackground(patch.color)
                 is Patch.SetTitle -> onTitle?.invoke(patch.title)
                 is Patch.Focus -> {
                     if (patch.id == null) nodes.values.forEach { it.focusField(false) }
@@ -279,6 +279,21 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
         }
         revision = frame.revision
         requestLayout()
+    }
+
+    /**
+     * Paints the window, system bars included, and keeps the bars' icons
+     * readable on it: dark icons on a light color, light icons on a dark one.
+     */
+    private fun setWindowBackground(color: Color?) {
+        setBackgroundColor(color?.argb ?: 0)
+        if (Build.VERSION.SDK_INT < 30) return
+        // Relative luminance, roughly: a transparent window shows the light theme.
+        val light = color == null || color.a < 128 ||
+            (0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b) / 255 > 0.5
+        val bars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        windowInsetsController?.setSystemBarsAppearance(if (light) bars else 0, bars)
     }
 
     /** The view position of node child [index]; a widget or scroller may come first. */

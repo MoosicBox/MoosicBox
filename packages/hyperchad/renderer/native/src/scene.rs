@@ -494,7 +494,16 @@ impl SceneBuilder {
             geometry,
             key,
             tree: SceneTree {
-                background: background.map(color),
+                // Without an app background, the page's paints the whole window,
+                // as CSS's root (then body) background paints the canvas.
+                background: background
+                    .or_else(|| {
+                        roots.first().and_then(|root| {
+                            root.background
+                                .or_else(|| root.children.first().and_then(|body| body.background))
+                        })
+                    })
+                    .map(color),
                 title,
                 ..SceneTree::default()
             },
@@ -830,6 +839,40 @@ mod tests {
             stack.extend(node.children.iter().rev());
         }
         texts
+    }
+
+    #[test]
+    fn the_page_background_paints_the_window_unless_the_app_sets_one() {
+        let red = protocol::Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        // Parsed HTML has a root of its own: the page's first element is its
+        // first child, as a view's body is the first child of its root.
+        let html = r##"<div sx-background="#ff0000"><span>a</span></div>"##;
+        let mut builder = SceneBuilder::new();
+        let next = tree(&mut builder, html);
+        let frame = builder.frame(next).unwrap();
+        let mut scene = Scene::new();
+        scene.apply(&frame).unwrap();
+        assert_eq!(scene.background(), Some(red));
+        // The app's own window background wins.
+        let (document, roots, geometry) = laid_out(r##"<div sx-background="#ff0000"></div>"##);
+        let paths = paths(&document);
+        let blue = hyperchad_color::Color::from_hex("#0000ff");
+        let mut builder = SceneBuilder::new();
+        let next = builder.build(
+            &roots,
+            &geometry,
+            |path| paths.get(path).copied(),
+            Some(blue),
+            None,
+        );
+        let mut scene = Scene::new();
+        scene.apply(&builder.frame(next).unwrap()).unwrap();
+        assert_eq!(scene.background().map(|color| color.b), Some(255));
     }
 
     #[test]

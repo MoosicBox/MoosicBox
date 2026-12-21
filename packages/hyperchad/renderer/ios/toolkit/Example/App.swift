@@ -34,16 +34,3 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         controller.hyperChad.listenForAutomation("com.hyperchad.example")
     }
 }
-
-final class HyperChadViewController: UIViewController {
-    let hyperChad = HyperChadView()
-
-    override func loadView() {
-        view = hyperChad
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        hyperChad.start()
-    }
-}

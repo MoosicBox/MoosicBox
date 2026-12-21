@@ -52,6 +52,13 @@ public final class HyperChadView: UIView, NodeHost {
     /// navigation controller.
     public var backGestureEnabled = true
 
+    /// Whether the window's color (the app's, or its page's) is dark, so light
+    /// status bar content reads on it; `nil` when it shows the system's own.
+    public private(set) var hasDarkBackground: Bool?
+
+    /// Called when ``hasDarkBackground`` changes.
+    public var onBackgroundChanged: (() -> Void)?
+
     override public init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .systemBackground
@@ -267,6 +274,12 @@ public final class HyperChadView: UIView, NodeHost {
                 nodes[id]?.scrollContent(to: x, y)
             case let .setBackground(color):
                 backgroundColor = color?.uiColor ?? .systemBackground
+                // Relative luminance, roughly: no color shows the system's.
+                let dark = color.map { $0.a >= 128 && (0.2126 * Double($0.r) + 0.7152 * Double($0.g) + 0.0722 * Double($0.b)) / 255 <= 0.5 }
+                if dark != hasDarkBackground {
+                    hasDarkBackground = dark
+                    onBackgroundChanged?()
+                }
             case let .setTitle(title):
                 onTitle?(title)
             case let .focus(id):
