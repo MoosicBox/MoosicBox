@@ -80,6 +80,12 @@ impl RemoteOrigin {
         // so its history and current page stay right.
         let client = switchy_http::native::Client::builder()
             .redirect_limit(0)
+            // Servers close idle connections after a few seconds (Actix after 5);
+            // reusing one they already closed fails the request, so let go first.
+            .pool(switchy_http::native::PoolConfig {
+                idle_timeout: Some(std::time::Duration::from_secs(4)),
+                ..switchy_http::native::PoolConfig::default()
+            })
             .build()
             .map_err(|error| RemoteError::Http {
                 url: base.clone(),
