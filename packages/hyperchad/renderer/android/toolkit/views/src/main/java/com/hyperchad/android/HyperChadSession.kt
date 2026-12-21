@@ -89,6 +89,16 @@ class HyperChadSession(private val context: Context) {
         HyperChadNative.destroy(session)
     }
 
+    /**
+     * The encoded image the app ships at [source], fitting [width] by [height]
+     * pixels, or null. Call off the main thread.
+     */
+    fun appImage(source: String, width: Int, height: Int): ByteArray? {
+        val session = handle
+        if (session == 0L) return null
+        return HyperChadNative.image(session, source, width, height)
+    }
+
     /** Queues [input]; the session wakes the frame thread to apply it. */
     fun send(input: Input) {
         val session = handle

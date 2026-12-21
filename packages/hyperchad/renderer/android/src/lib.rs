@@ -69,6 +69,8 @@ type Policy = jni::errors::ThrowRuntimeExAndDefault;
 struct Handle {
     session: Mutex<Session>,
     inputs: InputQueue,
+    /// The app's own images, loaded without waiting for frames.
+    images: hyperchad_renderer_native::images::AppImages,
 }
 
 /// The handle behind a value the toolkit holds.
@@ -174,9 +176,11 @@ pub fn create_with(
         let mut session = session::start(app(&environment), metrics).map_err(HostError)?;
         setup(&mut session);
         let inputs = session.input_queue();
+        let images = session.images();
         Ok(Box::into_raw(Box::new(Handle {
             session: Mutex::new(session),
             inputs,
+            images,
         })) as jlong)
     })
     .resolve::<Policy>()
@@ -231,6 +235,37 @@ pub unsafe fn frame<'local>(
             // SAFETY: forwarded from the caller.
             let frame = lock(unsafe { session(handle) }?).frame(u64::try_from(now_ms).unwrap_or(0));
             match frame {
+                Some(bytes) => Ok(env.byte_array_from_slice(&bytes)?),
+                None => Ok(JByteArray::default()),
+            }
+        },
+    )
+    .resolve::<Policy>()
+}
+
+/// `HyperChadNative.image(handle, source, width, height)`: an app image, or null.
+///
+/// The encoded image the app ships at `source` (see
+/// [`hyperchad_renderer_native::images::AppImages::load`]). Called from the
+/// toolkit's image threads; never waits for a frame.
+///
+/// # Safety
+///
+/// `handle` must be a live session handle.
+#[must_use]
+pub unsafe fn image<'local>(
+    mut env: EnvUnowned<'local>,
+    handle: jlong,
+    source: &JString<'local>,
+    width: jint,
+    height: jint,
+) -> JByteArray<'local> {
+    env.with_env(
+        |env: &mut Env<'local>| -> Result<JByteArray<'local>, HostError> {
+            // SAFETY: forwarded from the caller.
+            let images = &unsafe { self::handle(handle) }?.images;
+            let size = |value: jint| u32::try_from(value).unwrap_or(0);
+            match images.load(&source.to_string(), size(width), size(height)) {
                 Some(bytes) => Ok(env.byte_array_from_slice(&bytes)?),
                 None => Ok(JByteArray::default()),
             }
@@ -353,6 +388,19 @@ macro_rules! export_app {
         ) -> $crate::jni::sys::jlong {
             // SAFETY: as above.
             unsafe { $crate::next_deadline(env, handle) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_com_hyperchad_android_HyperChadNative_image<'local>(
+            env: $crate::jni::EnvUnowned<'local>,
+            _class: $crate::jni::objects::JClass<'local>,
+            handle: $crate::jni::sys::jlong,
+            source: $crate::jni::objects::JString<'local>,
+            width: $crate::jni::sys::jint,
+            height: $crate::jni::sys::jint,
+        ) -> $crate::jni::objects::JByteArray<'local> {
+            // SAFETY: as above.
+            unsafe { $crate::image(env, handle, &source, width, height) }
         }
 
         #[unsafe(no_mangle)]

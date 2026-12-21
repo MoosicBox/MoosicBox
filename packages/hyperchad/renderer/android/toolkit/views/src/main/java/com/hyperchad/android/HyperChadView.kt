@@ -71,14 +71,8 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
     /** Queues [input]; the session wakes the frame thread to apply it. */
     override fun send(input: Input) = session.send(input)
 
-    override fun loadImage(source: String, into: (Bitmap?) -> Unit) {
-        if (source.startsWith("http://") || source.startsWith("https://")) {
-            NodeView.loadWebImage(source, into)
-        } else {
-            Log.w(TAG, "app images are not loaded yet: $source")
-            into(null)
-        }
-    }
+    override fun loadImage(source: String, width: Int, height: Int, into: (Bitmap?) -> Unit) =
+        NodeView.loadImage(session, source, width, height, into)
 
     private fun container(parent: Long?): NodeLayout = parent?.let { nodes[it]?.children } ?: this
 

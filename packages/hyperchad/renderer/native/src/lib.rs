@@ -28,6 +28,9 @@ pub mod forms;
 pub mod geometry;
 /// The core loop a platform toolkit drives: protocol inputs in, frames out.
 pub mod host;
+/// Images an app ships itself, with SVGs rasterized for its toolkit.
+#[cfg(feature = "app")]
+pub mod images;
 /// Scoped asynchronous route and form completion transport.
 pub mod routing;
 /// Nonblocking document command transport.

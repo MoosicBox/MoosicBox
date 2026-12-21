@@ -91,7 +91,7 @@ class ScrollContent(context: Context) : NodeLayout(context) {
 /** How a node talks back to the session. */
 interface NodeHost {
     fun send(input: Input)
-    fun loadImage(source: String, into: (Bitmap?) -> Unit)
+    fun loadImage(source: String, width: Int, height: Int, into: (Bitmap?) -> Unit)
 }
 
 /** One protocol node: its style, its content and its children. */
@@ -228,7 +228,12 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
                 if (content.source != imageSource) {
                     imageSource = content.source
                     bitmap = null
-                    host.loadImage(content.source) { loaded ->
+                    val density = HyperChadText.density
+                    host.loadImage(
+                        content.source,
+                        (rect.width * density).roundToInt(),
+                        (rect.height * density).roundToInt(),
+                    ) { loaded ->
                         if (imageSource == content.source) {
                             bitmap = loaded
                             invalidate()
@@ -468,6 +473,26 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         private val main = Handler(Looper.getMainLooper())
         private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        }
+
+        /**
+         * Loads an image [source] off the main thread, caching decoded bitmaps:
+         * from the web, or else one the app ships, from [session] at [width] by
+         * [height] pixels.
+         */
+        fun loadImage(session: HyperChadSession, source: String, width: Int, height: Int, into: (Bitmap?) -> Unit) {
+            if (source.startsWith("http://") || source.startsWith("https://")) {
+                return loadWebImage(source, into)
+            }
+            val key = "$source@${width}x$height"
+            cache.get(key)?.let { return into(it) }
+            executor.execute {
+                val bitmap = runCatching {
+                    session.appImage(source, width, height)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                }.getOrNull()
+                bitmap?.let { cache.put(key, it) }
+                main.post { into(bitmap) }
+            }
         }
 
         /** Loads a web image off the main thread, caching decoded bitmaps. */

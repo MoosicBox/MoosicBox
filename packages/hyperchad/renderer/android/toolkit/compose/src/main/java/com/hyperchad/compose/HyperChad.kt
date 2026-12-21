@@ -92,6 +92,7 @@ import com.hyperchad.android.TextWrap
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color as ComposeColor
 
 private const val TAG = "HyperChad"
@@ -258,7 +259,7 @@ private fun Node(scene: Scene, id: Long, session: HyperChadSession) {
     Box(modifier) {
         when (val content = data.content) {
             is Content.TextRun -> TextNode(content.text, rect.width)
-            is Content.Image -> ImageNode(content.source, content.fit)
+            is Content.Image -> ImageNode(session, content.source, content.fit, rect.width, rect.height)
             is Content.ControlContent -> ControlNode(scene, id, content.control, style, session)
             Content.None -> {}
         }
@@ -302,11 +303,12 @@ private fun TextNode(text: Text, widthDp: Float) {
 }
 
 @Composable
-private fun ImageNode(source: String, fit: ImageFit) {
+private fun ImageNode(session: HyperChadSession, source: String, fit: ImageFit, widthDp: Float, heightDp: Float) {
     var bitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(source) {
-        if (source.startsWith("http://") || source.startsWith("https://")) {
-            NodeView.loadWebImage(source) { bitmap = it }
+    val density = LocalDensity.current.density
+    LaunchedEffect(source, widthDp, heightDp) {
+        NodeView.loadImage(session, source, (widthDp * density).roundToInt(), (heightDp * density).roundToInt()) {
+            bitmap = it
         }
     }
     Canvas(Modifier.fillMaxSize().clipToBounds()) {

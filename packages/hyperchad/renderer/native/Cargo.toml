@@ -41,6 +41,7 @@ flume     = { workspace = true }
 libc      = { workspace = true, optional = true }
 log       = { workspace = true }
 profiling = { workspace = true, optional = true }
+resvg     = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -57,7 +58,7 @@ fail-on-warnings = [
 ]
 
 # Running an app for a platform host (`session`, `wake`): Android, iOS.
-app = ["dep:async-trait", "dep:libc", "dep:switchy_async"]
+app = ["dep:async-trait", "dep:libc", "dep:resvg", "dep:switchy_async"]
 # The C interface to an app session (`ffi`): the iOS toolkits, Flutter.
 ffi = ["app", "hyperchad_transformer/layout"]
 

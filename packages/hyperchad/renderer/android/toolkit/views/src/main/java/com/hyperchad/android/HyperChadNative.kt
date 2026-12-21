@@ -25,6 +25,13 @@ object HyperChadNative {
     /** When to run a frame unprompted, on the frame clock, or -1. */
     @JvmStatic external fun nextDeadline(handle: Long): Long
 
+    /**
+     * The encoded image the app ships at [source] (one not on the web), SVGs
+     * rasterized to fit [width] by [height] pixels; null if it has none. Never
+     * waits for a frame.
+     */
+    @JvmStatic external fun image(handle: Long, source: String, width: Int, height: Int): ByteArray?
+
     /** Newline-separated `open:<url>` and `action:<name>` effects. */
     @JvmStatic external fun takeEffects(handle: Long): String
 

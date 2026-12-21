@@ -125,6 +125,8 @@ pub struct Session<M: FontMetrics> {
     can_go_back: Option<bool>,
     /// The app's own handler for custom actions.
     action_handler: Option<ActionHandler>,
+    /// The app's own images, for the toolkit.
+    images: crate::images::AppImages,
     /// Events the app emits ([`SessionRenderer::emit_event`]) for the next frame.
     events: (flume::Sender<AppEvent>, flume::Receiver<AppEvent>),
     // Runs the route worker, the first navigation and pushed pages.
@@ -223,6 +225,7 @@ impl<M: FontMetrics> Session<M> {
             triggers: app.responsive_triggers,
             can_go_back: None,
             action_handler: None,
+            images: crate::images::AppImages::default(),
             events: flume::unbounded(),
             _runtime: runtime,
         })
@@ -231,6 +234,17 @@ impl<M: FontMetrics> Session<M> {
     /// Handles the app's custom actions in its own process ([`ActionHandler`]).
     pub fn set_action_handler(&mut self, handler: ActionHandler) {
         self.action_handler = Some(handler);
+    }
+
+    /// Reads the app's own images (those not on the web) from `source`.
+    pub fn set_asset_source(&self, source: crate::images::AssetSource) {
+        self.images.set_source(source);
+    }
+
+    /// The app's own images, for the toolkit to load without waiting for frames.
+    #[must_use]
+    pub fn images(&self) -> crate::images::AppImages {
+        self.images.clone()
     }
 
     /// Gives elements the app's default styles, before the first frame.
