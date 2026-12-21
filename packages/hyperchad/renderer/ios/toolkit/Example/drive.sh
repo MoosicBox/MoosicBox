@@ -6,6 +6,7 @@
 #     drive.sh tap X Y      # taps (X, Y), in the app's points below the safe area
 #     drive.sh back         # goes back a page
 #     drive.sh type TEXT    # types TEXT into the focused field
+#     drive.sh return       # presses return in the focused field
 #     drive.sh shot FILE    # saves a screenshot
 set -euo pipefail
 app="${APP:-com.hyperchad.example}"
@@ -21,6 +22,7 @@ case "$1" in
         printf '%s' "$2" > "$data/Documents/type.txt"
         xcrun simctl spawn booted notifyutil -p "$app.type"
         ;;
+    return) xcrun simctl spawn booted notifyutil -p "$app.return" ;;
     shot) xcrun simctl io booted screenshot "$2" >/dev/null 2>&1 ;;
-    *) echo "usage: drive.sh tap X Y | back | type TEXT | shot FILE" >&2; exit 2 ;;
+    *) echo "usage: drive.sh tap X Y | back | type TEXT | return | shot FILE" >&2; exit 2 ;;
 esac

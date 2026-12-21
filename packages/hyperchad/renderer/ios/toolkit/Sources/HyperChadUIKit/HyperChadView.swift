@@ -389,6 +389,16 @@ public final class HyperChadView: UIView, NodeHost {
         }
     }
 
+    /// Presses the keyboard's return key in the focused field. For tests and
+    /// automation.
+    public func simulateReturn() {
+        if let field = root.firstResponderDescendant as? UITextField {
+            _ = field.delegate?.textFieldShouldReturn?(field)
+        } else {
+            (root.firstResponderDescendant as? UIKeyInput)?.insertText("\n")
+        }
+    }
+
     /// Types `text` into the focused field as the keyboard would. For tests and
     /// automation.
     public func simulateTyping(_ text: String) {

@@ -11,7 +11,8 @@ extension HyperChadView {
     ///   the safe area, taps there as a finger would (``simulateTap(at:)``);
     /// - `<name>.back` goes back a page;
     /// - `<name>.type` types the text in the app's `Documents/type.txt` into the
-    ///   focused field.
+    ///   focused field;
+    /// - `<name>.return` presses the keyboard's return key in the focused field.
     ///
     /// Use the app's bundle identifier as `name`, and only in builds meant for
     /// testing.
@@ -38,6 +39,11 @@ extension HyperChadView {
             }
         }
         tokens.append(type)
+        var enter: Int32 = 0
+        notify_register_dispatch("\(name).return", &enter, .main) { [weak self] _ in
+            self?.simulateReturn()
+        }
+        tokens.append(enter)
         automationTokens = tokens
     }
 }

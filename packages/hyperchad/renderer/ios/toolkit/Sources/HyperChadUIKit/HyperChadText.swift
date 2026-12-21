@@ -105,8 +105,10 @@ public enum HyperChadText {
                 var descent: CGFloat = 0
                 var leading: CGFloat = 0
                 let lineWidth = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
-                // Trailing spaces don't take room on a wrapped line.
-                let trailing = CTLineGetTrailingWhitespaceWidth(line)
+                // Spaces where a line wraps take no room; at the end of the text
+                // they do, as the run may continue inline ("Hey " + "alice").
+                let wraps = start + count < length
+                let trailing = wraps ? CTLineGetTrailingWhitespaceWidth(line) : 0
                 lines.append(Line(
                     line: line,
                     width: CGFloat(lineWidth - trailing),
