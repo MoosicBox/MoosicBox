@@ -156,9 +156,13 @@ public final class HyperChadSession {
     /// Whether `color` is dark enough for light status bar content; `nil` when
     /// there is no color (the system's own shows).
     public static func isDark(_ color: Color?) -> Bool? {
-        color.map {
-            $0.a >= 128 && (0.2126 * Double($0.r) + 0.7152 * Double($0.g) + 0.0722 * Double($0.b)) / 255 <= 0.5
-        }
+        guard let color else { return nil }
+        // In typed steps: as one expression, some Swift compilers give up on it.
+        let red: Double = 0.2126 * Double(color.r)
+        let green: Double = 0.7152 * Double(color.g)
+        let blue: Double = 0.0722 * Double(color.b)
+        let luminance: Double = (red + green + blue) / 255
+        return color.a >= 128 && luminance <= 0.5
     }
 }
 #endif
