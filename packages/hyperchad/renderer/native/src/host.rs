@@ -329,6 +329,11 @@ impl<C: Calc> NativeHost<C> {
             }
             Input::Back => self.traverse(-1),
             Input::ResetRequested => self.scene.reset(),
+            Input::Submit { id } => {
+                if let Some(key) = self.key(id) {
+                    self.submit_implicitly(key);
+                }
+            }
         }
     }
 
@@ -518,6 +523,46 @@ impl<C: Calc> NativeHost<C> {
                 self.admit(request);
             }
             Err(error) => self.diagnose(error.to_string()),
+        }
+    }
+
+    /// Enter in a form's text field, as a browser handles it: the form's default
+    /// button (its first submit button) is clicked, or a form without one is
+    /// submitted.
+    fn submit_implicitly(&mut self, field: ElementKey) {
+        let mut form = Some(field);
+        while let Some(key) = form {
+            if matches!(
+                self.document.get(key).map(|node| &node.element),
+                Some(Element::Form { .. })
+            ) {
+                break;
+            }
+            form = self.document.parent(key);
+        }
+        let Some(form) = form else {
+            return;
+        };
+        let mut pending = vec![form];
+        let mut default_button = None;
+        while let Some(key) = pending.pop() {
+            if let Some(Element::Button { r#type }) =
+                self.document.get(key).map(|node| &node.element)
+                && r#type.as_deref() != Some("button")
+            {
+                default_button = Some(key);
+                break;
+            }
+            // Depth first, in document order.
+            pending.extend(self.document.children(key).into_iter().rev());
+        }
+        match default_button {
+            Some(button) => {
+                // A synthetic click: no pointer release routed its actions.
+                self.last_release = None;
+                self.activate(button);
+            }
+            None => self.submit_form(field, None),
         }
     }
 
@@ -1261,6 +1306,35 @@ mod tests {
         // The response replaced the page; it was not swapped into the form.
         assert_eq!(harness.texts(), ["results"]);
         assert_eq!(harness.host.current_url(), "/search");
+    }
+
+    #[test]
+    fn return_in_a_field_submits_its_form_through_the_default_button() {
+        let received = Arc::new(Mutex::new(None));
+        let seen = received.clone();
+        let router = Router::new().with_route("/search", move |request: RouteRequest| {
+            *seen.lock().unwrap() = Some(request.query);
+            async { page("<div><span>results</span></div>") }
+        });
+        let mut harness = Harness::new(
+            router,
+            r#"<form action="/search" method="get"><input type="text" name="q" value="" /><button type="button">Clear</button><button type="submit">Search</button></form>"#,
+        );
+        let field =
+            harness.find(|content| matches!(content, Content::Control(Control::TextField { .. })));
+        harness.host.input(Input::TextChanged {
+            id: field,
+            value: "tiles".into(),
+        });
+        harness.host.input(Input::Submit { id: field });
+        harness.settle();
+        let query = received
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the form was submitted");
+        assert_eq!(query.get("q").map(String::as_str), Some("tiles"));
+        assert_eq!(harness.texts(), ["results"]);
     }
 
     #[test]

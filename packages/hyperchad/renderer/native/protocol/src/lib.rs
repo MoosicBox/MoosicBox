@@ -530,4 +530,10 @@ pub enum Input {
     Lifecycle(Lifecycle),
     /// The toolkit's tree is not at the frame's base revision; send a reset frame.
     ResetRequested,
+    /// The keyboard's return (Go, Done) key in a text field: submits its form,
+    /// as pressing Enter in a browser does (implicit submission).
+    Submit {
+        /// The field.
+        id: NodeId,
+    },
 }

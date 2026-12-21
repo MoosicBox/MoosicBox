@@ -334,7 +334,7 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
         }
         field.autocapitalizationType = [.email, .url, .password].contains(kind) ? .none : .sentences
         field.autocorrectionType = [.email, .url, .password].contains(kind) ? .no : .default
-        field.returnKeyType = kind == .search ? .search : .done
+        field.returnKeyType = kind == .search ? .search : .go
         if (before == nil || before != value) && field.text != value { field.text = value }
     }
 
@@ -353,7 +353,9 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
     }
 
     func textFieldShouldReturn(_ field: UITextField) -> Bool {
+        // Return submits the field's form, as Enter does in a browser.
         host?.send(.textCommitted(id: nodeId))
+        host?.send(.submit(id: nodeId))
         field.resignFirstResponder()
         return true
     }
@@ -463,6 +465,7 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
             }
             lines = laidOut
             textLines = (key, lines)
+
         }
         context.saveGState()
         if text.wrap != .wrap { context.clip(to: bounds) }

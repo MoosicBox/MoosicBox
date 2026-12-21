@@ -288,7 +288,9 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
                     }
                     field.setOnEditorActionListener { _, action, _ ->
                         if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_GO) {
+                            // Return submits the field's form, as Enter does in a browser.
                             host.send(Input.TextCommitted(nodeId))
+                            host.send(Input.Submit(nodeId))
                         }
                         false
                     }

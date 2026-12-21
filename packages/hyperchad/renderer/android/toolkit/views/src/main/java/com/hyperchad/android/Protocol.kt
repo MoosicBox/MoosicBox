@@ -149,6 +149,8 @@ sealed class Input {
     data object Back : Input()
     data class Lifecycle(val resumed: Boolean) : Input()
     data object ResetRequested : Input()
+    /** The keyboard's return (Go, Done) key in a text field: submits its form. */
+    data class Submit(val id: Long) : Input()
 }
 
 private class Reader(private val bytes: ByteArray) {
@@ -380,6 +382,7 @@ private class Writer {
             Input.Back -> u8(10)
             is Input.Lifecycle -> { u8(11); u8(if (input.resumed) 0 else 1) }
             Input.ResetRequested -> u8(12)
+            is Input.Submit -> { u8(13); varint(input.id) }
         }
     }
 }

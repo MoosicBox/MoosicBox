@@ -467,6 +467,10 @@ impl Writer {
                 });
             }
             Input::ResetRequested => self.u8(12),
+            Input::Submit { id } => {
+                self.u8(13);
+                self.id(*id);
+            }
         }
     }
 }
@@ -861,6 +865,7 @@ impl<'a> Reader<'a> {
                 _ => return Err(DecodeError::Invalid("lifecycle")),
             }),
             12 => Input::ResetRequested,
+            13 => Input::Submit { id: self.id()? },
             _ => return Err(DecodeError::Invalid("input")),
         })
     }
@@ -1081,6 +1086,7 @@ mod tests {
             Input::Back,
             Input::Lifecycle(Lifecycle::Paused),
             Input::ResetRequested,
+            Input::Submit { id: NodeId(9) },
         ] {
             assert_eq!(decode_input(&encode_input(&input)), Ok(input));
         }

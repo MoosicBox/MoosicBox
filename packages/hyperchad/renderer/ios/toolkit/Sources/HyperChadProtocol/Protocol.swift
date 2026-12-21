@@ -188,6 +188,8 @@ public enum Input: Equatable {
     case back
     case lifecycle(resumed: Bool)
     case resetRequested
+    /// The keyboard's return (Go, Done) key in a text field: submits its form.
+    case submit(id: UInt64)
 }
 
 private let magic: [UInt8] = Array("HCNP".utf8)
@@ -496,6 +498,8 @@ private struct Writer {
             u8(11); u8(resumed ? 0 : 1)
         case .resetRequested:
             u8(12)
+        case let .submit(id):
+            u8(13); varint(id)
         }
     }
 }
