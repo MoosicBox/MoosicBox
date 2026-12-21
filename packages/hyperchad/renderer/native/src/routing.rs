@@ -1,11 +1,11 @@
-//! Native, in-process route orchestration (not an HTTP transport).
+//! Native route orchestration over the app's origin (not an HTTP transport).
 //!
 //! B owns one `Routing` for the lifetime of its facade. Run the returned
 //! `RouteWorker::run` future on the existing runtime, never in paint. Drain with
 //! `try_take` after traversal, dispatch `terminal_events` through G/H, then call
 //! `complete` to apply. Before dispatch uses `prepare` -> `before_event` -> `start`.
 //! `submit`/`try_complete` are convenience paths without lifecycle delivery. No
-//! HTTP status/header fields: `Router::navigate` returns content, not HTTP.
+//! HTTP status/header fields: `Origin::request` returns content, not HTTP.
 //!
 //! App continues to own its initial route and `navigate_send` consumer. Submit only
 //! renderer-local routes here, never both here and through App's navigation channel.
@@ -31,7 +31,7 @@ use std::{
 };
 
 use hyperchad_renderer::{Content, ResponseNavigation, View};
-use hyperchad_router::{RequestInfo, RouteRequest, Router};
+use hyperchad_router::{Origin, RequestInfo, RouteRequest};
 use hyperchad_transformer::models::{Selector, SwapStrategy};
 pub use switchy_http_models::Method;
 
@@ -1302,8 +1302,11 @@ impl Drop for Routing {
     }
 }
 
-/// One production in-process Router adapter. No network/client/provider is used.
-/// Sequential execution deliberately preserves draft/save/submit side-effect order.
+/// Answers queued requests from the app's [`Origin`].
+///
+/// The origin is the app's in-process [`Router`](hyperchad_router::Router) when
+/// bundled, or a server when the app is a thin client. Sequential execution
+/// deliberately preserves draft/save/submit side-effect order.
 pub struct RouteWorker {
     incoming: flume::Receiver<Job>,
     outgoing: flume::Sender<ResultMessage>,
@@ -1312,9 +1315,9 @@ pub struct RouteWorker {
 impl RouteWorker {
     /// Drive outside paint. Cancellation drops the native handler future promptly.
     /// Stops when Routing is dropped; no thread/task is spawned by this component.
-    pub async fn run(self, router: Router) {
+    pub async fn run(self, origin: impl Origin) {
         while let Ok(job) = self.incoming.recv_async().await {
-            let mut future = Box::pin(router.navigate(job.request));
+            let mut future = origin.request(job.request);
             let mut signal = Box::pin(job.signal.recv_async());
             let mut start = Box::pin(job.start.recv_async());
             let mut started = false;
@@ -1680,6 +1683,7 @@ fn decode(value: &str) -> Result<String, RoutingError> {
 mod tests {
     use super::*;
     use crate::forms::{FormEntry, FormFile};
+    use hyperchad_router::Router;
     use hyperchad_transformer::Container;
     use std::task::{Context, Waker};
 
@@ -1954,6 +1958,39 @@ mod tests {
         let mut work = Box::pin(worker.run(router));
         pump(work.as_mut());
         assert!(called.load(Ordering::Acquire));
+        assert!(matches!(
+            routing.try_complete(&mut document).unwrap().outcome,
+            Ok(NativeOutcome::Applied(_))
+        ));
+    }
+
+    /// An origin that is not an in-process router, standing in for a server.
+    struct RecordingOrigin(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl Origin for RecordingOrigin {
+        fn request(&self, request: RouteRequest) -> hyperchad_router::OriginFuture<'_> {
+            self.0.lock().unwrap().push(request.path);
+            Box::pin(async {
+                Ok(Some(hyperchad_renderer::Content::View(Box::new(View {
+                    primary: Some(Container {
+                        str_id: Some("from-origin".into()),
+                        ..Container::default()
+                    }),
+                    ..View::default()
+                }))))
+            })
+        }
+    }
+
+    #[test]
+    fn requests_are_answered_by_any_origin_not_only_a_router() {
+        let (mut document, source) = fixture();
+        let (mut routing, worker) = coordinator();
+        routing.submit(&mut document, request(source)).unwrap();
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut work = Box::pin(worker.run(RecordingOrigin(paths.clone())));
+        pump(work.as_mut());
+        assert_eq!(*paths.lock().unwrap(), ["/local"]);
         assert!(matches!(
             routing.try_complete(&mut document).unwrap().outcome,
             Ok(NativeOutcome::Applied(_))

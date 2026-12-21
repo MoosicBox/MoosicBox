@@ -51,7 +51,12 @@ pub struct FeedbackApp<C: EguiCalc + Clone + Send + Sync> {
     pending_route_admission: Option<crate::runtime::DocumentCommand>,
     routing: Option<crate::routing::Routing>,
     resource_router: Option<hyperchad_router::Router>,
-    router: Option<hyperchad_router::Router>,
+    /// Where route and form requests are answered, and the clock their pages are
+    /// stamped on.
+    origin: Option<(
+        std::sync::Arc<dyn hyperchad_router::Origin>,
+        hyperchad_renderer::NavigationClock,
+    )>,
     /// Runtime that runs route handlers; without one they get a private thread.
     route_runtime: Option<hyperchad_renderer::Handle>,
     current_url: String,
@@ -119,7 +124,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
             pending_route_admission: None,
             routing: None,
             resource_router: None,
-            router: None,
+            origin: None,
             route_runtime: None,
             current_url: "/".to_owned(),
             history: History::default(),
@@ -159,10 +164,27 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
     }
 
     /// Attach the real application router; handlers execute on a background runtime.
+    ///
+    /// This is a bundled app: the router answers every request in process.
     #[must_use]
     pub fn with_router(mut self, router: hyperchad_router::Router, current_url: String) -> Self {
         self.resource_router = Some(router.clone());
-        self.router = Some(router);
+        let clock = router.navigation_clock().clone();
+        self.origin = Some((std::sync::Arc::new(router), clock));
+        self.current_url = current_url;
+        self
+    }
+
+    /// Answer route and form requests from `origin` instead of a local router,
+    /// stamping the pages they produce on `clock`.
+    #[must_use]
+    pub fn with_origin(
+        mut self,
+        origin: std::sync::Arc<dyn hyperchad_router::Origin>,
+        clock: hyperchad_renderer::NavigationClock,
+        current_url: String,
+    ) -> Self {
+        self.origin = Some((origin, clock));
         self.current_url = current_url;
         self
     }
@@ -223,7 +245,7 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         #[cfg(feature = "profiling")]
         profiling::function_scope!();
         if self.routing.is_none()
-            && let Some(router) = self.router.take()
+            && let Some((origin, clock)) = self.origin.take()
         {
             let wake_context = ctx.clone();
             match crate::routing::Routing::new(
@@ -235,15 +257,15 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                     // Web links leave the app: they are handed to the host, which
                     // opens them in the system browser instead of the App router.
                     routing.external_policy = crate::routing::ExternalPolicy::HttpAndHttps;
-                    // Pages the App renders are stamped on the router's clock.
-                    routing.navigation_clock = router.navigation_clock().clone();
+                    // Pages the App renders are stamped on the origin's clock.
+                    routing.navigation_clock = clock;
                     self.routing = Some(routing);
                     if let Some(runtime) = &self.route_runtime {
-                        runtime.spawn(worker.run(router));
+                        runtime.spawn(worker.run(origin));
                     } else {
                         std::thread::spawn(move || {
                             match switchy_async::runtime::Builder::new().build() {
-                                Ok(runtime) => runtime.block_on(worker.run(router)),
+                                Ok(runtime) => runtime.block_on(worker.run(origin)),
                                 Err(error) => log::error!("route worker startup: {error}"),
                             }
                         });

@@ -1254,6 +1254,39 @@ pub enum NavigateError {
     Sender,
 }
 
+/// The future an [`Origin`] answers a request with.
+pub type OriginFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Content>, NavigateError>> + Send + 'a>>;
+
+/// Where an app's routes are answered.
+///
+/// A bundled app answers in its own process: a [`Router`] is an origin, with no
+/// network, serialization or server in between. A thin client answers from a
+/// server it reaches over a transport. Native renderers send every route and
+/// form request through an origin, so the same app runs either way by choosing
+/// its origin at wiring time.
+pub trait Origin: Send + Sync {
+    /// Answers one request with the content its route produced, if any.
+    ///
+    /// # Errors
+    ///
+    /// * [`NavigateError::InvalidPath`] if no route answers the request's path
+    /// * [`NavigateError::Handler`] if answering failed, in the route or on the way
+    fn request(&self, request: RouteRequest) -> OriginFuture<'_>;
+}
+
+impl Origin for Router {
+    fn request(&self, request: RouteRequest) -> OriginFuture<'_> {
+        Box::pin(self.navigate(request))
+    }
+}
+
+impl<T: Origin + ?Sized> Origin for Arc<T> {
+    fn request(&self, request: RouteRequest) -> OriginFuture<'_> {
+        (**self).request(request)
+    }
+}
+
 /// HTTP router for handling requests and navigation.
 ///
 /// The router manages route registration and dispatching requests to
