@@ -55,7 +55,8 @@ jobs:
                   -p hyperchad_renderer_native
                   -p hyperchad_renderer_native_protocol
                   -p hyperchad_renderer_android
-                  -p hyperchad_router --features hyperchad_router/remote,fail-on-warnings
+                  -p hyperchad_router
+                  --features hyperchad_router/remote,hyperchad_renderer_native/app,fail-on-warnings
 
             - name: Clippy (host)
               run: >
@@ -63,7 +64,7 @@ jobs:
                   -p hyperchad_renderer_native
                   -p hyperchad_renderer_native_protocol
                   -p hyperchad_renderer_android
-                  --all-targets --features hyperchad_renderer_android/remote
+                  --all-targets --features hyperchad_renderer_android/remote,hyperchad_renderer_native/app
                   -- -D warnings
 
             - name: Install the Android NDK
