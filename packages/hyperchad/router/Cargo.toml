@@ -27,13 +27,14 @@ switchy_async = { workspace = true, features = [
     "tokio",
 ] }
 
-bytes     = { workspace = true }
-flume     = { workspace = true }
-futures   = { workspace = true }
-log       = { workspace = true }
-os_info   = { workspace = true }
-qstring   = { workspace = true }
-thiserror = { workspace = true, features = ["std"] }
+bytes        = { workspace = true }
+flume        = { workspace = true }
+futures      = { workspace = true }
+log          = { workspace = true }
+os_info      = { workspace = true }
+qstring      = { workspace = true }
+switchy_http = { workspace = true, optional = true }
+thiserror    = { workspace = true, features = ["std"] }
 
 base64           = { workspace = true, optional = true }
 hyper_old        = { package = "hyper", version = "=0.10", optional = true, default-features = false }
@@ -51,6 +52,7 @@ fail-on-warnings = [
     "hyperchad_transformer/fail-on-warnings",
     "switchy/fail-on-warnings",
     "switchy_async/fail-on-warnings",
+    "switchy_http?/fail-on-warnings",
 ]
 
 simd = ["hyperchad_transformer/simd"]
@@ -69,6 +71,15 @@ serde = [
 form = ["dep:base64", "dep:hyper_old", "dep:mime_old", "serde"]
 
 static-routes = []
+
+# `RemoteOrigin`: the app's routes answered by a server, for a thin client.
+remote = [
+    "dep:serde_json",
+    "dep:switchy_http",
+    "hyperchad_renderer/serde",
+    "switchy_http/native",
+    "switchy_http/net-tokio",
+]
 
 [dev-dependencies]
 switchy_async = { workspace = true, features = [

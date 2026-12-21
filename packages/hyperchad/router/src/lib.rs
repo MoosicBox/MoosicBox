@@ -181,6 +181,10 @@ pub enum ParseError {
     CustomDeserialize(String),
 }
 
+/// An origin behind a server, for apps that run as thin clients.
+#[cfg(feature = "remote")]
+pub mod remote;
+
 #[cfg(feature = "form")]
 /// Serde deserializers for multipart form data.
 ///

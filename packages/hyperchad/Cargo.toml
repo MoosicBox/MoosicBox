@@ -419,6 +419,7 @@ router = ["dep:hyperchad_router"]
 router-form = ["hyperchad_router?/form"]
 router-format = ["hyperchad_app?/format", "hyperchad_router?/format"]
 router-json = ["hyperchad_app?/json", "hyperchad_router?/json"]
+router-remote = ["hyperchad_router?/remote"]
 router-serde = ["hyperchad_router?/serde"]
 router-static-routes = [
     "hyperchad_app?/static-routes",
