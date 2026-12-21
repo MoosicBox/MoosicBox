@@ -191,8 +191,13 @@ impl Chains {
     }
 
     fn slide(&mut self) {
+        // Two plain loops (not one chained iterator) so each vectorizes: this runs over
+        // every head and link once per window of input.
         let shift = WINDOW as u32;
-        for entry in self.head.iter_mut().chain(self.prev.iter_mut()) {
+        for entry in &mut self.head {
+            *entry = entry.saturating_sub(shift);
+        }
+        for entry in &mut self.prev {
             *entry = entry.saturating_sub(shift);
         }
     }

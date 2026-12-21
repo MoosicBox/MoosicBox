@@ -99,6 +99,15 @@ and `flate2` (miniz_oxide) for reference:
 |                          | decompress (slice)            | 7037 MB/s    | 7016 MB/s            | 7437 MB/s |
 |                          | gzip `Decoder`, 16 KiB pushes |              | 2474 MB/s (was 1010) |           |
 
+Against miniz_oxide 0.8 at its default level (flate2 1.1, through png 0.18's `Balanced`),
+`Balanced` writes PNG image data within 1% of its size (0.99-1.01x on screenshots, UI
+diagrams, charts, rendered SVG islands and photos) at 0.87-1.09x its time on screenshots,
+diagrams and charts and 1.2-1.4x on small noisy gradients (measured with bmux's
+`tools/codec-reference`, `png encode-check` and `png bench`). Text is within 0.2% of
+miniz's size at about its speed. The hash chains slide in two vectorized passes per 32 KiB
+of input; sliding them through one chained iterator had cost a quarter of the time on
+large images.
+
 Compressed sizes are identical to `bmux_deflate`'s; `Best` is about 1% smaller
 than `Balanced` on text at a quarter of the speed.
 
