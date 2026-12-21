@@ -886,6 +886,10 @@ impl HtmlTagRenderer for VanillaJsTagRenderer {
         self.default.responsive_triggers.insert(name, trigger);
     }
 
+    fn responsive_triggers(&self) -> std::collections::BTreeMap<String, ResponsiveTrigger> {
+        self.default.responsive_triggers.clone()
+    }
+
     fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
         self.default.element_defaults = defaults;
     }

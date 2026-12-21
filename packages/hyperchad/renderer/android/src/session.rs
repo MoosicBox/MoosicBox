@@ -62,6 +62,10 @@ pub struct AppConfig {
     /// Where live updates for the page's shared-state channels come from, such as
     /// the remote origin's server.
     pub live: Option<Arc<dyn LiveSource>>,
+    /// The app's breakpoints, for a bundled app (a remote origin's server sends
+    /// its own).
+    pub responsive_triggers:
+        std::collections::BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>,
 }
 
 /// One app window driven by a toolkit.
@@ -73,6 +77,9 @@ pub struct Session {
     /// Tells the live source which channels the page follows.
     channels: Option<flume::Sender<std::collections::BTreeSet<String>>>,
     followed: std::collections::BTreeSet<String>,
+    /// Where routes are answered, for the breakpoints it learns.
+    origin: Arc<dyn Origin>,
+    triggers: std::collections::BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>,
     // Runs the route worker, the first navigation and pushed pages.
     _runtime: switchy_async::runtime::Runtime,
 }
@@ -104,6 +111,9 @@ impl Session {
         )
         .map_err(|error| format!("route coordinator: {error}"))?;
         host.set_background(app.background);
+        for (name, trigger) in app.responsive_triggers.clone() {
+            host.add_responsive_trigger(name, trigger);
+        }
         let (origin, pushed): (Arc<dyn Origin>, Option<Router>) = match app.routes {
             AppRoutes::Bundled(router) => {
                 host.set_navigation_clock(router.navigation_clock().clone());
@@ -117,6 +127,7 @@ impl Session {
             .worker_threads(2)
             .build()
             .map_err(|error| format!("async runtime: {error}"))?;
+        let routes = origin.clone();
         runtime.spawn(worker.run(origin.clone()));
         // The first page, answered by the origin like any other request.
         let handle = host.handle();
@@ -164,6 +175,8 @@ impl Session {
             live: queue,
             channels,
             followed: std::collections::BTreeSet::new(),
+            origin: routes,
+            triggers: app.responsive_triggers,
             _runtime: runtime,
         })
     }
@@ -197,6 +210,13 @@ impl Session {
         for message in &messages {
             let (name, value) = message.global_event();
             self.host.dispatch_global(name, value);
+        }
+        // Breakpoints a remote origin's server sent with its views.
+        for (name, trigger) in self.origin.responsive_triggers() {
+            if self.triggers.get(&name) != Some(&trigger) {
+                self.triggers.insert(name.clone(), trigger.clone());
+                self.host.add_responsive_trigger(name, trigger);
+            }
         }
         let frame = self.host.frame(now_ms);
         if let Some(channels) = &self.channels {

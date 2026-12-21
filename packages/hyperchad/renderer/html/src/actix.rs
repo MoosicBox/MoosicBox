@@ -442,8 +442,14 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                 // A native client can't read the page's CSRF meta tags, so it is
                 // told which cookie to echo in its shared-state requests.
                 #[cfg(feature = "native-views")]
-                let native_csrf_cookie = hyperchad_renderer::accepts_native_view(&req.req.headers)
-                    .then(|| self.csrf_cookie_name.clone())
+                let native = hyperchad_renderer::accepts_native_view(&req.req.headers);
+                #[cfg(feature = "native-views")]
+                let native_csrf_cookie = native.then(|| self.csrf_cookie_name.clone()).flatten();
+                // Breakpoints are the app's, not any one view's: a native client
+                // gets them with every view so its layout matches the web's.
+                #[cfg(feature = "native-views")]
+                let native_triggers = native
+                    .then(|| serde_json::to_string(&self.tag_renderer.responsive_triggers()).ok())
                     .flatten();
                 let (body, content_type) = self.to_body(content, req).await?;
 
@@ -473,6 +479,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                 #[cfg(feature = "native-views")]
                 if let Some(name) = native_csrf_cookie {
                     response.append_header((hyperchad_renderer::NATIVE_CSRF_COOKIE_HEADER, name));
+                }
+                #[cfg(feature = "native-views")]
+                if let Some(triggers) = native_triggers {
+                    response.append_header((hyperchad_renderer::NATIVE_TRIGGERS_HEADER, triggers));
                 }
                 if let Some(title) = title {
                     response

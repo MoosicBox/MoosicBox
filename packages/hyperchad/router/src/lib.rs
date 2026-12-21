@@ -1280,6 +1280,13 @@ pub trait Origin: Send + Sync {
     /// * [`NavigateError::InvalidPath`] if no route answers the request's path
     /// * [`NavigateError::Handler`] if answering failed, in the route or on the way
     fn request(&self, request: RouteRequest) -> OriginFuture<'_>;
+
+    /// The app's breakpoints, by name, as far as this origin knows them. A
+    /// remote origin learns them from its server; an in-process router has none
+    /// of its own (the app registers them with its renderer).
+    fn responsive_triggers(&self) -> BTreeMap<String, hyperchad_transformer::ResponsiveTrigger> {
+        BTreeMap::new()
+    }
 }
 
 impl Origin for Router {
@@ -1291,6 +1298,10 @@ impl Origin for Router {
 impl<T: Origin + ?Sized> Origin for Arc<T> {
     fn request(&self, request: RouteRequest) -> OriginFuture<'_> {
         (**self).request(request)
+    }
+
+    fn responsive_triggers(&self) -> BTreeMap<String, hyperchad_transformer::ResponsiveTrigger> {
+        (**self).responsive_triggers()
     }
 }
 

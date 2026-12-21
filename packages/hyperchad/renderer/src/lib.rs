@@ -67,6 +67,10 @@ pub const NATIVE_VIEW_MEDIA_TYPE: &str = "application/vnd.hyperchad.view+json";
 /// it from the page's meta tags instead).
 pub const NATIVE_CSRF_COOKIE_HEADER: &str = "x-hyperchad-csrf-cookie";
 
+/// The response header that carries an app's breakpoints (its responsive triggers,
+/// by name, as JSON) to a native client, which evaluates them against its window.
+pub const NATIVE_TRIGGERS_HEADER: &str = "x-hyperchad-responsive-triggers";
+
 /// The request header that carries the CSRF cookie's value on shared-state requests.
 pub const CSRF_TOKEN_HEADER: &str = "x-hyperchad-csrf-token";
 
@@ -848,6 +852,11 @@ pub trait Renderer: ToRenderRunner + Send + Sync {
 pub trait HtmlTagRenderer {
     /// Add a responsive trigger for media queries
     fn add_responsive_trigger(&mut self, name: String, trigger: ResponsiveTrigger);
+
+    /// The breakpoints registered with [`Self::add_responsive_trigger`], by name.
+    fn responsive_triggers(&self) -> std::collections::BTreeMap<String, ResponsiveTrigger> {
+        std::collections::BTreeMap::new()
+    }
 
     /// Give elements the app's default styles (see [`Renderer::set_element_defaults`])
     fn set_element_defaults(&mut self, defaults: ElementDefaults);

@@ -56,6 +56,8 @@ pub struct RemoteOrigin {
     cookie_file: Option<std::path::PathBuf>,
     /// The cookie whose value shared-state requests echo, as the server named it.
     csrf_cookie: Mutex<Option<String>>,
+    /// The app's breakpoints, as the server last sent them.
+    triggers: Mutex<BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>>,
 }
 
 impl std::fmt::Debug for RemoteOrigin {
@@ -102,6 +104,7 @@ impl RemoteOrigin {
             cookies: Mutex::new(BTreeMap::new()),
             cookie_file: None,
             csrf_cookie: Mutex::new(None),
+            triggers: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -246,6 +249,16 @@ impl RemoteOrigin {
         let response = builder.send().await.map_err(http)?;
         for cookie in response.headers().get_all("set-cookie") {
             self.store_cookie(&String::from_utf8_lossy(cookie));
+        }
+        if let Some(triggers) = response
+            .headers()
+            .get(hyperchad_renderer::NATIVE_TRIGGERS_HEADER)
+            .and_then(|json| serde_json::from_str(json).ok())
+        {
+            *self
+                .triggers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = triggers;
         }
         if let Some(name) = response
             .headers()
@@ -531,6 +544,13 @@ impl crate::live::LiveSource for RemoteOrigin {
 }
 
 impl Origin for RemoteOrigin {
+    fn responsive_triggers(&self) -> BTreeMap<String, hyperchad_transformer::ResponsiveTrigger> {
+        self.triggers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     fn request(&self, request: RouteRequest) -> OriginFuture<'_> {
         Box::pin(async move {
             self.send(request)

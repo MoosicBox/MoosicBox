@@ -200,6 +200,10 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
         self.responsive_triggers.insert(name, trigger);
     }
 
+    fn responsive_triggers(&self) -> BTreeMap<String, ResponsiveTrigger> {
+        self.responsive_triggers.clone()
+    }
+
     fn set_element_defaults(&mut self, defaults: hyperchad_renderer::ElementDefaults) {
         self.element_defaults = defaults;
     }

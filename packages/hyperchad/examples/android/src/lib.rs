@@ -19,6 +19,7 @@ hyperchad_renderer_android::export_app!(|_: &hyperchad_renderer_android::AppEnvi
         initial_route: "/".to_owned(),
         background: None,
         live: None,
+        responsive_triggers: std::collections::BTreeMap::new(),
     }
 });
 

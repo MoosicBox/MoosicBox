@@ -2294,7 +2294,7 @@ impl From<i64> for Flex {
 }
 
 /// Conditions that trigger responsive layout changes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum ResponsiveTrigger {
     /// Triggered when container width is at most the specified value.
