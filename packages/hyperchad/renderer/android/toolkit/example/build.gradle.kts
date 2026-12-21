@@ -3,6 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -30,6 +31,8 @@ kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
 
 dependencies {
     implementation(project(":views"))
+    implementation(project(":compose"))
+    implementation("androidx.activity:activity-compose:1.10.1")
 }
 
 // The app's Rust library, built for each ABI with the NDK's clang as its linker.

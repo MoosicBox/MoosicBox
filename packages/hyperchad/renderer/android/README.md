@@ -12,8 +12,16 @@ toolkit is chosen by the app, not by this crate:
 - **Views** (`toolkit/views`): one Android view per node, native `EditText`,
   `CheckBox`, `Spinner` and `ScrollView`s, text drawn with the same `StaticLayout`
   Rust measured with. The first toolkit, built for speed.
-- Other toolkits (Compose, Flutter, egui) can speak the same protocol; the iOS
-  host (`hyperchad_renderer_ios`) runs the same session with UIKit.
+- **Compose** (`toolkit/compose`): the `HyperChad` composable holds the app's
+  `Scene` as state and composes one box per node, with Compose text fields,
+  checkboxes, menus and scrolling, and the same text layout.
+
+Both run the app in a `HyperChadSession` (the native session, its frame thread,
+input and effects), so an app can offer either; the example picks Compose when
+launched with `--es toolkit compose`. Their scene models replay the native
+protocol's parity corpus (`hyperchad_renderer_native_protocol`'s
+`fixtures/corpus`) to the scene the Rust reference reaches. The iOS host
+(`hyperchad_renderer_ios`) runs the same session with UIKit.
 
 ## How it fits together
 

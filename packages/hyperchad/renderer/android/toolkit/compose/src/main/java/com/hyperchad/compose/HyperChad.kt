@@ -1,0 +1,490 @@
+package com.hyperchad.compose
+
+import android.graphics.Bitmap
+import android.os.Build
+import android.util.Log
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.hyperchad.android.Content
+import com.hyperchad.android.Control
+import com.hyperchad.android.HyperChadSession
+import com.hyperchad.android.HyperChadText
+import com.hyperchad.android.ImageFit
+import com.hyperchad.android.Input
+import com.hyperchad.android.NodeData
+import com.hyperchad.android.NodeView
+import com.hyperchad.android.PointerPhase
+import com.hyperchad.android.Scene
+import com.hyperchad.android.SceneException
+import com.hyperchad.android.SceneNode
+import com.hyperchad.android.Style
+import com.hyperchad.android.Text
+import com.hyperchad.android.TextFieldKind
+import com.hyperchad.android.TextWrap
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import androidx.compose.ui.graphics.Color as ComposeColor
+
+private const val TAG = "HyperChad"
+
+/**
+ * A HyperChad app shown with Jetpack Compose: the Compose toolkit.
+ *
+ * The app's native library must be loaded. The composable starts [session]
+ * when it enters the composition and stops it when it leaves, holds the app's
+ * scene as state (a [Scene] the session's frames update) and composes one box
+ * per node, drawing text with the same layout Rust measured with. Back goes
+ * back a page while there is one.
+ */
+@Composable
+fun HyperChad(
+    session: HyperChadSession,
+    modifier: Modifier = Modifier,
+    onTitle: (String?) -> Unit = {},
+) {
+    var scene by remember(session) { mutableStateOf(Scene()) }
+    var canGoBack by remember(session) { mutableStateOf(session.canGoBack) }
+    var size by remember(session) { mutableStateOf<IntSize?>(null) }
+    val density = LocalDensity.current.density
+    val resize = { it: IntSize ->
+        session.send(Input.Resize(it.width / density, it.height / density, density))
+    }
+    DisposableEffect(session) {
+        session.onFrame = { frame ->
+            val current = scene
+            scene = try {
+                current.apply(frame)
+            } catch (error: SceneException) {
+                Log.w(TAG, "${error.message}: resetting")
+                session.send(Input.ResetRequested)
+                current
+            }
+        }
+        val previous = session.onCanGoBackChanged
+        session.onCanGoBackChanged = { previous?.invoke(it); canGoBack = it }
+        session.start()
+        size?.let(resize)
+        onDispose {
+            session.onFrame = null
+            session.onCanGoBackChanged = previous
+            session.stop()
+        }
+    }
+    val title = scene.title
+    LaunchedEffect(title) { onTitle(title) }
+    BackHandler(enabled = canGoBack) { session.back() }
+    val view = LocalView.current
+    val background = scene.background
+    SideEffect {
+        // Keep the system bars' icons readable on the window's color.
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            view.windowInsetsController?.setSystemBarsAppearance(
+                if (HyperChadSession.isLight(background)) bars else 0,
+                bars,
+            )
+        }
+    }
+    Box(modifier.fillMaxSize().background(background.toCompose())) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .onSizeChanged {
+                    size = it
+                    resize(it)
+                }
+                .pointerInput(session) { observeTouches(session) },
+        ) {
+            for (root in scene.roots) {
+                key(root) { Node(scene, root, session) }
+            }
+        }
+    }
+}
+
+private fun com.hyperchad.android.Color?.toCompose(): ComposeColor =
+    this?.let { ComposeColor(it.argb) } ?: ComposeColor.Transparent
+
+/**
+ * Reports every touch to the session, before the nodes see it. A press that
+ * moves past the touch slop is a scroll or a swipe: it is cancelled, so it
+ * never clicks.
+ */
+private suspend fun PointerInputScope.observeTouches(session: HyperChadSession) {
+    var gesture = 0L
+    var start: Offset? = null
+    var cancelled = false
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull() ?: continue
+            val phase = when {
+                !change.previousPressed && change.pressed -> {
+                    gesture += 1
+                    start = change.position
+                    cancelled = false
+                    PointerPhase.DOWN
+                }
+                change.previousPressed && !change.pressed -> PointerPhase.UP
+                change.pressed -> PointerPhase.MOVE
+                else -> null
+            } ?: continue
+            if (cancelled) continue
+            val origin = start
+            val finalPhase = if (phase == PointerPhase.MOVE && origin != null &&
+                hypot(change.position.x - origin.x, change.position.y - origin.y) > viewConfiguration.touchSlop
+            ) {
+                cancelled = true
+                PointerPhase.CANCEL
+            } else {
+                phase
+            }
+            session.send(
+                Input.Pointer(
+                    gesture,
+                    finalPhase,
+                    change.position.x / density,
+                    change.position.y / density,
+                    touch = change.type == androidx.compose.ui.input.pointer.PointerType.Touch,
+                ),
+            )
+        }
+    }
+}
+
+/** Whether a tap activates the node: interactive boxes, buttons and links, not form fields. */
+private fun activatable(data: NodeData): Boolean = when (val content = data.content) {
+    is Content.ControlContent -> content.control is Control.Button || content.control is Control.Link
+    else -> data.interactive
+}
+
+private fun shape(radii: FloatArray) = RoundedCornerShape(
+    topStart = radii[0].dp,
+    topEnd = radii[1].dp,
+    bottomEnd = radii[2].dp,
+    bottomStart = radii[3].dp,
+)
+
+@Composable
+private fun Node(scene: Scene, id: Long, session: HyperChadSession) {
+    val node = scene.nodes[id] ?: return
+    val data = node.data
+    val style = data.style
+    val rect = node.rect
+    val rounded = style.radii.any { it > 0f }
+    var modifier = Modifier
+        .offset(rect.x.dp, rect.y.dp)
+        .size(rect.width.dp, rect.height.dp)
+    if (!style.visible || style.opacity < 1f) modifier = modifier.alpha(if (style.visible) style.opacity else 0f)
+    if (style.clip) modifier = modifier.clip(if (rounded) shape(style.radii) else androidx.compose.ui.graphics.RectangleShape)
+    modifier = modifier.drawBehind { drawBox(style) }
+    if (style.visible && activatable(data)) {
+        modifier = modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+        ) { session.send(Input.Activated(id)) }
+    }
+    Box(modifier) {
+        when (val content = data.content) {
+            is Content.TextRun -> TextNode(content.text, rect.width)
+            is Content.Image -> ImageNode(content.source, content.fit)
+            is Content.ControlContent -> ControlNode(scene, id, content.control, style, session)
+            Content.None -> {}
+        }
+        if (data.scroll != null) {
+            ScrollNode(scene, id, node, session)
+        } else {
+            for (child in node.children) {
+                key(child) { Node(scene, child, session) }
+            }
+        }
+    }
+}
+
+/** Background and borders, clipped to the box's rounded corners so borders follow them. */
+private fun DrawScope.drawBox(style: Style) {
+    val rounded = style.radii.any { it > 0f }
+    val body = {
+        style.background?.let { drawRect(ComposeColor(it.argb)) }
+        val (top, right, bottom, left) = style.borders.map { it.width.dp.toPx() }
+        val (w, h) = size.width to size.height
+        if (top > 0) drawRect(ComposeColor(style.borders[0].color.argb), Offset.Zero, Size(w, top))
+        if (right > 0) drawRect(ComposeColor(style.borders[1].color.argb), Offset(w - right, 0f), Size(right, h))
+        if (bottom > 0) drawRect(ComposeColor(style.borders[2].color.argb), Offset(0f, h - bottom), Size(w, bottom))
+        if (left > 0) drawRect(ComposeColor(style.borders[3].color.argb), Offset.Zero, Size(left, h))
+    }
+    if (rounded) {
+        val outline = shape(style.radii).createOutline(size, layoutDirection, this)
+        clipPath(Path().apply { addOutline(outline) }) { body() }
+    } else {
+        body()
+    }
+}
+
+@Composable
+private fun TextNode(text: Text, widthDp: Float) {
+    val layout = remember(text, widthDp) { HyperChadText.textLayout(text, widthDp) }
+    val clip = if (text.wrap != TextWrap.WRAP) Modifier.clipToBounds() else Modifier
+    Canvas(Modifier.fillMaxSize().then(clip)) {
+        drawIntoCanvas { layout.draw(it.nativeCanvas) }
+    }
+}
+
+@Composable
+private fun ImageNode(source: String, fit: ImageFit) {
+    var bitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(source) {
+        if (source.startsWith("http://") || source.startsWith("https://")) {
+            NodeView.loadWebImage(source) { bitmap = it }
+        }
+    }
+    Canvas(Modifier.fillMaxSize().clipToBounds()) {
+        val image = bitmap ?: return@Canvas
+        val (w, h) = size.width to size.height
+        val (iw, ih) = image.width.toFloat() to image.height.toFloat()
+        val (dw, dh) = when (fit) {
+            ImageFit.FILL -> w to h
+            ImageFit.CONTAIN -> min(w / iw, h / ih).let { iw * it to ih * it }
+            ImageFit.COVER -> max(w / iw, h / ih).let { iw * it to ih * it }
+            ImageFit.NONE -> iw to ih
+        }
+        drawImage(
+            image.asImageBitmap(),
+            dstOffset = IntOffset(((w - dw) / 2).toInt(), ((h - dh) / 2).toInt()),
+            dstSize = IntSize(dw.toInt(), dh.toInt()),
+        )
+    }
+}
+
+@Composable
+private fun ScrollNode(scene: Scene, id: Long, node: SceneNode, session: HyperChadSession) {
+    val scroll = node.data.scroll ?: return
+    val state = rememberScrollState()
+    val horizontal = scroll.x && !scroll.y
+    val density = LocalDensity.current.density
+    // The app scrolled it (say, into view).
+    LaunchedEffect(node.scrollX, node.scrollY) {
+        val target = ((if (horizontal) node.scrollX else node.scrollY) * density).toInt()
+        if (state.value != target) state.scrollTo(target)
+    }
+    // The user scrolled it.
+    LaunchedEffect(state) {
+        snapshotFlow { state.value }.collect { value ->
+            val offset = value / density
+            session.send(Input.ScrollTo(id, if (horizontal) offset else 0f, if (horizontal) 0f else offset))
+        }
+    }
+    val scrolling = if (horizontal) Modifier.horizontalScroll(state) else Modifier.verticalScroll(state)
+    Box(Modifier.fillMaxSize().then(scrolling)) {
+        Box(Modifier.size(scroll.contentWidth.dp, scroll.contentHeight.dp)) {
+            for (child in node.children) {
+                key(child) { Node(scene, child, session) }
+            }
+        }
+    }
+}
+
+/** A control's content sits inside its borders and padding. */
+private fun inset(style: Style) = PaddingValues(
+    start = (style.borders[3].width + style.padding[3]).dp,
+    top = (style.borders[0].width + style.padding[0]).dp,
+    end = (style.borders[1].width + style.padding[1]).dp,
+    bottom = (style.borders[2].width + style.padding[2]).dp,
+)
+
+@Composable
+private fun textStyle(text: Text): TextStyle {
+    val density = LocalDensity.current
+    return TextStyle(
+        color = ComposeColor(text.color.argb),
+        // Logical points, as Rust measured them, whatever the font scale.
+        fontSize = with(density) { text.size.dp.toSp() },
+        fontFamily = FontFamily(HyperChadText.typeface(text.families.joinToString(","), text.weight, text.italic)),
+    )
+}
+
+@Composable
+private fun ControlNode(scene: Scene, id: Long, control: Control, style: Style, session: HyperChadSession) {
+    when (control) {
+        is Control.TextField -> TextFieldNode(scene, id, control, style, session)
+        is Control.Checkbox -> {
+            var checked by remember(id) { mutableStateOf(control.checked) }
+            LaunchedEffect(control.checked) { checked = control.checked }
+            Box(Modifier.fillMaxSize().padding(inset(style)), contentAlignment = Alignment.Center) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = {
+                        checked = it
+                        session.send(Input.Toggled(id, it))
+                    },
+                    enabled = control.enabled,
+                )
+            }
+        }
+        is Control.Select -> {
+            var expanded by remember(id) { mutableStateOf(false) }
+            val label = control.selected?.let { control.options.getOrNull(it) } ?: ""
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(inset(style))
+                    .clickable(enabled = control.enabled) { expanded = true },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                BasicText("$label ▾", style = textStyle(control.text))
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    control.options.forEachIndexed { index, option ->
+                        DropdownMenuItem(
+                            text = { BasicText(option) },
+                            onClick = {
+                                expanded = false
+                                session.send(Input.Selected(id, index))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        is Control.Button, is Control.Link -> {}
+    }
+}
+
+@Composable
+private fun TextFieldNode(scene: Scene, id: Long, control: Control.TextField, style: Style, session: HyperChadSession) {
+    var value by remember(id) { mutableStateOf(TextFieldValue(control.value, TextRange(control.value.length))) }
+    // The user's edits stand until the app itself changes the value.
+    LaunchedEffect(control.value) {
+        if (value.text != control.value) value = TextFieldValue(control.value, TextRange(control.value.length))
+    }
+    val requester = remember(id) { FocusRequester() }
+    var focused by remember(id) { mutableStateOf(false) }
+    val focus = scene.focus == id
+    LaunchedEffect(focus) { if (focus) requester.requestFocus() }
+    val multiline = control.kind == TextFieldKind.MULTILINE
+    val keyboard = when (control.kind) {
+        TextFieldKind.PASSWORD -> KeyboardType.Password
+        TextFieldKind.EMAIL -> KeyboardType.Email
+        TextFieldKind.NUMBER -> KeyboardType.Decimal
+        TextFieldKind.TEL -> KeyboardType.Phone
+        TextFieldKind.URL -> KeyboardType.Uri
+        else -> KeyboardType.Text
+    }
+    val style0 = textStyle(control.text)
+    BasicTextField(
+        value = value,
+        onValueChange = {
+            val changed = it.text != value.text
+            value = it
+            if (changed) session.send(Input.TextChanged(id, it.text))
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(inset(style))
+            .focusRequester(requester)
+            .onFocusChanged {
+                if (it.isFocused && !focused) {
+                    session.send(Input.Focused(id))
+                } else if (!it.isFocused && focused) {
+                    session.send(Input.Focused(null))
+                    session.send(Input.TextCommitted(id))
+                }
+                focused = it.isFocused
+            },
+        enabled = control.enabled,
+        textStyle = style0,
+        singleLine = !multiline,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboard,
+            imeAction = if (multiline) ImeAction.Default else ImeAction.Go,
+        ),
+        // Return submits the field's form, as Enter does in a browser.
+        keyboardActions = KeyboardActions(onGo = {
+            session.send(Input.TextCommitted(id))
+            session.send(Input.Submit(id))
+        }),
+        visualTransformation = if (control.kind == TextFieldKind.PASSWORD) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        decorationBox = { field ->
+            Box(contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart) {
+                if (value.text.isEmpty() && control.placeholder != null) {
+                    BasicText(control.placeholder!!, style = style0.copy(color = ComposeColor(0xff9ca3af.toInt())))
+                }
+                field()
+            }
+        },
+    )
+}
