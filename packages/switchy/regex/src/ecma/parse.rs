@@ -661,7 +661,9 @@ impl P<'_> {
         }
         if ch == 'k' {
             self.i += 1;
-            if self.eat('<') {
+            // Annex B: without named groups, a non-Unicode `\k` is the letter `k` (and a
+            // following `<name>` is literal text).
+            if (self.u || self.has_named) && self.eat('<') {
                 let name = self.group_name()?;
                 self.backref_names.push(name);
                 return Ok(Node::BackRef(vec![usize::MAX - self.backref_names.len()]));

@@ -378,3 +378,12 @@ fn tiers_up_to_the_automata() {
     assert!(re.exec_utf16(&long, 0, false).unwrap().is_some());
     assert!(re.built::<u16>());
 }
+
+#[test]
+fn k_without_named_groups_is_a_letter() {
+    // Annex B: `\k` names a group only in Unicode mode or when the pattern has named groups.
+    assert_eq!(find("\\k<x>", "", "ak<x>"), Some((1, 5)));
+    assert_eq!(find("\\k", "", "xk"), Some((1, 2)));
+    assert!(Regex::new(&utf16("\\k<x>"), flags("u"), &Builtin).is_err());
+    assert!(Regex::new(&utf16("(?<y>a)\\k<x>"), flags(""), &Builtin).is_err());
+}
