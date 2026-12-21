@@ -46,7 +46,11 @@ packages/hyperchad/renderer/ios/toolkit/Example/drive.sh shot screen.png
 ```
 
 An app links its static library and the `HyperChadUIKit` package, adds a
-`HyperChadView` to a view controller and calls `start()`.
+`HyperChadView` to a view controller and calls `start()`. Without an Xcode
+project, `toolkit/build-app.sh` builds a simulator app from the app's crate and a
+folder of Swift sources with its `Info.plist`, as the example's `build.sh` does.
+An app built for testing calls `listenForAutomation(bundleIdentifier)` so
+`drive.sh` (with `APP=<bundle identifier>`) can drive it.
 
 ## Installation
 

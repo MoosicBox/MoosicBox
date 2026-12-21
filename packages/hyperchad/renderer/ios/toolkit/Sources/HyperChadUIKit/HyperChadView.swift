@@ -33,6 +33,8 @@ public final class HyperChadView: UIView, NodeHost {
     private var keyboardInset: CGFloat = 0
     /// Where root nodes live: the view minus the safe area and the keyboard.
     private let root = UIView()
+    /// Registrations ``listenForAutomation(_:)`` keeps.
+    var automationTokens: [Int32] = []
 
     /// Called when the app names a window title.
     public var onTitle: ((String?) -> Void)?
