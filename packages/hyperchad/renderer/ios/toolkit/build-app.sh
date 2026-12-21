@@ -47,6 +47,8 @@ esac
 
 # Xcode's tools, not a C toolchain an outer shell exported.
 unset CC CXX LD AR SDKROOT NIX_CFLAGS_COMPILE NIX_LDFLAGS
+# C code in the Rust library (ring, ...) targets the same iOS as the app.
+export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
 cargo_args=(build -p "$crate" --target "$rust_target")
 [ "$profile" = release ] && cargo_args+=(--release)
