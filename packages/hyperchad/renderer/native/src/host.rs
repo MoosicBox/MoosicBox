@@ -359,6 +359,11 @@ impl<C: Calc> NativeHost<C> {
             }
         };
         self.route_input(event);
+        // A finger has no hover: once it lifts, nothing stays hovered, as a
+        // touch-up is followed by the pointer leaving.
+        if touch && matches!(phase, PointerPhase::Up | PointerPhase::Cancel) {
+            self.route_input(InputEvent::PointerDeparted);
+        }
     }
 
     fn route_input(&mut self, event: InputEvent) {
@@ -1280,6 +1285,35 @@ mod tests {
             .dispatch_global("shared-state-event", Some(r#"{"revision":2}"#));
         harness.settle();
         assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn hover_ends_when_a_finger_lifts_but_not_when_a_mouse_releases() {
+        let hover = hyperchad_actions::ActionType::set_background_self("#ffffff")
+            .to_string()
+            .replace('"', "&quot;");
+        let html = format!(
+            r##"<div sx-width="100" sx-height="100" sx-background="#000000" fx-hover="{hover}"></div>"##
+        );
+        let html = html.as_str();
+        for (touch, stays) in [(true, false), (false, true)] {
+            let mut harness = Harness::new(Router::new(), html);
+            let before = harness.scene.nodes().clone();
+            for (gesture_phase, x) in [(PointerPhase::Down, 10.0), (PointerPhase::Up, 10.0)] {
+                harness.host.input(Input::Pointer {
+                    gesture: 1,
+                    phase: gesture_phase,
+                    x,
+                    y: 10.0,
+                    button: hyperchad_renderer_native_protocol::PointerButton::Primary,
+                    touch,
+                    modifiers: hyperchad_renderer_native_protocol::Modifiers::default(),
+                });
+            }
+            harness.settle();
+            assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+            assert_eq!(harness.scene.nodes() != &before, stays, "touch: {touch}");
+        }
     }
 
     #[test]
