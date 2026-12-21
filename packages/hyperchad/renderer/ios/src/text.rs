@@ -91,12 +91,18 @@ impl IosFontMetrics {
             TextFontWeight::CompatibilityDefault => DEFAULT_WEIGHT,
         };
         let preserve = !matches!(policy, WhiteSpace::Normal);
+        // `white-space: preserve` never wraps, whatever room the line has.
+        let wrap_width = if policy == WhiteSpace::Preserve {
+            f32::INFINITY
+        } else {
+            request.wrap_width
+        };
         let key = (
             text,
             families,
             weight,
             request.size.to_bits(),
-            request.wrap_width.to_bits(),
+            wrap_width.to_bits(),
             preserve,
         );
         if let Some(rows) = self.cache().get(&key) {
@@ -116,7 +122,7 @@ impl IosFontMetrics {
                     families.len(),
                     weight,
                     request.size,
-                    request.wrap_width,
+                    wrap_width,
                     preserve,
                     rows.as_mut_ptr(),
                     rows.len(),
@@ -216,5 +222,29 @@ mod tests {
         // A second measurement is remembered.
         assert_eq!(metrics.measure_text(&request).unwrap().rows.len(), 1000);
         assert_eq!(metrics.cache().len(), 1);
+    }
+
+    #[test]
+    fn preserved_text_is_measured_on_one_line_whatever_its_room() {
+        // SAFETY: `measure` is a plain function that honors its capacity.
+        let metrics = unsafe { IosFontMetrics::new(measure, std::ptr::null_mut()) };
+        let lines = |whitespace| {
+            metrics
+                .measure_text(&TextMeasureRequest {
+                    text: "Play · 4",
+                    family: TextFontFamily::CompatibilityDefault,
+                    weight: TextFontWeight::CompatibilityDefault,
+                    size: 20.0,
+                    wrap_width: 30.0,
+                    whitespace,
+                    overflow_wrap: None,
+                })
+                .unwrap()
+                .rows
+                .len()
+        };
+        assert_eq!(lines(Some(WhiteSpace::Preserve)), 1);
+        assert!(lines(Some(WhiteSpace::PreserveWrap)) > 1);
+        assert!(lines(None) > 1);
     }
 }

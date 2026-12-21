@@ -69,12 +69,18 @@ impl AndroidFontMetrics {
             TextFontWeight::CompatibilityDefault => DEFAULT_WEIGHT,
         };
         let preserve = !matches!(policy, WhiteSpace::Normal);
+        // `white-space: preserve` never wraps, whatever room the line has.
+        let wrap_width = if policy == WhiteSpace::Preserve {
+            f32::INFINITY
+        } else {
+            request.wrap_width
+        };
         let key = (
             text.clone(),
             families.clone(),
             weight,
             request.size.to_bits(),
-            request.wrap_width.to_bits(),
+            wrap_width.to_bits(),
             preserve,
         );
         if let Some(rows) = self.cache().get(&key) {
@@ -92,7 +98,7 @@ impl AndroidFontMetrics {
                     JValue::Object(&families),
                     JValue::Int(i32::from(weight)),
                     JValue::Float(request.size),
-                    JValue::Float(request.wrap_width),
+                    JValue::Float(wrap_width),
                     JValue::Bool(preserve),
                 ],
             )?;
