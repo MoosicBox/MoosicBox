@@ -32,3 +32,9 @@ pub mod routing;
 pub mod runtime;
 /// The laid-out document described to a platform toolkit as protocol frames.
 pub mod scene;
+/// One app window for a platform host (Android, iOS).
+#[cfg(all(feature = "app", unix))]
+pub mod session;
+/// The pipe a platform toolkit watches to know when to run a frame.
+#[cfg(all(feature = "app", unix))]
+pub mod wake;

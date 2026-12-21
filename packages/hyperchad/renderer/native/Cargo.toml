@@ -29,8 +29,15 @@ hyperchad_transformer = { workspace = true, features = [
 ] }
 switchy_http_models = { workspace = true }
 
+switchy_async = { workspace = true, optional = true, features = [
+    "rt-multi-thread",
+    "time",
+    "tokio",
+] }
+
 emath     = { workspace = true }
 flume     = { workspace = true }
+libc      = { workspace = true, optional = true }
 log       = { workspace = true }
 profiling = { workspace = true, optional = true }
 
@@ -38,6 +45,7 @@ profiling = { workspace = true, optional = true }
 default = []
 
 fail-on-warnings = [
+    "switchy_async?/fail-on-warnings",
     "hyperchad_actions/fail-on-warnings",
     "hyperchad_color/fail-on-warnings",
     "hyperchad_renderer/fail-on-warnings",
@@ -46,5 +54,8 @@ fail-on-warnings = [
     "hyperchad_transformer/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
 ]
+
+# Running an app for a platform host (`session`, `wake`): Android, iOS.
+app = ["dep:libc", "dep:switchy_async"]
 
 profiling = ["dep:profiling", "hyperchad_transformer/profiling"]

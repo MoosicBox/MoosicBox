@@ -8568,18 +8568,13 @@ dependencies = [
 name = "hyperchad_renderer_android"
 version = "0.1.0"
 dependencies = [
- "flume",
- "hyperchad_color",
- "hyperchad_renderer",
  "hyperchad_renderer_native",
- "hyperchad_renderer_native_protocol",
  "hyperchad_router",
  "hyperchad_transformer",
  "jni 0.22.4",
  "libc",
  "log 0.4.34",
  "rustls-platform-verifier",
- "switchy_async",
 ]
 
 [[package]]
@@ -8796,8 +8791,10 @@ dependencies = [
  "hyperchad_renderer_native_protocol",
  "hyperchad_router",
  "hyperchad_transformer",
+ "libc",
  "log 0.4.34",
  "profiling",
+ "switchy_async",
  "switchy_http_models",
 ]
 

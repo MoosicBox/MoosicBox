@@ -16,20 +16,15 @@ examples = false
 [package.metadata.workspaces]
 group = "hyperchad"
 
+[package.metadata.cargo-machete]
+# Feature selection only: `remote` enables `hyperchad_router/remote`.
+ignored = ["hyperchad_router"]
+
 [dependencies]
-hyperchad_color = { workspace = true }
-hyperchad_renderer = { workspace = true }
-hyperchad_renderer_native = { workspace = true }
-hyperchad_renderer_native_protocol = { workspace = true }
+hyperchad_renderer_native = { workspace = true, features = ["app"] }
 hyperchad_router = { workspace = true }
 hyperchad_transformer = { workspace = true, features = ["layout"] }
-switchy_async = { workspace = true, features = [
-    "rt-multi-thread",
-    "time",
-    "tokio",
-] }
 
-flume = { workspace = true }
 jni   = { workspace = true }
 libc  = { workspace = true }
 log   = { workspace = true }
@@ -46,11 +41,7 @@ default = []
 remote = ["dep:rustls-platform-verifier", "hyperchad_router/remote"]
 
 fail-on-warnings = [
-    "hyperchad_color/fail-on-warnings",
-    "hyperchad_renderer/fail-on-warnings",
     "hyperchad_renderer_native/fail-on-warnings",
-    "hyperchad_renderer_native_protocol/fail-on-warnings",
     "hyperchad_router/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
-    "switchy_async/fail-on-warnings",
 ]

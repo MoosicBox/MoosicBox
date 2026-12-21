@@ -26,7 +26,6 @@
 pub mod logger;
 pub mod session;
 pub mod text;
-pub mod wake;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -131,7 +130,7 @@ pub fn create(
         let environment = AppEnvironment {
             data_dir: PathBuf::from(data_dir.to_string()),
         };
-        let session = Session::new(app(&environment), metrics).map_err(HostError)?;
+        let session = session::start(app(&environment), metrics).map_err(HostError)?;
         let inputs = session.input_queue();
         Ok(Box::into_raw(Box::new(Handle {
             session: Mutex::new(session),

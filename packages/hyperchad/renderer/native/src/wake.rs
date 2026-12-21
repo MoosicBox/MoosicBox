@@ -1,8 +1,10 @@
-//! Wakes the UI thread from any thread without calling into Java.
+//! Wakes a platform toolkit's frame thread from any thread without calling into
+//! the platform.
 //!
-//! The toolkit watches the pipe's read end on its main `Looper`
-//! (`MessageQueue.addOnFileDescriptorEventListener`); writing a byte wakes it to
-//! run a frame. Wakes coalesce: the reader drains every pending byte at once.
+//! The toolkit watches the pipe's read end (on Android, a `Looper`'s
+//! `MessageQueue.addOnFileDescriptorEventListener`; on iOS, a dispatch read
+//! source); writing a byte wakes it to run a frame. Wakes coalesce: the reader
+//! drains every pending byte at once.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
