@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
@@ -20,15 +21,20 @@ import kotlin.math.max
  * Load the app's native library, add this view to an activity and call [start].
  * Forward the activity's back press to [back], and call [stop] when the activity
  * is destroyed.
+ *
+ * Frames are produced (routing, layout, diffing) and decoded on a frame thread;
+ * the UI thread only applies them to the views, so input stays responsive
+ * while a large page lays out.
  */
 class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
-    private var handle = 0L
+    @Volatile private var handle = 0L
     private var wakeFd: ParcelFileDescriptor? = null
     private val main = Handler(Looper.getMainLooper())
+    private var worker: HandlerThread? = null
+    @Volatile private var frames: Handler? = null
     private val nodes = HashMap<Long, NodeView>()
     private var revision = 0L
     private var gesture = 0L
-    private var framing = false
     private val frameRunnable = Runnable { runFrame() }
 
     /** Space the system bars, display cutout and keyboard take: left, top, right, bottom. */
@@ -50,9 +56,13 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
     fun start() {
         if (handle != 0L) return
         handle = HyperChadNative.create(context.applicationContext, HyperChadText::class.java, context.filesDir.absolutePath)
+        val thread = HandlerThread("HyperChad frames").apply { start() }
+        worker = thread
+        val frames = Handler(thread.looper)
+        this.frames = frames
         val fd = ParcelFileDescriptor.fromFd(HyperChadNative.wakeFd(handle))
         wakeFd = fd
-        Looper.getMainLooper().queue.addOnFileDescriptorEventListener(
+        thread.looper.queue.addOnFileDescriptorEventListener(
             fd.fileDescriptor,
             MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT,
         ) { _, _ ->
@@ -60,29 +70,36 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
             MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT
         }
         if (width > 0) sendResize(width, height)
-        runFrame()
+        frames.post(frameRunnable)
     }
 
     /** Stops the app and releases its session. */
     fun stop() {
-        if (handle == 0L) return
-        wakeFd?.let {
-            Looper.getMainLooper().queue.removeOnFileDescriptorEventListener(it.fileDescriptor)
-            it.close()
-        }
-        wakeFd = null
-        main.removeCallbacks(frameRunnable)
-        HyperChadNative.destroy(handle)
+        val session = handle
+        if (session == 0L) return
         handle = 0L
+        worker?.let { thread ->
+            wakeFd?.let { thread.looper.queue.removeOnFileDescriptorEventListener(it.fileDescriptor) }
+            // A frame in progress finishes before the session goes away.
+            thread.quitSafely()
+            thread.join()
+        }
+        wakeFd?.close()
+        wakeFd = null
+        worker = null
+        frames = null
+        main.removeCallbacksAndMessages(null)
+        HyperChadNative.destroy(session)
     }
 
     /** The platform's back action. */
     fun back() = send(Input.Back)
 
+    /** Queues [input]; the session wakes the frame thread to apply it. */
     override fun send(input: Input) {
-        if (handle == 0L) return
-        HyperChadNative.input(handle, Protocol.encodeInput(input))
-        scheduleFrame()
+        val session = handle
+        if (session == 0L) return
+        HyperChadNative.input(session, Protocol.encodeInput(input))
     }
 
     override fun loadImage(source: String, into: (Bitmap?) -> Unit) {
@@ -94,33 +111,53 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
         }
     }
 
-    private fun scheduleFrame() {
-        if (!framing) {
-            framing = true
-            main.post(frameRunnable)
-        }
-    }
-
+    /** On the frame thread: produces and decodes a frame, then hands it to the UI thread. */
     private fun runFrame() {
-        framing = false
-        if (handle == 0L) return
-        main.removeCallbacks(frameRunnable)
+        val session = handle
+        val frames = frames
+        if (session == 0L || frames == null) return
+        frames.removeCallbacks(frameRunnable)
         val now = SystemClock.uptimeMillis()
-        HyperChadNative.frame(handle, now)?.let { bytes ->
+        val started = SystemClock.elapsedRealtimeNanos()
+        val bytes = HyperChadNative.frame(session, now)
+        val produced = SystemClock.elapsedRealtimeNanos()
+        val frame = bytes?.let {
             try {
-                apply(Protocol.decodeFrame(bytes))
+                Protocol.decodeFrame(it)
             } catch (error: ProtocolException) {
                 Log.e(TAG, "bad frame: ${error.message}")
-                send(Input.ResetRequested)
+                HyperChadNative.input(session, Protocol.encodeInput(Input.ResetRequested))
+                null
             }
         }
-        effects()
-        val deadline = HyperChadNative.nextDeadline(handle)
-        if (deadline >= 0) main.postDelayed(frameRunnable, (deadline - now).coerceAtLeast(0))
+        val decoded = SystemClock.elapsedRealtimeNanos()
+        val effects = HyperChadNative.takeEffects(session)
+        val deadline = HyperChadNative.nextDeadline(session)
+        if (frame != null || effects.isNotEmpty()) {
+            main.post {
+                if (handle != session) return@post
+                if (frame != null) {
+                    val applying = SystemClock.elapsedRealtimeNanos()
+                    apply(frame)
+                    val applied = SystemClock.elapsedRealtimeNanos()
+                    // A frame that misses its vsync says where its time went.
+                    if (applied - applying > SLOW_FRAME_NS || decoded - started > SLOW_FRAME_NS) {
+                        Log.d(
+                            TAG,
+                            "slow frame: native ${(produced - started) / 1_000_000}ms, " +
+                                "decode ${(decoded - produced) / 1_000_000}ms (frame thread), " +
+                                "apply ${(applied - applying) / 1_000_000}ms (UI thread) " +
+                                "(${frame.patches.size} patches, ${bytes?.size} bytes)",
+                        )
+                    }
+                }
+                effects(effects)
+            }
+        }
+        if (deadline >= 0) frames.postDelayed(frameRunnable, (deadline - now).coerceAtLeast(0))
     }
 
-    private fun effects() {
-        val effects = HyperChadNative.takeEffects(handle)
+    private fun effects(effects: String) {
         if (effects.isEmpty()) return
         for (effect in effects.split('\n')) {
             when {
@@ -278,5 +315,6 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
 
     companion object {
         private const val TAG = "HyperChad"
+        private const val SLOW_FRAME_NS = 16_000_000L
     }
 }

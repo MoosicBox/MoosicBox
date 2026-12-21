@@ -35,7 +35,7 @@ pub use jni;
 use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
-pub use session::{ANDROID_CALCULATOR_DEFAULTS, AppConfig, AppRoutes, Session};
+pub use session::{ANDROID_CALCULATOR_DEFAULTS, AppConfig, AppRoutes, InputQueue, Session};
 
 /// What the platform tells an app when it starts.
 #[derive(Clone, Debug)]
@@ -65,17 +65,34 @@ impl From<jni::errors::Error> for HostError {
 
 type Policy = jni::errors::ThrowRuntimeExAndDefault;
 
-/// The session behind a handle the toolkit holds.
+/// What a handle the toolkit holds points to. Input goes to the queue, so the
+/// toolkit's UI thread never waits for a frame its frame thread is running.
+struct Handle {
+    session: Mutex<Session>,
+    inputs: InputQueue,
+}
+
+/// The handle behind a value the toolkit holds.
 ///
 /// # Safety
 ///
 /// `handle` must come from [`create`] and not have been passed to [`destroy`].
-unsafe fn session<'a>(handle: jlong) -> Result<&'a Mutex<Session>, HostError> {
+unsafe fn handle<'a>(handle: jlong) -> Result<&'a Handle, HostError> {
     if handle == 0 {
         return Err(HostError("no session".to_owned()));
     }
     // SAFETY: the caller guarantees `handle` is a live `create` result.
-    Ok(unsafe { &*(handle as *const Mutex<Session>) })
+    Ok(unsafe { &*(handle as *const Handle) })
+}
+
+/// The session behind a handle the toolkit holds.
+///
+/// # Safety
+///
+/// As [`handle`].
+unsafe fn session<'a>(value: jlong) -> Result<&'a Mutex<Session>, HostError> {
+    // SAFETY: forwarded from the caller.
+    Ok(&unsafe { handle(value) }?.session)
 }
 
 fn lock(session: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
@@ -115,7 +132,11 @@ pub fn create(
             data_dir: PathBuf::from(data_dir.to_string()),
         };
         let session = Session::new(app(&environment), metrics).map_err(HostError)?;
-        Ok(Box::into_raw(Box::new(Mutex::new(session))) as jlong)
+        let inputs = session.input_queue();
+        Ok(Box::into_raw(Box::new(Handle {
+            session: Mutex::new(session),
+            inputs,
+        })) as jlong)
     })
     .resolve::<Policy>()
 }
@@ -134,17 +155,19 @@ pub unsafe fn wake_fd(mut env: EnvUnowned<'_>, handle: jlong) -> jint {
     .resolve::<Policy>()
 }
 
-/// `HyperChadNative.input(handle, bytes)`: one encoded input.
+/// `HyperChadNative.input(handle, bytes)`: one encoded input, applied by the
+/// next frame. Safe to call while another thread runs a frame.
 ///
 /// # Safety
 ///
 /// `handle` must be a live session handle.
-pub unsafe fn input(mut env: EnvUnowned<'_>, handle: jlong, bytes: &JByteArray<'_>) {
+pub unsafe fn input(mut env: EnvUnowned<'_>, value: jlong, bytes: &JByteArray<'_>) {
     env.with_env(|env: &mut Env<'_>| -> Result<(), HostError> {
         let bytes = env.convert_byte_array(bytes)?;
         // SAFETY: forwarded from the caller.
-        lock(unsafe { session(handle) }?)
-            .input(&bytes)
+        unsafe { handle(value) }?
+            .inputs
+            .push(&bytes)
             .map_err(|error| HostError(error.to_string()))
     })
     .resolve::<Policy>();
@@ -219,7 +242,7 @@ pub unsafe fn destroy(mut env: EnvUnowned<'_>, handle: jlong) {
     env.with_env(|_| -> Result<(), HostError> {
         if handle != 0 {
             // SAFETY: the caller hands back ownership of a `create` result.
-            drop(unsafe { Box::from_raw(handle as *mut Mutex<Session>) });
+            drop(unsafe { Box::from_raw(handle as *mut Handle) });
         }
         Ok(())
     })

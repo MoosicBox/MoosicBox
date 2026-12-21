@@ -68,10 +68,36 @@ pub struct AppConfig {
         std::collections::BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>,
 }
 
+/// Where the toolkit sends input, from any thread, without waiting for a frame
+/// in progress: the next frame applies it.
+#[derive(Clone)]
+pub struct InputQueue {
+    sender: flume::Sender<hyperchad_renderer_native_protocol::Input>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl InputQueue {
+    /// Queues an encoded input and wakes the toolkit for a frame.
+    ///
+    /// # Errors
+    ///
+    /// * If `bytes` is not a valid input message
+    pub fn push(&self, bytes: &[u8]) -> Result<(), codec::DecodeError> {
+        // The session owns the receiver for as long as anyone holds a queue.
+        let _ = self.sender.send(codec::decode_input(bytes)?);
+        (self.wake)();
+        Ok(())
+    }
+}
+
 /// One app window driven by a toolkit.
 pub struct Session {
     host: NativeHost<Calculator<AndroidFontMetrics>>,
     wake: WakePipe,
+    inputs: (
+        flume::Sender<hyperchad_renderer_native_protocol::Input>,
+        flume::Receiver<hyperchad_renderer_native_protocol::Input>,
+    ),
     /// Live messages waiting for the next frame.
     live: Arc<std::sync::Mutex<Vec<LiveMessage>>>,
     /// Tells the live source which channels the page follows.
@@ -172,6 +198,7 @@ impl Session {
         Ok(Self {
             host,
             wake,
+            inputs: flume::unbounded(),
             live: queue,
             channels,
             followed: std::collections::BTreeSet::new(),
@@ -197,10 +224,23 @@ impl Session {
         Ok(())
     }
 
+    /// A queue for input that doesn't wait for the session: a toolkit that runs
+    /// frames on another thread sends its input here.
+    #[must_use]
+    pub fn input_queue(&self) -> InputQueue {
+        InputQueue {
+            sender: self.inputs.0.clone(),
+            wake: self.wake.waker(),
+        }
+    }
+
     /// Runs a frame and returns the encoded frame for the toolkit, if anything
     /// changed. `now_ms` is the toolkit's monotonic frame time.
     pub fn frame(&mut self, now_ms: u64) -> Option<Vec<u8>> {
         self.wake.drain();
+        while let Ok(input) = self.inputs.1.try_recv() {
+            self.host.input(input);
+        }
         let messages = std::mem::take(
             &mut *self
                 .live
