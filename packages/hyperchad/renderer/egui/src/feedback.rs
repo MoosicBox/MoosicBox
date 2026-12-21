@@ -1054,12 +1054,23 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
         for action in self.painter.forms_mut().take_actions() {
             match action {
                 crate::widgets::forms::FormAction::Submit(submission) => {
+                    // A form without its own route navigates to its response,
+                    // as a browser does.
+                    let navigates = submission.route.is_none();
                     match crate::routing::RequestContext::form_submission(
                         submission,
                         &self.current_url,
                         MAX_REQUEST_BYTES,
                     ) {
-                        Ok(submitted) => requests.extend(submitted),
+                        Ok(submitted) => {
+                            requests.extend(submitted.into_iter().map(|mut request| {
+                                if navigates {
+                                    request.trigger = crate::routing::Trigger::Navigation;
+                                    "navigation".clone_into(&mut request.scope);
+                                }
+                                request
+                            }));
+                        }
                         Err(error) => self.app.diagnostics.push(error.to_string()),
                     }
                 }
