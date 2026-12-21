@@ -77,6 +77,9 @@ pub struct Style {
     pub borders: [BorderSide; 4],
     /// Corner radii: top-left, top-right, bottom-right, bottom-left.
     pub radii: [f32; 4],
+    /// Padding inside the borders: top, right, bottom, left. A control's own
+    /// content (a text field's value, say) sits inside it.
+    pub padding: [f32; 4],
     /// Opacity of the node and its subtree, from 0 to 1.
     pub opacity: f32,
     /// Whether the node and its subtree are drawn. Hidden nodes keep their place.
@@ -91,6 +94,7 @@ impl Default for Style {
             background: None,
             borders: [BorderSide::default(); 4],
             radii: [0.0; 4],
+            padding: [0.0; 4],
             opacity: 1.0,
             visible: true,
             clip: false,

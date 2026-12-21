@@ -180,6 +180,12 @@ fn style(node: &Container, geometry: &NodeGeometry<ElementKey>) -> Style {
             node.calculated_border_bottom_right_radius.unwrap_or(0.0),
             node.calculated_border_bottom_left_radius.unwrap_or(0.0),
         ],
+        padding: [
+            node.calculated_padding_top.unwrap_or(0.0),
+            node.calculated_padding_right.unwrap_or(0.0),
+            node.calculated_padding_bottom.unwrap_or(0.0),
+            node.calculated_padding_left.unwrap_or(0.0),
+        ],
         opacity: node.calculated_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
         visible: geometry.visible && node.visibility != Some(Visibility::Hidden),
         clip: clips(node.overflow_x) || clips(node.overflow_y),
@@ -220,11 +226,33 @@ fn text_of(node: &Container) -> String {
     }
 }
 
+/// Collapses runs of whitespace to one space, as HTML does, unless `policy`
+/// preserves it. Text is measured and drawn after this, so both see one string.
+#[must_use]
+pub fn normalize_whitespace(text: &str, policy: WhiteSpace) -> String {
+    match policy {
+        WhiteSpace::Preserve | WhiteSpace::PreserveWrap => text.to_owned(),
+        WhiteSpace::Normal => {
+            let mut result = String::with_capacity(text.len());
+            let mut previous_space = false;
+            for character in text.chars() {
+                let space = matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{000c}');
+                if !space || !previous_space {
+                    result.push(if space { ' ' } else { character });
+                }
+                previous_space = space;
+            }
+            result
+        }
+    }
+}
+
 fn content(node: &Container, inherited: &Inherited) -> Content {
     match &node.element {
-        Element::Raw { value } | Element::Text { value } => {
-            Content::Text(inherited.text(value.clone(), wrap(node, inherited)))
-        }
+        Element::Raw { value } | Element::Text { value } => Content::Text(inherited.text(
+            normalize_whitespace(value, inherited.white_space.unwrap_or_default()),
+            wrap(node, inherited),
+        )),
         Element::Image {
             source, alt, fit, ..
         } => source.as_ref().map_or(Content::None, |source| {

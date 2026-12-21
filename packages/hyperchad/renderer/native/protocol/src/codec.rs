@@ -176,6 +176,9 @@ impl Writer {
         for radius in style.radii {
             self.f32(radius);
         }
+        for padding in style.padding {
+            self.f32(padding);
+        }
         self.f32(style.opacity);
         self.bool(style.visible);
         self.bool(style.clip);
@@ -606,10 +609,15 @@ impl<'a> Reader<'a> {
         for radius in &mut radii {
             *radius = self.f32()?;
         }
+        let mut padding = [0.0; 4];
+        for side in &mut padding {
+            *side = self.f32()?;
+        }
         Ok(Style {
             background,
             borders,
             radii,
+            padding,
             opacity: self.f32()?,
             visible: self.bool()?,
             clip: self.bool()?,
@@ -898,6 +906,7 @@ mod tests {
                     color: Color::default(),
                 }; 4],
                 radii: [1.0, 2.0, 3.0, 4.0],
+                padding: [5.0, 6.0, 7.0, 8.0],
                 opacity: 0.5,
                 visible: false,
                 clip: true,
@@ -994,6 +1003,23 @@ mod tests {
             reset: true,
             patches,
         }
+    }
+
+    /// Every toolkit decodes `fixtures/frame-v1.bin` in its own tests, so the
+    /// bytes this codec writes must never change within a version.
+    /// `HYPERCHAD_PROTOCOL_BLESS=1` rewrites the fixture after a deliberate change.
+    #[test]
+    fn every_patch_encodes_to_the_shared_fixture() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/frame-v1.bin");
+        let bytes = encode_frame(&every_patch());
+        if std::env::var_os("HYPERCHAD_PROTOCOL_BLESS").is_some() {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            bytes,
+            "re-bless {path} if this was deliberate"
+        );
     }
 
     #[test]
