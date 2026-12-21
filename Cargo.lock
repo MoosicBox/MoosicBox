@@ -8810,6 +8810,7 @@ dependencies = [
  "libc",
  "log 0.4.34",
  "profiling",
+ "resvg 0.49.0",
  "switchy_async",
  "switchy_http_models",
 ]
@@ -11526,6 +11527,7 @@ dependencies = [
  "log 0.4.34",
  "moosicbox_app_native",
  "moosicbox_app_native_bundled",
+ "moosicbox_app_native_image",
  "moosicbox_app_native_ui",
  "moosicbox_app_state",
  "moosicbox_assert",

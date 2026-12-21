@@ -133,6 +133,10 @@ fn start_bundled_server(runtime: &switchy::unsync::runtime::Runtime) {
 pub fn setup<M: FontMetrics>(session: &mut Session<M>) {
     let runtime = runtime();
     session.set_element_defaults(moosicbox_app_native::element_defaults());
+    // The app's icons and images, built into it.
+    session.set_asset_source(Arc::new(|path| {
+        moosicbox_app_native_image::Asset::get(path).map(|file| file.data.into_owned())
+    }));
     match runtime.block_on(moosicbox_app_native::initial_ui_states(&STATE)) {
         Ok(states) => {
             for (key, value) in states {
