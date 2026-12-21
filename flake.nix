@@ -136,16 +136,21 @@
         };
         androidPackages = pkgs.androidenv.composeAndroidPackages androidSdkArgs;
 
-        # The same SDK plus the emulator and an x86_64 Android 16 system image, for
-        # running debug APKs headless (needs /dev/kvm). Kept out of the main
-        # Android shell because the image is a large download.
+        # The emulator's system image matches the host, so it runs natively: arm64-v8a
+        # on Apple Silicon (Hypervisor.framework) and ARM Linux, x86_64 elsewhere
+        # (/dev/kvm on Linux).
+        androidEmulatorAbi = if pkgs.stdenv.hostPlatform.isAarch64 then "arm64-v8a" else "x86_64";
+
+        # The same SDK plus the emulator and an Android 16 system image, for running
+        # debug APKs headless. Kept out of the main Android shell because the image
+        # is a large download.
         androidEmulatorPackages = pkgs.androidenv.composeAndroidPackages (
           androidSdkArgs
           // {
             includeEmulator = true;
             includeSystemImages = true;
             systemImageTypes = [ "default" ];
-            abiVersions = [ "x86_64" ];
+            abiVersions = [ androidEmulatorAbi ];
           }
         );
 
@@ -541,6 +546,8 @@
               # Marks this flake's SDK, apart from any global ANDROID_HOME.
               export MOOSICBOX_ANDROID_SDK="$ANDROID_HOME"
               export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk-bundle"
+              # The ABI of the emulator's system image (the host's own architecture).
+              export MOOSICBOX_EMULATOR_ABI="${androidEmulatorAbi}"
               export NDK_HOME="$ANDROID_NDK_ROOT"
               # The aapt2 the Android Gradle plugin downloads from Maven is a generic
               # Linux binary that NixOS can't run, so point it at the SDK's own.
@@ -910,8 +917,8 @@
             sdk = androidPackages;
           };
 
-          # `emulator` and `avdmanager` with an x86_64 Android 16 image, on top of
-          # everything in the Android shell.
+          # `emulator` and `avdmanager` with an Android 16 image for the host's
+          # architecture, on top of everything in the Android shell.
           android-emulator = mkAndroidShell {
             name = "Android Emulator";
             sdk = androidEmulatorPackages;

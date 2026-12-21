@@ -37,7 +37,9 @@ ANDROID_DIR="$APP_DIR/src-tauri/gen/android"
 STATE_DIR="$ROOT_DIR/target/android"
 export ANDROID_AVD_HOME="$STATE_DIR/avd"
 AVD_NAME="moosicbox-dev"
-SYSTEM_IMAGE="system-images;android-36;default;x86_64"
+# The flake's emulator image matches the host: arm64-v8a on Apple Silicon, x86_64 elsewhere.
+EMULATOR_ABI="${MOOSICBOX_EMULATOR_ABI:-x86_64}"
+SYSTEM_IMAGE="system-images;android-36;default;$EMULATOR_ABI"
 PORT="${ANDROID_EMULATOR_PORT:-5590}"
 export ANDROID_SERIAL="emulator-$PORT"
 PACKAGE="com.moosicbox"
@@ -97,7 +99,9 @@ start() {
   if [[ "$cold" == 1 ]]; then
     args+=(-no-snapshot-load)
   fi
-  [[ -r /dev/kvm && -w /dev/kvm ]] || echo "warning: /dev/kvm is not usable; the emulator will be very slow" >&2
+  if [[ "$(uname -s)" == Linux ]] && ! [[ -r /dev/kvm && -w /dev/kvm ]]; then
+    echo "warning: /dev/kvm is not usable; the emulator will be very slow" >&2
+  fi
   nohup emulator "${args[@]}" >"$STATE_DIR/emulator.log" 2>&1 &
   echo $! >"$STATE_DIR/emulator.pid"
   echo "starting $ANDROID_SERIAL (log: $STATE_DIR/emulator.log)"
@@ -162,7 +166,7 @@ install() {
   (
     cd "$APP_DIR"
     [[ -d node_modules ]] || pnpm install --frozen-lockfile
-    pnpm tauri android build --debug --apk --target x86_64 "${build_args[@]}"
+    pnpm tauri android build --debug --apk --target "$([[ "$EMULATOR_ABI" == arm64-v8a ]] && echo aarch64 || echo x86_64)" "${build_args[@]}"
   )
   local apk
   apk="$(find "$ANDROID_DIR/app/build/outputs/apk" -path '*/debug/*.apk' -printf '%T@ %p\n' 2>/dev/null |
