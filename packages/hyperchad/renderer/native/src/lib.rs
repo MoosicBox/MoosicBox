@@ -24,6 +24,8 @@ pub mod events;
 pub mod forms;
 /// Shared calculated geometry projection.
 pub mod geometry;
+/// The core loop a platform toolkit drives: protocol inputs in, frames out.
+pub mod host;
 /// Scoped asynchronous route and form completion transport.
 pub mod routing;
 /// Nonblocking document command transport.

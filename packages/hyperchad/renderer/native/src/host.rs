@@ -1,0 +1,1208 @@
+//! The core loop a platform toolkit drives: protocol inputs in, frames out.
+//!
+//! [`NativeHost`] owns the document, lays it out with the app's calculator, routes
+//! input through the shared event router and action runtime, completes route and
+//! form requests, and describes the result as [`Frame`]s. A platform host (Android,
+//! iOS, ...) feeds it [`Input`]s from its toolkit, calls [`NativeHost::frame`] when
+//! woken, applies the frames to its views and runs the [`RouteWorker`] against the
+//! app's origin. Nothing here draws or blocks.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use emath::{Pos2, Rect, Vec2, vec2};
+use hyperchad_renderer::View;
+use hyperchad_renderer_native_protocol::{
+    Frame, Input, NodeId, Patch, PointerButton as WireButton, PointerPhase,
+};
+use hyperchad_transformer::{
+    Container, Element, OverrideEnv, ResponsiveTrigger,
+    element_defaults::ElementDefaults,
+    layout::Calc,
+    models::{Route, Selector, SwapStrategy},
+};
+
+use crate::action_runtime::{ActionEffects, ActionRuntime};
+use crate::document::{Document, ElementKey, ElementStamp, ViewOrigin};
+use crate::events::{
+    EventRouter, EventValue, InputEvent, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
+    UiEvent, WidgetEvent, WidgetEventKind,
+};
+use crate::forms::{FormEntry, FormSubmission, FormValue};
+use crate::geometry::{GeometrySnapshot, GeometryViewport};
+use crate::routing::{
+    Link, NativeOutcome, PreparedCompletion, RequestContext, RouteWorker, Routing, RoutingError,
+    Trigger,
+};
+use crate::runtime::{CommandOutcome, DocumentCommand, DocumentHandle, DocumentInbox};
+use crate::scene::SceneBuilder;
+
+/// The largest request body a form may send.
+const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// Commands drained per frame, so a flood never stalls the UI thread.
+const COMMANDS_PER_FRAME: usize = 256;
+/// Diagnostics kept until the platform host takes them.
+const MAX_DIAGNOSTICS: usize = 128;
+
+/// What a toolkit should do outside the app after a frame.
+#[derive(Clone, Debug)]
+pub enum HostEffect {
+    /// Open a web link in the platform's browser.
+    OpenExternal(String),
+    /// A custom action the app's host handles, with its value.
+    Custom(String, Option<hyperchad_actions::logic::Value>),
+}
+
+/// The runtime behind one window, driven by a platform toolkit.
+pub struct NativeHost<C> {
+    calculator: C,
+    document: Document,
+    handle: DocumentHandle,
+    inbox: DocumentInbox,
+    events: EventRouter,
+    actions: ActionRuntime,
+    routing: Routing,
+    route_boundary: Option<PreparedCompletion>,
+    pending_completion: Option<DocumentCommand>,
+    triggers: BTreeMap<String, ResponsiveTrigger>,
+    element_defaults: ElementDefaults,
+    background: Option<hyperchad_color::Color>,
+    title: Option<String>,
+    size: Option<Vec2>,
+    scroll: BTreeMap<ElementKey, Vec2>,
+    roots: Vec<Container>,
+    paths: BTreeMap<Vec<usize>, ElementKey>,
+    geometry: Option<GeometrySnapshot<ElementKey>>,
+    scene_geometry: Option<GeometrySnapshot<ElementKey>>,
+    revision: u64,
+    scene: SceneBuilder,
+    values: BTreeMap<ElementKey, String>,
+    checked: BTreeMap<ElementKey, bool>,
+    current_url: String,
+    history: Vec<String>,
+    history_index: usize,
+    layout_dirty: bool,
+    geometry_dirty: bool,
+    ui_state_revision: u64,
+    routed: Vec<UiEvent>,
+    last_release: Option<u64>,
+    extra_patches: Vec<Patch>,
+    effects: Vec<HostEffect>,
+    diagnostics: Vec<String>,
+}
+
+impl<C: Calc> NativeHost<C> {
+    /// A host with an empty document, laying out with `calculator`. `wake` is
+    /// called from any thread when the host has work for its next frame.
+    ///
+    /// Returns the [`RouteWorker`] the platform host runs against the app's origin.
+    ///
+    /// # Errors
+    ///
+    /// * If the route coordinator cannot be created
+    pub fn new(
+        calculator: C,
+        current_url: impl Into<String>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(Self, RouteWorker), RoutingError> {
+        let (handle, inbox) = crate::runtime::document_channel();
+        let document_wake = wake.clone();
+        handle.wake().attach(move || document_wake());
+        let (mut routing, worker) = Routing::new(64, MAX_REQUEST_BYTES, wake)?;
+        routing.external_policy = crate::routing::ExternalPolicy::HttpAndHttps;
+        let current_url = current_url.into();
+        Ok((
+            Self {
+                calculator,
+                document: Document::new(),
+                handle,
+                inbox,
+                events: EventRouter::new(),
+                actions: ActionRuntime::new(),
+                routing,
+                route_boundary: None,
+                pending_completion: None,
+                triggers: BTreeMap::new(),
+                element_defaults: ElementDefaults::default(),
+                background: None,
+                title: None,
+                size: None,
+                scroll: BTreeMap::new(),
+                roots: Vec::new(),
+                paths: BTreeMap::new(),
+                geometry: None,
+                scene_geometry: None,
+                revision: 0,
+                scene: SceneBuilder::new(),
+                values: BTreeMap::new(),
+                checked: BTreeMap::new(),
+                history: vec![current_url.clone()],
+                current_url,
+                history_index: 0,
+                layout_dirty: true,
+                geometry_dirty: false,
+                ui_state_revision: 0,
+                routed: Vec::new(),
+                last_release: None,
+                extra_patches: Vec::new(),
+                effects: Vec::new(),
+                diagnostics: Vec::new(),
+            },
+            worker,
+        ))
+    }
+
+    /// Where producers (the app's renderer facade) submit views from any thread.
+    #[must_use]
+    pub fn handle(&self) -> DocumentHandle {
+        self.handle.clone()
+    }
+
+    /// Stamps the app's navigations on `clock`, so the newest page wins.
+    pub fn set_navigation_clock(&mut self, clock: hyperchad_renderer::NavigationClock) {
+        self.routing.navigation_clock = clock;
+    }
+
+    /// Registers a breakpoint styles can depend on.
+    pub fn add_responsive_trigger(&mut self, name: String, trigger: ResponsiveTrigger) {
+        self.triggers.insert(name, trigger);
+        self.layout_dirty = true;
+    }
+
+    /// Sets the app's element defaults.
+    pub fn set_element_defaults(&mut self, defaults: ElementDefaults) {
+        self.element_defaults = defaults;
+        self.layout_dirty = true;
+    }
+
+    /// Gives a UI state its starting value.
+    pub fn set_initial_ui_state(&self, key: &str, value: &str) {
+        self.actions.ui_states().set(key, value);
+    }
+
+    /// Sets the window background.
+    pub const fn set_background(&mut self, background: Option<hyperchad_color::Color>) {
+        self.background = background;
+    }
+
+    /// The document as last applied.
+    #[must_use]
+    pub const fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// The path the app last navigated to.
+    #[must_use]
+    pub fn current_url(&self) -> &str {
+        &self.current_url
+    }
+
+    /// What the toolkit should do outside the app, in order.
+    pub fn take_effects(&mut self) -> Vec<HostEffect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// Problems since the last call, oldest first.
+    pub fn take_diagnostics(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.diagnostics)
+    }
+
+    fn diagnose(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        log::warn!("hyperchad native host: {message}");
+        if self.diagnostics.len() == MAX_DIAGNOSTICS {
+            self.diagnostics.remove(0);
+        }
+        self.diagnostics.push(message);
+    }
+
+    fn key(&self, id: NodeId) -> Option<ElementKey> {
+        self.scene.key(id)
+    }
+
+    /// Applies one input from the toolkit.
+    pub fn input(&mut self, input: Input) {
+        match input {
+            Input::Resize { width, height, .. } => {
+                self.size = Some(vec2(width.max(0.0), height.max(0.0)));
+                self.layout_dirty = true;
+            }
+            Input::Pointer {
+                gesture,
+                phase,
+                x,
+                y,
+                button,
+                touch,
+                modifiers,
+            } => self.pointer(gesture, phase, Pos2::new(x, y), button, touch, modifiers),
+            Input::Scroll { id, x, y } => {
+                if let Some(key) = self.key(id) {
+                    self.scroll.insert(key, vec2(x, y));
+                    self.geometry_dirty = true;
+                }
+            }
+            Input::Key {
+                key,
+                code,
+                pressed,
+                repeat,
+                modifiers,
+            } => self.route_input(InputEvent::Key(KeyboardEvent {
+                key,
+                code,
+                pressed,
+                repeat,
+                modifiers: native_modifiers(modifiers),
+                composing: false,
+                editing_consumed: false,
+            })),
+            Input::TextChanged { id, value } => {
+                if let Some(key) = self.key(id) {
+                    self.values.insert(key, value.clone());
+                    self.widget(key, WidgetEventKind::Change(EventValue::String(value)));
+                }
+            }
+            Input::TextCommitted { .. } | Input::Lifecycle(_) => {}
+            Input::Toggled { id, checked } => {
+                if let Some(key) = self.key(id) {
+                    self.checked.insert(key, checked);
+                    self.widget(key, WidgetEventKind::Change(EventValue::Bool(checked)));
+                }
+            }
+            Input::Selected { id, index } => {
+                if let Some(key) = self.key(id)
+                    && let Some(value) = self.option_value(key, index)
+                {
+                    self.values.insert(key, value.clone());
+                    self.widget(key, WidgetEventKind::Change(EventValue::String(value)));
+                }
+            }
+            Input::Activated { id } => {
+                if let Some(key) = self.key(id) {
+                    self.activate(key);
+                }
+            }
+            Input::Focused { id } => {
+                let key = id.and_then(|id| self.key(id));
+                self.actions.sync_focus(key);
+                if let Some(geometry) = &self.geometry
+                    && let Err(error) =
+                        self.events
+                            .focus(&self.document, geometry, key, key.is_some())
+                {
+                    self.diagnose(error.to_string());
+                }
+            }
+            Input::Back => self.traverse(-1),
+            Input::ResetRequested => self.scene.reset(),
+        }
+    }
+
+    fn pointer(
+        &mut self,
+        gesture: u64,
+        phase: PointerPhase,
+        position: Pos2,
+        button: WireButton,
+        touch: bool,
+        modifiers: hyperchad_renderer_native_protocol::Modifiers,
+    ) {
+        let event = match phase {
+            PointerPhase::Move => InputEvent::PointerMoved(position),
+            PointerPhase::Cancel => {
+                self.events.abandon_press(gesture);
+                InputEvent::PointerCancelled
+            }
+            PointerPhase::Down | PointerPhase::Up => {
+                let pressed = phase == PointerPhase::Down;
+                self.last_release = (!pressed).then_some(gesture);
+                InputEvent::Pointer(PointerEvent {
+                    gesture,
+                    position,
+                    button: match button {
+                        WireButton::Primary => PointerButton::Primary,
+                        WireButton::Secondary => PointerButton::Secondary,
+                        WireButton::Middle => PointerButton::Middle,
+                    },
+                    pressed,
+                    modifiers: native_modifiers(modifiers),
+                    native_widget: None,
+                    touch,
+                })
+            }
+        };
+        self.route_input(event);
+    }
+
+    fn route_input(&mut self, event: InputEvent) {
+        let Some(geometry) = &self.geometry else {
+            return;
+        };
+        match self.events.route(&self.document, geometry, event) {
+            Ok(events) => self.routed.extend(events),
+            Err(error) => self.diagnose(error.to_string()),
+        }
+    }
+
+    fn widget(&mut self, key: ElementKey, kind: WidgetEventKind) {
+        if let Some(source) = self.document.stamp(key) {
+            self.route_input(InputEvent::Widget(WidgetEvent { source, kind }));
+        }
+    }
+
+    fn option_value(&self, key: ElementKey, index: u32) -> Option<String> {
+        let node = self.document.get(key)?;
+        node.children
+            .iter()
+            .filter_map(|child| match &child.element {
+                Element::Option { value, .. } => {
+                    Some(value.clone().unwrap_or_else(|| text_of(child)))
+                }
+                _ => None,
+            })
+            .nth(index as usize)
+    }
+
+    /// A tap or accessibility activation of a node: its click actions, then its
+    /// route, link or form submission.
+    fn activate(&mut self, key: ElementKey) {
+        // A tap's release already routed its click; acknowledge it instead.
+        let gesture = self.last_release.take();
+        self.widget(key, WidgetEventKind::Activate { gesture });
+        let (Some(source), Some(node)) =
+            (self.document.stamp(key), self.document.get(key).cloned())
+        else {
+            return;
+        };
+        if let Some(route) = &node.route {
+            let revealed =
+                matches!(route, Route::Get { .. }) && route.trigger_event() == Some("revealed");
+            if revealed {
+                self.routing.retry_revealed(source);
+            }
+            match RequestContext::route(source, route, if revealed { "revealed" } else { "click" })
+            {
+                Ok(Some(request)) => self.admit(request),
+                Ok(None) => {}
+                Err(error) => self.diagnose(error.to_string()),
+            }
+            return;
+        }
+        match &node.element {
+            Element::Anchor {
+                href: Some(href),
+                target,
+            } => {
+                let href = href.clone();
+                let target = target.clone();
+                self.follow(source, &href, target.as_ref());
+            }
+            Element::Button { r#type } if r#type.as_deref() != Some("button") => {
+                self.submit_form(key, Some(source));
+            }
+            _ => {}
+        }
+    }
+
+    fn follow(
+        &mut self,
+        source: ElementStamp,
+        url: &str,
+        target: Option<&hyperchad_transformer::models::LinkTarget>,
+    ) {
+        match self.routing.follow(url, target) {
+            Ok(Link::Local(url)) => {
+                match RequestContext::get(source, &url, Selector::SelfTarget, SwapStrategy::This) {
+                    Ok(mut request) => {
+                        request.trigger = Trigger::Navigation;
+                        "navigation".clone_into(&mut request.scope);
+                        self.admit(request);
+                    }
+                    Err(error) => self.diagnose(error.to_string()),
+                }
+            }
+            Ok(Link::External(url)) => self.effects.push(HostEffect::OpenExternal(url)),
+            Err(error) => self.diagnose(error.to_string()),
+        }
+    }
+
+    /// Steps back (or forward) through the pages the user navigated to.
+    fn traverse(&mut self, step: isize) {
+        let Some(index) = self.history_index.checked_add_signed(step) else {
+            return;
+        };
+        let Some(url) = self.history.get(index).cloned() else {
+            return;
+        };
+        let Some(source) = self
+            .document
+            .root_keys()
+            .first()
+            .and_then(|key| self.document.stamp(*key))
+        else {
+            return;
+        };
+        self.history_index = index;
+        match RequestContext::get(source, &url, Selector::SelfTarget, SwapStrategy::This) {
+            Ok(mut request) => {
+                request.trigger = Trigger::Navigation;
+                "history".clone_into(&mut request.scope);
+                self.admit(request);
+            }
+            Err(error) => self.diagnose(error.to_string()),
+        }
+    }
+
+    fn submit_form(&mut self, from: ElementKey, submitter: Option<ElementStamp>) {
+        let mut form = Some(from);
+        while let Some(key) = form {
+            if matches!(
+                self.document.get(key).map(|node| &node.element),
+                Some(Element::Form { .. })
+            ) {
+                break;
+            }
+            form = self.document.parent(key);
+        }
+        let Some(form) = form else {
+            return;
+        };
+        let (Some(stamp), Some(node)) = (self.document.stamp(form), self.document.get(form)) else {
+            return;
+        };
+        let Element::Form {
+            action,
+            method,
+            multipart,
+        } = &node.element
+        else {
+            return;
+        };
+        let mut entries = Vec::new();
+        self.collect_entries(form, &mut entries);
+        let submission = FormSubmission {
+            form: stamp,
+            submitter,
+            action: action.clone(),
+            method: method.clone(),
+            multipart: *multipart,
+            route: node.route.clone(),
+            entries,
+        };
+        match RequestContext::form_submission(submission, &self.current_url, MAX_REQUEST_BYTES) {
+            Ok(requests) => {
+                for request in requests {
+                    self.admit(request);
+                }
+            }
+            Err(error) => self.diagnose(error.to_string()),
+        }
+    }
+
+    /// The named values of a form's controls, in document order.
+    fn collect_entries(&self, key: ElementKey, entries: &mut Vec<FormEntry>) {
+        let Some(node) = self.document.get(key) else {
+            return;
+        };
+        let text = |name: &Option<String>, value: Option<String>| {
+            name.as_ref().map(|name| FormEntry {
+                name: name.clone(),
+                value: FormValue::Text(value.unwrap_or_default()),
+            })
+        };
+        let entry = match &node.element {
+            Element::Input { input, name, .. } => match input {
+                hyperchad_transformer::Input::Text { value, .. }
+                | hyperchad_transformer::Input::Password { value, .. }
+                | hyperchad_transformer::Input::Hidden { value } => text(
+                    name,
+                    self.values.get(&key).cloned().or_else(|| value.clone()),
+                ),
+                hyperchad_transformer::Input::Checkbox { checked } => self
+                    .checked
+                    .get(&key)
+                    .copied()
+                    .or(*checked)
+                    .unwrap_or(false)
+                    .then(|| text(name, Some("on".to_owned())))
+                    .flatten(),
+                hyperchad_transformer::Input::File => None,
+            },
+            Element::Textarea { value, name, .. } => text(
+                name,
+                Some(
+                    self.values
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| value.clone()),
+                ),
+            ),
+            Element::Select { name, selected, .. } => text(
+                name,
+                self.values.get(&key).cloned().or_else(|| selected.clone()),
+            ),
+            _ => None,
+        };
+        entries.extend(entry);
+        for child in self.document.children(key) {
+            self.collect_entries(child, entries);
+        }
+    }
+
+    fn admit(&mut self, request: RequestContext) {
+        let source = request.source;
+        match self.routing.prepare(&mut self.document, request) {
+            Ok(id) => {
+                if let Some(event) = self.routing.before_event(id) {
+                    self.route_input(event);
+                }
+                let _ = self.routing.start(id);
+            }
+            Err(RoutingError::AlreadyLoaded) => {}
+            Err(error) => {
+                self.routing.automatic_admission_failed(source);
+                self.diagnose(error.to_string());
+            }
+        }
+    }
+
+    fn drain(&mut self) -> bool {
+        let limit = if self.route_boundary.is_some() {
+            0
+        } else {
+            COMMANDS_PER_FRAME
+        };
+        let batch = self.inbox.drain(&mut self.document, limit, |_, _| {
+            Err("canvas is not supported on native toolkits yet".to_owned())
+        });
+        let mut changed = false;
+        for result in batch.results {
+            match result {
+                CommandOutcome::Document(Ok(mutation)) => {
+                    if let Some(title) = &mutation.title {
+                        self.title = Some(title.clone());
+                    }
+                    changed = true;
+                }
+                CommandOutcome::Document(Err(
+                    error @ crate::document::DocumentError::StaleNavigation,
+                )) => log::debug!("document: {error}"),
+                CommandOutcome::Document(Err(error)) => self.diagnose(error.to_string()),
+                CommandOutcome::RouteCompletion(prepared) => self.route_boundary = Some(prepared),
+                CommandOutcome::Canvas(result) => {
+                    if let Err(error) = result {
+                        self.diagnose(error);
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn viewport(&self) -> Option<GeometryViewport> {
+        self.size.map(|size| GeometryViewport {
+            rect: Rect::from_min_size(Pos2::ZERO, size),
+            zoom: 1.0,
+        })
+    }
+
+    fn project(&mut self) {
+        let Some(viewport) = self.viewport() else {
+            return;
+        };
+        let size = viewport.rect.size();
+        let ui_states = self.actions.ui_states().values();
+        let env = OverrideEnv {
+            triggers: &self.triggers,
+            width: size.x,
+            height: size.y,
+            ui_state: &ui_states,
+        };
+        let element_defaults = &self.element_defaults;
+        let mut roots = self.actions.projected_roots_with(&self.document, |node| {
+            node.apply_overrides(&env);
+            element_defaults.apply_to_node(node);
+        });
+        hide_dropdown_options(&mut roots);
+        let paths = key_paths(&self.document);
+        for root in &mut roots {
+            if let Err(error) = calculate_layout(&self.calculator, root, viewport) {
+                self.diagnose(format!("layout failed: {error}"));
+                return;
+            }
+        }
+        self.roots = roots;
+        self.paths = paths;
+        self.layout_dirty = false;
+        self.rebuild_geometry();
+    }
+
+    fn rebuild_geometry(&mut self) {
+        let Some(viewport) = self.viewport() else {
+            return;
+        };
+        self.geometry_dirty = false;
+        let paths = &self.paths;
+        let mut build = |scroll: &BTreeMap<ElementKey, Vec2>| {
+            self.revision += 1;
+            GeometrySnapshot::build_roots(
+                &self.roots,
+                viewport,
+                self.revision,
+                scroll,
+                |path, _| paths.get(path).copied(),
+            )
+        };
+        let unscrolled = build(&BTreeMap::new());
+        let scrolled = if self.scroll.is_empty() {
+            unscrolled.clone()
+        } else {
+            build(&self.scroll)
+        };
+        match (unscrolled, scrolled) {
+            (Ok(unscrolled), Ok(scrolled)) => {
+                self.scene_geometry = Some(unscrolled);
+                self.geometry = Some(scrolled);
+            }
+            (Err(error), _) | (_, Err(error)) => {
+                self.diagnose(format!("geometry projection failed: {error}"));
+            }
+        }
+    }
+
+    fn poll_route_boundary(&mut self) {
+        let Some(prepared) = self.route_boundary.take() else {
+            return;
+        };
+        self.routing.reconcile(&mut self.document);
+        for event in self.routing.terminal_events(&self.document, &prepared) {
+            self.route_input(event);
+        }
+        let has_primary = prepared.has_primary();
+        let Some(completion) = self.routing.complete(&mut self.document, prepared) else {
+            return;
+        };
+        match completion.outcome {
+            Ok(NativeOutcome::Applied(mutation)) => {
+                if let Some(title) = &mutation.title {
+                    self.title = Some(title.clone());
+                }
+                if has_primary && completion.context.trigger == Trigger::Navigation {
+                    let url = completion.context.url();
+                    if completion.context.scope != "history" {
+                        self.history.truncate(self.history_index + 1);
+                        self.history.push(url);
+                        self.history_index = self.history.len() - 1;
+                    }
+                    self.current_url.clone_from(&completion.context.path);
+                    self.scroll.clear();
+                }
+                self.layout_dirty = true;
+            }
+            Ok(NativeOutcome::Redirected(mut metadata)) => match metadata.navigation.take() {
+                Some(hyperchad_renderer::ResponseNavigation::Internal(path)) => {
+                    if let Some(source) = self
+                        .document
+                        .root_keys()
+                        .first()
+                        .and_then(|key| self.document.stamp(*key))
+                    {
+                        self.follow(source, &path, None);
+                    }
+                }
+                Some(hyperchad_renderer::ResponseNavigation::External(url)) => {
+                    self.effects.push(HostEffect::OpenExternal(url));
+                }
+                None => {}
+            },
+            Ok(NativeOutcome::Metadata(_) | NativeOutcome::NoContent) => {}
+            Err(error @ (RoutingError::Cancelled | RoutingError::Stale)) => {
+                log::debug!("route {}: dropped ({error})", completion.context.path);
+            }
+            Err(error) => self.diagnose(error.to_string()),
+        }
+    }
+
+    fn enqueue_completions(&mut self) {
+        for _ in 0..64 {
+            let Some(command) = self.pending_completion.take().or_else(|| {
+                self.routing
+                    .try_take()
+                    .map(DocumentCommand::RouteCompletion)
+            }) else {
+                break;
+            };
+            match self.handle.submit(command) {
+                Ok(()) => {}
+                Err(flume::TrySendError::Full(command)) => {
+                    self.pending_completion = Some(command);
+                    break;
+                }
+                Err(flume::TrySendError::Disconnected(_)) => break,
+            }
+        }
+    }
+
+    fn apply_effects(&mut self, effects: ActionEffects, source: ElementStamp) {
+        if effects.rebuild {
+            self.layout_dirty = true;
+        }
+        for url in effects.navigation {
+            self.follow(source, &url, None);
+        }
+        for (name, value) in effects.custom {
+            self.effects.push(HostEffect::Custom(name, value));
+        }
+        for (key, focused) in effects.focus {
+            let id = self.scene.id(key);
+            self.extra_patches.push(Patch::Focus {
+                id: if focused { id } else { None },
+            });
+        }
+        for key in effects.scroll_into_view {
+            self.scroll_into_view(key);
+        }
+        for diagnostic in effects.diagnostics {
+            self.diagnose(diagnostic);
+        }
+        for (level, message) in effects.logs {
+            log::info!("hyperchad action ({level:?}): {message}");
+        }
+    }
+
+    /// Scrolls the nearest scroll container so `key` is visible.
+    fn scroll_into_view(&mut self, key: ElementKey) {
+        let Some(geometry) = &self.scene_geometry else {
+            return;
+        };
+        let Some(target) = geometry.node(key) else {
+            return;
+        };
+        let mut ancestor = self.document.parent(key);
+        while let Some(container) = ancestor {
+            if let Some(node) = geometry.node(container)
+                && node.scroll_max != Vec2::ZERO
+            {
+                let offset = (target.border_box.min - node.padding_box.min)
+                    .clamp(Vec2::ZERO, node.scroll_max);
+                self.scroll.insert(container, offset);
+                self.geometry_dirty = true;
+                if let Some(id) = self.scene.id(container) {
+                    self.extra_patches.push(Patch::SetScroll {
+                        id,
+                        x: offset.x,
+                        y: offset.y,
+                    });
+                }
+                return;
+            }
+            ancestor = self.document.parent(container);
+        }
+    }
+
+    /// Runs everything due and returns the frame that brings the toolkit up to
+    /// date, if anything changed. `now_ms` is a monotonic host clock.
+    pub fn frame(&mut self, now_ms: u64) -> Option<Frame> {
+        if self.drain() {
+            self.layout_dirty = true;
+            match self.events.reconcile(&self.document) {
+                Ok(events) => self.routed.extend(events),
+                Err(error) => self.diagnose(error.to_string()),
+            }
+        }
+        let ui_states = self.actions.ui_states().revision();
+        if ui_states != self.ui_state_revision {
+            self.ui_state_revision = ui_states;
+            self.layout_dirty = true;
+        }
+        if self.layout_dirty {
+            self.project();
+        } else if self.geometry_dirty {
+            self.rebuild_geometry();
+        }
+        let mut errors = Vec::new();
+        if let Some(geometry) = &self.geometry {
+            if let Err(error) = self.actions.refresh(&self.document, geometry) {
+                errors.push(error);
+            }
+            match self.events.refresh_geometry(&self.document, geometry) {
+                Ok(events) => self.routed.extend(events),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        for error in errors {
+            self.diagnose(error);
+        }
+        self.routing.reconcile(&mut self.document);
+        if let (Some(geometry), Some(viewport)) = (&self.geometry, self.viewport()) {
+            let requests =
+                self.routing
+                    .automatic_requests(&self.document, geometry, viewport.rect, now_ms);
+            for request in requests {
+                self.admit(request);
+            }
+        }
+        let _ = self.routing.expire(&mut self.document, now_ms);
+        if self.geometry.is_some() {
+            self.poll_route_boundary();
+        }
+        self.events.end_input_batch();
+        for event in std::mem::take(&mut self.routed) {
+            if let Err(error) = self.actions.dispatch(&self.document, &event, now_ms) {
+                self.diagnose(error);
+            }
+            let effects = self.actions.take_effects();
+            self.apply_effects(effects, event.source);
+        }
+        if let Err(error) = self.actions.tick(now_ms) {
+            self.diagnose(error);
+        }
+        let effects = self.actions.take_effects();
+        if let Some(source) = self
+            .document
+            .root_keys()
+            .first()
+            .and_then(|key| self.document.stamp(*key))
+        {
+            self.apply_effects(effects, source);
+        }
+        self.enqueue_completions();
+        // Action styles and completed routes change the layout this same frame.
+        if self.layout_dirty {
+            self.project();
+        }
+        let geometry = self.scene_geometry.as_ref()?;
+        let paths = &self.paths;
+        let tree = self.scene.build(
+            &self.roots,
+            geometry,
+            |path| paths.get(path).copied(),
+            self.background,
+            self.title.clone(),
+        );
+        let extra = std::mem::take(&mut self.extra_patches);
+        match self.scene.frame(tree) {
+            Some(mut frame) => {
+                frame.patches.extend(extra);
+                Some(frame)
+            }
+            None if extra.is_empty() => None,
+            None => Some(self.scene.patch_frame(extra)),
+        }
+    }
+
+    /// When the host next has timed work (delays, timeouts, held presses), on
+    /// the clock passed to [`Self::frame`].
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<u64> {
+        [self.actions.next_deadline(), self.routing.automatic_wake()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Applies `view` as a navigation, as the app's initial page is applied.
+    ///
+    /// # Errors
+    ///
+    /// * If the mailbox is full or closed
+    pub fn navigate_to(&self, view: View) -> Result<(), String> {
+        self.handle
+            .submit(DocumentCommand::Apply {
+                view,
+                origin: ViewOrigin::Navigation,
+            })
+            .map_err(|error| error.to_string())
+    }
+}
+
+const fn native_modifiers(modifiers: hyperchad_renderer_native_protocol::Modifiers) -> Modifiers {
+    Modifiers {
+        alt: modifiers.alt,
+        ctrl: modifiers.ctrl,
+        shift: modifiers.shift,
+        mac_cmd: false,
+        command: modifiers.command,
+    }
+}
+
+fn text_of(node: &Container) -> String {
+    match &node.element {
+        Element::Raw { value } | Element::Text { value } => value.clone(),
+        _ => node.children.iter().map(text_of).collect(),
+    }
+}
+
+/// Seeds the root from the viewport and runs one calculator pass.
+fn calculate_layout(
+    calculator: &impl Calc,
+    tree: &mut Container,
+    viewport: GeometryViewport,
+) -> Result<bool, String> {
+    let size = viewport.logical_size().map_err(|error| error.to_string())?;
+    tree.calculated_x = Some(0.0);
+    tree.calculated_y = Some(0.0);
+    tree.calculated_width = Some(size.x);
+    tree.calculated_height = Some(size.y);
+    calculator.try_calc(tree).map_err(|error| error.to_string())
+}
+
+/// A select's options are part of its native control, never laid out as boxes.
+fn hide_dropdown_options(nodes: &mut [Container]) {
+    for node in nodes {
+        if crate::geometry::is_dropdown(node) {
+            for option in &mut node.children {
+                option.hidden = Some(true);
+            }
+        } else {
+            hide_dropdown_options(&mut node.children);
+        }
+    }
+}
+
+/// Every element's path of child indices from the roots.
+fn key_paths(document: &Document) -> BTreeMap<Vec<usize>, ElementKey> {
+    fn collect(
+        document: &Document,
+        key: ElementKey,
+        path: &mut Vec<usize>,
+        paths: &mut BTreeMap<Vec<usize>, ElementKey>,
+    ) {
+        paths.insert(path.clone(), key);
+        for (index, child) in document.children(key).into_iter().enumerate() {
+            path.push(index);
+            collect(document, child, path, paths);
+            path.pop();
+        }
+    }
+    let mut paths = BTreeMap::new();
+    for (index, key) in document.root_keys().into_iter().enumerate() {
+        collect(document, key, &mut vec![index], &mut paths);
+    }
+    paths
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::task::{Context, Waker};
+
+    use hyperchad_renderer_native_protocol::{Content, Control, scene::Scene};
+    use hyperchad_router::{RouteRequest, Router};
+    use hyperchad_transformer::layout::{
+        calc::{Calculator, CalculatorDefaults},
+        font::{
+            FontMetrics, FontMetricsBounds, FontMetricsRow, TextMeasureError, TextMeasureRequest,
+        },
+    };
+
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    struct Fixed;
+
+    impl FontMetrics for Fixed {
+        fn measure_text(
+            &self,
+            request: &TextMeasureRequest<'_>,
+        ) -> Result<FontMetricsBounds, TextMeasureError> {
+            #[allow(clippy::cast_precision_loss)]
+            let width = request.text.chars().count() as f32 * 8.0;
+            Ok(FontMetricsBounds {
+                rows: vec![FontMetricsRow {
+                    width,
+                    height: 16.0,
+                }],
+            })
+        }
+    }
+
+    const fn defaults() -> CalculatorDefaults {
+        CalculatorDefaults {
+            font_size: 14.0,
+            font_margin_top: 0.0,
+            font_margin_bottom: 0.0,
+            h1_font_size: 28.0,
+            h1_font_margin_top: 0.0,
+            h1_font_margin_bottom: 0.0,
+            h2_font_size: 21.0,
+            h2_font_margin_top: 0.0,
+            h2_font_margin_bottom: 0.0,
+            h3_font_size: 18.0,
+            h3_font_margin_top: 0.0,
+            h3_font_margin_bottom: 0.0,
+            h4_font_size: 14.0,
+            h4_font_margin_top: 0.0,
+            h4_font_margin_bottom: 0.0,
+            h5_font_size: 12.0,
+            h5_font_margin_top: 0.0,
+            h5_font_margin_bottom: 0.0,
+            h6_font_size: 10.0,
+            h6_font_margin_top: 0.0,
+            h6_font_margin_bottom: 0.0,
+            plain_headings: false,
+            plain_lists: false,
+        }
+    }
+
+    fn page(html: &str) -> View {
+        View {
+            primary: Some(html.parse().unwrap()),
+            ..View::default()
+        }
+    }
+
+    /// A host driven like a toolkit drives it, with a reference scene as its views.
+    struct Harness {
+        host: NativeHost<Calculator<Fixed>>,
+        worker: std::pin::Pin<Box<dyn Future<Output = ()>>>,
+        scene: Scene,
+        now: u64,
+    }
+
+    impl Harness {
+        fn new(router: Router, html: &str) -> Self {
+            let (host, worker) =
+                NativeHost::new(Calculator::new(Fixed, defaults()), "/", Arc::new(|| {})).unwrap();
+            host.navigate_to(page(html)).unwrap();
+            let mut harness = Self {
+                host,
+                worker: Box::pin(worker.run(router)),
+                scene: Scene::new(),
+                now: 0,
+            };
+            harness.host.input(Input::Resize {
+                width: 400.0,
+                height: 300.0,
+                scale: 2.0,
+            });
+            harness.settle();
+            harness
+        }
+
+        /// Runs frames and the route worker until nothing changes.
+        fn settle(&mut self) {
+            for _ in 0..16 {
+                let _ = self
+                    .worker
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()));
+                self.now += 16;
+                if let Some(frame) = self.host.frame(self.now) {
+                    self.scene.apply(&frame).unwrap();
+                }
+            }
+        }
+
+        fn texts(&self) -> Vec<String> {
+            self.scene
+                .nodes()
+                .values()
+                .filter_map(|node| match &node.data.content {
+                    Content::Text(text) => Some(text.content.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn find(&self, matches: impl Fn(&Content) -> bool) -> NodeId {
+            *self
+                .scene
+                .nodes()
+                .iter()
+                .find(|(_, node)| matches(&node.data.content))
+                .map(|(id, _)| id)
+                .expect("node not found")
+        }
+    }
+
+    #[test]
+    fn the_first_page_reaches_the_toolkit() {
+        let harness = Harness::new(Router::new(), "<div><span>hello</span></div>");
+        assert_eq!(harness.texts(), ["hello"]);
+    }
+
+    #[test]
+    fn tapping_a_link_navigates_through_the_origin_and_back_returns() {
+        let router = Router::new()
+            .with_route("/next", |_: RouteRequest| async {
+                page("<div><span>next page</span></div>")
+            })
+            .with_route("/", |_: RouteRequest| async {
+                page(r#"<div><a href="/next">go</a></div>"#)
+            });
+        let mut harness = Harness::new(router, r#"<div><a href="/next">go</a></div>"#);
+        let link =
+            harness.find(|content| matches!(content, Content::Control(Control::Link { .. })));
+        harness.host.input(Input::Activated { id: link });
+        harness.settle();
+        assert_eq!(harness.texts(), ["next page"]);
+        assert_eq!(harness.host.current_url(), "/next");
+
+        harness.host.input(Input::Back);
+        harness.settle();
+        assert_eq!(harness.texts(), ["go"]);
+    }
+
+    #[test]
+    fn a_submitted_form_sends_the_values_the_user_typed() {
+        let received = Arc::new(Mutex::new(None));
+        let seen = received.clone();
+        let router = Router::new().with_route("/search", move |request: RouteRequest| {
+            *seen.lock().unwrap() = Some(request.query);
+            async { page("<div><span>results</span></div>") }
+        });
+        let mut harness = Harness::new(
+            router,
+            r#"<form action="/search" method="get"><input type="text" name="q" value="" /><button type="submit">Search</button></form>"#,
+        );
+        let field =
+            harness.find(|content| matches!(content, Content::Control(Control::TextField { .. })));
+        let button =
+            harness.find(|content| matches!(content, Content::Control(Control::Button { .. })));
+        harness.host.input(Input::TextChanged {
+            id: field,
+            value: "scrabble".into(),
+        });
+        harness.host.input(Input::Activated { id: button });
+        harness.settle();
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|query| query.get("q").cloned()),
+            Some("scrabble".to_owned())
+        );
+        assert_eq!(harness.texts(), ["results"]);
+    }
+
+    #[test]
+    fn web_links_leave_the_app_as_effects() {
+        let mut harness = Harness::new(
+            Router::new(),
+            r#"<div><a href="https://example.com/">out</a></div>"#,
+        );
+        let link =
+            harness.find(|content| matches!(content, Content::Control(Control::Link { .. })));
+        harness.host.input(Input::Activated { id: link });
+        harness.settle();
+        assert!(matches!(
+            harness.host.take_effects().as_slice(),
+            [HostEffect::OpenExternal(url)] if url == "https://example.com/"
+        ));
+    }
+
+    #[test]
+    fn a_reset_request_rebuilds_the_toolkit_tree() {
+        let mut harness = Harness::new(Router::new(), "<div><span>kept</span></div>");
+        harness.host.input(Input::ResetRequested);
+        harness.now += 16;
+        let frame = harness.host.frame(harness.now).expect("a reset frame");
+        assert!(frame.reset);
+        let mut fresh = Scene::new();
+        fresh.apply(&frame).unwrap();
+        assert_eq!(fresh.nodes(), harness.scene.nodes());
+    }
+}

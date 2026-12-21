@@ -504,6 +504,19 @@ impl SceneBuilder {
         })
     }
 
+    /// A frame of `patches` that leave the tree as it is, such as focus and
+    /// scroll changes.
+    pub const fn patch_frame(&mut self, patches: Vec<Patch>) -> Frame {
+        let base = self.revision;
+        self.revision += 1;
+        Frame {
+            base,
+            revision: self.revision,
+            reset: false,
+            patches,
+        }
+    }
+
     /// Makes the next frame rebuild the toolkit's tree, as when it lost track of
     /// a revision and asked for a reset.
     pub const fn reset(&mut self) {

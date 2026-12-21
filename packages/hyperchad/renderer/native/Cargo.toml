@@ -31,6 +31,7 @@ switchy_http_models = { workspace = true }
 
 emath     = { workspace = true }
 flume     = { workspace = true }
+log       = { workspace = true }
 profiling = { workspace = true, optional = true }
 
 [features]

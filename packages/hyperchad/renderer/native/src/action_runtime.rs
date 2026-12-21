@@ -306,6 +306,12 @@ impl UiStates {
         self.lock().0
     }
 
+    /// Every state's current value.
+    #[must_use]
+    pub fn values(&self) -> UiStateMap {
+        self.lock().1.clone()
+    }
+
     /// The states and their revision, unless `seen` is already current.
     #[allow(clippy::must_use_candidate)] // Option is already must_use.
     pub fn changed_since(&self, seen: u64) -> Option<(u64, UiStateMap)> {

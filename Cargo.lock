@@ -8770,6 +8770,7 @@ dependencies = [
  "hyperchad_renderer_native_protocol",
  "hyperchad_router",
  "hyperchad_transformer",
+ "log 0.4.34",
  "profiling",
  "switchy_http_models",
 ]
