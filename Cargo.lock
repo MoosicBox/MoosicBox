@@ -8767,6 +8767,7 @@ dependencies = [
  "hyperchad_actions",
  "hyperchad_color",
  "hyperchad_renderer",
+ "hyperchad_renderer_native_protocol",
  "hyperchad_router",
  "hyperchad_transformer",
  "profiling",

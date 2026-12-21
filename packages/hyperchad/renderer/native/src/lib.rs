@@ -28,3 +28,5 @@ pub mod geometry;
 pub mod routing;
 /// Nonblocking document command transport.
 pub mod runtime;
+/// The laid-out document described to a platform toolkit as protocol frames.
+pub mod scene;
