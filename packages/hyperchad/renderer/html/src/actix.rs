@@ -439,6 +439,12 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                 };
 
                 let full = req.full;
+                // A native client can't read the page's CSRF meta tags, so it is
+                // told which cookie to echo in its shared-state requests.
+                #[cfg(feature = "native-views")]
+                let native_csrf_cookie = hyperchad_renderer::accepts_native_view(&req.req.headers)
+                    .then(|| self.csrf_cookie_name.clone())
+                    .flatten();
                 let (body, content_type) = self.to_body(content, req).await?;
 
                 let navigation = response_metadata.navigation.clone();
@@ -463,6 +469,10 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
                 }
                 if has_fragments {
                     response.append_header(("X-HyperChad-Fragments", "true"));
+                }
+                #[cfg(feature = "native-views")]
+                if let Some(name) = native_csrf_cookie {
+                    response.append_header((hyperchad_renderer::NATIVE_CSRF_COOKIE_HEADER, name));
                 }
                 if let Some(title) = title {
                     response

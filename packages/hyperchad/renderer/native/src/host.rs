@@ -200,6 +200,29 @@ impl<C: Calc> NativeHost<C> {
         &self.current_url
     }
 
+    /// The shared-state channels the page follows: every element's
+    /// `data-shared-state-channel`, as the web runtime collects them.
+    #[must_use]
+    pub fn shared_state_channels(&self) -> std::collections::BTreeSet<String> {
+        self.document
+            .keys()
+            .into_iter()
+            .filter_map(|key| self.document.get(key))
+            .filter_map(|node| node.data.get("shared-state-channel").cloned())
+            .collect()
+    }
+
+    /// Delivers a global event (`fx-global-<name>` actions), such as a live
+    /// update from a shared-state channel, with its value.
+    pub fn dispatch_global(&mut self, name: &str, value: Option<&str>) {
+        self.route_input(InputEvent::Named {
+            name: name.to_owned(),
+            value: value.map_or(EventValue::Null, |value| {
+                EventValue::String(value.to_owned())
+            }),
+        });
+    }
+
     /// What the toolkit should do outside the app, in order.
     pub fn take_effects(&mut self) -> Vec<HostEffect> {
         std::mem::take(&mut self.effects)
@@ -1240,6 +1263,23 @@ mod tests {
             harness.host.take_effects().as_slice(),
             [HostEffect::OpenExternal(url)] if url == "https://example.com/"
         ));
+    }
+
+    #[test]
+    fn the_page_names_its_live_channels_and_global_events_route() {
+        let mut harness = Harness::new(
+            Router::new(),
+            r#"<div data-shared-state-channel="game:7"><span>before</span><div id="live" fx-global-shared-state-event="hide-self"></div></div>"#,
+        );
+        assert_eq!(
+            harness.host.shared_state_channels(),
+            std::collections::BTreeSet::from(["game:7".to_owned()])
+        );
+        harness
+            .host
+            .dispatch_global("shared-state-event", Some(r#"{"revision":2}"#));
+        harness.settle();
+        assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
     }
 
     #[test]

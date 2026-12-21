@@ -5,12 +5,14 @@
 //! native-view support answers with the view itself. The server's cookies are
 //! kept for this origin only and sent back with every later request.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use hyperchad_renderer::{
     Content, NATIVE_VIEW_MEDIA_TYPE, ResponseMetadata, ResponseNavigation, View,
 };
+
+use crate::live::LiveMessage;
 
 use crate::{NavigateError, Origin, OriginFuture, RouteRequest};
 
@@ -52,6 +54,8 @@ pub struct RemoteOrigin {
     client: switchy_http::native::Client,
     cookies: Mutex<BTreeMap<String, String>>,
     cookie_file: Option<std::path::PathBuf>,
+    /// The cookie whose value shared-state requests echo, as the server named it.
+    csrf_cookie: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for RemoteOrigin {
@@ -97,6 +101,7 @@ impl RemoteOrigin {
             client,
             cookies: Mutex::new(BTreeMap::new()),
             cookie_file: None,
+            csrf_cookie: Mutex::new(None),
         })
     }
 
@@ -242,6 +247,15 @@ impl RemoteOrigin {
         for cookie in response.headers().get_all("set-cookie") {
             self.store_cookie(&String::from_utf8_lossy(cookie));
         }
+        if let Some(name) = response
+            .headers()
+            .get(hyperchad_renderer::NATIVE_CSRF_COOKIE_HEADER)
+        {
+            *self
+                .csrf_cookie
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.to_owned());
+        }
         let status = response.status();
         if status == 204 {
             return Ok(None);
@@ -304,6 +318,218 @@ impl RemoteOrigin {
     }
 }
 
+/// The server's shared-state stream and its command endpoint.
+const LIVE_STREAM_PATH: &str = "/$shared-state/transport/sse";
+const LIVE_COMMAND_PATH: &str = "/$shared-state/transport";
+/// The longest wait between reconnection attempts.
+const MAX_LIVE_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A unique id for one live stream, as the web runtime makes one per tab.
+fn live_session_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("native-{nanos:x}-{next}")
+}
+
+/// Global events with their JSON values, and a channel with its revision.
+type Inbound = (Vec<(&'static str, String)>, Option<(String, u64)>);
+
+/// The `shared-state-*` events an inbound transport message becomes, as the web
+/// runtime dispatches them, and its channel and revision when it has them.
+fn inbound_events(message: &serde_json::Value) -> Inbound {
+    let Some((variant, value)) = message.as_object().and_then(|object| object.iter().next()) else {
+        return (Vec::new(), None);
+    };
+    let json = value.to_string();
+    let position = value
+        .get("channel_id")
+        .and_then(serde_json::Value::as_str)
+        .zip(value.get("revision").and_then(serde_json::Value::as_u64));
+    let events = match variant.as_str() {
+        "Snapshot" => vec![
+            ("shared-state-snapshot", json.clone()),
+            ("shared-state-update", json),
+        ],
+        "Event" => vec![
+            ("shared-state-event", json.clone()),
+            ("shared-state-update", json),
+        ],
+        "CommandAccepted" => vec![("shared-state-command-accepted", json)],
+        "CommandRejected" => vec![("shared-state-command-rejected", json)],
+        "Pong" => vec![("shared-state-pong", json)],
+        _ => Vec::new(),
+    };
+    (
+        events,
+        position.map(|(channel, revision)| (channel.to_owned(), revision)),
+    )
+}
+
+impl RemoteOrigin {
+    fn cookie_header(&self) -> Option<String> {
+        let cookies = self.cookies();
+        (!cookies.is_empty()).then(|| {
+            cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    }
+
+    /// Asks the server to send `channel`'s events on the stream `session`.
+    async fn subscribe(&self, session: &str, channel: &str, last_seen: Option<u64>) {
+        let body = serde_json::json!({
+            "Subscribe": { "channel_id": channel, "last_seen_revision": last_seen },
+        });
+        let url = format!("{}{LIVE_COMMAND_PATH}?session_id={session}", self.base);
+        let mut builder = self
+            .client
+            .request("POST", &url)
+            .header("content-type", "application/json")
+            .body(body.to_string().into_bytes());
+        if let Some(cookies) = self.cookie_header() {
+            builder = builder.header("cookie", &cookies);
+        }
+        let csrf_cookie = self
+            .csrf_cookie
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(token) = csrf_cookie.and_then(|name| self.cookies().get(&name).cloned()) {
+            builder = builder.header(hyperchad_renderer::CSRF_TOKEN_HEADER, &token);
+        }
+        match builder.send().await {
+            Ok(response) if response.status() < 400 => {}
+            Ok(response) => {
+                log::warn!(
+                    "live: subscribing to {channel} answered {}",
+                    response.status()
+                );
+            }
+            Err(error) => log::warn!("live: subscribing to {channel} failed: {error}"),
+        }
+    }
+
+    /// One stream: subscribes the channels and forwards messages until the stream
+    /// ends (`Ok(true)`) or `channels` closes (`Ok(false)`).
+    async fn stream_once(
+        &self,
+        channels: &flume::Receiver<BTreeSet<String>>,
+        current: &mut BTreeSet<String>,
+        revisions: &mut BTreeMap<String, u64>,
+        sink: &(dyn Fn(LiveMessage) + Send + Sync),
+    ) -> Result<bool, String> {
+        let session = live_session_id();
+        let url = format!("{}{LIVE_STREAM_PATH}?session_id={session}", self.base);
+        let mut builder = self.client.get(&url).header("accept", "text/event-stream");
+        if let Some(cookies) = self.cookie_header() {
+            builder = builder.header("cookie", &cookies);
+        }
+        let mut response = builder.send().await.map_err(|error| error.to_string())?;
+        if response.status() >= 400 {
+            return Err(format!("stream answered {}", response.status()));
+        }
+        sink(LiveMessage::Connected);
+        for channel in current.iter() {
+            self.subscribe(&session, channel, revisions.get(channel).copied())
+                .await;
+        }
+        let mut buffer = String::new();
+        loop {
+            let chunk = futures::future::select(
+                Box::pin(response.chunk()),
+                Box::pin(channels.recv_async()),
+            )
+            .await;
+            match chunk {
+                futures::future::Either::Left((Ok(Some(bytes)), _)) => {
+                    buffer.push_str(&String::from_utf8_lossy(&bytes));
+                    // Events end at a blank line; their `data:` lines carry JSON.
+                    while let Some(end) = buffer.find("\n\n") {
+                        let event: String = buffer.drain(..end + 2).collect();
+                        let data: String = event
+                            .lines()
+                            .filter_map(|line| line.strip_prefix("data:"))
+                            .map(str::trim_start)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let Ok(message) = serde_json::from_str(&data) else {
+                            continue;
+                        };
+                        let (events, position) = inbound_events(&message);
+                        if let Some((channel, revision)) = position {
+                            if revisions
+                                .get(&channel)
+                                .is_some_and(|seen| *seen >= revision)
+                            {
+                                continue;
+                            }
+                            revisions.insert(channel, revision);
+                        }
+                        for (name, value) in events {
+                            sink(LiveMessage::Event {
+                                name: name.to_owned(),
+                                value,
+                            });
+                        }
+                    }
+                }
+                futures::future::Either::Left((Ok(None), _)) => return Ok(true),
+                futures::future::Either::Left((Err(error), _)) => return Err(error.to_string()),
+                futures::future::Either::Right((Ok(next), _)) => {
+                    for channel in next.difference(current) {
+                        self.subscribe(&session, channel, revisions.get(channel).copied())
+                            .await;
+                    }
+                    *current = next;
+                }
+                futures::future::Either::Right((Err(_), _)) => return Ok(false),
+            }
+        }
+    }
+}
+
+impl crate::live::LiveSource for RemoteOrigin {
+    fn run<'a>(
+        &'a self,
+        channels: flume::Receiver<BTreeSet<String>>,
+        sink: Box<dyn Fn(LiveMessage) + Send + Sync + 'a>,
+    ) -> std::pin::Pin<Box<dyn futures::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let mut revisions = BTreeMap::new();
+            let mut backoff = std::time::Duration::from_secs(1);
+            // Nothing to follow until the page names a channel.
+            let Ok(mut current) = channels.recv_async().await else {
+                return;
+            };
+            loop {
+                match self
+                    .stream_once(&channels, &mut current, &mut revisions, &*sink)
+                    .await
+                {
+                    Ok(false) => return,
+                    Ok(true) => backoff = std::time::Duration::from_secs(1),
+                    Err(error) => log::debug!("live: {error}"),
+                }
+                sink(LiveMessage::Disconnected);
+                switchy_async::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_LIVE_BACKOFF);
+                // Take the newest channels seen while waiting.
+                while let Ok(next) = channels.try_recv() {
+                    current = next;
+                }
+                if channels.is_disconnected() && channels.is_empty() {
+                    return;
+                }
+            }
+        })
+    }
+}
+
 impl Origin for RemoteOrigin {
     fn request(&self, request: RouteRequest) -> OriginFuture<'_> {
         Box::pin(async move {
@@ -320,6 +546,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::live::LiveSource as _;
 
     /// A one-request HTTP server answering with `response`; returns its base URL
     /// and a receiver for the raw request it got.
@@ -469,6 +696,86 @@ mod tests {
             restarted.cookies().get("session").map(String::as_str),
             Some("abc123")
         );
+    }
+
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn live_updates_subscribe_the_pages_channels_and_deliver_their_events() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (subscribed, subscriptions) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    head.push_str(&line);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                if head.starts_with("POST") {
+                    subscribed
+                        .send(format!("{head}{}", String::from_utf8_lossy(&body)))
+                        .unwrap();
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                        .unwrap();
+                } else {
+                    // The stream: one event once the subscription arrived, then end.
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                        .unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    stream
+                        .write_all(
+                            b"data: {\"Event\":{\"channel_id\":\"game:1\",\"revision\":3}}\n\n",
+                        )
+                        .unwrap();
+                }
+            }
+        });
+        let origin = RemoteOrigin::new(&base).unwrap();
+        origin.set_cookies([("app-csrf".to_owned(), "token-1".to_owned())]);
+        *origin.csrf_cookie.lock().unwrap() = Some("app-csrf".to_owned());
+        let (channels, receiver) = flume::unbounded();
+        channels
+            .send(BTreeSet::from(["game:1".to_owned()]))
+            .unwrap();
+        let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = messages.clone();
+        let run = origin.run(
+            receiver,
+            Box::new(move |message| seen.lock().unwrap().push(message)),
+        );
+        // It reconnects until its channels close; give it time for one stream.
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), run)
+            .await
+            .ok();
+        drop(channels);
+        let subscription = subscriptions.recv().unwrap().to_ascii_lowercase();
+        assert!(
+            subscription.contains("x-hyperchad-csrf-token: token-1"),
+            "{subscription}"
+        );
+        assert!(
+            subscription.contains("\"channel_id\":\"game:1\""),
+            "{subscription}"
+        );
+        let messages = messages.lock().unwrap().clone();
+        assert_eq!(messages[0], LiveMessage::Connected);
+        assert!(messages.contains(&LiveMessage::Event {
+            name: "shared-state-event".into(),
+            value: "{\"channel_id\":\"game:1\",\"revision\":3}".into(),
+        }));
     }
 
     #[test_log::test(switchy_async::test(real_time))]

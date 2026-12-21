@@ -18,6 +18,7 @@ hyperchad_renderer_android::export_app!(|_: &hyperchad_renderer_android::AppEnvi
         routes: hyperchad_renderer_android::AppRoutes::Bundled(router()),
         initial_route: "/".to_owned(),
         background: None,
+        live: None,
     }
 });
 

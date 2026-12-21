@@ -7,6 +7,7 @@ use hyperchad_renderer_native::document::ViewOrigin;
 use hyperchad_renderer_native::host::{HostEffect, NativeHost};
 use hyperchad_renderer_native::runtime::{DocumentCommand, DocumentHandle};
 use hyperchad_renderer_native_protocol::codec;
+use hyperchad_router::live::{LiveMessage, LiveSource};
 use hyperchad_router::{Origin, RequestInfo, RouteRequest, Router};
 use hyperchad_transformer::layout::calc::{Calculator, CalculatorDefaults};
 
@@ -58,12 +59,20 @@ pub struct AppConfig {
     pub initial_route: String,
     /// The window background.
     pub background: Option<hyperchad_color::Color>,
+    /// Where live updates for the page's shared-state channels come from, such as
+    /// the remote origin's server.
+    pub live: Option<Arc<dyn LiveSource>>,
 }
 
 /// One app window driven by a toolkit.
 pub struct Session {
     host: NativeHost<Calculator<AndroidFontMetrics>>,
     wake: WakePipe,
+    /// Live messages waiting for the next frame.
+    live: Arc<std::sync::Mutex<Vec<LiveMessage>>>,
+    /// Tells the live source which channels the page follows.
+    channels: Option<flume::Sender<std::collections::BTreeSet<String>>>,
+    followed: std::collections::BTreeSet<String>,
     // Runs the route worker, the first navigation and pushed pages.
     _runtime: switchy_async::runtime::Runtime,
 }
@@ -132,9 +141,29 @@ impl Session {
                 }
             });
         }
+        let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let channels = app.live.map(|live| {
+            let (sender, receiver) = flume::unbounded();
+            let queue = queue.clone();
+            let waker = wake.waker();
+            runtime.spawn(async move {
+                let sink = Box::new(move |message| {
+                    queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(message);
+                    waker();
+                });
+                live.run(receiver, sink).await;
+            });
+            sender
+        });
         Ok(Self {
             host,
             wake,
+            live: queue,
+            channels,
+            followed: std::collections::BTreeSet::new(),
             _runtime: runtime,
         })
     }
@@ -159,7 +188,24 @@ impl Session {
     /// changed. `now_ms` is the toolkit's monotonic frame time.
     pub fn frame(&mut self, now_ms: u64) -> Option<Vec<u8>> {
         self.wake.drain();
+        let messages = std::mem::take(
+            &mut *self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for message in &messages {
+            let (name, value) = message.global_event();
+            self.host.dispatch_global(name, value);
+        }
         let frame = self.host.frame(now_ms);
+        if let Some(channels) = &self.channels {
+            let followed = self.host.shared_state_channels();
+            if followed != self.followed {
+                let _ = channels.send(followed.clone());
+                self.followed = followed;
+            }
+        }
         for diagnostic in self.host.take_diagnostics() {
             log::warn!("hyperchad android: {diagnostic}");
         }

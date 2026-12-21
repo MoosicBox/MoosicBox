@@ -29,9 +29,10 @@ switchy_async = { workspace = true, features = [
     "tokio",
 ] }
 
-jni  = { workspace = true }
-libc = { workspace = true }
-log  = { workspace = true }
+flume = { workspace = true }
+jni   = { workspace = true }
+libc  = { workspace = true }
+log   = { workspace = true }
 
 [features]
 default = []

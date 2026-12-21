@@ -62,6 +62,14 @@ pub use hyperchad_transformer as transformer;
 /// native-view support then answer with the view itself instead of HTML.
 pub const NATIVE_VIEW_MEDIA_TYPE: &str = "application/vnd.hyperchad.view+json";
 
+/// The response header that names, for a native client, the cookie whose value it
+/// echoes in [`CSRF_TOKEN_HEADER`] on shared-state requests (the web client reads
+/// it from the page's meta tags instead).
+pub const NATIVE_CSRF_COOKIE_HEADER: &str = "x-hyperchad-csrf-cookie";
+
+/// The request header that carries the CSRF cookie's value on shared-state requests.
+pub const CSRF_TOKEN_HEADER: &str = "x-hyperchad-csrf-token";
+
 /// Whether request `headers` ask for [`NATIVE_VIEW_MEDIA_TYPE`].
 #[must_use]
 pub fn accepts_native_view(headers: &std::collections::BTreeMap<String, String>) -> bool {

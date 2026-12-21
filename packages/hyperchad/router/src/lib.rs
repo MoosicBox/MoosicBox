@@ -181,6 +181,9 @@ pub enum ParseError {
     CustomDeserialize(String),
 }
 
+/// Live updates for a page from where its routes are answered.
+pub mod live;
+
 /// An origin behind a server, for apps that run as thin clients.
 #[cfg(feature = "remote")]
 pub mod remote;

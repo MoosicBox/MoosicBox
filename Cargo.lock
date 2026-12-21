@@ -8568,6 +8568,7 @@ dependencies = [
 name = "hyperchad_renderer_android"
 version = "0.1.0"
 dependencies = [
+ "flume",
  "hyperchad_color",
  "hyperchad_renderer",
  "hyperchad_renderer_native",

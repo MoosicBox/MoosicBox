@@ -24,6 +24,7 @@ switchy = { workspace = true, features = ["http-models"] }
 switchy_async = { workspace = true, features = [
     "rt-multi-thread",
     "sync",
+    "time",
     "tokio",
 ] }
 
