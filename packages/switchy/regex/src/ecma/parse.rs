@@ -113,6 +113,10 @@ pub enum Node {
     Alt(Vec<Self>),
     /// `^`
     Start,
+    /// `\A` (Unicode mode): the start of the input, whatever the `m` flag.
+    InputStart,
+    /// `\z` (Unicode mode): the end of the input, whatever the `m` flag.
+    InputEnd,
     /// `$`
     End,
     /// `\b` / `\B`
@@ -147,14 +151,19 @@ pub struct Flags {
     pub unicode: bool,
     /// `v`
     pub sets: bool,
+    /// `i` (`v`-mode classes are case folded before their set operations)
+    pub ignore_case: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent grammar modes and a pre-scan fact.
 struct P<'a> {
     data: &'a dyn UnicodeData,
     s: &'a [u32],
     i: usize,
     u: bool,
     v: bool,
+    /// `v` and `i`: class operands are simply case folded (`MaybeSimpleCaseFolding`).
+    fold: bool,
     groups: usize,
     names: Vec<Option<String>>,
     has_named: bool,
@@ -361,7 +370,12 @@ impl P<'_> {
         }
         if matches!(
             atom,
-            Node::Start | Node::End | Node::WordBoundary(_) | Node::Look(..)
+            Node::Start
+                | Node::End
+                | Node::InputStart
+                | Node::InputEnd
+                | Node::WordBoundary(_)
+                | Node::Look(..)
         ) {
             return Err("nothing to repeat".into());
         }
@@ -554,6 +568,34 @@ impl P<'_> {
     fn atom_escape(&mut self) -> R<Node> {
         let c = self.peek().ok_or("\\ at end of pattern")?;
         let ch = char::from_u32(c).unwrap_or('\0');
+        // Buffer boundaries (Unicode mode; elsewhere these are identity escapes).
+        if self.u && matches!(ch, 'A' | 'z' | 'Z') {
+            self.i += 1;
+            return Ok(match ch {
+                'A' => Node::InputStart,
+                'z' => Node::InputEnd,
+                // At the end, or before a line terminator sequence that ends the input.
+                _ => {
+                    let terminator = Node::Alt(vec![
+                        Node::Seq(vec![Node::Char(0x0D), Node::Char(0x0A)]),
+                        Node::Class {
+                            set: CharSet {
+                                ranges: vec![(0x0A, 0x0A), (0x0D, 0x0D), (0x2028, 0x2029)],
+                            },
+                            negate: false,
+                            strings: Vec::new(),
+                        },
+                    ]);
+                    let optional =
+                        Node::Repeat(Box::new(terminator), 0, Some(1), true, self.groups + 1, 0);
+                    Node::Look(
+                        Box::new(Node::Seq(vec![optional, Node::InputEnd])),
+                        false,
+                        false,
+                    )
+                }
+            });
+        }
         if ch.is_ascii_digit() && ch != '0' {
             let save = self.i;
             let n = self.number().unwrap_or(0) as usize;
@@ -983,6 +1025,7 @@ impl P<'_> {
                 op = Some(this_op);
                 self.i += 2;
                 let (s, st) = self.v_operand()?;
+                let (s, st) = self.fold_operand(s, st);
                 if this_op == "&&" {
                     set = set.intersect(&s);
                     strings.retain(|x| st.contains(x));
@@ -996,6 +1039,7 @@ impl P<'_> {
                 return Err("invalid set operation".into());
             }
             let (s, st) = self.v_operand_or_range()?;
+            let (s, st) = self.fold_operand(s, st);
             set.add_set(&s);
             set.normalize();
             for x in st {
@@ -1018,6 +1062,55 @@ impl P<'_> {
         set.normalize();
         multi.sort_by_key(|s| std::cmp::Reverse(s.len()));
         Ok((set, multi))
+    }
+
+    /// `MaybeSimpleCaseFolding`: with `v` and `i`, every member's simple case folding.
+    fn fold_operand(&self, set: CharSet, strings: Vec<Vec<u32>>) -> (CharSet, Vec<Vec<u32>>) {
+        if !self.fold {
+            return (set, strings);
+        }
+        let varying = self.data.case_varying(true);
+        let mut out = CharSet::default();
+        // Members that fold to another code point are replaced by it.
+        let mut moved = CharSet::default();
+        for &c in varying {
+            if set.contains(c) {
+                let f = self.data.canonicalize(c, true);
+                if f != c {
+                    moved.add(c, c);
+                    out.add(f, f);
+                }
+            }
+        }
+        moved.normalize();
+        out.add_set(&set.subtract(&moved));
+        out.normalize();
+        let mut folded: Vec<Vec<u32>> = Vec::with_capacity(strings.len());
+        for s in strings {
+            let s: Vec<u32> = s.iter().map(|&c| self.data.canonicalize(c, true)).collect();
+            if !folded.contains(&s) {
+                folded.push(s);
+            }
+        }
+        (out, folded)
+    }
+
+    /// A `v`-mode complement: of every character, or with `i` of every case-folded character.
+    fn complement_v(&self, set: &CharSet) -> CharSet {
+        let all = if self.fold {
+            self.fold_operand(
+                CharSet {
+                    ranges: vec![(0, 0x10_FFFF)],
+                },
+                Vec::new(),
+            )
+            .0
+        } else {
+            CharSet {
+                ranges: vec![(0, 0x10_FFFF)],
+            }
+        };
+        all.subtract(set)
     }
 
     fn v_operand_or_range(&mut self) -> R<(CharSet, Vec<Vec<u32>>)> {
@@ -1057,7 +1150,7 @@ impl P<'_> {
                 if !st.is_empty() {
                     return Err("negated class may contain strings".into());
                 }
-                return Ok((s.complement(0x10_FFFF), Vec::new()));
+                return Ok((self.complement_v(&s), Vec::new()));
             }
             return Ok((s, st));
         }
@@ -1102,7 +1195,14 @@ impl P<'_> {
                 return Ok(found);
             }
             if let Some((s, neg)) = self.class_escape()? {
-                return Ok((if neg { s.complement(0x10_FFFF) } else { s }, Vec::new()));
+                return Ok((
+                    if neg {
+                        self.complement_v(&self.fold_operand(s, Vec::new()).0)
+                    } else {
+                        s
+                    },
+                    Vec::new(),
+                ));
             }
             let c = self.char_escape(true)?;
             return Ok((
@@ -1228,6 +1328,7 @@ pub fn parse_pattern(units: &[u16], flags: Flags, data: &dyn UnicodeData) -> R<P
         i: 0,
         u: unicode_mode,
         v: flags.sets,
+        fold: flags.sets && flags.ignore_case,
         groups: 0,
         names: Vec::new(),
         has_named,

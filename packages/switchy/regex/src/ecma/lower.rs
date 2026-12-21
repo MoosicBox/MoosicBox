@@ -44,6 +44,8 @@ pub fn is_regular(node: &Node) -> bool {
         | Node::Class { .. }
         | Node::Start
         | Node::End
+        | Node::InputStart
+        | Node::InputEnd
         | Node::WordBoundary(_) => true,
     }
 }
@@ -114,6 +116,8 @@ impl Lowerer<'_> {
             } else {
                 Look::End
             }),
+            Node::InputStart => Hir::Look(Look::Start),
+            Node::InputEnd => Hir::Look(Look::End),
             Node::WordBoundary(negate) => {
                 let fold = self.flags.unicode_mode() && self.flags.ignore_case;
                 Hir::Look(match (fold, negate) {

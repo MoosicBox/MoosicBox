@@ -66,7 +66,8 @@ assert_eq!(caps[1], Some((3, 7)));
 ```
 
 - Syntax and meaning follow ECMA-262 §22.2: flags `i m s u v`, Annex B syntax without `u` / `v`,
-  `v`-mode set operations and `\q{}` strings, named groups (duplicates allowed in different
+  `v`-mode set operations and `\q{}` strings (case folded first with `i`), the buffer
+  boundaries `\A`, `\z` and `\Z` in Unicode mode, named groups (duplicates allowed in different
   alternatives), `Canonicalize` case folding, groups cleared at each quantifier iteration, empty
   iterations rejected. Patterns are UTF-16 code units, as `RegExp` sources are.
 - Haystacks are UTF-16 (`exec_utf16`) or Latin-1 (`exec_latin1`, one byte per code unit), from a

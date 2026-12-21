@@ -68,6 +68,7 @@ impl Flags {
         parse::Flags {
             unicode: self.unicode,
             sets: self.unicode_sets,
+            ignore_case: self.ignore_case,
         }
     }
 
@@ -407,7 +408,13 @@ fn first_chars(
         }
     };
     Some(match node {
-        Node::Empty | Node::Start | Node::End | Node::WordBoundary(_) | Node::Look(..) => true,
+        Node::Empty
+        | Node::Start
+        | Node::End
+        | Node::InputStart
+        | Node::InputEnd
+        | Node::WordBoundary(_)
+        | Node::Look(..) => true,
         Node::BackRef(_) => return None,
         Node::Char(c) => {
             set.union(&class(

@@ -74,6 +74,26 @@ fn basics() {
 }
 
 #[test]
+fn buffer_boundaries() {
+    assert_eq!(find("x\\Z", "u", "x\r\n"), Some((0, 1)));
+    assert_eq!(find("x\\Z", "um", "x\ny"), None);
+    assert_eq!(find("\\Ax", "um", "a\nx"), None);
+    assert_eq!(find("^x", "um", "a\nx"), Some((2, 3)));
+    assert_eq!(find("x\\z", "um", "x\n"), None);
+    assert_eq!(find("\\A", "", "A"), Some((0, 1)));
+}
+
+#[test]
+fn unicode_sets_fold_before_set_operations() {
+    assert_eq!(find("[\\q{a}]", "iv", "A"), Some((0, 1)));
+    assert_eq!(find("[^\\q{a}]", "iv", "A"), None);
+    assert_eq!(find("[\\p{Any}--\\q{K}]", "iv", "k"), None);
+    assert_eq!(find("^[\\q{sk}--\\q{\u{17f}K}]$", "iv", "sk"), None);
+    assert_eq!(find("^[\\q{sk}--\\q{\u{17f}K}]$", "v", "sk"), Some((0, 2)));
+    assert_eq!(find("[\\p{Any}--\\p{ASCII}]", "iv", "\u{17f}"), None);
+}
+
+#[test]
 fn syntax_errors() {
     let bad = |p: &str, f: &str| Regex::validate(&utf16(p), flags(f), &Builtin).is_err();
     assert!(bad("(", ""));
@@ -246,6 +266,8 @@ fn automata_match_the_specification() {
         ("[\\q{abc|d}x]", "v"),
         ("(a){2}(b){0,2}", ""),
         ("(?<y>\\d+)|(?<y>[a-z]+)", ""),
+        ("\\Ax|x\\z", "um"),
+        ("[\\w--\\q{K}]+", "iv"),
     ];
     let texts = [
         "",

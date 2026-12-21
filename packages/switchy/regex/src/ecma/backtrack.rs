@@ -208,6 +208,8 @@ impl<'a, U: Unit> M<'a, U> {
                     || (self.f.multiline && is_line_terminator(self.unit(pos)));
                 ok && k(self, pos)
             }
+            Node::InputStart => pos == 0 && k(self, pos),
+            Node::InputEnd => pos == self.input.len() && k(self, pos),
             Node::WordBoundary(negate) => {
                 let p = isize::try_from(pos).unwrap_or(isize::MAX);
                 let b = self.is_word(p - 1) != self.is_word(p);
