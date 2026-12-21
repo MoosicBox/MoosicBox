@@ -274,6 +274,10 @@ renderer-html-actions = [
 ]
 renderer-html-extend = ["hyperchad_renderer_html?/extend"]
 renderer-html-json = ["hyperchad_app?/json", "hyperchad_renderer_html?/json"]
+renderer-html-native-views = [
+    "hyperchad_renderer_html?/native-views",
+    "hyperchad_renderer_html_http?/native-views",
+]
 renderer-html-sse = ["hyperchad_app?/sse", "hyperchad_renderer_html?/sse"]
 
 renderer-html-http      = ["dep:hyperchad_renderer_html_http", "renderer-html"]

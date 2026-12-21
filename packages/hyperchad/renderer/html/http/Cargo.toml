@@ -53,6 +53,12 @@ fail-on-warnings = [
 
 debug = ["hyperchad_renderer_html/debug"]
 
+# Answers `Accept: application/vnd.hyperchad.view+json` with the serialized view.
+native-views = [
+    "hyperchad_renderer/serde",
+    "hyperchad_renderer_html/native-views",
+]
+
 assets = [
     "dep:mime_guess",
     "dep:switchy_async",

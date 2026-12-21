@@ -508,6 +508,16 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
         }
 
         Ok(match content {
+            #[cfg(feature = "native-views")]
+            hyperchad_renderer::Content::View(view)
+                if hyperchad_renderer::accepts_native_view(&req.req.headers) =>
+            {
+                let body = serde_json::to_vec(&*view).map_err(ErrorInternalServerError)?;
+                (
+                    Bytes::from(body),
+                    hyperchad_renderer::NATIVE_VIEW_MEDIA_TYPE.to_string(),
+                )
+            }
             hyperchad_renderer::Content::View(view) => {
                 let mut parts = Vec::new();
 

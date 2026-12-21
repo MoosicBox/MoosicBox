@@ -106,6 +106,10 @@ sse = ["hyperchad_renderer_html_actix?/sse"]
 
 extend = ["dep:thiserror"]
 
+# Answers a native client's `Accept: application/vnd.hyperchad.view+json` with the
+# serialized view instead of HTML, so a native app can use this server remotely.
+native-views = ["hyperchad_renderer/serde"]
+
 [dev-dependencies]
 switchy_async = { workspace = true, features = [
     "macros",

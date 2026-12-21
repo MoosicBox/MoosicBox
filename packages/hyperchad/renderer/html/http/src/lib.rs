@@ -388,6 +388,16 @@ impl<R: HtmlTagRenderer + Sync> HttpApp<R> {
             return Ok(Response::builder().status(204).body(vec![])?);
         };
 
+        #[cfg(feature = "native-views")]
+        if let Content::View(view) = &content
+            && hyperchad_renderer::accepts_native_view(&req.headers)
+        {
+            return Ok(Response::builder()
+                .status(200)
+                .header("Content-Type", hyperchad_renderer::NATIVE_VIEW_MEDIA_TYPE)
+                .body(serde_json::to_vec(&**view)?)?);
+        }
+
         let has_fragments = matches!(&content, Content::View(v) if !v.fragments.is_empty());
         let title = if let Content::View(view) = &content {
             view.title.clone()
@@ -975,6 +985,43 @@ mod tests {
             let body_str = std::str::from_utf8(response.body()).unwrap();
             assert!(body_str.contains("<!DOCTYPE html>"));
             assert!(body_str.contains("Test Page"));
+        }
+
+        #[cfg(feature = "native-views")]
+        #[test_log::test(switchy_async::test)]
+        async fn a_native_client_gets_the_view_itself() {
+            let renderer = DefaultHtmlTagRenderer::default();
+            let router = Router::new().with_route("/page", |_req| async {
+                Container {
+                    str_id: Some("page".into()),
+                    element: Element::Div,
+                    ..Default::default()
+                }
+            });
+            let app = HttpApp::new(renderer, router);
+
+            let mut headers = BTreeMap::new();
+            headers.insert(
+                "accept".to_string(),
+                hyperchad_renderer::NATIVE_VIEW_MEDIA_TYPE.to_string(),
+            );
+            let response = app
+                .process(&create_route_request_with_headers("/page", headers))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers().get("Content-Type").unwrap(),
+                hyperchad_renderer::NATIVE_VIEW_MEDIA_TYPE
+            );
+            let view: hyperchad_renderer::View = serde_json::from_slice(response.body()).unwrap();
+            assert_eq!(view.primary.unwrap().str_id.as_deref(), Some("page"));
+
+            // A browser still gets HTML.
+            let response = app.process(&create_route_request("/page")).await.unwrap();
+            assert_eq!(
+                response.headers().get("Content-Type").unwrap(),
+                "text/html; charset=utf-8"
+            );
         }
 
         #[test_log::test(switchy_async::test)]

@@ -56,6 +56,20 @@ pub use switchy_async::runtime::Handle;
 
 pub use hyperchad_transformer as transformer;
 
+/// The media type of a view serialized for a native client (`serde` JSON).
+///
+/// A native client of a remote server sends it in `Accept`; servers built with
+/// native-view support then answer with the view itself instead of HTML.
+pub const NATIVE_VIEW_MEDIA_TYPE: &str = "application/vnd.hyperchad.view+json";
+
+/// Whether request `headers` ask for [`NATIVE_VIEW_MEDIA_TYPE`].
+#[must_use]
+pub fn accepts_native_view(headers: &std::collections::BTreeMap<String, String>) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("accept") && value.contains(NATIVE_VIEW_MEDIA_TYPE)
+    })
+}
+
 /// Events that can be emitted by a renderer
 #[derive(Debug, Clone)]
 pub enum RendererEvent {
