@@ -58,7 +58,8 @@ rm -rf "$app"
 mkdir -p "$app"
 cp "$app_dir/Info.plist" "$app/Info.plist"
 
-swift_flags=(-Onone -g)
+# Debug builds define DEBUG, so an app can enable automation only there.
+swift_flags=(-Onone -g -D DEBUG)
 [ "$profile" = release ] && swift_flags=(-O)
 # The toolkit and the app compile as one module; the bridging header stands in
 # for the CHyperChad module of the Swift package. The Rust library is linked by
