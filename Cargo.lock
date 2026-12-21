@@ -8546,6 +8546,7 @@ dependencies = [
  "hyperchad",
  "hyperchad_renderer_android",
  "hyperchad_renderer_ios",
+ "hyperchad_renderer_native",
  "switchy",
 ]
 
@@ -8790,8 +8791,6 @@ version = "0.1.0"
 dependencies = [
  "hyperchad_renderer_native",
  "hyperchad_router",
- "hyperchad_transformer",
- "log 0.4.34",
 ]
 
 [[package]]

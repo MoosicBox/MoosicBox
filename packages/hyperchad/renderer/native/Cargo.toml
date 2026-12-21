@@ -57,5 +57,7 @@ fail-on-warnings = [
 
 # Running an app for a platform host (`session`, `wake`): Android, iOS.
 app = ["dep:libc", "dep:switchy_async"]
+# The C interface to an app session (`ffi`): the iOS toolkits, Flutter.
+ffi = ["app", "hyperchad_transformer/layout"]
 
 profiling = ["dep:profiling", "hyperchad_transformer/profiling"]

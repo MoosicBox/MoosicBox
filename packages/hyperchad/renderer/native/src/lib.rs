@@ -20,6 +20,8 @@ pub mod action_runtime;
 pub mod document;
 /// Persistent ordered event routing and native input contracts.
 pub mod events;
+#[cfg(all(feature = "ffi", unix))]
+pub mod ffi;
 /// Captured form submissions and control value events.
 pub mod forms;
 /// Shared calculated geometry projection.

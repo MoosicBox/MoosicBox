@@ -20,6 +20,8 @@ this crate:
 
 Both run the app in a `HyperChadSession` (the native session, its frame queue,
 input and effects); the example picks SwiftUI when launched with `-swiftui`.
+Flutter (`hyperchad_flutter`, in `../flutter`) loads the same C interface from
+the app's executable.
 The Swift scene model replays the native protocol's parity corpus
 (`hyperchad_renderer_native_protocol`'s `fixtures/corpus`) to the scene the Rust
 reference reaches.
@@ -27,7 +29,8 @@ reference reaches.
 ## How it fits together
 
 - An app's Rust static library exports the C interface in
-  `toolkit/Sources/CHyperChad/include/hyperchad.h` with `export_app!`, naming
+  `toolkit/Sources/CHyperChad/include/hyperchad.h` (the native runtime's `ffi`
+  module, which this crate re-exports) with `export_app!`, naming
   where its routes are answered and its first page:
   - `AppRoutes::Bundled(router)`: in process, with no network or server.
   - `AppRoutes::Remote(origin)`: by a server, as a thin client (enable the

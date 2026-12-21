@@ -21,11 +21,8 @@ group = "hyperchad"
 ignored = ["hyperchad_router"]
 
 [dependencies]
-hyperchad_renderer_native = { workspace = true, features = ["app"] }
+hyperchad_renderer_native = { workspace = true, features = ["ffi"] }
 hyperchad_router          = { workspace = true }
-hyperchad_transformer     = { workspace = true, features = ["layout"] }
-
-log = { workspace = true }
 
 [features]
 default = []
@@ -33,7 +30,6 @@ default = []
 fail-on-warnings = [
     "hyperchad_renderer_native/fail-on-warnings",
     "hyperchad_router/fail-on-warnings",
-    "hyperchad_transformer/fail-on-warnings",
 ]
 
 # Apps whose routes a server answers (`AppRoutes::Remote`). HTTPS is verified

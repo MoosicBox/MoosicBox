@@ -22,6 +22,10 @@ and text measurement:
 - **`action_runtime`**: shared-handler action execution and UI states
 - **`routing`**: scoped route and form requests and their completions
 - **`forms`**: captured form submissions and control value events
+- **`session`**, **`wake`** (feature `app`): one app window for a platform host
+- **`ffi`** (feature `ffi`): the C interface to a session, for toolkits that
+  measure text with their own engine: the iOS toolkits and Flutter (on iOS and
+  Android). An app's library exports it with `export_ffi_app!`
 
 Coordinates are logical points in [`emath`](https://crates.io/crates/emath) types,
 which carry no GUI toolkit. Toolkits convert their own input types (for example

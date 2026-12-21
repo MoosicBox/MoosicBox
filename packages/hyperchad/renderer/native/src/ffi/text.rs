@@ -1,4 +1,5 @@
-//! Text measured by the toolkit's own text engine (Core Text, through `UIKit`).
+//! Text measured by the toolkit's own text engine (Core Text on iOS, Flutter's
+//! paragraph layout, ...).
 //!
 //! Layout runs in Rust, but the toolkit draws text. Measuring with the same
 //! engine, fonts and settings the toolkit draws with is the only way the lines
@@ -8,14 +9,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hyperchad_renderer_native::scene::normalize_whitespace;
+use crate::scene::normalize_whitespace;
 use hyperchad_transformer::layout::font::{
     FontMetrics, FontMetricsBounds, FontMetricsRow, TextFontFamily, TextFontWeight,
     TextMeasureError, TextMeasureRequest,
 };
 use hyperchad_transformer::models::WhiteSpace;
 
-/// The weight iOS draws when the app sets none.
+/// The weight toolkits draw when the app sets none.
 const DEFAULT_WEIGHT: u16 = 400;
 /// Measurements remembered before the cache starts over.
 const MAX_CACHED: usize = 8192;
@@ -50,7 +51,7 @@ type MeasureKey = (String, String, u16, u32, u32, bool);
 
 /// Measures text through the toolkit's [`MeasureFn`].
 #[derive(Clone)]
-pub struct IosFontMetrics {
+pub struct CallbackFontMetrics {
     measure: MeasureFn,
     /// The toolkit's context pointer, passed back to `measure` untouched.
     context: usize,
@@ -59,7 +60,7 @@ pub struct IosFontMetrics {
     cache: Arc<Mutex<BTreeMap<MeasureKey, Vec<f32>>>>,
 }
 
-impl IosFontMetrics {
+impl CallbackFontMetrics {
     /// Measures with `measure`, passing it `context`.
     ///
     /// # Safety
@@ -144,7 +145,7 @@ impl IosFontMetrics {
     }
 }
 
-impl FontMetrics for IosFontMetrics {
+impl FontMetrics for CallbackFontMetrics {
     fn compatibility_weight(&self) -> Option<u16> {
         Some(DEFAULT_WEIGHT)
     }
@@ -205,7 +206,7 @@ mod tests {
     #[test]
     fn many_lines_are_measured_again_with_room_for_them() {
         // SAFETY: `measure` is a plain function that honors its capacity.
-        let metrics = unsafe { IosFontMetrics::new(measure, std::ptr::null_mut()) };
+        let metrics = unsafe { CallbackFontMetrics::new(measure, std::ptr::null_mut()) };
         let text = "x".repeat(1000);
         let request = TextMeasureRequest {
             text: &text,
@@ -227,7 +228,7 @@ mod tests {
     #[test]
     fn preserved_text_is_measured_on_one_line_whatever_its_room() {
         // SAFETY: `measure` is a plain function that honors its capacity.
-        let metrics = unsafe { IosFontMetrics::new(measure, std::ptr::null_mut()) };
+        let metrics = unsafe { CallbackFontMetrics::new(measure, std::ptr::null_mut()) };
         let lines = |whitespace| {
             metrics
                 .measure_text(&TextMeasureRequest {
