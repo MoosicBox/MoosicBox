@@ -47,6 +47,7 @@ default-members = [
     "packages/hyperchad/docs/config",
     "packages/hyperchad/docs/config/derive",
     "packages/hyperchad/docs/site",
+    "packages/hyperchad/examples/android",
     "packages/hyperchad/examples/details_summary",
     "packages/hyperchad/examples/http_events",
     "packages/hyperchad/examples/markdown",
@@ -55,6 +56,7 @@ default-members = [
     "packages/hyperchad/js_bundler",
     "packages/hyperchad/markdown",
     "packages/hyperchad/renderer",
+    "packages/hyperchad/renderer/android",
     "packages/hyperchad/renderer/bmux",
     "packages/hyperchad/renderer/egui",
     "packages/hyperchad/renderer/fltk",
@@ -273,6 +275,7 @@ members = [
     "packages/hyperchad/docs/config",
     "packages/hyperchad/docs/config/derive",
     "packages/hyperchad/docs/site",
+    "packages/hyperchad/examples/android",
     "packages/hyperchad/examples/details_summary",
     "packages/hyperchad/examples/http_events",
     "packages/hyperchad/examples/markdown",
@@ -281,6 +284,7 @@ members = [
     "packages/hyperchad/js_bundler",
     "packages/hyperchad/markdown",
     "packages/hyperchad/renderer",
+    "packages/hyperchad/renderer/android",
     "packages/hyperchad/renderer/bmux",
     "packages/hyperchad/renderer/egui",
     "packages/hyperchad/renderer/fltk",
@@ -650,6 +654,7 @@ hyperchad_docs_config_derive       = { version = "0.6.0", default-features = fal
 hyperchad_js_bundler               = { version = "0.6.0", default-features = false, path = "packages/hyperchad/js_bundler" }
 hyperchad_markdown                 = { version = "0.6.0", default-features = false, path = "packages/hyperchad/markdown" }
 hyperchad_renderer                 = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer" }
+hyperchad_renderer_android         = { version = "0.1.0", default-features = false, path = "packages/hyperchad/renderer/android" }
 hyperchad_renderer_bmux            = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/bmux" }
 hyperchad_renderer_egui            = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/egui" }
 hyperchad_renderer_fltk            = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/fltk" }

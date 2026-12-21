@@ -1,0 +1,173 @@
+//! One app window: the native host, its route worker and its wake pipe.
+
+use std::sync::Arc;
+
+use hyperchad_renderer::Content;
+use hyperchad_renderer_native::document::ViewOrigin;
+use hyperchad_renderer_native::host::{HostEffect, NativeHost};
+use hyperchad_renderer_native::runtime::{DocumentCommand, DocumentHandle};
+use hyperchad_renderer_native_protocol::codec;
+use hyperchad_router::{Origin, RequestInfo, RouteRequest, Router};
+use hyperchad_transformer::layout::calc::{Calculator, CalculatorDefaults};
+
+use crate::text::AndroidFontMetrics;
+use crate::wake::WakePipe;
+
+/// The browser's text and heading defaults, in density-independent pixels.
+pub const ANDROID_CALCULATOR_DEFAULTS: CalculatorDefaults = CalculatorDefaults {
+    font_size: 16.0,
+    font_margin_top: 0.0,
+    font_margin_bottom: 0.0,
+    h1_font_size: 32.0,
+    h1_font_margin_top: 21.44,
+    h1_font_margin_bottom: 21.44,
+    h2_font_size: 24.0,
+    h2_font_margin_top: 19.92,
+    h2_font_margin_bottom: 19.92,
+    h3_font_size: 18.72,
+    h3_font_margin_top: 18.72,
+    h3_font_margin_bottom: 18.72,
+    h4_font_size: 16.0,
+    h4_font_margin_top: 21.28,
+    h4_font_margin_bottom: 21.28,
+    h5_font_size: 13.28,
+    h5_font_margin_top: 22.1776,
+    h5_font_margin_bottom: 22.1776,
+    h6_font_size: 10.72,
+    h6_font_margin_top: 24.9776,
+    h6_font_margin_bottom: 24.9776,
+    plain_headings: false,
+    plain_lists: false,
+};
+
+/// What an app gives the Android host.
+pub struct AppConfig {
+    /// The app's routes. A bundled app answers them in process.
+    pub router: Router,
+    /// The first page to show.
+    pub initial_route: String,
+    /// The window background.
+    pub background: Option<hyperchad_color::Color>,
+}
+
+/// One app window driven by a toolkit.
+pub struct Session {
+    host: NativeHost<Calculator<AndroidFontMetrics>>,
+    wake: WakePipe,
+    // Runs the route worker, the first navigation and pushed pages.
+    _runtime: switchy_async::runtime::Runtime,
+}
+
+fn submit_view(handle: &DocumentHandle, content: Content) {
+    if let Content::View(view) = content
+        && let Err(error) = handle.submit(DocumentCommand::Apply {
+            view: *view,
+            origin: ViewOrigin::Navigation,
+        })
+    {
+        log::error!("hyperchad android: dropped a page: {error}");
+    }
+}
+
+impl Session {
+    /// Starts `app`, measuring text with `metrics`.
+    ///
+    /// # Errors
+    ///
+    /// * If the wake pipe, route coordinator or async runtime cannot be created
+    pub fn new(app: AppConfig, metrics: AndroidFontMetrics) -> Result<Self, String> {
+        let wake = WakePipe::new().map_err(|error| format!("wake pipe: {error}"))?;
+        let (mut host, worker) = NativeHost::new(
+            // Android's scrollbars overlay the content, so they reserve no gutter.
+            Calculator::new(metrics, ANDROID_CALCULATOR_DEFAULTS).with_scrollbar_size(0.0),
+            app.initial_route.clone(),
+            wake.waker(),
+        )
+        .map_err(|error| format!("route coordinator: {error}"))?;
+        host.set_background(app.background);
+        host.set_navigation_clock(app.router.navigation_clock().clone());
+        // Its own worker threads run the tasks: the toolkit's thread never blocks on it.
+        let runtime = switchy_async::runtime::Builder::new()
+            .flavor(switchy_async::RuntimeFlavor::MultiThread)
+            .worker_threads(2)
+            .build()
+            .map_err(|error| format!("async runtime: {error}"))?;
+        let router = app.router;
+        runtime.spawn(worker.run(router.clone()));
+        // The first page, answered by the origin like any other request.
+        let handle = host.handle();
+        let first = router.clone();
+        let initial = app.initial_route;
+        runtime.spawn(async move {
+            match first
+                .request(RouteRequest::from_path(&initial, RequestInfo::default()))
+                .await
+            {
+                Ok(Some(content)) => submit_view(&handle, content),
+                Ok(None) => log::warn!("hyperchad android: {initial} produced no page"),
+                Err(error) => log::error!("hyperchad android: {initial}: {error}"),
+            }
+        });
+        // Pages the app pushes itself, such as after a background change.
+        let handle = host.handle();
+        runtime.spawn(async move {
+            while let Some(content) = router.wait_for_navigation().await {
+                submit_view(&handle, content);
+            }
+        });
+        Ok(Self {
+            host,
+            wake,
+            _runtime: runtime,
+        })
+    }
+
+    /// The descriptor the toolkit watches to know when to run a frame.
+    #[must_use]
+    pub fn wake_fd(&self) -> i32 {
+        self.wake.read_fd()
+    }
+
+    /// Applies an encoded input from the toolkit.
+    ///
+    /// # Errors
+    ///
+    /// * If `bytes` is not a valid input message
+    pub fn input(&mut self, bytes: &[u8]) -> Result<(), codec::DecodeError> {
+        self.host.input(codec::decode_input(bytes)?);
+        Ok(())
+    }
+
+    /// Runs a frame and returns the encoded frame for the toolkit, if anything
+    /// changed. `now_ms` is the toolkit's monotonic frame time.
+    pub fn frame(&mut self, now_ms: u64) -> Option<Vec<u8>> {
+        self.wake.drain();
+        let frame = self.host.frame(now_ms);
+        for diagnostic in self.host.take_diagnostics() {
+            log::warn!("hyperchad android: {diagnostic}");
+        }
+        frame.map(|frame| codec::encode_frame(&frame))
+    }
+
+    /// When the toolkit should run a frame even if nothing wakes it.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<u64> {
+        self.host.next_deadline()
+    }
+
+    /// What the toolkit should do outside the app, as `open:<url>` (a web link
+    /// for the browser) and `action:<name>` (a custom action) strings.
+    pub fn take_effects(&mut self) -> Vec<String> {
+        self.host
+            .take_effects()
+            .into_iter()
+            .map(|effect| match effect {
+                HostEffect::OpenExternal(url) => format!("open:{url}"),
+                HostEffect::Custom(name, _) => format!("action:{name}"),
+            })
+            .collect()
+    }
+}
+
+/// The shared reference a JNI handle points to.
+pub type SessionHandle = Arc<std::sync::Mutex<Session>>;

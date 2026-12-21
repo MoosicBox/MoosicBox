@@ -1,0 +1,32 @@
+[package]
+description = "A HyperChad app shown with Android views"
+edition     = { workspace = true }
+keywords    = ["android", "example", "hyperchad", "mobile"]
+license     = { workspace = true }
+name        = "hyperchad_android_example"
+publish     = false
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[package.metadata]
+tests = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hyperchad = { workspace = true, features = [
+    "actions",
+    "color",
+    "renderer",
+    "router",
+    "template",
+    "transformer",
+] }
+hyperchad_renderer_android = { workspace = true }
+
+[features]
+fail-on-warnings = [
+    "hyperchad/fail-on-warnings",
+    "hyperchad_renderer_android/fail-on-warnings",
+]

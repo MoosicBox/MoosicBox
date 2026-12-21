@@ -1,0 +1,47 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui"]
+description = "HyperChad Android host: the native runtime behind Android toolkits"
+edition     = { workspace = true }
+keywords    = ["android", "gui", "mobile", "native", "renderer"]
+license     = { workspace = true }
+name        = "hyperchad_renderer_android"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+[dependencies]
+hyperchad_color = { workspace = true }
+hyperchad_renderer = { workspace = true }
+hyperchad_renderer_native = { workspace = true }
+hyperchad_renderer_native_protocol = { workspace = true }
+hyperchad_router = { workspace = true }
+hyperchad_transformer = { workspace = true, features = ["layout"] }
+switchy_async = { workspace = true, features = [
+    "rt-multi-thread",
+    "time",
+    "tokio",
+] }
+
+jni  = { workspace = true }
+libc = { workspace = true }
+log  = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "hyperchad_color/fail-on-warnings",
+    "hyperchad_renderer/fail-on-warnings",
+    "hyperchad_renderer_native/fail-on-warnings",
+    "hyperchad_renderer_native_protocol/fail-on-warnings",
+    "hyperchad_router/fail-on-warnings",
+    "hyperchad_transformer/fail-on-warnings",
+    "switchy_async/fail-on-warnings",
+]

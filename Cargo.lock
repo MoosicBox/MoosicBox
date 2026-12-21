@@ -8399,6 +8399,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperchad_android_example"
+version = "0.6.0"
+dependencies = [
+ "hyperchad",
+ "hyperchad_renderer_android",
+]
+
+[[package]]
 name = "hyperchad_app"
 version = "0.6.0"
 dependencies = [
@@ -8554,6 +8562,22 @@ dependencies = [
  "test-log",
  "thiserror 2.0.21",
  "url 2.5.8",
+]
+
+[[package]]
+name = "hyperchad_renderer_android"
+version = "0.1.0"
+dependencies = [
+ "hyperchad_color",
+ "hyperchad_renderer",
+ "hyperchad_renderer_native",
+ "hyperchad_renderer_native_protocol",
+ "hyperchad_router",
+ "hyperchad_transformer",
+ "jni 0.22.4",
+ "libc",
+ "log 0.4.34",
+ "switchy_async",
 ]
 
 [[package]]
