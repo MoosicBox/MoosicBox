@@ -2,6 +2,7 @@
 default-members = [
     "packages/aconverter",
     "packages/api_auth",
+    "packages/app/mobile",
     "packages/app/models",
     "packages/app/native",
     "packages/app/native/bundled",
@@ -231,6 +232,7 @@ default-members = [
 members = [
     "packages/aconverter",
     "packages/api_auth",
+    "packages/app/mobile",
     "packages/app/models",
     "packages/app/native",
     "packages/app/native/bundled",

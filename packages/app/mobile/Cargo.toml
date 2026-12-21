@@ -1,0 +1,68 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui", "multimedia"]
+description = "MoosicBox on Android and iOS, shown with HyperChad's native toolkits"
+edition     = { workspace = true }
+keywords    = ["android", "app", "ios", "mobile", "music"]
+license     = { workspace = true }
+name        = "moosicbox_app_mobile"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[package.metadata]
+tests = false
+
+[package.metadata.workspaces]
+independent = true
+
+[lib]
+# A shared library for Android, a static library for iOS.
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[dependencies]
+hyperchad = { workspace = true, features = ["color", "renderer", "router", "transformer"] }
+hyperchad_renderer_native = { workspace = true, features = ["app"] }
+hyperchad_transformer = { workspace = true, features = ["layout"] }
+moosicbox_app_native = { workspace = true, features = ["all-sources", "cpal"] }
+moosicbox_app_native_bundled = { workspace = true, optional = true }
+moosicbox_app_native_ui = { workspace = true }
+moosicbox_app_state = { workspace = true }
+moosicbox_assert = { workspace = true }
+moosicbox_config = { workspace = true }
+switchy = { workspace = true, features = ["async-rt-multi-thread", "async-tokio"] }
+
+flume = { workspace = true }
+log   = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# `remote` verifies HTTPS (Tidal, Qobuz, YouTube, other servers) with
+# Android's trust store.
+hyperchad_renderer_android = { workspace = true, features = ["remote"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+hyperchad_renderer_ios = { workspace = true }
+
+[features]
+default = ["all-decoders", "bundled"]
+
+fail-on-warnings = [
+    "hyperchad/fail-on-warnings",
+    "hyperchad_renderer_android/fail-on-warnings",
+    "hyperchad_renderer_ios/fail-on-warnings",
+    "hyperchad_renderer_native/fail-on-warnings",
+    "hyperchad_transformer/fail-on-warnings",
+    "moosicbox_app_native/fail-on-warnings",
+    "moosicbox_app_native_bundled?/fail-on-warnings",
+    "moosicbox_app_native_ui/fail-on-warnings",
+    "moosicbox_app_state/fail-on-warnings",
+    "moosicbox_assert/fail-on-warnings",
+    "moosicbox_config/fail-on-warnings",
+    "switchy/fail-on-warnings",
+]
+
+# The MoosicBox server, in the app: a library on the phone, and the server the
+# app uses until another is selected.
+bundled = ["dep:moosicbox_app_native_bundled", "moosicbox_app_native/bundled"]
+
+all-decoders = ["moosicbox_app_native/all-decoders"]
