@@ -601,6 +601,25 @@ macro_rules! impl_async {
 #[cfg(feature = "simulator")]
 impl_async!(simulator);
 
+/// The tasks and timers of the runtime [`net`]'s sockets run on.
+///
+/// These are the selected backend's, except where the native sockets are built beside another
+/// backend (the simulator, or the injected backend): those sockets need a native runtime, so
+/// these are the native runtime's, and code driving the sockets (a client's deadlines, a
+/// connection's driver task) waits on the runtime that polls them rather than on a backend that
+/// never runs beside it.
+#[cfg(all(feature = "net", any(switchy_tokio, switchy_native_built)))]
+pub mod net_runtime {
+    #[cfg(all(switchy_native_built, not(switchy_native)))]
+    pub use crate::native::task;
+    #[cfg(all(feature = "time", switchy_native_built, not(switchy_native)))]
+    pub use crate::native::time;
+    #[cfg(not(all(switchy_native_built, not(switchy_native))))]
+    pub use crate::task;
+    #[cfg(all(feature = "time", not(all(switchy_native_built, not(switchy_native)))))]
+    pub use crate::time;
+}
+
 #[cfg(switchy_native)]
 impl_async!(native);
 

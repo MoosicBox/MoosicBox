@@ -58,6 +58,47 @@ fn an_idle_runtime_stays_parked() {
 }
 
 #[test]
+fn a_root_that_keeps_waking_itself_still_sees_its_io() {
+    // The root reads a socket beside a future that wakes it on every poll (a busy future from
+    // another backend, say): the driver must still turn, or the read never sees its bytes.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::Write as _;
+        let (mut stream, _) = listener.accept().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        stream.write_all(b"ready").unwrap();
+    });
+    let runtime = current_thread();
+    let (done, finished) = std::sync::mpsc::channel();
+    let probe = std::thread::spawn(move || {
+        let read = runtime.block_on(async move {
+            let mut stream = switchy_async::net::TcpStream::connect(addr).await.unwrap();
+            let mut buffer = [0; 5];
+            let mut read = std::pin::pin!(stream.read_exact(&mut buffer));
+            std::future::poll_fn(|cx| {
+                if let std::task::Poll::Ready(result) = std::future::Future::poll(read.as_mut(), cx)
+                {
+                    return std::task::Poll::Ready(result.map(|_| ()));
+                }
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            })
+            .await
+            .unwrap();
+            buffer
+        });
+        done.send(read).unwrap();
+    });
+    let read = finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the read finished");
+    assert_eq!(&read, b"ready");
+    probe.join().unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn many_cross_thread_wakes_are_not_lost() {
     let runtime = multi_thread(4);
     runtime.block_on(async {

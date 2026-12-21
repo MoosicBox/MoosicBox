@@ -763,7 +763,9 @@ impl Shared {
 
     /// Runs up to a batch of queued tasks (even if the root was woken meanwhile, so a root that
     /// keeps waking itself does not starve them), then parks on the driver if nothing is left
-    /// and the root was not woken.
+    /// and the root was not woken. The driver turns (without blocking) after tasks ran or when
+    /// the root was woken, so I/O and timers make progress while the root keeps waking itself
+    /// (it may be waiting on them alongside a future that wakes on every poll).
     fn run_core_turn(&self, root: &RootWaker, parker: &Arc<Parker>) {
         let mut ran = 0_u32;
         while ran < DRIVER_INTERVAL {
@@ -773,7 +775,7 @@ impl Shared {
             task.run();
             ran += 1;
         }
-        if ran > 0 {
+        if ran > 0 || root.woken.load(Ordering::SeqCst) {
             self.maintenance();
         }
         if root.woken.load(Ordering::SeqCst) || ran == DRIVER_INTERVAL {
