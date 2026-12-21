@@ -235,7 +235,7 @@ where
         };
         let (connection, peer) = accepted?;
         let handler = Arc::clone(&handler);
-        switchy_async::task::spawn(async move {
+        crate::net::rt::task::spawn(async move {
             let _ = serve_connection(connection, peer, config, &*handler).await;
         });
     }
@@ -258,7 +258,7 @@ where
 {
     let mut buffer = Vec::new();
     loop {
-        let read = switchy_async::time::timeout(
+        let read = crate::net::rt::time::timeout(
             config.request_timeout,
             read_request(&mut connection, &mut buffer, &config),
         )

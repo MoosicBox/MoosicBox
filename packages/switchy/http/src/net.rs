@@ -16,6 +16,24 @@ compile_error!(
 
 use std::{io, net::SocketAddr};
 
+/// The tasks and timers of the runtime the sockets run on (deadlines, connection driver
+/// tasks): `switchy_async`'s own, except that switchy's sockets built beside the simulator
+/// need a native runtime, whose tasks and timers then go with them (a simulator timer polled
+/// on a native runtime never elapses and wakes its task on every poll).
+pub(crate) mod rt {
+    #[cfg(all(feature = "net-switchy", any(feature = "http2", feature = "server")))]
+    pub use switchy_async::net_runtime::task;
+    #[cfg(feature = "net-switchy")]
+    pub use switchy_async::net_runtime::time;
+    #[cfg(all(
+        not(feature = "net-switchy"),
+        any(feature = "http2", feature = "server")
+    ))]
+    pub use switchy_async::task;
+    #[cfg(not(feature = "net-switchy"))]
+    pub use switchy_async::time;
+}
+
 /// A TCP connection.
 #[cfg(feature = "net-switchy")]
 pub type TcpStream = switchy_async::net::TcpStream;

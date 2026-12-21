@@ -40,10 +40,8 @@ use std::{
     time::Duration,
 };
 
-use switchy_async::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf},
-    time::Instant,
-};
+use crate::net::rt::time::Instant;
+use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use switchy_http_wire::{
     BodyDecoder, BodyKind, Headers, Limits, Parsed, Request, Response as Head, Scheme, Url,
     redirect,
@@ -747,7 +745,7 @@ impl RequestBuilder {
 /// Run `future` before `deadline` (if any).
 async fn within<T>(deadline: Option<Instant>, future: impl Future<Output = T>) -> Result<T, Error> {
     match deadline {
-        Some(deadline) => switchy_async::time::timeout_at(deadline, future)
+        Some(deadline) => crate::net::rt::time::timeout_at(deadline, future)
             .await
             .map_err(|_| Error::Timeout),
         None => Ok(future.await),

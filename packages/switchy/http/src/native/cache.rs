@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use switchy_async::time::Instant;
+use crate::net::rt::time::Instant;
 use switchy_http_cache::{HttpCache, Lookup, Storage};
 use switchy_http_wire::{Headers, Url};
 

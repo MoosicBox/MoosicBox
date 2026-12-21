@@ -4,8 +4,8 @@
 //! The driver task owns the transport. Requests and response bodies talk to it through
 //! the shared state: they queue frames on the connection and wake the driver, which
 //! writes them, reads from the transport, and wakes the streams the peer answered. Only
-//! `switchy_async` tasks and timers and std synchronisation are used, so the same code
-//! runs on Tokio, switchy's own runtime and the simulator.
+//! `switchy_async` tasks and timers (those of the sockets' runtime) and std synchronisation
+//! are used, so the same code runs on Tokio, switchy's own runtime and the simulator.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -181,7 +181,7 @@ impl H2Connection {
             }),
         });
         let driver = Arc::clone(&shared);
-        switchy_async::task::spawn(async move {
+        crate::net::rt::task::spawn(async move {
             let reason = drive(&driver, transport, idle_timeout).await;
             driver.lock().die(reason);
             drop(guard);
@@ -368,7 +368,7 @@ where
         });
         let woke = match idle_timeout.filter(|_| idle) {
             Some(timeout) => {
-                if let Ok(woke) = switchy_async::time::timeout(timeout, wait).await {
+                if let Ok(woke) = crate::net::rt::time::timeout(timeout, wait).await {
                     woke
                 } else {
                     let output = {
