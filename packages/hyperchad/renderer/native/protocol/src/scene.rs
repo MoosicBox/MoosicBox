@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Color, Frame, Node, NodeData, NodeId, Patch, Rect};
+use crate::{Color, Content, Control, Frame, Node, NodeData, NodeId, Patch, Rect};
 
 /// Why a frame could not be applied. The scene is unchanged when this happens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,6 +272,53 @@ impl Scene {
         Ok(())
     }
 
+    /// A canonical text form of the scene, which every toolkit's scene model
+    /// reproduces for the same frames (the parity corpus in `fixtures/corpus`).
+    ///
+    /// One line each for the revision, background, title and focus, then one per
+    /// node in tree order, indented two spaces per level:
+    ///
+    /// ```text
+    /// node <id> rect <x> <y> <w> <h> scroll <x> <y> [bg <rgba>] [opacity <f>]
+    ///     [hidden] [clip] [interactive] [scrolls <axes> <w> <h>] <content>
+    /// ```
+    ///
+    /// Floats are their `f32` bits in hex (`3f800000` is 1), so every language
+    /// writes them alike; colors are `rrggbbaa`; strings are quoted with `\`,
+    /// `"` and newlines escaped. Content is `none`, `text "<content>" <size>
+    /// <weight> <color>`, `image "<source>"`, `button <enabled>`,
+    /// `link "<href>"`, `field <kind> "<value>"`, `checkbox <checked>` or
+    /// `select <selected|-> "<option>"...`.
+    #[must_use]
+    pub fn dump(&self) -> String {
+        use std::fmt::Write as _;
+
+        let mut out = String::new();
+        let _ = writeln!(out, "revision {}", self.revision);
+        let _ = writeln!(
+            out,
+            "background {}",
+            self.background.map_or_else(|| "-".to_owned(), dump_color)
+        );
+        let _ = writeln!(
+            out,
+            "title {}",
+            self.title
+                .as_deref()
+                .map_or_else(|| "-".to_owned(), dump_quote)
+        );
+        let _ = writeln!(
+            out,
+            "focus {}",
+            self.focus
+                .map_or_else(|| "-".to_owned(), |id| id.0.to_string())
+        );
+        for root in &self.roots {
+            dump_node(self, *root, 0, &mut out);
+        }
+        out
+    }
+
     /// The patches that build this scene from nothing, as a reset frame would.
     #[must_use]
     pub fn rebuild(&self) -> Vec<Patch> {
@@ -314,6 +361,120 @@ impl Scene {
             patches.push(Patch::Focus { id: self.focus });
         }
         patches
+    }
+}
+
+fn dump_float(value: f32) -> String {
+    format!("{:08x}", value.to_bits())
+}
+
+fn dump_color(color: Color) -> String {
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        color.r, color.g, color.b, color.a
+    )
+}
+
+fn dump_quote(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for character in text.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn dump_content(content: &Content) -> String {
+    match content {
+        Content::None => "none".to_owned(),
+        Content::Text(text) => format!(
+            "text {} {} {} {}",
+            dump_quote(&text.content),
+            dump_float(text.size),
+            text.weight,
+            dump_color(text.color)
+        ),
+        Content::Image(image) => format!("image {}", dump_quote(&image.source)),
+        Content::Control(Control::Button { enabled }) => format!("button {enabled}"),
+        Content::Control(Control::Link { href }) => format!("link {}", dump_quote(href)),
+        Content::Control(Control::TextField { kind, value, .. }) => {
+            format!("field {} {}", *kind as u8, dump_quote(value))
+        }
+        Content::Control(Control::Checkbox { checked, .. }) => format!("checkbox {checked}"),
+        Content::Control(Control::Select {
+            options, selected, ..
+        }) => {
+            let mut select = format!(
+                "select {}",
+                selected.map_or_else(|| "-".to_owned(), |index| index.to_string())
+            );
+            for option in options {
+                select.push(' ');
+                select.push_str(&dump_quote(option));
+            }
+            select
+        }
+    }
+}
+
+fn dump_node(scene: &Scene, id: NodeId, depth: usize, out: &mut String) {
+    use std::fmt::Write as _;
+
+    let Some(node) = scene.nodes.get(&id) else {
+        return;
+    };
+    let style = &node.data.style;
+    let rect = node.rect;
+    let _ = write!(
+        out,
+        "{:indent$}node {} rect {} {} {} {} scroll {} {}",
+        "",
+        id.0,
+        dump_float(rect.x),
+        dump_float(rect.y),
+        dump_float(rect.width),
+        dump_float(rect.height),
+        dump_float(node.scroll.0),
+        dump_float(node.scroll.1),
+        indent = depth * 2,
+    );
+    if let Some(background) = style.background {
+        let _ = write!(out, " bg {}", dump_color(background));
+    }
+    if (style.opacity - 1.0).abs() > f32::EPSILON {
+        let _ = write!(out, " opacity {}", dump_float(style.opacity));
+    }
+    if !style.visible {
+        out.push_str(" hidden");
+    }
+    if style.clip {
+        out.push_str(" clip");
+    }
+    if node.data.interactive {
+        out.push_str(" interactive");
+    }
+    if let Some(scroll) = node.data.scroll {
+        let axes = match (scroll.axes.x, scroll.axes.y) {
+            (true, true) => "xy",
+            (true, false) => "x",
+            (false, true) => "y",
+            (false, false) => "-",
+        };
+        let _ = write!(
+            out,
+            " scrolls {axes} {} {}",
+            dump_float(scroll.content_width),
+            dump_float(scroll.content_height)
+        );
+    }
+    let _ = writeln!(out, " {}", dump_content(&node.data.content));
+    for child in &node.children {
+        dump_node(scene, *child, depth + 1, out);
     }
 }
 

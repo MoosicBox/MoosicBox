@@ -1185,18 +1185,25 @@ mod tests {
         worker: std::pin::Pin<Box<dyn Future<Output = ()>>>,
         scene: Scene,
         now: u64,
+        /// Every frame sent, encoded, for the parity corpus.
+        frames: Vec<Vec<u8>>,
     }
 
     impl Harness {
         fn new(router: Router, html: &str) -> Self {
+            Self::with_view(router, page(html))
+        }
+
+        fn with_view(router: Router, view: View) -> Self {
             let (host, worker) =
                 NativeHost::new(Calculator::new(Fixed, defaults()), "/", Arc::new(|| {})).unwrap();
-            host.navigate_to(page(html)).unwrap();
+            host.navigate_to(view).unwrap();
             let mut harness = Self {
                 host,
                 worker: Box::pin(worker.run(router)),
                 scene: Scene::new(),
                 now: 0,
+                frames: Vec::new(),
             };
             harness.host.input(Input::Resize {
                 width: 400.0,
@@ -1217,6 +1224,10 @@ mod tests {
                 self.now += 16;
                 if let Some(frame) = self.host.frame(self.now) {
                     self.scene.apply(&frame).unwrap();
+                    self.frames
+                        .push(hyperchad_renderer_native_protocol::codec::encode_frame(
+                            &frame,
+                        ));
                 }
             }
         }
@@ -1335,6 +1346,281 @@ mod tests {
             .expect("the form was submitted");
         assert_eq!(query.get("q").map(String::as_str), Some("tiles"));
         assert_eq!(harness.texts(), ["results"]);
+    }
+
+    fn titled(title: &str, html: &str) -> View {
+        View {
+            primary: Some(html.parse().unwrap()),
+            title: Some(title.to_owned()),
+            ..View::default()
+        }
+    }
+
+    /// Writes (with `HYPERCHAD_PROTOCOL_BLESS`) or checks the parity corpus
+    /// `name`: the harness's frames, each a little-endian `u32` length and its
+    /// bytes, and the dump of the scene they build. Every toolkit's scene model
+    /// replays the frames to the same dump.
+    fn corpus(name: &str, harness: &Harness) -> Vec<hyperchad_renderer_native_protocol::Frame> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/protocol/fixtures/corpus");
+        let mut frames = Vec::new();
+        for frame in &harness.frames {
+            frames.extend_from_slice(&u32::try_from(frame.len()).unwrap().to_le_bytes());
+            frames.extend_from_slice(frame);
+        }
+        let dump = harness.scene.dump();
+        let (frames_path, dump_path) = (
+            format!("{dir}/{name}.frames"),
+            format!("{dir}/{name}.scene"),
+        );
+        if std::env::var_os("HYPERCHAD_PROTOCOL_BLESS").is_some() {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(&frames_path, &frames).unwrap();
+            std::fs::write(&dump_path, &dump).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(&frames_path).unwrap(),
+            frames,
+            "{frames_path} (bless to update)"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dump_path).unwrap(),
+            dump,
+            "{dump_path} (bless to update)"
+        );
+        // A fresh scene replaying the frames reaches the same dump.
+        let mut replay = Scene::new();
+        let decoded: Vec<_> = harness
+            .frames
+            .iter()
+            .map(|bytes| hyperchad_renderer_native_protocol::codec::decode_frame(bytes).unwrap())
+            .collect();
+        for frame in &decoded {
+            replay.apply(frame).unwrap();
+        }
+        assert_eq!(replay.dump(), dump);
+        decoded
+    }
+
+    fn link_to(harness: &Harness, href: &str) -> NodeId {
+        harness.find(
+            |content| matches!(content, Content::Control(Control::Link { href: h }) if h == href),
+        )
+    }
+
+    fn corpus_navigation() -> Vec<hyperchad_renderer_native_protocol::Frame> {
+        let home = r##"<div sx-background="#f3f4f6" sx-padding="8" sx-gap="8"><div sx-background="#ffffff" sx-border-radius="8" sx-padding="8"><span sx-color="#111827">Native views</span><span>Laid out in Rust.</span></div><a href="/list">A long list</a></div>"##;
+        let rows = (1..=20).fold(String::new(), |mut rows, row| {
+            use std::fmt::Write as _;
+            let _ = write!(rows, r#"<div sx-height="20"><span>Row {row}</span></div>"#);
+            rows
+        });
+        let list_page = format!(
+            r##"<div sx-background="#ffffff"><div id="rows" sx-height="120" sx-overflow-y="auto">{rows}</div><a href="/">Back home</a></div>"##
+        );
+        let router = Router::new()
+            .with_route("/list", move |_: RouteRequest| {
+                let list = list_page.clone();
+                async move { titled("A long list", &list) }
+            })
+            .with_route(
+                "/",
+                move |_: RouteRequest| async move { titled("Home", home) },
+            );
+        let mut harness = Harness::new(router, home);
+        let link = link_to(&harness, "/list");
+        harness.host.input(Input::Activated { id: link });
+        harness.settle();
+        let rows = harness
+            .scene
+            .nodes()
+            .iter()
+            .find(|(_, node)| node.data.scroll.is_some())
+            .map(|(id, _)| *id)
+            .expect("a scroll container");
+        harness.host.input(Input::Scroll {
+            id: rows,
+            x: 0.0,
+            y: 60.0,
+        });
+        harness.settle();
+        harness.host.input(Input::Back);
+        harness.settle();
+        corpus("navigation", &harness)
+    }
+
+    fn corpus_forms() -> Vec<hyperchad_renderer_native_protocol::Frame> {
+        let form = r#"<form action="/result" method="get" sx-gap="4"><input type="text" name="word" value="" placeholder="Type a word" /><input type="checkbox" name="double" /><button type="submit">Submit</button></form>"#;
+        let router = Router::new().with_route("/result", |request: RouteRequest| async move {
+            let word = request.query.get("word").cloned().unwrap_or_default();
+            let kind = request.query.get("kind").cloned().unwrap_or_default();
+            let double = request.query.contains_key("double");
+            titled(
+                "Submitted",
+                &format!("<div><span>{word}</span><span>{kind}</span><span>{double}</span></div>"),
+            )
+        });
+        // HTML strings have no `select`: build it and put it before the button.
+        let option = |value: &str, label: &str| hyperchad_transformer::Container {
+            element: Element::Option {
+                value: Some(value.into()),
+                disabled: None,
+            },
+            children: vec![hyperchad_transformer::Container {
+                element: Element::Raw {
+                    value: label.into(),
+                },
+                ..hyperchad_transformer::Container::default()
+            }],
+            ..hyperchad_transformer::Container::default()
+        };
+        let select = hyperchad_transformer::Container {
+            element: Element::Select {
+                name: Some("kind".into()),
+                selected: Some("word".into()),
+                multiple: None,
+                disabled: None,
+                autofocus: None,
+            },
+            children: vec![option("word", "Word"), option("phrase", "Phrase")],
+            ..hyperchad_transformer::Container::default()
+        };
+        let mut view = page(form);
+        let primary = view.primary.as_mut().unwrap();
+        let form_node = if matches!(primary.element, Element::Form { .. }) {
+            primary
+        } else {
+            &mut primary.children[0]
+        };
+        let button = form_node.children.len() - 1;
+        form_node.children.insert(button, select);
+        let mut harness = Harness::with_view(router, view);
+        let field =
+            harness.find(|content| matches!(content, Content::Control(Control::TextField { .. })));
+        let checkbox =
+            harness.find(|content| matches!(content, Content::Control(Control::Checkbox { .. })));
+        let select =
+            harness.find(|content| matches!(content, Content::Control(Control::Select { .. })));
+        harness.host.input(Input::Focused { id: Some(field) });
+        harness.host.input(Input::TextChanged {
+            id: field,
+            value: "scrabble".into(),
+        });
+        harness.settle();
+        harness.host.input(Input::Toggled {
+            id: checkbox,
+            checked: true,
+        });
+        harness.host.input(Input::Selected {
+            id: select,
+            index: 1,
+        });
+        harness.settle();
+        harness.host.input(Input::Submit { id: field });
+        harness.settle();
+        corpus("forms", &harness)
+    }
+
+    fn corpus_updates() -> Vec<hyperchad_renderer_native_protocol::Frame> {
+        fn action(action: &hyperchad_actions::ActionType) -> String {
+            action.to_string().replace('"', "&quot;")
+        }
+        let item = |id: &str, text: &str| {
+            format!(r#"<div id="{id}" sx-height="24"><span>{text}</span></div>"#)
+        };
+        let toggle = action(&hyperchad_actions::ActionType::Multi(vec![
+            hyperchad_actions::ActionType::toggle_display_by_id("extra"),
+            hyperchad_actions::ActionType::set_background_self("#22c55e"),
+        ]));
+        let focus = action(&hyperchad_actions::ActionType::focus_by_id("name"));
+        let scroll = action(&hyperchad_actions::ActionType::scroll_into_view_by_id(
+            "last",
+        ));
+        let rows = (1..=10).fold(String::new(), |mut rows, row| {
+            use std::fmt::Write as _;
+            let id = if row == 10 { r#" id="last""# } else { "" };
+            let _ = write!(
+                rows,
+                r#"<div{id} sx-height="20"><span>Row {row}</span></div>"#
+            );
+            rows
+        });
+        let html = format!(
+            r##"<div sx-background="#fff7ed" sx-gap="4"><div id="toggle" sx-height="24" sx-background="#ef4444" fx-click="{toggle}"><span>Toggle</span></div><div id="extra" sx-height="40"><span>Extra</span></div><input type="text" id="name" name="name" value="" /><div id="focuser" sx-height="24" fx-click="{focus}"><span>Focus</span></div><div id="rows" sx-height="60" sx-overflow-y="auto">{rows}</div><div id="scroller" sx-height="24" fx-click="{scroll}"><span>Scroll</span></div><div id="list">{}{}{}</div><div id="shuffle" sx-height="24" hx-get="/shuffled" hx-target="#list" hx-swap="children"><span>Shuffle</span></div></div>"##,
+            item("a", "Apple"),
+            item("b", "Banana"),
+            item("c", "Cherry")
+        );
+        let shuffled = format!(
+            "{}{}{}",
+            item("c", "Cherry"),
+            item("a", "Apricot"),
+            item("d", "Date")
+        );
+        let router = Router::new().with_route("/shuffled", move |_: RouteRequest| {
+            let shuffled = shuffled.clone();
+            async move { page(&shuffled) }
+        });
+        let mut harness = Harness::new(router, &html);
+        let by_text = |harness: &Harness, label: &str| -> NodeId {
+            // The interactive box around a label.
+            let text = harness
+                .find(|content| matches!(content, Content::Text(text) if text.content == label));
+            let mut id = text;
+            loop {
+                let node = harness.scene.node(id).unwrap();
+                if node.data.interactive {
+                    return id;
+                }
+                id = node.parent.expect("an interactive ancestor");
+            }
+        };
+        for label in ["Toggle", "Focus", "Scroll", "Shuffle"] {
+            let id = by_text(&harness, label);
+            harness.host.input(Input::Activated { id });
+            harness.settle();
+        }
+        corpus("updates", &harness)
+    }
+
+    /// The corpora every toolkit's scene model replays (see `Scene::dump`), and
+    /// that between them they use every kind of patch.
+    #[test]
+    fn parity_corpus() {
+        let mut kinds = std::collections::BTreeSet::new();
+        for frames in [corpus_navigation(), corpus_forms(), corpus_updates()] {
+            for frame in frames {
+                for patch in frame.patches {
+                    kinds.insert(match patch {
+                        hyperchad_renderer_native_protocol::Patch::Insert { .. } => "insert",
+                        hyperchad_renderer_native_protocol::Patch::Remove { .. } => "remove",
+                        hyperchad_renderer_native_protocol::Patch::Move { .. } => "move",
+                        hyperchad_renderer_native_protocol::Patch::Update { .. } => "update",
+                        hyperchad_renderer_native_protocol::Patch::SetRect { .. } => "set-rect",
+                        hyperchad_renderer_native_protocol::Patch::SetScroll { .. } => "set-scroll",
+                        hyperchad_renderer_native_protocol::Patch::SetBackground { .. } => {
+                            "set-background"
+                        }
+                        hyperchad_renderer_native_protocol::Patch::SetTitle { .. } => "set-title",
+                        hyperchad_renderer_native_protocol::Patch::Focus { .. } => "focus",
+                    });
+                }
+            }
+        }
+        eprintln!("CORPUS KINDS {kinds:?}");
+        assert_eq!(
+            kinds.into_iter().collect::<Vec<_>>(),
+            [
+                "focus",
+                "insert",
+                "move",
+                "remove",
+                "set-background",
+                "set-rect",
+                "set-scroll",
+                "set-title",
+                "update"
+            ]
+        );
     }
 
     #[test]
