@@ -1,0 +1,103 @@
+name: HyperChad Android
+
+on:
+    push:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/**
+            - Cargo.toml
+            - Cargo.lock
+            - .github/workflows/hyperchad-android.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths:
+            - packages/hyperchad/**
+            - Cargo.toml
+            - Cargo.lock
+            - .github/workflows/hyperchad-android.yml
+            - "!**/*.md"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+    # The NDK the example app's Gradle build names (`ndkVersion`).
+    NDK_VERSION: 30.0.16248370
+
+jobs:
+    native:
+        name: Native runtime, protocol and Android host
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: clippy
+                  targets: aarch64-linux-android,x86_64-linux-android
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: hyperchad-android
+
+            - name: Runtime, protocol and host tests
+              run: >
+                  cargo test
+                  -p hyperchad_renderer_native
+                  -p hyperchad_renderer_native_protocol
+                  -p hyperchad_renderer_android
+                  -p hyperchad_router --features hyperchad_router/remote,fail-on-warnings
+
+            - name: Clippy (host)
+              run: >
+                  cargo clippy
+                  -p hyperchad_renderer_native
+                  -p hyperchad_renderer_native_protocol
+                  -p hyperchad_renderer_android
+                  --all-targets --features hyperchad_renderer_android/remote
+                  -- -D warnings
+
+            - name: Install the Android NDK
+              run: |
+                  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+                  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "platforms;android-36" > /dev/null
+                  echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+            # Clippy for Android targets flags `const` thread locals in the
+            # standard library's macro expansion, so the Android build is
+            # checked with warnings denied instead.
+            - name: Check the host for Android (bundled and remote)
+              run: |
+                  bin="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+                  export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+                  export AR_aarch64_linux_android="$bin/llvm-ar"
+                  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+                  cargo check -p hyperchad_renderer_android --target aarch64-linux-android --features fail-on-warnings
+                  cargo check -p hyperchad_renderer_android --target aarch64-linux-android --features remote,fail-on-warnings
+
+            - uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: "17"
+
+            # The Kotlin protocol decoder reads the fixture the Rust codec
+            # writes, so the two halves can't drift; the example app's build
+            # compiles its Rust library with the NDK for both ABIs.
+            - name: Views toolkit tests and example APK
+              working-directory: packages/hyperchad/renderer/android/toolkit
+              run: ./gradlew --no-daemon :views:testDebugUnitTest :example:assembleDebug -Phyperchad.abis=arm64-v8a,x86_64
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: hyperchad-android-example
+                  path: packages/hyperchad/renderer/android/toolkit/example/build/outputs/apk/debug/*.apk
+                  retention-days: 7
