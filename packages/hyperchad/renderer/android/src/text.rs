@@ -23,12 +23,21 @@ use jni::{JavaVM, jni_sig, jni_str};
 
 /// The weight Android draws when the app sets none.
 const DEFAULT_WEIGHT: u16 = 400;
+/// Measurements remembered before the cache starts over.
+const MAX_CACHED: usize = 8192;
+
+/// What a measurement depends on: the text, families, weight, size, wrap width
+/// (as bits, so it orders) and whether whitespace is preserved.
+type MeasureKey = (String, String, u16, u32, u32, bool);
 
 /// Measures text through the toolkit's `HyperChadText.measure`.
 #[derive(Clone)]
 pub struct AndroidFontMetrics {
     vm: JavaVM,
     class: Arc<Global<JClass<'static>>>,
+    /// Pages repeat the same labels (board squares, tile letters, button text),
+    /// and every measurement is a call into Java: remember them.
+    cache: Arc<std::sync::Mutex<std::collections::BTreeMap<MeasureKey, Vec<f32>>>>,
 }
 
 impl AndroidFontMetrics {
@@ -38,7 +47,14 @@ impl AndroidFontMetrics {
         Self {
             vm,
             class: Arc::new(class),
+            cache: Arc::default(),
         }
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<MeasureKey, Vec<f32>>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn rows(&self, request: &TextMeasureRequest<'_>) -> jni::errors::Result<Vec<f32>> {
@@ -53,7 +69,18 @@ impl AndroidFontMetrics {
             TextFontWeight::CompatibilityDefault => DEFAULT_WEIGHT,
         };
         let preserve = !matches!(policy, WhiteSpace::Normal);
-        self.vm.attach_current_thread(|env| {
+        let key = (
+            text.clone(),
+            families.clone(),
+            weight,
+            request.size.to_bits(),
+            request.wrap_width.to_bits(),
+            preserve,
+        );
+        if let Some(rows) = self.cache().get(&key) {
+            return Ok(rows.clone());
+        }
+        let rows = self.vm.attach_current_thread(|env| {
             let text = env.new_string(&text)?;
             let families = env.new_string(&families)?;
             let value = env.call_static_method(
@@ -72,8 +99,16 @@ impl AndroidFontMetrics {
             let array = env.cast_local::<JFloatArray>(value.l()?)?;
             let mut rows = vec![0.0; array.len(env)?];
             array.get_region(env, 0, &mut rows)?;
-            Ok(rows)
-        })
+            Ok::<_, jni::errors::Error>(rows)
+        })?;
+        {
+            let mut cache = self.cache();
+            if cache.len() >= MAX_CACHED {
+                cache.clear();
+            }
+            cache.insert(key, rows.clone());
+        }
+        Ok(rows)
     }
 }
 
