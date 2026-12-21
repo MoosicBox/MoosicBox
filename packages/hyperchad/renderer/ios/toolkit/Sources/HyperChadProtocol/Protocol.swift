@@ -32,6 +32,11 @@ public enum NativeProtocol {
     }
 }
 
+/// The protocol's color, by a name that doesn't clash with SwiftUI's.
+public typealias HCColor = Color
+/// The protocol's text, by a name that doesn't clash with SwiftUI's.
+public typealias HCText = Text
+
 public struct ProtocolError: Error, CustomStringConvertible {
     public let description: String
 }

@@ -10,10 +10,19 @@ laid-out document with native views, speaking the native protocol
 (`hyperchad_renderer_native_protocol`). The toolkit is chosen by the app, not by
 this crate:
 
-- **UIKit** (`toolkit/`): a Swift package, `HyperChadUIKit`. One `UIView` per
-  node, native `UITextField`, `UITextView`, buttons and menus for form controls,
+- **UIKit** (`toolkit/`, `HyperChadUIKit`): one `UIView` per node, native
+  `UITextField`, `UITextView`, buttons and menus for form controls,
   `UIScrollView`s, and text drawn with the same Core Text typesetter Rust
   measured with.
+- **SwiftUI** (`toolkit/`, `HyperChadSwiftUI`): `HyperChadSwiftUIView` keeps the
+  app's `Scene` as state (`HyperChadModel`) and composes one view per node, with
+  SwiftUI text fields, toggles, menus and scroll views, and the same text.
+
+Both run the app in a `HyperChadSession` (the native session, its frame queue,
+input and effects); the example picks SwiftUI when launched with `-swiftui`.
+The Swift scene model replays the native protocol's parity corpus
+(`hyperchad_renderer_native_protocol`'s `fixtures/corpus`) to the scene the Rust
+reference reaches.
 
 ## How it fits together
 

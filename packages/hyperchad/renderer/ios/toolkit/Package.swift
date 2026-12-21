@@ -9,6 +9,7 @@ let package = Package(
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [
         .library(name: "HyperChadUIKit", targets: ["HyperChadUIKit"]),
+        .library(name: "HyperChadSwiftUI", targets: ["HyperChadSwiftUI"]),
         .library(name: "HyperChadProtocol", targets: ["HyperChadProtocol"]),
     ],
     targets: [
@@ -17,6 +18,8 @@ let package = Package(
         // The native protocol: Foundation only, so it is tested on macOS.
         .target(name: "HyperChadProtocol"),
         .target(name: "HyperChadUIKit", dependencies: ["CHyperChad", "HyperChadProtocol"]),
+        // The SwiftUI toolkit, on the UIKit toolkit's session and text layout.
+        .target(name: "HyperChadSwiftUI", dependencies: ["HyperChadUIKit", "HyperChadProtocol"]),
         .testTarget(
             name: "HyperChadProtocolTests",
             dependencies: ["HyperChadProtocol"]

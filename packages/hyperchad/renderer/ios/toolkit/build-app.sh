@@ -75,6 +75,7 @@ xcrun --sdk iphonesimulator swiftc \
     -import-objc-header "$toolkit/Sources/CHyperChad/include/hyperchad.h" \
     "$toolkit"/Sources/HyperChadProtocol/*.swift \
     "$toolkit"/Sources/HyperChadUIKit/*.swift \
+    "$toolkit"/Sources/HyperChadSwiftUI/*.swift \
     "$app_dir"/*.swift \
     "$library" \
     -framework UIKit -framework CoreText -framework Security -framework SystemConfiguration \

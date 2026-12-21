@@ -91,6 +91,18 @@ jobs:
                   "$example/drive.sh" back
                   sleep 5
                   xcrun simctl spawn booted launchctl list | grep -q com.hyperchad.example
+                  # The same app with the SwiftUI toolkit.
+                  xcrun simctl terminate booted com.hyperchad.example
+                  xcrun simctl launch booted com.hyperchad.example -swiftui
+                  sleep 10
+                  "$example/drive.sh" shot "$RUNNER_TEMP/swiftui-home.png"
+                  "$example/drive.sh" tap 200 400
+                  sleep 5
+                  "$example/drive.sh" shot "$RUNNER_TEMP/swiftui-form.png"
+                  if cmp -s "$RUNNER_TEMP/swiftui-home.png" "$RUNNER_TEMP/swiftui-form.png"; then
+                      echo "tapping the form link changed nothing with SwiftUI" >&2
+                      exit 1
+                  fi
 
             - uses: actions/upload-artifact@v4
               if: always()

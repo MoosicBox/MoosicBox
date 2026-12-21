@@ -15,6 +15,9 @@ public struct SceneNode: Equatable {
     }
 }
 
+/// The scene model, by a name that doesn't clash with SwiftUI's `Scene`.
+public typealias HCScene = Scene
+
 /// Why a frame could not be applied.
 public enum SceneError: Error, Equatable {
     case base(current: UInt64, base: UInt64)
@@ -112,6 +115,38 @@ public struct Scene: Equatable {
             if let id, nodes[id] == nil { throw SceneError.unknown(id) }
             focus = id
         }
+    }
+
+    /// A node's rect in window coordinates: its own rect offset by its
+    /// ancestors' positions and scroll offsets.
+    public func windowRect(_ id: UInt64) -> Rect? {
+        guard let node = nodes[id] else { return nil }
+        var rect = node.rect
+        var parent = node.parent
+        while let ancestor = parent.flatMap({ nodes[$0] }) {
+            rect.x += ancestor.rect.x - ancestor.scroll.x
+            rect.y += ancestor.rect.y - ancestor.scroll.y
+            parent = ancestor.parent
+        }
+        return rect
+    }
+
+    /// The visible nodes containing a window point, from the topmost (the last
+    /// painted, deepest) down to its root.
+    public func nodes(atX x: Float, y: Float) -> [UInt64] {
+        func visit(_ id: UInt64) -> [UInt64]? {
+            guard let node = nodes[id], node.data.style.visible, let rect = windowRect(id),
+                  x >= rect.x, y >= rect.y, x < rect.x + rect.width, y < rect.y + rect.height
+            else { return nil }
+            for child in node.children.reversed() {
+                if let path = visit(child) { return path + [id] }
+            }
+            return [id]
+        }
+        for root in roots.reversed() {
+            if let path = visit(root) { return path }
+        }
+        return []
     }
 
     /// The canonical text form the Rust reference scene's `dump` writes, line
