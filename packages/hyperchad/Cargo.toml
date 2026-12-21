@@ -246,6 +246,8 @@ renderer-egui-wgpu = [
     "hyperchad_renderer_egui?/wgpu",
 ]
 renderer-egui-x11 = ["hyperchad_app?/x11", "hyperchad_renderer_egui?/x11"]
+# Run the egui renderer on Android, in a `GameActivity`.
+renderer-egui-android = ["hyperchad_renderer_egui?/android"]
 
 renderer-fltk = [
     "dep:hyperchad_renderer_fltk",

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The example's Rust library draws everything with egui. -->
+    <application
+        android:label="HyperChad (egui)"
+        android:hasCode="true"
+        android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+        <activity
+            android:name="com.hyperchad.egui.HyperChadEguiActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|density|uiMode"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="hyperchad_mobile_example" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

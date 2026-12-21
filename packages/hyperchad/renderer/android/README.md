@@ -23,6 +23,18 @@ protocol's parity corpus (`hyperchad_renderer_native_protocol`'s
 `fixtures/corpus`) to the scene the Rust reference reaches. The iOS host
 (`hyperchad_renderer_ios`) runs the same session with UIKit.
 
+An app can also skip native widgets and draw everything with the egui renderer
+(`hyperchad_renderer_egui`'s `android` feature), as on the desktop:
+
+- **egui** (`toolkit/egui`): `HyperChadEguiActivity`, a `GameActivity` whose
+  `android.app.lib_name` meta-data names the app's library. The library exports
+  `android_main(app: AndroidApp)`, hands the renderer the `AndroidApp`
+  (`hyperchad_renderer_egui::android::set_app`) and runs the app with
+  `build_default_egui`. The activity keeps the window clear of the system bars,
+  takes back a page at a time and passes the soft keyboard's text and Enter to
+  egui. Target SDK 34: egui knows nothing of edge-to-edge insets. The example's
+  egui build is `toolkit/example-egui`.
+
 ## How it fits together
 
 - An app's Rust library exports the JNI methods of

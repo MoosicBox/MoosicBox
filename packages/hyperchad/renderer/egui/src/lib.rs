@@ -90,6 +90,13 @@ pub mod layout;
 
 pub use eframe;
 
+/// Running on Android, in a `GameActivity`.
+#[cfg(all(feature = "android", target_os = "android"))]
+pub mod android;
+/// Soft keyboard text as egui events.
+#[cfg(any(test, all(feature = "android", target_os = "android")))]
+mod keyboard;
+
 /// The toolkit-neutral native runtime: document, events, actions, geometry,
 /// routing and command transport.
 pub use hyperchad_renderer_native::{action_runtime, document, events, geometry, routing, runtime};

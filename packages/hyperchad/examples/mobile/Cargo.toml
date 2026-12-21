@@ -24,6 +24,11 @@ hyperchad = { workspace = true, features = [
     "template",
     "transformer",
 ] }
+# The egui build's async runtime.
+switchy = { workspace = true, optional = true, features = [
+    "async-rt-multi-thread",
+    "async-tokio",
+] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 hyperchad_renderer_android = { workspace = true }
@@ -32,8 +37,19 @@ hyperchad_renderer_android = { workspace = true }
 hyperchad_renderer_ios = { workspace = true }
 
 [features]
+# On Android, draw the app with the egui renderer in a `GameActivity` (the
+# `example-egui` Gradle module) instead of exporting it to the native-view
+# toolkits.
+egui = [
+    "dep:switchy",
+    "hyperchad/app",
+    "hyperchad/renderer-egui",
+    "hyperchad/renderer-egui-android",
+]
+
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
     "hyperchad_renderer_android/fail-on-warnings",
     "hyperchad_renderer_ios/fail-on-warnings",
+    "switchy?/fail-on-warnings",
 ]

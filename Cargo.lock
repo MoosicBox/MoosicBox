@@ -742,6 +742,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -8545,6 +8546,7 @@ dependencies = [
  "hyperchad",
  "hyperchad_renderer_android",
  "hyperchad_renderer_ios",
+ "switchy",
 ]
 
 [[package]]
@@ -8624,6 +8626,7 @@ dependencies = [
  "hyperchad_router",
  "hyperchad_transformer",
  "image",
+ "jni 0.22.4",
  "log 0.4.34",
  "profiling",
  "raw-window-handle",
@@ -8633,6 +8636,7 @@ dependencies = [
  "switchy_async",
  "switchy_http",
  "test-log",
+ "winit",
 ]
 
 [[package]]

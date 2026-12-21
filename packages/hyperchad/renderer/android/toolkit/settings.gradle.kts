@@ -19,5 +19,9 @@ rootProject.name = "hyperchad-android"
 include(":views")
 // The Jetpack Compose toolkit for HyperChad apps.
 include(":compose")
-// A HyperChad app shown with the Views toolkit (Rust crate: hyperchad_mobile_example).
+// The activity for HyperChad apps drawn by the egui renderer.
+include(":egui")
+// A HyperChad app shown with the Views or Compose toolkit (Rust crate: hyperchad_mobile_example).
 include(":example")
+// The same app drawn by the egui renderer (`hyperchad_mobile_example --features egui`).
+include(":example-egui")

@@ -14,7 +14,7 @@ use hyperchad::{
     template::{Containers, container},
 };
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(feature = "egui")))]
 hyperchad_renderer_android::export_app!(|_: &hyperchad_renderer_android::AppEnvironment| {
     hyperchad_renderer_android::AppConfig {
         routes: hyperchad_renderer_android::AppRoutes::Bundled(router()),
@@ -24,6 +24,41 @@ hyperchad_renderer_android::export_app!(|_: &hyperchad_renderer_android::AppEnvi
         responsive_triggers: std::collections::BTreeMap::new(),
     }
 });
+
+/// With the `egui` feature on Android: the same pages drawn by the egui
+/// renderer, which paints everything itself, in a `GameActivity`.
+///
+/// # Panics
+///
+/// * If the app cannot be built or fails while it runs
+#[cfg(all(target_os = "android", feature = "egui"))]
+// `android-activity` calls it as a Rust function, by this name.
+#[allow(clippy::no_mangle_with_rust_abi)]
+#[unsafe(no_mangle)]
+fn android_main(app: hyperchad::renderer_egui::android::AndroidApp) {
+    // The egui build draws with egui; the Android host only sends its logs to
+    // logcat.
+    hyperchad_renderer_android::logger::init();
+    hyperchad::renderer_egui::android::set_app(app);
+    // Its own threads run the app's tasks: egui's event loop holds this one.
+    let runtime = switchy::unsync::runtime::Builder::new()
+        .flavor(switchy::unsync::RuntimeFlavor::MultiThread)
+        .worker_threads(2)
+        .build()
+        .expect("the async runtime");
+    hyperchad::app::AppBuilder::new()
+        .with_router(router())
+        .with_runtime_handle(runtime.handle())
+        .with_initial_route("/")
+        .with_title("HyperChad".to_owned())
+        // The activity's window decides the real size.
+        .with_width(400.0)
+        .with_height(800.0)
+        .build_default_egui()
+        .expect("the egui app")
+        .handle_serve()
+        .expect("the egui app runs");
+}
 
 #[cfg(target_os = "ios")]
 hyperchad_renderer_ios::export_app!(|_: &hyperchad_renderer_ios::AppEnvironment| {
@@ -73,7 +108,11 @@ fn home() -> View {
         &container! {
             (card(
                 "Native views",
-                &format!("Every box, line of text and control here is a real {PLATFORM} view, laid out in Rust."),
+                &if cfg!(feature = "egui") {
+                    "Every box, line of text and control here is drawn by egui, laid out in Rust.".to_owned()
+                } else {
+                    format!("Every box, line of text and control here is a real {PLATFORM} view, laid out in Rust.")
+                },
             ))
             (card(
                 "One app, any toolkit",

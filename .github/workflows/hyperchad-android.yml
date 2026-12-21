@@ -91,14 +91,16 @@ jobs:
                   java-version: "17"
 
             # The Kotlin protocol decoder reads the fixture the Rust codec
-            # writes, so the two halves can't drift; the example app's build
-            # compiles its Rust library with the NDK for both ABIs.
-            - name: Views toolkit tests and example APK
+            # writes, so the two halves can't drift; the example apps' builds
+            # compile their Rust libraries with the NDK for both ABIs.
+            - name: Views toolkit tests and example APKs
               working-directory: packages/hyperchad/renderer/android/toolkit
-              run: ./gradlew --no-daemon :views:testDebugUnitTest :example:assembleDebug -Phyperchad.abis=arm64-v8a,x86_64
+              run: ./gradlew --no-daemon :views:testDebugUnitTest :example:assembleDebug :example-egui:assembleDebug -Phyperchad.abis=arm64-v8a,x86_64
 
             - uses: actions/upload-artifact@v4
               with:
                   name: hyperchad-android-example
-                  path: packages/hyperchad/renderer/android/toolkit/example/build/outputs/apk/debug/*.apk
+                  path: |
+                      packages/hyperchad/renderer/android/toolkit/example/build/outputs/apk/debug/*.apk
+                      packages/hyperchad/renderer/android/toolkit/example-egui/build/outputs/apk/debug/*.apk
                   retention-days: 7

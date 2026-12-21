@@ -699,6 +699,16 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 })
                 .collect::<Vec<_>>()
         });
+        // Android's back gesture, from the activity.
+        #[cfg(all(feature = "android", target_os = "android"))]
+        let steps = {
+            let mut steps = steps;
+            steps.extend(std::iter::repeat_n(
+                -1,
+                crate::android::take_back_requests(),
+            ));
+            steps
+        };
         for step in steps {
             let Some((index, url)) = self.history.step(step) else {
                 continue;
@@ -726,6 +736,8 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 Err(error) => self.app.diagnostics.push(error.to_string()),
             }
         }
+        #[cfg(all(feature = "android", target_os = "android"))]
+        crate::android::set_can_go_back(self.history.step(-1).is_some());
     }
 
     fn navigate(&mut self, ctx: &egui::Context, source: crate::document::ElementStamp, url: &str) {

@@ -1,6 +1,7 @@
 # HyperChad Mobile Example
 
-A HyperChad app shown with native Android and iOS views: styled text and boxes,
+A HyperChad app shown with native Android and iOS views (or drawn with egui on
+Android): styled text and boxes,
 links between pages, a natively scrolling list and a form with native controls.
 
 The app's routes run in process (a bundled app). Built for Android, the library
@@ -18,6 +19,15 @@ adb shell am start -n com.hyperchad.example/.MainActivity
 ```
 
 Add `-Phyperchad.abis=arm64-v8a` for a phone (or an Apple Silicon emulator).
+Launch with `--es toolkit compose` for the Jetpack Compose toolkit.
+
+The `egui` feature builds the same app drawn with the egui renderer instead of
+native views, in the egui toolkit's activity:
+
+```sh
+./gradlew :example-egui:installDebug
+adb shell am start -n com.hyperchad.example.egui/com.hyperchad.egui.HyperChadEguiActivity
+```
 
 ## iOS
 

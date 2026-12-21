@@ -719,14 +719,23 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> hyperchad_renderer::RenderRunn
             }
         }
         let renderer = &self.renderer;
+        #[allow(unused_mut)]
+        let mut options = eframe::NativeOptions {
+            viewport,
+            renderer: native_renderer(),
+            ..Default::default()
+        };
+        // On Android the window is the activity the app's `android_main` got.
+        #[cfg(all(feature = "android", target_os = "android"))]
+        {
+            options.android_app = crate::android::app();
+        }
         eframe::run_native(
             config.title.as_deref().unwrap_or("HyperChad"),
-            eframe::NativeOptions {
-                viewport,
-                renderer: native_renderer(),
-                ..Default::default()
-            },
+            options,
             Box::new(move |cc| {
+                #[cfg(all(feature = "android", target_os = "android"))]
+                crate::android::follow_keyboard(&cc.egui_ctx);
                 #[cfg(feature = "feedback")]
                 log_native_platform(cc);
                 #[cfg(all(feature = "feedback", feature = "wgpu"))]

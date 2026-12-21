@@ -1,5 +1,7 @@
 //! Native chooser and bounded file reads, never executed on the paint thread.
 
+// Android has no chooser: reading picked files is desktop-only.
+#[cfg_attr(target_os = "android", allow(unused_imports))]
 use std::{
     future::Future,
     io::Read,
@@ -191,6 +193,19 @@ fn settle(forms: &mut FormsAdapter, request: FileRequest) {
     let _ = forms.complete_file(request, None);
 }
 
+/// Android has no file dialog `rfd` drives: a pick settles as cancelled, keeping
+/// the field's selection.
+#[cfg(target_os = "android")]
+#[allow(clippy::unnecessary_wraps)]
+fn native_pick(
+    _request: FileRequest,
+    _limits: FileLimits,
+) -> Result<Option<Vec<FormFile>>, FileServiceError> {
+    log::warn!("hyperchad egui: file inputs have no picker on Android");
+    Ok(None)
+}
+
+#[cfg(not(target_os = "android"))]
 fn native_pick(
     request: FileRequest,
     limits: FileLimits,
@@ -232,6 +247,7 @@ fn validate_files(
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 fn read_paths(paths: &[PathBuf], limits: FileLimits) -> Result<Vec<FormFile>, FileServiceError> {
     if paths.len() > limits.files {
         return Err(FileServiceError::SelectionTooLarge);
@@ -277,7 +293,9 @@ fn read_paths(paths: &[PathBuf], limits: FileLimits) -> Result<Vec<FormFile>, Fi
 
 // A tiny std-only executor for the dedicated chooser thread. Wake notifications
 // unpark the worker; neither future polling nor file reads touch the paint thread.
+#[cfg(not(target_os = "android"))]
 struct ThreadWake(std::thread::Thread);
+#[cfg(not(target_os = "android"))]
 impl Wake for ThreadWake {
     fn wake(self: Arc<Self>) {
         self.0.unpark();
@@ -287,6 +305,7 @@ impl Wake for ThreadWake {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn wait<F: Future>(future: F) -> F::Output {
     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
     let mut context = Context::from_waker(&waker);
