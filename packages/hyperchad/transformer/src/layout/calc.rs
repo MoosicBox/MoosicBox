@@ -3633,9 +3633,12 @@ mod pass_positioning {
                                 last_row = row;
                             }
 
+                            // Items take their margin box on the line, as
+                            // they are placed below, padding and borders
+                            // included.
                             row_width += grid_cell_size.unwrap_or_else(|| {
                                 child
-                                    .calculated_width
+                                    .bounding_calculated_width()
                                     .expect("Child missing calculated_width")
                             });
                             col_count += 1;
@@ -16974,6 +16977,34 @@ mod test {
                         ],
                         ..container.clone()
                     },
+                );
+            }
+
+            /// The last item of a wrapping `space-between` row ends at the row's
+            /// right edge: its padding and border are part of the space it takes.
+            #[test_log::test]
+            fn space_between_wrap_row_keeps_padded_items_inside() {
+                let mut container: Container = html! {
+                    div sx-dir=(LayoutDirection::Row) sx-overflow-x=(LayoutOverflow::Wrap { grid: false })
+                        sx-justify-content=(JustifyContent::SpaceBetween) sx-align-items=(AlignItems::Center) sx-gap=(8) {
+                        span { "Dashboard" }
+                        span sx-padding-x=(10) sx-padding-y=(2) { "Open for players" }
+                    }
+                }
+                .into_string().try_into()
+                .unwrap();
+
+                container.calculated_width = Some(400.0);
+                container.calculated_height = Some(100.0);
+
+                CALCULATOR.calc(&mut container);
+                let row = &container.children[0];
+                let pill = &row.children[1];
+                let right = pill.calculated_x.unwrap() + pill.bounding_calculated_width().unwrap();
+                assert!(
+                    (right - row.calculated_width.unwrap()).abs() < 0.01,
+                    "pill ends at {right}, row is {:?} wide\n{row}",
+                    row.calculated_width
                 );
             }
 
