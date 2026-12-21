@@ -1,9 +1,9 @@
 [package]
-description = "A HyperChad app shown with Android views"
+description = "A HyperChad app shown with native Android and iOS views"
 edition     = { workspace = true }
-keywords    = ["android", "example", "hyperchad", "mobile"]
+keywords    = ["android", "example", "hyperchad", "ios", "mobile"]
 license     = { workspace = true }
-name        = "hyperchad_android_example"
+name        = "hyperchad_mobile_example"
 publish     = false
 repository  = { workspace = true }
 version     = { workspace = true }
@@ -12,7 +12,8 @@ version     = { workspace = true }
 tests = false
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# A shared library for Android, a static library for iOS.
+crate-type = ["cdylib", "rlib", "staticlib"]
 
 [dependencies]
 hyperchad = { workspace = true, features = [
@@ -23,10 +24,16 @@ hyperchad = { workspace = true, features = [
     "template",
     "transformer",
 ] }
+
+[target.'cfg(target_os = "android")'.dependencies]
 hyperchad_renderer_android = { workspace = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+hyperchad_renderer_ios = { workspace = true }
 
 [features]
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
     "hyperchad_renderer_android/fail-on-warnings",
+    "hyperchad_renderer_ios/fail-on-warnings",
 ]

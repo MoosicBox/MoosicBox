@@ -8399,14 +8399,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyperchad_android_example"
-version = "0.6.0"
-dependencies = [
- "hyperchad",
- "hyperchad_renderer_android",
-]
-
-[[package]]
 name = "hyperchad_app"
 version = "0.6.0"
 dependencies = [
@@ -8544,6 +8536,15 @@ dependencies = [
  "hyperchad_markdown",
  "log 0.4.34",
  "switchy",
+]
+
+[[package]]
+name = "hyperchad_mobile_example"
+version = "0.6.0"
+dependencies = [
+ "hyperchad",
+ "hyperchad_renderer_android",
+ "hyperchad_renderer_ios",
 ]
 
 [[package]]
@@ -8777,6 +8778,16 @@ dependencies = [
  "moosicbox_env_utils",
  "switchy_env",
  "switchy_web_server",
+]
+
+[[package]]
+name = "hyperchad_renderer_ios"
+version = "0.1.0"
+dependencies = [
+ "hyperchad_renderer_native",
+ "hyperchad_router",
+ "hyperchad_transformer",
+ "log 0.4.34",
 ]
 
 [[package]]

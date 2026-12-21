@@ -9,7 +9,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        System.loadLibrary("hyperchad_android_example")
+        System.loadLibrary("hyperchad_mobile_example")
         view = HyperChadView(this)
         view.onTitle = { title = it ?: "HyperChad" }
         setContentView(view)

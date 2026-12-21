@@ -1,7 +1,8 @@
-//! A `HyperChad` app shown with Android views.
+//! A `HyperChad` app shown with native views on Android and iOS.
 //!
-//! The library exports the app to the Android Views toolkit with
-//! [`hyperchad_renderer_android::export_app!`]; [`router`] holds its pages.
+//! [`router`] holds its pages. Built for Android, the library exports the app to
+//! the Android toolkits (`hyperchad_renderer_android::export_app!`); built for
+//! iOS, to the iOS toolkits (`hyperchad_renderer_ios::export_app!`).
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -13,9 +14,21 @@ use hyperchad::{
     template::{Containers, container},
 };
 
+#[cfg(target_os = "android")]
 hyperchad_renderer_android::export_app!(|_: &hyperchad_renderer_android::AppEnvironment| {
     hyperchad_renderer_android::AppConfig {
         routes: hyperchad_renderer_android::AppRoutes::Bundled(router()),
+        initial_route: "/".to_owned(),
+        background: None,
+        live: None,
+        responsive_triggers: std::collections::BTreeMap::new(),
+    }
+});
+
+#[cfg(target_os = "ios")]
+hyperchad_renderer_ios::export_app!(|_: &hyperchad_renderer_ios::AppEnvironment| {
+    hyperchad_renderer_ios::AppConfig {
+        routes: hyperchad_renderer_ios::AppRoutes::Bundled(router()),
         initial_route: "/".to_owned(),
         background: None,
         live: None,
@@ -47,13 +60,20 @@ fn card(title: &str, text: &str) -> Containers {
     }
 }
 
+/// The platform the app runs on, as its pages name it.
+const PLATFORM: &str = if cfg!(target_os = "ios") {
+    "iOS"
+} else {
+    "Android"
+};
+
 fn home() -> View {
     page(
-        "HyperChad on Android",
+        &format!("HyperChad on {PLATFORM}"),
         &container! {
             (card(
                 "Native views",
-                "Every box, line of text and control here is a real Android view, laid out in Rust.",
+                &format!("Every box, line of text and control here is a real {PLATFORM} view, laid out in Rust."),
             ))
             (card(
                 "One app, any toolkit",

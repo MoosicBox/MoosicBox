@@ -17,5 +17,5 @@ rootProject.name = "hyperchad-android"
 
 // The Android Views toolkit for HyperChad apps.
 include(":views")
-// A HyperChad app shown with the Views toolkit (Rust crate: hyperchad_android_example).
+// A HyperChad app shown with the Views toolkit (Rust crate: hyperchad_mobile_example).
 include(":example")

@@ -12,7 +12,8 @@ toolkit is chosen by the app, not by this crate:
 - **Views** (`toolkit/views`): one Android view per node, native `EditText`,
   `CheckBox`, `Spinner` and `ScrollView`s, text drawn with the same `StaticLayout`
   Rust measured with. The first toolkit, built for speed.
-- Compose, Flutter and egui toolkits speak the same protocol.
+- Other toolkits (Compose, Flutter, egui) can speak the same protocol; the iOS
+  host (`hyperchad_renderer_ios`) runs the same session with UIKit.
 
 ## How it fits together
 
@@ -52,7 +53,7 @@ version.
 
 The toolkit and an example app live in `toolkit/` (a Gradle project). Build them
 in `nix develop .#android`; the example's Gradle build compiles its Rust library
-for each ABI with the NDK. See `packages/hyperchad/examples/android`.
+for each ABI with the NDK. See `packages/hyperchad/examples/mobile`.
 
 ## Installation
 

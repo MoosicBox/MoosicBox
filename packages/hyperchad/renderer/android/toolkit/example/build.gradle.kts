@@ -44,7 +44,7 @@ val repoRoot = rootDir.resolve("../../../../..").canonicalFile
 val rustTarget = repoRoot.resolve("target")
 
 val buildRust by tasks.registering {
-    description = "Builds libhyperchad_android_example.so for the selected ABIs"
+    description = "Builds libhyperchad_mobile_example.so for the selected ABIs"
     inputs.property("abis", abis)
     inputs.property("profile", rustProfile)
     outputs.dir(layout.buildDirectory.dir("rustJniLibs"))
@@ -59,7 +59,7 @@ val buildRust by tasks.registering {
             val triple = abiTargets[abi] ?: error("unsupported ABI $abi")
             val env = triple.uppercase().replace('-', '_')
             val clang = "$bin/${triple}26-clang"
-            val command = mutableListOf("cargo", "build", "-p", "hyperchad_android_example", "--target", triple)
+            val command = mutableListOf("cargo", "build", "-p", "hyperchad_mobile_example", "--target", triple)
             if (rustProfile == "release") command += "--release"
             providers.exec {
                 workingDir = repoRoot
@@ -70,7 +70,7 @@ val buildRust by tasks.registering {
                 environment("CARGO_TARGET_DIR", rustTarget.path)
             }.result.get().assertNormalExitValue()
             copy {
-                from(rustTarget.resolve("$triple/$rustProfile/libhyperchad_android_example.so"))
+                from(rustTarget.resolve("$triple/$rustProfile/libhyperchad_mobile_example.so"))
                 into(layout.buildDirectory.dir("rustJniLibs/$abi"))
             }
         }

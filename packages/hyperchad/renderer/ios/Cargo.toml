@@ -1,0 +1,41 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui"]
+description = "HyperChad iOS host: the native runtime behind iOS toolkits"
+edition     = { workspace = true }
+keywords    = ["gui", "ios", "mobile", "native", "renderer"]
+license     = { workspace = true }
+name        = "hyperchad_renderer_ios"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+[package.metadata.cargo-machete]
+# Feature selection only: `remote` enables `hyperchad_router/remote`.
+ignored = ["hyperchad_router"]
+
+[dependencies]
+hyperchad_renderer_native = { workspace = true, features = ["app"] }
+hyperchad_router          = { workspace = true }
+hyperchad_transformer     = { workspace = true, features = ["layout"] }
+
+log = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "hyperchad_renderer_native/fail-on-warnings",
+    "hyperchad_router/fail-on-warnings",
+    "hyperchad_transformer/fail-on-warnings",
+]
+
+# Apps whose routes a server answers (`AppRoutes::Remote`). HTTPS is verified
+# with the system's trust store, which needs no setup on iOS.
+remote = ["hyperchad_router/remote"]

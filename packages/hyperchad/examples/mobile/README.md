@@ -1,20 +1,31 @@
-# HyperChad Android Example
+# HyperChad Mobile Example
 
-A HyperChad app shown with Android views: styled text and boxes, links between
-pages, a natively scrolling list and a form with every native control.
+A HyperChad app shown with native Android and iOS views: styled text and boxes,
+links between pages, a natively scrolling list and a form with native controls.
 
-The app's routes run in process (a bundled app); the Views toolkit in
-`packages/hyperchad/renderer/android/toolkit` mirrors the laid-out document with
-real Android views.
+The app's routes run in process (a bundled app). Built for Android, the library
+exports the app to the Android toolkits; built for iOS, to the iOS toolkits. The
+pages are the same.
 
-## Running it
+## Android
 
 From the repository root, in `nix develop .#android-emulator`:
 
 ```sh
 cd packages/hyperchad/renderer/android/toolkit
-./gradlew :example:installDebug   # builds the Rust library for x86_64 too
+./gradlew :example:installDebug   # builds the Rust library for the emulator
 adb shell am start -n com.hyperchad.example/.MainActivity
 ```
 
-Add `-Phyperchad.abis=arm64-v8a` for a phone.
+Add `-Phyperchad.abis=arm64-v8a` for a phone (or an Apple Silicon emulator).
+
+## iOS
+
+From the repository root, in `nix develop .#ios`:
+
+```sh
+packages/hyperchad/renderer/ios/toolkit/Example/build.sh --run
+```
+
+This builds the static library for the simulator, the UIKit toolkit and a small
+app around it, then installs and launches it on a booted simulator.
