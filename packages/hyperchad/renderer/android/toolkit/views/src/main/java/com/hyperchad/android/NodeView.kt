@@ -390,17 +390,20 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         val w = width.toFloat()
         val h = height.toFloat()
         val rounded = style.radii.any { it > 0f }
+        // A rounded box clips its background and borders to its outer shape, so
+        // borders of any widths and colors follow the corners.
+        if (rounded) {
+            roundedPath(w, h, style.radii)
+            canvas.save()
+            canvas.clipPath(path)
+        }
         style.background?.let {
             fill.style = Paint.Style.FILL
             fill.color = it.argb
-            if (rounded) {
-                roundedPath(w, h, style.radii)
-                canvas.drawPath(path, fill)
-            } else {
-                canvas.drawRect(0f, 0f, w, h, fill)
-            }
+            canvas.drawRect(0f, 0f, w, h, fill)
         }
-        drawBorders(canvas, style, w, h, rounded)
+        drawBorders(canvas, style, w, h)
+        if (rounded) canvas.restore()
         when (val content = data.content) {
             is Content.TextRun -> drawText(canvas, content.text)
             is Content.Image -> drawImage(canvas, content.fit)
@@ -408,23 +411,10 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         }
     }
 
-    private fun drawBorders(canvas: Canvas, style: Style, w: Float, h: Float, rounded: Boolean) {
+    private fun drawBorders(canvas: Canvas, style: Style, w: Float, h: Float) {
         val d = HyperChadText.density
         val sides = style.borders
         if (sides.all { it.width <= 0f }) return
-        val uniform = sides.all { it == sides[0] }
-        if (rounded && uniform) {
-            val stroke = sides[0].width * d
-            fill.style = Paint.Style.STROKE
-            fill.strokeWidth = stroke
-            fill.color = sides[0].color.argb
-            roundedPath(w, h, style.radii)
-            canvas.save()
-            canvas.clipPath(path)
-            canvas.drawPath(path, fill.apply { strokeWidth = stroke * 2 })
-            canvas.restore()
-            return
-        }
         fill.style = Paint.Style.FILL
         val (top, right, bottom, left) = sides.map { it.width * d }
         if (top > 0) { fill.color = sides[0].color.argb; canvas.drawRect(0f, 0f, w, top, fill) }
