@@ -200,6 +200,13 @@ impl<C: Calc> NativeHost<C> {
         &self.current_url
     }
 
+    /// Whether [`Input::Back`] has a page to return to. On the first page the
+    /// platform's own back applies instead (on Android, leaving the app).
+    #[must_use]
+    pub const fn can_go_back(&self) -> bool {
+        self.history_index > 0
+    }
+
     /// The shared-state channels the page follows: every element's
     /// `data-shared-state-channel`, as the web runtime collects them.
     #[must_use]
@@ -1214,9 +1221,11 @@ mod tests {
         assert_eq!(harness.texts(), ["next page"]);
         assert_eq!(harness.host.current_url(), "/next");
 
+        assert!(harness.host.can_go_back());
         harness.host.input(Input::Back);
         harness.settle();
         assert_eq!(harness.texts(), ["go"]);
+        assert!(!harness.host.can_go_back());
     }
 
     #[test]

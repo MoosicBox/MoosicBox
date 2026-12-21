@@ -1,6 +1,8 @@
 package com.hyperchad.android
 
+import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -13,6 +15,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import android.view.WindowInsets
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import kotlin.math.max
 
 /**
@@ -45,6 +49,13 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
 
     /** Called for a custom action the app's host handles. */
     var onAction: ((String) -> Unit)? = null
+
+    /** Whether the app has a page to go back to. */
+    var canGoBack = false
+        private set
+
+    /** Called when [canGoBack] changes. */
+    var onCanGoBackChanged: ((Boolean) -> Unit)? = null
 
     init {
         HyperChadText.density = resources.displayMetrics.density
@@ -92,8 +103,44 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
         HyperChadNative.destroy(session)
     }
 
-    /** The platform's back action. */
-    fun back() = send(Input.Back)
+    /**
+     * The platform's back action: goes back a page and returns true, or returns
+     * false on the first page, where the platform's own back (leaving the app)
+     * applies.
+     */
+    fun back(): Boolean {
+        if (!canGoBack) return false
+        send(Input.Back)
+        return true
+    }
+
+    /**
+     * Takes [activity]'s back gesture only while the app has a page to go back
+     * to, so on the first page Android's own back, with its predictive
+     * animation, leaves the app. Call from `onCreate`; before Android 13, call
+     * [back] from `onBackPressed` and fall back to the default when it returns
+     * false.
+     */
+    fun handleBack(activity: Activity) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val callback = OnBackInvokedCallback { back() }
+        var registered = false
+        val update = { can: Boolean ->
+            if (can && !registered) {
+                activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback,
+                )
+                registered = true
+            } else if (!can && registered) {
+                activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+                registered = false
+            }
+        }
+        val previous = onCanGoBackChanged
+        onCanGoBackChanged = { previous?.invoke(it); update(it) }
+        update(canGoBack)
+    }
 
     /** Queues [input]; the session wakes the frame thread to apply it. */
     override fun send(input: Input) {
@@ -168,6 +215,13 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
                     )
                 }.onFailure { Log.w(TAG, "cannot open ${effect.removePrefix("open:")}: $it") }
                 effect.startsWith("action:") -> onAction?.invoke(effect.removePrefix("action:"))
+                effect.startsWith("back:") -> {
+                    val can = effect == "back:1"
+                    if (can != canGoBack) {
+                        canGoBack = can
+                        onCanGoBackChanged?.invoke(can)
+                    }
+                }
             }
         }
     }

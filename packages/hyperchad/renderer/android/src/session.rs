@@ -106,6 +106,8 @@ pub struct Session {
     /// Where routes are answered, for the breakpoints it learns.
     origin: Arc<dyn Origin>,
     triggers: std::collections::BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>,
+    /// Whether the toolkit was last told the app can go back.
+    can_go_back: Option<bool>,
     // Runs the route worker, the first navigation and pushed pages.
     _runtime: switchy_async::runtime::Runtime,
 }
@@ -204,6 +206,7 @@ impl Session {
             followed: std::collections::BTreeSet::new(),
             origin: routes,
             triggers: app.responsive_triggers,
+            can_go_back: None,
             _runtime: runtime,
         })
     }
@@ -279,16 +282,24 @@ impl Session {
     }
 
     /// What the toolkit should do outside the app, as `open:<url>` (a web link
-    /// for the browser) and `action:<name>` (a custom action) strings.
+    /// for the browser), `action:<name>` (a custom action) and `back:<0|1>`
+    /// (whether the app now has a page to go back to) strings.
     pub fn take_effects(&mut self) -> Vec<String> {
-        self.host
+        let mut effects: Vec<String> = self
+            .host
             .take_effects()
             .into_iter()
             .map(|effect| match effect {
                 HostEffect::OpenExternal(url) => format!("open:{url}"),
                 HostEffect::Custom(name, _) => format!("action:{name}"),
             })
-            .collect()
+            .collect();
+        let can_go_back = self.host.can_go_back();
+        if self.can_go_back != Some(can_go_back) {
+            self.can_go_back = Some(can_go_back);
+            effects.push(format!("back:{}", u8::from(can_go_back)));
+        }
+        effects
     }
 }
 

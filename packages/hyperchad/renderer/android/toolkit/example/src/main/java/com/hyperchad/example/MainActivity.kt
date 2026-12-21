@@ -2,7 +2,6 @@ package com.hyperchad.example
 
 import android.app.Activity
 import android.os.Bundle
-import android.window.OnBackInvokedDispatcher
 import com.hyperchad.android.HyperChadView
 
 class MainActivity : Activity() {
@@ -15,16 +14,13 @@ class MainActivity : Activity() {
         view.onTitle = { title = it ?: "HyperChad" }
         setContentView(view)
         view.start()
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
-                view.back()
-            }
-        }
+        // Back goes back a page; on the first page it leaves the app.
+        view.handleBack(this)
     }
 
     @Deprecated("Superseded by the back invoked callback on Android 13+")
     override fun onBackPressed() {
-        view.back()
+        if (!view.back()) super.onBackPressed()
     }
 
     override fun onDestroy() {
