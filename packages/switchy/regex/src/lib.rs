@@ -36,6 +36,7 @@ mod ast;
 mod backtrack;
 mod class;
 mod dfa;
+pub mod ecma;
 mod error;
 mod hir;
 mod literal;
