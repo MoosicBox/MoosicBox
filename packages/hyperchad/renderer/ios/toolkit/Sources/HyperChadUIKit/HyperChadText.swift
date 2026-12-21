@@ -121,6 +121,62 @@ public enum HyperChadText {
         return lines
     }
 
+    /// A rectangle with each corner rounded by its radius (top-left, top-right,
+    /// bottom-right, bottom-left), as boxes clip and draw.
+    public static func roundedPath(_ rect: CGRect, _ radii: [Float]) -> UIBezierPath {
+        let r = radii.map { min(CGFloat($0), rect.width / 2, rect.height / 2) }
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: rect.minX + r[0], y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - r[1], y: rect.minY))
+        path.addArc(withCenter: CGPoint(x: rect.maxX - r[1], y: rect.minY + r[1]), radius: r[1], startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r[2]))
+        path.addArc(withCenter: CGPoint(x: rect.maxX - r[2], y: rect.maxY - r[2]), radius: r[2], startAngle: 0, endAngle: .pi / 2, clockwise: true)
+        path.addLine(to: CGPoint(x: rect.minX + r[3], y: rect.maxY))
+        path.addArc(withCenter: CGPoint(x: rect.minX + r[3], y: rect.maxY - r[3]), radius: r[3], startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r[0]))
+        path.addArc(withCenter: CGPoint(x: rect.minX + r[0], y: rect.minY + r[0]), radius: r[0], startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: true)
+        path.close()
+        return path
+    }
+
+    /// The lines a text node draws in a box `width` points wide: the lines Rust
+    /// measured, truncated with an ellipsis when the node asks.
+    public static func nodeLines(_ text: Text, width: CGFloat) -> [Line] {
+        // Rust measured these lines at this width; a hair of slack keeps a line
+        // that exactly fits from breaking on rounding.
+        let wrapWidth: CGFloat = text.wrap == .wrap ? width + 0.5 : .infinity
+        var laidOut = lines(text.content, attributes: attributes(text), width: wrapWidth, preserve: true)
+        if text.wrap == .ellipsis, let first = laidOut.first, first.width > width {
+            let ellipsis = CTLineCreateWithAttributedString(
+                NSAttributedString(string: "…", attributes: attributes(text))
+            )
+            if let truncated = CTLineCreateTruncatedLine(first.line, Double(width), .end, ellipsis) {
+                laidOut = [Line(line: truncated, width: width, ascent: first.ascent, height: first.height)]
+            }
+        }
+        return laidOut
+    }
+
+    /// Draws a text node's `lines` in `bounds` of a top-down `context`.
+    public static func draw(_ lines: [Line], _ text: Text, in bounds: CGRect, context: CGContext) {
+        context.saveGState()
+        if text.wrap != .wrap { context.clip(to: bounds) }
+        // Core Text draws upward; UIKit's context points down.
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        var top: CGFloat = 0
+        for line in lines {
+            let x: CGFloat = switch text.align {
+            case .center: (bounds.width - line.width) / 2
+            case .end: bounds.width - line.width
+            default: 0
+            }
+            context.textPosition = CGPoint(x: x, y: top + line.ascent)
+            CTLineDraw(line.line, context)
+            top += line.height
+        }
+        context.restoreGState()
+    }
+
     static func attributes(_ text: Text) -> [NSAttributedString.Key: Any] {
         let font = font(
             families: text.families.joined(separator: ","),

@@ -15,15 +15,11 @@ import HyperChadProtocol
 /// `hyperchad_renderer_ios::export_app!`), add this view to a view controller and
 /// call ``start()``; call ``stop()`` when it goes away.
 ///
-/// Frames are produced (routing, layout, diffing) and decoded on a frame queue;
-/// the main thread only applies them to the views, so input stays responsive
-/// while a large page lays out.
+/// The app runs in a ``HyperChadSession``; this view applies its frames to one
+/// `UIView` per node.
 public final class HyperChadView: UIView, NodeHost {
-    private let lock = NSLock()
-    private var session: OpaquePointer?
-    private let frames = DispatchQueue(label: "HyperChad frames", qos: .userInteractive)
-    private var wakeSource: DispatchSourceRead?
-    private var deadline: DispatchWorkItem?
+    /// The running app.
+    public let session = HyperChadSession()
     private var nodes: [UInt64: NodeView] = [:]
     private var revision: UInt64 = 0
     private var gesture: UInt64 = 0
@@ -40,13 +36,19 @@ public final class HyperChadView: UIView, NodeHost {
     public var onTitle: ((String?) -> Void)?
 
     /// Called for a custom action the app's host handles.
-    public var onAction: ((String) -> Void)?
+    public var onAction: ((String) -> Void)? {
+        get { session.onAction }
+        set { session.onAction = newValue }
+    }
 
     /// Whether the app has a page to go back to.
-    public private(set) var canGoBack = false
+    public var canGoBack: Bool { session.canGoBack }
 
     /// Called when ``canGoBack`` changes.
-    public var onCanGoBackChanged: ((Bool) -> Void)?
+    public var onCanGoBackChanged: ((Bool) -> Void)? {
+        get { session.onCanGoBackChanged }
+        set { session.onCanGoBackChanged = newValue }
+    }
 
     /// Whether a swipe from the leading edge goes back a page, as in a
     /// navigation controller.
@@ -62,6 +64,7 @@ public final class HyperChadView: UIView, NodeHost {
     override public init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .systemBackground
+        session.onFrame = { [weak self] frame in self?.apply(frame) }
         root.clipsToBounds = false
         addSubview(root)
         let touches = TouchObserver { [weak self] touch, phase in self?.touch(touch.location(in: self?.root), phase, direct: touch.type == .direct) }
@@ -81,48 +84,17 @@ public final class HyperChadView: UIView, NodeHost {
         fatalError("not used")
     }
 
-    private var handle: OpaquePointer? {
-        lock.lock()
-        defer { lock.unlock() }
-        return session
-    }
-
     /// Starts the app; its static library must be linked.
     public func start() {
-        guard handle == nil else { return }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        guard let created = support.path.withCString({ hyperchad_create($0, HyperChadText.measure, nil) }) else {
-            NSLog("HyperChad: the app could not start")
-            return
-        }
-        lock.lock()
-        session = created
-        lock.unlock()
-        let source = DispatchSource.makeReadSource(fileDescriptor: hyperchad_wake_fd(created), queue: frames)
-        source.setEventHandler { [weak self] in self?.runFrame() }
-        source.resume()
-        wakeSource = source
+        guard !session.isStarted else { return }
+        session.start()
         sentSize = nil
         setNeedsLayout()
-        frames.async { [weak self] in self?.runFrame() }
     }
 
     /// Stops the app and releases its session.
     public func stop() {
-        lock.lock()
-        let stopped = session
-        session = nil
-        lock.unlock()
-        guard let stopped else { return }
-        wakeSource?.cancel()
-        wakeSource = nil
-        // A frame in progress finishes before the session goes away.
-        frames.sync {
-            deadline?.cancel()
-            deadline = nil
-        }
-        hyperchad_destroy(stopped)
+        session.stop()
     }
 
     deinit {
@@ -132,16 +104,12 @@ public final class HyperChadView: UIView, NodeHost {
     /// Goes back a page and returns true, or returns false on the first page.
     @discardableResult
     public func back() -> Bool {
-        guard canGoBack else { return false }
-        send(.back)
-        return true
+        session.back()
     }
 
     /// Queues `input`; the session wakes the frame queue to apply it.
     public func send(_ input: Input) {
-        guard let handle else { return }
-        let bytes = NativeProtocol.encodeInput(input)
-        _ = bytes.withUnsafeBufferPointer { hyperchad_input(handle, $0.baseAddress, $0.count) }
+        session.send(input)
     }
 
     func loadImage(_ source: String, into: @escaping (UIImage?) -> Void) {
@@ -156,63 +124,6 @@ public final class HyperChadView: UIView, NodeHost {
     }
 
     // MARK: Frames
-
-    /// On the frame queue: produces and decodes a frame, then hands it to the
-    /// main thread.
-    private func runFrame() {
-        guard let session = handle else { return }
-        deadline?.cancel()
-        deadline = nil
-        let now = DispatchTime.now().uptimeNanoseconds / 1_000_000
-        var out = HyperChadBytes(ptr: nil, len: 0, capacity: 0)
-        var frame: Frame?
-        let changed = hyperchad_frame(session, now, &out)
-        if changed {
-            let bytes = Array(UnsafeBufferPointer(start: out.ptr, count: out.len))
-            do {
-                frame = try NativeProtocol.decodeFrame(bytes)
-            } catch {
-                NSLog("HyperChad: bad frame: %@", "\(error)")
-                send(.resetRequested)
-            }
-        }
-        hyperchad_bytes_free(out)
-        var effectsOut = HyperChadBytes(ptr: nil, len: 0, capacity: 0)
-        hyperchad_take_effects(session, &effectsOut)
-        let effects = String(decoding: UnsafeBufferPointer(start: effectsOut.ptr, count: effectsOut.len), as: UTF8.self)
-        hyperchad_bytes_free(effectsOut)
-        let next = hyperchad_next_deadline(session)
-        if frame != nil || !effects.isEmpty {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.handle == session else { return }
-                if let frame { self.apply(frame) }
-                self.effects(effects)
-            }
-        }
-        if next >= 0 {
-            let work = DispatchWorkItem { [weak self] in self?.runFrame() }
-            deadline = work
-            let delay = max(0, next - Int64(now))
-            frames.asyncAfter(deadline: .now() + .milliseconds(Int(delay)), execute: work)
-        }
-    }
-
-    private func effects(_ effects: String) {
-        guard !effects.isEmpty else { return }
-        for effect in effects.split(separator: "\n").map(String.init) {
-            if effect.hasPrefix("open:"), let url = URL(string: String(effect.dropFirst(5))) {
-                UIApplication.shared.open(url)
-            } else if effect.hasPrefix("action:") {
-                onAction?(String(effect.dropFirst(7)))
-            } else if effect.hasPrefix("back:") {
-                let can = effect == "back:1"
-                if can != canGoBack {
-                    canGoBack = can
-                    onCanGoBackChanged?(can)
-                }
-            }
-        }
-    }
 
     private func container(_ parent: UInt64?) -> UIView {
         parent.flatMap { nodes[$0]?.children } ?? root
@@ -275,7 +186,7 @@ public final class HyperChadView: UIView, NodeHost {
             case let .setBackground(color):
                 backgroundColor = color?.uiColor ?? .systemBackground
                 // Relative luminance, roughly: no color shows the system's.
-                let dark = color.map { $0.a >= 128 && (0.2126 * Double($0.r) + 0.7152 * Double($0.g) + 0.0722 * Double($0.b)) / 255 <= 0.5 }
+                let dark = HyperChadSession.isDark(color)
                 if dark != hasDarkBackground {
                     hasDarkBackground = dark
                     onBackgroundChanged?()
@@ -297,7 +208,7 @@ public final class HyperChadView: UIView, NodeHost {
         insets.bottom = max(insets.bottom, keyboardInset)
         root.frame = bounds.inset(by: insets)
         let size = root.bounds.size
-        if handle != nil, size.width > 0, size != sentSize {
+        if session.isStarted, size.width > 0, size != sentSize {
             sentSize = size
             send(.resize(width: Float(size.width), height: Float(size.height), scale: Float(window?.screen.scale ?? UIScreen.main.scale)))
         }
@@ -402,21 +313,10 @@ public final class HyperChadView: UIView, NodeHost {
         }
     }
 
-    /// Presses the keyboard's return key in the focused field. For tests and
-    /// automation.
-    public func simulateReturn() {
-        if let field = root.firstResponderDescendant as? UITextField {
-            _ = field.delegate?.textFieldShouldReturn?(field)
-        } else {
-            (root.firstResponderDescendant as? UIKeyInput)?.insertText("\n")
-        }
-    }
-
     /// Types `text` into the focused field as the keyboard would. For tests and
     /// automation.
     public func simulateTyping(_ text: String) {
-        let field = root.firstResponderDescendant as? UIKeyInput
-        field?.insertText(text)
+        HyperChadAutomation.type(text)
     }
 }
 
