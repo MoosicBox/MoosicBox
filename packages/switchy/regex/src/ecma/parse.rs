@@ -125,12 +125,45 @@ pub enum Node {
     Group(Box<Self>, usize),
     /// A non-capturing group.
     NonCapture(Box<Self>),
+    /// A modified group `(?ims-ims:...)`: its body matches with these flags changed.
+    Modified(Box<Self>, Modifiers),
     /// A lookaround: (body, behind, negate).
     Look(Box<Self>, bool, bool),
     /// A back reference to one or more groups (named groups may be duplicated).
     BackRef(Vec<usize>),
     /// Quantifier: (body, min, max, greedy, first capture index inside, capture count inside).
     Repeat(Box<Self>, u32, Option<u32>, bool, usize, usize),
+}
+
+/// The flags a modified group `(?ims-ims:...)` adds and removes (bits [`Modifiers::I`],
+/// [`Modifiers::M`], [`Modifiers::S`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    /// Flags turned on.
+    pub add: u8,
+    /// Flags turned off.
+    pub remove: u8,
+}
+
+impl Modifiers {
+    /// `i`
+    pub const I: u8 = 1;
+    /// `m`
+    pub const M: u8 = 2;
+    /// `s`
+    pub const S: u8 = 4;
+
+    /// Applies the modifiers to a flag value.
+    #[must_use]
+    pub const fn apply(self, bit: u8, on: bool) -> bool {
+        if self.add & bit != 0 {
+            true
+        } else if self.remove & bit != 0 {
+            false
+        } else {
+            on
+        }
+    }
 }
 
 /// A parsed pattern.
@@ -164,6 +197,8 @@ struct P<'a> {
     v: bool,
     /// `v` and `i`: class operands are simply case folded (`MaybeSimpleCaseFolding`).
     fold: bool,
+    /// The `i` flag in effect (modified groups change it for their body).
+    ignore_case: bool,
     groups: usize,
     names: Vec<Option<String>>,
     has_named: bool,
@@ -491,6 +526,19 @@ impl P<'_> {
                         }
                         return Ok(Node::NonCapture(Box::new(body)));
                     }
+                    if let Some(m) = self.modifiers()? {
+                        // `v`-mode classes fold with the `i` in effect where they are.
+                        let (outer_fold, outer_i) = (self.fold, self.ignore_case);
+                        self.ignore_case = m.apply(Modifiers::I, self.ignore_case);
+                        self.fold = self.v && self.ignore_case;
+                        let body = self.disjunction();
+                        (self.fold, self.ignore_case) = (outer_fold, outer_i);
+                        let body = body?;
+                        if !self.eat(')') {
+                            return Err("unterminated group".into());
+                        }
+                        return Ok(Node::Modified(Box::new(body), m));
+                    }
                     if self.eat('<') {
                         let name = self.group_name()?;
                         self.groups += 1;
@@ -630,7 +678,18 @@ impl P<'_> {
                 strings: longest_first(strings),
             });
         }
+        let property = self.peek_is('P');
         if let Some((set, negate)) = self.class_escape()? {
+            // `\P{...}` is the complement set (CharacterComplement), which differs from a
+            // negated match under case-insensitive matching (also inside `(?i:...)`); `v` mode
+            // folds before complementing, which is the negated match.
+            if property && negate && !self.v {
+                return Ok(Node::Class {
+                    set: set.complement(0x10_FFFF),
+                    negate: false,
+                    strings: Vec::new(),
+                });
+            }
             return Ok(Node::Class {
                 set,
                 negate,
@@ -639,6 +698,51 @@ impl P<'_> {
         }
         let v = self.char_escape(false)?;
         Ok(Node::Char(v))
+    }
+
+    /// After `(?`: the modifiers of a modified group up to and including its `:`, or `None`
+    /// (nothing consumed) when this is another kind of group.
+    fn modifiers(&mut self) -> R<Option<Modifiers>> {
+        let start = self.i;
+        let mut m = Modifiers::default();
+        let mut removing = false;
+        loop {
+            let Some(c) = self.peek().and_then(char::from_u32) else {
+                self.i = start;
+                return Ok(None);
+            };
+            let bit = match c {
+                'i' => Modifiers::I,
+                'm' => Modifiers::M,
+                's' => Modifiers::S,
+                '-' if !removing => {
+                    removing = true;
+                    self.i += 1;
+                    continue;
+                }
+                ':' if self.i > start => {
+                    self.i += 1;
+                    if m.add & m.remove != 0 {
+                        return Err("a flag is both added and removed".into());
+                    }
+                    if removing && m.add == 0 && m.remove == 0 {
+                        return Err("empty modifiers".into());
+                    }
+                    return Ok(Some(m));
+                }
+                _ if self.i > start => return Err("invalid regular expression modifiers".into()),
+                _ => {
+                    self.i = start;
+                    return Ok(None);
+                }
+            };
+            let set = if removing { &mut m.remove } else { &mut m.add };
+            if *set & bit != 0 {
+                return Err("repeated regular expression modifier".into());
+            }
+            *set |= bit;
+            self.i += 1;
+        }
     }
 
     fn total_groups(&self) -> usize {
@@ -1329,6 +1433,7 @@ pub fn parse_pattern(units: &[u16], flags: Flags, data: &dyn UnicodeData) -> R<P
         u: unicode_mode,
         v: flags.sets,
         fold: flags.sets && flags.ignore_case,
+        ignore_case: flags.ignore_case,
         groups: 0,
         names: Vec::new(),
         has_named,
@@ -1390,6 +1495,7 @@ fn resolve_named(n: Node, resolved: &[Vec<usize>]) -> Node {
         Node::Alt(v) => Node::Alt(v.into_iter().map(|x| resolve_named(x, resolved)).collect()),
         Node::Group(b, i) => Node::Group(Box::new(resolve_named(*b, resolved)), i),
         Node::NonCapture(b) => Node::NonCapture(Box::new(resolve_named(*b, resolved))),
+        Node::Modified(b, m) => Node::Modified(Box::new(resolve_named(*b, resolved)), m),
         Node::Look(b, x, y) => Node::Look(Box::new(resolve_named(*b, resolved)), x, y),
         Node::Repeat(b, a, c, d, e, f) => {
             Node::Repeat(Box::new(resolve_named(*b, resolved)), a, c, d, e, f)

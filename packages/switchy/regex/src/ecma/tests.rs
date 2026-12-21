@@ -74,6 +74,30 @@ fn basics() {
 }
 
 #[test]
+fn modifiers() {
+    assert_eq!(find("(?i:a)b", "", "Ab"), Some((0, 2)));
+    assert_eq!(find("(?i:a)b", "", "AB"), None);
+    assert_eq!(find("a(?-i:b)", "i", "AB"), None);
+    assert_eq!(find("a(?-i:b)", "i", "Ab"), Some((0, 2)));
+    assert_eq!(find("(?m:^b)", "", "a\nb"), Some((2, 3)));
+    assert_eq!(find("(?s:.)", "", "\n"), Some((0, 1)));
+    assert_eq!(find("(?i:(a))\\1", "", "Aa"), None);
+    assert_eq!(find("(?i:(a)\\1)", "", "aA"), Some((0, 2)));
+    assert_eq!(find("(?i:\\b)\\u017f", "u", " \u{17f}"), Some((1, 2)));
+    assert_eq!(find("(?i:[\\q{K}])", "v", "\u{212a}"), Some((0, 1)));
+    assert_eq!(find("(?-i:[\\q{K}])", "iv", "k"), None);
+    // A Unicode-mode `\P{...}` is the complement set, then case folded.
+    assert_eq!(find("\\P{Lu}", "iu", "A"), Some((0, 1)));
+    let bad = |p: &str| Regex::validate(&utf16(p), Flags::default(), &Builtin).is_err();
+    assert!(bad("(?ii:a)"));
+    assert!(bad("(?i-i:a)"));
+    assert!(bad("(?-:a)"));
+    assert!(bad("(?I:a)"));
+    assert!(!bad("(?i-:a)"));
+    assert!(!bad("(?-ms:a)"));
+}
+
+#[test]
 fn buffer_boundaries() {
     assert_eq!(find("x\\Z", "u", "x\r\n"), Some((0, 1)));
     assert_eq!(find("x\\Z", "um", "x\ny"), None);
@@ -267,6 +291,9 @@ fn automata_match_the_specification() {
         ("(a){2}(b){0,2}", ""),
         ("(?<y>\\d+)|(?<y>[a-z]+)", ""),
         ("\\Ax|x\\z", "um"),
+        ("(?i:a|b)c(?-i:d)", "i"),
+        ("(?m:^\\w+$)|(?s:x.)", ""),
+        ("(?i:\\w\\b)+", "u"),
         ("[\\w--\\q{K}]+", "iv"),
     ];
     let texts = [

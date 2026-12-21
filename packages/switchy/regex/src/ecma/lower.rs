@@ -37,7 +37,10 @@ pub fn is_regular(node: &Node) -> bool {
     match node {
         Node::BackRef(_) | Node::Look(..) => false,
         Node::Seq(items) | Node::Alt(items) => items.iter().all(is_regular),
-        Node::Group(body, _) | Node::NonCapture(body) | Node::Repeat(body, ..) => is_regular(body),
+        Node::Group(body, _)
+        | Node::NonCapture(body)
+        | Node::Modified(body, _)
+        | Node::Repeat(body, ..) => is_regular(body),
         Node::Empty
         | Node::Char(_)
         | Node::Any
@@ -138,6 +141,11 @@ impl Lowerer<'_> {
                 sub: Box::new(self.node(body)?),
             },
             Node::NonCapture(body) => self.node(body)?,
+            Node::Modified(body, mods) => Lowerer {
+                flags: mods.flags(self.flags),
+                ..*self
+            }
+            .node(body)?,
             Node::Repeat(body, min, max, greedy, first, count) => {
                 let sub = self.node(body)?;
                 if sub.minimum_len() == Some(0) && *max != Some(*min) {

@@ -2,7 +2,7 @@
 //! patterns the automata cannot run (back references and lookaround).
 
 use super::UnicodeData;
-use super::parse::{CharSet, Node, Pattern};
+use super::parse::{CharSet, Modifiers, Node, Pattern};
 use crate::look::is_line_terminator;
 use crate::unit::Unit;
 
@@ -230,6 +230,21 @@ impl<'a, U: Unit> M<'a, U> {
                 })
             }
             Node::NonCapture(body) => self.m(body, pos, forward, k),
+            Node::Modified(body, mods) => {
+                let outer = self.f;
+                self.f.ignore_case = mods.apply(Modifiers::I, outer.ignore_case);
+                self.f.multiline = mods.apply(Modifiers::M, outer.multiline);
+                self.f.dot_all = mods.apply(Modifiers::S, outer.dot_all);
+                let r = self.m(body, pos, forward, &mut |s: &mut M<'a, U>, p2: usize| {
+                    let inner = s.f;
+                    s.f = outer;
+                    let ok = k(s, p2);
+                    s.f = inner;
+                    ok
+                });
+                self.f = outer;
+                r
+            }
             Node::Look(body, behind, negate) => {
                 let saved = self.caps.clone();
                 let matched = self.m(body, pos, !*behind, &mut |_: &mut M<'a, U>, _| true);

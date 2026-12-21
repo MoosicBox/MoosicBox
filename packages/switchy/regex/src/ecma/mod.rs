@@ -85,6 +85,18 @@ impl Flags {
 /// A property of strings: its single code points (as ranges) and its longer sequences.
 pub type StringProperty = (Vec<(u32, u32)>, Vec<Vec<u32>>);
 
+impl parse::Modifiers {
+    /// `flags` with these modifiers applied.
+    const fn flags(self, flags: Flags) -> Flags {
+        Flags {
+            ignore_case: self.apply(Self::I, flags.ignore_case),
+            multiline: self.apply(Self::M, flags.multiline),
+            dot_all: self.apply(Self::S, flags.dot_all),
+            ..flags
+        }
+    }
+}
+
 /// Unicode data a pattern needs, from the embedding engine.
 pub trait UnicodeData: Send + Sync {
     /// Whether `c` may start a group name (`ID_Start`).
@@ -464,6 +476,7 @@ fn first_chars(
             empty
         }
         Node::Group(body, _) | Node::NonCapture(body) => first_chars(body, flags, data, set)?,
+        Node::Modified(body, mods) => first_chars(body, mods.flags(flags), data, set)?,
         Node::Repeat(body, min, ..) => first_chars(body, flags, data, set)? || *min == 0,
     })
 }
