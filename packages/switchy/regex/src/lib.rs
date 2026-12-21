@@ -48,6 +48,7 @@ mod pool;
 mod program;
 mod simd;
 mod unicode;
+mod unit;
 // Generated data tables, kept as the generator writes them.
 #[rustfmt::skip]
 mod unicode_tables;

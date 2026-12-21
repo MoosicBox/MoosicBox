@@ -16,14 +16,15 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::hir::Look;
 use crate::literal::Prefilter;
-use crate::look::{self, is_word_byte};
-use crate::nfa::{Nfa, State, StateId};
+use crate::look::{self, is_word_unit};
+use crate::nfa::{Nfa, State, StateId, UnitClasses};
+use crate::unit::Unit;
 
 /// A search the DFA could not finish; the caller falls back to the NFA simulation.
 #[derive(Debug)]
 pub struct GaveUp;
 
-/// What kind of byte is on the known side of a position.
+/// What kind of code unit is on the known side of a position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 enum Side {
@@ -35,31 +36,45 @@ enum Side {
     Other,
     /// A byte of a non-ASCII character, told apart only next to Unicode word assertions.
     NonAscii,
+    /// U+2028 or U+2029 (ECMAScript line terminators).
+    LineSeparator,
+    /// U+017F or U+212A (word characters for ECMAScript's `\b` with `u` and `i`).
+    FoldWord,
+    HighSurrogate,
+    LowSurrogate,
 }
 
 impl Side {
-    const COUNT: usize = 6;
+    const COUNT: usize = 10;
 
-    const fn of(byte: Option<u8>) -> Self {
-        match byte {
+    const fn of(unit: Option<u32>) -> Self {
+        match unit {
             None => Self::Edge,
-            Some(b'\n') => Self::Lf,
-            Some(b'\r') => Self::Cr,
-            Some(b) if is_word_byte(b) => Self::Word,
+            Some(0x0A) => Self::Lf,
+            Some(0x0D) => Self::Cr,
+            Some(u) if is_word_unit(u) => Self::Word,
             Some(0x80..=0xFF) => Self::NonAscii,
+            Some(0x2028 | 0x2029) => Self::LineSeparator,
+            Some(0x017F | 0x212A) => Self::FoldWord,
+            Some(0xD800..=0xDBFF) => Self::HighSurrogate,
+            Some(0xDC00..=0xDFFF) => Self::LowSurrogate,
             Some(_) => Self::Other,
         }
     }
 
-    /// A byte of this kind, which every assertion treats like any other of the kind.
-    const fn representative(self) -> Option<u8> {
+    /// A unit of this kind, which every assertion treats like any other of the kind.
+    const fn representative(self) -> Option<u32> {
         match self {
             Self::Edge => None,
-            Self::Lf => Some(b'\n'),
-            Self::Cr => Some(b'\r'),
-            Self::Word => Some(b'a'),
-            Self::Other => Some(b' '),
+            Self::Lf => Some(0x0A),
+            Self::Cr => Some(0x0D),
+            Self::Word => Some(b'a' as u32),
+            Self::Other => Some(b' ' as u32),
             Self::NonAscii => Some(0x80),
+            Self::LineSeparator => Some(0x2028),
+            Self::FoldWord => Some(0x017F),
+            Self::HighSurrogate => Some(0xD800),
+            Self::LowSurrogate => Some(0xDC00),
         }
     }
 }
@@ -153,6 +168,9 @@ pub struct Cache {
     /// (wider rows, but the search loop skips the class lookup).
     classes: [u8; 256],
     by_byte: bool,
+    /// The column of each 16-bit unit, for an NFA that reads them.
+    units: UnitClasses,
+    wide: bool,
     /// Start states by the side before the start, unanchored then anchored.
     starts: [u32; 2 * Side::COUNT],
     memory: usize,
@@ -166,8 +184,10 @@ pub struct Cache {
 
 impl Cache {
     pub fn new(nfa: &Nfa, kind: Kind, tag_start: bool) -> Self {
-        let by_byte = nfa.states.len() <= BY_BYTE_STATES;
-        let (classes, columns) = if by_byte {
+        let by_byte = !nfa.wide && nfa.states.len() <= BY_BYTE_STATES;
+        let (classes, columns) = if nfa.wide {
+            ([0; 256], nfa.unit_classes.len)
+        } else if by_byte {
             (
                 std::array::from_fn(|b| u8::try_from(b).unwrap_or(u8::MAX)),
                 256,
@@ -178,6 +198,12 @@ impl Cache {
         Self {
             classes,
             by_byte,
+            units: if nfa.wide {
+                nfa.unit_classes.clone()
+            } else {
+                UnitClasses::default()
+            },
+            wide: nfa.wide,
             kind,
             tag_start,
             keys: Vec::new(),
@@ -231,25 +257,43 @@ impl Cache {
     }
 }
 
-/// The side a byte falls on as seen by an NFA with no assertions: always the same, so states
+/// The side a unit falls on as seen by an NFA with no assertions: always the same, so states
 /// differ only by what matters.
-const fn side_for(nfa: &Nfa, byte: Option<u8>) -> Side {
-    match Side::of(byte) {
-        _ if nfa.looks.is_empty() => Side::Other,
+const fn side_for(nfa: &Nfa, unit: Option<u32>) -> Side {
+    let looks = nfa.looks;
+    match Side::of(unit) {
+        _ if looks.is_empty() => Side::Other,
         Side::NonAscii if !nfa.unicode_word => Side::Other,
+        Side::LineSeparator
+            if !looks.contains(Look::StartLineEs) && !looks.contains(Look::EndLineEs) =>
+        {
+            Side::Other
+        }
+        Side::FoldWord
+            if !looks.contains(Look::WordFoldEs) && !looks.contains(Look::WordFoldEsNegate) =>
+        {
+            Side::Other
+        }
+        Side::HighSurrogate | Side::LowSurrogate
+            if !looks.contains(Look::NotAfterHighSurrogate)
+                && !looks.contains(Look::NotBeforeLowSurrogate)
+                && !looks.contains(Look::NotInsidePair) =>
+        {
+            Side::Other
+        }
         side => side,
     }
 }
 
 /// Whether deciding `look` between `before` and `after` needs characters the DFA does not see
 /// (a Unicode word assertion next to a non-ASCII byte).
-fn needs_characters(look: Look, before: Option<u8>, after: Option<u8>) -> bool {
+fn needs_characters(look: Look, before: Option<u32>, after: Option<u32>) -> bool {
     look.is_unicode_word()
         && (before.is_some_and(|b| b >= 0x80) || after.is_some_and(|b| b >= 0x80))
 }
 
 #[inline]
-fn start_state(nfa: &Nfa, cache: &mut Cache, before: Option<u8>, anchored: bool) -> u32 {
+fn start_state(nfa: &Nfa, cache: &mut Cache, before: Option<u32>, anchored: bool) -> u32 {
     let side = side_for(nfa, before);
     let slot = side as usize + if anchored { Side::COUNT } else { 0 };
     match cache.starts[slot] {
@@ -277,7 +321,8 @@ fn build_start(nfa: &Nfa, cache: &mut Cache, side: Side, slot: usize, anchored: 
 }
 
 /// Builds the state after `id` reads `input` (`None`: the end of input).
-fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u8>) -> u32 {
+fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u16>) -> u32 {
+    let unit = input.map(u32::from);
     let current = if cache.memory > CAPACITY {
         let key = cache.keys[cache.index(id)].clone();
         cache.clear();
@@ -288,8 +333,8 @@ fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u8>) -> u32 {
     let key = cache.keys[cache.index(current)].clone();
     let known = key.side.representative();
     let (before, after) = match cache.kind {
-        Kind::Forward => (known, input),
-        Kind::Reverse => (input, known),
+        Kind::Forward => (known, unit),
+        Kind::Reverse => (unit, known),
     };
 
     // The epsilon closure of the seeds (then the start, while seeding), in priority order.
@@ -339,7 +384,7 @@ fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u8>) -> u32 {
                         cache.stack.extend(rest.iter().rev());
                         sid = first;
                     }
-                    State::Capture { next, .. } => sid = *next,
+                    State::Capture { next, .. } | State::Clear { next, .. } => sid = *next,
                 }
             }
         }
@@ -368,7 +413,7 @@ fn compute(nfa: &Nfa, cache: &mut Cache, id: u32, input: Option<u8>) -> u32 {
         }
     }
     let next = Key {
-        side: side_for(nfa, input),
+        side: side_for(nfa, unit),
         seeding: key.seeding && !matched,
         matched,
         seeds: seeds.into_boxed_slice(),
@@ -387,7 +432,7 @@ fn slow_step(
     cache: &mut Cache,
     id: u32,
     next: u32,
-    input: Option<u8>,
+    input: Option<u16>,
     progress: &mut usize,
     searched: usize,
 ) -> Result<u32, GaveUp> {
@@ -409,47 +454,46 @@ fn slow_step(
     if next == QUIT { Err(GaveUp) } else { Ok(next) }
 }
 
-fn column(cache: &Cache, input: Option<u8>) -> usize {
-    input.map_or(cache.stride - 1, |b| {
-        usize::from(cache.classes[usize::from(b)])
+fn column(cache: &Cache, input: Option<u16>) -> usize {
+    input.map_or(cache.stride - 1, |u| {
+        if cache.wide {
+            cache.units.get(u)
+        } else {
+            usize::from(cache.classes[usize::from(u)])
+        }
     })
 }
 
-/// Where [`fast_forward`] stopped: bytes it consumed and the state it is in.
+/// Where [`fast_forward`] stopped: units it consumed and the state it is in.
 struct Stopped {
     consumed: usize,
     id: u32,
 }
 
-/// Follows transitions over `bytes` from `id`, four lookups per round; stops at the end, or
-/// before the byte whose transition has a tag in `stop_on` (returned with it). `UNTAGGED`: the
-/// fast path stops on every tag, so the ids it carries on with have none to strip. `BY_BYTE`:
-/// rows are indexed by the byte itself.
+/// Follows transitions over `units` from `id`, four lookups per round; stops at the end, or
+/// before the unit whose transition has a tag in `stop_on` (returned with it). `UNTAGGED`: the
+/// fast path stops on every tag, so the ids it carries on with have none to strip. `column`
+/// gives a unit's column (its class, or the byte itself).
 #[allow(clippy::inline_always)] // The search loop: a call per tagged byte costs more than the copies.
 #[inline(always)]
-fn fast_forward<const UNTAGGED: bool, const BY_BYTE: bool>(
+fn fast_forward<U: Unit, const UNTAGGED: bool>(
     table: &[u32],
-    classes: &[u8; 256],
+    column: impl Fn(U) -> usize,
     id: u32,
-    bytes: &[u8],
+    units: &[U],
     stop_on: u32,
 ) -> (Stopped, Option<u32>) {
     debug_assert!(!UNTAGGED || stop_on == TAGS);
-    let step = |id: u32, byte: u8| {
+    let step = |id: u32, unit: U| {
         let row = if UNTAGGED { id } else { id & !TAGS };
-        let column = if BY_BYTE {
-            usize::from(byte)
-        } else {
-            usize::from(classes[usize::from(byte)])
-        };
-        table[row as usize + column]
+        table[row as usize + column(unit)]
     };
     // Only the first id can carry a tag on the untagged path.
     let mut id = id & !TAGS;
-    let (quads, rest) = bytes.as_chunks::<4>();
+    let (quads, rest) = units.as_chunks::<4>();
     for (i, quad) in quads.iter().enumerate() {
-        for (j, &byte) in quad.iter().enumerate() {
-            let next = step(id, byte);
+        for (j, &unit) in quad.iter().enumerate() {
+            let next = step(id, unit);
             if next & stop_on != 0 {
                 return (
                     Stopped {
@@ -463,8 +507,8 @@ fn fast_forward<const UNTAGGED: bool, const BY_BYTE: bool>(
         }
     }
     let done = quads.len() * 4;
-    for (j, &byte) in rest.iter().enumerate() {
-        let next = step(id, byte);
+    for (j, &unit) in rest.iter().enumerate() {
+        let next = step(id, unit);
         if next & stop_on != 0 {
             return (
                 Stopped {
@@ -478,11 +522,52 @@ fn fast_forward<const UNTAGGED: bool, const BY_BYTE: bool>(
     }
     (
         Stopped {
-            consumed: bytes.len(),
+            consumed: units.len(),
             id,
         },
         None,
     )
+}
+
+/// [`fast_forward`] with the unit kind's column lookup: by byte, by byte class, or by 16-bit
+/// unit class.
+#[allow(clippy::inline_always)] // As `fast_forward`.
+#[inline(always)]
+fn run<U: Unit>(cache: &Cache, id: u32, units: &[U], stop_on: u32) -> (Stopped, Option<u32>) {
+    let table = &cache.transitions;
+    let untagged = stop_on == TAGS;
+    if U::WIDE {
+        let classes = &cache.units;
+        let column = |u: U| classes.get(u.get());
+        return if untagged {
+            fast_forward::<U, true>(table, column, id, units, stop_on)
+        } else {
+            fast_forward::<U, false>(table, column, id, units, stop_on)
+        };
+    }
+    let classes = &cache.classes;
+    match (untagged, cache.by_byte) {
+        (true, true) => {
+            fast_forward::<U, true>(table, |u: U| usize::from(u.get()), id, units, stop_on)
+        }
+        (true, false) => fast_forward::<U, true>(
+            table,
+            |u: U| usize::from(classes[usize::from(u.get())]),
+            id,
+            units,
+            stop_on,
+        ),
+        (false, true) => {
+            fast_forward::<U, false>(table, |u: U| usize::from(u.get()), id, units, stop_on)
+        }
+        (false, false) => fast_forward::<U, false>(
+            table,
+            |u: U| usize::from(classes[usize::from(u.get())]),
+            id,
+            units,
+            stop_on,
+        ),
+    }
 }
 
 /// Searches forward from `start`; the end of the leftmost-first match, or with `earliest`, the
@@ -490,10 +575,10 @@ fn fast_forward<const UNTAGGED: bool, const BY_BYTE: bool>(
 /// starts with one of them, and the search skips to them while nothing is in progress.
 #[allow(clippy::too_many_arguments)] // One search's inputs; a struct would only rename them.
 #[inline]
-pub fn find_end(
+pub fn find_end<U: Unit>(
     nfa: &Nfa,
     cache: &mut Cache,
-    haystack: &[u8],
+    haystack: &[U],
     start: usize,
     end: usize,
     anchored: bool,
@@ -503,19 +588,19 @@ pub fn find_end(
     // A search without a prefilter (anchored, or nothing to skip to) is compiled apart, without
     // the prefilter's bookkeeping.
     if prefixes.is_some() {
-        find_end_with::<true>(
+        find_end_with::<U, true>(
             nfa, cache, haystack, start, end, anchored, earliest, prefixes,
         )
     } else {
-        find_end_with::<false>(nfa, cache, haystack, start, end, anchored, earliest, None)
+        find_end_with::<U, false>(nfa, cache, haystack, start, end, anchored, earliest, None)
     }
 }
 
 #[allow(clippy::too_many_arguments)] // As `find_end`.
-fn find_end_with<const PREFILTER: bool>(
+fn find_end_with<U: Unit, const PREFILTER: bool>(
     nfa: &Nfa,
     cache: &mut Cache,
-    haystack: &[u8],
+    haystack: &[U],
     start: usize,
     end: usize,
     anchored: bool,
@@ -525,7 +610,7 @@ fn find_end_with<const PREFILTER: bool>(
     let prefixes = if PREFILTER { prefixes } else { None };
     cache.clears = 0;
     let mut progress = start;
-    let before = |at: usize| at.checked_sub(1).map(|i| haystack[i]);
+    let before = |at: usize| at.checked_sub(1).map(|i| u32::from(haystack[i].get()));
     let mut id = start_state(nfa, cache, before(start), anchored);
     let mut last = None;
     let mut at = start;
@@ -558,20 +643,14 @@ fn find_end_with<const PREFILTER: bool>(
                 stop = MATCH | DEAD;
             }
         }
-        // The fast path: one lookup per byte until a state with a tag.
-        let (table, classes, bytes) = (&cache.transitions, &cache.classes, &haystack[at..end]);
-        let (stopped, next) = match (stop == TAGS, cache.by_byte) {
-            (true, true) => fast_forward::<true, true>(table, classes, id, bytes, stop),
-            (true, false) => fast_forward::<true, false>(table, classes, id, bytes, stop),
-            (false, true) => fast_forward::<false, true>(table, classes, id, bytes, stop),
-            (false, false) => fast_forward::<false, false>(table, classes, id, bytes, stop),
-        };
+        // The fast path: one lookup per unit until a state with a tag.
+        let (stopped, next) = run(cache, id, &haystack[at..end], stop);
         at += stopped.consumed;
         id = stopped.id;
         let Some(next) = next else {
             break;
         };
-        let input = Some(haystack[at]);
+        let input = Some(haystack[at].get());
         id = slow_step(nfa, cache, id, next, input, &mut progress, at)?;
         if id & MATCH != 0 {
             last = Some(at);
@@ -584,7 +663,7 @@ fn find_end_with<const PREFILTER: bool>(
         }
         at += 1;
     }
-    let input = haystack.get(end).copied();
+    let input = haystack.get(end).map(|u| u.get());
     let next = cache.transitions[(id & !TAGS) as usize + column(cache, input)];
     let id = slow_step(nfa, cache, id, next, input, &mut progress, end)?;
     if id & MATCH != 0 {
@@ -595,34 +674,35 @@ fn find_end_with<const PREFILTER: bool>(
 
 /// Searches backward from `end` (where a match ends) down to `start`; where the leftmost match
 /// ending at `end` starts.
-pub fn find_start(
+pub fn find_start<U: Unit>(
     nfa: &Nfa,
     cache: &mut Cache,
-    haystack: &[u8],
+    haystack: &[U],
     start: usize,
     end: usize,
 ) -> Result<Option<usize>, GaveUp> {
     cache.clears = 0;
     let mut progress = end;
-    let mut id = start_state(nfa, cache, haystack.get(end).copied(), true);
+    let mut id = start_state(
+        nfa,
+        cache,
+        haystack.get(end).map(|u| u32::from(u.get())),
+        true,
+    );
     let mut last = None;
     let mut at = end;
     while at > start {
-        let (table, classes) = (&cache.transitions, &cache.classes);
-        let next =
-            table[(id & !TAGS) as usize + usize::from(classes[usize::from(haystack[at - 1])])];
+        let unit = haystack[at - 1].get();
+        let col = if U::WIDE {
+            cache.units.get(unit)
+        } else {
+            usize::from(cache.classes[usize::from(unit)])
+        };
+        let next = cache.transitions[(id & !TAGS) as usize + col];
         id = if next & TAGS == 0 {
             next
         } else {
-            slow_step(
-                nfa,
-                cache,
-                id,
-                next,
-                Some(haystack[at - 1]),
-                &mut progress,
-                at,
-            )?
+            slow_step(nfa, cache, id, next, Some(unit), &mut progress, at)?
         };
         at -= 1;
         if id & TAGS != 0 {
@@ -634,7 +714,7 @@ pub fn find_start(
             }
         }
     }
-    let input = start.checked_sub(1).map(|i| haystack[i]);
+    let input = start.checked_sub(1).map(|i| haystack[i].get());
     let next = cache.transitions[(id & !TAGS) as usize + column(cache, input)];
     let id = slow_step(nfa, cache, id, next, input, &mut progress, start)?;
     if id & MATCH != 0 {

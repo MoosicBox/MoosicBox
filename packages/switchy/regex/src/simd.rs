@@ -4,9 +4,18 @@
 //! scanned for by nibble tables ([`Fingerprint`]) with NEON table lookups, or with SSSE3 byte
 //! shuffles where the CPU has them (detected at run time).
 //!
-//! With `pool.rs`, this is the crate's only unsafe code: vector intrinsics, and calling the SSSE3
-//! scan once SSSE3 was detected. Loads read sixteen bytes from a fixed-size array (a window just
+//! With `pool.rs`, this is the crate's only unsafe code: vector intrinsics, calling the SSSE3
+//! scan once SSSE3 was detected, and viewing a UTF-16 haystack as its bytes. Loads read sixteen bytes from a fixed-size array (a window just
 //! checked to be inside the haystack); everything else computes on registers.
+
+/// The bytes of a UTF-16 haystack in memory order (two per unit, native endian), so byte
+/// scanners can look for code units.
+pub const fn units_as_bytes(units: &[u16]) -> &[u8] {
+    // SAFETY: a `u16` slice is `2 * len` initialized bytes with no padding, every byte value is a
+    // valid `u8`, `u8` needs no alignment, and the returned slice borrows `units` for as long as
+    // it lives (`size_of_val` of a slice cannot overflow `isize`).
+    unsafe { core::slice::from_raw_parts(units.as_ptr().cast::<u8>(), units.len() * 2) }
+}
 
 /// Two positions of a needle and the bytes (up to three each, repeats allowed) that must be at
 /// them: a candidate start `p` has `first` at `p + first_at` and `second` at `p + second_at`.

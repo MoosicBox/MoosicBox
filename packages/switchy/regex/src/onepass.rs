@@ -14,23 +14,26 @@
 
 use crate::hir::Look;
 use crate::look::{self, LookSet};
-use crate::nfa::{Nfa, State, StateId};
+use crate::nfa::{Nfa, State, StateId, UnitClasses};
+use crate::unit::Unit;
 
 /// No transition: the search stops.
 const DEAD: u32 = u32::MAX;
 /// The most table entries (states times byte classes) a one-pass DFA may have.
 const MAX_ENTRIES: usize = 1 << 17;
 
-/// What an epsilon path passes: slots set to the position, assertions that must hold there.
+/// What an epsilon path passes: slots unset (`clears`, then) slots set to the position, and
+/// assertions that must hold there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Epsilons {
     slots: u64,
+    clears: u64,
     looks: LookSet,
 }
 
 impl Epsilons {
     /// Whether the path's assertions hold at `at`.
-    fn hold(self, haystack: &[u8], at: usize) -> bool {
+    fn hold<U: Unit>(self, haystack: &[U], at: usize) -> bool {
         self.looks.is_empty()
             || Look::ALL
                 .iter()
@@ -38,8 +41,13 @@ impl Epsilons {
                 .all(|&l| look::holds(l, haystack, at))
     }
 
-    /// Sets the path's slots to `at`.
+    /// Unsets the path's cleared slots, then sets its slots to `at`.
     const fn save(self, slots: &mut [usize], at: usize) {
+        let mut bits = self.clears;
+        while bits != 0 {
+            slots[bits.trailing_zeros() as usize] = crate::pikevm::NONE;
+            bits &= bits - 1;
+        }
         let mut bits = self.slots;
         while bits != 0 {
             slots[bits.trailing_zeros() as usize] = at;
@@ -62,6 +70,7 @@ pub struct OnePass {
     matches: Vec<Option<Epsilons>>,
     slots: usize,
     classes: [u8; 256],
+    units: Option<UnitClasses>,
 }
 
 /// The one-pass DFA of `nfa`, if its pattern is one-pass (and small enough).
@@ -69,7 +78,11 @@ pub fn build(nfa: &Nfa) -> Option<OnePass> {
     if nfa.slots > 64 {
         return None;
     }
-    let stride = nfa.byte_classes.len;
+    let stride = if nfa.wide {
+        nfa.unit_classes.len
+    } else {
+        nfa.byte_classes.len
+    };
     let mut builder = Builder {
         nfa,
         stride,
@@ -92,6 +105,7 @@ pub fn build(nfa: &Nfa) -> Option<OnePass> {
         matches: builder.matches,
         slots: nfa.slots,
         classes: nfa.byte_classes.map,
+        units: nfa.wide.then(|| nfa.unit_classes.clone()),
     })
 }
 
@@ -162,7 +176,11 @@ impl Builder<'_> {
                         let next = self.state(t.next)?;
                         let mut last_class = None;
                         for byte in t.start..=t.end {
-                            let class = usize::from(self.nfa.byte_classes.map[usize::from(byte)]);
+                            let class = if self.nfa.wide {
+                                self.nfa.unit_classes.get(byte)
+                            } else {
+                                usize::from(self.nfa.byte_classes.map[usize::from(byte)])
+                            };
                             if last_class == Some(class) {
                                 continue;
                             }
@@ -190,6 +208,16 @@ impl Builder<'_> {
                     }
                     stack.push((*next, epsilons));
                 }
+                State::Clear { first, last, next } => {
+                    let mut epsilons = epsilons;
+                    for slot in *first..=*last {
+                        if (slot as usize) < self.nfa.slots {
+                            epsilons.clears |= 1_u64 << slot;
+                            epsilons.slots &= !(1_u64 << slot);
+                        }
+                    }
+                    stack.push((*next, epsilons));
+                }
                 State::Match => {
                     if matched {
                         return None;
@@ -208,7 +236,13 @@ impl Builder<'_> {
 impl OnePass {
     /// Places the groups of the match that starts at `start` and ends by `end` (assertions see
     /// all of `haystack`) in `slots`; whether there is one.
-    pub fn search(&self, haystack: &[u8], start: usize, end: usize, slots: &mut [usize]) -> bool {
+    pub fn search<U: Unit>(
+        &self,
+        haystack: &[U],
+        start: usize,
+        end: usize,
+        slots: &mut [usize],
+    ) -> bool {
         let mut current = [crate::pikevm::NONE; 64];
         let current = &mut current[..self.slots];
         let mut state = 0_usize;
@@ -226,7 +260,12 @@ impl OnePass {
             if at >= end {
                 break;
             }
-            let t = self.table[state + usize::from(self.classes[usize::from(haystack[at])])];
+            let unit = haystack[at].get();
+            let class = match &self.units {
+                Some(units) if U::WIDE => units.get(unit),
+                _ => usize::from(self.classes[usize::from(unit)]),
+            };
+            let t = self.table[state + class];
             if t.next == DEAD || !t.epsilons.hold(haystack, at) {
                 break;
             }

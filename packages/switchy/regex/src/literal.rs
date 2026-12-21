@@ -6,6 +6,7 @@
 
 use crate::hir::{Class, Hir};
 use crate::simd::{self, Fingerprint, Probe, Ranges};
+use crate::unit::Unit;
 
 /// The most bytes one needle position may match.
 const MAX_SET: usize = 3;
@@ -62,9 +63,14 @@ impl ByteSet {
     }
 
     /// How often the bytes scanned for occur in text, summed (lower is rarer); `None` when
-    /// there are too many to scan for.
-    fn rank(&self) -> Option<u32> {
+    /// there are too many to scan for. `wide`: the text is UTF-16, where zero bytes are the
+    /// commonest (so never scanned for).
+    fn rank(&self, wide: bool) -> Option<u32> {
         let (bytes, len) = self.scan?;
+        // Zero bytes are everywhere in UTF-16 text: never scan for them there.
+        if wide && bytes[..usize::from(len)].contains(&0) {
+            return None;
+        }
         Some(
             bytes[..usize::from(len)]
                 .iter()
@@ -86,10 +92,10 @@ pub struct Needle {
 }
 
 impl Needle {
-    /// A needle, if some position is narrow enough to scan for.
-    fn new(sets: Vec<ByteSet>) -> Option<Self> {
+    /// A needle, if some position is narrow enough to scan for (`wide`: in UTF-16 bytes).
+    fn new(sets: Vec<ByteSet>, wide: bool) -> Option<Self> {
         let mut ranked: Vec<(u32, usize)> = (0..sets.len())
-            .filter_map(|i| Some((sets[i].rank()?, i)))
+            .filter_map(|i| Some((sets[i].rank(wide)?, i)))
             .collect();
         ranked.sort_unstable();
         let rare = ranked.first()?.1;
@@ -108,8 +114,18 @@ impl Needle {
         })
     }
 
+    /// The needle's length in bytes.
     pub const fn len(&self) -> usize {
         self.sets.len()
+    }
+
+    /// The needle's length in units of `U`.
+    pub const fn units<U: Unit>(&self) -> usize {
+        if U::WIDE {
+            self.sets.len() / 2
+        } else {
+            self.sets.len()
+        }
     }
 
     fn matches_at(&self, haystack: &[u8], at: usize) -> bool {
@@ -121,11 +137,18 @@ impl Needle {
                 .all(|(set, &b)| set.contains(b))
     }
 
-    /// Where the needle first occurs at or after `start`.
-    pub fn find(&self, haystack: &[u8], start: usize) -> Option<usize> {
-        let last = haystack.len().checked_sub(self.sets.len())?;
-        simd::find(&[self.probe], self.single, haystack, start, last, |at| {
-            self.matches_at(haystack, at)
+    /// Where the needle first occurs at or after `start` (in units).
+    pub fn find<U: Unit>(&self, haystack: &[U], start: usize) -> Option<usize> {
+        let bytes = U::bytes(haystack);
+        let last = bytes.len().checked_sub(self.sets.len())?;
+        if U::WIDE {
+            return simd::find(&[self.probe], self.single, bytes, start * 2, last, |at| {
+                at.is_multiple_of(2) && self.matches_at(bytes, at)
+            })
+            .map(|at| at / 2);
+        }
+        simd::find(&[self.probe], self.single, bytes, start, last, |at| {
+            self.matches_at(bytes, at)
         })
     }
 
@@ -199,17 +222,22 @@ impl Needles {
         Fingerprint::new(&positions)
     }
 
-    /// The earliest position at or after `start` where one of the needles occurs.
-    pub fn find(&self, haystack: &[u8], start: usize) -> Option<usize> {
+    /// The earliest position at or after `start` where one of the needles occurs (in units).
+    pub fn find<U: Unit>(&self, haystack: &[U], start: usize) -> Option<usize> {
         if let [one] = self.each.as_slice() {
             return one.find(haystack, start);
         }
-        let last = haystack.len().checked_sub(self.shortest())?;
-        let accept = |at| self.each.iter().any(|n| n.matches_at(haystack, at));
-        if let Some(fingerprint) = &self.fingerprint {
-            return fingerprint.find(haystack, start, last, accept);
-        }
-        simd::find(&self.probes, self.single, haystack, start, last, accept)
+        let bytes = U::bytes(haystack);
+        let last = bytes.len().checked_sub(self.shortest())?;
+        let (start, step) = if U::WIDE { (start * 2, 2) } else { (start, 1) };
+        let accept = |at: usize| {
+            at.is_multiple_of(step) && self.each.iter().any(|n| n.matches_at(bytes, at))
+        };
+        let found = self.fingerprint.as_ref().map_or_else(
+            || simd::find(&self.probes, self.single, bytes, start, last, accept),
+            |fingerprint| fingerprint.find(bytes, start, last, accept),
+        );
+        found.map(|at| at / step)
     }
 
     /// The single needle, if there is exactly one.
@@ -245,41 +273,56 @@ impl Prefilter {
         Ranges::new(set).map(Self::Starts)
     }
 
-    /// Where a match may first start at or after `start`.
-    pub fn find(&self, haystack: &[u8], start: usize) -> Option<usize> {
+    /// Where a match may first start at or after `start` (in units).
+    pub fn find<U: Unit>(&self, haystack: &[U], start: usize) -> Option<usize> {
         match self {
             Self::Needles(needles) => needles.find(haystack, start),
-            Self::Starts(ranges) => ranges.find(haystack, start),
+            Self::Starts(ranges) => {
+                let bytes = U::bytes(haystack);
+                if !U::WIDE {
+                    return ranges.find(bytes, start);
+                }
+                // Only byte NFAs have start ranges; a unit's low byte is checked here anyway.
+                let mut at = start * 2;
+                loop {
+                    let found = ranges.find(bytes, at)?;
+                    if found.is_multiple_of(2) {
+                        return Some(found / 2);
+                    }
+                    at = found + 1;
+                }
+            }
         }
     }
 }
 
 /// Needles made of literals, when every literal can be scanned for.
-fn needles_of(lits: Vec<Lit>) -> Option<Needles> {
+fn needles_of(lits: Vec<Lit>, wide: bool) -> Option<Needles> {
     Needles::new(
         lits.into_iter()
-            .map(|lit| Needle::new(lit.sets))
+            .map(|lit| Needle::new(lit.sets, wide))
             .collect::<Option<Vec<_>>>()?,
     )
 }
 
 /// What every match starts with, as needles (`None` when matches may start with too many
 /// things, or with anything). `exact` means the single needle is the whole pattern: a match is
-/// exactly an occurrence of it.
-pub fn prefixes(hir: &Hir) -> Option<(Needles, bool)> {
-    let seq = prefix_seq(hir)?;
+/// exactly an occurrence of it. `wide`: the pattern searches UTF-16 (needles of two bytes per
+/// unit, native endian).
+pub fn prefixes(hir: &Hir, wide: bool) -> Option<(Needles, bool)> {
+    let seq = prefix_seq(hir, wide)?;
     if seq.is_empty() || seq.iter().any(|lit| lit.sets.is_empty()) {
         return None;
     }
     let exact = seq.len() == 1 && seq[0].exact;
-    Some((needles_of(seq)?, exact))
+    Some((needles_of(seq, wide)?, exact))
 }
 
 /// Needles at least one of which every match contains, when they are long enough to be worth
 /// searching for.
-pub fn required(hir: &Hir) -> Option<Needles> {
-    let needles = required_needles(hir)?;
-    (needles.shortest() >= 3).then_some(needles)
+pub fn required(hir: &Hir, wide: bool) -> Option<Needles> {
+    let needles = required_needles(hir, wide)?;
+    (needles.shortest() >= if wide { 6 } else { 3 }).then_some(needles)
 }
 
 /// A literal prefix being built: its byte sets, and whether it is all of what it came from.
@@ -292,8 +335,9 @@ struct Lit {
 /// The literals one class can be: one per character when there are few, else (for characters
 /// of one encoded length) one literal of each position's possible bytes, which is wider than
 /// the class and so not exact.
-fn class_lits(class: &Class) -> Option<Vec<Lit>> {
+fn class_lits(class: &Class, wide: bool) -> Option<Vec<Lit>> {
     match class {
+        Class::Units(c) => unit_lits(c, wide),
         Class::Bytes(c) => Some(vec![Lit {
             sets: vec![ByteSet::new(c.ranges().iter().flat_map(|&(a, b)| a..=b))?],
             exact: true,
@@ -351,26 +395,70 @@ fn class_lits(class: &Class) -> Option<Vec<Lit>> {
     }
 }
 
+/// The literals a unit class can be: one per unit when there are few (each unit one byte, or two
+/// in UTF-16 memory order), else one literal of each byte position's possible bytes.
+fn unit_lits(class: &crate::class::UnitClass, wide: bool) -> Option<Vec<Lit>> {
+    let count = class.ranges().iter().try_fold(0_u32, |n, &(a, b)| {
+        n.checked_add(u32::from(b) - u32::from(a) + 1)
+    })?;
+    if count > MAX_CLASS_CHARS && (wide || class.ranges().last()?.1 > 0xFF) {
+        return None;
+    }
+    let units = || class.ranges().iter().flat_map(|&(a, b)| a..=b);
+    let encode = |u: u16| -> Vec<u8> {
+        if wide {
+            u.to_ne_bytes().to_vec()
+        } else {
+            vec![u8::try_from(u).unwrap_or(u8::MAX)]
+        }
+    };
+    if count as usize <= MAX_SET {
+        return Some(
+            units()
+                .map(|u| Lit {
+                    sets: encode(u).into_iter().map(ByteSet::single).collect(),
+                    exact: true,
+                })
+                .collect(),
+        );
+    }
+    let width = if wide { 2 } else { 1 };
+    let mut members = [[0_u64; 4]; 2];
+    for u in units() {
+        for (member, b) in members.iter_mut().zip(encode(u)) {
+            member[usize::from(b / 64)] |= 1 << (b % 64);
+        }
+    }
+    let sets = members[..width]
+        .iter()
+        .map(|member| {
+            ByteSet::new((0..=255_u8).filter(|&b| member[usize::from(b / 64)] >> (b % 64) & 1 != 0))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(vec![Lit { sets, exact: !wide }])
+}
+
 const fn class_is_empty(class: &Class) -> bool {
     match class {
         Class::Bytes(c) => c.is_empty(),
         Class::Unicode(c) => c.is_empty(),
+        Class::Units(c) => c.is_empty(),
     }
 }
 
 /// Every literal a match of `hir` may start with (`None`: too many, or unknowable).
-fn prefix_seq(hir: &Hir) -> Option<Vec<Lit>> {
+fn prefix_seq(hir: &Hir, wide: bool) -> Option<Vec<Lit>> {
     let exact = |sets| Lit { sets, exact: true };
     match hir {
-        Hir::Empty | Hir::Look(_) => Some(vec![exact(Vec::new())]),
+        Hir::Empty | Hir::Look(_) | Hir::Clear { .. } => Some(vec![exact(Vec::new())]),
         Hir::Literal(bytes) => Some(vec![exact(
             bytes.iter().map(|&b| ByteSet::single(b)).collect(),
         )]),
         Hir::Class(class) if class_is_empty(class) => Some(Vec::new()),
-        Hir::Class(class) => class_lits(class),
-        Hir::Capture { sub, .. } => prefix_seq(sub),
+        Hir::Class(class) => class_lits(class, wide),
+        Hir::Capture { sub, .. } => prefix_seq(sub, wide),
         Hir::Repetition { min, sub, .. } => {
-            let mut seq: Vec<Lit> = prefix_seq(sub)?
+            let mut seq: Vec<Lit> = prefix_seq(sub, wide)?
                 .into_iter()
                 .map(|lit| Lit {
                     exact: false,
@@ -385,7 +473,7 @@ fn prefix_seq(hir: &Hir) -> Option<Vec<Lit>> {
         Hir::Alternation(subs) => {
             let mut seq = Vec::new();
             for sub in subs {
-                seq.extend(prefix_seq(sub)?);
+                seq.extend(prefix_seq(sub, wide)?);
             }
             limit(seq)
         }
@@ -395,7 +483,7 @@ fn prefix_seq(hir: &Hir) -> Option<Vec<Lit>> {
                 if seq.iter().all(|lit| !lit.exact) {
                     break;
                 }
-                let Some(next) = prefix_seq(sub) else {
+                let Some(next) = prefix_seq(sub, wide) else {
                     for lit in &mut seq {
                         lit.exact = false;
                     }
@@ -443,21 +531,21 @@ fn limit(seq: Vec<Lit>) -> Option<Vec<Lit>> {
 }
 
 /// Needles at least one of which every match of `hir` contains.
-fn required_needles(hir: &Hir) -> Option<Needles> {
+fn required_needles(hir: &Hir, wide: bool) -> Option<Needles> {
     match hir {
         Hir::Literal(_) | Hir::Class(_) => {
-            let seq = prefix_seq(hir)?;
+            let seq = prefix_seq(hir, wide)?;
             if seq.is_empty() || seq.iter().any(|lit| lit.sets.is_empty()) {
                 return None;
             }
-            needles_of(seq)
+            needles_of(seq, wide)
         }
-        Hir::Capture { sub, .. } => required_needles(sub),
-        Hir::Repetition { min, sub, .. } if *min > 0 => required_needles(sub),
+        Hir::Capture { sub, .. } => required_needles(sub, wide),
+        Hir::Repetition { min, sub, .. } if *min > 0 => required_needles(sub, wide),
         Hir::Alternation(subs) => {
             let mut all = Vec::new();
             for sub in subs {
-                all.extend(required_needles(sub)?.each);
+                all.extend(required_needles(sub, wide)?.each);
             }
             if all.len() > MAX_NEEDLES {
                 return None;
@@ -470,7 +558,7 @@ fn required_needles(hir: &Hir) -> Option<Needles> {
             let mut runs: Vec<Needles> = Vec::new();
             let mut run: Vec<ByteSet> = Vec::new();
             for sub in subs.iter().chain(std::iter::once(&Hir::Empty)) {
-                let single = prefix_seq(sub).filter(|seq| seq.len() == 1 && seq[0].exact);
+                let single = prefix_seq(sub, wide).filter(|seq| seq.len() == 1 && seq[0].exact);
                 match single {
                     Some(seq) if !seq[0].sets.is_empty() => run.extend(seq[0].sets.iter().cloned()),
                     // Assertions and empty pieces neither add to a run nor end it.
@@ -479,13 +567,15 @@ fn required_needles(hir: &Hir) -> Option<Needles> {
                         if !run.is_empty() {
                             let mut sets = std::mem::take(&mut run);
                             sets.truncate(MAX_LEN);
-                            runs.extend(Needle::new(sets).and_then(|n| Needles::new(vec![n])));
+                            runs.extend(
+                                Needle::new(sets, wide).and_then(|n| Needles::new(vec![n])),
+                            );
                         }
                     }
                 }
             }
             subs.iter()
-                .filter_map(required_needles)
+                .filter_map(|sub| required_needles(sub, wide))
                 .chain(runs)
                 .max_by_key(score)
         }

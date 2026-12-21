@@ -14,6 +14,7 @@ use crate::onepass::{self, OnePass};
 use crate::parse;
 use crate::pikevm::{self, NONE};
 use crate::pool::Pool;
+use crate::unit::Unit;
 
 /// The default limit on a compiled pattern's size, as in regex 1.x.
 pub const DEFAULT_SIZE_LIMIT: usize = 10 * (1 << 20);
@@ -73,7 +74,8 @@ impl Shape {
     fn of(hir: &Hir, groups: usize, forward: &Nfa) -> Self {
         let mut has_looks = false;
         hir.visit_looks(&mut |_| has_looks = true);
-        let (prefixes, exact) = match literal::prefixes(hir) {
+        let wide = forward.wide;
+        let (prefixes, exact) = match literal::prefixes(hir, wide) {
             Some((needles, true)) if !has_looks && groups == 1 => (None, needles.single().cloned()),
             Some((needles, _)) => (Some(Prefilter::Needles(needles)), None),
             None => (
@@ -88,7 +90,7 @@ impl Shape {
             anchored_end: anchored(hir, Look::End, <[Hir]>::last),
             exact,
             prefixes,
-            required: literal::required(hir),
+            required: literal::required(hir, wide),
             min_len: min_len(hir),
         }
     }
@@ -97,10 +99,17 @@ impl Shape {
 /// The fewest bytes a match of `hir` spans (`usize::MAX` when it never matches).
 fn min_len(hir: &Hir) -> usize {
     match hir {
-        Hir::Empty | Hir::Look(_) | Hir::Repetition { min: 0, .. } => 0,
+        Hir::Empty | Hir::Look(_) | Hir::Clear { .. } | Hir::Repetition { min: 0, .. } => 0,
         Hir::Literal(bytes) => bytes.len(),
         Hir::Class(Class::Bytes(class)) => {
             if class.ranges().is_empty() {
+                usize::MAX
+            } else {
+                1
+            }
+        }
+        Hir::Class(Class::Units(class)) => {
+            if class.is_empty() {
                 usize::MAX
             } else {
                 1
@@ -128,7 +137,7 @@ fn anchored(hir: &Hir, look: Look, edge: fn(&[Hir]) -> Option<&Hir>) -> bool {
         Hir::Alternation(subs) => subs.iter().all(|sub| anchored(sub, look, edge)),
         Hir::Capture { sub, .. } => anchored(sub, look, edge),
         Hir::Repetition { min, sub, .. } => *min > 0 && anchored(sub, look, edge),
-        Hir::Empty | Hir::Literal(_) | Hir::Class(_) => false,
+        Hir::Empty | Hir::Literal(_) | Hir::Class(_) | Hir::Clear { .. } => false,
     }
 }
 
@@ -157,12 +166,26 @@ impl Program {
         let hir = hir::translate(&ast, flags, utf8).map_err(|e| Error::syntax(pattern, &e))?;
         drop(ast);
         let too_big = |_| Error::too_big(config.size_limit);
-        let forward = nfa::compile(&hir, false, config.size_limit).map_err(too_big)?;
-        let reverse = nfa::compile(&hir, true, config.size_limit).map_err(too_big)?;
+        let program =
+            Self::from_hir(pattern, &hir, false, utf8, config.size_limit).map_err(too_big)?;
+        Ok(Arc::new(program))
+    }
+
+    /// Compiles `hir` (16-bit code units when `wide`, else bytes), naming groups as the
+    /// expression's captures do.
+    pub fn from_hir(
+        pattern: &str,
+        hir: &Hir,
+        wide: bool,
+        utf8: bool,
+        size_limit: usize,
+    ) -> Result<Self, nfa::TooBig> {
+        let forward = nfa::compile(hir, false, size_limit, wide)?;
+        let reverse = nfa::compile(hir, true, size_limit, wide)?;
         let mut names = vec![None; forward.slots / 2];
-        collect_names(&hir, &mut names);
-        let shape = Shape::of(&hir, names.len(), &forward);
-        Ok(Arc::new(Self {
+        collect_names(hir, &mut names);
+        let shape = Shape::of(hir, names.len(), &forward);
+        Ok(Self {
             pattern: pattern.to_string(),
             forward,
             reverse,
@@ -171,7 +194,7 @@ impl Program {
             shape,
             caches: Pool::new(),
             onepass: OnceLock::new(),
-        }))
+        })
     }
 
     /// Runs `f` with a set of caches no other search is using.
@@ -192,7 +215,7 @@ impl Program {
 
     /// Whether the pattern's form rules out any match at or after `start`. (A search anchored at
     /// either end is short already; scanning for a required literal would only add to it.)
-    fn ruled_out(&self, haystack: &[u8], start: usize) -> bool {
+    fn ruled_out<U: Unit>(&self, haystack: &[U], start: usize, anchored: bool) -> bool {
         if haystack.len().saturating_sub(start) < self.shape.min_len {
             return true;
         }
@@ -200,7 +223,8 @@ impl Program {
             return start > 0;
         }
         // With prefixes, the search itself skips to them.
-        !self.shape.anchored_end
+        !anchored
+            && !self.shape.anchored_end
             && self.shape.prefixes.is_none()
             && self
                 .shape
@@ -209,11 +233,11 @@ impl Program {
                 .is_some_and(|needles| needles.find(haystack, start).is_none())
     }
 
-    pub fn is_match(&self, haystack: &[u8], start: usize) -> bool {
+    pub fn is_match<U: Unit>(&self, haystack: &[U], start: usize) -> bool {
         if let Some(needle) = &self.shape.exact {
             return needle.find(haystack, start).is_some();
         }
-        if self.ruled_out(haystack, start) {
+        if self.ruled_out(haystack, start, false) {
             return false;
         }
         if self.skips_splits() {
@@ -258,7 +282,7 @@ impl Program {
     /// Where a match can first start at or after `start`: the first prefix occurrence when
     /// every match starts with a prefix (found before taking any cache, so text without one
     /// costs only the scan), else `start`.
-    fn first_candidate(&self, haystack: &[u8], start: usize) -> Option<usize> {
+    fn first_candidate<U: Unit>(&self, haystack: &[U], start: usize) -> Option<usize> {
         match self.prefixes() {
             Some(needles) if !self.shape.anchored_end => needles.find(haystack, start),
             _ => Some(start),
@@ -274,20 +298,42 @@ impl Program {
     }
 
     /// The leftmost-first match at or after `start`.
-    pub fn find(&self, haystack: &[u8], start: usize) -> Option<(usize, usize)> {
-        if let Some(needle) = &self.shape.exact {
+    pub fn find<U: Unit>(&self, haystack: &[U], start: usize) -> Option<(usize, usize)> {
+        self.find_at(haystack, start, false)
+    }
+
+    /// The leftmost-first match at or after `start`, or with `anchored`, the match starting at
+    /// `start`.
+    pub fn find_at<U: Unit>(
+        &self,
+        haystack: &[U],
+        start: usize,
+        anchored: bool,
+    ) -> Option<(usize, usize)> {
+        if !anchored && let Some(needle) = &self.shape.exact {
             return needle
                 .find(haystack, start)
-                .map(|at| (at, at + needle.len()));
+                .map(|at| (at, at + needle.units::<U>()));
         }
         let mut start = start;
         loop {
-            if self.ruled_out(haystack, start) {
+            if self.ruled_out(haystack, start, anchored) {
                 return None;
             }
-            let candidate = self.first_candidate(haystack, start)?;
-            let found = self.with_caches(|caches| self.find_once(caches, haystack, candidate))?;
-            if found.0 == found.1 && self.skips_splits() && !is_char_boundary(haystack, found.1) {
+            let candidate = if anchored {
+                start
+            } else {
+                self.first_candidate(haystack, start)?
+            };
+            let found =
+                self.with_caches(|caches| self.find_once(caches, haystack, candidate, anchored))?;
+            if found.0 == found.1
+                && self.skips_splits()
+                && !is_char_boundary(U::bytes(haystack), found.1)
+            {
+                if anchored {
+                    return None;
+                }
                 start = found.1 + 1;
                 if start > haystack.len() {
                     return None;
@@ -298,18 +344,20 @@ impl Program {
         }
     }
 
-    fn find_once(
+    fn find_once<U: Unit>(
         &self,
         caches: &mut Caches,
-        haystack: &[u8],
+        haystack: &[U],
         start: usize,
+        anchored: bool,
     ) -> Option<(usize, usize)> {
         let len = haystack.len();
-        if self.shape.anchored_end && !self.shape.anchored_start {
+        let anchored_start = anchored || self.shape.anchored_start;
+        if self.shape.anchored_end && !anchored_start {
             // Every match ends at the end: the leftmost start of one that does is the match.
             return match dfa::find_start(&self.reverse, &mut caches.reverse, haystack, start, len) {
                 Ok(found) => found.map(|found| (found, len)),
-                Err(dfa::GaveUp) => self.pike_find(caches, haystack, start),
+                Err(dfa::GaveUp) => self.pike_find(caches, haystack, start, false),
             };
         }
         let end = match dfa::find_end(
@@ -318,28 +366,29 @@ impl Program {
             haystack,
             start,
             len,
-            self.shape.anchored_start,
+            anchored_start,
             false,
-            self.prefixes(),
+            if anchored { None } else { self.prefixes() },
         ) {
             Ok(None) => return None,
             Ok(Some(end)) => end,
-            Err(dfa::GaveUp) => return self.pike_find(caches, haystack, start),
+            Err(dfa::GaveUp) => return self.pike_find(caches, haystack, start, anchored_start),
         };
-        if self.shape.anchored_start {
+        if anchored_start {
             return Some((start, end));
         }
         match dfa::find_start(&self.reverse, &mut caches.reverse, haystack, start, end) {
             Ok(Some(found)) => Some((found, end)),
-            Ok(None) | Err(dfa::GaveUp) => self.pike_find(caches, haystack, start),
+            Ok(None) | Err(dfa::GaveUp) => self.pike_find(caches, haystack, start, false),
         }
     }
 
-    fn pike_find(
+    fn pike_find<U: Unit>(
         &self,
         caches: &mut Caches,
-        haystack: &[u8],
+        haystack: &[U],
         start: usize,
+        anchored: bool,
     ) -> Option<(usize, usize)> {
         let mut slots = [NONE; 2];
         let found = pikevm::search(
@@ -348,23 +397,45 @@ impl Program {
             haystack,
             start,
             haystack.len(),
-            self.shape.anchored_start,
+            anchored,
             &mut slots,
         );
         found.then(|| slots.into())
     }
 
     /// The leftmost-first match at or after `start` with every group's slots.
-    pub fn captures(&self, haystack: &[u8], start: usize) -> Option<Vec<usize>> {
-        let (found_start, found_end) = self.find(haystack, start)?;
+    pub fn captures<U: Unit>(&self, haystack: &[U], start: usize) -> Option<Vec<usize>> {
+        self.captures_at(haystack, start, false)
+    }
+
+    /// The leftmost-first match at or after `start` (or with `anchored`, the match starting at
+    /// `start`) with every group's slots.
+    pub fn captures_at<U: Unit>(
+        &self,
+        haystack: &[U],
+        start: usize,
+        anchored: bool,
+    ) -> Option<Vec<usize>> {
+        let (found_start, found_end) = self.find_at(haystack, start, anchored)?;
         let mut slots = vec![NONE; self.forward.slots];
-        if let Some(onepass) = self.onepass.get_or_init(|| onepass::build(&self.forward)) {
+        if self.forward.slots == 2 {
+            slots[0] = found_start;
+            slots[1] = found_end;
+            return Some(slots);
+        }
+        if let Some(onepass) = self.onepass.get_or_init(|| {
+            if self.forward.clears {
+                None
+            } else {
+                onepass::build(&self.forward)
+            }
+        }) {
             let matched = onepass.search(haystack, found_start, found_end, &mut slots);
             debug_assert!(
                 matched,
                 "the match found is found again by the one-pass DFA: {:?} {:?} {found_start}..{found_end}",
                 self.pattern,
-                String::from_utf8_lossy(haystack)
+                String::from_utf8_lossy(U::bytes(haystack))
             );
             return matched.then_some(slots);
         }
@@ -414,6 +485,6 @@ fn collect_names(hir: &Hir, names: &mut [Option<Box<str>>]) {
                 collect_names(sub, names);
             }
         }
-        Hir::Empty | Hir::Literal(_) | Hir::Class(_) | Hir::Look(_) => {}
+        Hir::Empty | Hir::Literal(_) | Hir::Class(_) | Hir::Look(_) | Hir::Clear { .. } => {}
     }
 }

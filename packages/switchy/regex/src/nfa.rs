@@ -1,4 +1,5 @@
-//! Thompson NFAs over bytes, compiled from [`Hir`].
+//! Thompson NFAs over code units (bytes, or 16-bit units for UTF-16 haystacks), compiled from
+//! [`Hir`].
 //!
 //! Repetitions and alternations compile to the same shape regex 1.x compiles them to, with
 //! alternatives in priority order, so a leftmost-first simulation explores paths in the order
@@ -13,28 +14,28 @@ use std::hash::BuildHasherDefault;
 
 use crate::dfa::FxHasher;
 
-use crate::class::{ByteClass, UnicodeClass};
+use crate::class::{ByteClass, UnicodeClass, UnitClass};
 use crate::hir::{Class, Hir, Look};
 use crate::look::LookSet;
 
 pub type StateId = u32;
 
-/// One byte range and where it leads.
+/// One code unit range (bytes: at most 255) and where it leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Transition {
-    pub start: u8,
-    pub end: u8,
+    pub start: u16,
+    pub end: u16,
     pub next: StateId,
 }
 
 impl Transition {
-    pub const fn matches(self, byte: u8) -> bool {
+    pub const fn matches(self, byte: u16) -> bool {
         self.start <= byte && byte <= self.end
     }
 }
 
-/// The transition of a state's (sorted, disjoint) ranges that `byte` takes, if any.
-pub fn step(transitions: &[Transition], byte: u8) -> Option<&Transition> {
+/// The transition of a state's (sorted, disjoint) ranges that `byte` (a code unit) takes, if any.
+pub fn step(transitions: &[Transition], byte: u16) -> Option<&Transition> {
     if transitions.len() <= 64 {
         return transitions.iter().find(|t| t.matches(byte));
     }
@@ -56,10 +57,17 @@ pub enum State {
         slot: u32,
         next: StateId,
     },
+    /// Unsets capture slots `first..=last` (ECMAScript quantifier iterations).
+    Clear {
+        first: u32,
+        last: u32,
+        next: StateId,
+    },
     Match,
     Fail,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent facts about the compiled pattern.
 pub struct Nfa {
     pub states: Vec<State>,
     pub start: StateId,
@@ -70,8 +78,84 @@ pub struct Nfa {
     pub unicode_word: bool,
     /// Whether the pattern can match the empty string.
     pub can_be_empty: bool,
-    /// The byte equivalence classes: bytes in one class are never told apart.
+    /// The byte equivalence classes: bytes in one class are never told apart (byte NFAs).
     pub byte_classes: ByteClasses,
+    /// Whether the NFA reads 16-bit code units; then `unit_classes` partitions them.
+    pub wide: bool,
+    pub unit_classes: UnitClasses,
+    /// Whether some state clears capture slots (one-pass DFAs do not handle that).
+    pub clears: bool,
+}
+
+/// A partition of the 65 536 code unit values into classes no transition or assertion
+/// distinguishes, as rows of 256 low bytes picked by the high byte (most high bytes share a
+/// row).
+#[derive(Clone, Debug, Default)]
+pub struct UnitClasses {
+    /// The row of each high byte.
+    pub high: Box<[u16]>,
+    /// `rows[row * 256 + low]` is the class.
+    pub rows: Box<[u16]>,
+    pub len: usize,
+}
+
+impl UnitClasses {
+    /// The class of `unit`.
+    #[inline]
+    pub fn get(&self, unit: u16) -> usize {
+        let row = usize::from(self.high[usize::from(unit >> 8)]);
+        usize::from(self.rows[row * 256 + usize::from(unit & 0xFF)])
+    }
+
+    fn new(states: &[State], looks: LookSet) -> Self {
+        // Units where a new class starts.
+        let mut starts: Vec<u32> = vec![0];
+        for state in states {
+            if let State::Bytes(transitions) = state {
+                for t in transitions {
+                    starts.push(u32::from(t.start));
+                    starts.push(u32::from(t.end) + 1);
+                }
+            }
+        }
+        if !looks.is_empty() {
+            for (start, end) in crate::look::UNIT_SIDES {
+                starts.push(start);
+                starts.push(end + 1);
+            }
+        }
+        starts.retain(|&u| u <= 0xFFFF);
+        starts.sort_unstable();
+        starts.dedup();
+        let mut rows: Vec<u16> = Vec::new();
+        let mut high = vec![0_u16; 256];
+        let mut known: std::collections::BTreeMap<[u16; 256], u16> =
+            std::collections::BTreeMap::new();
+        let mut class = 0_u16;
+        let mut next_start = 1;
+        let mut row = [0_u16; 256];
+        for (h, slot) in (0..256_u32).zip(high.iter_mut()) {
+            for (l, entry) in (0..256_u32).zip(row.iter_mut()) {
+                if starts.get(next_start) == Some(&(h * 256 + l)) {
+                    class += 1;
+                    next_start += 1;
+                }
+                *entry = class;
+            }
+            // Rows are shared when equal: every high byte past the units a pattern names has
+            // all its units in one class.
+            *slot = *known.entry(row).or_insert_with(|| {
+                let index = u16::try_from(rows.len() / 256).unwrap_or(u16::MAX);
+                rows.extend_from_slice(&row);
+                index
+            });
+        }
+        Self {
+            high: high.into_boxed_slice(),
+            rows: rows.into_boxed_slice(),
+            len: usize::from(class) + 1,
+        }
+    }
 }
 
 /// A partition of the 256 byte values into classes no transition or assertion distinguishes.
@@ -94,7 +178,7 @@ impl ByteClasses {
         for state in states {
             if let State::Bytes(transitions) = state {
                 for t in transitions {
-                    split(t.start, t.end);
+                    split(byte16(t.start), byte16(t.end));
                 }
             }
         }
@@ -151,6 +235,11 @@ enum Building {
         slot: u32,
         next: StateId,
     },
+    Clear {
+        first: u32,
+        last: u32,
+        next: StateId,
+    },
     Match,
     Fail,
 }
@@ -168,7 +257,8 @@ struct Compiler {
 }
 
 /// Compiles `hir`. `reverse` builds the NFA that matches reversed strings, without captures.
-pub fn compile(hir: &Hir, reverse: bool, limit: usize) -> Result<Nfa, TooBig> {
+/// `wide`: the NFA reads 16-bit code units (else bytes).
+pub fn compile(hir: &Hir, reverse: bool, limit: usize, wide: bool) -> Result<Nfa, TooBig> {
     let mut c = Compiler {
         states: Vec::new(),
         reverse,
@@ -195,8 +285,22 @@ pub fn compile(hir: &Hir, reverse: bool, limit: usize) -> Result<Nfa, TooBig> {
         unicode_word |= look.is_unicode_word();
     });
     let (states, start) = c.finish(body.start);
-    let byte_classes = ByteClasses::new(&states, looks, unicode_word);
+    let (byte_classes, unit_classes) = if wide {
+        (
+            ByteClasses {
+                map: [0; 256],
+                len: 1,
+            },
+            UnitClasses::new(&states, looks),
+        )
+    } else {
+        (
+            ByteClasses::new(&states, looks, unicode_word),
+            UnitClasses::default(),
+        )
+    };
     let can_be_empty = reaches_match_without_input(&states, start);
+    let clears = states.iter().any(|s| matches!(s, State::Clear { .. }));
     Ok(Nfa {
         states,
         start,
@@ -205,6 +309,9 @@ pub fn compile(hir: &Hir, reverse: bool, limit: usize) -> Result<Nfa, TooBig> {
         unicode_word,
         can_be_empty,
         byte_classes,
+        wide,
+        unit_classes,
+        clears,
     })
 }
 
@@ -219,7 +326,9 @@ fn reaches_match_without_input(states: &[State], start: StateId) -> bool {
         }
         match &states[id as usize] {
             State::Match => return true,
-            State::Look { next, .. } | State::Capture { next, .. } => stack.push(*next),
+            State::Look { next, .. } | State::Capture { next, .. } | State::Clear { next, .. } => {
+                stack.push(*next);
+            }
             State::Union(alternates) => stack.extend(alternates.iter()),
             State::Bytes(_) | State::Fail => {}
         }
@@ -228,9 +337,10 @@ fn reaches_match_without_input(states: &[State], start: StateId) -> bool {
 }
 
 impl Nfa {
-    /// The bytes a match can start with (assertions taken to hold), unless it can be empty.
+    /// The bytes a match can start with (assertions taken to hold), unless it can be empty
+    /// (or the NFA reads 16-bit units).
     pub fn first_bytes(&self) -> Option<[bool; 256]> {
-        if self.can_be_empty {
+        if self.can_be_empty || self.wide {
             return None;
         }
         let mut set = [false; 256];
@@ -248,7 +358,9 @@ impl Nfa {
                         }
                     }
                 }
-                State::Look { next, .. } | State::Capture { next, .. } => stack.push(*next),
+                State::Look { next, .. }
+                | State::Capture { next, .. }
+                | State::Clear { next, .. } => stack.push(*next),
                 State::Union(alternates) => stack.extend(alternates.iter()),
                 State::Match | State::Fail => {}
             }
@@ -264,7 +376,7 @@ fn max_capture_index(hir: &Hir) -> u32 {
         Hir::Concat(subs) | Hir::Alternation(subs) => {
             subs.iter().map(max_capture_index).max().unwrap_or(0)
         }
-        Hir::Empty | Hir::Literal(_) | Hir::Class(_) | Hir::Look(_) => 0,
+        Hir::Empty | Hir::Literal(_) | Hir::Class(_) | Hir::Look(_) | Hir::Clear { .. } => 0,
     }
 }
 
@@ -307,7 +419,9 @@ impl Compiler {
         match &mut self.states[from as usize] {
             Building::Empty { next } => *next = Some(to),
             Building::Union(alts) | Building::UnionReverse(alts) => alts.push(to),
-            Building::Look { next, .. } | Building::Capture { next, .. } => *next = to,
+            Building::Look { next, .. }
+            | Building::Capture { next, .. }
+            | Building::Clear { next, .. } => *next = to,
             Building::Bytes(transitions) => {
                 for t in transitions {
                     t.next = to;
@@ -323,6 +437,18 @@ impl Compiler {
             Hir::Literal(bytes) => self.literal(bytes),
             Hir::Class(Class::Bytes(class)) => self.byte_class(class),
             Hir::Class(Class::Unicode(class)) => self.unicode_class(class),
+            Hir::Class(Class::Units(class)) => self.unit_class(class),
+            Hir::Clear { first, last } => {
+                if !self.captures {
+                    return self.single_empty();
+                }
+                let id = self.add(Building::Clear {
+                    first: first * 2,
+                    last: last * 2 + 1,
+                    next: 0,
+                })?;
+                Ok(Fragment { start: id, end: id })
+            }
             Hir::Look(look) => {
                 let id = self.add(Building::Look {
                     look: *look,
@@ -541,8 +667,8 @@ impl Compiler {
         let transitions = ranges
             .into_iter()
             .map(|(start, end)| Transition {
-                start,
-                end,
+                start: u16::from(start),
+                end: u16::from(end),
                 next: 0,
             })
             .collect();
@@ -556,6 +682,25 @@ impl Compiler {
             return Ok(Fragment { start: id, end: id });
         }
         self.bytes(class.ranges().to_vec())
+    }
+
+    /// One state consuming a code unit in `class`.
+    fn unit_class(&mut self, class: &UnitClass) -> Result<Fragment, TooBig> {
+        if class.is_empty() {
+            let id = self.add(Building::Fail)?;
+            return Ok(Fragment { start: id, end: id });
+        }
+        let transitions = class
+            .ranges()
+            .iter()
+            .map(|&(start, end)| Transition {
+                start,
+                end,
+                next: 0,
+            })
+            .collect();
+        let id = self.add(Building::Bytes(transitions))?;
+        Ok(Fragment { start: id, end: id })
     }
 
     fn unicode_class(&mut self, class: &UnicodeClass) -> Result<Fragment, TooBig> {
@@ -614,8 +759,8 @@ impl Compiler {
                 self.add(Building::Union(vec![end, rest]))?
             };
             transitions.push(Transition {
-                start,
-                end: stop,
+                start: u16::from(start),
+                end: u16::from(stop),
                 next,
             });
         }
@@ -681,6 +826,11 @@ impl Compiler {
                     slot: *slot,
                     next: resolve(*next),
                 },
+                Building::Clear { first, last, next } => State::Clear {
+                    first: *first,
+                    last: *last,
+                    next: resolve(*next),
+                },
                 Building::Match => State::Match,
                 Building::Fail => State::Fail,
             })
@@ -704,7 +854,9 @@ fn compact(states: Vec<State>, start: StateId) -> (Vec<State>, StateId) {
         order.push(id);
         match &states[id as usize] {
             State::Bytes(transitions) => stack.extend(transitions.iter().map(|t| t.next)),
-            State::Look { next, .. } | State::Capture { next, .. } => stack.push(*next),
+            State::Look { next, .. } | State::Capture { next, .. } | State::Clear { next, .. } => {
+                stack.push(*next);
+            }
             State::Union(alternates) => stack.extend(alternates.iter().copied()),
             State::Match | State::Fail => {}
         }
@@ -729,6 +881,11 @@ fn compact(states: Vec<State>, start: StateId) -> (Vec<State>, StateId) {
             },
             Some(State::Capture { slot, next }) => State::Capture {
                 slot,
+                next: map(next),
+            },
+            Some(State::Clear { first, last, next }) => State::Clear {
+                first,
+                last,
                 next: map(next),
             },
             Some(State::Union(alternates)) => {
@@ -835,5 +992,10 @@ fn utf8_sequences(start: u32, end: u32, out: &mut Vec<Sequence>) {
 }
 
 fn byte(v: u32) -> u8 {
+    u8::try_from(v).unwrap_or(u8::MAX)
+}
+
+/// A byte NFA's transition bound as a byte.
+fn byte16(v: u16) -> u8 {
     u8::try_from(v).unwrap_or(u8::MAX)
 }

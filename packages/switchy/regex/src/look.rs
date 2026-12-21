@@ -7,6 +7,7 @@
 
 use crate::class::is_word_character;
 use crate::hir::Look;
+use crate::unit::Unit;
 
 /// A set of assertions, one bit each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,17 +31,51 @@ impl LookSet {
     }
 }
 
-pub const fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+/// Whether code unit `u` is an ASCII word character.
+pub const fn is_word_unit(u: u32) -> bool {
+    matches!(u, 0x30..=0x39 | 0x41..=0x5A | 0x5F | 0x61..=0x7A)
 }
 
+/// ECMAScript line terminators.
+pub const fn is_line_terminator(u: u32) -> bool {
+    matches!(u, 0x0A | 0x0D | 0x2028 | 0x2029)
+}
+
+const fn is_high_surrogate(u: u32) -> bool {
+    u >= 0xD800 && u <= 0xDBFF
+}
+
+const fn is_low_surrogate(u: u32) -> bool {
+    u >= 0xDC00 && u <= 0xDFFF
+}
+
+/// The code unit ranges assertions tell apart (each range one kind), for unit classes.
+pub const UNIT_SIDES: [(u32, u32); 11] = [
+    (0x0A, 0x0A),
+    (0x0D, 0x0D),
+    (0x30, 0x39),
+    (0x41, 0x5A),
+    (0x5F, 0x5F),
+    (0x61, 0x7A),
+    (0x017F, 0x017F),
+    (0x2028, 0x2029),
+    (0x212A, 0x212A),
+    (0xD800, 0xDBFF),
+    (0xDC00, 0xDFFF),
+];
+
 /// Whether `look` holds at `at` in `haystack`.
-pub fn holds(look: Look, haystack: &[u8], at: usize) -> bool {
-    let before = at.checked_sub(1).map(|i| haystack[i]);
-    let after = haystack.get(at).copied();
-    if !look.is_unicode_word() {
-        return holds_between(look, before, after);
+pub fn holds<U: Unit>(look: Look, haystack: &[U], at: usize) -> bool {
+    if look.is_unicode_word() {
+        return U::holds_unicode_word(look, haystack, at);
     }
+    let before = at.checked_sub(1).map(|i| u32::from(haystack[i].get()));
+    let after = haystack.get(at).map(|u| u32::from(u.get()));
+    holds_between(look, before, after)
+}
+
+/// Whether a Unicode word assertion holds at `at` in UTF-8 `haystack`.
+pub fn holds_unicode_word(look: Look, haystack: &[u8], at: usize) -> bool {
     let word_before = || word_char_before(haystack, at);
     let word_after = || word_char_after(haystack, at);
     match look {
@@ -60,7 +95,11 @@ pub fn holds(look: Look, haystack: &[u8], at: usize) -> bool {
             (at == haystack.len() || matches!(decode(&haystack[at..]), Some(Ok(_))))
                 && !word_after()
         }
-        _ => unreachable!("only Unicode word assertions reach here"),
+        _ => holds_between(
+            look,
+            at.checked_sub(1).map(|i| u32::from(haystack[i])),
+            haystack.get(at).map(|&b| u32::from(b)),
+        ),
     }
 }
 
@@ -72,26 +111,39 @@ fn word_char_after(haystack: &[u8], at: usize) -> bool {
     matches!(decode(&haystack[at..]), Some(Ok(c)) if is_word_character(c))
 }
 
-/// Whether `look` holds between `before` and `after` (`None` past either end), with word
-/// characters taken to be ASCII.
-pub fn holds_between(look: Look, before: Option<u8>, after: Option<u8>) -> bool {
-    let word_before = before.is_some_and(is_word_byte);
-    let word_after = after.is_some_and(is_word_byte);
+/// Whether `look` holds between code units `before` and `after` (`None` past either end), with
+/// word characters taken to be ASCII.
+pub fn holds_between(look: Look, before: Option<u32>, after: Option<u32>) -> bool {
+    const LF: u32 = b'\n' as u32;
+    const CR: u32 = b'\r' as u32;
+    let word_before = before.is_some_and(is_word_unit);
+    let word_after = after.is_some_and(is_word_unit);
+    let fold_word =
+        |u: Option<u32>| u.is_some_and(|u| is_word_unit(u) || u == 0x017F || u == 0x212A);
     match look {
         Look::Start => before.is_none(),
         Look::End => after.is_none(),
-        Look::StartLf => before.is_none_or(|b| b == b'\n'),
-        Look::EndLf => after.is_none_or(|b| b == b'\n'),
+        Look::StartLf => before.is_none_or(|b| b == LF),
+        Look::EndLf => after.is_none_or(|b| b == LF),
         Look::StartCrlf => match before {
-            None | Some(b'\n') => true,
-            Some(b'\r') => after != Some(b'\n'),
+            None | Some(LF) => true,
+            Some(CR) => after != Some(LF),
             Some(_) => false,
         },
         Look::EndCrlf => match after {
-            None | Some(b'\r') => true,
-            Some(b'\n') => before != Some(b'\r'),
+            None | Some(CR) => true,
+            Some(LF) => before != Some(CR),
             Some(_) => false,
         },
+        Look::StartLineEs => before.is_none_or(is_line_terminator),
+        Look::EndLineEs => after.is_none_or(is_line_terminator),
+        Look::WordFoldEs => fold_word(before) != fold_word(after),
+        Look::WordFoldEsNegate => fold_word(before) == fold_word(after),
+        Look::NotAfterHighSurrogate => !before.is_some_and(is_high_surrogate),
+        Look::NotBeforeLowSurrogate => !after.is_some_and(is_low_surrogate),
+        Look::NotInsidePair => {
+            !(before.is_some_and(is_high_surrogate) && after.is_some_and(is_low_surrogate))
+        }
         Look::WordAscii | Look::WordUnicode => word_before != word_after,
         Look::WordAsciiNegate | Look::WordUnicodeNegate => word_before == word_after,
         Look::WordStartAscii | Look::WordStartUnicode => !word_before && word_after,

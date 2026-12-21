@@ -45,6 +45,37 @@ impl Bound for u8 {
     }
 }
 
+impl Bound for u16 {
+    const MIN: Self = 0;
+    const MAX: Self = Self::MAX;
+
+    fn increment(self) -> Self {
+        self.saturating_add(1)
+    }
+
+    fn decrement(self) -> Self {
+        self.saturating_sub(1)
+    }
+}
+
+/// A code point, surrogates included (ECMAScript patterns can name lone surrogates).
+impl Bound for u32 {
+    const MIN: Self = 0;
+    const MAX: Self = 0x10_FFFF;
+
+    fn increment(self) -> Self {
+        if self == Self::MAX {
+            Self::MAX
+        } else {
+            self + 1
+        }
+    }
+
+    fn decrement(self) -> Self {
+        self.saturating_sub(1)
+    }
+}
+
 /// A set of values as canonical ranges: sorted, inclusive, neither overlapping nor adjacent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Class<T> {
@@ -53,6 +84,10 @@ pub struct Class<T> {
 
 pub type UnicodeClass = Class<char>;
 pub type ByteClass = Class<u8>;
+/// Code units of a UTF-16 (or, below 256, Latin-1) haystack.
+pub type UnitClass = Class<u16>;
+/// Code points, surrogates included.
+pub type CodePointClass = Class<u32>;
 
 impl<T: Bound> Class<T> {
     pub fn new(ranges: impl IntoIterator<Item = (T, T)>) -> Self {
@@ -76,6 +111,12 @@ impl<T: Bound> Class<T> {
 
     pub const fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+
+    /// Whether `value` is a member.
+    pub fn contains(&self, value: T) -> bool {
+        let i = self.ranges.partition_point(|&(_, end)| end < value);
+        self.ranges.get(i).is_some_and(|&(start, _)| start <= value)
     }
 
     pub fn push(&mut self, start: T, end: T) {

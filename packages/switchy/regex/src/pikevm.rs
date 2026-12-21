@@ -9,6 +9,7 @@
 
 use crate::look;
 use crate::nfa::{Nfa, State, StateId};
+use crate::unit::Unit;
 
 /// An unset capture slot.
 pub const NONE: usize = usize::MAX;
@@ -74,10 +75,10 @@ impl Active {
 /// Searches `haystack[start..end]` (assertions see all of `haystack`). `slots` receives the
 /// match's capture slots (as many as it has room for: none to only decide whether there is a
 /// match, two for its bounds, all for every group). Returns whether there is a match.
-pub fn search(
+pub fn search<U: Unit>(
     nfa: &Nfa,
     cache: &mut Cache,
-    haystack: &[u8],
+    haystack: &[U],
     start: usize,
     end: usize,
     anchored: bool,
@@ -108,7 +109,7 @@ pub fn search(
             let id = curr.dense[i];
             match &nfa.states[id as usize] {
                 State::Bytes(transitions) => {
-                    let Some(&byte) = haystack.get(at).filter(|_| at < end) else {
+                    let Some(byte) = haystack.get(at).filter(|_| at < end).map(|u| u.get()) else {
                         continue;
                     };
                     if let Some(t) = crate::nfa::step(transitions, byte) {
@@ -136,12 +137,12 @@ pub fn search(
 
 /// Adds the states reachable from `id` without consuming input to `active`, in priority order,
 /// recording capture positions on the way (`slots` is restored before returning).
-fn closure(
+fn closure<U: Unit>(
     nfa: &Nfa,
     stack: &mut Vec<Frame>,
     slots: &mut [usize],
     active: &mut Active,
-    haystack: &[u8],
+    haystack: &[U],
     at: usize,
     id: StateId,
 ) {
@@ -184,6 +185,19 @@ fn closure(
                             value: slots[slot],
                         });
                         slots[slot] = at;
+                    }
+                    id = *next;
+                }
+                State::Clear { first, last, next } => {
+                    let last = (*last as usize).min(slots.len().saturating_sub(1));
+                    for slot in *first as usize..=last {
+                        if slot < slots.len() && slots[slot] != NONE {
+                            stack.push(Frame::Restore {
+                                slot,
+                                value: slots[slot],
+                            });
+                            slots[slot] = NONE;
+                        }
                     }
                     id = *next;
                 }

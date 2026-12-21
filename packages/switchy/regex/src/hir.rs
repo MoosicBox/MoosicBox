@@ -10,7 +10,7 @@ use crate::ast::{
     ClassUnicode, ClassUnicodeKind, Flag, Flags as AstFlags, FlagsItemKind, GroupKind, Literal,
     Node, NodeId, PerlKind, RepetitionKind,
 };
-use crate::class::{ByteClass, UnicodeClass};
+use crate::class::{ByteClass, UnicodeClass, UnitClass};
 use crate::error::{Span, SyntaxError, SyntaxErrorKind as Kind};
 use crate::unicode::{self, LookupError, Query};
 use crate::unicode_tables::perl;
@@ -36,11 +36,26 @@ pub enum Look {
     WordEndHalfAscii,
     WordStartHalfUnicode,
     WordEndHalfUnicode,
+    /// ECMAScript `^` with the `m` flag: at the start or after `\n`, `\r`, U+2028 or U+2029.
+    StartLineEs,
+    /// ECMAScript `$` with the `m` flag: at the end or before a line terminator.
+    EndLineEs,
+    /// ECMAScript `\b` with the `u` (or `v`) and `i` flags: ASCII word characters, U+017F and
+    /// U+212A.
+    WordFoldEs,
+    /// ECMAScript `\B` with the `u` (or `v`) and `i` flags.
+    WordFoldEsNegate,
+    /// Not right after a high surrogate code unit.
+    NotAfterHighSurrogate,
+    /// Not right before a low surrogate code unit.
+    NotBeforeLowSurrogate,
+    /// Not between the two code units of a surrogate pair.
+    NotInsidePair,
 }
 
 impl Look {
     /// Every assertion, in declaration order (`ALL[l as usize] == l`).
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 25] = [
         Self::Start,
         Self::End,
         Self::StartLf,
@@ -59,6 +74,13 @@ impl Look {
         Self::WordEndHalfAscii,
         Self::WordStartHalfUnicode,
         Self::WordEndHalfUnicode,
+        Self::StartLineEs,
+        Self::EndLineEs,
+        Self::WordFoldEs,
+        Self::WordFoldEsNegate,
+        Self::NotAfterHighSurrogate,
+        Self::NotBeforeLowSurrogate,
+        Self::NotInsidePair,
     ];
 
     /// Whether this assertion looks at Unicode word characters.
@@ -79,6 +101,8 @@ impl Look {
 pub enum Class {
     Unicode(UnicodeClass),
     Bytes(ByteClass),
+    /// Code units of a UTF-16 or Latin-1 haystack (never simplified to a literal).
+    Units(UnitClass),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +124,12 @@ pub enum Hir {
     },
     Concat(Vec<Self>),
     Alternation(Vec<Self>),
+    /// Unsets groups `first..=last` (zero-width): ECMAScript clears the groups inside a
+    /// quantifier at the start of each iteration.
+    Clear {
+        first: u32,
+        last: u32,
+    },
 }
 
 impl Hir {
@@ -117,12 +147,20 @@ impl Hir {
     }
 
     pub fn class(class: Class) -> Self {
+        if let Class::Units(units) = &class {
+            return if units.is_empty() {
+                Self::fail()
+            } else {
+                Self::Class(class)
+            };
+        }
         let (empty, single) = match &class {
             Class::Unicode(c) => (
                 c.is_empty(),
                 c.single().map(|ch| ch.to_string().into_bytes()),
             ),
             Class::Bytes(c) => (c.is_empty(), c.single().map(|b| vec![b])),
+            Class::Units(_) => unreachable!("unit classes returned above"),
         };
         if empty {
             return Self::fail();
@@ -219,10 +257,11 @@ impl Hir {
     /// The fewest bytes a match can be, or `None` if it can never match.
     pub fn minimum_len(&self) -> Option<usize> {
         match self {
-            Self::Empty | Self::Look(_) => Some(0),
+            Self::Empty | Self::Look(_) | Self::Clear { .. } => Some(0),
             Self::Literal(bytes) => Some(bytes.len()),
             Self::Class(Class::Unicode(c)) => c.ranges().first().map(|r| r.0.len_utf8()),
             Self::Class(Class::Bytes(c)) => (!c.is_empty()).then_some(1),
+            Self::Class(Class::Units(c)) => (!c.is_empty()).then_some(1),
             Self::Repetition { min, sub, .. } => sub
                 .minimum_len()
                 .map(|len| len.saturating_mul(usize::try_from(*min).unwrap_or(usize::MAX))),
@@ -242,10 +281,11 @@ impl Hir {
     /// The most bytes a match can be, or `None` if unbounded or it can never match.
     pub fn maximum_len(&self) -> Option<usize> {
         match self {
-            Self::Empty | Self::Look(_) => Some(0),
+            Self::Empty | Self::Look(_) | Self::Clear { .. } => Some(0),
             Self::Literal(bytes) => Some(bytes.len()),
             Self::Class(Class::Unicode(c)) => c.ranges().last().map(|r| r.1.len_utf8()),
             Self::Class(Class::Bytes(c)) => (!c.is_empty()).then_some(1),
+            Self::Class(Class::Units(c)) => (!c.is_empty()).then_some(1),
             Self::Repetition { max, sub, .. } => {
                 let max = usize::try_from((*max)?).ok()?;
                 sub.maximum_len()?.checked_mul(max)
@@ -273,7 +313,7 @@ impl Hir {
                     sub.visit_looks(f);
                 }
             }
-            Self::Empty | Self::Literal(_) | Self::Class(_) => {}
+            Self::Empty | Self::Literal(_) | Self::Class(_) | Self::Clear { .. } => {}
         }
     }
 }

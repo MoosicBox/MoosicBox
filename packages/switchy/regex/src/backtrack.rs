@@ -10,6 +10,8 @@
 
 use crate::look;
 use crate::nfa::{Nfa, State, StateId};
+use crate::pikevm::NONE;
+use crate::unit::Unit;
 
 /// The most (state, position) pairs one search may track.
 const MAX_VISITED: usize = 256 * 1024 * 8;
@@ -34,10 +36,10 @@ pub const fn fits(nfa: &Nfa, start: usize, end: usize) -> bool {
 
 /// Searches for a match starting exactly at `start` and ending by `end` (assertions see all of
 /// `haystack`), filling `slots`; whether there is one. The span must [`fits`].
-pub fn search_anchored(
+pub fn search_anchored<U: Unit>(
     nfa: &Nfa,
     cache: &mut Cache,
-    haystack: &[u8],
+    haystack: &[U],
     start: usize,
     end: usize,
     slots: &mut [usize],
@@ -73,7 +75,7 @@ pub fn search_anchored(
                     let Some(next) = haystack
                         .get(at)
                         .filter(|_| at < end)
-                        .and_then(|&byte| crate::nfa::step(transitions, byte))
+                        .and_then(|&unit| crate::nfa::step(transitions, unit.get()))
                     else {
                         break;
                     };
@@ -103,6 +105,18 @@ pub fn search_anchored(
                             value: slots[slot],
                         });
                         slots[slot] = at;
+                    }
+                    id = *next;
+                }
+                State::Clear { first, last, next } => {
+                    for slot in *first as usize..=*last as usize {
+                        if slot < slots.len() && slots[slot] != NONE {
+                            cache.stack.push(Frame::Restore {
+                                slot,
+                                value: slots[slot],
+                            });
+                            slots[slot] = NONE;
+                        }
                     }
                     id = *next;
                 }
