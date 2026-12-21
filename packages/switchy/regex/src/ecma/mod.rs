@@ -31,6 +31,7 @@ mod lower;
 mod parse;
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use builtin::Builtin;
 
@@ -146,7 +147,24 @@ pub struct Regex {
     utf16: OnceLock<Option<Program>>,
     latin1: OnceLock<Option<Program>>,
     /// The code units a match can start with, for the backtracking matcher's scan.
-    first: Option<FirstUnits>,
+    first: OnceLock<Option<FirstUnits>>,
+    /// Steps the specification matcher has taken for this pattern, while the automata are not
+    /// built (see [`TIER_UP_STEPS`]).
+    spent: AtomicU64,
+}
+
+/// Steps of the specification matcher a pattern the automata can run may take in all before
+/// it moves to them: building the automata costs about as much as this many steps, and pages
+/// compile many patterns they run a few times on short strings. A pattern also moves on a
+/// subject longer than [`TIER_UP_LEN`], or when one match exceeds its step budget.
+const TIER_UP_STEPS: u64 = 200_000;
+/// The longest subject (from the start index) the specification matcher takes first.
+const TIER_UP_LEN: usize = 1024;
+
+/// Steps the specification matcher may take on a subject of `len` units before the automata
+/// take over: linear in the subject, so tiering keeps every search linear.
+const fn tier_budget(len: usize) -> u64 {
+    64 * (len as u64 + 1) + 4096
 }
 
 impl std::fmt::Debug for Regex {
@@ -172,11 +190,7 @@ impl Regex {
     ) -> Result<Self, String> {
         let pattern = parse::parse_pattern(pattern, flags.parse(), data)?;
         let regular = lower::is_regular(&pattern.node);
-        let first = if regular {
-            None
-        } else {
-            FirstUnits::of(&pattern.node, flags, data)
-        };
+
         Ok(Self {
             pattern,
             flags,
@@ -184,7 +198,8 @@ impl Regex {
             regular,
             utf16: OnceLock::new(),
             latin1: OnceLock::new(),
-            first,
+            first: OnceLock::new(),
+            spent: AtomicU64::new(0),
         })
     }
 
@@ -282,6 +297,19 @@ impl Regex {
         if U::WIDE && unicode && start > 0 && is_low(unit(start)) && is_high(unit(start - 1)) {
             start -= 1;
         }
+        if self.regular && !self.built::<U>() {
+            let spent = self.spent.load(Ordering::Relaxed);
+            if spent < TIER_UP_STEPS && haystack.len() - start <= TIER_UP_LEN {
+                let limit = tier_budget(haystack.len() - start);
+                let mut budget = limit;
+                let found = self.backtrack(haystack, start, sticky, &mut budget);
+                self.spent
+                    .store(spent + (limit - budget), Ordering::Relaxed);
+                if let Ok(found) = found {
+                    return Ok(found);
+                }
+            }
+        }
         if let Some(program) = self.program::<U>() {
             let Some(slots) = program.captures_at(haystack, start, sticky) else {
                 return Ok(None);
@@ -293,16 +321,45 @@ impl Regex {
             caps.resize(self.pattern.groups + 1, None);
             return Ok(Some(caps));
         }
+        let mut budget = u64::MAX;
+        self.backtrack(haystack, start, sticky, &mut budget)
+    }
+
+    /// Whether the automata for `U` haystacks are built.
+    fn built<U: Unit>(&self) -> bool {
+        if U::WIDE {
+            self.utf16.get().is_some()
+        } else {
+            self.latin1.get().is_some()
+        }
+    }
+
+    /// The specification matcher, tried at each start as `RegExpBuiltinExec` does, within
+    /// `budget` steps.
+    fn backtrack<U: Unit>(
+        &self,
+        haystack: &[U],
+        start: usize,
+        sticky: bool,
+        budget: &mut u64,
+    ) -> Result<Option<Captures>, MatchError> {
+        let unicode = self.flags.unicode_mode();
+        let unit = |i: usize| haystack.get(i).map_or(0, |u| u.get());
         let flags = self.flags.matching();
         let mut at = start;
         loop {
-            if !sticky && let Some(first) = &self.first {
+            if !sticky
+                && let Some(first) = self
+                    .first
+                    .get_or_init(|| FirstUnits::of(&self.pattern.node, self.flags))
+            {
                 at = match first.find(haystack, at, U::WIDE && unicode) {
                     Some(found) => found,
                     None => return Ok(None),
                 };
             }
-            if let Some(caps) = backtrack::match_at(&self.pattern, self.data, haystack, at, flags)?
+            if let Some(caps) =
+                backtrack::match_at_budget(&self.pattern, self.data, haystack, at, flags, budget)?
             {
                 return Ok(Some(caps));
             }
@@ -340,9 +397,9 @@ struct FirstUnits {
 }
 
 impl FirstUnits {
-    fn of(node: &Node, flags: Flags, data: &dyn UnicodeData) -> Option<Self> {
+    fn of(node: &Node, flags: Flags) -> Option<Self> {
         let mut set = crate::class::CodePointClass::empty();
-        if first_chars(node, flags, data, &mut set)? {
+        if first_chars(node, flags, &mut set)? {
             // Can match empty: any position may start a match.
             return None;
         }
@@ -394,24 +451,16 @@ fn unit16(c: u32) -> u16 {
 
 /// Adds the characters a match of `node` can start with to `set`; whether `node` can match
 /// empty (then what follows can start a match too). `None`: unknowable (a back reference).
-fn first_chars(
-    node: &Node,
-    flags: Flags,
-    data: &dyn UnicodeData,
-    set: &mut crate::class::CodePointClass,
-) -> Option<bool> {
+fn first_chars(node: &Node, flags: Flags, set: &mut crate::class::CodePointClass) -> Option<bool> {
     use crate::class::CodePointClass;
+    // Case-insensitive characters could start with any of their case variants; working those
+    // out costs the whole case table, for a scan that would stop at most letters anyway.
+    let consumes = matches!(node, Node::Char(_) | Node::Class { .. });
+    if consumes && flags.ignore_case {
+        return None;
+    }
     let class = |s: &parse::CharSet, negate: bool| {
-        let mut ranges: Vec<(u32, u32)> = s.ranges.clone();
-        if flags.ignore_case {
-            let unicode = flags.unicode_mode();
-            let mut closed = Vec::new();
-            for &c in data.case_varying(unicode) {
-                closed.push((c, c));
-            }
-            // Conservative: every case-varying code point may start a match.
-            ranges.extend(closed);
-        }
+        let ranges: Vec<(u32, u32)> = s.ranges.clone();
         if negate {
             // Conservative: a negated class may start with anything.
             CodePointClass::new([(0, 0x10_FFFF)])
@@ -462,7 +511,7 @@ fn first_chars(
         }
         Node::Seq(items) => {
             for item in items {
-                if !first_chars(item, flags, data, set)? {
+                if !first_chars(item, flags, set)? {
                     return Some(false);
                 }
             }
@@ -471,13 +520,13 @@ fn first_chars(
         Node::Alt(items) => {
             let mut empty = false;
             for item in items {
-                empty |= first_chars(item, flags, data, set)?;
+                empty |= first_chars(item, flags, set)?;
             }
             empty
         }
-        Node::Group(body, _) | Node::NonCapture(body) => first_chars(body, flags, data, set)?,
-        Node::Modified(body, mods) => first_chars(body, mods.flags(flags), data, set)?,
-        Node::Repeat(body, min, ..) => first_chars(body, flags, data, set)? || *min == 0,
+        Node::Group(body, _) | Node::NonCapture(body) => first_chars(body, flags, set)?,
+        Node::Modified(body, mods) => first_chars(body, mods.flags(flags), set)?,
+        Node::Repeat(body, min, ..) => first_chars(body, flags, set)? || *min == 0,
     })
 }
 

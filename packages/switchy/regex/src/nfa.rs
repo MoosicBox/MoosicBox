@@ -129,26 +129,36 @@ impl UnitClasses {
         starts.dedup();
         let mut rows: Vec<u16> = Vec::new();
         let mut high = vec![0_u16; 256];
-        let mut known: std::collections::BTreeMap<[u16; 256], u16> =
-            std::collections::BTreeMap::new();
+        // Rows whose 256 units are all in one class, by that class: shared, since every high
+        // byte past the units a pattern names is one of these.
+        let mut constant: Vec<(u16, u16)> = Vec::new();
         let mut class = 0_u16;
         let mut next_start = 1;
-        let mut row = [0_u16; 256];
         for (h, slot) in (0..256_u32).zip(high.iter_mut()) {
-            for (l, entry) in (0..256_u32).zip(row.iter_mut()) {
-                if starts.get(next_start) == Some(&(h * 256 + l)) {
+            let base = h * 256;
+            if starts.get(next_start) == Some(&base) {
+                class += 1;
+                next_start += 1;
+            }
+            let inside = starts.get(next_start).is_some_and(|&u| u < base + 256);
+            if !inside {
+                let found = constant.iter().find(|&&(c, _)| c == class).map(|&(_, r)| r);
+                *slot = found.unwrap_or_else(|| {
+                    let index = u16::try_from(rows.len() / 256).unwrap_or(u16::MAX);
+                    rows.extend(std::iter::repeat_n(class, 256));
+                    constant.push((class, index));
+                    index
+                });
+                continue;
+            }
+            *slot = u16::try_from(rows.len() / 256).unwrap_or(u16::MAX);
+            for l in 0..256_u32 {
+                if l > 0 && starts.get(next_start) == Some(&(base + l)) {
                     class += 1;
                     next_start += 1;
                 }
-                *entry = class;
+                rows.push(class);
             }
-            // Rows are shared when equal: every high byte past the units a pattern names has
-            // all its units in one class.
-            *slot = *known.entry(row).or_insert_with(|| {
-                let index = u16::try_from(rows.len() / 256).unwrap_or(u16::MAX);
-                rows.extend_from_slice(&row);
-                index
-            });
         }
         Self {
             high: high.into_boxed_slice(),

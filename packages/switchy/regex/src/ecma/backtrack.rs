@@ -35,6 +35,8 @@ struct M<'a, U: Unit> {
     caps: Captures,
     depth: u32,
     steps: u64,
+    /// The most steps this match may take.
+    limit: u64,
     error: Option<MatchError>,
 }
 
@@ -133,7 +135,7 @@ impl<'a, U: Unit> M<'a, U> {
 
     const fn tick(&mut self) -> bool {
         self.steps += 1;
-        if self.steps > MAX_STEPS {
+        if self.steps > self.limit {
             self.error = Some(MatchError::TooComplex);
             return false;
         }
@@ -480,12 +482,30 @@ impl<'a, U: Unit> M<'a, U> {
 /// # Errors
 ///
 /// * The pattern is too complex for the backtracking budget.
+#[cfg(test)]
 pub fn match_at<U: Unit>(
     p: &Pattern,
     data: &dyn UnicodeData,
     input: &[U],
     start: usize,
     f: MatchFlags,
+) -> Result<Option<Captures>, MatchError> {
+    let mut budget = MAX_STEPS;
+    match_at_budget(p, data, input, start, f, &mut budget)
+}
+
+/// [`match_at`] within `budget` steps, which it reduces by the steps it took.
+///
+/// # Errors
+///
+/// * The budget (or the recursion limit) ran out.
+pub fn match_at_budget<U: Unit>(
+    p: &Pattern,
+    data: &dyn UnicodeData,
+    input: &[U],
+    start: usize,
+    f: MatchFlags,
+    budget: &mut u64,
 ) -> Result<Option<Captures>, MatchError> {
     let mut m = M {
         input,
@@ -494,6 +514,7 @@ pub fn match_at<U: Unit>(
         caps: vec![None; p.groups + 1],
         depth: 0,
         steps: 0,
+        limit: (*budget).min(MAX_STEPS),
         error: None,
     };
     let mut end = None;
@@ -505,8 +526,10 @@ pub fn match_at<U: Unit>(
         return Err(e);
     }
     if !ok {
+        *budget = budget.saturating_sub(m.steps);
         return Ok(None);
     }
+    *budget = budget.saturating_sub(m.steps);
     let mut caps = m.caps;
     caps[0] = Some((start, end.unwrap_or(start)));
     Ok(Some(caps))

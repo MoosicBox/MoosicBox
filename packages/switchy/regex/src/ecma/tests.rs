@@ -241,6 +241,11 @@ fn no_catastrophic_backtracking() {
         assert!(re.is_linear(), "{pattern}");
         let started = std::time::Instant::now();
         assert_eq!(re.exec_utf16(&text, 0, false).unwrap(), None, "{pattern}");
+        // A short subject starts on the specification matcher, whose step budget hands the
+        // search to the automata.
+        let short = utf16(&"a".repeat(60));
+        let re = compile(pattern, "");
+        assert_eq!(re.exec_utf16(&short, 0, false).unwrap(), None, "{pattern}");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
             "{pattern} took {:?}",
@@ -344,4 +349,32 @@ fn automata_match_the_specification() {
             }
         }
     }
+}
+
+/// A pattern run a few times on short subjects never builds its automata; one run often, or on
+/// a long subject, does.
+#[test]
+fn tiers_up_to_the_automata() {
+    let re = compile("(\\w+)@(\\w+)", "");
+    let short = utf16("mail me@host now");
+    for _ in 0..10 {
+        assert_eq!(
+            re.exec_utf16(&short, 0, false).unwrap().unwrap()[1],
+            Some((5, 7))
+        );
+    }
+    assert!(!re.built::<u16>());
+    let mut runs = 0;
+    while !re.built::<u16>() {
+        assert_eq!(
+            re.exec_utf16(&short, 0, false).unwrap().unwrap()[2],
+            Some((8, 12))
+        );
+        runs += 1;
+        assert!(runs < 100_000, "never tiers up");
+    }
+    let long = utf16(&format!("{}a@b", " ".repeat(TIER_UP_LEN + 1)));
+    let re = compile("(\\w+)@(\\w+)", "");
+    assert!(re.exec_utf16(&long, 0, false).unwrap().is_some());
+    assert!(re.built::<u16>());
 }

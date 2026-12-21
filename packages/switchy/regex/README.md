@@ -81,6 +81,11 @@ assert_eq!(caps[1], Some((3, 7)));
   with the same SIMD scanners, keeping unit-aligned hits. The rest (and quantifiers whose body
   can match empty over a range of counts) run on a matcher that follows the specification's
   continuation semantics, with a step budget.
+- A pattern's first executions on short subjects (up to 1024 units) run on the specification
+  matcher, under a step budget linear in the subject: building the automata costs more than a
+  handful of matches, and pages compile many patterns they run once or twice. Once the pattern
+  has spent 200 000 matcher steps, on a longer subject, or when a match exceeds its budget, the
+  automata take over, so every search stays linear.
 - Unicode data (properties, case mappings, identifier characters) comes from the caller through
   `UnicodeData`; `Builtin` serves this crate's Unicode 16 tables.
 - `src/ecma/tests.rs` checks the automata against the specification matcher at every start
