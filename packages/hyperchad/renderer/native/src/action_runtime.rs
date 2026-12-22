@@ -652,7 +652,7 @@ impl ActionRuntime {
                 .map(|pointer| (pointer.position.x, pointer.position.y)),
         };
         let binding = self.bindings.get_mut(&key).ok_or("binding disappeared")?;
-        let result = self.handler.execute_binding(
+        let mut result = self.handler.execute_binding(
             binding.owner,
             &action.effect,
             self.handles[&event.source.key],
@@ -660,6 +660,14 @@ impl ActionRuntime {
             None,
             now_ms,
         );
+        // Only a hover ends (it leaves); any other trigger's delay-off counts
+        // from now, so a toast shown on `Immediate` hides again.
+        if event.trigger != ActionTrigger::Hover {
+            let delayed = result.receipt.take_delayed(now_ms);
+            if !delayed.is_empty() {
+                self.pending.push(delayed);
+            }
+        }
         binding.receipt.append(result.receipt);
         if result.success {
             Ok(())
@@ -1151,6 +1159,28 @@ mod tests {
         assert!(runtime.dispatch(&document, &input, 10).is_err());
         assert_ne!(runtime.take_effects().diagnostics, [] as [String; 0]);
         assert!(runtime.tick(9).is_err());
+    }
+
+    #[test]
+    fn delay_off_of_a_one_shot_trigger_counts_from_when_it_fires() {
+        // A toast: shown on `Immediate`, hidden again `delay_off` later.
+        let mut effect: ActionEffect = ActionType::hide_by_id("a").into();
+        effect.delay_off = Some(20);
+        let document = fixture(vec![binding(effect, ActionTrigger::Immediate)]);
+        let mut runtime = ActionRuntime::new();
+        let input = event(&document, 0, ActionTrigger::Immediate, EventPhase::Fire);
+        runtime.dispatch(&document, &input, 100).unwrap();
+        assert_eq!(runtime.next_deadline(), Some(120));
+        assert_eq!(
+            runtime.projected_roots(&document)[0].children[0].visibility,
+            Some(Visibility::Hidden)
+        );
+        runtime.tick(120).unwrap();
+        assert_eq!(runtime.next_deadline(), None);
+        assert_eq!(
+            runtime.projected_roots(&document)[0].children[0].visibility,
+            None
+        );
     }
 
     #[test]

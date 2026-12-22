@@ -422,6 +422,22 @@ impl ExecutionReceipt {
         }
     }
 
+    /// Takes the writes with a delay-off, their undo starting at `now_ms`: a
+    /// one-shot trigger (a click, `Immediate`) has no deactivation to wait for,
+    /// so its delay counts from when it fired, as in a browser.
+    #[must_use]
+    pub fn take_delayed(&mut self, now_ms: u64) -> Self {
+        let (mut delayed, kept): (Vec<_>, Vec<_>) =
+            self.writes.drain(..).partition(|write| write.delay > 0);
+        self.writes = kept;
+        for write in &mut delayed {
+            write
+                .deadline
+                .get_or_insert_with(|| now_ms.saturating_add(write.delay));
+        }
+        Self { writes: delayed }
+    }
+
     /// Merge writes from another execution of the same activation.
     pub fn append(&mut self, mut other: Self) {
         self.writes.append(&mut other.writes);
