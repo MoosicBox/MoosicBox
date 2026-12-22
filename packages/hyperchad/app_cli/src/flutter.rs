@@ -153,13 +153,11 @@ fn android_shell(
         &dir.join("app/build.gradle.kts"),
         FLUTTER_APP_BUILD
             .replace("{{ID}}", &string_literal(&project.android_id()))
+            // The toolkit's modules (the plugins' channel) need 26, more
+            // than Flutter's own default.
             .replace(
                 "{{MIN_SDK}}",
-                &project
-                    .config
-                    .android
-                    .min_sdk
-                    .map_or_else(|| "flutter.minSdkVersion".to_owned(), |sdk| sdk.to_string()),
+                &project.config.android.min_sdk.unwrap_or(26).to_string(),
             )
             .replace("{{DEPS}}", &deps),
     )?;
