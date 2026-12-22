@@ -433,6 +433,7 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
         switch data.content {
         case let .text(text): drawText(context, text)
         case let .image(_, fit, _): drawImage(fit)
+        case let .canvas(ops): HyperChadCanvas.draw(ops, in: context, bounds: bounds)
         default: break
         }
     }

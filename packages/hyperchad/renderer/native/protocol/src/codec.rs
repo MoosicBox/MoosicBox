@@ -13,9 +13,9 @@
 //! A decoder rejects trailing bytes, unknown tags, invalid UTF-8 and other versions.
 
 use crate::{
-    BorderSide, Color, Content, Control, Frame, Image, ImageFit, Input, Lifecycle, Modifiers, Node,
-    NodeData, NodeId, Patch, PointerButton, PointerPhase, Rect, Scroll, ScrollAxes, Style, Text,
-    TextAlign, TextFieldKind, TextWrap, VERSION,
+    BorderSide, CanvasOp, Color, Content, Control, Frame, Image, ImageFit, Input, Lifecycle,
+    Modifiers, Node, NodeData, NodeId, Patch, PointerButton, PointerPhase, Rect, Scroll,
+    ScrollAxes, Style, Text, TextAlign, TextFieldKind, TextWrap, VERSION,
 };
 
 /// The bytes every message starts with.
@@ -266,6 +266,28 @@ impl Writer {
         }
     }
 
+    fn canvas_op(&mut self, op: &CanvasOp) {
+        let points = |w: &mut Self, tag: u8, a: [f32; 2], b: [f32; 2]| {
+            w.u8(tag);
+            for value in [a[0], a[1], b[0], b[1]] {
+                w.f32(value);
+            }
+        };
+        match *op {
+            CanvasOp::StrokeWidth(width) => {
+                self.u8(0);
+                self.f32(width);
+            }
+            CanvasOp::StrokeColor(color) => {
+                self.u8(1);
+                self.color(color);
+            }
+            CanvasOp::Line(a, b) => points(self, 2, a, b),
+            CanvasOp::FillRect(a, b) => points(self, 3, a, b),
+            CanvasOp::ClearRect(a, b) => points(self, 4, a, b),
+        }
+    }
+
     fn data(&mut self, data: &NodeData) {
         self.style(&data.style);
         match &data.content {
@@ -288,6 +310,13 @@ impl Writer {
             Content::Control(control) => {
                 self.u8(3);
                 self.control(control);
+            }
+            Content::Canvas(ops) => {
+                self.u8(4);
+                self.len(ops.len());
+                for op in ops {
+                    self.canvas_op(op);
+                }
             }
         }
         self.option(data.scroll.as_ref(), |w, scroll| {
@@ -698,6 +727,24 @@ impl<'a> Reader<'a> {
         })
     }
 
+    fn canvas_op(&mut self) -> Result<CanvasOp, DecodeError> {
+        let tag = self.u8()?;
+        Ok(match tag {
+            0 => CanvasOp::StrokeWidth(self.f32()?),
+            1 => CanvasOp::StrokeColor(self.color()?),
+            2..=4 => {
+                let a = [self.f32()?, self.f32()?];
+                let b = [self.f32()?, self.f32()?];
+                match tag {
+                    2 => CanvasOp::Line(a, b),
+                    3 => CanvasOp::FillRect(a, b),
+                    _ => CanvasOp::ClearRect(a, b),
+                }
+            }
+            _ => return Err(DecodeError::Invalid("canvas op")),
+        })
+    }
+
     fn data(&mut self) -> Result<NodeData, DecodeError> {
         let style = self.style()?;
         let content = match self.u8()? {
@@ -715,6 +762,14 @@ impl<'a> Reader<'a> {
                 alt: self.option(Self::str)?,
             }),
             3 => Content::Control(self.control()?),
+            4 => {
+                let count = self.len()?;
+                let mut ops = Vec::with_capacity(count);
+                for _ in 0..count {
+                    ops.push(self.canvas_op()?);
+                }
+                Content::Canvas(ops)
+            }
             _ => return Err(DecodeError::Invalid("content")),
         };
         let scroll = self.option(|r| {
@@ -1002,6 +1057,43 @@ mod tests {
                 id: Some(NodeId(6)),
             },
         ]);
+        // Canvases came after the first version of the fixture: last, so the
+        // patches before them keep their places.
+        let canvases = vec![
+            Content::Canvas(vec![
+                CanvasOp::StrokeWidth(2.5),
+                CanvasOp::StrokeColor(Color {
+                    r: 1,
+                    g: 2,
+                    b: 3,
+                    a: 4,
+                }),
+                CanvasOp::Line([0.0, 1.0], [2.0, 3.5]),
+                CanvasOp::FillRect([4.0, 5.0], [6.0, 7.0]),
+                CanvasOp::ClearRect([8.0, 9.0], [10.0, 11.0]),
+            ]),
+            Content::Canvas(Vec::new()),
+        ];
+        let first = patches.len() as u64 + 1;
+        patches.extend(
+            canvases
+                .into_iter()
+                .zip(first..)
+                .map(|(content, id)| Patch::Insert {
+                    id: NodeId(id),
+                    parent: Some(NodeId(1)),
+                    index: 0,
+                    node: Node {
+                        rect: Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 20.0,
+                            height: 10.0,
+                        },
+                        data: data(content),
+                    },
+                }),
+        );
         Frame {
             base: 7,
             revision: 8,

@@ -175,6 +175,7 @@ class Scene private constructor(
                 "text ${quote(it.content)} ${bits(it.size)} ${it.weight} ${hex(it.color)}"
             }
             is Content.Image -> "image ${quote(content.source)}"
+            is Content.Canvas -> "canvas ${content.ops.size}"
             is Content.ControlContent -> when (val control = content.control) {
                 is Control.Button -> "button ${control.enabled}"
                 is Control.Link -> "link ${quote(control.href)}"

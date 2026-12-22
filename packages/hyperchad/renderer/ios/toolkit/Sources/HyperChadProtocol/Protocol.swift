@@ -126,11 +126,27 @@ public enum Control: Equatable {
     case select(options: [String], selected: Int?, enabled: Bool, text: Text)
 }
 
+/// One step of drawing on a canvas, in the canvas's own points from its
+/// top-left corner; a canvas's steps are replayed in order onto a transparent
+/// layer over its background.
+public enum CanvasOp: Equatable {
+    /// Lines from now on are this wide.
+    case strokeWidth(Float)
+    /// Lines and filled rectangles from now on are this color.
+    case strokeColor(Color)
+    case line(x1: Float, y1: Float, x2: Float, y2: Float)
+    case fillRect(x1: Float, y1: Float, x2: Float, y2: Float)
+    /// Erases to transparent.
+    case clearRect(x1: Float, y1: Float, x2: Float, y2: Float)
+}
+
 public enum Content: Equatable {
     case none
     case text(Text)
     case image(source: String, fit: ImageFit, alt: String?)
     case control(Control)
+    /// What the app drew on a canvas.
+    case canvas([CanvasOp])
 }
 
 public struct NodeData: Equatable {
@@ -364,6 +380,22 @@ private struct Reader {
         }
     }
 
+    mutating func canvasOp() throws -> CanvasOp {
+        let tag = try u8()
+        switch tag {
+        case 0: return .strokeWidth(try f32())
+        case 1: return .strokeColor(try color())
+        case 2, 3, 4:
+            let (x1, y1, x2, y2) = (try f32(), try f32(), try f32(), try f32())
+            switch tag {
+            case 2: return .line(x1: x1, y1: y1, x2: x2, y2: y2)
+            case 3: return .fillRect(x1: x1, y1: y1, x2: x2, y2: y2)
+            default: return .clearRect(x1: x1, y1: y1, x2: x2, y2: y2)
+            }
+        default: throw ProtocolError(description: "invalid canvas op")
+        }
+    }
+
     mutating func data() throws -> NodeData {
         let style = try style()
         let content: Content
@@ -377,6 +409,7 @@ private struct Reader {
                 alt: try option { try $0.str() }
             )
         case 3: content = .control(try control())
+        case 4: content = .canvas(try (0..<len()).map { _ in try canvasOp() })
         default: throw ProtocolError(description: "invalid content")
         }
         let scroll = try option {

@@ -187,6 +187,8 @@ class _NodeBox extends StatelessWidget {
           },
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
+      case hc.CanvasContent(:final ops):
+        return ClipRect(child: CustomPaint(painter: _CanvasPainter(ops), size: Size.infinite));
       case hc.ControlContent(:final control):
         final style = node.data.style;
         return Padding(
@@ -264,6 +266,43 @@ class _BoxPainter extends CustomPainter {
 
 /// A text node's lines: those Rust measured at this width, with an ellipsis
 /// when the node asks.
+/// Replays what the app drew on a canvas, onto a layer so erasing leaves
+/// what's behind it.
+class _CanvasPainter extends CustomPainter {
+  _CanvasPainter(this.ops);
+
+  final List<hc.CanvasOp> ops;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (ops.isEmpty) return;
+    canvas.saveLayer(Offset.zero & size, Paint());
+    final paint = Paint()
+      ..color = const Color(0xff000000)
+      ..strokeWidth = 1;
+    final clear = Paint()..blendMode = BlendMode.clear;
+    Rect rect(hc.PointsOp op) => Rect.fromPoints(Offset(op.x1, op.y1), Offset(op.x2, op.y2));
+    for (final op in ops) {
+      switch (op) {
+        case hc.StrokeWidthOp(:final width):
+          paint.strokeWidth = width;
+        case hc.StrokeColorOp(:final color):
+          paint.color = Color(color.argb);
+        case hc.LineOp():
+          canvas.drawLine(Offset(op.x1, op.y1), Offset(op.x2, op.y2), paint..style = PaintingStyle.stroke);
+        case hc.FillRectOp():
+          canvas.drawRect(rect(op), paint..style = PaintingStyle.fill);
+        case hc.ClearRectOp():
+          canvas.drawRect(rect(op), clear);
+      }
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_CanvasPainter old) => old.ops != ops;
+}
+
 class _TextRunPainter extends CustomPainter {
   _TextRunPainter(this.text);
 

@@ -34,7 +34,9 @@ use crate::routing::{
     Link, NativeOutcome, PreparedCompletion, RequestContext, RouteWorker, Routing, RoutingError,
     Trigger,
 };
-use crate::runtime::{CommandOutcome, DocumentCommand, DocumentHandle, DocumentInbox};
+use crate::runtime::{
+    CanvasCommand, CommandOutcome, DocumentCommand, DocumentHandle, DocumentInbox,
+};
 use crate::scene::SceneBuilder;
 
 /// The largest request body a form may send.
@@ -722,10 +724,31 @@ impl<C: Calc> NativeHost<C> {
         } else {
             COMMANDS_PER_FRAME
         };
-        let batch = self.inbox.drain(&mut self.document, limit, |_, _| {
-            Err("canvas is not supported on native toolkits yet".to_owned())
-        });
-        let mut changed = false;
+        let canvases = self.scene.canvases_mut();
+        let mut drawn = false;
+        let batch = self
+            .inbox
+            .drain(&mut self.document, limit, |document, command| {
+                let (stamp, update) = match command {
+                    CanvasCommand::Update(update) => (None, update),
+                    CanvasCommand::Stamped { stamp, update } => (Some(stamp), update),
+                };
+                let key = document
+                    .select(&Selector::Id(update.target.clone()), None)
+                    .first()
+                    .copied()
+                    .ok_or_else(|| format!("no canvas #{}", update.target))?;
+                let current = document
+                    .stamp(key)
+                    .ok_or_else(|| format!("no canvas #{}", update.target))?;
+                if stamp.is_some_and(|stamp| stamp != current) {
+                    return Err(format!("canvas #{} was replaced", update.target));
+                }
+                canvases.apply(&update);
+                drawn = true;
+                Ok(current)
+            });
+        let mut changed = drawn;
         for result in batch.results {
             match result {
                 CommandOutcome::Document(Ok(mutation)) => {
@@ -1398,6 +1421,41 @@ mod tests {
         harness.host.input(Input::Activated { id: cover });
         harness.settle();
         assert_eq!(harness.texts(), ["next page"]);
+    }
+
+    #[test]
+    fn what_the_app_draws_on_a_canvas_reaches_the_toolkit() {
+        use hyperchad_renderer::canvas::{CanvasAction, CanvasUpdate, Pos};
+        use hyperchad_renderer_native_protocol::CanvasOp;
+
+        let mut harness = Harness::new(
+            Router::new(),
+            r#"<div><canvas id="viz" sx-width="100" sx-height="20"></canvas></div>"#,
+        );
+        let canvas = harness.find(|content| matches!(content, Content::Canvas(_)));
+        assert_eq!(
+            harness.scene.nodes()[&canvas].data.content,
+            Content::Canvas(Vec::new())
+        );
+
+        harness
+            .host
+            .handle
+            .submit(DocumentCommand::Canvas(CanvasCommand::Update(
+                CanvasUpdate {
+                    target: "viz".to_owned(),
+                    canvas_actions: vec![
+                        CanvasAction::Clear,
+                        CanvasAction::FillRect(Pos(1.0, 2.0), Pos(3.0, 4.0)),
+                    ],
+                },
+            )))
+            .unwrap();
+        harness.settle();
+        assert_eq!(
+            harness.scene.nodes()[&canvas].data.content,
+            Content::Canvas(vec![CanvasOp::FillRect([1.0, 2.0], [3.0, 4.0])])
+        );
     }
 
     #[test]

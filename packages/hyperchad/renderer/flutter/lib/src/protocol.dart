@@ -335,6 +335,87 @@ class ControlContent extends Content {
   int get hashCode => control.hashCode;
 }
 
+/// One step of drawing on a canvas, in the canvas's own points from its
+/// top-left corner; a canvas's steps are replayed in order onto a transparent
+/// layer over its background.
+sealed class CanvasOp {
+  const CanvasOp();
+}
+
+/// Lines from now on are this wide.
+class StrokeWidthOp extends CanvasOp {
+  const StrokeWidthOp(this.width);
+
+  final double width;
+
+  @override
+  bool operator ==(Object other) => other is StrokeWidthOp && other.width == width;
+
+  @override
+  int get hashCode => width.hashCode;
+}
+
+/// Lines and filled rectangles from now on are this color.
+class StrokeColorOp extends CanvasOp {
+  const StrokeColorOp(this.color);
+
+  final Color color;
+
+  @override
+  bool operator ==(Object other) => other is StrokeColorOp && other.color == color;
+
+  @override
+  int get hashCode => color.hashCode;
+}
+
+/// A step between two points: a line, a filled rectangle or an erased one.
+sealed class PointsOp extends CanvasOp {
+  const PointsOp(this.x1, this.y1, this.x2, this.y2);
+
+  final double x1;
+  final double y1;
+  final double x2;
+  final double y2;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PointsOp &&
+      other.runtimeType == runtimeType &&
+      other.x1 == x1 &&
+      other.y1 == y1 &&
+      other.x2 == x2 &&
+      other.y2 == y2;
+
+  @override
+  int get hashCode => Object.hash(runtimeType, x1, y1, x2, y2);
+}
+
+class LineOp extends PointsOp {
+  const LineOp(super.x1, super.y1, super.x2, super.y2);
+}
+
+class FillRectOp extends PointsOp {
+  const FillRectOp(super.x1, super.y1, super.x2, super.y2);
+}
+
+/// Erases to transparent.
+class ClearRectOp extends PointsOp {
+  const ClearRectOp(super.x1, super.y1, super.x2, super.y2);
+}
+
+/// What the app drew on a canvas.
+class CanvasContent extends Content {
+  const CanvasContent(this.ops);
+
+  final List<CanvasOp> ops;
+
+  @override
+  bool operator ==(Object other) => other is CanvasContent && _listEquals(other.ops, ops);
+
+  @override
+  int get hashCode => Object.hashAll(ops);
+}
+
 class NodeData {
   const NodeData(this.style, this.content, this.scroll, this.interactive);
 
@@ -724,6 +805,25 @@ class _Reader {
     }
   }
 
+  CanvasOp canvasOp() {
+    final tag = u8();
+    switch (tag) {
+      case 0:
+        return StrokeWidthOp(f32());
+      case 1:
+        return StrokeColorOp(color());
+      case 2 || 3 || 4:
+        final (x1, y1, x2, y2) = (f32(), f32(), f32(), f32());
+        return switch (tag) {
+          2 => LineOp(x1, y1, x2, y2),
+          3 => FillRectOp(x1, y1, x2, y2),
+          _ => ClearRectOp(x1, y1, x2, y2),
+        };
+      default:
+        throw ProtocolException('invalid canvas op');
+    }
+  }
+
   NodeData data() {
     final style = this.style();
     final Content content = switch (u8()) {
@@ -731,6 +831,7 @@ class _Reader {
       1 => TextContent(text()),
       2 => ImageContent(str(), _enumValue(ImageFit.values, u8(), 'image fit'), option(str)),
       3 => ControlContent(control()),
+      4 => CanvasContent([for (var i = len(); i > 0; i--) canvasOp()]),
       _ => throw ProtocolException('invalid content'),
     };
     final scroll = option(() => Scroll(boolean(), boolean(), f32(), f32()));

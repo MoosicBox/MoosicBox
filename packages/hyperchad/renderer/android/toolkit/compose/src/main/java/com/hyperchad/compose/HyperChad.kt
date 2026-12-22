@@ -49,7 +49,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -73,6 +76,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.hyperchad.android.CanvasOp
 import com.hyperchad.android.Content
 import com.hyperchad.android.Control
 import com.hyperchad.android.HyperChadSession
@@ -261,6 +265,7 @@ private fun Node(scene: Scene, id: Long, session: HyperChadSession) {
             is Content.TextRun -> TextNode(content.text, rect.width)
             is Content.Image -> ImageNode(session, content.source, content.fit, rect.width, rect.height)
             is Content.ControlContent -> ControlNode(scene, id, content.control, style, session)
+            is Content.Canvas -> CanvasNode(content.ops)
             Content.None -> {}
         }
         if (data.scroll != null) {
@@ -299,6 +304,30 @@ private fun TextNode(text: Text, widthDp: Float) {
     val clip = if (text.wrap != TextWrap.WRAP) Modifier.clipToBounds() else Modifier
     Canvas(Modifier.fillMaxSize().then(clip)) {
         drawIntoCanvas { layout.draw(it.nativeCanvas) }
+    }
+}
+
+@Composable
+private fun CanvasNode(ops: List<CanvasOp>) {
+    // Offscreen, so erasing leaves the background behind it.
+    Canvas(Modifier.fillMaxSize().clipToBounds().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)) {
+        val d = density
+        var width = 1f
+        var color = ComposeColor.Black
+        fun corners(x1: Float, y1: Float, x2: Float, y2: Float) =
+            Offset(minOf(x1, x2) * d, minOf(y1, y2) * d) to Size(kotlin.math.abs(x2 - x1) * d, kotlin.math.abs(y2 - y1) * d)
+        for (op in ops) {
+            when (op) {
+                is CanvasOp.StrokeWidth -> width = op.width
+                is CanvasOp.StrokeColor -> color = ComposeColor(op.color.argb)
+                is CanvasOp.Line ->
+                    drawLine(color, Offset(op.x1 * d, op.y1 * d), Offset(op.x2 * d, op.y2 * d), strokeWidth = width * d)
+                is CanvasOp.FillRect -> corners(op.x1, op.y1, op.x2, op.y2).let { (at, size) -> drawRect(color, at, size) }
+                is CanvasOp.ClearRect -> corners(op.x1, op.y1, op.x2, op.y2).let { (at, size) ->
+                    drawRect(ComposeColor.Transparent, at, size, blendMode = BlendMode.Clear)
+                }
+            }
+        }
     }
 }
 

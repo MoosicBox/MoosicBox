@@ -16,6 +16,8 @@ pub use emath;
 
 /// Persistent shared-handler action execution.
 pub mod action_runtime;
+/// What the app drew on each canvas, as steps toolkits replay.
+pub mod canvas;
 /// UI-owned document reconciliation and stable element identities.
 pub mod document;
 /// Persistent ordered event routing and native input contracts.

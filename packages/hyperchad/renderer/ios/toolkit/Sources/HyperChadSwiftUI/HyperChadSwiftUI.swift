@@ -228,6 +228,12 @@ struct NodeBox: View {
             }
         case let .control(control):
             ControlBox(id: id, control: control, style: node.data.style, model: model)
+        case let .canvas(ops):
+            Canvas { context, size in
+                context.withCGContext { cg in
+                    HyperChadCanvas.draw(ops, in: cg, bounds: CGRect(origin: .zero, size: size))
+                }
+            }
         case .none:
             EmptyView()
         }

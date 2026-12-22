@@ -8,6 +8,8 @@ import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -412,8 +414,40 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         when (val content = data.content) {
             is Content.TextRun -> drawText(canvas, content.text)
             is Content.Image -> drawImage(canvas, content.fit)
+            is Content.Canvas -> drawCanvas(canvas, content.ops, w, h)
             else -> {}
         }
+    }
+
+    private val canvasPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clearPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
+
+    /** Replays what the app drew, onto a layer so erasing leaves the background. */
+    private fun drawCanvas(canvas: Canvas, ops: List<CanvasOp>, w: Float, h: Float) {
+        if (ops.isEmpty()) return
+        val d = HyperChadText.density
+        val layer = canvas.saveLayer(0f, 0f, w, h, null)
+        canvas.clipRect(0f, 0f, w, h)
+        canvas.scale(d, d)
+        canvasPaint.strokeWidth = 1f
+        canvasPaint.color = android.graphics.Color.BLACK
+        for (op in ops) {
+            when (op) {
+                is CanvasOp.StrokeWidth -> canvasPaint.strokeWidth = op.width
+                is CanvasOp.StrokeColor -> canvasPaint.color = op.color.argb
+                is CanvasOp.Line -> {
+                    canvasPaint.style = Paint.Style.STROKE
+                    canvas.drawLine(op.x1, op.y1, op.x2, op.y2, canvasPaint)
+                }
+                is CanvasOp.FillRect -> {
+                    canvasPaint.style = Paint.Style.FILL
+                    canvas.drawRect(minOf(op.x1, op.x2), minOf(op.y1, op.y2), maxOf(op.x1, op.x2), maxOf(op.y1, op.y2), canvasPaint)
+                }
+                is CanvasOp.ClearRect ->
+                    canvas.drawRect(minOf(op.x1, op.x2), minOf(op.y1, op.y2), maxOf(op.x1, op.x2), maxOf(op.y1, op.y2), clearPaint)
+            }
+        }
+        canvas.restoreToCount(layer)
     }
 
     private fun drawBorders(canvas: Canvas, style: Style, w: Float, h: Float) {

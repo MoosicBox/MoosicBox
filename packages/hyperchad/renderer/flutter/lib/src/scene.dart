@@ -232,6 +232,7 @@ String _content(Content content) => switch (content) {
       TextContent(:final text) =>
         'text ${_quote(text.content)} ${_float(text.size)} ${text.weight} ${_color(text.color)}',
       ImageContent(:final source) => 'image ${_quote(source)}',
+      CanvasContent(:final ops) => 'canvas ${ops.length}',
       ControlContent(control: ButtonControl(:final enabled)) => 'button $enabled',
       ControlContent(control: LinkControl(:final href)) => 'link ${_quote(href)}',
       ControlContent(control: TextFieldControl(:final kind, :final value)) => 'field ${kind.index} ${_quote(value)}',

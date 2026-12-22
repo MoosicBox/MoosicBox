@@ -400,6 +400,7 @@ fn dump_content(content: &Content) -> String {
             dump_color(text.color)
         ),
         Content::Image(image) => format!("image {}", dump_quote(&image.source)),
+        Content::Canvas(ops) => format!("canvas {}", ops.len()),
         Content::Control(Control::Button { enabled }) => format!("button {enabled}"),
         Content::Control(Control::Link { href }) => format!("link {}", dump_quote(href)),
         Content::Control(Control::TextField { kind, value, .. }) => {

@@ -193,6 +193,8 @@ public struct Scene: Equatable {
             return "text \(quote(text.content)) \(float(text.size)) \(text.weight) \(color(text.color))"
         case let .image(source, _, _):
             return "image \(quote(source))"
+        case let .canvas(ops):
+            return "canvas \(ops.count)"
         case let .control(.button(enabled)):
             return "button \(enabled)"
         case let .control(.link(href)):

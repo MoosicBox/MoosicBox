@@ -249,6 +249,23 @@ pub fn normalize_whitespace(text: &str, policy: WhiteSpace) -> String {
     }
 }
 
+/// What `node` shows: for a canvas, what the app drew on it (by its id).
+fn node_content(
+    node: &Container,
+    inherited: &Inherited,
+    canvases: &crate::canvas::Canvases,
+) -> Content {
+    match node.element {
+        Element::Canvas => Content::Canvas(
+            node.str_id
+                .as_deref()
+                .and_then(|id| canvases.ops(id))
+                .unwrap_or_default(),
+        ),
+        _ => content(node, inherited),
+    }
+}
+
 fn content(node: &Container, inherited: &Inherited) -> Content {
     match &node.element {
         Element::Raw { value } | Element::Text { value } => Content::Text(inherited.text(
@@ -362,6 +379,7 @@ pub struct SceneBuilder {
     current: SceneTree,
     revision: u64,
     sent: bool,
+    canvases: crate::canvas::Canvases,
 }
 
 impl SceneBuilder {
@@ -381,6 +399,11 @@ impl SceneBuilder {
     #[must_use]
     pub fn id(&self, key: ElementKey) -> Option<NodeId> {
         self.ids.get(&key).copied()
+    }
+
+    /// What the app drew on each canvas, which the next tree shows.
+    pub const fn canvases_mut(&mut self) -> &mut crate::canvas::Canvases {
+        &mut self.canvases
     }
 
     /// The revision of the last frame produced.
@@ -458,7 +481,7 @@ impl SceneBuilder {
                 });
                 let data = NodeData {
                     style: style(node, geometry),
-                    content: content(node, &inherited),
+                    content: node_content(node, &inherited, &self.builder.canvases),
                     scroll,
                     interactive: interactive(node),
                 };

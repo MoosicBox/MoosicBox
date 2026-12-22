@@ -99,11 +99,28 @@ sealed class Control {
     data class Select(val options: List<String>, val selected: Int?, val enabled: Boolean, val text: Text) : Control()
 }
 
+/**
+ * One step of drawing on a canvas, in the canvas's own points from its
+ * top-left corner; a canvas's steps are replayed in order onto a transparent
+ * layer over its background.
+ */
+sealed class CanvasOp {
+    /** Lines from now on are this wide. */
+    data class StrokeWidth(val width: Float) : CanvasOp()
+    /** Lines and filled rectangles from now on are this color. */
+    data class StrokeColor(val color: Color) : CanvasOp()
+    data class Line(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : CanvasOp()
+    data class FillRect(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : CanvasOp()
+    /** Erases to transparent. */
+    data class ClearRect(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : CanvasOp()
+}
+
 sealed class Content {
     data object None : Content()
     data class TextRun(val text: Text) : Content()
     data class Image(val source: String, val fit: ImageFit, val alt: String?) : Content()
     data class ControlContent(val control: Control) : Content()
+    data class Canvas(val ops: List<CanvasOp>) : Content()
 }
 
 data class NodeData(val style: Style, val content: Content, val scroll: Scroll?, val interactive: Boolean)
@@ -269,6 +286,23 @@ private class Reader(private val bytes: ByteArray) {
         else -> throw ProtocolException("invalid control")
     }
 
+    fun canvasOp(): CanvasOp = when (val tag = u8()) {
+        0 -> CanvasOp.StrokeWidth(f32())
+        1 -> CanvasOp.StrokeColor(color())
+        2, 3, 4 -> {
+            val x1 = f32()
+            val y1 = f32()
+            val x2 = f32()
+            val y2 = f32()
+            when (tag) {
+                2 -> CanvasOp.Line(x1, y1, x2, y2)
+                3 -> CanvasOp.FillRect(x1, y1, x2, y2)
+                else -> CanvasOp.ClearRect(x1, y1, x2, y2)
+            }
+        }
+        else -> throw ProtocolException("invalid canvas op")
+    }
+
     fun data(): NodeData {
         val style = style()
         val content = when (u8()) {
@@ -280,6 +314,7 @@ private class Reader(private val bytes: ByteArray) {
                 alt = option { str() },
             )
             3 -> Content.ControlContent(control())
+            4 -> Content.Canvas(List(len()) { canvasOp() })
             else -> throw ProtocolException("invalid content")
         }
         val scroll = option { Scroll(bool(), bool(), f32(), f32()) }

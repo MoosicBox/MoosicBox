@@ -17,7 +17,7 @@ void main() {
     expect(frame.base, 7);
     expect(frame.revision, 8);
     expect(frame.reset, isTrue);
-    expect(frame.patches, hasLength(16));
+    expect(frame.patches, hasLength(18));
 
     final root = frame.patches[0] as hc.InsertPatch;
     expect(root.id, 1);
@@ -46,6 +46,18 @@ void main() {
     expect((frame.patches[8] as hc.RemovePatch).id, -1); // u64::MAX
     expect((frame.patches[14] as hc.SetTitlePatch).title, 'Words');
     expect((frame.patches[15] as hc.FocusPatch).id, 6);
+
+    expect(
+      (frame.patches[16] as hc.InsertPatch).data.content,
+      const hc.CanvasContent([
+        hc.StrokeWidthOp(2.5),
+        hc.StrokeColorOp(hc.Color(1, 2, 3, 4)),
+        hc.LineOp(0, 1, 2, 3.5),
+        hc.FillRectOp(4, 5, 6, 7),
+        hc.ClearRectOp(8, 9, 10, 11),
+      ]),
+    );
+    expect((frame.patches[17] as hc.InsertPatch).data.content, const hc.CanvasContent([]));
   });
 
   test('inputs encode as the Rust codec decodes', () {

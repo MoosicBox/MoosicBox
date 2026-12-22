@@ -20,7 +20,7 @@ class ProtocolTest {
         assertEquals(7L, frame.base)
         assertEquals(8L, frame.revision)
         assertTrue(frame.reset)
-        assertEquals(16, frame.patches.size)
+        assertEquals(18, frame.patches.size)
 
         val root = frame.patches[0] as Patch.Insert
         assertEquals(1L, root.id)
@@ -48,6 +48,19 @@ class ProtocolTest {
         assertEquals(Patch.Remove(-1L), frame.patches[8])
         assertEquals(Patch.SetTitle("Words"), frame.patches[14])
         assertEquals(Patch.Focus(6L), frame.patches[15])
+
+        val canvas = (frame.patches[16] as Patch.Insert).data.content as Content.Canvas
+        assertEquals(
+            listOf(
+                CanvasOp.StrokeWidth(2.5f),
+                CanvasOp.StrokeColor(Color(1, 2, 3, 4)),
+                CanvasOp.Line(0f, 1f, 2f, 3.5f),
+                CanvasOp.FillRect(4f, 5f, 6f, 7f),
+                CanvasOp.ClearRect(8f, 9f, 10f, 11f),
+            ),
+            canvas.ops,
+        )
+        assertEquals(Content.Canvas(emptyList()), (frame.patches[17] as Patch.Insert).data.content)
     }
 
     @Test

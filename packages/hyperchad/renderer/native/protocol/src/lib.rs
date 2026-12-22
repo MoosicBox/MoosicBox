@@ -273,6 +273,23 @@ pub enum Control {
     },
 }
 
+/// One step of drawing on a canvas, in the canvas's own points from its
+/// top-left corner. Toolkits replay a canvas's steps in order, onto a
+/// transparent layer over the node's background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CanvasOp {
+    /// Lines from now on are this wide.
+    StrokeWidth(f32),
+    /// Lines and filled rectangles from now on are this color.
+    StrokeColor(Color),
+    /// A line from the first point to the second.
+    Line([f32; 2], [f32; 2]),
+    /// A rectangle between two corners, filled.
+    FillRect([f32; 2], [f32; 2]),
+    /// A rectangle between two corners, erased to transparent.
+    ClearRect([f32; 2], [f32; 2]),
+}
+
 /// What a node shows inside its style.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
@@ -284,6 +301,8 @@ pub enum Content {
     Image(Image),
     /// A native control.
     Control(Control),
+    /// A canvas: what the app drew on it.
+    Canvas(Vec<CanvasOp>),
 }
 
 /// Everything about a node except where it is.

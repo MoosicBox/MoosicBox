@@ -16,7 +16,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(frame.base, 7)
         XCTAssertEqual(frame.revision, 8)
         XCTAssertTrue(frame.reset)
-        XCTAssertEqual(frame.patches.count, 16)
+        XCTAssertEqual(frame.patches.count, 18)
 
         guard case let .insert(id, parent, _, rect, data) = frame.patches[0] else {
             return XCTFail("first patch is not an insert")
@@ -53,6 +53,17 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(frame.patches[8], .remove(id: UInt64.max))
         XCTAssertEqual(frame.patches[14], .setTitle("Words"))
         XCTAssertEqual(frame.patches[15], .focus(6))
+
+        guard case let .insert(_, _, _, _, canvas) = frame.patches[16] else { return XCTFail("canvas") }
+        XCTAssertEqual(canvas.content, .canvas([
+            .strokeWidth(2.5),
+            .strokeColor(Color(r: 1, g: 2, b: 3, a: 4)),
+            .line(x1: 0, y1: 1, x2: 2, y2: 3.5),
+            .fillRect(x1: 4, y1: 5, x2: 6, y2: 7),
+            .clearRect(x1: 8, y1: 9, x2: 10, y2: 11),
+        ]))
+        guard case let .insert(_, _, _, _, empty) = frame.patches[17] else { return XCTFail("empty canvas") }
+        XCTAssertEqual(empty.content, .canvas([]))
     }
 
     func testInputsEncodeAsTheRustCodecDecodes() {
