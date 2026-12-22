@@ -1933,8 +1933,12 @@ macro_rules! calc_size_on_axis {
                         paste!(child.[<calculated_ $size>]) = Some(size);
                         // Editor columns are a preferred width, not a hard
                         // minimum that would force narrow ancestors to overflow.
-                        // A dropdown can't shrink below its widest option.
-                        let dropdown = matches!(child.element, crate::Element::Select { multiple, .. } if multiple != Some(true));
+                        // A dropdown can't shrink below its widest option along
+                        // a row (its main axis, as CSS's `min-width: auto`);
+                        // across a column it fits the column, as when CSS
+                        // stretches it, rather than widening every ancestor.
+                        let dropdown = matches!(child.element, crate::Element::Select { multiple, .. } if multiple != Some(true))
+                            && direction == LayoutDirection::Row;
                         (Some(if stringify!($size) == "width" && !dropdown { 0.0 } else { size }), size)
                     } else if let Some(size) = paste!(child.[<calculated_preferred_ $size>]) {
                         paste!(child.[<calculated_ $size>]) = Some(size);
@@ -15379,6 +15383,109 @@ mod test {
                 100.0,
             );
             pretty_assertions::assert_eq!(widths, vec![56.0, 44.0]);
+        }
+
+        #[test_log::test]
+        fn a_dropdown_too_wide_for_its_column_overflows_it_rather_than_widening_it() {
+            // A dropdown whose widest option doesn't fit the window, as in a
+            // music service's settings on a phone: the column, and the text
+            // beside the dropdown, keep the window's width, as in CSS.
+            let mut container: Container = html! {
+                div sx-height=(600) sx-overflow-y="auto" {
+                    div sx-padding=(20) {
+                        div { "Some text that wraps across the column" }
+                        div {}
+                    }
+                }
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+            let option = Container {
+                element: Element::Option {
+                    value: Some("long".into()),
+                    disabled: None,
+                },
+                hidden: Some(true),
+                children: vec![Container {
+                    element: Element::Text {
+                        value: "An option far too long for a phone's window to show on one line"
+                            .into(),
+                    },
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            container.children[0].children[0].children[1] = Container {
+                element: Element::Select {
+                    name: Some("choice".into()),
+                    selected: None,
+                    multiple: None,
+                    disabled: None,
+                    autofocus: None,
+                },
+                children: vec![option],
+                ..Default::default()
+            };
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(600.0);
+            CALCULATOR.calc(&mut container);
+            let column = &container.children[0].children[0];
+            pretty_assertions::assert_eq!(
+                (column.calculated_width, column.children[0].calculated_width),
+                (Some(360.0), Some(360.0))
+            );
+        }
+
+        #[test_log::test]
+        fn a_child_too_wide_for_its_column_overflows_it_rather_than_widening_it() {
+            // A dropdown whose widest option doesn't fit the window: as in CSS,
+            // it overflows the page's column; the column (and the text beside
+            // it) keeps the window's width.
+            let widths = widths(
+                html! {
+                    div sx-height=(600) sx-overflow-y="auto" {
+                        div sx-padding=(20) {
+                            div { "Some text that wraps across the column" }
+                            div sx-min-width=(500) {}
+                        }
+                    }
+                }
+                .into_string(),
+                400.0,
+            );
+            // The text wraps in the column's content width.
+            pretty_assertions::assert_eq!(widths[0], 360.0);
+        }
+
+        #[test_log::test]
+        fn wrapping_text_shrinks_to_leave_room_for_its_siblings() {
+            // A long label beside a button, as in a settings row: the label
+            // wraps in what's left of the row, as in CSS, rather than taking
+            // the whole row and pushing the button out of it.
+            let widths = widths(
+                html! {
+                    div sx-dir=(LayoutDirection::Row) sx-gap=(10) {
+                        div { "Show all of this computer's audio outputs, including aliases" }
+                        button sx-padding-x=(10) { "Off" }
+                    }
+                }
+                .into_string(),
+                400.0,
+            );
+            // The button keeps its text and padding (its min-content width);
+            // the label takes the rest of the row.
+            let [label, button] = widths[..] else {
+                panic!("two items: {widths:?}");
+            };
+            assert!(
+                button >= 20.0,
+                "the button shrank below its content: {widths:?}"
+            );
+            assert!(
+                label + 10.0 + button <= 400.01,
+                "the row doesn't fit: {widths:?}"
+            );
         }
 
         /// The (width, height) of the image child of `markup`'s root, laid

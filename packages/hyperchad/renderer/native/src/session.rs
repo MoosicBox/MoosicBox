@@ -495,6 +495,44 @@ mod tests {
         }
     }
 
+    /// 8-point-wide characters, wrapping at spaces to the requested width, as
+    /// a platform's text layout does.
+    #[derive(Clone, Copy)]
+    struct Wrapping;
+
+    impl FontMetrics for Wrapping {
+        fn measure_text(
+            &self,
+            request: &TextMeasureRequest<'_>,
+        ) -> Result<FontMetricsBounds, TextMeasureError> {
+            #[allow(clippy::cast_precision_loss)]
+            let width = |text: &str| text.chars().count() as f32 * 8.0;
+            let mut rows = Vec::new();
+            let mut line = String::new();
+            for word in request.text.split(' ') {
+                let next = if line.is_empty() {
+                    word.to_owned()
+                } else {
+                    format!("{line} {word}")
+                };
+                if !line.is_empty() && width(&next) > request.wrap_width {
+                    rows.push(FontMetricsRow {
+                        width: width(&line),
+                        height: 16.0,
+                    });
+                    line = word.to_owned();
+                } else {
+                    line = next;
+                }
+            }
+            rows.push(FontMetricsRow {
+                width: width(&line),
+                height: 16.0,
+            });
+            Ok(FontMetricsBounds { rows })
+        }
+    }
+
     fn page(html: &str) -> Content {
         Content::View(Box::new(View {
             primary: Some(html.parse().unwrap()),
@@ -503,8 +541,8 @@ mod tests {
     }
 
     /// Runs frames, as a toolkit's frame thread does, until `done` holds.
-    fn frames_until(
-        session: &mut Session<Fixed>,
+    fn frames_until<M: FontMetrics>(
+        session: &mut Session<M>,
         scene: &mut Scene,
         done: impl Fn(&Scene) -> bool,
     ) {
@@ -533,6 +571,80 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn sections_loaded_after_the_page_fit_its_width() {
+        // A settings page's sections load after it (`hx-trigger="load"`): a
+        // long label beside a button must wrap within the window, as it does
+        // when the row is part of the first page.
+        let row = r#"<div id="row" sx-dir="row" sx-gap="10"><div>Show all of this computer's audio outputs, including aliases of the same device</div><button sx-padding-x="10">Off</button></div>"#;
+        let router = Router::new()
+            .with_route("/", |_: RouteRequest| async {
+                page(r#"<div sx-dir="row" sx-height="600"><div sx-hidden="true" sx-width="300"></div><main sx-overflow-y="auto" sx-flex="1"><div sx-padding="20" sx-gap="10"><section hx-get="/section" hx-trigger="load"><div id="placeholder"></div></section><section sx-gap="10"><div>Forget your server connections and this app's settings, and set the app up again. Nothing on your servers changes.</div></section><div sx-height="2000"></div></div></main></div>"#)
+            })
+            .with_route("/section", move |_: RouteRequest| async move {
+                Content::View(Box::new(View {
+                    primary: Some(row.parse().unwrap()),
+                    ..View::default()
+                }))
+            });
+        let mut session = Session::new(
+            AppConfig {
+                routes: AppRoutes::Bundled(router),
+                initial_route: "/".to_owned(),
+                background: None,
+                live: None,
+                responsive_triggers: std::collections::BTreeMap::new(),
+            },
+            Calculator::new(Wrapping, MOBILE_CALCULATOR_DEFAULTS),
+        )
+        .unwrap();
+        session
+            .input_queue()
+            .push(&codec::encode_input(&Input::Resize {
+                width: 400.0,
+                height: 600.0,
+                scale: 2.0,
+            }))
+            .unwrap();
+        let mut scene = Scene::new();
+        frames_until(&mut session, &mut scene, |scene| {
+            texts(scene).contains(&"Off".to_owned())
+        });
+        // Scrolling relays the page out; it must keep fitting the window.
+        let main = *scene
+            .nodes()
+            .iter()
+            .find(|(_, node)| node.data.scroll.is_some())
+            .map(|(id, _)| id)
+            .expect("the scrolling main area");
+        for step in 1..=5_u16 {
+            session
+                .input_queue()
+                .push(&codec::encode_input(&Input::Scroll {
+                    id: main,
+                    x: 0.0,
+                    y: f32::from(step) * 10.0,
+                }))
+                .unwrap();
+            for frame in 0..5 {
+                if let Some(bytes) = session.frame(10_000 + u64::from(step) * 100 + frame) {
+                    scene.apply(&codec::decode_frame(&bytes).unwrap()).unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let right = scene
+            .nodes()
+            .keys()
+            .filter_map(|id| scene.window_rect(*id))
+            .map(|rect| rect.x + rect.width)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            right <= 400.0,
+            "a node ends at {right}, past the 400-wide window"
+        );
     }
 
     #[test]
