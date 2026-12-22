@@ -321,12 +321,20 @@ impl<C: Calc> NativeHost<C> {
             Input::Focused { id } => {
                 let key = id.and_then(|id| self.key(id));
                 self.actions.sync_focus(key);
-                if let Some(geometry) = &self.geometry
-                    && let Err(error) =
-                        self.events
-                            .focus(&self.document, geometry, key, key.is_some())
-                {
-                    self.diagnose(error.to_string());
+                if let Some(geometry) = &self.geometry {
+                    match self
+                        .events
+                        .focus(&self.document, geometry, key, key.is_some())
+                    {
+                        Ok(()) => {}
+                        // A toolkit keeps focus on a field inside something
+                        // that just closed; the focus has no target, as when
+                        // nothing is focused.
+                        Err(crate::events::EventError::IneligibleTarget) => {
+                            log::debug!("hyperchad native host: focus on a hidden node");
+                        }
+                        Err(error) => self.diagnose(error.to_string()),
+                    }
                 }
             }
             Input::Back => self.traverse(-1),
