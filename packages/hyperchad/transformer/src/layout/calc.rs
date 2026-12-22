@@ -2379,9 +2379,18 @@ macro_rules! flex_on_axis {
                                 }
                             };
                             log::trace!("{LABEL}: calculating dynamic size={size:?}");
-                            let size = (size.calc(basis, view_width, view_height)
+                            let mut size = (size.calc(basis, view_width, view_height)
                                 - paste!(child.[<content_inset_ $unit>]()).unwrap_or_default())
                             .max(0.0);
+                            // As in CSS, the max then the min bound it: a
+                            // `width: 100%` with a larger `min-width` is the
+                            // min, not the container's width.
+                            if let Some(max) = paste!(child.[<calculated_max_ $size>]) {
+                                size = size.min(max);
+                            }
+                            if let Some(min) = paste!(child.[<calculated_min_ $size>]) {
+                                size = size.max(min);
+                            }
                             log::trace!("{LABEL}: calculated dynamic size={size}");
                             paste!(child.[<calculated_ $size>]) = Some(size);
                         }
@@ -13468,6 +13477,24 @@ mod test {
                     ..container.clone()
                 },
             );
+        }
+
+        #[test_log::test]
+        fn a_percent_size_is_bounded_by_its_min_and_max() {
+            let mut container: Container = html! {
+                div sx-width="100%" sx-height="100%" sx-min-width="760" sx-max-height="300" {}
+            }
+            .into_string()
+            .try_into()
+            .unwrap();
+
+            container.calculated_width = Some(400.0);
+            container.calculated_height = Some(800.0);
+
+            CALCULATOR.calc(&mut container);
+            let child = &container.children[0];
+            std::assert_eq!(child.calculated_width, Some(760.0));
+            std::assert_eq!(child.calculated_height, Some(300.0));
         }
 
         #[test_log::test]

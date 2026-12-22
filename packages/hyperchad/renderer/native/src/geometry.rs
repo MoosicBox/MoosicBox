@@ -943,6 +943,36 @@ mod tests {
     }
 
     #[test]
+    fn centered_content_larger_than_its_scroller_scrolls_to_every_edge() {
+        // A zoomed board: centered in content that is the scroller's size but
+        // at least big enough for it, as `width: 100%; min-width: ...` does.
+        let mut tree: Container = r#"<div sx-width="400" sx-height="800" sx-overflow-x="auto" sx-overflow-y="auto"><div sx-width="100%" sx-height="100%" sx-min-width="760" sx-min-height="900" sx-padding="30" sx-align-items="center" sx-justify-content="center"><div sx-width="700" sx-height="700"></div></div></div>"#.parse().unwrap();
+        tree.calculated_width = Some(400.0);
+        tree.calculated_height = Some(800.0);
+        calculate(&mut tree);
+        let snapshot = GeometrySnapshot::build_roots(
+            std::slice::from_ref(&tree),
+            GeometryViewport {
+                rect: Rect::from_min_size(Pos2::ZERO, vec2(400.0, 800.0)),
+                zoom: 1.0,
+            },
+            1,
+            &BTreeMap::new(),
+            |path, _| Some(path.len() * 10 + path.last().copied().unwrap_or(0)),
+        )
+        .unwrap();
+        let scroller = snapshot.node(20).unwrap();
+        assert_eq!(
+            scroller.scroll_extent,
+            Rect::from_min_size(Pos2::ZERO, vec2(760.0, 900.0))
+        );
+        // Less the test calculator's 10px scrollbar gutters.
+        assert_eq!(scroller.scroll_max, vec2(370.0, 110.0));
+        let board = snapshot.node(40).unwrap();
+        assert_eq!(board.border_box.min, pos2(30.0, 100.0));
+    }
+
+    #[test]
     fn calculated_scroll_gutter_narrows_content() {
         let mut tree: Container = "<div sx-width=\"300\" sx-height=\"200\"><div sx-width=\"200\" sx-height=\"100\" sx-padding=\"4\" sx-border=\"2, #000000\" sx-overflow-y=\"scroll\"><div sx-height=\"300\"></div></div></div>".parse().unwrap();
         tree.calculated_width = Some(300.0);
