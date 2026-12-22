@@ -78,6 +78,8 @@ remote = [
     "dep:serde_json",
     "dep:switchy_http",
     "hyperchad_renderer/serde",
+    # Views are large and repetitive: gzip shrinks them many times over.
+    "switchy_http/gzip",
     "switchy_http/native",
     "switchy_http/net-tokio",
 ]
