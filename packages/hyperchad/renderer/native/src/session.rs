@@ -133,6 +133,36 @@ pub struct Session<M: FontMetrics> {
     _runtime: switchy_async::runtime::Runtime,
 }
 
+/// A remote app's images: its server's, as a browser resolves an image's
+/// relative URL against the page's, fetched through `origin` (with the
+/// session's cookies: the server may only show an image to who may see it).
+/// The toolkit loads them off its main thread; this blocks that thread on the
+/// session's runtime.
+fn remote_images(
+    origin: Arc<dyn Origin>,
+    runtime: switchy_async::runtime::Handle,
+) -> crate::images::AssetSource {
+    Arc::new(move |path| {
+        let path = if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("/{path}")
+        };
+        match runtime
+            .block_on(origin.request(RouteRequest::from_path(&path, RequestInfo::default())))
+        {
+            Ok(Some(Content::Raw { data, content_type })) if !content_type.starts_with("text/") => {
+                Some(data.to_vec())
+            }
+            Ok(_) => None,
+            Err(error) => {
+                log::warn!("hyperchad: image {path}: {error}");
+                None
+            }
+        }
+    })
+}
+
 fn submit_view(handle: &DocumentHandle, content: Content) {
     if let Content::View(view) = content
         && let Err(error) = handle.submit(DocumentCommand::Apply {
@@ -159,6 +189,7 @@ impl<M: FontMetrics> Session<M> {
         for (name, trigger) in app.responsive_triggers.clone() {
             host.add_responsive_trigger(name, trigger);
         }
+        let remote = matches!(app.routes, AppRoutes::Remote(_));
         let (origin, pushed): (Arc<dyn Origin>, Option<Router>) = match app.routes {
             AppRoutes::Bundled(router) => {
                 host.set_navigation_clock(router.navigation_clock().clone());
@@ -214,6 +245,10 @@ impl<M: FontMetrics> Session<M> {
             });
             sender
         });
+        let images = crate::images::AppImages::default();
+        if remote {
+            images.set_source(remote_images(routes.clone(), runtime.handle()));
+        }
         Ok(Self {
             host,
             wake,
@@ -225,7 +260,7 @@ impl<M: FontMetrics> Session<M> {
             triggers: app.responsive_triggers,
             can_go_back: None,
             action_handler: None,
-            images: crate::images::AppImages::default(),
+            images,
             events: flume::unbounded(),
             _runtime: runtime,
         })

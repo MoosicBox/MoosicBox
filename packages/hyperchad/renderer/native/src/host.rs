@@ -1501,6 +1501,44 @@ mod tests {
     }
 
     #[test]
+    fn a_tapped_submit_button_with_click_actions_still_submits_its_form() {
+        // A game's rack tile: a form's submit button that flashes when tapped
+        // (as a browser runs a click's handlers, then submits).
+        let flash = hyperchad_actions::ActionType::set_background_self("#ffffff")
+            .to_string()
+            .replace('"', "&quot;");
+        let hover = hyperchad_actions::ActionType::set_background_self("#eeeeee")
+            .to_string()
+            .replace('"', "&quot;");
+        let picked = Arc::new(Mutex::new(false));
+        let seen = picked.clone();
+        let router = Router::new().with_route("/pick", move |_: RouteRequest| {
+            *seen.lock().unwrap() = true;
+            async { page("<div id=\"app\"><span>picked</span></div>") }
+        });
+        let html = format!(
+            r##"<div id="app"><form hx-post="/pick" hx-target="#app"><button type="submit" sx-width="40" sx-height="40" sx-background="#ffcc00" fx-hover="{hover}" fx-click="{flash}">D</button></form></div>"##
+        );
+        let mut harness = Harness::new(router, &html);
+        let button =
+            harness.find(|content| matches!(content, Content::Control(Control::Button { .. })));
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            harness.host.input(Input::Pointer {
+                gesture: 1,
+                phase,
+                x: 20.0,
+                y: 20.0,
+                button: hyperchad_renderer_native_protocol::PointerButton::Primary,
+                touch: true,
+                modifiers: hyperchad_renderer_native_protocol::Modifiers::default(),
+            });
+        }
+        harness.host.input(Input::Activated { id: button });
+        harness.settle();
+        assert!(*picked.lock().unwrap());
+    }
+
+    #[test]
     fn what_the_app_draws_on_a_canvas_reaches_the_toolkit() {
         use hyperchad_renderer::canvas::{CanvasAction, CanvasUpdate, Pos};
         use hyperchad_renderer_native_protocol::CanvasOp;
