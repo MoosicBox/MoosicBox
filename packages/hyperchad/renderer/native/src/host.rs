@@ -442,6 +442,7 @@ impl<C: Calc> NativeHost<C> {
         if self.last_release.take().is_none() {
             self.widget(key, WidgetEventKind::Activate { gesture: None });
         }
+        let key = self.activation_target(key);
         let (Some(source), Some(node)) =
             (self.document.stamp(key), self.document.get(key).cloned())
         else {
@@ -475,6 +476,36 @@ impl<C: Calc> NativeHost<C> {
             }
             _ => {}
         }
+    }
+
+    /// What activating `key` activates: `key` itself, or, as a click bubbles
+    /// in a browser, the nearest ancestor that does something when clicked (a
+    /// link, a route, a submit button), such as the link around an album's
+    /// cover when its hover overlay is tapped. A node with click actions of
+    /// its own handles the click itself.
+    fn activation_target(&self, key: ElementKey) -> ElementKey {
+        let acts = |key: ElementKey| {
+            self.document.get(key).is_some_and(|node| {
+                node.route.as_ref().is_some_and(crate::scene::tap_fires)
+                    || matches!(node.element, Element::Anchor { href: Some(_), .. })
+                    || matches!(&node.element, Element::Button { r#type } if r#type.as_deref() != Some("button"))
+            })
+        };
+        let clicks = |key: ElementKey| {
+            self.document.get(key).is_some_and(|node| {
+                node.actions
+                    .iter()
+                    .any(|action| action.trigger == hyperchad_actions::ActionTrigger::Click)
+            })
+        };
+        let mut current = key;
+        while !acts(current) && !clicks(current) {
+            match self.document.parent(current) {
+                Some(parent) => current = parent,
+                None => return key,
+            }
+        }
+        if acts(current) { current } else { key }
     }
 
     fn follow(
@@ -1282,6 +1313,91 @@ mod tests {
         harness.settle();
         assert_eq!(harness.texts(), ["go"]);
         assert!(!harness.host.can_go_back());
+    }
+
+    #[test]
+    fn tapping_inside_a_link_follows_it() {
+        // An album's cover: a tap on what's drawn inside the link (its hover
+        // overlay, its text) follows the link, as the click bubbles in a
+        // browser.
+        let router = Router::new().with_route("/next", |_: RouteRequest| async {
+            page("<div><span>next page</span></div>")
+        });
+        let mut harness = Harness::new(
+            router,
+            r#"<div><a href="/next"><div><span>cover</span></div></a></div>"#,
+        );
+        let cover = harness
+            .find(|content| matches!(content, Content::Text(text) if text.content == "cover"));
+        harness.host.input(Input::Activated { id: cover });
+        harness.settle();
+        assert_eq!(harness.texts(), ["next page"]);
+    }
+
+    #[test]
+    fn a_box_loading_itself_is_not_tappable() {
+        // A list that loads its items when shown: a tap on it is a tap on
+        // what's inside, not a reload, so it doesn't take taps itself.
+        let router = Router::new().with_route("/more", |_: RouteRequest| async {
+            page("<div><span>loaded</span></div>")
+        });
+        let harness = Harness::new(
+            router,
+            r#"<div><div hx-get="/more" hx-trigger="load" sx-height="50"><span>loading</span></div><button hx-get="/more">retry</button></div>"#,
+        );
+        let tappable = harness
+            .scene
+            .nodes()
+            .values()
+            .filter(|node| node.data.interactive)
+            .count();
+        // Only the button, whose route a click fires.
+        assert_eq!(tappable, 1);
+    }
+
+    #[test]
+    fn tapping_a_cover_with_hover_controls_follows_its_link() {
+        // An album card: a link around a cover whose controls show on hover.
+        // A tap (touch down and up, then the toolkit's activation of the
+        // hovered box) follows the link.
+        let show = hyperchad_actions::ActionType::show_last_child()
+            .to_string()
+            .replace('"', "&quot;");
+        let play = hyperchad_actions::ActionType::set_background_self("#ffffff")
+            .to_string()
+            .replace('"', "&quot;");
+        let html = format!(
+            r##"<div><a href="/next"><div id="cover" sx-width="100" sx-height="100" sx-position="relative" fx-hover="{show}"><div sx-width="100" sx-height="100" sx-background="#000000"></div><div sx-width="100" sx-height="100" sx-position="absolute" sx-visibility="hidden"><button sx-position="absolute" sx-width="20" sx-height="20" fx-click="{play}"></button></div></div></a></div>"##
+        );
+        let router = Router::new().with_route("/next", |_: RouteRequest| async {
+            page("<div><span>next page</span></div>")
+        });
+        let mut harness = Harness::new(router, &html);
+        let cover = *harness
+            .scene
+            .nodes()
+            .iter()
+            .find(|(_, node)| {
+                node.data.interactive
+                    && (node.rect.width - 100.0).abs() < f32::EPSILON
+                    && node.data.style.background.is_none()
+            })
+            .map(|(id, _)| id)
+            .expect("the cover's hover box");
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            harness.host.input(Input::Pointer {
+                gesture: 1,
+                phase,
+                x: 60.0,
+                y: 60.0,
+                button: hyperchad_renderer_native_protocol::PointerButton::Primary,
+                touch: true,
+                modifiers: hyperchad_renderer_native_protocol::Modifiers::default(),
+            });
+        }
+        harness.host.input(Input::Activated { id: cover });
+        harness.settle();
+        assert_eq!(harness.texts(), ["next page"]);
     }
 
     #[test]

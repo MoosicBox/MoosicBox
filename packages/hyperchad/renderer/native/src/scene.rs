@@ -323,9 +323,16 @@ fn content(node: &Container, inherited: &Inherited) -> Content {
     }
 }
 
+/// Whether a tap fires `route`: one fired by clicks (htmx's default), or one
+/// fired when revealed, which a tap retries ("load more"). A route fired on
+/// load, input or an event doesn't make its box tappable.
+pub(crate) fn tap_fires(route: &hyperchad_transformer::models::Route) -> bool {
+    matches!(route.trigger_event(), None | Some("click" | "revealed"))
+}
+
 /// Whether the runtime handles taps on a node itself.
-const fn interactive(node: &Container) -> bool {
-    node.route.is_some()
+fn interactive(node: &Container) -> bool {
+    node.route.as_ref().is_some_and(tap_fires)
         || !node.actions.is_empty()
         || matches!(
             node.element,
