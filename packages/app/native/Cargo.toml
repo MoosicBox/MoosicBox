@@ -189,6 +189,10 @@ fail-on-warnings = [
 # Serves the tokio console; `TOKIO_CONSOLE=0` turns it off for a run.
 console-subscriber = ["moosicbox_logging/console-subscriber"]
 
+# Draws the playback visualization and the spectrum on canvases, for renderers
+# chosen outside this crate (the native mobile toolkits).
+canvas = ["_canvas"]
+
 _calculated_canvas = ["_canvas"]
 _canvas = []
 _sse = [

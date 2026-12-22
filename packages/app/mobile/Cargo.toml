@@ -24,7 +24,8 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 hyperchad = { workspace = true, features = ["color", "renderer", "router", "transformer"] }
 hyperchad_renderer_native = { workspace = true, features = ["app"] }
 hyperchad_transformer = { workspace = true, features = ["layout"] }
-moosicbox_app_native = { workspace = true, features = ["all-sources", "cpal"] }
+# `canvas`: the playback visualization (the seek bar) and the spectrum.
+moosicbox_app_native = { workspace = true, features = ["all-sources", "canvas", "cpal"] }
 moosicbox_app_native_bundled = { workspace = true, optional = true }
 moosicbox_app_native_image = { workspace = true }
 moosicbox_app_native_ui = { workspace = true }
