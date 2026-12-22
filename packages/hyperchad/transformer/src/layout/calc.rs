@@ -15455,7 +15455,7 @@ mod test {
                 400.0,
             );
             // The text wraps in the column's content width.
-            pretty_assertions::assert_eq!(widths[0], 360.0);
+            pretty_assertions::assert_eq!(widths[..1], [360.0]);
         }
 
         #[test_log::test]
