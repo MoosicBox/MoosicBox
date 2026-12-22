@@ -8655,6 +8655,7 @@ dependencies = [
  "futures-util",
  "hyperchad_actions",
  "hyperchad_color",
+ "hyperchad_platform",
  "hyperchad_renderer",
  "hyperchad_renderer_native",
  "hyperchad_router",

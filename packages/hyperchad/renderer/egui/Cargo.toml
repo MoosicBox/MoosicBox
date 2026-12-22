@@ -57,7 +57,9 @@ serde_json        = { workspace = true, optional = true, features = ["std"] }
 rfd = { workspace = true, features = ["wayland", "xdg-portal"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni   = { workspace = true, optional = true }
+# Platform plugins' channel (com.hyperchad.platform.HyperChadPlugins).
+hyperchad_platform = { workspace = true, optional = true }
+jni                = { workspace = true, optional = true }
 winit = { workspace = true, optional = true, features = ["android-game-activity"] }
 
 [features]
@@ -86,7 +88,12 @@ x11     = ["eframe/x11"]
 # Run on Android in a `GameActivity` (which brings the soft keyboard's text
 # input): the app's `android_main` hands its `AndroidApp` to `android::set_app`
 # before running, and its APK depends on `androidx.games:games-activity:4.4.0`.
-android = ["dep:jni", "dep:winit", "eframe/android-game-activity"]
+android = [
+    "dep:hyperchad_platform",
+    "dep:jni",
+    "dep:winit",
+    "eframe/android-game-activity",
+]
 
 profiling = [
     "dep:profiling",

@@ -8,6 +8,17 @@ publish     = false
 repository  = { workspace = true }
 version     = { workspace = true }
 
+# The app as `hyperchad-app` builds it, with any toolkit:
+# `cargo run -p hyperchad_app_cli -- run -p hyperchad_mobile_example --toolkit android-egui`.
+[package.metadata.hyperchad.app]
+id          = "com.hyperchad.example"
+name        = "HyperChad"
+url-schemes = ["hyperchad-example"]
+
+[package.metadata.hyperchad.app.features]
+android-egui    = ["egui"]
+android-flutter = ["flutter"]
+
 [package.metadata]
 tests = false
 
