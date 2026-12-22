@@ -3119,10 +3119,12 @@ macro_rules! override_item {
 /// properties needed for rendering, along with child containers forming a tree structure.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct Container {
     /// Unique numeric identifier.
     pub id: usize,
     /// Optional string identifier.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub str_id: Option<String>,
     /// CSS class names.
     pub classes: Vec<String>,
@@ -3139,110 +3141,163 @@ pub struct Container {
     /// Vertical overflow behavior.
     pub overflow_y: LayoutOverflow,
     /// Grid cell size for grid layouts.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub grid_cell_size: Option<Number>,
     /// Main axis alignment (flex-start, center, space-between, etc.).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub justify_content: Option<JustifyContent>,
     /// Cross axis alignment (flex-start, center, stretch, etc.).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub align_items: Option<AlignItems>,
     /// Text alignment (left, center, right, justify).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub text_align: Option<TextAlign>,
     /// White space handling (normal, nowrap, pre, etc.).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub white_space: Option<WhiteSpace>,
     /// Text decoration styling.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub text_decoration: Option<TextDecoration>,
     /// Font family list.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub font_family: Option<Vec<String>>,
     /// Font weight.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub font_weight: Option<FontWeight>,
     /// Width of the container.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub width: Option<Number>,
     /// Minimum width constraint.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub min_width: Option<Number>,
     /// Maximum width constraint.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub max_width: Option<Number>,
     /// Height of the container.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub height: Option<Number>,
     /// Minimum height constraint.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub min_height: Option<Number>,
     /// Maximum height constraint.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub max_height: Option<Number>,
     /// Flex sizing (grow, shrink, basis).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub flex: Option<Flex>,
     /// Gap between columns in flex/grid layouts.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub column_gap: Option<Number>,
     /// Gap between rows in flex/grid layouts.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub row_gap: Option<Number>,
     /// Opacity (0.0 to 1.0).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub opacity: Option<Number>,
     /// Left position for positioned elements.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub left: Option<Number>,
     /// Right position for positioned elements.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub right: Option<Number>,
     /// Top position for positioned elements.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub top: Option<Number>,
     /// Bottom position for positioned elements.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub bottom: Option<Number>,
     /// Horizontal translation transform.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub translate_x: Option<Number>,
     /// Vertical translation transform.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub translate_y: Option<Number>,
     /// Cursor style.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub cursor: Option<Cursor>,
     /// User selection behavior.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub user_select: Option<UserSelect>,
     /// Text wrapping behavior.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub overflow_wrap: Option<OverflowWrap>,
     /// Text overflow handling.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub text_overflow: Option<TextOverflow>,
     /// Position type (static, relative, absolute, fixed).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub position: Option<Position>,
     /// Background color.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub background: Option<Color>,
     /// Top border (color and width).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_top: Option<(Color, Number)>,
     /// Right border (color and width).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_right: Option<(Color, Number)>,
     /// Bottom border (color and width).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_bottom: Option<(Color, Number)>,
     /// Left border (color and width).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_left: Option<(Color, Number)>,
     /// Top-left border radius.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_top_left_radius: Option<Number>,
     /// Top-right border radius.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_top_right_radius: Option<Number>,
     /// Bottom-left border radius.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_bottom_left_radius: Option<Number>,
     /// Bottom-right border radius.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub border_bottom_right_radius: Option<Number>,
     /// Left margin.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub margin_left: Option<Number>,
     /// Right margin.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub margin_right: Option<Number>,
     /// Top margin.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub margin_top: Option<Number>,
     /// Bottom margin.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub margin_bottom: Option<Number>,
     /// Left padding.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub padding_left: Option<Number>,
     /// Right padding.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub padding_right: Option<Number>,
     /// Top padding.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub padding_top: Option<Number>,
     /// Bottom padding.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub padding_bottom: Option<Number>,
     /// Font size.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub font_size: Option<Number>,
     /// Text color.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub color: Option<Color>,
     /// Custom state data for dynamic behavior.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub state: Option<Value>,
     /// Whether the container is hidden.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub hidden: Option<bool>,
     /// Whether to render debug information.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub debug: Option<bool>,
     /// CSS visibility property.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub visibility: Option<Visibility>,
     /// Associated route for navigation.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub route: Option<Route>,
     /// Interactive actions bound to this container.
     pub actions: Vec<Action>,
