@@ -144,10 +144,13 @@ pub struct Regex {
     data: &'static dyn UnicodeData,
     /// Whether the automata can run the pattern (no back references or lookaround).
     regular: bool,
-    utf16: OnceLock<Option<Program>>,
-    latin1: OnceLock<Option<Program>>,
+    /// The automata, built on first use for the encoding searched (boxed: a page compiles
+    /// hundreds of patterns and runs most of them on the specification matcher alone, so an
+    /// unbuilt program costs one word, not its whole inline size).
+    utf16: OnceLock<Option<Box<Program>>>,
+    latin1: OnceLock<Option<Box<Program>>>,
     /// The code units a match can start with, for the backtracking matcher's scan.
-    first: OnceLock<Option<FirstUnits>>,
+    first: OnceLock<Option<Box<FirstUnits>>>,
     /// Steps the specification matcher has taken for this pattern, while the automata are not
     /// built (see [`TIER_UP_STEPS`]).
     spent: AtomicU64,
@@ -277,9 +280,11 @@ impl Regex {
         };
         cell.get_or_init(|| {
             let hir = lower::lower(&self.pattern, self.flags, self.data, encoding)?;
-            Program::from_hir("", &hir, U::WIDE, false, DEFAULT_SIZE_LIMIT).ok()
+            Program::from_hir("", &hir, U::WIDE, false, DEFAULT_SIZE_LIMIT)
+                .ok()
+                .map(Box::new)
         })
-        .as_ref()
+        .as_deref()
     }
 
     fn exec<U: Unit>(
@@ -351,7 +356,8 @@ impl Regex {
             if !sticky
                 && let Some(first) = self
                     .first
-                    .get_or_init(|| FirstUnits::of(&self.pattern.node, self.flags))
+                    .get_or_init(|| FirstUnits::of(&self.pattern.node, self.flags).map(Box::new))
+                    .as_deref()
             {
                 at = match first.find(haystack, at, U::WIDE && unicode) {
                     Some(found) => found,

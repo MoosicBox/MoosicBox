@@ -461,3 +461,14 @@ fn checking_agrees_with_parsing() {
         }
     }
 }
+
+/// A compiled pattern stays small until it is searched: pages compile hundreds of them (mermaid
+/// about a thousand), and the automata and first-unit table are built only when needed.
+#[test]
+fn unbuilt_regex_is_small() {
+    assert!(
+        std::mem::size_of::<Regex>() <= 256,
+        "Regex is {} bytes",
+        std::mem::size_of::<Regex>()
+    );
+}
