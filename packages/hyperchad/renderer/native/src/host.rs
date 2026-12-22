@@ -94,6 +94,9 @@ pub struct NativeHost<C> {
     events_revision: Option<u64>,
     last_release: Option<u64>,
     extra_patches: Vec<Patch>,
+    /// Scrollers a swap replaced whose offsets were carried to their
+    /// replacements; the toolkit is told once they're in the scene.
+    carried_scroll: Vec<ElementKey>,
     effects: Vec<HostEffect>,
     diagnostics: Vec<String>,
 }
@@ -154,6 +157,7 @@ impl<C: Calc> NativeHost<C> {
                 events_revision: None,
                 last_release: None,
                 extra_patches: Vec::new(),
+                carried_scroll: Vec::new(),
                 effects: Vec::new(),
                 diagnostics: Vec::new(),
             },
@@ -886,6 +890,7 @@ impl<C: Calc> NativeHost<C> {
             self.route_input(event);
         }
         let has_primary = prepared.has_primary();
+        let scrolled = self.scroll_locations();
         let Some(completion) = self.routing.complete(&mut self.document, prepared) else {
             return;
         };
@@ -903,6 +908,8 @@ impl<C: Calc> NativeHost<C> {
                     }
                     self.current_url.clone_from(&completion.context.path);
                     self.scroll.clear();
+                } else {
+                    self.carry_scroll(scrolled);
                 }
                 self.layout_dirty = true;
             }
@@ -974,6 +981,73 @@ impl<C: Calc> NativeHost<C> {
         }
         for (level, message) in effects.logs {
             log::info!("hyperchad action ({level:?}): {message}");
+        }
+    }
+
+    /// Where each scrolled element is, in terms a swap's replacement keeps:
+    /// the nearest element with an ID (or the root), then child positions.
+    fn scroll_locations(&self) -> Vec<(Option<String>, Vec<usize>, Vec2)> {
+        self.scroll
+            .iter()
+            .filter_map(|(&key, &offset)| {
+                let mut path = Vec::new();
+                let mut current = key;
+                let anchor = loop {
+                    if let Some(id) = &self.document.get(current)?.str_id {
+                        break Some(id.clone());
+                    }
+                    let siblings = self.document.parent(current).map_or_else(
+                        || self.document.root_keys(),
+                        |parent| self.document.children(parent),
+                    );
+                    path.push(siblings.iter().position(|sibling| *sibling == current)?);
+                    match self.document.parent(current) {
+                        Some(parent) => current = parent,
+                        None => break None,
+                    }
+                };
+                path.reverse();
+                Some((anchor, path, offset))
+            })
+            .collect()
+    }
+
+    /// Keeps the offsets of scrollers a swap replaced with ones in the same
+    /// place, as a browser does when it morphs new content into the page: a
+    /// zoomed board stays where it was scrolled after each move.
+    fn carry_scroll(&mut self, scrolled: Vec<(Option<String>, Vec<usize>, Vec2)>) {
+        let scrolls = |overflow| {
+            matches!(
+                overflow,
+                hyperchad_transformer::models::LayoutOverflow::Auto
+                    | hyperchad_transformer::models::LayoutOverflow::Scroll
+            )
+        };
+        self.scroll
+            .retain(|key, _| self.document.get(*key).is_some());
+        for (anchor, path, offset) in scrolled {
+            let mut steps = path.into_iter();
+            let start = match anchor {
+                Some(id) => self
+                    .document
+                    .select(&Selector::Id(id), None)
+                    .first()
+                    .copied(),
+                None => steps
+                    .next()
+                    .and_then(|index| self.document.root_keys().get(index).copied()),
+            };
+            let found = steps.try_fold(start, |current, index| {
+                Some(current.and_then(|key| self.document.children(key).get(index).copied()))
+            });
+            if let Some(Some(key)) = found
+                && let Some(element) = self.document.get(key)
+                && (scrolls(element.overflow_x) || scrolls(element.overflow_y))
+                && !self.scroll.contains_key(&key)
+            {
+                self.scroll.insert(key, offset);
+                self.carried_scroll.push(key);
+            }
         }
     }
 
@@ -1092,6 +1166,15 @@ impl<C: Calc> NativeHost<C> {
             self.background,
             self.title.clone(),
         );
+        for key in std::mem::take(&mut self.carried_scroll) {
+            if let (Some(id), Some(offset)) = (self.scene.id(key), self.scroll.get(&key)) {
+                self.extra_patches.push(Patch::SetScroll {
+                    id,
+                    x: offset.x,
+                    y: offset.y,
+                });
+            }
+        }
         let extra = std::mem::take(&mut self.extra_patches);
         match self.scene.frame(tree) {
             Some(mut frame) => {
@@ -1536,6 +1619,38 @@ mod tests {
         harness.host.input(Input::Activated { id: button });
         harness.settle();
         assert!(*picked.lock().unwrap());
+    }
+
+    #[test]
+    fn a_scroller_a_swap_replaces_keeps_its_offset() {
+        // A zoomed board: scrolled, then replaced by the page a move returns.
+        let board = r##"<div id="app"><form hx-post="/move" hx-target="#app"><button type="submit" sx-width="40" sx-height="40">Play</button></form><div sx-height="100" sx-overflow-y="auto"><div sx-height="400"></div></div></div>"##;
+        let router =
+            Router::new().with_route("/move", move |_: RouteRequest| async move { page(board) });
+        let mut harness = Harness::new(router, board);
+        let scroller = |harness: &Harness| {
+            harness
+                .scene
+                .nodes()
+                .iter()
+                .find(|(_, node)| node.data.scroll.is_some())
+                .map(|(id, _)| *id)
+                .expect("a scroll container")
+        };
+        let before = scroller(&harness);
+        harness.host.input(Input::Scroll {
+            id: before,
+            x: 0.0,
+            y: 60.0,
+        });
+        harness.settle();
+        let button =
+            harness.find(|content| matches!(content, Content::Control(Control::Button { .. })));
+        harness.host.input(Input::Activated { id: button });
+        harness.settle();
+        let after = scroller(&harness);
+        assert_ne!(after, before, "the swap replaced the scroller");
+        assert_eq!(harness.scene.nodes()[&after].scroll, (0.0, 60.0));
     }
 
     #[test]
