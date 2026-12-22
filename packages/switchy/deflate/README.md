@@ -35,13 +35,13 @@ with `write` and ended with `finish`, both appending to a caller's buffer.
 `stored_size(format, len)` is the size of `len` bytes in stored blocks; `compress`
 never returns more.
 
-| `Level`     | Method                                                     | zlib levels    |
-| ----------- | ---------------------------------------------------------- | -------------- |
-| `Store`     | Stored blocks                                              | 0              |
-| `RunLength` | Runs of one byte as distance-1 matches (filtered PNG rows) | (`Z_RLE`)      |
-| `Fast`      | Greedy, one probe per position                             | 1-3            |
-| `Balanced`  | Lazy matching, 128-candidate chains (miniz level 6)        | 4-6            |
-| `Best`      | Lazy matching, 4096-candidate chains (zlib level 9)        | 7-9            |
+| `Level`     | Method                                                     | zlib levels |
+| ----------- | ---------------------------------------------------------- | ----------- |
+| `Store`     | Stored blocks                                              | 0           |
+| `RunLength` | Runs of one byte as distance-1 matches (filtered PNG rows) | (`Z_RLE`)   |
+| `Fast`      | Greedy, one probe per position                             | 1-3         |
+| `Balanced`  | Lazy matching, 128-candidate chains (miniz level 6)        | 4-6         |
+| `Best`      | Lazy matching, 4096-candidate chains (zlib level 9)        | 7-9         |
 
 `Level::from_zlib(n)` maps a numeric level. Each block is written in the cheapest
 of stored, fixed or dynamic Huffman form.
@@ -53,25 +53,49 @@ let packed = compress(Format::Gzip, Level::Balanced, b"hello hello hello");
 assert_eq!(decompress(Format::Gzip, &packed, 1024).unwrap(), b"hello hello hello");
 ```
 
+## Checksums
+
+CRC-32 and Adler-32 run on the CPU's vector instructions where it has them, found on each
+call with the standard library's (cached) runtime feature detection, and in portable Rust
+otherwise and for short inputs:
+
+| Checksum | Tier (what it needs)                         | From      |
+| -------- | -------------------------------------------- | --------- |
+| CRC-32   | x86_64 VPCLMULQDQ folding, 512-bit (AVX-512) | 256 bytes |
+|          | x86_64 VPCLMULQDQ folding, 256-bit (AVX2)    | 256 bytes |
+|          | x86_64 PCLMULQDQ folding (SSE4.1)            | 64 bytes  |
+|          | aarch64 PMULL folding (`aes` and `crc`)      | 128 bytes |
+|          | aarch64 CRC-32 instructions (`crc`)          | 8 bytes   |
+| Adler-32 | x86_64 AVX2                                  | 64 bytes  |
+|          | aarch64 NEON                                 | 64 bytes  |
+
+Both are exact integer functions and every tier computes the same one, so outputs never
+depend on the machine. These tiers are the crate's only unsafe code: loads and stores of
+fixed-size arrays, and calls made once detection has found the features.
+
+With the `simulator` feature only the portable code is built, so a simulation also runs the
+same instructions everywhere. Cargo unifies features across a build: enable it from a
+simulation's own workspace, never from a library.
+
 ## Migrating from `bmux_deflate`
 
 Everything `bmux_deflate` exports exists here with the same name, signature and
 behaviour, so switching is a rename of the crate path (`bmux_deflate::` to
 `switchy_deflate::`):
 
-| `bmux_deflate`                                          | `switchy_deflate`                                              |
-| ------------------------------------------------------- | -------------------------------------------------------------- |
-| `Format::{Raw, Zlib, Gzip}`                             | same, plus `Format::ZlibOrRaw`                                 |
-| `compress(format, level, data) -> Vec<u8>`              | same                                                           |
-| `Deflater::{new, with_expected_size, write, finish}`    | same                                                           |
-| `Level::{Store, RunLength, Fast, Balanced}`             | same, plus `Level::Best` and `Level::from_zlib`                |
-| `stored_size(format, len)`                              | same                                                           |
-| `Inflater::{new, ignoring_checksum, consumed, inflate}` | same, plus `is_done` and `total_out`                           |
-| `Status::{OutputFull, Done}`                            | same                                                           |
-| `InflateError` (all variants)                           | same, plus `From<InflateError>` for `Error` and `io::Error`    |
-| `decompress(format, input, limit: usize)`               | same                                                           |
-| `inflate::HISTORY`                                      | same                                                           |
-| `checksum::{Crc32, Adler32, crc32, adler32}`            | same (also at the root), plus `value(&self)` beside `finish`   |
+| `bmux_deflate`                                          | `switchy_deflate`                                            |
+| ------------------------------------------------------- | ------------------------------------------------------------ |
+| `Format::{Raw, Zlib, Gzip}`                             | same, plus `Format::ZlibOrRaw`                               |
+| `compress(format, level, data) -> Vec<u8>`              | same                                                         |
+| `Deflater::{new, with_expected_size, write, finish}`    | same                                                         |
+| `Level::{Store, RunLength, Fast, Balanced}`             | same, plus `Level::Best` and `Level::from_zlib`              |
+| `stored_size(format, len)`                              | same                                                         |
+| `Inflater::{new, ignoring_checksum, consumed, inflate}` | same, plus `is_done` and `total_out`                         |
+| `Status::{OutputFull, Done}`                            | same                                                         |
+| `InflateError` (all variants)                           | same, plus `From<InflateError>` for `Error` and `io::Error`  |
+| `decompress(format, input, limit: usize)`               | same                                                         |
+| `inflate::HISTORY`                                      | same                                                         |
+| `checksum::{Crc32, Adler32, crc32, adler32}`            | same (also at the root), plus `value(&self)` beside `finish` |
 
 Outputs are byte-identical to `bmux_deflate`'s at every level (the compressor is
 the same algorithm). Exhaustive `match`es on `Format` or `Level` need an arm for
@@ -108,6 +132,22 @@ miniz's size at about its speed. The hash chains slide in two vectorized passes 
 of input; sliding them through one chained iterator had cost a quarter of the time on
 large images.
 
+The checksums alone, in GB/s, on a Ryzen 9 7945HX (Zen 4) shared with other builds (best of
+60 runs, repeated twice; the lower result). The aarch64 tiers are tested under QEMU but have
+not been timed on hardware:
+
+| Input  | CRC-32 portable | PCLMULQDQ | VPCLMULQDQ 256 | VPCLMULQDQ 512 | Adler-32 portable | AVX2 |
+| ------ | --------------- | --------- | -------------- | -------------- | ----------------- | ---- |
+| 64 B   | 2.0             | 3.2       |                |                | 1.9               | 4.8  |
+| 256 B  | 2.0             | 7.2       | 9.6            | 9.2            | 4.9               | 15.5 |
+| 1 KiB  | 2.0             | 7.1       | 14.3           | 22.9           | 6.3               | 27.8 |
+| 64 KiB | 2.0             | 7.3       | 18.4           | 37.8           | 7.2               | 39.2 |
+| 8 MiB  | 1.9             | 9.0       | 19.5           | 38.8           | 7.9               | 38.6 |
+
+On image-like rows that makes gzip 1.3x (`Fast`) to 1.6x (`RunLength`) faster to compress and
+1.5x faster to decompress, and zlib about 1.1x faster to decompress; on text gzip gains
+1.1-1.4x. The table above this one predates the hardware tiers.
+
 Compressed sizes are identical to `bmux_deflate`'s; `Best` is about 1% smaller
 than `Balanced` on text at a quarter of the speed.
 
@@ -120,10 +160,14 @@ than `Balanced` on text at a quarter of the speed.
   candidates was faster but up to 7% larger). Positions stored relative to the window, as
   miniz does, would avoid sliding and halve the link table.
 - `RunLength` (PNG `Fast`) is about 1.4x fdeflate's coding time; its output is 3-12%
-  smaller. fdeflate's Adler-32 dispatches to AVX2 at run time, which needs `unsafe`.
+  smaller.
 
 ## Tests
 
+- `src/checksum/tests.rs`: both checksums against their definitions, and every tier the
+  machine has against the portable code at every length up to 1100 bytes, every alignment,
+  the largest sums Adler-32 can reach, and random inputs and states. The aarch64 tiers run
+  under `qemu-aarch64` with the `aarch64-unknown-linux-musl` target.
 - `tests/inflate.rs`: hand-built RFC 1951 blocks (stored, fixed, invalid), gzip
   files written by GNU gzip (`tests/data`, including a two-member file and a header
   with `FNAME`), every optional gzip header field, zlib / raw detection, and

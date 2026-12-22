@@ -19,7 +19,8 @@ group = "switchy"
 [dependencies]
 
 [dev-dependencies]
-flate2 = { workspace = true }
+flate2   = { workspace = true }
+proptest = { workspace = true }
 # The vendored fixtures record decompressed outputs as SHA-256 digests.
 switchy_digest = { workspace = true, features = ["std"] }
 
@@ -27,3 +28,7 @@ switchy_digest = { workspace = true, features = ["std"] }
 default = []
 
 fail-on-warnings = []
+
+# Builds only the portable checksums, so a simulation runs the same code on every machine. It
+# is unified across a build: enable it from a simulation's own workspace.
+simulator = []
