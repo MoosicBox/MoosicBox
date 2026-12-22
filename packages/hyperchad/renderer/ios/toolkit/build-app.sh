@@ -6,13 +6,15 @@
 #
 #     build-app.sh --workspace DIR --crate NAME --app DIR --name NAME \
 #         [--release] [--run] [--cargo-arg ARG]... [--framework NAME]...
+#         [--header FILE]...
 #
 # --workspace is the Cargo workspace holding --crate, which must build a
 # `staticlib` exporting `hyperchad.h` (`hyperchad_renderer_ios::export_app!`).
 # --app holds the app's Swift sources and Info.plist, whose CFBundleExecutable
 # must be --name. The app is written to <workspace>/target/ios/<name>.app.
 # --framework links another system framework the Rust library uses (such as
-# AudioToolbox and AVFAudio for audio).
+# AudioToolbox and AVFAudio for audio). --header makes the C functions an app's
+# own library exports (beyond `hyperchad.h`) callable from its Swift.
 #
 # Run where Rust has the iOS targets and Xcode is installed (`nix develop .#ios`
 # in MoosicBox).
@@ -27,6 +29,7 @@ profile=debug
 run=false
 cargo_extra=()
 frameworks=()
+headers=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --workspace) workspace="$(cd "$2" && pwd)"; shift 2 ;;
@@ -37,6 +40,7 @@ while [ $# -gt 0 ]; do
         --run) run=true; shift ;;
         --cargo-arg) cargo_extra+=("$2"); shift 2 ;;
         --framework) frameworks+=(-framework "$2"); shift 2 ;;
+        --header) headers+=("$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -64,6 +68,15 @@ rm -rf "$app"
 mkdir -p "$app"
 cp "$app_dir/Info.plist" "$app/Info.plist"
 
+# Swift sees `hyperchad.h` and the app's own headers through one bridging
+# header.
+bridging="$workspace/target/ios/$name-bridging.h"
+mkdir -p "$(dirname "$bridging")"
+{
+    echo "#include \"$toolkit/Sources/CHyperChad/include/hyperchad.h\""
+    for header in ${headers[@]+"${headers[@]}"}; do echo "#include \"$header\""; done
+} > "$bridging"
+
 # Debug builds define DEBUG, so an app can enable automation only there.
 swift_flags=(-Onone -g -D DEBUG)
 [ "$profile" = release ] && swift_flags=(-O)
@@ -76,7 +89,7 @@ xcrun --sdk iphonesimulator swiftc \
     "${swift_flags[@]}" \
     -module-name "$name" \
     -parse-as-library \
-    -import-objc-header "$toolkit/Sources/CHyperChad/include/hyperchad.h" \
+    -import-objc-header "$bridging" \
     "$toolkit"/Sources/HyperChadProtocol/*.swift \
     "$toolkit"/Sources/HyperChadUIKit/*.swift \
     "$toolkit"/Sources/HyperChadSwiftUI/*.swift \
