@@ -517,6 +517,8 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
         }
+        /** The callers waiting on each image being loaded; the main thread's. */
+        private val loading = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
 
         /**
          * Loads an image [source] off the main thread, caching decoded bitmaps:
@@ -527,29 +529,35 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
             if (source.startsWith("http://") || source.startsWith("https://")) {
                 return loadWebImage(source, into)
             }
-            val key = "$source@${width}x$height"
-            cache.get(key)?.let { return into(it) }
-            executor.execute {
-                val bitmap = runCatching {
-                    session.appImage(source, width, height)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                }.getOrNull()
-                bitmap?.let { cache.put(key, it) }
-                main.post { into(bitmap) }
+            load("$source@${width}x$height", into) {
+                session.appImage(source, width, height)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
             }
         }
 
         /** Loads a web image off the main thread, caching decoded bitmaps. */
-        fun loadWebImage(source: String, into: (Bitmap?) -> Unit) {
-            cache.get(source)?.let { return into(it) }
+        fun loadWebImage(source: String, into: (Bitmap?) -> Unit) = load(source, into) {
+            val connection = URL(source).openConnection() as HttpURLConnection
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 20_000
+            connection.inputStream.use { BitmapFactory.decodeStream(it) }
+        }
+
+        /**
+         * The bitmap cached under [key], or else [decode]'s off the main thread.
+         * Callers asking for a key already loading wait for that load: a page
+         * showing one image many times (an avatar in every row) fetches it once.
+         * Call on the main thread.
+         */
+        private fun load(key: String, into: (Bitmap?) -> Unit, decode: () -> Bitmap?) {
+            cache.get(key)?.let { return into(it) }
+            loading[key]?.let { it.add(into); return }
+            loading[key] = mutableListOf(into)
             executor.execute {
-                val bitmap = runCatching {
-                    val connection = URL(source).openConnection() as HttpURLConnection
-                    connection.connectTimeout = 10_000
-                    connection.readTimeout = 20_000
-                    connection.inputStream.use { BitmapFactory.decodeStream(it) }
-                }.getOrNull()
-                bitmap?.let { cache.put(source, it) }
-                main.post { into(bitmap) }
+                val bitmap = runCatching(decode).getOrNull()
+                main.post {
+                    bitmap?.let { cache.put(key, it) }
+                    loading.remove(key)?.forEach { it(bitmap) }
+                }
             }
         }
     }
