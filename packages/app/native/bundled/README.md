@@ -8,7 +8,6 @@ The MoosicBox Native App Bundled Service provides:
 
 - **Embedded Server**: Built-in MoosicBox server for standalone applications
 - **Service Management**: Async service lifecycle management
-- **Event Handling**: Tauri application event processing
 - **Startup Coordination**: Server startup synchronization
 - **Graceful Shutdown**: Clean application and server termination
 
@@ -28,16 +27,10 @@ The MoosicBox Native App Bundled Service provides:
 - **Auto-Start**: Automatic server startup with application
 - **Background Operation**: Non-blocking server execution
 
-### Event Integration
-
-- **Tauri Events**: Native Tauri application event handling
-- **Exit Handling**: Clean application exit processing (ExitRequested triggers server shutdown)
-- **Event Forwarding**: Receives lifecycle events (Exit, WindowEvent, Ready, Resumed, MainEventsCleared)
-
 ### Coordination
 
 - **Startup Sync**: Wait for server startup completion
-- **Shutdown Sync**: Coordinated application and server shutdown
+- **Shutdown Sync**: Wait for the server to shut down
 - **State Management**: Application and server state coordination
 
 ## Installation
@@ -85,19 +78,6 @@ let (sender, receiver) = switchy_async::sync::oneshot::channel();
 handle.send_command(Command::WaitForStartup { sender })?;
 ```
 
-### Event Handling
-
-```rust
-use moosicbox_app_native_bundled::Command;
-use moosicbox_app_native_bundled::service::Commander;
-use tauri::RunEvent;
-use std::sync::Arc;
-
-// Handle Tauri events (via service handle)
-let event = Arc::new(RunEvent::ExitRequested { api: exit_api });
-handle.send_command(Command::RunEvent { event })?;
-```
-
 ### Startup Synchronization
 
 ```rust
@@ -131,7 +111,6 @@ println!("Application shutdown complete");
 
 ### Available Commands
 
-- **RunEvent**: Process Tauri application events
 - **WaitForStartup**: Wait for server startup completion
 - **WaitForShutdown**: Wait for application shutdown
 
@@ -150,22 +129,6 @@ All commands are processed asynchronously through the service framework with:
 - **Type**: App configuration for native use
 - **Background**: Non-blocking execution
 
-## Event Handling
-
-### Supported Tauri Events
-
-- **Exit**: Application exit events
-- **ExitRequested**: User-initiated exit requests (triggers server shutdown)
-- **WindowEvent**: Window-specific events
-- **Ready**: Application ready state
-- **Resumed**: Application resume events
-- **MainEventsCleared**: Main event loop cleared
-
-### Event Processing
-
-- Automatic server shutdown on exit requests (ExitRequested event)
-- Other events are received but not actively processed
-
 ## Error Handling
 
 Comprehensive error management for:
@@ -173,7 +136,6 @@ Comprehensive error management for:
 - **Service Errors**: Service framework operation failures
 - **IO Errors**: Server startup and shutdown failures
 - **Command Errors**: Command processing failures
-- **Event Errors**: Tauri event handling failures
 
 ## Dependencies
 
@@ -181,7 +143,6 @@ Comprehensive error management for:
 - **MoosicBox Server**: Embedded server functionality
 - **MoosicBox Config**: Application type configuration
 - **MoosicBox Assert**: Assertion utilities
-- **Tauri**: Native application framework
 - **switchy_async**: Async runtime abstraction and synchronization
 - **log**: Logging facade
 - **strum/strum_macros**: String enum conversions

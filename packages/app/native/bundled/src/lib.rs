@@ -1,8 +1,8 @@
 //! Embedded server infrastructure for `MoosicBox` native applications.
 //!
-//! This crate provides the bundled server component for Tauri-based `MoosicBox` applications,
+//! This crate provides the bundled server component for native `MoosicBox` applications,
 //! managing an embedded HTTP server that handles music streaming and API requests. The server
-//! binds an OS-assigned loopback port and integrates with the Tauri application lifecycle.
+//! binds an OS-assigned loopback port and runs for as long as the app does.
 //!
 //! # Main Components
 //!
@@ -35,13 +35,10 @@ pub use moosicbox_server::{
 };
 use strum_macros::AsRefStr;
 use switchy_async::sync::oneshot;
-use tauri::RunEvent;
 
 /// Commands for controlling the bundled native application service.
 #[derive(Debug, AsRefStr)]
 pub enum Command {
-    /// Process a Tauri run event.
-    RunEvent { event: Arc<RunEvent> },
     /// Wait for the application server to start up.
     WaitForStartup {
         sender: oneshot::Sender<Result<ReadyServer, StartupError>>,
@@ -102,13 +99,6 @@ impl service::Processor for service::Service {
     ) -> Result<(), Self::Error> {
         log::debug!("process_command: command={command}");
         match command {
-            Command::RunEvent { event } => {
-                log::debug!("process_command: Received RunEvent command");
-                let result = ctx.read().await.handle_event(&event);
-                if let Err(e) = result {
-                    log::error!("process_command: Failed to handle event: {e:?}");
-                }
-            }
             Command::WaitForStartup { sender } => {
                 let result = ctx.write().await.startup.wait().await;
                 if let Err(e) = sender.send(result) {
@@ -194,30 +184,6 @@ impl Context {
     #[must_use]
     pub fn server_task(&self) -> moosicbox_server::BundledServerTask {
         self.server_handle.clone()
-    }
-
-    /// Handles Tauri run events, triggering appropriate lifecycle actions.
-    ///
-    /// # Errors
-    ///
-    /// * Returns an error if shutting down the server fails during `ExitRequested` handling
-    ///
-    /// # Examples
-    ///
-    /// ```rust,no_run
-    /// use moosicbox_app_native_bundled::Context;
-    /// use tauri::RunEvent;
-    ///
-    /// # fn example(ctx: &Context, event: &RunEvent) -> Result<(), std::io::Error> {
-    /// ctx.handle_event(event)?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn handle_event(&self, event: &RunEvent) -> Result<(), std::io::Error> {
-        if let tauri::RunEvent::ExitRequested { .. } = *event {
-            self.shutdown()?;
-        }
-        Ok(())
     }
 
     /// Shuts down the embedded server by aborting its task handle.

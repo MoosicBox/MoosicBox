@@ -11616,7 +11616,6 @@ dependencies = [
  "strum 0.28.0",
  "strum_macros 0.28.0",
  "switchy_async",
- "tauri",
  "thiserror 2.0.21",
 ]
 

@@ -22,7 +22,6 @@ log           = { workspace = true }
 strum         = { workspace = true, features = ["std"] }
 strum_macros  = { workspace = true }
 switchy_async = { workspace = true, features = ["sync", "tokio"] }
-tauri         = { workspace = true }
 thiserror     = { workspace = true, features = ["std"] }
 
 [features]
