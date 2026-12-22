@@ -1,0 +1,182 @@
+name: MoosicBox Mobile
+
+# The native MoosicBox app for Android (packages/app/mobile): the HyperChad app
+# shown with HyperChad's Android Views toolkit, with the MoosicBox server
+# bundled in.
+#
+# Every push to master that can change it builds the signed APK and publishes
+# it as the rolling `mobile-android-latest` prerelease, with a QR code that
+# installs it on a phone. Pull requests build the same APK unsigned (they get no
+# secrets).
+#
+# The release key lives outside the repository: MOOSICBOX_ANDROID_KEYSTORE_BASE64
+# (a base64 PKCS12 keystore with the key `moosicbox`) and
+# MOOSICBOX_ANDROID_KEYSTORE_PASSWORD. Its backup is ~/.config/moosicbox/android
+# on the maintainer's machine; apps signed with it only update from builds
+# signed with it. (The Tauri app has its own key and application id.)
+
+on:
+    push:
+        branches: ["master"]
+        paths:
+            - packages/**
+            - Cargo.toml
+            - Cargo.lock
+            - .github/workflows/moosicbox-mobile.yml
+            - "!**/*.md"
+    pull_request:
+        branches: ["master"]
+        paths:
+            - packages/app/mobile/**
+            - packages/hyperchad/renderer/android/**
+            - packages/hyperchad/renderer/native/**
+            - Cargo.toml
+            - Cargo.lock
+            - .github/workflows/moosicbox-mobile.yml
+            - "!**/*.md"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
+
+env:
+    CARGO_TERM_COLOR: always
+    NDK_VERSION: 30.0.16248370
+
+jobs:
+    android:
+        name: Android APK
+        runs-on: ubuntu-24.04
+        timeout-minutes: 90
+        outputs:
+            version: ${{ steps.version.outputs.name }}
+
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                  # The version code counts commits.
+                  fetch-depth: 0
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: aarch64-linux-android
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: moosicbox-mobile-android
+
+            - name: Install the Android NDK
+              run: |
+                  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+                  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+                  echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+            - uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: "17"
+
+            - id: version
+              name: Version
+              run: |
+                  base="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+                  count="$(git rev-list --count HEAD)"
+                  {
+                      echo "code=$count"
+                      echo "name=$base-$count+$(git rev-parse --short HEAD)"
+                  } >> "$GITHUB_OUTPUT"
+
+            - name: Write the signing key
+              if: github.event_name != 'pull_request'
+              env:
+                  KEYSTORE_BASE64: ${{ secrets.MOOSICBOX_ANDROID_KEYSTORE_BASE64 }}
+              run: |
+                  test -n "$KEYSTORE_BASE64" || { echo "MOOSICBOX_ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
+                  printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+                  echo "MOOSICBOX_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+            - name: Build the APK
+              working-directory: packages/app/mobile/android
+              env:
+                  MOOSICBOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MOOSICBOX_ANDROID_KEYSTORE_PASSWORD }}
+                  VERSION_CODE: ${{ steps.version.outputs.code }}
+                  VERSION_NAME: ${{ steps.version.outputs.name }}
+              run: |
+                  ./gradlew --no-daemon --console=plain :app:assembleRelease \
+                      -Phyperchad.abis=arm64-v8a \
+                      -Phyperchad.rustProfile=release \
+                      "-Pmoosicbox.versionCode=$VERSION_CODE" \
+                      "-Pmoosicbox.versionName=$VERSION_NAME"
+
+            - name: Check the signature
+              if: github.event_name != 'pull_request'
+              run: |
+                  rm -f "$RUNNER_TEMP/release.jks"
+                  apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+                  apk=packages/app/mobile/android/app/build/outputs/apk/release/app-release.apk
+                  "$apksigner" verify --print-certs "$apk"
+                  mkdir dist
+                  cp "$apk" dist/moosicbox-android.apk
+
+            - uses: actions/upload-artifact@v6
+              if: github.event_name != 'pull_request'
+              with:
+                  name: moosicbox-android
+                  path: dist/moosicbox-android.apk
+                  if-no-files-found: error
+                  retention-days: 30
+
+    publish:
+        name: Publish mobile-android-latest
+        needs: android
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+        concurrency:
+            group: moosicbox-mobile-publish-android
+            cancel-in-progress: false
+
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  name: moosicbox-android
+                  path: dist
+
+            - name: Install qrencode
+              run: sudo apt-get install -y --no-install-recommends qrencode > /dev/null
+
+            - name: Replace the release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  VERSION: ${{ needs.android.outputs.version }}
+              run: |
+                  tag=mobile-android-latest
+                  url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/moosicbox-android.apk"
+                  qrencode -t PNG -s 8 -m 2 -l M -o dist/moosicbox-android-qr.png "$url"
+                  sha="$(sha256sum dist/moosicbox-android.apk | cut -d' ' -f1)"
+                  cat > notes.md <<EOF
+                  The native MoosicBox app for Android, built from $GITHUB_SHA (version
+                  $VERSION), with the MoosicBox server bundled in. It updates in place
+                  over earlier builds of this app (not the Tauri app, which is a separate
+                  install).
+
+                  ## Install on Android
+
+                  Scan with the phone's camera, or open the link on the phone:
+
+                  ![Install MoosicBox on Android](https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/moosicbox-android-qr.png)
+
+                  [$url]($url)
+
+                  SHA-256: \`$sha\`
+                  EOF
+                  gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+                  gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                      --title "MoosicBox for Android, native ($VERSION)" --notes-file notes.md \
+                      --prerelease --latest=false \
+                      dist/moosicbox-android.apk dist/moosicbox-android-qr.png
