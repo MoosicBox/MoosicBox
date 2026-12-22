@@ -43,6 +43,10 @@ typedef _EffectsNative = Void Function(Pointer<Void> handle, Pointer<_Bytes> out
 typedef _Effects = void Function(Pointer<Void> handle, Pointer<_Bytes> out);
 typedef _FreeNative = Void Function(_Bytes bytes);
 typedef _Free = void Function(_Bytes bytes);
+typedef _ImageNative = Bool Function(
+    Pointer<Void> handle, Pointer<Uint8> source, Size sourceLen, Uint32 width, Uint32 height, Pointer<_Bytes> out);
+typedef _Image = bool Function(
+    Pointer<Void> handle, Pointer<Uint8> source, int sourceLen, int width, int height, Pointer<_Bytes> out);
 typedef _DestroyNative = Void Function(Pointer<Void> handle);
 typedef _Destroy = void Function(Pointer<Void> handle);
 
@@ -55,6 +59,7 @@ class _Library {
         frame = library.lookupFunction<_FrameNative, _FrameDart>('hyperchad_frame'),
         nextDeadline = library.lookupFunction<_DeadlineNative, _Deadline>('hyperchad_next_deadline'),
         takeEffects = library.lookupFunction<_EffectsNative, _Effects>('hyperchad_take_effects'),
+        image = library.lookupFunction<_ImageNative, _Image>('hyperchad_image'),
         bytesFree = library.lookupFunction<_FreeNative, _Free>('hyperchad_bytes_free'),
         destroy = library.lookupFunction<_DestroyNative, _Destroy>('hyperchad_destroy');
 
@@ -64,6 +69,7 @@ class _Library {
   final _FrameDart frame;
   final _Deadline nextDeadline;
   final _Effects takeEffects;
+  final _Image image;
   final _Free bytesFree;
   final _Destroy destroy;
 }
@@ -160,6 +166,35 @@ class HyperChadSession {
     _handle = nullptr;
     _measure?.close();
     _measure = null;
+  }
+
+  /// The app's own images (built into it), encoded, by source and pixel size.
+  final Map<String, Uint8List?> _images = {};
+
+  /// One of the app's own images (built into it, as `source`), encoded as PNG
+  /// or its file's own format and drawn `width` by `height` pixels when it is
+  /// a vector image; null when the app has none.
+  Uint8List? image(String source, int width, int height) {
+    final key = '$source@${width}x$height';
+    if (_images.containsKey(key)) return _images[key];
+    if (_handle == nullptr) return null;
+    final bytes = utf8.encode(source);
+    final path = calloc<Uint8>(bytes.length);
+    final out = calloc<_Bytes>();
+    try {
+      path.asTypedList(bytes.length).setAll(0, bytes);
+      Uint8List? image;
+      if (_lib.image(_handle, path, bytes.length, width, height, out) && out.ref.len > 0) {
+        image = Uint8List.fromList(out.ref.ptr.asTypedList(out.ref.len));
+      }
+      _lib.bytesFree(out.ref);
+      // A few hundred icons and covers at a time: start over past that.
+      if (_images.length > 512) _images.clear();
+      return _images[key] = image;
+    } finally {
+      calloc.free(path);
+      calloc.free(out);
+    }
   }
 
   /// Queues `input`; the session wakes to apply it.

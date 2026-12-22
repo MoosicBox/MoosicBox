@@ -141,7 +141,7 @@ class _NodeBox extends StatelessWidget {
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          Positioned.fill(child: _content(node)),
+          Positioned.fill(child: _content(context, node)),
           if (node.data.scroll != null)
             Positioned.fill(child: _ScrollBox(id: id, node: node, view: view))
           else
@@ -171,22 +171,29 @@ class _NodeBox extends StatelessWidget {
     );
   }
 
-  Widget _content(SceneNode node) {
+  Widget _content(BuildContext context, SceneNode node) {
     switch (node.data.content) {
       case hc.TextContent(:final text):
         return CustomPaint(painter: _TextRunPainter(text));
       case hc.ImageContent(:final source, :final fit):
-        if (!source.startsWith('http')) return const SizedBox.shrink();
-        return Image.network(
-          source,
-          fit: switch (fit) {
-            hc.ImageFit.fill => BoxFit.fill,
-            hc.ImageFit.contain => BoxFit.contain,
-            hc.ImageFit.cover => BoxFit.cover,
-            hc.ImageFit.none => BoxFit.none,
-          },
-          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-        );
+        final boxFit = switch (fit) {
+          hc.ImageFit.fill => BoxFit.fill,
+          hc.ImageFit.contain => BoxFit.contain,
+          hc.ImageFit.cover => BoxFit.cover,
+          hc.ImageFit.none => BoxFit.none,
+        };
+        if (!source.startsWith('http')) {
+          // One of the app's own images, drawn at the box's size in pixels.
+          final ratio = MediaQuery.devicePixelRatioOf(context);
+          final bytes = view._session.image(
+            source,
+            (node.rect.width * ratio).ceil(),
+            (node.rect.height * ratio).ceil(),
+          );
+          if (bytes == null) return const SizedBox.shrink();
+          return Image.memory(bytes, fit: boxFit, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox.shrink());
+        }
+        return Image.network(source, fit: boxFit, errorBuilder: (_, _, _) => const SizedBox.shrink());
       case hc.CanvasContent(:final ops):
         return ClipRect(child: CustomPaint(painter: _CanvasPainter(ops), size: Size.infinite));
       case hc.ControlContent(:final control):
