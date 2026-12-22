@@ -149,13 +149,20 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
     private fun bindStyle(style: Style) {
         alpha = style.opacity
         visibility = if (style.visible) View.VISIBLE else View.INVISIBLE
-        clipChildren = style.clip
-        val rounded = style.radii.any { it > 0f }
-        if (style.clip && rounded) {
+        // Overflow clips what's inside a box to the box, as in CSS: its own
+        // outline clips it and its descendants. (A ViewGroup's clipChildren
+        // would instead clip each child to the child's own bounds, cutting off
+        // a child's child moved past them, such as a lifted tile.)
+        if (style.clip) {
+            val rounded = style.radii.any { it > 0f }
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    roundedPath(view.width.toFloat(), view.height.toFloat(), style.radii)
-                    outline.setPath(path)
+                    if (rounded) {
+                        roundedPath(view.width.toFloat(), view.height.toFloat(), style.radii)
+                        outline.setPath(path)
+                    } else {
+                        outline.setRect(0, 0, view.width, view.height)
+                    }
                 }
             }
             clipToOutline = true
