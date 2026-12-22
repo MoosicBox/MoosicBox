@@ -7,14 +7,15 @@
 //! as the server it uses until another is selected.
 //!
 //! Built for Android, the library exports the app to the Android toolkits
-//! (`hyperchad_renderer_android::export_app!`); built for iOS, to the iOS
-//! toolkits and Flutter (`hyperchad_renderer_ios::export_app!`).
+//! (`hyperchad_renderer_android::export_app!`), or with the `flutter` feature
+//! to Flutter; built for iOS, to the iOS toolkits and Flutter
+//! (`hyperchad_renderer_ios::export_app!`). `hyperchad-app` builds the apps
+//! around it (see the `[package.metadata.hyperchad.app]` in its manifest).
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
 mod media;
 
 use std::{
@@ -63,7 +64,6 @@ pub fn app(data_dir: &Path) -> AppConfig {
     let runtime = runtime();
     let state = moosicbox_app_state::AppState::new();
     // The phone's media notification and lock screen follow playback.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
     let state = media::with_listeners(state);
     let state = runtime
         .block_on(moosicbox_app_native::init_app_state(state))
@@ -192,9 +192,20 @@ pub fn setup<M: FontMetrics>(session: &mut Session<M>) {
     });
 }
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(feature = "flutter")))]
 hyperchad_renderer_android::export_app!(
     |environment: &hyperchad_renderer_android::AppEnvironment| app(&environment.data_dir),
+    setup
+);
+
+// Flutter on Android: the C interface, as on iOS. The Android host still
+// brings the HTTPS verification `remote` sets up.
+#[cfg(all(target_os = "android", feature = "flutter"))]
+use hyperchad_renderer_android as _;
+// Flutter on Android: the C interface, as on iOS.
+#[cfg(all(target_os = "android", feature = "flutter"))]
+hyperchad_renderer_native::export_ffi_app!(
+    |environment: &hyperchad_renderer_native::ffi::AppEnvironment| app(&environment.data_dir),
     setup
 );
 

@@ -10,6 +10,26 @@ readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
+# The app, as `hyperchad-app` builds it (packages/hyperchad/app_cli): the same
+# app as the Tauri app (com.moosicbox), so it installs over it and keeps its
+# library, downloads and settings.
+[package.metadata.hyperchad.app]
+icon = "icon.png"
+id   = "com.moosicbox"
+name = "MoosicBox"
+
+[package.metadata.hyperchad.app.features]
+android-flutter = ["flutter"]
+
+[package.metadata.hyperchad.app.android]
+# The bundled server is plain HTTP on the phone itself.
+cleartext = true
+min-sdk   = 29
+
+[package.metadata.hyperchad.app.ios]
+# The player's audio output.
+frameworks = ["AVFAudio", "AudioToolbox"]
+
 [package.metadata]
 tests = false
 
@@ -34,6 +54,11 @@ moosicbox_assert = { workspace = true }
 moosicbox_config = { workspace = true }
 switchy = { workspace = true, features = ["async-rt-multi-thread", "async-tokio"] }
 
+# The phone's media notification, lock screen and Now Playing (`media`).
+hyperchad_media_session = { workspace = true }
+moosicbox_media_models  = { workspace = true }
+moosicbox_session       = { workspace = true }
+
 flume = { workspace = true }
 log   = { workspace = true }
 
@@ -41,26 +66,16 @@ log   = { workspace = true }
 # `remote` verifies HTTPS (Tidal, Qobuz, YouTube, other servers) with
 # Android's trust store.
 hyperchad_renderer_android = { workspace = true, features = ["remote"] }
-# The media notification and the lock screen (`media`).
-jni                    = { workspace = true }
-moosicbox_media_models = { workspace = true }
-moosicbox_session      = { workspace = true }
-serde                  = { workspace = true, features = ["derive", "std"] }
-serde_json             = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 hyperchad_renderer_ios = { workspace = true }
-# Now Playing: the lock screen and Control Center (`media`).
-moosicbox_media_models = { workspace = true }
-moosicbox_session      = { workspace = true }
-serde                  = { workspace = true, features = ["derive", "std"] }
-serde_json             = { workspace = true, features = ["std"] }
 
 [features]
 default = ["all-decoders", "bundled"]
 
 fail-on-warnings = [
     "hyperchad/fail-on-warnings",
+    "hyperchad_media_session/fail-on-warnings",
     "hyperchad_renderer_android/fail-on-warnings",
     "hyperchad_renderer_ios/fail-on-warnings",
     "hyperchad_renderer_native/fail-on-warnings",
@@ -82,3 +97,7 @@ fail-on-warnings = [
 bundled = ["dep:moosicbox_app_native_bundled", "moosicbox_app_native/bundled"]
 
 all-decoders = ["moosicbox_app_native/all-decoders"]
+
+# Exports the app to the Flutter toolkit (the C interface, as on iOS) instead of
+# Android's native-view toolkits (`hyperchad-app --toolkit android-flutter`).
+flutter = ["hyperchad_renderer_native/ffi"]

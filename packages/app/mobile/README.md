@@ -9,21 +9,26 @@ toolkit; the other toolkits work the same way). With the `bundled` feature (the
 default) the MoosicBox server runs in the app too, as the server it uses until
 another is selected.
 
-## Android
+## Building
 
-`android/` is a Gradle project; build it in `nix develop .#android`:
+There's no Android or iOS project to maintain: `hyperchad-app`
+(`packages/hyperchad/app_cli`) generates one for each build from the app's
+`[package.metadata.hyperchad.app]` and its plugins (the media controls come
+from `hyperchad_media_session`), with any of HyperChad's toolkits:
 
 ```sh
-cd packages/app/mobile/android
-./gradlew :app:installDebug   # -Phyperchad.abis=x86_64 for an x86_64 emulator
+# Android, in `nix develop .#android` (an emulator: `.#android-emulator`):
+cargo run -p hyperchad_app_cli -- run -p moosicbox_app_mobile --toolkit android-views
+cargo run -p hyperchad_app_cli -- build -p moosicbox_app_mobile --toolkit android-compose
+cargo run -p hyperchad_app_cli -- build -p moosicbox_app_mobile --toolkit android-flutter
+
+# iOS Simulator, in `nix develop .#ios`:
+cargo run -p hyperchad_app_cli -- run -p moosicbox_app_mobile --toolkit ios-uikit
+cargo run -p hyperchad_app_cli -- build -p moosicbox_app_mobile --toolkit ios-swiftui
 ```
 
-## iOS
-
-`ios/` holds the iOS app: the same library with HyperChad's UIKit toolkit. In
-`nix develop .#ios`, `packages/app/mobile/ios/build.sh --run` builds it for the
-iOS Simulator and launches it. Playback goes on in the background (the `audio`
-background mode).
+The apps land in `target/hyperchad/moosicbox_app_mobile/out/`. Playback goes on
+in the background, with the media notification, lock screen and Now Playing.
 
 ## The same app as the Tauri app
 
@@ -42,10 +47,13 @@ that installs it on a phone. Each build's version code is 100000000 plus the
 commit count, so installs update in place, over earlier builds and over the
 Tauri app (whose version codes come from its version, such as 16001).
 
+The workflow builds one APK per Android toolkit (`moosicbox-android-views.apk`,
+`-compose`, `-flutter`, ...). They're all the same app (`com.moosicbox`), so
+installing one replaces another and keeps the library and settings.
+
 The release key, the Tauri app's, isn't in the repository: the workflow reads
 it from the `ANDROID_SIGNING_KEY_KEYSTORE` and `ANDROID_SIGNING_KEY_PASSWORD`
-secrets and checks the APK carries the Tauri app's certificate. To sign a
-release build locally, point `MOOSICBOX_ANDROID_KEYSTORE` at the keystore and
-set `MOOSICBOX_ANDROID_KEYSTORE_PASSWORD` (and `MOOSICBOX_ANDROID_KEY_ALIAS` if
-the key isn't `upload`), then run
-`./gradlew :app:assembleRelease -Phyperchad.rustProfile=release`.
+secrets and checks every APK carries the Tauri app's certificate. To sign a
+release build locally, point `HYPERCHAD_ANDROID_KEYSTORE` at the keystore and
+set `HYPERCHAD_ANDROID_KEYSTORE_PASSWORD` (the key is `upload`), then build
+with `--release`.

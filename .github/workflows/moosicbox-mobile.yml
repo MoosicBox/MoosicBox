@@ -1,20 +1,23 @@
 name: MoosicBox Mobile
 
-# The native MoosicBox app for Android and iOS (packages/app/mobile): the
-# HyperChad app shown with HyperChad's Android Views and iOS UIKit toolkits,
-# with the MoosicBox server bundled in.
+# The native MoosicBox app for Android and iOS (packages/app/mobile), built by
+# `hyperchad-app` (packages/hyperchad/app_cli) with each of HyperChad's
+# toolkits, with the MoosicBox server bundled in. There's no Android or iOS
+# project in the repository: hyperchad-app generates one for each build from
+# the app's crate and its plugins.
 #
-# Every push to master that can change it builds the signed APK and publishes
-# it as the rolling `mobile-android-latest` prerelease, with a QR code that
-# installs it on a phone. Pull requests build the same APK unsigned (they get no
-# secrets). Both build the iOS Simulator app; distributing the iOS app needs an
-# Apple Developer account.
+# Every push to master that can change it builds a signed APK per Android
+# toolkit and publishes them as the rolling `mobile-android-latest`
+# prerelease, with a QR code that installs the Views one on a phone. Pull
+# requests build them unsigned (they get no secrets). Both build the iOS
+# Simulator apps; distributing the iOS app needs an Apple Developer account.
 #
 # It is the same Android app as the Tauri app (com.moosicbox), signed with the
 # same key (ANDROID_SIGNING_KEY_KEYSTORE, base64, with the key `upload`, and
 # ANDROID_SIGNING_KEY_PASSWORD), so it installs over the Tauri app and keeps its
-# library, downloads and settings. Its version codes start at 100000000, past
-# any the Tauri app's versions give it.
+# library, downloads and settings; every toolkit's APK is that app too, so one
+# replaces another. Its version codes start at 100000000, past any the Tauri
+# app's versions give it.
 
 on:
     push:
@@ -29,9 +32,13 @@ on:
         branches: ["master"]
         paths:
             - packages/app/mobile/**
+            - packages/hyperchad/app_cli/**
+            - packages/hyperchad/platform/**
+            - packages/hyperchad/plugins/**
             - packages/hyperchad/renderer/android/**
-            - packages/hyperchad/renderer/native/**
+            - packages/hyperchad/renderer/flutter/**
             - packages/hyperchad/renderer/ios/**
+            - packages/hyperchad/renderer/native/**
             - Cargo.toml
             - Cargo.lock
             - .github/workflows/moosicbox-mobile.yml
@@ -48,12 +55,17 @@ concurrency:
 env:
     CARGO_TERM_COLOR: always
     NDK_VERSION: 30.0.16248370
+    FLUTTER_VERSION: 3.38.3
 
 jobs:
     android:
-        name: Android APK
+        name: Android APK (${{ matrix.toolkit }})
         runs-on: ubuntu-24.04
-        timeout-minutes: 90
+        timeout-minutes: 120
+        strategy:
+            fail-fast: false
+            matrix:
+                toolkit: [views, compose, flutter]
         outputs:
             version: ${{ steps.version.outputs.name }}
 
@@ -69,7 +81,7 @@ jobs:
 
             - uses: Swatinem/rust-cache@v2
               with:
-                  shared-key: moosicbox-mobile-android
+                  shared-key: moosicbox-mobile-android-${{ matrix.toolkit }}
 
             - name: Install the Android NDK
               run: |
@@ -81,6 +93,12 @@ jobs:
               with:
                   distribution: temurin
                   java-version: "17"
+
+            - uses: subosito/flutter-action@v2
+              if: matrix.toolkit == 'flutter'
+              with:
+                  flutter-version: ${{ env.FLUTTER_VERSION }}
+                  channel: stable
 
             - id: version
               name: Version
@@ -99,40 +117,38 @@ jobs:
               run: |
                   test -n "$KEYSTORE_BASE64" || { echo "ANDROID_SIGNING_KEY_KEYSTORE is not set" >&2; exit 1; }
                   printf '%s' "$KEYSTORE_BASE64" | base64 -di > "$RUNNER_TEMP/release.jks"
-                  echo "MOOSICBOX_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+                  echo "HYPERCHAD_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
             - name: Build the APK
-              working-directory: packages/app/mobile/android
               env:
-                  MOOSICBOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
-                  MOOSICBOX_ANDROID_KEY_ALIAS: upload
-                  VERSION_CODE: ${{ steps.version.outputs.code }}
-                  VERSION_NAME: ${{ steps.version.outputs.name }}
+                  HYPERCHAD_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+                  HYPERCHAD_ANDROID_KEY_ALIAS: upload
+                  HYPERCHAD_APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+                  HYPERCHAD_APP_VERSION_NAME: ${{ steps.version.outputs.name }}
               run: |
-                  ./gradlew --no-daemon --console=plain :app:assembleRelease \
-                      -Phyperchad.abis=arm64-v8a \
-                      -Phyperchad.rustProfile=release \
-                      "-Pmoosicbox.versionCode=$VERSION_CODE" \
-                      "-Pmoosicbox.versionName=$VERSION_NAME"
+                  apk="$(cargo run --release -p hyperchad_app_cli -- build \
+                      -p moosicbox_app_mobile \
+                      --toolkit android-${{ matrix.toolkit }} \
+                      --release \
+                      --abis arm64-v8a | tail -1)"
+                  mkdir dist
+                  cp "$apk" dist/moosicbox-android-${{ matrix.toolkit }}.apk
 
             - name: Check the signature
               if: github.event_name != 'pull_request'
               run: |
                   rm -f "$RUNNER_TEMP/release.jks"
                   apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
-                  apk=packages/app/mobile/android/app/build/outputs/apk/release/app-release.apk
-                  "$apksigner" verify --print-certs "$apk" | tee certs.txt
+                  "$apksigner" verify --print-certs dist/*.apk | tee certs.txt
                   # The Tauri app's certificate: anything else couldn't update it.
                   grep -q 'SHA-256 digest: c67220800dce75cd2ee12d6d824b2f88cecd0be56f16e7787c01933997f1fde6' certs.txt \
                       || { echo "not signed with the Tauri app's key" >&2; exit 1; }
-                  mkdir dist
-                  cp "$apk" dist/moosicbox-android.apk
 
             - uses: actions/upload-artifact@v6
               if: github.event_name != 'pull_request'
               with:
-                  name: moosicbox-android
-                  path: dist/moosicbox-android.apk
+                  name: moosicbox-android-${{ matrix.toolkit }}
+                  path: dist/*.apk
                   if-no-files-found: error
                   retention-days: 30
 
@@ -150,7 +166,8 @@ jobs:
         steps:
             - uses: actions/download-artifact@v8
               with:
-                  name: moosicbox-android
+                  pattern: moosicbox-android-*
+                  merge-multiple: true
                   path: dist
 
             - name: Install qrencode
@@ -162,35 +179,44 @@ jobs:
                   VERSION: ${{ needs.android.outputs.version }}
               run: |
                   tag=mobile-android-latest
-                  url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/moosicbox-android.apk"
-                  qrencode -t PNG -s 8 -m 2 -l M -o dist/moosicbox-android-qr.png "$url"
-                  sha="$(sha256sum dist/moosicbox-android.apk | cut -d' ' -f1)"
-                  cat > notes.md <<EOF
-                  The native MoosicBox app for Android, built from $GITHUB_SHA (version
-                  $VERSION), with the MoosicBox server bundled in. It is the same app as
-                  the Tauri app: it installs over it (and over earlier builds), keeping
-                  your library, downloads and settings.
-
-                  ## Install on Android
-
-                  Scan with the phone's camera, or open the link on the phone:
-
-                  ![Install MoosicBox on Android](https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/moosicbox-android-qr.png)
-
-                  [$url]($url)
-
-                  SHA-256: \`$sha\`
-                  EOF
+                  base="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
+                  qrencode -t PNG -s 8 -m 2 -l M -o dist/moosicbox-android-qr.png "$base/moosicbox-android-views.apk"
+                  {
+                      echo "The native MoosicBox app for Android, built from $GITHUB_SHA (version"
+                      echo "$VERSION), with the MoosicBox server bundled in. It is the same app as"
+                      echo "the Tauri app: it installs over it (and over earlier builds), keeping"
+                      echo "your library, downloads and settings."
+                      echo
+                      echo "## Install on Android"
+                      echo
+                      echo "Scan with the phone's camera, or open the link on the phone:"
+                      echo
+                      echo "![Install MoosicBox on Android]($base/moosicbox-android-qr.png)"
+                      echo
+                      echo "## Toolkits"
+                      echo
+                      echo "The same app drawn by each of HyperChad's toolkits; installing one"
+                      echo "replaces another and keeps everything:"
+                      echo
+                      for apk in dist/*.apk; do
+                          name="$(basename "$apk")"
+                          echo "- [$name]($base/$name) (SHA-256 \`$(sha256sum "$apk" | cut -d' ' -f1)\`)"
+                      done
+                  } > notes.md
                   gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
                   gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
                       --title "MoosicBox for Android, native ($VERSION)" --notes-file notes.md \
                       --prerelease --latest=false \
-                      dist/moosicbox-android.apk dist/moosicbox-android-qr.png
+                      dist/*.apk dist/moosicbox-android-qr.png
 
     ios:
-        name: iOS Simulator app
+        name: iOS Simulator app (${{ matrix.toolkit }})
         runs-on: macos-15
-        timeout-minutes: 90
+        timeout-minutes: 120
+        strategy:
+            fail-fast: false
+            matrix:
+                toolkit: [uikit, swiftui, flutter]
 
         steps:
             - uses: actions/checkout@v6
@@ -201,7 +227,13 @@ jobs:
 
             - uses: Swatinem/rust-cache@v2
               with:
-                  shared-key: moosicbox-mobile-ios
+                  shared-key: moosicbox-mobile-ios-${{ matrix.toolkit }}
+
+            - uses: subosito/flutter-action@v2
+              if: matrix.toolkit == 'flutter'
+              with:
+                  flutter-version: ${{ env.FLUTTER_VERSION }}
+                  channel: stable
 
             - name: Build
-              run: packages/app/mobile/ios/build.sh --release
+              run: cargo run --release -p hyperchad_app_cli -- build -p moosicbox_app_mobile --toolkit ios-${{ matrix.toolkit }}
