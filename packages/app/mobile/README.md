@@ -18,6 +18,13 @@ cd packages/app/mobile/android
 ./gradlew :app:installDebug   # -Phyperchad.abis=x86_64 for an x86_64 emulator
 ```
 
+## iOS
+
+`ios/` holds the iOS app: the same library with HyperChad's UIKit toolkit. In
+`nix develop .#ios`, `packages/app/mobile/ios/build.sh --run` builds it for the
+iOS Simulator and launches it. Playback goes on in the background (the `audio`
+background mode).
+
 ## Releases
 
 The `MoosicBox Mobile` workflow (`.github/workflows/moosicbox-mobile.yml`)
