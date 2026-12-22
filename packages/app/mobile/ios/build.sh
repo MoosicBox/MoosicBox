@@ -18,4 +18,5 @@ exec "$repo/packages/hyperchad/renderer/ios/toolkit/build-app.sh" \
     --framework AudioToolbox \
     --framework AVFAudio \
     --framework MediaPlayer \
+    --header "$ios/moosicbox_media.h" \
     "$@"

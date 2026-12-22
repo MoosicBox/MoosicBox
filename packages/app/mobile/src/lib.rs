@@ -14,7 +14,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod media;
 
 use std::{
@@ -61,7 +61,7 @@ pub fn app(data_dir: &Path) -> AppConfig {
     let runtime = runtime();
     let state = moosicbox_app_state::AppState::new();
     // The phone's media notification and lock screen follow playback.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     let state = media::with_listeners(state);
     let state = runtime
         .block_on(moosicbox_app_native::init_app_state(state))

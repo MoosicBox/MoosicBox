@@ -1,18 +1,14 @@
 //! The phone's own media controls: Android's media notification and lock
-//! screen, through the app's `MoosicBoxMedia` and its playback service.
+//! screen, and iOS's Now Playing (the lock screen and Control Center).
 //!
-//! The app's playback state goes to `MoosicBoxMedia.updateState` as JSON,
-//! which the playback service shows; the controls' commands come back through
-//! `MoosicBoxMedia.mediaEvent` and act on the session wherever it plays, as the
-//! desktop's media keys do.
+//! The app's playback state goes to the platform as JSON: on Android to
+//! `MoosicBoxMedia.updateState`, which the playback service shows; on iOS to
+//! the callback the app hands `moosicbox_media_attach`. The controls' commands
+//! come back (`MoosicBoxMedia.mediaEvent`, `moosicbox_media_event`) and act on
+//! the session wherever it plays, as the desktop's media keys do.
 
-use std::{fmt::Write as _, sync::OnceLock};
+use std::fmt::Write as _;
 
-use jni::{
-    EnvUnowned, JavaVM,
-    objects::{Global, JClass, JValue},
-    sys::{jboolean, jdouble, jint},
-};
 use moosicbox_app_native::STATE;
 use moosicbox_media_models::{ArtworkRef, Playable as _};
 use moosicbox_session::models::{ApiSession, ApiUpdateSession};
@@ -20,10 +16,6 @@ use serde::Serialize;
 
 /// The size the media session shows an item's artwork at.
 const ARTWORK_SIZE: u16 = 300;
-
-/// `MoosicBoxMedia`, which `attach` hands over from the app's own thread (a
-/// native thread can't find the app's classes).
-static MEDIA: OnceLock<(JavaVM, Global<JClass<'static>>)> = OnceLock::new();
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,60 +135,18 @@ async fn update_state(update: ApiUpdateSession) {
     });
 }
 
-/// Hands `state` to `MoosicBoxMedia.updateState`.
+/// Hands `state` to the platform's media controls.
 fn send(state: &State) {
-    let Some((vm, class)) = MEDIA.get() else {
-        return;
-    };
-    let json = match serde_json::to_string(state) {
-        Ok(json) => json,
-        Err(e) => {
-            log::error!("media: {e}");
-            return;
-        }
-    };
-    let result = vm.attach_current_thread(|env| {
-        let json = env.new_string(&json)?;
-        env.call_static_method(
-            class,
-            jni::jni_str!("updateState"),
-            jni::jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(&json)],
-        )?;
-        Ok::<_, jni::errors::Error>(())
-    });
-    if let Err(e) = result {
-        log::error!("media: updateState: {e}");
+    match serde_json::to_string(state) {
+        Ok(json) => platform::send(&json),
+        Err(e) => log::error!("media: {e}"),
     }
 }
 
-/// `MoosicBoxMedia.attach()`: lets the app send the media controls its state.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_moosicbox_mobile_MoosicBoxMedia_attach<'local>(
-    mut env: EnvUnowned<'local>,
-    class: JClass<'local>,
-) {
-    env.with_env(|env| -> jni::errors::Result<()> {
-        let vm = env.get_java_vm()?;
-        let class = env.new_global_ref(class)?;
-        let _ = MEDIA.set((vm, class));
-        Ok(())
-    })
-    .resolve::<jni::errors::LogErrorAndDefault>();
-}
-
-/// `MoosicBoxMedia.mediaEvent(play, nextTrack, prevTrack, seek)`: a command
-/// from the media controls. `play` is 1 to play, 0 to pause and -1 for
-/// neither; `seek` is the position in seconds to seek to, or NaN.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_moosicbox_mobile_MoosicBoxMedia_mediaEvent<'local>(
-    _env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    play: jint,
-    next_track: jboolean,
-    prev_track: jboolean,
-    seek: jdouble,
-) {
+/// Acts on a command from the media controls, off the caller's thread. `play`
+/// is 1 to play, 0 to pause and anything else for neither; `seek` is the
+/// position in seconds to seek to, or NaN.
+fn on_media_event(play: i32, next_track: bool, prev_track: bool, seek: f64) {
     let play = match play {
         0 => Some(false),
         1 => Some(true),
@@ -208,6 +158,116 @@ pub extern "system" fn Java_com_moosicbox_mobile_MoosicBoxMedia_mediaEvent<'loca
             log::error!("media: {e:?}");
         }
     });
+}
+
+#[cfg(target_os = "android")]
+mod platform {
+    use std::sync::OnceLock;
+
+    use jni::{
+        EnvUnowned, JavaVM,
+        objects::{Global, JClass, JValue},
+        sys::{jboolean, jdouble, jint},
+    };
+
+    /// `MoosicBoxMedia`, which `attach` hands over from the app's own thread
+    /// (a native thread can't find the app's classes).
+    static MEDIA: OnceLock<(JavaVM, Global<JClass<'static>>)> = OnceLock::new();
+
+    /// Hands `json` to `MoosicBoxMedia.updateState`.
+    pub fn send(json: &str) {
+        let Some((vm, class)) = MEDIA.get() else {
+            return;
+        };
+        let result = vm.attach_current_thread(|env| {
+            let json = env.new_string(json)?;
+            env.call_static_method(
+                class,
+                jni::jni_str!("updateState"),
+                jni::jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&json)],
+            )?;
+            Ok::<_, jni::errors::Error>(())
+        });
+        if let Err(e) = result {
+            log::error!("media: updateState: {e}");
+        }
+    }
+
+    /// `MoosicBoxMedia.attach()`: lets the app send the media controls its
+    /// state.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_moosicbox_mobile_MoosicBoxMedia_attach<'local>(
+        mut env: EnvUnowned<'local>,
+        class: JClass<'local>,
+    ) {
+        env.with_env(|env| -> jni::errors::Result<()> {
+            let vm = env.get_java_vm()?;
+            let class = env.new_global_ref(class)?;
+            let _ = MEDIA.set((vm, class));
+            Ok(())
+        })
+        .resolve::<jni::errors::LogErrorAndDefault>();
+    }
+
+    /// `MoosicBoxMedia.mediaEvent(play, nextTrack, prevTrack, seek)`: a
+    /// command from the media controls (see `on_media_event`).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_moosicbox_mobile_MoosicBoxMedia_mediaEvent<'local>(
+        _env: EnvUnowned<'local>,
+        _class: JClass<'local>,
+        play: jint,
+        next_track: jboolean,
+        prev_track: jboolean,
+        seek: jdouble,
+    ) {
+        super::on_media_event(play, next_track, prev_track, seek);
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod platform {
+    use std::{
+        ffi::{CString, c_char},
+        sync::OnceLock,
+    };
+
+    /// Called with each playback state, as NUL-terminated JSON, from any
+    /// thread.
+    type StateCallback = unsafe extern "C" fn(json: *const c_char);
+
+    static CALLBACK: OnceLock<StateCallback> = OnceLock::new();
+
+    /// Hands `json` to the app's callback.
+    pub fn send(json: &str) {
+        let Some(callback) = CALLBACK.get() else {
+            return;
+        };
+        let Ok(json) = CString::new(json) else {
+            return;
+        };
+        // SAFETY: the app's callback takes a NUL-terminated string it doesn't
+        // keep past the call.
+        unsafe { callback(json.as_ptr()) };
+    }
+
+    /// Lets the app's Now Playing get the app's playback state: `callback`
+    /// gets each state as JSON, from any thread.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn moosicbox_media_attach(callback: StateCallback) {
+        let _ = CALLBACK.set(callback);
+    }
+
+    /// A command from Now Playing's controls (see `on_media_event`).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn moosicbox_media_event(
+        play: i32,
+        next_track: bool,
+        prev_track: bool,
+        seek: f64,
+    ) {
+        super::on_media_event(play, next_track, prev_track, seek);
+    }
 }
 
 /// Acts on a command from the media controls, as the Tauri app does.

@@ -6,6 +6,15 @@ import UIKit
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(
         _: UIApplication,
+        didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Before the app starts, so Now Playing gets its first playback state.
+        NowPlaying.shared.start()
+        return true
+    }
+
+    func application(
+        _: UIApplication,
         configurationForConnecting session: UISceneSession,
         options _: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
