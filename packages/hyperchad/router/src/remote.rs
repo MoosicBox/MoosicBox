@@ -239,6 +239,17 @@ impl RemoteOrigin {
                 .join("; ");
             builder = builder.header("cookie", &header);
         }
+        // A change carries the CSRF token as a browser's would: proxies that
+        // admit a change only from a page of the app's own (by `Sec-Fetch-Site`,
+        // which only a browser sends) can admit this client by it, as no other
+        // site's page can add it.
+        if !matches!(
+            request.method,
+            switchy::http::models::Method::Get | switchy::http::models::Method::Head
+        ) && let Some(token) = self.csrf_token()
+        {
+            builder = builder.header(hyperchad_renderer::CSRF_TOKEN_HEADER, &token);
+        }
         if let Some(body) = &request.body {
             builder = builder.body(body.to_vec());
         }
@@ -396,6 +407,16 @@ impl RemoteOrigin {
     /// Asks the server to send `channel`'s events on the stream `session`;
     /// false if the server refused (say, the stream was opened for someone who
     /// has since signed out, or in as someone else).
+    /// The CSRF token the server last gave, from the cookie it named.
+    fn csrf_token(&self) -> Option<String> {
+        let name = self
+            .csrf_cookie
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        self.cookies().get(&name).cloned()
+    }
+
     async fn subscribe(&self, session: &str, channel: &str, last_seen: Option<u64>) -> bool {
         let body = serde_json::json!({
             "Subscribe": { "channel_id": channel, "last_seen_revision": last_seen },
@@ -409,12 +430,7 @@ impl RemoteOrigin {
         if let Some(cookies) = self.cookie_header() {
             builder = builder.header("cookie", &cookies);
         }
-        let csrf_cookie = self
-            .csrf_cookie
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(token) = csrf_cookie.and_then(|name| self.cookies().get(&name).cloned()) {
+        if let Some(token) = self.csrf_token() {
             builder = builder.header(hyperchad_renderer::CSRF_TOKEN_HEADER, &token);
         }
         match builder.send().await {
@@ -688,6 +704,29 @@ mod tests {
                 .contains("cookie: session=abc123")
         );
         assert!(origin.cookies().is_empty());
+    }
+
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn changes_carry_the_csrf_token_and_reads_do_not() {
+        for (method, carries) in [
+            (switchy::http::models::Method::Post, true),
+            (switchy::http::models::Method::Get, false),
+        ] {
+            let (base, received) = serve_once(view_response(&View::default(), ""));
+            let origin = RemoteOrigin::new(base).unwrap();
+            origin.set_cookies([("app-csrf".to_owned(), "token-1".to_owned())]);
+            *origin.csrf_cookie.lock().unwrap() = Some("app-csrf".to_owned());
+            let mut request =
+                RouteRequest::from_path("/games/7/compose", crate::RequestInfo::default());
+            request.method = method;
+            origin.request(request).await.unwrap();
+            let sent = received.recv().unwrap().to_ascii_lowercase();
+            assert_eq!(
+                sent.contains("x-hyperchad-csrf-token: token-1"),
+                carries,
+                "{sent}"
+            );
+        }
     }
 
     #[test_log::test(switchy_async::test(real_time))]
