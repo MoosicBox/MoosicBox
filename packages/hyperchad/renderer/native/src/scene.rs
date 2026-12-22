@@ -53,6 +53,14 @@ impl SceneTree {
         self.nodes.len()
     }
 
+    /// Whether node `id` scrolls.
+    #[must_use]
+    pub fn scrolls(&self, id: NodeId) -> bool {
+        self.nodes
+            .get(&id)
+            .is_some_and(|node| node.node.data.scroll.is_some())
+    }
+
     /// Whether the tree has no nodes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -360,6 +368,17 @@ fn interactive(node: &Container) -> bool {
         )
 }
 
+/// Whether `a` and `b` are the same kind of content (and of control), which a
+/// toolkit shows with the same kind of view.
+fn same_kind(a: &Content, b: &Content) -> bool {
+    match (a, b) {
+        (Content::Control(a), Content::Control(b)) => {
+            core::mem::discriminant(a) == core::mem::discriminant(b)
+        }
+        _ => core::mem::discriminant(a) == core::mem::discriminant(b),
+    }
+}
+
 fn relative(rect: emath::Rect, parent: Option<emath::Rect>) -> Rect {
     let origin = parent.map_or(emath::Pos2::ZERO, |parent| parent.min);
     Rect {
@@ -380,6 +399,7 @@ pub struct SceneBuilder {
     revision: u64,
     sent: bool,
     canvases: crate::canvas::Canvases,
+    reused: Vec<NodeId>,
 }
 
 impl SceneBuilder {
@@ -401,6 +421,14 @@ impl SceneBuilder {
         self.ids.get(&key).copied()
     }
 
+    /// The nodes the last [`Self::build`] gave to new elements: the toolkit's
+    /// views for them keep what they had, such as a scroll offset, until told
+    /// otherwise.
+    #[must_use]
+    pub fn reused(&self) -> &[NodeId] {
+        &self.reused
+    }
+
     /// What the app drew on each canvas, which the next tree shows.
     pub const fn canvases_mut(&mut self) -> &mut crate::canvas::Canvases {
         &mut self.canvases
@@ -418,10 +446,76 @@ impl SceneBuilder {
         &self.current
     }
 
-    fn assign(&mut self, key: ElementKey) -> NodeId {
+    /// The node showing `key`: its own, or else the node the toolkit
+    /// shows at the same place, when that node's element is gone and
+    /// showed the same kind of content. A swap that replaces a page
+    /// with a nearly identical one (most of them) gives every element
+    /// a new key; reusing the toolkit's nodes for them turns what
+    /// would rebuild every view into updates of the few that changed.
+    /// Fields keep their own nodes.
+    fn node_for(
+        &mut self,
+        key: ElementKey,
+        parent: Option<NodeId>,
+        tree: &SceneTree,
+        geometry: &GeometrySnapshot<ElementKey>,
+        content: &Content,
+    ) -> NodeId {
         if let Some(id) = self.ids.get(&key) {
             return *id;
         }
+        let current = &self.current;
+        // The node at this place in the toolkit's tree: the one after those
+        // already built under the same parent.
+        let (siblings, built) = parent.map_or(
+            (Some(current.roots.as_slice()), tree.roots.len()),
+            |parent| {
+                (
+                    current
+                        .nodes
+                        .get(&parent)
+                        .map(|node| node.children.as_slice()),
+                    tree.nodes
+                        .get(&parent)
+                        .map_or(0, |node| node.children.len()),
+                )
+            },
+        );
+        // A field's toolkit view holds what the user entered, which
+        // mustn't show up in another field.
+        if matches!(
+            content,
+            Content::Control(
+                Control::TextField { .. } | Control::Checkbox { .. } | Control::Select { .. }
+            )
+        ) {
+            return self.allocate(key);
+        }
+        let reusable = siblings
+            .and_then(|siblings| siblings.get(built))
+            .copied()
+            .filter(|candidate| {
+                !tree.nodes.contains_key(candidate)
+                    && self.keys.get(candidate).is_some_and(|old| {
+                        geometry.node(*old).is_none()
+                            && current
+                                .nodes
+                                .get(candidate)
+                                .is_some_and(|node| same_kind(&node.node.data.content, content))
+                    })
+            });
+        let Some(id) = reusable else {
+            return self.allocate(key);
+        };
+        if let Some(old) = self.keys.insert(id, key) {
+            self.ids.remove(&old);
+        }
+        self.ids.insert(key, id);
+        self.reused.push(id);
+        id
+    }
+
+    fn allocate(&mut self, key: ElementKey) -> NodeId {
         self.next_id += 1;
         let id = NodeId(self.next_id);
         self.ids.insert(key, id);
@@ -432,6 +526,7 @@ impl SceneBuilder {
     /// The tree a toolkit should show for `roots`, laid out and projected into
     /// `geometry` without scroll offsets. `key` names the element at a path of
     /// child indices from the roots.
+    #[allow(clippy::too_many_lines)]
     pub fn build(
         &mut self,
         roots: &[Container],
@@ -466,7 +561,6 @@ impl SceneBuilder {
                 let Some(geometry) = self.geometry.node(key) else {
                     return;
                 };
-                let id = self.builder.assign(key);
                 let inherited = inherited.resolve(node);
                 // `scroll` always scrolls; `auto` only while its content overflows,
                 // so a page that fits never nests its inner scrollers in its own.
@@ -485,6 +579,13 @@ impl SceneBuilder {
                     scroll,
                     interactive: interactive(node),
                 };
+                let id = self.builder.node_for(
+                    key,
+                    parent.map(|(id, _)| id),
+                    &self.tree,
+                    self.geometry,
+                    &data.content,
+                );
                 let border_box = geometry.border_box;
                 let rect = relative(border_box, parent.map(|(_, rect)| rect));
                 let parent_id = parent.map(|(id, _)| id);
@@ -519,6 +620,7 @@ impl SceneBuilder {
             }
         }
 
+        self.reused.clear();
         let mut walk = Walk {
             builder: self,
             geometry,

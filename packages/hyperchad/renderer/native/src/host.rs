@@ -1166,6 +1166,21 @@ impl<C: Calc> NativeHost<C> {
             self.background,
             self.title.clone(),
         );
+        self.push_scroll_patches(&tree);
+        let extra = std::mem::take(&mut self.extra_patches);
+        match self.scene.frame(tree) {
+            Some(mut frame) => {
+                frame.patches.extend(extra);
+                Some(frame)
+            }
+            None if extra.is_empty() => None,
+            None => Some(self.scene.patch_frame(extra)),
+        }
+    }
+
+    /// The scroll offsets the toolkit's views need after a build: carried
+    /// ones, and the host's for scrollers shown in another element's view.
+    fn push_scroll_patches(&mut self, tree: &crate::scene::SceneTree) {
         for key in std::mem::take(&mut self.carried_scroll) {
             if let (Some(id), Some(offset)) = (self.scene.id(key), self.scroll.get(&key)) {
                 self.extra_patches.push(Patch::SetScroll {
@@ -1175,14 +1190,18 @@ impl<C: Calc> NativeHost<C> {
                 });
             }
         }
-        let extra = std::mem::take(&mut self.extra_patches);
-        match self.scene.frame(tree) {
-            Some(mut frame) => {
-                frame.patches.extend(extra);
-                Some(frame)
+        // A scroller shown in another element's view starts where the host has
+        // it (the top, unless a swap carried its offset), not where that
+        // view was scrolled.
+        for id in self.scene.reused() {
+            if let (true, Some(key)) = (tree.scrolls(*id), self.scene.key(*id)) {
+                let offset = self.scroll.get(&key).copied().unwrap_or_default();
+                self.extra_patches.push(Patch::SetScroll {
+                    id: *id,
+                    x: offset.x,
+                    y: offset.y,
+                });
             }
-            None if extra.is_empty() => None,
-            None => Some(self.scene.patch_frame(extra)),
         }
     }
 
@@ -1648,9 +1667,123 @@ mod tests {
             harness.find(|content| matches!(content, Content::Control(Control::Button { .. })));
         harness.host.input(Input::Activated { id: button });
         harness.settle();
+        // The new page's scroller is shown in the old one's view, as it was.
         let after = scroller(&harness);
-        assert_ne!(after, before, "the swap replaced the scroller");
+        assert_eq!(after, before, "the new scroller reuses the old one's view");
         assert_eq!(harness.scene.nodes()[&after].scroll, (0.0, 60.0));
+    }
+
+    /// The patches of the frames `harness` sent since it had sent `since`.
+    fn patches_since(harness: &Harness, since: usize) -> Vec<Patch> {
+        harness.frames[since..]
+            .iter()
+            .flat_map(|bytes| {
+                hyperchad_renderer_native_protocol::codec::decode_frame(bytes)
+                    .unwrap()
+                    .patches
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_swap_to_a_nearly_identical_page_updates_only_what_changed() {
+        // A move answers with the whole page again, every element new to the
+        // document; the toolkit's views stay, and only the score changes.
+        let page_with = |score: u32| {
+            format!(
+                r##"<div id="app"><form hx-post="/move" hx-target="#app"><button type="submit" sx-width="40" sx-height="40">Play</button></form><div>Score {score}</div><div><div>A</div><div>B</div><div>C</div></div></div>"##
+            )
+        };
+        let next = page_with(2);
+        let router = Router::new().with_route("/move", move |_: RouteRequest| {
+            let next = next.clone();
+            async move { page(&next) }
+        });
+        let mut harness = Harness::new(router, &page_with(1));
+        let before = harness.scene.nodes().len();
+        let sent = harness.frames.len();
+        let button =
+            harness.find(|content| matches!(content, Content::Control(Control::Button { .. })));
+        harness.host.input(Input::Activated { id: button });
+        harness.settle();
+        assert!(harness.texts().contains(&"Score 2".to_owned()));
+        let patches = patches_since(&harness, sent);
+        let rebuilt = patches
+            .iter()
+            .filter(|patch| matches!(patch, Patch::Insert { .. } | Patch::Remove { .. }))
+            .count();
+        assert_eq!(
+            rebuilt, 0,
+            "rebuilt {rebuilt} of {before} views: {patches:?}"
+        );
+        let updated = patches
+            .iter()
+            .filter(|patch| matches!(patch, Patch::Update { .. }))
+            .count();
+        assert_eq!(updated, 1, "{patches:?}");
+    }
+
+    #[test]
+    fn a_scroller_shown_in_another_pages_view_starts_at_the_top() {
+        let first = r#"<div><a href="/next">Next</a><div sx-height="100" sx-overflow-y="auto"><div sx-height="400"></div></div></div>"#;
+        let second = r#"<div><a href="/">Back</a><div sx-height="100" sx-overflow-y="auto"><div sx-height="500"></div></div></div>"#;
+        let router =
+            Router::new().with_route("/next", move |_: RouteRequest| async move { page(second) });
+        let mut harness = Harness::new(router, first);
+        let scroller = |harness: &Harness| {
+            harness
+                .scene
+                .nodes()
+                .iter()
+                .find(|(_, node)| node.data.scroll.is_some())
+                .map(|(id, _)| *id)
+                .expect("a scroll container")
+        };
+        let before = scroller(&harness);
+        harness.host.input(Input::Scroll {
+            id: before,
+            x: 0.0,
+            y: 60.0,
+        });
+        harness.settle();
+        let sent = harness.frames.len();
+        let link =
+            harness.find(|content| matches!(content, Content::Control(Control::Link { .. })));
+        harness.host.input(Input::Activated { id: link });
+        harness.settle();
+        assert!(harness.texts().contains(&"Back".to_owned()));
+        let after = scroller(&harness);
+        assert_eq!(after, before, "the new page's scroller reuses the view");
+        // The view, scrolled by the user, is told to go back to the top.
+        assert!(
+            patches_since(&harness, sent).contains(&Patch::SetScroll {
+                id: after,
+                x: 0.0,
+                y: 0.0
+            }),
+            "{:?}",
+            patches_since(&harness, sent)
+        );
+    }
+
+    #[test]
+    fn a_field_never_shows_in_another_fields_view() {
+        let first =
+            r#"<div><a href="/next">Next</a><input type="text" name="a" value="one" /></div>"#;
+        let second = r#"<div><a href="/">Back</a><input type="text" name="b" value="two" /></div>"#;
+        let router =
+            Router::new().with_route("/next", move |_: RouteRequest| async move { page(second) });
+        let mut harness = Harness::new(router, first);
+        let field = |harness: &Harness| {
+            harness.find(|content| matches!(content, Content::Control(Control::TextField { .. })))
+        };
+        let before = field(&harness);
+        let link =
+            harness.find(|content| matches!(content, Content::Control(Control::Link { .. })));
+        harness.host.input(Input::Activated { id: link });
+        harness.settle();
+        assert!(harness.texts().contains(&"Back".to_owned()));
+        assert_ne!(field(&harness), before);
     }
 
     #[test]
