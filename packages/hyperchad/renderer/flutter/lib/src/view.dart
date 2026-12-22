@@ -1,5 +1,7 @@
 // A HyperChad app shown with Flutter widgets: the Flutter toolkit.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -136,12 +138,19 @@ class _NodeBox extends StatelessWidget {
     if (node == null) return const SizedBox.shrink();
     final style = node.data.style;
     final rect = node.rect;
+    // An image takes the box's rounded shape, under its borders.
+    final image = node.data.content is hc.ImageContent;
     Widget box = CustomPaint(
-      painter: _BoxPainter(style),
+      painter: _BoxPainter(style, borders: !image),
+      foregroundPainter: image ? _BoxPainter(style, background: false) : null,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          Positioned.fill(child: _content(context, node)),
+          Positioned.fill(
+            child: image
+                ? ClipRRect(borderRadius: _radius(style.radii), child: _content(context, node))
+                : _content(context, node),
+          ),
           if (node.data.scroll != null)
             Positioned.fill(child: _ScrollBox(id: id, node: node, view: view))
           else
@@ -236,39 +245,122 @@ class _NodeBox extends StatelessWidget {
   }
 }
 
-/// Background and borders, clipped to the box's rounded corners so borders
-/// follow them.
+/// A box's background and borders, shaped as a browser shapes them. The
+/// borders fill the band between the box's rounded outline and its inner edge,
+/// whose corners shrink by the borders' widths; each side reaches the lines
+/// joining the outer corners to the inner ones. So a round button's thick
+/// bottom border is a crescent, and a thin border on a circle is a ring.
 class _BoxPainter extends CustomPainter {
-  _BoxPainter(this.style);
+  _BoxPainter(this.style, {this.background = true, this.borders = true});
 
   final hc.Style style;
+  final bool background;
+  final bool borders;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final borders = style.borders;
-    if (style.background == null && borders.every((side) => side.width <= 0)) return;
-    canvas.save();
-    if (style.radii.any((radius) => radius > 0)) {
-      canvas.clipRRect(_radius(style.radii).toRRect(rect));
-    }
-    if (style.background != null) {
-      canvas.drawRect(rect, Paint()..color = Color(style.background!.argb));
-    }
     final (w, h) = (size.width, size.height);
-    void side(hc.BorderSide side, Rect area) {
-      if (side.width > 0) canvas.drawRect(area, Paint()..color = Color(side.color.argb));
+    if (w <= 0 || h <= 0) return;
+    final r = _scaledRadii(style.radii, size);
+    final outer = RRect.fromLTRBAndCorners(
+      0,
+      0,
+      w,
+      h,
+      topLeft: Radius.circular(r[0]),
+      topRight: Radius.circular(r[1]),
+      bottomRight: Radius.circular(r[2]),
+      bottomLeft: Radius.circular(r[3]),
+    );
+    if (background && style.background != null) {
+      canvas.drawRRect(outer, Paint()..color = Color(style.background!.argb));
     }
-
-    side(borders[0], Rect.fromLTWH(0, 0, w, borders[0].width));
-    side(borders[1], Rect.fromLTWH(w - borders[1].width, 0, borders[1].width, h));
-    side(borders[2], Rect.fromLTWH(0, h - borders[2].width, w, borders[2].width));
-    side(borders[3], Rect.fromLTWH(0, 0, borders[3].width, h));
-    canvas.restore();
+    if (!borders) return;
+    final widths = [for (final side in style.borders) math.max(0.0, side.width)];
+    final sides = [for (var i = 0; i < 4; i++) if (widths[i] > 0) i];
+    if (sides.isEmpty) return;
+    final (t, rt, b, l) = (widths[0], widths[1], widths[2], widths[3]);
+    final ring = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRRect(outer);
+    if (w - l - rt > 0 && h - t - b > 0) {
+      ring.addRRect(RRect.fromLTRBAndCorners(
+        l,
+        t,
+        w - rt,
+        h - b,
+        topLeft: Radius.elliptical(math.max(0, r[0] - l), math.max(0, r[0] - t)),
+        topRight: Radius.elliptical(math.max(0, r[1] - rt), math.max(0, r[1] - t)),
+        bottomRight: Radius.elliptical(math.max(0, r[2] - rt), math.max(0, r[2] - b)),
+        bottomLeft: Radius.elliptical(math.max(0, r[3] - l), math.max(0, r[3] - b)),
+      ));
+    }
+    final colors = {for (final side in sides) style.borders[side].color.argb};
+    if (colors.length == 1) {
+      canvas.drawPath(ring, Paint()..color = Color(colors.first));
+      return;
+    }
+    for (final side in sides) {
+      final wedge = switch (side) {
+        0 => _wedge(w, h, t, l, rt, (x, y) => Offset(x, y)),
+        1 => _wedge(h, w, rt, t, b, (x, y) => Offset(w - y, x)),
+        2 => _wedge(w, h, b, l, rt, (x, y) => Offset(x, h - y)),
+        _ => _wedge(h, w, l, t, b, (x, y) => Offset(y, x)),
+      };
+      canvas.save();
+      canvas.clipPath(wedge);
+      canvas.drawPath(ring, Paint()..color = Color(style.borders[side].color.argb));
+      canvas.restore();
+    }
   }
 
   @override
-  bool shouldRepaint(_BoxPainter oldDelegate) => oldDelegate.style != style;
+  bool shouldRepaint(_BoxPainter oldDelegate) =>
+      oldDelegate.style != style ||
+      oldDelegate.background != background ||
+      oldDelegate.borders != borders;
+}
+
+/// The corners' radii, scaled down together where they'd overlap.
+List<double> _scaledRadii(List<double> radii, Size size) {
+  final r = [for (final radius in radii) math.max(0.0, radius)];
+  var scale = 1.0;
+  for (final (sum, side) in [
+    (r[0] + r[1], size.width),
+    (r[3] + r[2], size.width),
+    (r[0] + r[3], size.height),
+    (r[1] + r[2], size.height),
+  ]) {
+    if (sum > side) scale = math.min(scale, side / sum);
+  }
+  return [for (final radius in r) radius * scale];
+}
+
+/// One side's part of the box: along a side `length` long, of width `own`,
+/// toward the box's middle (`depth` away is the far side), bounded by the lines
+/// from its outer corners through the inner ones (where the neighboring sides
+/// are `start` and `end` wide). `at` maps the side's own coordinates (along it,
+/// into the box) to the box's.
+Path _wedge(
+  double length,
+  double depth,
+  double own,
+  double start,
+  double end,
+  Offset Function(double, double) at,
+) {
+  final middle = depth / 2;
+  final first = start * middle / own;
+  final last = length - end * middle / own;
+  final List<(double, double)> points;
+  if (first <= last) {
+    points = [(0, 0), (length, 0), (last, middle), (first, middle)];
+  } else {
+    // The joins meet before the middle.
+    final reach = length / (start + end);
+    points = [(0, 0), (length, 0), (start * reach, own * reach)];
+  }
+  return Path()..addPolygon([for (final (x, y) in points) at(x, y)], true);
 }
 
 /// A text node's lines: those Rust measured at this width, with an ellipsis
