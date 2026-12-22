@@ -40,10 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import com.hyperchad.android.BoxPainter
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -253,7 +256,16 @@ private fun Node(scene: Scene, id: Long, session: HyperChadSession) {
         .size(rect.width.dp, rect.height.dp)
     if (!style.visible || style.opacity < 1f) modifier = modifier.alpha(if (style.visible) style.opacity else 0f)
     if (style.clip) modifier = modifier.clip(if (rounded) shape(style.radii) else androidx.compose.ui.graphics.RectangleShape)
-    modifier = modifier.drawBehind { drawBox(style) }
+    // An image takes the box's rounded shape, under its borders.
+    val image = data.content is Content.Image
+    modifier = modifier.drawWithContent {
+        if (image) {
+            drawIntoCanvas { BoxPainter.draw(it.nativeCanvas, style, size.width, size.height, density) { drawContent() } }
+        } else {
+            drawBox(style)
+            drawContent()
+        }
+    }
     if (style.visible && activatable(data)) {
         modifier = modifier.clickable(
             interactionSource = remember { MutableInteractionSource() },
@@ -278,24 +290,9 @@ private fun Node(scene: Scene, id: Long, session: HyperChadSession) {
     }
 }
 
-/** Background and borders, clipped to the box's rounded corners so borders follow them. */
+/** Background and borders, painted as the Views toolkit paints them. */
 private fun DrawScope.drawBox(style: Style) {
-    val rounded = style.radii.any { it > 0f }
-    val body = {
-        style.background?.let { drawRect(ComposeColor(it.argb)) }
-        val (top, right, bottom, left) = style.borders.map { it.width.dp.toPx() }
-        val (w, h) = size.width to size.height
-        if (top > 0) drawRect(ComposeColor(style.borders[0].color.argb), Offset.Zero, Size(w, top))
-        if (right > 0) drawRect(ComposeColor(style.borders[1].color.argb), Offset(w - right, 0f), Size(right, h))
-        if (bottom > 0) drawRect(ComposeColor(style.borders[2].color.argb), Offset(0f, h - bottom), Size(w, bottom))
-        if (left > 0) drawRect(ComposeColor(style.borders[3].color.argb), Offset.Zero, Size(left, h))
-    }
-    if (rounded) {
-        val outline = shape(style.radii).createOutline(size, layoutDirection, this)
-        clipPath(Path().apply { addOutline(outline) }) { body() }
-    } else {
-        body()
-    }
+    drawIntoCanvas { BoxPainter.draw(it.nativeCanvas, style, size.width, size.height, density) }
 }
 
 @Composable

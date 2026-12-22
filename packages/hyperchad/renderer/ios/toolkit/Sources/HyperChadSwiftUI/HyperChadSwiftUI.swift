@@ -175,9 +175,22 @@ struct NodeBox: View {
             let shape = RadiiShape(radii: style.radii)
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
-                    drawBox(&context, size: size, style: style)
+                    if let background = style.background {
+                        context.fill(Path(HyperChadBox.outline(size, style.radii)), with: .color(background.swiftUI))
+                    }
                 }
-                content(node)
+                // An image takes the box's rounded shape, under its borders.
+                if case .image = node.data.content {
+                    content(node).clipShape(shape)
+                } else {
+                    content(node)
+                }
+                Canvas { context, size in
+                    for (path, side) in HyperChadBox.borders(size, style) {
+                        context.fill(Path(path), with: .color(style.borders[side].color.swiftUI))
+                    }
+                }
+                .allowsHitTesting(false)
                 if node.data.scroll != nil {
                     ScrollBox(id: id, model: model)
                 } else {
@@ -237,27 +250,6 @@ struct NodeBox: View {
         case .none:
             EmptyView()
         }
-    }
-
-    /// Background and borders, clipped to the box's rounded corners so borders
-    /// follow them.
-    private func drawBox(_ context: inout GraphicsContext, size: CGSize, style: Style) {
-        let rect = CGRect(origin: .zero, size: size)
-        if style.radii.contains(where: { $0 > 0 }) {
-            context.clip(to: Path(HyperChadText.roundedPath(rect, style.radii).cgPath))
-        }
-        if let background = style.background {
-            context.fill(Path(rect), with: .color(background.swiftUI))
-        }
-        let sides = style.borders
-        let (w, h) = (size.width, size.height)
-        let (top, right, bottom, left) = (
-            CGFloat(sides[0].width), CGFloat(sides[1].width), CGFloat(sides[2].width), CGFloat(sides[3].width)
-        )
-        if top > 0 { context.fill(Path(CGRect(x: 0, y: 0, width: w, height: top)), with: .color(sides[0].color.swiftUI)) }
-        if right > 0 { context.fill(Path(CGRect(x: w - right, y: 0, width: right, height: h)), with: .color(sides[1].color.swiftUI)) }
-        if bottom > 0 { context.fill(Path(CGRect(x: 0, y: h - bottom, width: w, height: bottom)), with: .color(sides[2].color.swiftUI)) }
-        if left > 0 { context.fill(Path(CGRect(x: 0, y: 0, width: left, height: h)), with: .color(sides[3].color.swiftUI)) }
     }
 }
 

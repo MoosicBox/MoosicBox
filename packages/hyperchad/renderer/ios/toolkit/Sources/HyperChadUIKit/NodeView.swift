@@ -417,37 +417,29 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
     override func draw(_: CGRect) {
         guard let data, let context = UIGraphicsGetCurrentContext() else { return }
         let style = data.style
-        let rounded = style.radii.contains { $0 > 0 }
-        // A rounded box clips its background and borders to its outer shape, so
-        // borders of any widths and colors follow the corners.
-        context.saveGState()
-        if rounded {
-            roundedPath(bounds, style.radii).addClip()
-        }
         if let background = style.background {
+            context.addPath(HyperChadBox.outline(bounds.size, style.radii))
             context.setFillColor(background.uiColor.cgColor)
-            context.fill(bounds)
+            context.fillPath()
         }
-        drawBorders(context, style)
-        context.restoreGState()
+        // An image takes the box's rounded shape, under its borders.
+        if case let .image(_, fit, _) = data.content {
+            context.saveGState()
+            context.addPath(HyperChadBox.outline(bounds.size, style.radii))
+            context.clip()
+            drawImage(fit)
+            context.restoreGState()
+        }
+        for (path, side) in HyperChadBox.borders(bounds.size, style) {
+            context.addPath(path)
+            context.setFillColor(style.borders[side].color.uiColor.cgColor)
+            context.fillPath()
+        }
         switch data.content {
         case let .text(text): drawText(context, text)
-        case let .image(_, fit, _): drawImage(fit)
         case let .canvas(ops): HyperChadCanvas.draw(ops, in: context, bounds: bounds)
         default: break
         }
-    }
-
-    private func drawBorders(_ context: CGContext, _ style: Style) {
-        let sides = style.borders
-        let (w, h) = (bounds.width, bounds.height)
-        let (top, right, bottom, left) = (
-            CGFloat(sides[0].width), CGFloat(sides[1].width), CGFloat(sides[2].width), CGFloat(sides[3].width)
-        )
-        if top > 0 { context.setFillColor(sides[0].color.uiColor.cgColor); context.fill(CGRect(x: 0, y: 0, width: w, height: top)) }
-        if right > 0 { context.setFillColor(sides[1].color.uiColor.cgColor); context.fill(CGRect(x: w - right, y: 0, width: right, height: h)) }
-        if bottom > 0 { context.setFillColor(sides[2].color.uiColor.cgColor); context.fill(CGRect(x: 0, y: h - bottom, width: w, height: bottom)) }
-        if left > 0 { context.setFillColor(sides[3].color.uiColor.cgColor); context.fill(CGRect(x: 0, y: 0, width: left, height: h)) }
     }
 
     private func drawText(_ context: CGContext, _ text: Text) {

@@ -396,24 +396,12 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         val style = data.style
         val w = width.toFloat()
         val h = height.toFloat()
-        val rounded = style.radii.any { it > 0f }
-        // A rounded box clips its background and borders to its outer shape, so
-        // borders of any widths and colors follow the corners.
-        if (rounded) {
-            roundedPath(w, h, style.radii)
-            canvas.save()
-            canvas.clipPath(path)
-        }
-        style.background?.let {
-            fill.style = Paint.Style.FILL
-            fill.color = it.argb
-            canvas.drawRect(0f, 0f, w, h, fill)
-        }
-        drawBorders(canvas, style, w, h)
-        if (rounded) canvas.restore()
-        when (val content = data.content) {
+        val content = data.content
+        // An image takes the box's rounded shape, under its borders.
+        val image = (content as? Content.Image)?.let { { drawImage(canvas, it.fit) } }
+        BoxPainter.draw(canvas, style, w, h, HyperChadText.density, image)
+        when (content) {
             is Content.TextRun -> drawText(canvas, content.text)
-            is Content.Image -> drawImage(canvas, content.fit)
             is Content.Canvas -> drawCanvas(canvas, content.ops, w, h)
             else -> {}
         }
@@ -448,18 +436,6 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
             }
         }
         canvas.restoreToCount(layer)
-    }
-
-    private fun drawBorders(canvas: Canvas, style: Style, w: Float, h: Float) {
-        val d = HyperChadText.density
-        val sides = style.borders
-        if (sides.all { it.width <= 0f }) return
-        fill.style = Paint.Style.FILL
-        val (top, right, bottom, left) = sides.map { it.width * d }
-        if (top > 0) { fill.color = sides[0].color.argb; canvas.drawRect(0f, 0f, w, top, fill) }
-        if (right > 0) { fill.color = sides[1].color.argb; canvas.drawRect(w - right, 0f, w, h, fill) }
-        if (bottom > 0) { fill.color = sides[2].color.argb; canvas.drawRect(0f, h - bottom, w, h, fill) }
-        if (left > 0) { fill.color = sides[3].color.argb; canvas.drawRect(0f, 0f, left, h, fill) }
     }
 
     private fun drawText(canvas: Canvas, text: Text) {
