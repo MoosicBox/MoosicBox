@@ -191,7 +191,8 @@ pub struct Flags {
 #[allow(clippy::struct_excessive_bools)] // Independent grammar modes and a pre-scan fact.
 struct P<'a> {
     data: &'a dyn UnicodeData,
-    s: &'a [u32],
+    /// The pattern's code units.
+    s: &'a [u16],
     i: usize,
     u: bool,
     v: bool,
@@ -207,8 +208,12 @@ struct P<'a> {
     /// The alternatives the parser is inside: (disjunction, alternative) from the outside in.
     path: Vec<(u32, u32)>,
     disjunctions: u32,
-    /// Each group's path, for telling whether two groups of one name can both take part.
+    /// Each group's path, for telling whether two groups of one name can both take part
+    /// (empty for unnamed groups, which never clash).
     paths: Vec<Vec<(u32, u32)>>,
+    /// Only checking the syntax: no tree or character sets are built (the nodes returned are
+    /// stand-ins that keep only what the checks look at).
+    check: bool,
 }
 
 type R<T> = Result<T, String>;
@@ -252,8 +257,12 @@ fn space_set() -> CharSet {
 }
 
 impl P<'_> {
+    fn at(&self, i: usize) -> Option<u32> {
+        self.s.get(i).map(|&u| u32::from(u))
+    }
+
     fn peek(&self) -> Option<u32> {
-        self.s.get(self.i).copied()
+        self.at(self.i)
     }
 
     fn peek_is(&self, c: char) -> bool {
@@ -272,13 +281,24 @@ impl P<'_> {
     fn at_str(&self, s: &str) -> bool {
         s.chars()
             .enumerate()
-            .all(|(k, c)| self.s.get(self.i + k) == Some(&u32::from(c)))
+            .all(|(k, c)| self.at(self.i + k) == Some(u32::from(c)))
     }
 
     fn disjunction(&mut self) -> R<Node> {
         let id = self.disjunctions;
         self.disjunctions += 1;
         self.path.push((id, 0));
+        if self.check {
+            self.alternative()?;
+            while self.eat('|') {
+                if let Some(last) = self.path.last_mut() {
+                    last.1 += 1;
+                }
+                self.alternative()?;
+            }
+            self.path.pop();
+            return Ok(Node::Empty);
+        }
         let mut alts = vec![self.alternative()?];
         while self.eat('|') {
             if let Some(last) = self.path.last_mut() {
@@ -303,7 +323,9 @@ impl P<'_> {
             let start_groups = self.groups;
             let atom = self.term()?;
             let atom = self.quantifier(atom, start_groups)?;
-            items.push(atom);
+            if !self.check {
+                items.push(atom);
+            }
         }
         Ok(if items.len() == 1 {
             items.pop().unwrap_or(Node::Empty)
@@ -335,13 +357,18 @@ impl P<'_> {
                 Ok(Node::WordBoundary(true))
             }
             '(' if self.at_str("(?=") || self.at_str("(?!") => {
-                let negate = self.s[self.i + 2] == u32::from('!');
+                let negate = u32::from(self.s[self.i + 2]) == u32::from('!');
                 self.i += 3;
                 let body = self.disjunction()?;
                 if !self.eat(')') {
                     return Err("unterminated group".into());
                 }
-                let n = Node::Look(Box::new(body), false, negate);
+                // Checking: a stand-in that, like a lookaround, cannot be repeated.
+                let n = if self.check {
+                    Node::WordBoundary(false)
+                } else {
+                    Node::Look(Box::new(body), false, negate)
+                };
                 // Annex B: lookaheads are quantifiable in non-Unicode mode.
                 if !self.u
                     && matches!(
@@ -349,18 +376,26 @@ impl P<'_> {
                         Some('*' | '+' | '?' | '{')
                     )
                 {
-                    return Ok(Node::NonCapture(Box::new(n)));
+                    return Ok(if self.check {
+                        Node::Empty
+                    } else {
+                        Node::NonCapture(Box::new(n))
+                    });
                 }
                 Ok(n)
             }
             '(' if self.at_str("(?<=") || self.at_str("(?<!") => {
-                let negate = self.s[self.i + 3] == u32::from('!');
+                let negate = u32::from(self.s[self.i + 3]) == u32::from('!');
                 self.i += 4;
                 let body = self.disjunction()?;
                 if !self.eat(')') {
                     return Err("unterminated group".into());
                 }
-                Ok(Node::Look(Box::new(body), true, negate))
+                Ok(if self.check {
+                    Node::WordBoundary(false)
+                } else {
+                    Node::Look(Box::new(body), true, negate)
+                })
             }
             _ => self.atom(),
         }
@@ -415,6 +450,9 @@ impl P<'_> {
             return Err("nothing to repeat".into());
         }
         let greedy = !self.eat('?');
+        if self.check {
+            return Ok(Node::Empty);
+        }
         Ok(Node::Repeat(
             Box::new(atom),
             min,
@@ -524,7 +562,7 @@ impl P<'_> {
                         if !self.eat(')') {
                             return Err("unterminated group".into());
                         }
-                        return Ok(Node::NonCapture(Box::new(body)));
+                        return Ok(self.wrap(body, Node::NonCapture));
                     }
                     if let Some(m) = self.modifiers()? {
                         // `v`-mode classes fold with the `i` in effect where they are.
@@ -537,7 +575,7 @@ impl P<'_> {
                         if !self.eat(')') {
                             return Err("unterminated group".into());
                         }
-                        return Ok(Node::Modified(Box::new(body), m));
+                        return Ok(self.wrap(body, |b| Node::Modified(b, m)));
                     }
                     if self.eat('<') {
                         let name = self.group_name()?;
@@ -557,19 +595,19 @@ impl P<'_> {
                         if !self.eat(')') {
                             return Err("unterminated group".into());
                         }
-                        return Ok(Node::Group(Box::new(body), idx));
+                        return Ok(self.wrap(body, |b| Node::Group(b, idx)));
                     }
                     return Err("invalid group".into());
                 }
                 self.groups += 1;
                 let idx = self.groups;
                 self.names.push(None);
-                self.paths.push(self.path.clone());
+                self.paths.push(Vec::new());
                 let body = self.disjunction()?;
                 if !self.eat(')') {
                     return Err("unterminated group".into());
                 }
-                Ok(Node::Group(Box::new(body), idx))
+                Ok(self.wrap(body, |b| Node::Group(b, idx)))
             }
             ')' => Err("unmatched ')'".into()),
             '[' => {
@@ -598,6 +636,15 @@ impl P<'_> {
                 self.i += 1;
                 Ok(Node::Char(self.combine_surrogate(c)))
             }
+        }
+    }
+
+    /// A group node around `body` (a stand-in when only checking).
+    fn wrap(&self, body: Node, f: impl FnOnce(Box<Node>) -> Node) -> Node {
+        if self.check {
+            Node::Empty
+        } else {
+            f(Box::new(body))
         }
     }
 
@@ -753,20 +800,17 @@ impl P<'_> {
         let mut i = 0;
         let mut in_class = false;
         while i < self.s.len() {
-            let c = char::from_u32(self.s[i]).unwrap_or('\0');
+            let c = char::from_u32(u32::from(self.s[i])).unwrap_or('\0');
             match c {
                 '\\' => i += 1,
                 '[' => in_class = true,
                 ']' => in_class = false,
                 '(' if !in_class => {
-                    let next = self.s.get(i + 1).and_then(|&x| char::from_u32(x));
-                    let next2 = self.s.get(i + 2).and_then(|&x| char::from_u32(x));
+                    let next = self.at(i + 1).and_then(char::from_u32);
+                    let next2 = self.at(i + 2).and_then(char::from_u32);
                     if next != Some('?')
                         || (next2 == Some('<')
-                            && !matches!(
-                                self.s.get(i + 3).and_then(|&x| char::from_u32(x)),
-                                Some('=' | '!')
-                            ))
+                            && !matches!(self.at(i + 3).and_then(char::from_u32), Some('=' | '!')))
                     {
                         n += 1;
                     }
@@ -812,12 +856,12 @@ impl P<'_> {
         let negated = self.peek_is('P');
         let start = self.i + 2;
         let mut end = start;
-        while self.s.get(end).is_some_and(|&c| c != u32::from('}')) {
+        while self.at(end).is_some_and(|c| c != u32::from('}')) {
             end += 1;
         }
         let name: String = self.s[start..end.min(self.s.len())]
             .iter()
-            .filter_map(|&c| char::from_u32(c))
+            .filter_map(|&c| char::from_u32(u32::from(c)))
             .collect();
         let Some((singles, seqs)) = self.data.string_property(&name) else {
             return Ok(None);
@@ -835,7 +879,16 @@ impl P<'_> {
     }
 
     fn at_offset_is(&self, k: usize, c: char) -> bool {
-        self.s.get(self.i + k) == Some(&u32::from(c))
+        self.at(self.i + k) == Some(u32::from(c))
+    }
+
+    /// A built-in class's set (empty when only checking, where no set is needed).
+    fn std_set(&self, make: fn() -> CharSet) -> CharSet {
+        if self.check {
+            CharSet::default()
+        } else {
+            make()
+        }
     }
 
     fn class_escape(&mut self) -> R<Option<(CharSet, bool)>> {
@@ -843,12 +896,12 @@ impl P<'_> {
             return Ok(None);
         };
         let r = match ch {
-            'd' => (digit_set(), false),
-            'D' => (digit_set(), true),
-            's' => (space_set(), false),
-            'S' => (space_set(), true),
-            'w' => (word_set(), false),
-            'W' => (word_set(), true),
+            'd' => (self.std_set(digit_set), false),
+            'D' => (self.std_set(digit_set), true),
+            's' => (self.std_set(space_set), false),
+            'S' => (self.std_set(space_set), true),
+            'w' => (self.std_set(word_set), false),
+            'W' => (self.std_set(word_set), true),
             'p' | 'P' if self.u => {
                 self.i += 1;
                 if !self.eat('{') {
@@ -860,7 +913,7 @@ impl P<'_> {
                 }
                 let text: String = self.s[start..self.i]
                     .iter()
-                    .filter_map(|&c| char::from_u32(c))
+                    .filter_map(|&c| char::from_u32(u32::from(c)))
                     .collect();
                 if !self.eat('}') {
                     return Err("invalid property name".into());
@@ -906,10 +959,10 @@ impl P<'_> {
         let hex4 = |p: &mut Self| -> Option<u32> {
             let mut v = 0;
             for k in 0..4 {
-                let d =
-                    p.s.get(p.i + k)
-                        .and_then(|&c| char::from_u32(c))
-                        .and_then(|c| c.to_digit(16))?;
+                let d = p
+                    .at(p.i + k)
+                    .and_then(char::from_u32)
+                    .and_then(|c| c.to_digit(16))?;
                 v = v * 16 + d;
             }
             p.i += 4;
@@ -978,8 +1031,8 @@ impl P<'_> {
             }
             'x' => {
                 let h = |p: &Self, k: usize| {
-                    p.s.get(p.i + k)
-                        .and_then(|&c| char::from_u32(c))
+                    p.at(p.i + k)
+                        .and_then(char::from_u32)
                         .and_then(|c| c.to_digit(16))
                 };
                 if let (Some(a), Some(b)) = (h(self, 0), h(self, 1)) {
@@ -1045,8 +1098,8 @@ impl P<'_> {
             }
             let a = self.class_atom()?;
             if self.peek_is('-')
-                && self.s.get(self.i + 1) != Some(&u32::from(']'))
-                && self.s.get(self.i + 1).is_some()
+                && self.at(self.i + 1) != Some(u32::from(']'))
+                && self.at(self.i + 1).is_some()
             {
                 self.i += 1;
                 let b = self.class_atom()?;
@@ -1055,17 +1108,25 @@ impl P<'_> {
                         if x > y {
                             return Err("range out of order in character class".into());
                         }
-                        set.add(x, y);
+                        if !self.check {
+                            set.add(x, y);
+                        }
                     }
                     (a, b) => {
                         if self.u {
                             return Err("invalid character class range".into());
+                        }
+                        if self.check {
+                            continue;
                         }
                         add_class_atom(&mut set, a);
                         add_class_atom(&mut set, b);
                         set.add(u32::from('-'), u32::from('-'));
                     }
                 }
+                continue;
+            }
+            if self.check {
                 continue;
             }
             match a {
@@ -1353,7 +1414,7 @@ impl P<'_> {
             return Err("invalid character in class".into());
         }
         let double = "&!#$%*+,.:;<=>?@^`~";
-        if double.contains(ch) && self.s.get(self.i + 1) == Some(&c) {
+        if double.contains(ch) && self.at(self.i + 1) == Some(c) {
             return Err("invalid doubled punctuator in class".into());
         }
         self.i += 1;
@@ -1406,22 +1467,36 @@ fn exclusive(a: &[(u32, u32)], b: &[(u32, u32)]) -> bool {
 ///
 /// * The pattern is not valid for the flags.
 pub fn parse_pattern(units: &[u16], flags: Flags, data: &dyn UnicodeData) -> R<Pattern> {
-    let s: Vec<u32> = units.iter().map(|&u| u32::from(u)).collect();
+    parse(units, flags, data, false)
+}
+
+/// Checks `units` against the pattern grammar and its early errors without building the
+/// pattern (no syntax tree, no character sets), so a valid literal costs few allocations.
+///
+/// # Errors
+///
+/// * The pattern does not match the grammar for the flags.
+pub fn check_pattern(units: &[u16], flags: Flags, data: &dyn UnicodeData) -> R<()> {
+    parse(units, flags, data, true).map(drop)
+}
+
+fn parse(units: &[u16], flags: Flags, data: &dyn UnicodeData, check: bool) -> R<Pattern> {
+    let s = units;
     let unicode_mode = flags.unicode || flags.sets;
     let mut has_named = false;
     {
         // Pre-scan for named groups (affects `\k` handling in non-Unicode mode).
         let mut i = 0;
         while i + 2 < s.len() {
-            if s[i] == u32::from('\\') {
+            if s[i] == u16::from(b'\\') {
                 i += 2;
                 continue;
             }
-            if s[i] == u32::from('(')
-                && s[i + 1] == u32::from('?')
-                && s[i + 2] == u32::from('<')
+            if s[i] == u16::from(b'(')
+                && s[i + 1] == u16::from(b'?')
+                && s[i + 2] == u16::from(b'<')
                 && s.get(i + 3)
-                    .is_some_and(|&c| c != u32::from('=') && c != u32::from('!'))
+                    .is_some_and(|&c| c != u16::from(b'=') && c != u16::from(b'!'))
             {
                 has_named = true;
             }
@@ -1430,7 +1505,7 @@ pub fn parse_pattern(units: &[u16], flags: Flags, data: &dyn UnicodeData) -> R<P
     }
     let mut p = P {
         data,
-        s: &s,
+        s,
         i: 0,
         u: unicode_mode,
         v: flags.sets,
@@ -1444,6 +1519,7 @@ pub fn parse_pattern(units: &[u16], flags: Flags, data: &dyn UnicodeData) -> R<P
         disjunctions: 0,
         paths: Vec::new(),
         max_backref: 0,
+        check,
     };
     let node = p.disjunction()?;
     if p.i != s.len() {
@@ -1456,7 +1532,22 @@ pub fn parse_pattern(units: &[u16], flags: Flags, data: &dyn UnicodeData) -> R<P
     if p.max_backref > p.groups && unicode_mode {
         return Err("invalid back reference".into());
     }
-    let names = p.names.clone();
+    let names = std::mem::take(&mut p.names);
+    if check || p.backref_names.is_empty() {
+        // Nothing to resolve (checking needs only the errors below).
+        if check {
+            for n in &p.backref_names {
+                if !names.iter().any(|x| x.as_deref() == Some(n.as_str())) {
+                    return Err("invalid named capture referenced".into());
+                }
+            }
+        }
+        return Ok(Pattern {
+            node,
+            groups: p.groups,
+            names,
+        });
+    }
     // Resolve named back references.
     let mut resolved = Vec::new();
     for n in &p.backref_names {

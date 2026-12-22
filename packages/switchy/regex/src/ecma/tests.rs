@@ -387,3 +387,77 @@ fn k_without_named_groups_is_a_letter() {
     assert!(Regex::new(&utf16("\\k<x>"), flags("u"), &Builtin).is_err());
     assert!(Regex::new(&utf16("(?<y>a)\\k<x>"), flags(""), &Builtin).is_err());
 }
+
+#[test]
+fn checking_agrees_with_parsing() {
+    // The check-only parse builds no tree; it must accept and reject exactly what parsing does.
+    let patterns = [
+        "a+b",
+        "(a|ab)(c|bcd)(d*)",
+        "^abc$",
+        "(?<=\\$)\\d+",
+        "(?<!\\$)\\b\\d+",
+        "(a)\\1",
+        "(?<x>b)\\k<x>",
+        "\\k<x>",
+        "(?<a>.)(?<a>.)",
+        "(?<a>.)|(?<a>.)",
+        "(?=a)*",
+        "(?<=a)*",
+        "(?!a){2}",
+        "\\b+",
+        "^*",
+        "$?",
+        "[a-z]",
+        "[z-a]",
+        "[\\d-z]",
+        "[\\w-\\d]",
+        "[^\\s\\S]",
+        "\\p{Lu}",
+        "\\p{Foo}",
+        "[\\p{L}--[a-z]]",
+        "[\\q{abc}]",
+        "[^\\q{abc}]",
+        "a{2,1}",
+        "a{1,2}?",
+        "{",
+        "}",
+        "]",
+        "(",
+        ")",
+        "(?:a",
+        "(?i:a)",
+        "(?ii:a)",
+        "(?i-i:a)",
+        "\\1(a)",
+        "\\2(a)",
+        "(?<n>a)\\k<m>",
+        "\\u{1F600}",
+        "\\uD83D\\uDE00",
+        "[\\uD83D\\uDE00-\\u{1F601}]",
+        "\\c",
+        "\\ca",
+        "\\x4",
+        "\\x41",
+        "\\0",
+        "\\07",
+        "[\\1]",
+        "a|b|",
+        "|",
+        "(?:)",
+        "\\Z",
+        "x\\z",
+        "[\\p{RGI_Emoji}]",
+        "[\\p{RGI_Emoji}--\\q{a}]",
+        "((((a))))*",
+    ];
+    for p in patterns {
+        for f in ["", "u", "v", "i", "iu", "iv", "m", "s"] {
+            let units = utf16(p);
+            let flags = flags(f).parse();
+            let parsed = super::parse::parse_pattern(&units, flags, &Builtin).is_ok();
+            let checked = super::parse::check_pattern(&units, flags, &Builtin).is_ok();
+            assert_eq!(parsed, checked, "/{p}/{f}");
+        }
+    }
+}

@@ -209,7 +209,7 @@ impl Regex {
     ///
     /// * The pattern is not valid ECMAScript pattern syntax for `flags`.
     pub fn validate(pattern: &[u16], flags: Flags, data: &dyn UnicodeData) -> Result<(), String> {
-        parse::parse_pattern(pattern, flags.parse(), data).map(|_| ())
+        parse::check_pattern(pattern, flags.parse(), data)
     }
 
     /// How many capture groups the pattern has (group 0 not counted).
