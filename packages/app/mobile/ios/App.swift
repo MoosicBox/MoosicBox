@@ -37,7 +37,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         controller.hyperChad.onTitle = { scene.title = $0 ?? "MoosicBox" }
         #if DEBUG
         // Scripts drive debug builds on a simulator (HyperChad's `drive.sh`).
-        controller.hyperChad.listenForAutomation("com.moosicbox.mobile")
+        controller.hyperChad.listenForAutomation("com.moosicbox")
         #endif
     }
 }

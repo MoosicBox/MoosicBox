@@ -8,6 +8,8 @@
 
     <!-- The bundled server and servers on the local network speak plain HTTP. -->
     <application
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="MoosicBox"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">

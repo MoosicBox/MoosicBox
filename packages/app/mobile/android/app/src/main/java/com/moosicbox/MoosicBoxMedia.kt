@@ -1,4 +1,4 @@
-package com.moosicbox.mobile
+package com.moosicbox
 
 import android.util.Log
 import org.json.JSONObject

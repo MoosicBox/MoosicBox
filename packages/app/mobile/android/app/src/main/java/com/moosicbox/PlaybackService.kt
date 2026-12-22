@@ -1,4 +1,4 @@
-package com.moosicbox.mobile
+package com.moosicbox
 
 import android.app.PendingIntent
 import android.content.Intent

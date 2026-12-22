@@ -1,4 +1,4 @@
-package com.moosicbox.mobile
+package com.moosicbox
 
 import android.Manifest
 import android.app.Activity

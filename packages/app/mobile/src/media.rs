@@ -197,7 +197,7 @@ mod platform {
     /// `MoosicBoxMedia.attach()`: lets the app send the media controls its
     /// state.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_moosicbox_mobile_MoosicBoxMedia_attach<'local>(
+    pub extern "system" fn Java_com_moosicbox_MoosicBoxMedia_attach<'local>(
         mut env: EnvUnowned<'local>,
         class: JClass<'local>,
     ) {
@@ -213,7 +213,7 @@ mod platform {
     /// `MoosicBoxMedia.mediaEvent(play, nextTrack, prevTrack, seek)`: a
     /// command from the media controls (see `on_media_event`).
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_moosicbox_mobile_MoosicBoxMedia_mediaEvent<'local>(
+    pub extern "system" fn Java_com_moosicbox_MoosicBoxMedia_mediaEvent<'local>(
         _env: EnvUnowned<'local>,
         _class: JClass<'local>,
         play: jint,

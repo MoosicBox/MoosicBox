@@ -10,11 +10,11 @@ name: MoosicBox Mobile
 # secrets). Both build the iOS Simulator app; distributing the iOS app needs an
 # Apple Developer account.
 #
-# The release key lives outside the repository: MOOSICBOX_ANDROID_KEYSTORE_BASE64
-# (a base64 PKCS12 keystore with the key `moosicbox`) and
-# MOOSICBOX_ANDROID_KEYSTORE_PASSWORD. Its backup is ~/.config/moosicbox/android
-# on the maintainer's machine; apps signed with it only update from builds
-# signed with it. (The Tauri app has its own key and application id.)
+# It is the same Android app as the Tauri app (com.moosicbox), signed with the
+# same key (ANDROID_SIGNING_KEY_KEYSTORE, base64, with the key `upload`, and
+# ANDROID_SIGNING_KEY_PASSWORD), so it installs over the Tauri app and keeps its
+# library, downloads and settings. Its version codes start at 100000000, past
+# any the Tauri app's versions give it.
 
 on:
     push:
@@ -88,23 +88,24 @@ jobs:
                   base="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
                   count="$(git rev-list --count HEAD)"
                   {
-                      echo "code=$count"
+                      echo "code=$((100000000 + count))"
                       echo "name=$base-$count+$(git rev-parse --short HEAD)"
                   } >> "$GITHUB_OUTPUT"
 
             - name: Write the signing key
               if: github.event_name != 'pull_request'
               env:
-                  KEYSTORE_BASE64: ${{ secrets.MOOSICBOX_ANDROID_KEYSTORE_BASE64 }}
+                  KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_KEYSTORE }}
               run: |
-                  test -n "$KEYSTORE_BASE64" || { echo "MOOSICBOX_ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
-                  printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+                  test -n "$KEYSTORE_BASE64" || { echo "ANDROID_SIGNING_KEY_KEYSTORE is not set" >&2; exit 1; }
+                  printf '%s' "$KEYSTORE_BASE64" | base64 -di > "$RUNNER_TEMP/release.jks"
                   echo "MOOSICBOX_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
             - name: Build the APK
               working-directory: packages/app/mobile/android
               env:
-                  MOOSICBOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MOOSICBOX_ANDROID_KEYSTORE_PASSWORD }}
+                  MOOSICBOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+                  MOOSICBOX_ANDROID_KEY_ALIAS: upload
                   VERSION_CODE: ${{ steps.version.outputs.code }}
                   VERSION_NAME: ${{ steps.version.outputs.name }}
               run: |
@@ -120,7 +121,10 @@ jobs:
                   rm -f "$RUNNER_TEMP/release.jks"
                   apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
                   apk=packages/app/mobile/android/app/build/outputs/apk/release/app-release.apk
-                  "$apksigner" verify --print-certs "$apk"
+                  "$apksigner" verify --print-certs "$apk" | tee certs.txt
+                  # The Tauri app's certificate: anything else couldn't update it.
+                  grep -q 'SHA-256 digest: c67220800dce75cd2ee12d6d824b2f88cecd0be56f16e7787c01933997f1fde6' certs.txt \
+                      || { echo "not signed with the Tauri app's key" >&2; exit 1; }
                   mkdir dist
                   cp "$apk" dist/moosicbox-android.apk
 
@@ -163,9 +167,9 @@ jobs:
                   sha="$(sha256sum dist/moosicbox-android.apk | cut -d' ' -f1)"
                   cat > notes.md <<EOF
                   The native MoosicBox app for Android, built from $GITHUB_SHA (version
-                  $VERSION), with the MoosicBox server bundled in. It updates in place
-                  over earlier builds of this app (not the Tauri app, which is a separate
-                  install).
+                  $VERSION), with the MoosicBox server bundled in. It is the same app as
+                  the Tauri app: it installs over it (and over earlier builds), keeping
+                  your library, downloads and settings.
 
                   ## Install on Android
 

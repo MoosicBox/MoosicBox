@@ -6,31 +6,35 @@ plugins {
 }
 
 android {
-    namespace = "com.moosicbox.mobile"
+    // The same app as the Tauri app (com.moosicbox): installed over it, it
+    // keeps its library, downloads and settings.
+    namespace = "com.moosicbox"
     compileSdk = 36
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
-        applicationId = "com.moosicbox.mobile"
+        applicationId = "com.moosicbox"
         minSdk = 29
         targetSdk = 36
-        // Release builds pass these (see .github/workflows/moosicbox-mobile.yml): the
-        // commit count, so every later build updates an earlier one.
+        // Release builds pass these (see .github/workflows/moosicbox-mobile.yml):
+        // 100000000 plus the commit count, so every later build updates an
+        // earlier one, and every build updates the Tauri app (whose version codes
+        // come from its version: 16001 for 0.16.1).
         versionCode = (findProperty("moosicbox.versionCode") as String?)?.toInt() ?: 1
         versionName = findProperty("moosicbox.versionName") as String? ?: "0.1.0"
     }
 
-    // The release key, kept out of the repository: MOOSICBOX_ANDROID_KEYSTORE (a
-    // PKCS12 keystore with the key `moosicbox`) and MOOSICBOX_ANDROID_KEYSTORE_PASSWORD.
-    // Without them a release build is unsigned.
+    // The release key, the Tauri app's, kept out of the repository:
+    // MOOSICBOX_ANDROID_KEYSTORE (the keystore), MOOSICBOX_ANDROID_KEYSTORE_PASSWORD
+    // (its and the key's password) and MOOSICBOX_ANDROID_KEY_ALIAS (default
+    // `upload`). Without them a release build is unsigned.
     val releaseSigning = System.getenv("MOOSICBOX_ANDROID_KEYSTORE")?.let { keystore ->
         val password = System.getenv("MOOSICBOX_ANDROID_KEYSTORE_PASSWORD")
             ?: error("MOOSICBOX_ANDROID_KEYSTORE_PASSWORD is not set")
         signingConfigs.create("release") {
             storeFile = file(keystore)
-            storeType = "PKCS12"
             storePassword = password
-            keyAlias = "moosicbox"
+            keyAlias = System.getenv("MOOSICBOX_ANDROID_KEY_ALIAS") ?: "upload"
             keyPassword = password
         }
     }

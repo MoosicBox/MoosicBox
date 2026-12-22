@@ -54,9 +54,11 @@ pub(crate) fn runtime() -> &'static switchy::unsync::runtime::Runtime {
 /// * If the app's state can't be read or the bundled server can't start
 #[must_use]
 pub fn app(data_dir: &Path) -> AppConfig {
-    // Config, the database and downloads live in the app's private storage.
-    moosicbox_config::file::set_config_home_dir(data_dir.to_path_buf());
-    moosicbox_config::set_root_dir(data_dir.to_path_buf());
+    // The library, settings, downloads and caches live where the Tauri app keeps
+    // them, so this app installed over it keeps them: on Android the app's data
+    // directory (above `files`, where `data_dir` points), on iOS its
+    // identifier's folder in Application Support.
+    moosicbox_config::set_root_dir(root_dir(data_dir));
 
     let runtime = runtime();
     let state = moosicbox_app_state::AppState::new();
@@ -88,6 +90,21 @@ pub fn app(data_dir: &Path) -> AppConfig {
             .into_iter()
             .map(|(name, trigger)| (name.to_owned(), trigger))
             .collect::<BTreeMap<_, _>>(),
+    }
+}
+
+/// Where the Tauri app (`com.moosicbox`) keeps its data, from `data_dir`, the
+/// directory the platform host gives the app: Android's `filesDir`, iOS's
+/// Application Support.
+fn root_dir(data_dir: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "android") {
+        data_dir
+            .parent()
+            .map_or_else(|| data_dir.to_path_buf(), Path::to_path_buf)
+    } else if cfg!(target_os = "ios") {
+        data_dir.join("com.moosicbox")
+    } else {
+        data_dir.to_path_buf()
     }
 }
 
