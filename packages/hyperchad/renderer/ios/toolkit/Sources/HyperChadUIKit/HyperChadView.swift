@@ -112,14 +112,11 @@ public final class HyperChadView: UIView, NodeHost {
         session.send(input)
     }
 
-    func loadImage(_ source: String, into: @escaping (UIImage?) -> Void) {
+    func loadImage(_ source: String, width: Int, height: Int, into: @escaping (UIImage?) -> Void) {
         if source.hasPrefix("http://") || source.hasPrefix("https://") {
             NodeView.loadWebImage(source, into: into)
-        } else if let image = UIImage(named: source) {
-            into(image)
         } else {
-            NSLog("HyperChad: app images are not loaded yet: %@", source)
-            into(nil)
+            session.loadImage(source, width: width, height: height, into: into)
         }
     }
 

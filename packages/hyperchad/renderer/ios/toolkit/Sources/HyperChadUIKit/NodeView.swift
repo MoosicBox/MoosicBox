@@ -9,7 +9,8 @@ import HyperChadProtocol
 /// How a node talks back to the session.
 protocol NodeHost: AnyObject {
     func send(_ input: Input)
-    func loadImage(_ source: String, into: @escaping (UIImage?) -> Void)
+    /// Loads `source`, drawn `width` by `height` pixels when it is a vector image.
+    func loadImage(_ source: String, width: Int, height: Int, into: @escaping (UIImage?) -> Void)
 }
 
 extension Rect {
@@ -51,6 +52,8 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
     private var binding = false
     private var image: UIImage?
     private var imageSource: String?
+    /// The image source last requested, once the node had a size to draw it at.
+    private var requestedImage: String?
     private var textLines: (key: String, lines: [HyperChadText.Line])?
     private var options: [String] = []
 
@@ -184,12 +187,10 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
             setWidget(nil)
             if source != imageSource {
                 imageSource = source
+                requestedImage = nil
                 image = nil
-                host?.loadImage(source) { [weak self] loaded in
-                    guard let self, self.imageSource == source else { return }
-                    self.image = loaded
-                    self.setNeedsDisplay()
-                }
+                // Loaded in layout, at the node's size.
+                setNeedsLayout()
             }
         case let .control(control):
             imageSource = nil
@@ -375,6 +376,23 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
 
     // MARK: Layout and drawing
 
+    /// Loads the node's image once it has a size, at that size in pixels.
+    private func loadImageIfNeeded() {
+        guard let source = imageSource, requestedImage != source,
+              bounds.width > 0, bounds.height > 0 else { return }
+        requestedImage = source
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+        host?.loadImage(
+            source,
+            width: Int((bounds.width * scale).rounded(.up)),
+            height: Int((bounds.height * scale).rounded(.up))
+        ) { [weak self] loaded in
+            guard let self, self.imageSource == source else { return }
+            self.image = loaded
+            self.setNeedsDisplay()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let style = data?.style else { return }
@@ -382,6 +400,7 @@ final class NodeView: UIView, UIScrollViewDelegate, UITextFieldDelegate, UITextV
         let inset = (0..<4).map { CGFloat(style.borders[$0].width + style.padding[$0]) }
         widget?.frame = bounds.inset(by: UIEdgeInsets(top: inset[0], left: inset[3], bottom: inset[2], right: inset[1]))
         scroller?.frame = bounds
+        loadImageIfNeeded()
         if style.clip && style.radii.contains(where: { $0 > 0 }) {
             let mask = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
             mask.path = roundedPath(bounds, style.radii).cgPath

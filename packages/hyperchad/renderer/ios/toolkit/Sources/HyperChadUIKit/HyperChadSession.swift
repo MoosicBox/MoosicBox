@@ -90,6 +90,38 @@ public final class HyperChadSession {
         _ = bytes.withUnsafeBufferPointer { hyperchad_input(handle, $0.baseAddress, $0.count) }
     }
 
+    /// The app's own images, decoded, by source and pixel size.
+    private static let appImages = NSCache<NSString, UIImage>()
+    private static let imageQueue = DispatchQueue(label: "HyperChad images", qos: .userInitiated, attributes: .concurrent)
+
+    /// One of the app's own images (built into it, as `source`), drawn `width`
+    /// by `height` pixels when it is a vector image; `into` gets it on the main
+    /// thread, or nil when the app has none.
+    public func loadImage(_ source: String, width: Int, height: Int, into: @escaping (UIImage?) -> Void) {
+        let key = "\(source)@\(width)x\(height)" as NSString
+        if let image = Self.appImages.object(forKey: key) { return into(image) }
+        Self.imageQueue.async { [weak self] in
+            let image = self?.image(source, width: width, height: height)
+                .flatMap { UIImage(data: $0, scale: UIScreen.main.scale) }
+                ?? UIImage(named: source)
+            if let image { Self.appImages.setObject(image, forKey: key) }
+            DispatchQueue.main.async { into(image) }
+        }
+    }
+
+    /// The encoded bytes of one of the app's own images, from any thread.
+    private func image(_ source: String, width: Int, height: Int) -> Data? {
+        guard let handle else { return nil }
+        var out = HyperChadBytes(ptr: nil, len: 0, capacity: 0)
+        let bytes = Array(source.utf8)
+        let found = bytes.withUnsafeBufferPointer {
+            hyperchad_image(handle, $0.baseAddress, $0.count, UInt32(max(0, width)), UInt32(max(0, height)), &out)
+        }
+        defer { hyperchad_bytes_free(out) }
+        guard found, let pointer = out.ptr else { return nil }
+        return Data(bytes: pointer, count: out.len)
+    }
+
     /// Goes back a page and returns true, or returns false on the first page.
     @discardableResult
     public func back() -> Bool {

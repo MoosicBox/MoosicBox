@@ -56,6 +56,13 @@ int64_t hyperchad_next_deadline(const HyperChadHandle *handle);
 /// Newline-separated `open:<url>`, `action:<name>` and `back:<0|1>` effects.
 void hyperchad_take_effects(const HyperChadHandle *handle, HyperChadBytes *out);
 
+/// One of the app's own images (`source` is its UTF-8 path) as PNG or the file's
+/// own encoding, drawn `width` by `height` pixels when it is a vector image,
+/// written to `out`; false, with `out` empty, when the app has no such image.
+/// From any thread, without waiting for frames.
+bool hyperchad_image(const HyperChadHandle *handle, const uint8_t *source, size_t source_len,
+                     uint32_t width, uint32_t height, HyperChadBytes *out);
+
 /// Frees bytes the library handed out.
 void hyperchad_bytes_free(HyperChadBytes bytes);
 

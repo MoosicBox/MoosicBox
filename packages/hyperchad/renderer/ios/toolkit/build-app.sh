@@ -5,12 +5,14 @@
 # if none is).
 #
 #     build-app.sh --workspace DIR --crate NAME --app DIR --name NAME \
-#         [--release] [--run] [--cargo-arg ARG]...
+#         [--release] [--run] [--cargo-arg ARG]... [--framework NAME]...
 #
 # --workspace is the Cargo workspace holding --crate, which must build a
 # `staticlib` exporting `hyperchad.h` (`hyperchad_renderer_ios::export_app!`).
 # --app holds the app's Swift sources and Info.plist, whose CFBundleExecutable
 # must be --name. The app is written to <workspace>/target/ios/<name>.app.
+# --framework links another system framework the Rust library uses (such as
+# AudioToolbox and AVFAudio for audio).
 #
 # Run where Rust has the iOS targets and Xcode is installed (`nix develop .#ios`
 # in MoosicBox).
@@ -24,6 +26,7 @@ name=""
 profile=debug
 run=false
 cargo_extra=()
+frameworks=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --workspace) workspace="$(cd "$2" && pwd)"; shift 2 ;;
@@ -33,6 +36,7 @@ while [ $# -gt 0 ]; do
         --release) profile=release; shift ;;
         --run) run=true; shift ;;
         --cargo-arg) cargo_extra+=("$2"); shift 2 ;;
+        --framework) frameworks+=(-framework "$2"); shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -79,6 +83,7 @@ xcrun --sdk iphonesimulator swiftc \
     "$app_dir"/*.swift \
     "$library" \
     -framework UIKit -framework CoreText -framework Security -framework SystemConfiguration \
+    ${frameworks[@]+"${frameworks[@]}"} \
     -o "$app/$name"
 
 codesign --force --sign - "$app" >/dev/null

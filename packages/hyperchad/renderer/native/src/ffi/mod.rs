@@ -85,6 +85,8 @@ impl HyperChadBytes {
 pub struct Handle {
     session: Mutex<Session>,
     inputs: InputQueue,
+    /// The app's own images, loaded without waiting for frames.
+    images: crate::images::AppImages,
 }
 
 impl Handle {
@@ -147,9 +149,11 @@ pub unsafe fn create_with(
         Ok(mut session) => {
             setup(&mut session);
             let inputs = session.input_queue();
+            let images = session.images();
             Box::into_raw(Box::new(Handle {
                 session: Mutex::new(session),
                 inputs,
+                images,
             }))
         }
         Err(error) => {
@@ -261,6 +265,49 @@ pub unsafe fn take_effects(value: *const Handle, out: *mut HyperChadBytes) {
     }
     // SAFETY: the caller passes a writable `out`.
     unsafe { out.write(bytes) };
+}
+
+/// `hyperchad_image`: writes one of the app's own images to `out`.
+///
+/// `source` is the image's UTF-8 path, `source_len` bytes long. The image comes
+/// as PNG or the file's own encoding, drawn for `width` by `height` pixels when
+/// it is a vector image. False, with `out` empty, when the app has no such
+/// image. Called from any thread, without waiting for frames.
+///
+/// # Safety
+///
+/// `value` must be a live handle, `source` readable for `source_len` bytes and
+/// `out` writable.
+pub unsafe fn image(
+    value: *const Handle,
+    source: *const u8,
+    source_len: usize,
+    width: u32,
+    height: u32,
+    out: *mut HyperChadBytes,
+) -> bool {
+    let loaded = if source.is_null() {
+        None
+    } else {
+        // SAFETY: the caller passes `source_len` readable bytes.
+        let source = unsafe { std::slice::from_raw_parts(source, source_len) };
+        // SAFETY: forwarded from the caller.
+        unsafe { handle(value) }.and_then(|handle| {
+            handle
+                .images
+                .load(&String::from_utf8_lossy(source), width, height)
+        })
+    };
+    let found = loaded.is_some();
+    let bytes = loaded.map_or_else(HyperChadBytes::empty, HyperChadBytes::from_vec);
+    if out.is_null() {
+        // SAFETY: nobody else owns the bytes.
+        unsafe { bytes_free(bytes) };
+        return false;
+    }
+    // SAFETY: the caller passes a writable `out`.
+    unsafe { out.write(bytes) };
+    found
 }
 
 /// `hyperchad_bytes_free`: frees bytes this library handed out.
@@ -380,6 +427,24 @@ macro_rules! export_ffi_app {
         ) {
             // SAFETY: forwarded from the toolkit.
             unsafe { $crate::ffi::take_effects(handle, out) }
+        }
+
+        /// See `hyperchad.h`.
+        ///
+        /// # Safety
+        ///
+        /// As `hyperchad_renderer_native::ffi::image`.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn hyperchad_image(
+            handle: *const $crate::ffi::Handle,
+            source: *const u8,
+            source_len: usize,
+            width: u32,
+            height: u32,
+            out: *mut $crate::ffi::HyperChadBytes,
+        ) -> bool {
+            // SAFETY: forwarded from the toolkit.
+            unsafe { $crate::ffi::image(handle, source, source_len, width, height, out) }
         }
 
         /// See `hyperchad.h`.

@@ -223,6 +223,8 @@ struct NodeBox: View {
                     SwiftUI.Color.clear
                 }
                 .clipped()
+            } else {
+                AppImage(source: source, fit: fit, size: CGSize(width: CGFloat(node.rect.width), height: CGFloat(node.rect.height)), session: model.session)
             }
         case let .control(control):
             ControlBox(id: id, control: control, style: node.data.style, model: model)
@@ -254,6 +256,40 @@ struct NodeBox: View {
 }
 
 /// A rectangle with each corner rounded by its own radius.
+/// One of the app's own images, built into it, drawn at the box's size.
+struct AppImage: View {
+    let source: String
+    let fit: ImageFit
+    let size: CGSize
+    let session: HyperChadSession
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                let view = Image(uiImage: image)
+                switch fit {
+                case .fill: view.resizable()
+                case .contain: view.resizable().aspectRatio(contentMode: .fit)
+                case .cover: view.resizable().aspectRatio(contentMode: .fill)
+                case .none: view
+                }
+            } else {
+                SwiftUI.Color.clear
+            }
+        }
+        .clipped()
+        .task(id: "\(source)@\(size.width)x\(size.height)") {
+            let scale = UIScreen.main.scale
+            session.loadImage(
+                source,
+                width: Int((size.width * scale).rounded(.up)),
+                height: Int((size.height * scale).rounded(.up))
+            ) { image = $0 }
+        }
+    }
+}
+
 struct RadiiShape: Shape {
     let radii: [Float]
 
