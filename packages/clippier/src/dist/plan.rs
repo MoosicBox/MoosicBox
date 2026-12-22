@@ -47,6 +47,17 @@ pub struct PlannedTarget {
     pub archive: String,
 }
 
+/// Shipped executables built by another package than the product's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedPackage {
+    /// The Cargo package.
+    pub package: String,
+    /// The executables it builds.
+    pub bins: Vec<String>,
+    /// Cargo features they require (`required-features`).
+    pub features: Vec<String>,
+}
+
 /// Everything later pipeline steps need to know about one product release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleasePlan {
@@ -54,11 +65,14 @@ pub struct ReleasePlan {
     pub product: String,
     /// The Cargo package.
     pub package: String,
-    /// The shipped executables.
+    /// The shipped executables, those of [`Self::other_packages`] included.
     pub bins: Vec<String>,
-    /// Cargo features the build enables: the product's, plus every feature
-    /// a shipped executable requires (`required-features`).
+    /// Cargo features the build of `package` enables: the product's, plus
+    /// every feature a shipped executable requires (`required-features`).
     pub features: Vec<String>,
+    /// The other packages that build shipped executables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_packages: Vec<PlannedPackage>,
     /// The release version.
     pub version: String,
     /// The Git tag and GitHub release name.
@@ -189,15 +203,15 @@ pub fn plan(
     metadata: &cargo_metadata::Metadata,
     options: &PlanOptions,
 ) -> Result<ReleasePlan> {
-    let package_version = |product: &ProductConfig| -> Result<&cargo_metadata::Package> {
+    let find_package = |product: &ProductConfig, name: &str| -> Result<&cargo_metadata::Package> {
         metadata
             .workspace_packages()
             .into_iter()
-            .find(|package| package.name.as_str() == product.package)
+            .find(|package| package.name.as_str() == name)
             .ok_or_else(|| {
                 DistError::Config(format!(
-                    "product `{}` package `{}` is not a workspace member",
-                    product.id, product.package
+                    "product `{}` package `{name}` is not a workspace member",
+                    product.id
                 ))
             })
     };
@@ -221,21 +235,44 @@ pub fn plan(
             ));
         }
     };
-    let package = package_version(product)?;
+    let package = find_package(product, &product.package)?;
 
     let mut features: BTreeSet<String> = product.features.iter().cloned().collect();
+    let mut other_packages: Vec<PlannedPackage> = Vec::new();
     for bin in product.bins() {
-        let target = package
+        let name = product.bin_package(bin);
+        let target = find_package(product, name)?
             .targets
             .iter()
             .find(|target| target.name == bin && target.is_bin())
             .ok_or_else(|| {
                 DistError::Config(format!(
-                    "product `{}` bin `{bin}` is not a binary target of `{}`",
-                    product.id, product.package
+                    "product `{}` bin `{bin}` is not a binary target of `{name}`",
+                    product.id
                 ))
             })?;
-        features.extend(target.required_features.iter().cloned());
+        if name == product.package {
+            features.extend(target.required_features.iter().cloned());
+            continue;
+        }
+        let at = other_packages
+            .iter()
+            .position(|other| other.package == name)
+            .unwrap_or_else(|| {
+                other_packages.push(PlannedPackage {
+                    package: name.to_string(),
+                    bins: Vec::new(),
+                    features: Vec::new(),
+                });
+                other_packages.len() - 1
+            });
+        let other = &mut other_packages[at];
+        other.bins.push(bin.to_string());
+        for feature in &target.required_features {
+            if !other.features.contains(feature) {
+                other.features.push(feature.clone());
+            }
+        }
     }
 
     let cargo_version = package.version.to_string();
@@ -289,6 +326,7 @@ pub fn plan(
         package: product.package.clone(),
         bins: product.bins().map(str::to_string).collect(),
         features: features.into_iter().collect(),
+        other_packages,
         tag: product.tag(&version),
         prerelease,
         channel: options.channel,
@@ -468,6 +506,59 @@ formats = ["archive"]
         assert!(plan.readme.is_some());
         let matrix = matrix(&plan);
         assert_eq!(matrix["include"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn bins_of_other_packages_are_planned_with_their_package() {
+        let metadata = metadata();
+        let (other, bin, features) = metadata
+            .workspace_packages()
+            .into_iter()
+            .filter(|package| package.name.as_str() != "clippier")
+            .find_map(|package| {
+                let target = package.targets.iter().find(|target| target.is_bin())?;
+                Some((
+                    package.name.to_string(),
+                    target.name.clone(),
+                    target.required_features.clone(),
+                ))
+            })
+            .unwrap();
+        let mut config = config();
+        let product = config
+            .products
+            .iter_mut()
+            .find(|product| product.id == "clippier")
+            .unwrap();
+        product.bins = vec!["clippier".into(), bin.clone()];
+        let options = PlanOptions {
+            product: Some("clippier".into()),
+            ..PlanOptions::default()
+        };
+        let error = super::plan(&config, &metadata, &options).unwrap_err();
+        assert!(
+            error.to_string().contains("binary target of `clippier`"),
+            "{error}"
+        );
+
+        let product = config
+            .products
+            .iter_mut()
+            .find(|product| product.id == "clippier")
+            .unwrap();
+        product.bin_packages.insert(bin.clone(), other.clone());
+        let plan = super::plan(&config, &metadata, &options).unwrap();
+        assert_eq!(plan.package, "clippier");
+        assert_eq!(plan.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(plan.bins, ["clippier", bin.as_str()]);
+        assert_eq!(
+            plan.other_packages,
+            [PlannedPackage {
+                package: other,
+                bins: vec![bin],
+                features,
+            }]
+        );
     }
 
     #[test]

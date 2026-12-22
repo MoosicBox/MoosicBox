@@ -68,6 +68,7 @@ environment = { TOOL_DATA = "{state_dir}" }
             package: "tool".into(),
             bins: vec!["tool".into(), "tool-helper".into()],
             features: Vec::new(),
+            other_packages: Vec::new(),
             version: "1.2.3".into(),
             tag: "tool-v1.2.3".into(),
             channel: Channel::Stable,

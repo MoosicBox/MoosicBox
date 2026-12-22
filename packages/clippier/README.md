@@ -692,7 +692,7 @@ Clippier supports optional features:
 
 `clippier dist` releases a workspace's executables through package channels.
 A `[dist]` section in `clippier.toml` names the products (one Cargo package
-and its executables each) and the channels each goes through; everything a
+and its executables each, plus any of other packages) and the channels each goes through; everything a
 channel needs is generated from it, and every target is built once, with
 those exact binaries reused by every format.
 
@@ -739,6 +739,18 @@ The default targets are Linux GNU (x86_64, aarch64), Linux musl (x86_64),
 macOS (x86_64, aarch64) and Windows (x86_64). A product's version is its
 package version; its release tag is `<id>-v<version>` unless `tag` sets
 another template (`tag = "v{version}"` for a single-product repository).
+
+To ship an executable of another workspace package too, list it in `bins` and
+name its package. It is built apart, with that package's default features, and
+takes the product's version and place in every format:
+
+```toml
+[[dist.products]]
+id           = "tool"
+package      = "tool"
+bins         = ["tool", "tool-helper"]
+bin-packages = { tool-helper = "tool_helper" }
+```
 
 The pipeline, with every file of one release under a dist directory
 (`target/dist/<product>` by default):

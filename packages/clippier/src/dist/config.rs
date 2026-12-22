@@ -207,8 +207,9 @@ pub struct WingetConfig {
     pub publisher: String,
 }
 
-/// One released product: one or more executables of one Cargo package,
-/// versioned and tagged together.
+/// One released product: one or more executables versioned and tagged
+/// together, of one Cargo package unless [`Self::bin_packages`] says
+/// otherwise.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ProductConfig {
@@ -219,6 +220,11 @@ pub struct ProductConfig {
     /// The executables shipped; defaults to `[id]`.
     #[serde(default)]
     pub bins: Vec<String>,
+    /// The Cargo packages of the bins that [`Self::package`] does not build,
+    /// by bin. Each such package is built on its own with its default
+    /// features; `features` and `no-default-features` are `package`'s.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bin_packages: BTreeMap<String, String>,
     /// One-line description; defaults to the package description.
     #[serde(default)]
     pub description: Option<String>,
@@ -436,6 +442,25 @@ impl DistConfig {
                     ));
                 }
             }
+            if let Some(bin) = product
+                .bin_packages
+                .keys()
+                .find(|bin| !product.bins().any(|b| b == *bin))
+            {
+                return invalid(format!(
+                    "product `{}` bin-packages names `{bin}`, which is not one of its bins",
+                    product.id
+                ));
+            }
+            if !product
+                .bins()
+                .any(|bin| product.bin_package(bin) == product.package)
+            {
+                return invalid(format!(
+                    "product `{}` ships no bin of its package `{}`",
+                    product.id, product.package
+                ));
+            }
             if let Some(format) = product
                 .formats
                 .iter()
@@ -521,6 +546,12 @@ impl ProductConfig {
     pub fn bins(&self) -> impl Iterator<Item = &str> {
         let default = self.bins.is_empty().then_some(self.id.as_str());
         self.bins.iter().map(String::as_str).chain(default)
+    }
+
+    /// The Cargo package that builds `bin`.
+    #[must_use]
+    pub fn bin_package(&self, bin: &str) -> &str {
+        self.bin_packages.get(bin).unwrap_or(&self.package)
     }
 
     /// The release targets of this product.
@@ -726,6 +757,30 @@ args = ["8001"]
             config.product("missing"),
             Err(DistError::UnknownProduct(_))
         ));
+    }
+
+    #[test]
+    fn bins_may_come_from_other_packages() {
+        let bins = |setting: &str| {
+            parse(&BASE.replace(
+                "package = \"openport\"\n",
+                &format!("package = \"openport\"\n{setting}\n"),
+            ))
+        };
+        let config =
+            bins("bins = [\"openport\", \"probe\"]\nbin-packages = { probe = \"openport_probe\" }")
+                .unwrap();
+        let product = config.product("openport").unwrap();
+        assert_eq!(product.bin_package("openport"), "openport");
+        assert_eq!(product.bin_package("probe"), "openport_probe");
+
+        let error = bins("bin-packages = { probe = \"openport_probe\" }").unwrap_err();
+        assert!(error.to_string().contains("not one of its bins"), "{error}");
+        let error = bins("bin-packages = { openport = \"other\" }").unwrap_err();
+        assert!(
+            error.to_string().contains("no bin of its package"),
+            "{error}"
+        );
     }
 
     #[test]
