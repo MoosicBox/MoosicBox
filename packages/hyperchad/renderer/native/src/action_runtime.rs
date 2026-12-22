@@ -520,14 +520,16 @@ impl ActionRuntime {
                 },
                 |snapshot| boxes(snapshot.node(key)),
             );
-            finder.numeric.insert(
-                container.id,
+            // Once per ID: nodes often share one (a server's page may give
+            // most of its nodes the same), and each would otherwise list all
+            // the others again.
+            finder.numeric.entry(container.id).or_insert_with(|| {
                 document
                     .numeric_matches(container.id)
                     .iter()
                     .map(|key| self.handles[key])
-                    .collect(),
-            );
+                    .collect()
+            });
             finder.nodes.insert(
                 id,
                 Node {
