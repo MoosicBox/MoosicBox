@@ -393,8 +393,10 @@ impl RemoteOrigin {
         })
     }
 
-    /// Asks the server to send `channel`'s events on the stream `session`.
-    async fn subscribe(&self, session: &str, channel: &str, last_seen: Option<u64>) {
+    /// Asks the server to send `channel`'s events on the stream `session`;
+    /// false if the server refused (say, the stream was opened for someone who
+    /// has since signed out, or in as someone else).
+    async fn subscribe(&self, session: &str, channel: &str, last_seen: Option<u64>) -> bool {
         let body = serde_json::json!({
             "Subscribe": { "channel_id": channel, "last_seen_revision": last_seen },
         });
@@ -416,14 +418,20 @@ impl RemoteOrigin {
             builder = builder.header(hyperchad_renderer::CSRF_TOKEN_HEADER, &token);
         }
         match builder.send().await {
-            Ok(response) if response.status() < 400 => {}
+            Ok(response) if response.status() < 400 => true,
             Ok(response) => {
                 log::warn!(
                     "live: subscribing to {channel} answered {}",
                     response.status()
                 );
+                // A client error won't change on this stream; a server error
+                // may pass.
+                response.status() >= 500
             }
-            Err(error) => log::warn!("live: subscribing to {channel} failed: {error}"),
+            Err(error) => {
+                log::warn!("live: subscribing to {channel} failed: {error}");
+                true
+            }
         }
     }
 
@@ -448,8 +456,12 @@ impl RemoteOrigin {
         }
         sink(LiveMessage::Connected);
         for channel in current.iter() {
-            self.subscribe(&session, channel, revisions.get(channel).copied())
-                .await;
+            if !self
+                .subscribe(&session, channel, revisions.get(channel).copied())
+                .await
+            {
+                return Err(format!("{channel} refused"));
+            }
         }
         let mut buffer = String::new();
         loop {
@@ -494,11 +506,18 @@ impl RemoteOrigin {
                 futures::future::Either::Left((Ok(None), _)) => return Ok(true),
                 futures::future::Either::Left((Err(error), _)) => return Err(error.to_string()),
                 futures::future::Either::Right((Ok(next), _)) => {
-                    for channel in next.difference(current) {
-                        self.subscribe(&session, channel, revisions.get(channel).copied())
-                            .await;
-                    }
+                    // A channel refused on this stream: a new one, with the
+                    // cookies the app has now, may be allowed it.
+                    let added = next.difference(current).cloned().collect::<Vec<_>>();
                     *current = next;
+                    for channel in &added {
+                        if !self
+                            .subscribe(&session, channel, revisions.get(channel).copied())
+                            .await
+                        {
+                            return Err(format!("{channel} refused"));
+                        }
+                    }
                 }
                 futures::future::Either::Right((Err(_), _)) => return Ok(false),
             }
