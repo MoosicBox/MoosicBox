@@ -30,6 +30,8 @@ pub mod text;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+#[doc(hidden)]
+pub use hyperchad_platform as __platform;
 pub use jni;
 use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jint, jlong};
@@ -102,19 +104,7 @@ unsafe fn session<'a>(value: jlong) -> Result<&'a Mutex<Session>, HostError> {
 /// starts.
 #[cfg(target_os = "android")]
 fn init_ndk_context(env: &Env<'_>, context: &JObject<'_>) -> Result<(), HostError> {
-    static INITIALIZED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    if INITIALIZED.get().is_some() {
-        return Ok(());
-    }
-    let vm = env.get_java_vm()?;
-    // The application context lives as long as the process: its global
-    // reference is never released.
-    let context = env.new_global_ref(context)?.into_raw();
-    INITIALIZED.get_or_init(|| {
-        // SAFETY: a JVM and a global reference that outlive the process's use of
-        // them; set once.
-        unsafe { ndk_context::initialize_android_context(vm.get_raw().cast(), context.cast()) };
-    });
+    hyperchad_platform::android::init_ndk_context(env, context)?;
     Ok(())
 }
 
@@ -337,6 +327,9 @@ macro_rules! export_app {
         $crate::export_app!($app, |_: &mut $crate::Session| {});
     };
     ($app:expr, $setup:expr) => {
+        // Platform plugins (com.hyperchad.platform.HyperChadPlugins).
+        $crate::__platform::export_android_bridge!();
+
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_com_hyperchad_android_HyperChadNative_create<'local>(
             env: $crate::jni::EnvUnowned<'local>,

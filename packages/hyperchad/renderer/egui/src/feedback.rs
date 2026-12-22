@@ -736,6 +736,21 @@ impl<C: EguiCalc + Clone + Send + Sync + 'static> FeedbackApp<C> {
                 Err(error) => self.app.diagnostics.push(error.to_string()),
             }
         }
+        // Links the app was opened with, once it has a page to open them from.
+        #[cfg(all(feature = "android", target_os = "android"))]
+        for url in crate::android::take_open_requests() {
+            let source = {
+                let document = self.app.document();
+                document
+                    .root_keys()
+                    .first()
+                    .and_then(|key| document.stamp(*key))
+            };
+            match source {
+                Some(source) => self.navigate(ctx, source, &url),
+                None => crate::android::defer_open(url),
+            }
+        }
         #[cfg(all(feature = "android", target_os = "android"))]
         crate::android::set_can_go_back(self.history.step(-1).is_some());
     }

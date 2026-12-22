@@ -108,6 +108,7 @@ const KEYBOARD_POLL: Duration = Duration::from_millis(30);
 static CAN_GO_BACK: AtomicBool = AtomicBool::new(false);
 static BACK_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 static ENTER_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+static OPEN_REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CONTEXT: OnceLock<eframe::egui::Context> = OnceLock::new();
 
 /// Records whether the app has a page to go back to, for the activity.
@@ -118,6 +119,23 @@ pub(crate) fn set_can_go_back(can: bool) {
 /// The back steps the activity asked for since the last frame.
 pub(crate) fn take_back_requests() -> usize {
     BACK_REQUESTS.swap(0, Ordering::Relaxed)
+}
+
+/// The pages the activity asked to open since the last frame (deep links).
+pub(crate) fn take_open_requests() -> Vec<String> {
+    std::mem::take(
+        &mut *OPEN_REQUESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Keeps a page to open until the app's first page arrives.
+pub(crate) fn defer_open(url: String) {
+    OPEN_REQUESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(url);
 }
 
 /// Lets the activity's back requests wake egui.
@@ -144,6 +162,25 @@ pub extern "system" fn Java_com_hyperchad_egui_HyperChadEguiActivity_goBack<'loc
     BACK_REQUESTS.fetch_add(1, Ordering::Relaxed);
     if let Some(ctx) = CONTEXT.get() {
         ctx.request_repaint();
+    }
+}
+
+/// `HyperChadEguiActivity.open(url)`: goes to one of the app's pages on the
+/// next frame (a link the app was opened with).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hyperchad_egui_HyperChadEguiActivity_open<'local>(
+    mut env: jni::EnvUnowned<'local>,
+    _class: jni::objects::JClass<'local>,
+    url: jni::objects::JString<'local>,
+) {
+    let url = env
+        .with_env(|_| -> jni::errors::Result<String> { Ok(url.to_string()) })
+        .resolve::<jni::errors::LogErrorAndDefault>();
+    if !url.is_empty() {
+        defer_open(url);
+        if let Some(ctx) = CONTEXT.get() {
+            ctx.request_repaint();
+        }
     }
 }
 

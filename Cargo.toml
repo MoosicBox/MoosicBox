@@ -69,6 +69,9 @@ default-members = [
     "packages/hyperchad/renderer/html/web_server",
     "packages/hyperchad/renderer/html/web_server/examples/basic_web_server",
     "packages/hyperchad/renderer/ios",
+    "packages/hyperchad/app_cli",
+    "packages/hyperchad/platform",
+    "packages/hyperchad/plugins/media_session",
     "packages/hyperchad/renderer/native",
     "packages/hyperchad/renderer/native/protocol",
     "packages/hyperchad/renderer/vanilla_js",
@@ -299,6 +302,9 @@ members = [
     "packages/hyperchad/renderer/html/web_server",
     "packages/hyperchad/renderer/html/web_server/examples/basic_web_server",
     "packages/hyperchad/renderer/ios",
+    "packages/hyperchad/app_cli",
+    "packages/hyperchad/platform",
+    "packages/hyperchad/plugins/media_session",
     "packages/hyperchad/renderer/native",
     "packages/hyperchad/renderer/native/protocol",
     "packages/hyperchad/renderer/vanilla_js",
@@ -669,6 +675,8 @@ hyperchad_renderer_html_http       = { version = "0.6.0", default-features = fal
 hyperchad_renderer_html_lambda     = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/html/lambda" }
 hyperchad_renderer_html_web_server = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/html/web_server" }
 hyperchad_renderer_ios             = { version = "0.1.0", default-features = false, path = "packages/hyperchad/renderer/ios" }
+hyperchad_platform                 = { version = "0.1.0", default-features = false, path = "packages/hyperchad/platform" }
+hyperchad_media_session            = { version = "0.1.0", default-features = false, path = "packages/hyperchad/plugins/media_session" }
 hyperchad_renderer_native          = { version = "0.1.0", default-features = false, path = "packages/hyperchad/renderer/native" }
 hyperchad_renderer_native_protocol = { version = "0.1.0", default-features = false, path = "packages/hyperchad/renderer/native/protocol" }
 hyperchad_renderer_vanilla_js      = { version = "0.6.0", default-features = false, path = "packages/hyperchad/renderer/vanilla_js" }

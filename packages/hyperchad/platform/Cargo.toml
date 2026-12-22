@@ -1,0 +1,34 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui"]
+description = "HyperChad platform plugins: the channel between an app's Rust and its Kotlin and Swift"
+edition     = { workspace = true }
+keywords    = ["android", "ios", "mobile", "plugin"]
+license     = { workspace = true }
+name        = "hyperchad_platform"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+[dependencies]
+log        = { workspace = true }
+serde      = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni         = { workspace = true }
+ndk-context = { workspace = true }
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+
+[features]
+default = []
+
+fail-on-warnings = []

@@ -1,0 +1,34 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools::build-utils", "gui"]
+description = "Builds HyperChad apps for Android and iOS with any toolkit, from Rust and config alone"
+edition     = { workspace = true }
+keywords    = ["android", "build", "hyperchad", "ios", "mobile"]
+license     = { workspace = true }
+name        = "hyperchad_app_cli"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+[[bin]]
+name = "hyperchad-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow         = { workspace = true }
+cargo_metadata = { workspace = true }
+clap           = { workspace = true, features = ["env"] }
+resvg          = { workspace = true }
+serde          = { workspace = true, features = ["derive", "std"] }
+serde_json     = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = []

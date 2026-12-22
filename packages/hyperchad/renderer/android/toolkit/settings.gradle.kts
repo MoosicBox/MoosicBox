@@ -15,6 +15,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "hyperchad-android"
 
+// The plugin host: the channel between an app's Rust and its Kotlin plugins.
+include(":platform")
 // The Android Views toolkit for HyperChad apps.
 include(":views")
 // The Jetpack Compose toolkit for HyperChad apps.

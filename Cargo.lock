@@ -8431,6 +8431,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperchad_app_cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cargo_metadata",
+ "clap",
+ "resvg 0.49.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hyperchad_color"
 version = "0.6.0"
 dependencies = [
@@ -8540,6 +8552,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperchad_media_session"
+version = "0.1.0"
+dependencies = [
+ "hyperchad_platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hyperchad_mobile_example"
 version = "0.6.0"
 dependencies = [
@@ -8548,6 +8569,17 @@ dependencies = [
  "hyperchad_renderer_ios",
  "hyperchad_renderer_native",
  "switchy",
+]
+
+[[package]]
+name = "hyperchad_platform"
+version = "0.1.0"
+dependencies = [
+ "jni 0.22.4",
+ "log 0.4.34",
+ "ndk-context",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8572,13 +8604,13 @@ dependencies = [
 name = "hyperchad_renderer_android"
 version = "0.1.0"
 dependencies = [
+ "hyperchad_platform",
  "hyperchad_renderer_native",
  "hyperchad_router",
  "hyperchad_transformer",
  "jni 0.22.4",
  "libc",
  "log 0.4.34",
- "ndk-context",
  "rustls-platform-verifier",
 ]
 
@@ -8803,6 +8835,7 @@ dependencies = [
  "flume",
  "hyperchad_actions",
  "hyperchad_color",
+ "hyperchad_platform",
  "hyperchad_renderer",
  "hyperchad_renderer_native_protocol",
  "hyperchad_router",
@@ -11520,11 +11553,11 @@ version = "0.6.0"
 dependencies = [
  "flume",
  "hyperchad",
+ "hyperchad_media_session",
  "hyperchad_renderer_android",
  "hyperchad_renderer_ios",
  "hyperchad_renderer_native",
  "hyperchad_transformer",
- "jni 0.22.4",
  "log 0.4.34",
  "moosicbox_app_native",
  "moosicbox_app_native_bundled",
@@ -11535,8 +11568,6 @@ dependencies = [
  "moosicbox_config",
  "moosicbox_media_models",
  "moosicbox_session",
- "serde",
- "serde_json",
  "switchy",
 ]
 

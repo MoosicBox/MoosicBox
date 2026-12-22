@@ -1,0 +1,48 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui", "multimedia::audio"]
+description = "HyperChad platform plugin: the phone's media controls (notification, lock screen, Now Playing)"
+edition     = { workspace = true }
+keywords    = ["android", "ios", "media", "plugin"]
+license     = { workspace = true }
+name        = "hyperchad_media_session"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+# The platform halves `hyperchad-app` puts in the apps it builds.
+[package.metadata.hyperchad.plugin]
+name = "media_session"
+
+[package.metadata.hyperchad.plugin.android]
+classes      = ["com.hyperchad.mediasession.MediaSessionPlugin"]
+dependencies = [
+    "androidx.media3:media3-common:1.4.0",
+    "androidx.media3:media3-session:1.4.0",
+    "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
+]
+source = "android"
+
+[package.metadata.hyperchad.plugin.ios]
+background-modes = ["audio"]
+classes          = ["MediaSessionPlugin"]
+frameworks       = ["AVFAudio", "MediaPlayer"]
+source           = "ios"
+
+[dependencies]
+hyperchad_platform = { workspace = true }
+serde              = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = ["hyperchad_platform/fail-on-warnings"]

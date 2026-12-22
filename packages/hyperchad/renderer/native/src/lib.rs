@@ -24,6 +24,9 @@ pub mod document;
 pub mod events;
 #[cfg(all(feature = "ffi", unix))]
 pub mod ffi;
+#[doc(hidden)]
+#[cfg(all(feature = "ffi", unix))]
+pub use hyperchad_platform as __platform;
 /// Captured form submissions and control value events.
 pub mod forms;
 /// Shared calculated geometry projection.

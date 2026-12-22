@@ -346,6 +346,12 @@ macro_rules! export_ffi_app {
         $crate::export_ffi_app!($app, |_: &mut $crate::ffi::Session| {});
     };
     ($app:expr, $setup:expr) => {
+        // Platform plugins: Swift's through C; on Android (Flutter), Kotlin's
+        // through JNI.
+        $crate::__platform::export_c_bridge!();
+        #[cfg(target_os = "android")]
+        $crate::__platform::export_android_bridge!();
+
         /// Starts the app; see `hyperchad.h`.
         ///
         /// # Safety

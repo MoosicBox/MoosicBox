@@ -21,6 +21,7 @@ group = "hyperchad"
 ignored = ["hyperchad_router"]
 
 [dependencies]
+hyperchad_platform        = { workspace = true }
 hyperchad_renderer_native = { workspace = true, features = ["app"] }
 hyperchad_router = { workspace = true }
 hyperchad_transformer = { workspace = true, features = ["layout"] }
@@ -30,9 +31,6 @@ libc  = { workspace = true }
 log   = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-# The process's JVM and context, for Rust crates that reach Android APIs
-# themselves (audio output, TLS verification, ...).
-ndk-context              = { workspace = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 
 [features]
@@ -44,6 +42,7 @@ default = []
 remote = ["dep:rustls-platform-verifier", "hyperchad_router/remote"]
 
 fail-on-warnings = [
+    "hyperchad_platform/fail-on-warnings",
     "hyperchad_renderer_native/fail-on-warnings",
     "hyperchad_router/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",

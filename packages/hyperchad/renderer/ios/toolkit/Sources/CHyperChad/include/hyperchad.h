@@ -63,6 +63,18 @@ void hyperchad_take_effects(const HyperChadHandle *handle, HyperChadBytes *out);
 bool hyperchad_image(const HyperChadHandle *handle, const uint8_t *source, size_t source_len,
                      uint32_t width, uint32_t height, HyperChadBytes *out);
 
+/// Hands a platform plugin a message: plugin, method and JSON payload, each a
+/// NUL-terminated string that lives only for the call. From any thread.
+typedef void (*HyperChadPluginDispatch)(const char *plugin, const char *method,
+                                        const char *payload);
+
+/// Connects the app's platform plugins: its Rust's messages to them go to
+/// `dispatch` from now on (see `hyperchad_platform`).
+void hyperchad_plugins_attach(HyperChadPluginDispatch dispatch);
+
+/// A platform plugin's event, for the app's Rust; `payload` is JSON.
+void hyperchad_plugins_emit(const char *plugin, const char *event, const char *payload);
+
 /// Frees bytes the library handed out.
 void hyperchad_bytes_free(HyperChadBytes bytes);
 

@@ -17,6 +17,7 @@ examples = false
 group = "hyperchad"
 
 [dependencies]
+hyperchad_platform = { workspace = true, optional = true }
 hyperchad_actions = { workspace = true, features = ["handler", "logic"] }
 hyperchad_color = { workspace = true }
 hyperchad_renderer = { workspace = true, features = ["canvas"] }
@@ -47,6 +48,7 @@ resvg     = { workspace = true, optional = true }
 default = []
 
 fail-on-warnings = [
+    "hyperchad_platform?/fail-on-warnings",
     "switchy_async?/fail-on-warnings",
     "hyperchad_actions/fail-on-warnings",
     "hyperchad_color/fail-on-warnings",
@@ -60,6 +62,6 @@ fail-on-warnings = [
 # Running an app for a platform host (`session`, `wake`): Android, iOS.
 app = ["dep:async-trait", "dep:libc", "dep:resvg", "dep:switchy_async"]
 # The C interface to an app session (`ffi`): the iOS toolkits, Flutter.
-ffi = ["app", "hyperchad_transformer/layout"]
+ffi = ["app", "dep:hyperchad_platform", "hyperchad_transformer/layout"]
 
 profiling = ["dep:profiling", "hyperchad_transformer/profiling"]

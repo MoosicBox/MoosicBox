@@ -29,6 +29,12 @@ public class HyperChadEguiActivity extends GameActivity {
     /** Presses Enter in the app on its next frame. */
     private static native void enter();
 
+    /**
+     * Goes to one of the app's pages (`/auth/callback?…`) on its next frame,
+     * as following a link to it does: for a link the app was opened with.
+     */
+    protected static native void open(String url);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
