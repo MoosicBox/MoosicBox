@@ -11524,6 +11524,7 @@ dependencies = [
  "hyperchad_renderer_ios",
  "hyperchad_renderer_native",
  "hyperchad_transformer",
+ "jni 0.22.4",
  "log 0.4.34",
  "moosicbox_app_native",
  "moosicbox_app_native_bundled",
@@ -11532,6 +11533,10 @@ dependencies = [
  "moosicbox_app_state",
  "moosicbox_assert",
  "moosicbox_config",
+ "moosicbox_media_models",
+ "moosicbox_session",
+ "serde",
+ "serde_json",
  "switchy",
 ]
 

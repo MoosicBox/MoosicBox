@@ -14,6 +14,9 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+#[cfg(target_os = "android")]
+mod media;
+
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -34,7 +37,7 @@ static RUNTIME: OnceLock<switchy::unsync::runtime::Runtime> = OnceLock::new();
 #[cfg(feature = "bundled")]
 static SERVER: OnceLock<moosicbox_app_native_bundled::service::Handle> = OnceLock::new();
 
-fn runtime() -> &'static switchy::unsync::runtime::Runtime {
+pub(crate) fn runtime() -> &'static switchy::unsync::runtime::Runtime {
     RUNTIME.get_or_init(|| {
         switchy::unsync::runtime::Builder::new()
             .max_blocking_threads(64)
@@ -56,10 +59,12 @@ pub fn app(data_dir: &Path) -> AppConfig {
     moosicbox_config::set_root_dir(data_dir.to_path_buf());
 
     let runtime = runtime();
+    let state = moosicbox_app_state::AppState::new();
+    // The phone's media notification and lock screen follow playback.
+    #[cfg(target_os = "android")]
+    let state = media::with_listeners(state);
     let state = runtime
-        .block_on(moosicbox_app_native::init_app_state(
-            moosicbox_app_state::AppState::new(),
-        ))
+        .block_on(moosicbox_app_native::init_app_state(state))
         .expect("the app's state");
     moosicbox_assert::assert_or_panic!(STATE_LOCK.set(state).is_ok(), "Already set STATE");
     if let Err(e) = runtime.block_on(moosicbox_app_native::note_connection_starting(

@@ -51,6 +51,11 @@ kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
 
 dependencies {
     implementation(project(":views"))
+    // The playback service's media session: the media notification and the
+    // lock screen's controls.
+    implementation("androidx.media3:media3-session:1.4.0")
+    implementation("androidx.media3:media3-common:1.4.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }
 
 // libmoosicbox_app_mobile.so, built for each ABI with the NDK's clang as its linker.

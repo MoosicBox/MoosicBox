@@ -40,6 +40,12 @@ log   = { workspace = true }
 # `remote` verifies HTTPS (Tidal, Qobuz, YouTube, other servers) with
 # Android's trust store.
 hyperchad_renderer_android = { workspace = true, features = ["remote"] }
+# The media notification and lock screen (`media`).
+jni                    = { workspace = true }
+moosicbox_media_models = { workspace = true }
+moosicbox_session      = { workspace = true }
+serde                  = { workspace = true, features = ["derive", "std"] }
+serde_json             = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 hyperchad_renderer_ios = { workspace = true }
@@ -60,6 +66,8 @@ fail-on-warnings = [
     "moosicbox_app_state/fail-on-warnings",
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
+    "moosicbox_media_models/fail-on-warnings",
+    "moosicbox_session/fail-on-warnings",
     "switchy/fail-on-warnings",
 ]
 
