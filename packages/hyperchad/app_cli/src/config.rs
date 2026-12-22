@@ -72,6 +72,8 @@ impl<'de> Deserialize<'de> for Cleartext {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct AndroidConfig {
+    /// The application id, if not the app's `id`.
+    pub id: Option<String>,
     /// Default 26.
     pub min_sdk: Option<u32>,
     /// Default 36.
@@ -100,6 +102,10 @@ pub struct AdaptiveIcon {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct IosConfig {
+    /// The bundle id, if not the app's `id`.
+    pub id: Option<String>,
+    /// The name under the home screen icon, if not the app's `name`.
+    pub display_name: Option<String>,
     /// Default 16.0.
     pub min_version: Option<String>,
     /// `UIBackgroundModes`; plugins add their own.

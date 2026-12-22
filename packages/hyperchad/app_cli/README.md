@@ -31,12 +31,15 @@ android-egui    = ["egui"]             # Cargo features per toolkit
 android-flutter = ["flutter"]
 
 [package.metadata.hyperchad.app.android]
+id            = "com.example.android"  # if not `id`
 min-sdk       = 29
 permissions   = ["android.permission.ACCESS_NETWORK_STATE"]
 cleartext     = true                   # or "debug"
 adaptive-icon = { foreground = "icon-foreground.svg", background = "#251a4f" }
 
 [package.metadata.hyperchad.app.ios]
+id               = "com.example.ios"   # if not `id`
+display-name     = "Short"             # under the home screen icon, if not `name`
 background-modes = ["audio"]
 frameworks       = ["AudioToolbox"]
 ```

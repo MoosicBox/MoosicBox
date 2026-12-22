@@ -139,6 +139,25 @@ impl Project {
             .unwrap_or_else(|| format!("com.example.{}", self.package.replace('-', "_")))
     }
 
+    /// Android's application id.
+    pub fn android_id(&self) -> String {
+        self.config.android.id.clone().unwrap_or_else(|| self.id())
+    }
+
+    /// iOS's bundle id.
+    pub fn ios_id(&self) -> String {
+        self.config.ios.id.clone().unwrap_or_else(|| self.id())
+    }
+
+    /// The name under iOS's home screen icon.
+    pub fn ios_display_name(&self) -> String {
+        self.config
+            .ios
+            .display_name
+            .clone()
+            .unwrap_or_else(|| self.name())
+    }
+
     /// A path from the app's config, relative to its crate.
     pub fn path(&self, relative: &Path) -> PathBuf {
         self.dir.join(relative)

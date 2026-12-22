@@ -147,7 +147,7 @@ fn info_plist(project: &Project, options: &BuildOptions) -> String {
         let _ = write!(
             extra,
             "\t<key>CFBundleURLTypes</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>CFBundleURLName</key>\n\t\t\t<string>{}</string>\n\t\t\t<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n",
-            xml(&project.id())
+            xml(&project.ios_id())
         );
         for scheme in &project.config.url_schemes {
             let _ = writeln!(extra, "\t\t\t\t<string>{}</string>", xml(scheme));
@@ -163,7 +163,7 @@ fn info_plist(project: &Project, options: &BuildOptions) -> String {
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>{name}</string>
+	<string>{display_name}</string>
 	<key>CFBundleExecutable</key>
 	<string>{executable}</string>
 	<key>CFBundleIdentifier</key>
@@ -208,8 +208,9 @@ fn info_plist(project: &Project, options: &BuildOptions) -> String {
 </plist>
 "#,
         name = xml(&project.name()),
+        display_name = xml(&project.ios_display_name()),
         executable = xml(&executable(project)),
-        id = xml(&project.id()),
+        id = xml(&project.ios_id()),
         version = xml(options.version_name.as_deref().unwrap_or(&project.version)),
         build = options.version_code,
         min = xml(&min_version(project)),
@@ -268,7 +269,7 @@ fn app_swift(project: &Project, toolkit: Toolkit) -> String {
     APP_SWIFT
         .replace("{{ROOT}}", root)
         .replace("{{NAME}}", &string_literal(&project.name()))
-        .replace("{{ID}}", &string_literal(&project.id()))
+        .replace("{{ID}}", &string_literal(&project.ios_id()))
         .replace("{{LINK}}", &link_function(project))
 }
 

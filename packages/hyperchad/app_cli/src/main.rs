@@ -169,8 +169,8 @@ fn main() -> Result<()> {
         Commands::Run(args) => {
             let project = Project::load(args.package.as_deref())?;
             let built = build(&project, &args)?;
-            let id = project.id();
             if args.toolkit.android() {
+                let id = project.android_id();
                 files::run(Command::new("adb").args(["install", "-r"]).arg(&built))?;
                 files::run(Command::new("adb").args([
                     "shell",
@@ -182,6 +182,7 @@ fn main() -> Result<()> {
                     "1",
                 ]))?;
             } else {
+                let id = project.ios_id();
                 files::run(
                     Command::new("xcrun")
                         .args(["simctl", "install", "booted"])
