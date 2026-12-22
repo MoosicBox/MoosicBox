@@ -11,7 +11,8 @@
 # --workspace is the Cargo workspace holding --crate, which must build a
 # `staticlib` exporting `hyperchad.h` (`hyperchad_renderer_ios::export_app!`).
 # --app holds the app's Swift sources and Info.plist, whose CFBundleExecutable
-# must be --name. The app is written to <workspace>/target/ios/<name>.app.
+# must be --name, and optionally a Resources folder copied into the app (such
+# as its icons). The app is written to <workspace>/target/ios/<name>.app.
 # --framework links another system framework the Rust library uses (such as
 # AudioToolbox and AVFAudio for audio). --header makes the C functions an app's
 # own library exports (beyond `hyperchad.h`) callable from its Swift.
@@ -67,6 +68,7 @@ app="$workspace/target/ios/$name.app"
 rm -rf "$app"
 mkdir -p "$app"
 cp "$app_dir/Info.plist" "$app/Info.plist"
+if [ -d "$app_dir/Resources" ]; then cp -R "$app_dir/Resources/." "$app/"; fi
 
 # Swift sees `hyperchad.h` and the app's own headers through one bridging
 # header.
