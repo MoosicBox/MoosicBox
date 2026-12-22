@@ -823,6 +823,8 @@ pub async fn handle_shared_state_transport_sse<
     Ok(HttpResponse::Ok()
         .content_type("text/event-stream")
         .insert_header((actix_web::http::header::CONTENT_ENCODING, "identity"))
+        // A proxy that buffers responses (nginx) passes each event on at once.
+        .insert_header(("x-accel-buffering", "no"))
         .insert_header(CacheControl(vec![CacheDirective::NoCache]))
         .streaming(stream))
 }

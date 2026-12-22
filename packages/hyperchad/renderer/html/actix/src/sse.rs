@@ -369,6 +369,8 @@ pub async fn handle_sse<
     Ok::<_, actix_web::Error>(
         HttpResponse::Ok()
             .content_type("text/event-stream")
+            // A proxy that buffers responses (nginx) passes each event on at once.
+            .insert_header(("x-accel-buffering", "no"))
             .insert_header(if encoding == ContentEncoding::Zstd {
                 ContentEncoding::Deflate
             } else {
