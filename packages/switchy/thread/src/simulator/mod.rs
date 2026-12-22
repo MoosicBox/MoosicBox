@@ -1026,6 +1026,11 @@ impl Scheduler {
         child
     }
 
+    /// Note a scoped thread's OS thread: its scope joins it, not the run.
+    fn attach_scoped(&self, index: ThreadIndex, thread: std::thread::Thread) {
+        lock(&self.inner).threads[index].os = Some(thread);
+    }
+
     fn attach(&self, index: ThreadIndex, handle: std::thread::JoinHandle<()>) {
         let mut inner = lock(&self.inner);
         inner.threads[index].os = Some(handle.thread().clone());

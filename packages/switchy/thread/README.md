@@ -90,6 +90,11 @@ A thread that serves the run until it ends (a runtime's worker, a service loop) 
 daemon: `thread::Builder::new().daemon(true)`. When the run ends, an unfinished daemon is killed
 (it unwinds, dropping what it holds) and is not reported as leaked.
 
+Scoped threads (`thread::scope`, as `std::thread::scope`) may borrow from outside the scope and
+are scheduled like any other simulated thread; the scope waits for every one before it returns,
+and a thread that panicked unjoined makes the scope panic. Their OS threads end with them
+(their scope joins them), unlike free threads.
+
 Each simulated thread keeps its OS thread until its run ends. When the operating system has
 no thread to spare (many runs at once), a spawn waits for other runs to free some, and panics
 if none do: whether the machine has threads left never changes what a run does.

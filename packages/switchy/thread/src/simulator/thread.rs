@@ -270,6 +270,226 @@ where
         .expect("failed to spawn simulated thread")
 }
 
+/// Whether a scoped thread panicked, `None` once joined (a joined panic is the joiner's).
+type PanicFlag = Arc<Mutex<Option<bool>>>;
+
+/// A scope for spawning simulated threads that may borrow from outside it; see [`scope`].
+#[derive(Debug)]
+pub struct Scope<'scope, 'env: 'scope> {
+    os: &'scope std::thread::Scope<'scope, 'env>,
+    /// The threads spawned in the scope: each one's index and whether it panicked unjoined.
+    threads: Mutex<Vec<(ThreadIndex, PanicFlag)>>,
+}
+
+/// A handle to join a simulated thread spawned in a [`Scope`].
+#[derive(Debug)]
+pub struct ScopedJoinHandle<'scope, T> {
+    scheduler: Arc<Scheduler>,
+    index: ThreadIndex,
+    result: Arc<Mutex<Option<std::thread::Result<T>>>>,
+    panicked: PanicFlag,
+    thread: std::thread::Thread,
+    scope: std::marker::PhantomData<&'scope ()>,
+}
+
+impl<T> ScopedJoinHandle<'_, T> {
+    /// Wait for the thread to finish, returning its result or its panic.
+    ///
+    /// # Errors
+    ///
+    /// * The thread's panic payload, if it panicked
+    ///
+    /// # Panics
+    ///
+    /// * If the run deadlocks while waiting
+    #[track_caller]
+    pub fn join(self) -> std::thread::Result<T> {
+        let _site = coverage::enter();
+        wait_finished(&self.scheduler, self.index);
+        *self.panicked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.result
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("a finished simulated thread stores its result")
+    }
+
+    /// Whether the thread has finished. A switch point.
+    #[must_use]
+    #[track_caller]
+    pub fn is_finished(&self) -> bool {
+        let _site = coverage::enter();
+        self.scheduler.switch_point(Op::Join);
+        self.scheduler.finished(self.index)
+    }
+
+    /// The underlying OS thread.
+    #[must_use]
+    pub const fn thread(&self) -> &std::thread::Thread {
+        &self.thread
+    }
+}
+
+/// Wait (switch points) until the simulated thread `index` has finished.
+fn wait_finished(scheduler: &Scheduler, index: ThreadIndex) {
+    loop {
+        scheduler.switch_point(Op::Join);
+        if scheduler.finished(index) {
+            break;
+        }
+        scheduler.wait(Op::Join, WaitKey::Join(index), None);
+    }
+}
+
+impl<'scope> Scope<'scope, '_> {
+    /// Spawn a simulated thread that may borrow what outlives the scope. It runs when the
+    /// scheduler picks it, and the scope waits for it before it returns. Spawning is a switch
+    /// point.
+    ///
+    /// # Panics
+    ///
+    /// * If the operating system cannot start the OS thread, even after waiting for other runs
+    ///   to free some
+    #[track_caller]
+    pub fn spawn<F, T>(&self, f: F) -> ScopedJoinHandle<'scope, T>
+    where
+        F: FnOnce() -> T + Send + 'scope,
+        T: Send + 'scope,
+    {
+        let _site = coverage::enter();
+        let scheduler = scheduler();
+        let context = switchy_simulation::current();
+        let context_id = context.id();
+        let name = format!("sim-scoped-{}", scheduler.snapshot().threads.len());
+        let group = super::current_group();
+        scheduler.touch_any();
+        let index = scheduler.add_thread(scheduler.me(), name.clone(), group);
+        let result = Arc::new(Mutex::new(None));
+        let panicked = Arc::new(Mutex::new(Some(false)));
+        let (child_scheduler, child_result, child_panicked) = (
+            Arc::clone(&scheduler),
+            Arc::clone(&result),
+            Arc::clone(&panicked),
+        );
+        let body = move || {
+            switchy_simulation::set_current(Some(context));
+            IDENTITY.set(Some((context_id, index)));
+            child_scheduler.wait_turn(index);
+            let outcome = if child_scheduler.is_killed(index) {
+                drop(f);
+                Err(Box::new(Killed) as Box<dyn std::any::Any + Send>)
+            } else {
+                std::panic::catch_unwind(AssertUnwindSafe(f))
+            };
+            let failed = outcome
+                .as_ref()
+                .is_err_and(|payload| !payload.is::<Killed>());
+            if let Some(flag) = child_panicked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                *flag = failed;
+            }
+            *child_result.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+            child_scheduler.exit(index, failed);
+            // Unlike a free thread, the OS thread ends here: its scope joins it.
+        };
+        let thread = match start_scoped_os_thread(self.os, &name, body) {
+            Ok(handle) => handle.thread().clone(),
+            Err(error) => {
+                scheduler.forget(index);
+                panic!(
+                    "the operating system cannot start simulated thread '{name}' ({error}): \
+                     the run needs more threads than the system allows"
+                );
+            }
+        };
+        scheduler.attach_scoped(index, thread.clone());
+        self.threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((index, Arc::clone(&panicked)));
+        scheduler.switch_point(Op::Spawn);
+        ScopedJoinHandle {
+            scheduler,
+            index,
+            result,
+            panicked,
+            thread,
+            scope: std::marker::PhantomData,
+        }
+    }
+}
+
+/// [`start_os_thread`] in a scope.
+fn start_scoped_os_thread<'scope>(
+    os: &'scope std::thread::Scope<'scope, '_>,
+    name: &str,
+    body: impl FnOnce() + Send + 'scope,
+) -> io::Result<std::thread::ScopedJoinHandle<'scope, ()>> {
+    let body = Arc::new(Mutex::new(Some(body)));
+    let started = std::time::Instant::now();
+    let mut pause = Duration::from_millis(1);
+    loop {
+        let slot = Arc::clone(&body);
+        let attempt = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn_scoped(os, move || {
+                let body = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some(body) = body {
+                    body();
+                }
+            });
+        match attempt {
+            Ok(handle) => return Ok(handle),
+            Err(error) if started.elapsed() >= OS_THREAD_PATIENCE => return Err(error),
+            Err(_) => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
+/// Run `f` with a [`Scope`] for spawning simulated threads that borrow from outside it, as
+/// [`std::thread::scope`] does: every thread spawned in it has finished when it returns.
+///
+/// # Panics
+///
+/// * If `f` panics (after the scope's threads finish), or a thread spawned in the scope
+///   panicked and was not joined
+#[track_caller]
+pub fn scope<'env, F, T>(f: F) -> T
+where
+    F: for<'scope> FnOnce(&Scope<'scope, 'env>) -> T,
+{
+    let _site = coverage::enter();
+    std::thread::scope(|os| {
+        let scope = Scope {
+            os,
+            threads: Mutex::new(Vec::new()),
+        };
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| f(&scope)));
+        let threads =
+            std::mem::take(&mut *scope.threads.lock().unwrap_or_else(PoisonError::into_inner));
+        let scheduler = scheduler();
+        let mut panicked = false;
+        for (index, flag) in threads {
+            wait_finished(&scheduler, index);
+            panicked |= flag
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .unwrap_or(false);
+        }
+        match outcome {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(_) if panicked => panic!("a scoped thread panicked"),
+            Ok(value) => value,
+        }
+    })
+}
+
 /// Let other simulated threads run. A switch point.
 #[track_caller]
 pub fn yield_now() {

@@ -914,3 +914,56 @@ fn the_run_end_kills_daemons_and_reports_only_other_threads_leaked() {
     assert_eq!(outcome.report.leaked, vec!["ordinary".to_string()]);
     assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+/// Scoped threads borrowing a log and a counter from outside the scope: the interleaving
+/// depends on the seed, every thread has finished when the scope returns, and results come
+/// back through joins.
+fn scoped() -> (Vec<u32>, u32) {
+    let log = Mutex::new(Vec::new());
+    let words = vec![1_u32, 2, 3];
+    let sum = thread::scope(|scope| {
+        let handles: Vec<_> = (0..3_u32)
+            .map(|t| {
+                let (log, words) = (&log, &words);
+                scope.spawn(move || {
+                    for i in 0..4 {
+                        log.lock().unwrap().push(t * 10 + i);
+                    }
+                    words[t as usize]
+                })
+            })
+            .collect();
+        // One more, never joined: the scope waits for it.
+        scope.spawn(|| log.lock().unwrap().push(99));
+        handles.into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    (log.into_inner().unwrap(), sum)
+}
+
+#[test]
+fn scoped_threads_borrow_finish_and_replay() {
+    let mut distinct = std::collections::BTreeSet::new();
+    for seed in 0..30 {
+        let ((log, sum), hash) = outcome(simulator::run(seed, scoped));
+        assert_eq!(sum, 6);
+        assert_eq!(log.len(), 13, "every thread finished in the scope");
+        let ((again, _), again_hash) = outcome(simulator::run(seed, scoped));
+        assert_eq!((&log, hash), (&again, again_hash), "seed {seed} replays");
+        distinct.insert(log);
+    }
+    assert!(distinct.len() > 3, "only {} interleavings", distinct.len());
+}
+
+#[test]
+fn a_scoped_thread_panic_reaches_its_joiner_or_the_scope() {
+    let joined = simulator::run(1, || {
+        thread::scope(|scope| scope.spawn(|| panic!("boom")).join().is_err())
+    });
+    assert!(joined.result.unwrap());
+    let unjoined = simulator::run(2, || {
+        thread::scope(|scope| {
+            scope.spawn(|| panic!("boom"));
+        });
+    });
+    assert!(unjoined.result.is_err(), "the scope panics");
+}

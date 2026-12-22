@@ -27,14 +27,16 @@ pub mod simulator;
 pub mod thread {
     #[cfg(feature = "simulator")]
     pub use crate::simulator::thread::{
-        Builder, JoinHandle, current, panicking, sleep, spawn, yield_now,
+        Builder, JoinHandle, Scope, ScopedJoinHandle, current, panicking, scope, sleep, spawn,
+        yield_now,
     };
     #[cfg(feature = "simulator")]
     pub use std::thread::{Result, Thread, ThreadId};
 
     #[cfg(all(not(feature = "simulator"), feature = "std"))]
     pub use std::thread::{
-        Builder, JoinHandle, Result, Thread, ThreadId, current, panicking, sleep, spawn, yield_now,
+        Builder, JoinHandle, Result, Scope, ScopedJoinHandle, Thread, ThreadId, current, panicking,
+        scope, sleep, spawn, yield_now,
     };
 }
 
