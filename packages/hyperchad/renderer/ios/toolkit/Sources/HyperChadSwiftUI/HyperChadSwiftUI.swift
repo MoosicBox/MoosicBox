@@ -310,10 +310,13 @@ struct ScrollBox: View {
 
     var body: some View {
         if let node = model.scene.nodes[id], let scroll = node.data.scroll {
-            let horizontal = scroll.x && !scroll.y
+            // Both ways at once where it scrolls both ways, as a browser pans.
+            let axes: Axis.Set = scroll.x && scroll.y
+                ? [.horizontal, .vertical]
+                : scroll.x ? .horizontal : .vertical
             let space = "hyperchad-scroll-\(id)"
             ScrollViewReader { proxy in
-                ScrollView(horizontal ? .horizontal : .vertical) {
+                ScrollView(axes) {
                     ZStack(alignment: .topLeading) {
                         // Where the app scrolled it (say, into view).
                         SwiftUI.Color.clear
@@ -344,6 +347,13 @@ struct ScrollBox: View {
                 }
                 .onChange(of: node.scroll.y + node.scroll.x) { _ in
                     proxy.scrollTo(space, anchor: .topLeading)
+                }
+                .onAppear {
+                    // A scroller that replaced one keeps its offset.
+                    guard node.scroll.x != 0 || node.scroll.y != 0 else { return }
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(space, anchor: .topLeading)
+                    }
                 }
             }
         }

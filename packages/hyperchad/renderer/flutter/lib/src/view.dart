@@ -458,6 +458,10 @@ class _ScrollBox extends StatefulWidget {
 
 class _ScrollBoxState extends State<_ScrollBox> {
   final ScrollController _controller = ScrollController();
+
+  /// Where a scroller that scrolls both ways is panned to.
+  final TransformationController _pan = TransformationController();
+  Size _viewport = Size.zero;
   late (double, double) _appScroll = (widget.node.scrollX, widget.node.scrollY);
 
   bool get _horizontal {
@@ -465,10 +469,16 @@ class _ScrollBoxState extends State<_ScrollBox> {
     return scroll.x && !scroll.y;
   }
 
+  bool get _both {
+    final scroll = widget.node.data.scroll!;
+    return scroll.x && scroll.y;
+  }
+
   @override
   void initState() {
     super.initState();
     _controller.addListener(_scrolled);
+    _pan.addListener(_panned);
     WidgetsBinding.instance.addPostFrameCallback((_) => _follow());
   }
 
@@ -484,11 +494,27 @@ class _ScrollBoxState extends State<_ScrollBox> {
   }
 
   void _follow() {
+    if (_both) {
+      final scroll = widget.node.data.scroll!;
+      final x = _appScroll.$1.clamp(0.0, math.max(0.0, scroll.contentWidth - _viewport.width)).toDouble();
+      final y = _appScroll.$2.clamp(0.0, math.max(0.0, scroll.contentHeight - _viewport.height)).toDouble();
+      final current = _pan.value.getTranslation();
+      if ((current.x + x).abs() > 0.5 || (current.y + y).abs() > 0.5) {
+        _pan.value = Matrix4.translationValues(-x, -y, 0);
+      }
+      return;
+    }
     if (!_controller.hasClients) return;
     final target = _horizontal ? _appScroll.$1 : _appScroll.$2;
     final position = _controller.position;
     final offset = target.clamp(position.minScrollExtent, position.maxScrollExtent);
     if ((position.pixels - offset).abs() > 0.5) _controller.jumpTo(offset);
+  }
+
+  /// The user panned it.
+  void _panned() {
+    final translation = _pan.value.getTranslation();
+    widget.view._session.send(hc.ScrollToInput(widget.id, -translation.x, -translation.y));
   }
 
   /// The user scrolled it.
@@ -500,23 +526,39 @@ class _ScrollBoxState extends State<_ScrollBox> {
   @override
   void dispose() {
     _controller.dispose();
+    _pan.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final scroll = widget.node.data.scroll!;
+    final content = SizedBox(
+      width: scroll.contentWidth,
+      height: scroll.contentHeight,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [for (final child in widget.node.children) _NodeBox(id: child, view: widget.view)],
+      ),
+    );
+    if (_both) {
+      // Both ways at once, as a browser pans: a scroll view takes a drag
+      // along its own axis only.
+      return LayoutBuilder(builder: (context, constraints) {
+        _viewport = constraints.biggest;
+        return InteractiveViewer(
+          transformationController: _pan,
+          constrained: false,
+          scaleEnabled: false,
+          boundaryMargin: EdgeInsets.zero,
+          child: content,
+        );
+      });
+    }
     return SingleChildScrollView(
       controller: _controller,
       scrollDirection: _horizontal ? Axis.horizontal : Axis.vertical,
-      child: SizedBox(
-        width: scroll.contentWidth,
-        height: scroll.contentHeight,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [for (final child in widget.node.children) _NodeBox(id: child, view: widget.view)],
-        ),
-      ),
+      child: content,
     );
   }
 }

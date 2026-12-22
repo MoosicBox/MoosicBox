@@ -192,12 +192,24 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         val content = (children as? ScrollContent) ?: ScrollContent(context)
         content.contentWidth = scroll.contentWidth
         content.contentHeight = scroll.contentHeight
+        val both = scroll.x && scroll.y
         val horizontal = scroll.x && !scroll.y
-        val wantsVertical = !horizontal
-        val matches = existing != null && ((existing is ScrollView) == wantsVertical)
+        val matches = when (existing) {
+            null -> false
+            is PanView -> both
+            is HorizontalScrollView -> horizontal
+            else -> !both && !horizontal
+        }
         if (!matches) {
             existing?.let { (it as ViewGroup).removeView(content); removeView(it) }
-            val view: ViewGroup = if (horizontal) {
+            val view: ViewGroup = if (both) {
+                object : PanView(context) {
+                    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+                        super.onScrollChanged(l, t, oldl, oldt)
+                        host.send(Input.ScrollTo(nodeId, l / HyperChadText.density, t / HyperChadText.density))
+                    }
+                }
+            } else if (horizontal) {
                 object : HorizontalScrollView(context) {
                     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
                         super.onScrollChanged(l, t, oldl, oldt)
@@ -226,8 +238,18 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
         content.requestLayout()
     }
 
+    /** An offset that came before the scroller was laid out, for after. */
+    private var pendingScroll: Pair<Int, Int>? = null
+
     fun scrollContentTo(x: Float, y: Float) {
-        scroller?.scrollTo((x * HyperChadText.density).roundToInt(), (y * HyperChadText.density).roundToInt())
+        val offset = (x * HyperChadText.density).roundToInt() to (y * HyperChadText.density).roundToInt()
+        val view = scroller ?: return
+        // A scroller clamps to its content, which it has none of until laid out.
+        if (view.isLaidOut && !view.isLayoutRequested) {
+            view.scrollTo(offset.first, offset.second)
+        } else {
+            pendingScroll = offset
+        }
     }
 
     private fun bindContent(previous: Content?, content: Content) {
@@ -386,6 +408,10 @@ class NodeView(context: Context, val nodeId: Long, private val host: NodeHost) :
                 MeasureSpec.makeMeasureSpec(b - t, MeasureSpec.EXACTLY),
             )
             it.layout(0, 0, r - l, b - t)
+            pendingScroll?.let { (x, y) ->
+                pendingScroll = null
+                it.scrollTo(x, y)
+            }
         }
         invalidateOutline()
     }
