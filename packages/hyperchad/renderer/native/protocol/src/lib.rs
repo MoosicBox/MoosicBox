@@ -555,4 +555,10 @@ pub enum Input {
         /// The field.
         id: NodeId,
     },
+    /// Go to `url`, as following a link to it does: the platform handed the app
+    /// a link to one of its pages (a deep link).
+    Open {
+        /// The page, as a link names it (`/auth/callback?code=…`).
+        url: String,
+    },
 }

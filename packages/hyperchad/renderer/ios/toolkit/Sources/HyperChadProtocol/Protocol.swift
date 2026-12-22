@@ -211,6 +211,8 @@ public enum Input: Equatable {
     case resetRequested
     /// The keyboard's return (Go, Done) key in a text field: submits its form.
     case submit(id: UInt64)
+    /// Go to `url`, one of the app's pages: the platform handed the app a link to it.
+    case open(url: String)
 }
 
 private let magic: [UInt8] = Array("HCNP".utf8)
@@ -538,6 +540,8 @@ private struct Writer {
             u8(12)
         case let .submit(id):
             u8(13); varint(id)
+        case let .open(url):
+            u8(14); str(url)
         }
     }
 }

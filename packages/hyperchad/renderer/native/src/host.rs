@@ -83,6 +83,9 @@ pub struct NativeHost<C> {
     current_url: String,
     history: Vec<String>,
     history_index: usize,
+    /// A page the platform asked for before the first page arrived (a deep
+    /// link that launched the app), opened once it has.
+    pending_open: Option<String>,
     layout_dirty: bool,
     geometry_dirty: bool,
     ui_state_revision: u64,
@@ -143,6 +146,7 @@ impl<C: Calc> NativeHost<C> {
                 history: vec![current_url.clone()],
                 current_url,
                 history_index: 0,
+                pending_open: None,
                 layout_dirty: true,
                 geometry_dirty: false,
                 ui_state_revision: 0,
@@ -338,6 +342,7 @@ impl<C: Calc> NativeHost<C> {
                 }
             }
             Input::Back => self.traverse(-1),
+            Input::Open { url } => self.open(url),
             Input::ResetRequested => self.scene.reset(),
             Input::Submit { id } => {
                 if let Some(key) = self.key(id) {
@@ -537,6 +542,20 @@ impl<C: Calc> NativeHost<C> {
             }
             Ok(Link::External(url)) => self.effects.push(HostEffect::OpenExternal(url)),
             Err(error) => self.diagnose(error.to_string()),
+        }
+    }
+
+    /// Goes to `url` from the page shown, as following a link on it does; before
+    /// the first page arrives, once it has.
+    fn open(&mut self, url: String) {
+        match self
+            .document
+            .root_keys()
+            .first()
+            .and_then(|key| self.document.stamp(*key))
+        {
+            Some(source) => self.follow(source, &url, None),
+            None => self.pending_open = Some(url),
         }
     }
 
@@ -991,7 +1010,11 @@ impl<C: Calc> NativeHost<C> {
     /// Runs everything due and returns the frame that brings the toolkit up to
     /// date, if anything changed. `now_ms` is a monotonic host clock.
     pub fn frame(&mut self, now_ms: u64) -> Option<Frame> {
-        if self.drain() {
+        let drained = self.drain();
+        if drained && let Some(url) = self.pending_open.take() {
+            self.open(url);
+        }
+        if drained {
             self.layout_dirty = true;
             self.events_revision = Some(self.document.revision());
             match self.events.reconcile(&self.document) {
@@ -1363,6 +1386,52 @@ mod tests {
         harness.host.input(Input::Activated { id: cover });
         harness.settle();
         assert_eq!(harness.texts(), ["next page"]);
+    }
+
+    #[test]
+    fn a_link_the_platform_hands_the_app_opens_its_page() {
+        // A deep link: the app goes to the page, query and all, as if a link
+        // on the page shown had been followed.
+        let router =
+            Router::new().with_route("/auth/callback", |request: RouteRequest| async move {
+                let code = request.query.get("code").cloned().unwrap_or_default();
+                page(&format!("<div><span>signed in {code}</span></div>"))
+            });
+        let mut harness = Harness::new(router, "<div><span>sign in</span></div>");
+        harness.host.input(Input::Open {
+            url: "/auth/callback?code=4%2F0".to_owned(),
+        });
+        harness.settle();
+        assert_eq!(harness.texts(), ["signed in 4/0"]);
+    }
+
+    #[test]
+    fn a_link_that_launches_the_app_opens_once_its_first_page_arrives() {
+        let router = Router::new().with_route("/auth/callback", |_: RouteRequest| async {
+            page("<div><span>signed in</span></div>")
+        });
+        let (mut host, worker) =
+            NativeHost::new(Calculator::new(Fixed, defaults()), "/", Arc::new(|| {})).unwrap();
+        // Before any page: the platform launched the app with the link.
+        host.input(Input::Open {
+            url: "/auth/callback".to_owned(),
+        });
+        host.navigate_to(page("<div><span>home</span></div>"))
+            .unwrap();
+        let mut harness = Harness {
+            host,
+            worker: Box::pin(worker.run(router)),
+            scene: Scene::new(),
+            now: 0,
+            frames: Vec::new(),
+        };
+        harness.host.input(Input::Resize {
+            width: 400.0,
+            height: 300.0,
+            scale: 2.0,
+        });
+        harness.settle();
+        assert_eq!(harness.texts(), ["signed in"]);
     }
 
     #[test]

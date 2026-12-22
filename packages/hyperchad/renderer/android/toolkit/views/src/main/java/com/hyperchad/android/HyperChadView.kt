@@ -65,6 +65,9 @@ class HyperChadView(context: Context) : NodeLayout(context), NodeHost {
     /** See [HyperChadSession.back]. */
     fun back(): Boolean = session.back()
 
+    /** Goes to [url], one of the app's pages, such as a deep link names. */
+    fun open(url: String) = session.send(Input.Open(url))
+
     /** See [HyperChadSession.handleBack]. */
     fun handleBack(activity: Activity) = session.handleBack(activity)
 

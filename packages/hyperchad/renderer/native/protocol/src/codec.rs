@@ -401,6 +401,23 @@ impl Writer {
             | u8::from(modifiers.command) << 3);
     }
 
+    fn pointer_phase(&mut self, phase: PointerPhase) {
+        self.u8(match phase {
+            PointerPhase::Down => 0,
+            PointerPhase::Move => 1,
+            PointerPhase::Up => 2,
+            PointerPhase::Cancel => 3,
+        });
+    }
+
+    fn pointer_button(&mut self, button: PointerButton) {
+        self.u8(match button {
+            PointerButton::Primary => 0,
+            PointerButton::Secondary => 1,
+            PointerButton::Middle => 2,
+        });
+    }
+
     fn input(&mut self, input: &Input) {
         match input {
             Input::Resize {
@@ -424,19 +441,10 @@ impl Writer {
             } => {
                 self.u8(1);
                 self.u64(*gesture);
-                self.u8(match phase {
-                    PointerPhase::Down => 0,
-                    PointerPhase::Move => 1,
-                    PointerPhase::Up => 2,
-                    PointerPhase::Cancel => 3,
-                });
+                self.pointer_phase(*phase);
                 self.f32(*x);
                 self.f32(*y);
-                self.u8(match button {
-                    PointerButton::Primary => 0,
-                    PointerButton::Secondary => 1,
-                    PointerButton::Middle => 2,
-                });
+                self.pointer_button(*button);
                 self.bool(*touch);
                 self.modifiers(*modifiers);
             }
@@ -499,6 +507,10 @@ impl Writer {
             Input::Submit { id } => {
                 self.u8(13);
                 self.id(*id);
+            }
+            Input::Open { url } => {
+                self.u8(14);
+                self.str(url);
             }
         }
     }
@@ -921,6 +933,7 @@ impl<'a> Reader<'a> {
             }),
             12 => Input::ResetRequested,
             13 => Input::Submit { id: self.id()? },
+            14 => Input::Open { url: self.str()? },
             _ => return Err(DecodeError::Invalid("input")),
         })
     }
@@ -1179,6 +1192,9 @@ mod tests {
             Input::Lifecycle(Lifecycle::Paused),
             Input::ResetRequested,
             Input::Submit { id: NodeId(9) },
+            Input::Open {
+                url: "/auth/callback?code=4%2F0&state=s".to_owned(),
+            },
         ] {
             assert_eq!(decode_input(&encode_input(&input)), Ok(input));
         }

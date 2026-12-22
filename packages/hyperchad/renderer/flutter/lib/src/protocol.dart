@@ -630,6 +630,13 @@ class SubmitInput extends Input {
   final int id;
 }
 
+/// Go to [url], one of the app's pages: the platform handed the app a link to it.
+class OpenInput extends Input {
+  const OpenInput(this.url);
+
+  final String url;
+}
+
 /// Decodes and encodes protocol messages.
 abstract final class NativeProtocol {
   static Frame decodeFrame(Uint8List bytes) {
@@ -967,6 +974,9 @@ class _Writer {
       case SubmitInput(:final id):
         u8(13);
         varint(id);
+      case OpenInput(:final url):
+        u8(14);
+        str(url);
     }
   }
 }

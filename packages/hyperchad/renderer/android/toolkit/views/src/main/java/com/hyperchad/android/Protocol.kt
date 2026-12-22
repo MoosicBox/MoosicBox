@@ -168,6 +168,8 @@ sealed class Input {
     data object ResetRequested : Input()
     /** The keyboard's return (Go, Done) key in a text field: submits its form. */
     data class Submit(val id: Long) : Input()
+    /** Go to [url], one of the app's pages: the platform handed the app a link to it. */
+    data class Open(val url: String) : Input()
 }
 
 private class Reader(private val bytes: ByteArray) {
@@ -418,6 +420,7 @@ private class Writer {
             is Input.Lifecycle -> { u8(11); u8(if (input.resumed) 0 else 1) }
             Input.ResetRequested -> u8(12)
             is Input.Submit -> { u8(13); varint(input.id) }
+            is Input.Open -> { u8(14); str(input.url) }
         }
     }
 }
