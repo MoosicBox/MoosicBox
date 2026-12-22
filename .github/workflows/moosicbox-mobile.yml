@@ -1,13 +1,14 @@
 name: MoosicBox Mobile
 
-# The native MoosicBox app for Android (packages/app/mobile): the HyperChad app
-# shown with HyperChad's Android Views toolkit, with the MoosicBox server
-# bundled in.
+# The native MoosicBox app for Android and iOS (packages/app/mobile): the
+# HyperChad app shown with HyperChad's Android Views and iOS UIKit toolkits,
+# with the MoosicBox server bundled in.
 #
 # Every push to master that can change it builds the signed APK and publishes
 # it as the rolling `mobile-android-latest` prerelease, with a QR code that
 # installs it on a phone. Pull requests build the same APK unsigned (they get no
-# secrets).
+# secrets). Both build the iOS Simulator app; distributing the iOS app needs an
+# Apple Developer account.
 #
 # The release key lives outside the repository: MOOSICBOX_ANDROID_KEYSTORE_BASE64
 # (a base64 PKCS12 keystore with the key `moosicbox`) and
@@ -30,6 +31,7 @@ on:
             - packages/app/mobile/**
             - packages/hyperchad/renderer/android/**
             - packages/hyperchad/renderer/native/**
+            - packages/hyperchad/renderer/ios/**
             - Cargo.toml
             - Cargo.lock
             - .github/workflows/moosicbox-mobile.yml
@@ -180,3 +182,22 @@ jobs:
                       --title "MoosicBox for Android, native ($VERSION)" --notes-file notes.md \
                       --prerelease --latest=false \
                       dist/moosicbox-android.apk dist/moosicbox-android-qr.png
+
+    ios:
+        name: iOS Simulator app
+        runs-on: macos-15
+        timeout-minutes: 90
+
+        steps:
+            - uses: actions/checkout@v6
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: aarch64-apple-ios-sim
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: moosicbox-mobile-ios
+
+            - name: Build
+              run: packages/app/mobile/ios/build.sh --release
