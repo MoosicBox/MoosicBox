@@ -1,0 +1,168 @@
+# Video Pipeline - Execution Plan
+
+## Executive Summary
+
+Build a trait-based video pipeline, the containers and HLS writer, the audio
+pieces A/V muxing needs, and a ladder transcode orchestrator, with no FFmpeg.
+Order follows the first consumer (bdvd, remote streaming with less data):
+
+1. Foundations: models, runtime, containers (Phases 1-3)
+2. **DVDs end to end**: LPCM/AC-3 audio, Opus/AAC packet encoders, MPEG-2,
+   deinterlace/scale, hardware and software encoders, the ladder (Phases 4-8),
+   then bdvd switches its renditions over (Phase 9)
+3. **Blu-rays**: H.264, DTS, E-AC-3, TrueHD, VC-1 decoders (Phase 10)
+4. Hardware decode, native rewrites of quarantined crates, MoosicBox's own
+   segmented audio on the new writers (Phase 11)
+
+**Current Status:** 🔴 **Not started** - spec written (2026-12-22)
+
+**Completion Estimate:** 0% complete
+
+## Status Legend
+
+- 🔴 **Critical** - Blocks core functionality
+- 🟡 **Important** - Affects user experience or API design
+- 🟢 **Minor** - Nice-to-have or polish items
+- ✅ **Complete** - Fully implemented and validated
+- 🟡 **In Progress** - Currently being worked on
+- ❌ **Blocked** - Waiting on dependencies or design decisions
+
+## Design Decisions (RESOLVED)
+
+See `architecture.md` V1-V11. Resolved with the user (2026-12-22):
+
+- Quality is adaptive (HLS ladder) with a manual choice in the player
+- Codecs: Opus audio (stereo and optional 5.1), HEVC and AV1 video beside
+  H.264, which stays the universal fallback
+- No FFmpeg: own code, hardware APIs driven directly, or pure-Rust crates
+  quarantined in adapter crates; everything behind traits so any backend
+  (FFmpeg included, in principle) fits
+- Native only from the start; remote streaming is the first milestone
+- bdvd depends on these crates through a git dependency on MoosicBox
+  `master` (local `[patch]` paths during development)
+
+## Phase 0: Fixtures, References, Baseline 🔴 **NOT STARTED**
+
+- [ ] Fixture script `packages/video_pipeline/test_fixtures/generate.sh`
+      (external tools allowed here only): MPEG-2 480i NTSC with telecine and
+      true-interlaced clips, 576i PAL, H.264 720p/1080p (CAVLC and CABAC,
+      B-frames), Matroska wrappers like bdvd's archives (MPEG-2 + AC-3 2.0/5.1,
+      H.264 + AC-3/DTS/TrueHD/LPCM), bitmap subtitle tracks; reference decoded
+      frames (raw YUV + per-frame checksums) and PCM
+- [ ] Tests skip cleanly when fixtures are absent
+- [ ] Baseline: bdvd's current libav transcode speed for one DVD and one
+      Blu-ray title per rung, recorded here as the targets' reference
+
+## Phase 1: `moosicbox_video_pipeline_models` 🔴 **NOT STARTED**
+
+- [ ] Package: clippy header, `fail-on-warnings`, `serde` feature, no I/O,
+      workspace member and dependency entry
+- [ ] `Rational`, `Timestamp` (exact rescale, ordering across bases)
+- [ ] `PixelFormat`, `ColorInfo`, `FrameSpec`, `FieldInfo` (progressive,
+      top/bottom first, repeat-field flags)
+- [ ] `VideoCodec`, `VideoStreamSpec`, `CodecConfig`, `EncoderSettings`
+      (rate control CQ/VBR/CBR, max rate, buffer, GOP/keyframe policy,
+      profile/level), `Capabilities`
+- [ ] `media-models` feature: conversions to `moosicbox_media_models::VideoCodec`
+- [ ] Tests: rescale exactness and overflow, serde round trips
+
+## Phase 2: `moosicbox_video_pipeline` Runtime 🔴 **NOT STARTED**
+
+- [ ] `VideoFrame`, `FramePool` (planar, aligned strides, reuse), `DeviceFrame`
+- [ ] `EncodedVideoPacket` (data, pts, dts, duration, keyframe, epoch)
+- [ ] Items, events, errors; `Source`/`Processor`/`Sink`; `Chain`/`Segment`
+      (inline and `switchy_thread`), bounded queues, `Tee` with dynamic outputs
+- [ ] Negotiation: `Requires(FrameConstraint)` auto-inserts format conversion
+      and scaling (Phase 6 nodes registered later)
+- [ ] `VideoDecoder`/`VideoEncoder` traits, factories, `CodecRegistry` with
+      preference order and "why not" reasons per rejected backend
+- [ ] Tests: synthetic source → processors → capture sink; seek epochs;
+      tee backpressure; registry selection and fallback
+
+## Phase 3: Containers 🔴 **NOT STARTED**
+
+- [ ] `moosicbox_matroska`: EBML reader (vint, sizes, unknown-size clusters),
+      Segment/Info/Tracks/Cues/Clusters, SimpleBlock/BlockGroup, Xiph/EBML/fixed
+      lacing, codec private per track, seek by Cues; pipeline source per track;
+      fuzz target
+- [ ] `moosicbox_mp4`: fMP4 writer — `ftyp`/`moov` (`mvhd`, `trak`, `mvex`/`trex`),
+      sample entries `avc1`/`hvc1`/`av01`/`mp4a`(`esds`)/`Opus`(`dOps`),
+      `moof`(`mfhd`, `tfhd`, absolute `tfdt`, `trun` with sizes/durations/flags/
+      composition offsets) + `mdat`; a reader for tests
+- [ ] `moosicbox_hls`: master and VOD media playlists; RFC 6381 codec strings
+      (`avc1.PPCCLL`, `hvc1.…`, `av01.P.LLT.DD`, `mp4a.40.2`, `opus`)
+- [ ] Tests: MKV fixtures demuxed to the reference packet list; fMP4 box-level
+      checks and mux→read round trip; playlist golden files
+
+## Phase 4: Audio for A/V 🔴 **NOT STARTED**
+
+- [ ] `ChannelLayout` channel-mask form; correct matrices for 5.0, 3.x, 6.1,
+      7.1→5.1 (audio pipeline `channel_map`)
+- [ ] `OpusPacketEncoder` (stereo, and 5.1 multistream with a surround bitrate
+      split) emitting packets + `OpusHead` config; pre-skip exact
+- [ ] `AacPacketEncoder` (fdk-aac `Transport::Raw`, quarantined) emitting access
+      units + AudioSpecificConfig
+- [ ] `moosicbox_audio_codec_lpcm` (DVD and Blu-ray LPCM layouts)
+- [ ] AC-3 decoder node (`moosicbox_audio_codec_ac3`): own implementation or
+      quarantined adapter, compared with reference PCM
+- [ ] Tests: packet timing, config bytes, decode vs reference, down-mix levels
+
+## Phase 5: MPEG-2 Video Decoder 🔴 **NOT STARTED**
+
+- [ ] `moosicbox_video_codec_mpeg2` (own): sequence/GOP/picture headers and
+      extensions, slices, VLC tables, inverse quantisation, IDCT (IEEE 1180
+      accurate), motion compensation (frame/field, dual-prime), field pictures,
+      repeat-first-field and top-field-first flags carried to frames
+- [ ] Bit-exact (or within IEEE 1180 tolerance) against reference frames
+- [ ] Multi-threaded slice decoding; performance target recorded
+
+## Phase 6: Filters 🔴 **NOT STARTED**
+
+- [ ] Pixel-format conversion (420/422/444, NV12, 8↔10 bit, range)
+- [ ] Scale (bicubic, lanczos), square-pixel output from SAR, never upscale
+- [ ] Deinterlace (bwdif-style motion adaptive) and IVTC (field matching +
+      decimation, 29.97 → 23.976), auto-detection like bdvd's `idet` pass
+- [ ] Bitmap subtitle overlay (DVD/PGS bitmaps, forced-only option)
+- [ ] Tests against reference outputs (PSNR floors), timing of IVTC output
+
+## Phase 7: Encoders 🔴 **NOT STARTED**
+
+- [ ] `moosicbox_video_encoder_nvenc` (dlopen): H.264, HEVC, AV1; forced IDR at
+      boundaries, closed GOP, no scene-cut keyframes, rate control mapping
+- [ ] `moosicbox_video_encoder_vaapi` (dlopen): H.264, HEVC (AV1 where the
+      driver offers it); surface upload from CPU frames
+- [ ] Software fallbacks, quarantined: H.264 (pure-Rust crate) and AV1 (`rav1e`)
+- [ ] Codec config (avcC/hvcC/av1C) for the init segment and codec strings
+- [ ] Tests: round trip through our decoders (PSNR floor), keyframes exactly at
+      requested frames, skip without hardware
+
+## Phase 8: `moosicbox_transcode` Orchestrator 🔴 **NOT STARTED**
+
+- [ ] `LadderPlan` (rungs: codec, height, bitrates; audio renditions: track,
+      codec, layout, bitrate; segment length), `SegmentSink`, progress, cancel
+- [ ] Decode once, tee to rungs; add/drop rungs at boundaries
+- [ ] Start at any segment (seek, preroll, drop); deterministic boundaries
+- [ ] Tests: resumed and fresh runs byte-identical on overlap; all rungs share
+      boundaries; audio renditions align
+
+## Phase 9: bdvd Switch-Over 🔴 **NOT STARTED**
+
+Tracked in bdvd's `docs/PLAN.md`; listed here for the APIs it needs.
+
+- [ ] bdvd renditions produced by `moosicbox_transcode` (ladder + audio groups,
+      master playlist), its libav transcode path removed
+- [ ] Player level selection (automatic + manual), audio rendition choice
+
+## Phase 10: Blu-ray Codecs 🔴 **NOT STARTED**
+
+- [ ] H.264 decoder (quarantined adapter first, measured against references)
+- [ ] DTS core decoder (then XLL/DTS-HD MA), E-AC-3, TrueHD/MLP
+- [ ] VC-1 decoder
+- [ ] PGS bitmap subtitles
+
+## Phase 11: Hardware Decode, Rewrites, MoosicBox Reuse 🔴 **NOT STARTED**
+
+- [ ] NVDEC / VA-API decode with device frames into hardware encoders
+- [ ] Replace quarantined crates with own implementations where they fall short
+- [ ] MoosicBox's segmented audio (`files/src/segmented`) on `moosicbox_mp4` and
+      `moosicbox_hls`
