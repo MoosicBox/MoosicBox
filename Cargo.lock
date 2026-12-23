@@ -8572,6 +8572,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperchad_notifications"
+version = "0.1.0"
+dependencies = [
+ "hyperchad_platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hyperchad_notifications_fcm"
+version = "0.1.0"
+dependencies = [
+ "hyperchad_notifications",
+]
+
+[[package]]
 name = "hyperchad_platform"
 version = "0.1.0"
 dependencies = [
@@ -8580,6 +8596,22 @@ dependencies = [
  "ndk-context",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "hyperchad_push"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "log 0.4.34",
+ "ring",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_http",
+ "switchy_time",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

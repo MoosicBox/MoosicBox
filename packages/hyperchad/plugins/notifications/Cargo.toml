@@ -1,0 +1,43 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui"]
+description = "HyperChad platform plugin: notifications, shown on the phone or pushed to it"
+edition     = { workspace = true }
+keywords    = ["android", "ios", "notifications", "plugin", "push"]
+license     = { workspace = true }
+name        = "hyperchad_notifications"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+# The platform halves `hyperchad-app` puts in the apps it builds.
+[package.metadata.hyperchad.plugin]
+name = "notifications"
+
+[package.metadata.hyperchad.plugin.android]
+classes = ["com.hyperchad.notifications.NotificationsPlugin"]
+source  = "android"
+
+[package.metadata.hyperchad.plugin.ios]
+background-modes = ["remote-notification"]
+classes          = ["NotificationsPlugin"]
+frameworks       = ["UserNotifications"]
+source           = "ios"
+
+[dependencies]
+hyperchad_platform = { workspace = true }
+serde              = { workspace = true, features = ["derive", "std"] }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = ["hyperchad_platform/fail-on-warnings"]

@@ -1,0 +1,35 @@
+[package]
+authors     = { workspace = true }
+categories  = ["gui"]
+description = "HyperChad platform plugin: Firebase Cloud Messaging as a push provider for hyperchad_notifications"
+edition     = { workspace = true }
+keywords    = ["android", "fcm", "firebase", "notifications", "push"]
+license     = { workspace = true }
+name        = "hyperchad_notifications_fcm"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+# The platform half `hyperchad-app` puts in the apps it builds.
+[package.metadata.hyperchad.plugin]
+name = "notifications_fcm"
+
+[package.metadata.hyperchad.plugin.android]
+classes      = ["com.hyperchad.notifications.fcm.FcmPlugin"]
+dependencies = ["com.google.firebase:firebase-messaging:25.0.1"]
+plugins      = ["notifications"]
+source       = "android"
+
+[dependencies]
+hyperchad_notifications = { workspace = true }
+
+[features]
+default = []
+
+fail-on-warnings = ["hyperchad_notifications/fail-on-warnings"]

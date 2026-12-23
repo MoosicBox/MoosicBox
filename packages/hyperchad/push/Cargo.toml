@@ -1,0 +1,55 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "web-programming"]
+description = "HyperChad push: send notifications to the phones of a HyperChad app's users, through any push backend"
+edition     = { workspace = true }
+keywords    = ["apns", "fcm", "notifications", "push"]
+license     = { workspace = true }
+name        = "hyperchad_push"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.1.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "hyperchad"
+
+[dependencies]
+async-trait = { workspace = true }
+log         = { workspace = true }
+serde       = { workspace = true, features = ["derive", "std"] }
+thiserror   = { workspace = true }
+
+# fcm
+base64       = { workspace = true, optional = true, features = ["std"] }
+ring         = { workspace = true, optional = true }
+serde_json   = { workspace = true, optional = true, features = ["std"] }
+switchy_http = { workspace = true, optional = true, features = ["json"] }
+switchy_time = { workspace = true, optional = true, features = ["std"] }
+
+[dev-dependencies]
+switchy_async = { workspace = true, features = ["macros", "tokio"] }
+
+[features]
+default = ["fcm", "reqwest"]
+
+fail-on-warnings = [
+    "switchy_http?/fail-on-warnings",
+    "switchy_time?/fail-on-warnings",
+]
+
+# Firebase Cloud Messaging (`fcm::Fcm`).
+fcm = [
+    "dep:base64",
+    "dep:ring",
+    "dep:serde_json",
+    "dep:switchy_http",
+    "dep:switchy_time",
+]
+
+# The HTTP client sends go through (`switchy_http`'s): reqwest, or the
+# simulator's for deterministic tests.
+reqwest   = ["switchy_http?/reqwest"]
+simulator = ["switchy_http?/simulator"]
