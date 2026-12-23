@@ -559,8 +559,12 @@
               export MOOSICBOX_EMULATOR_ABI="${androidEmulatorAbi}"
               export NDK_HOME="$ANDROID_NDK_ROOT"
               # The aapt2 the Android Gradle plugin downloads from Maven is a generic
-              # Linux binary that NixOS can't run, so point it at the SDK's own.
-              export GRADLE_OPTS="-Dorg.gradle.project.android.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2 ''${GRADLE_OPTS:-}"
+              # Linux binary that NixOS can't run, so point it at the SDK's own
+              # there. Elsewhere Maven's runs, and the SDK's older one can't
+              # serve the plugin's resource daemon (dependencies' resources).
+              ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+                export GRADLE_OPTS="-Dorg.gradle.project.android.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2 ''${GRADLE_OPTS:-}"
+              ''}
               export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/${androidSdkArgs.cmdLineToolsVersion}/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/tools:$ANDROID_HOME/tools/bin:$PATH"
               # The prebuilt @tauri-apps/cli addon links against liblzma.
               export LD_LIBRARY_PATH="${
