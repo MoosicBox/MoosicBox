@@ -31,7 +31,10 @@ single DEFLATE implementation for MoosicBox, bmux and trowser; it is a superset 
 
 `compress(format, level, data)` in one call, or `Deflater::new(format, level)` fed
 with `write` and ended with `finish`, both appending to a caller's buffer.
-`Deflater::with_expected_size` sizes the hash tables for small inputs.
+`Deflater::with_expected_size` sizes the hash tables for small inputs, and lets
+`RunLength` hold input of up to 256 KiB until `finish` to code it with its own
+symbols' Huffman code; larger or unannounced input is written as it comes, each block
+with the code of the one before it.
 `stored_size(format, len)` is the size of `len` bytes in stored blocks; `compress`
 never returns more.
 

@@ -352,7 +352,7 @@ impl Deflater {
             started: false,
             engine: match level {
                 Level::Store => Engine::Store(StoreCoder::default()),
-                Level::RunLength => Engine::Runs(Box::new(RunCoder::new(size > RUN_BLOCK))),
+                Level::RunLength => Engine::Runs(Box::new(RunCoder::new(size))),
                 Level::Fast | Level::Balanced | Level::Best => {
                     Engine::Search(Box::new(Lz77::new(level, size)))
                 }
@@ -606,6 +606,8 @@ const RUN_LENGTH_CODE: [u8; LITLEN_SYMBOLS] = [
 
 /// [`RUN_LENGTH_CODE`]'s codes, merged with their lengths.
 const RUN_LENGTH_CODES: [u32; LITLEN_SYMBOLS] = merged_codes(&RUN_LENGTH_CODE);
+/// The size of the header announcing [`RUN_LENGTH_CODE`] and the distance code.
+const RUN_LENGTH_HEADER_BITS: u64 = 435;
 /// The run-length coder's distance code: symbols 0 and 1, one bit each; 0 is distance 1.
 const DISTANCE_ONE: u32 = merged_codes(&[1, 1])[0];
 
@@ -637,23 +639,30 @@ pub fn run_length_model() -> [u32; LITLEN_SYMBOLS] {
 }
 
 /// Bytes of input per run-length block: each block's code is the Huffman code of the
-/// previous block's symbols, so the stream adapts in one pass.
+/// previous block's symbols, so the stream adapts in one pass. Input announced as no more
+/// than this is held instead and coded with its own symbols' code.
 const RUN_BLOCK: usize = 1 << 18;
 /// The longest run-length code, so that four literals fit the bit buffer at once.
 const RUN_LITERAL_BITS: u8 = 12;
 
-/// Run-length coding in one pass: literals, and runs of zero bytes (filtered image rows'
+/// Run-length coding: literals, and runs of zero bytes (filtered image rows'
 /// commonest value) as matches one back. Each block is coded with the Huffman code of the
-/// symbols of the block before it; the first with [`RUN_LENGTH_CODE`].
+/// symbols of the block before it; the first with [`RUN_LENGTH_CODE`]. Input that fits one
+/// block has none before it to learn from, so it is held until the end, its symbols are
+/// counted, and it is written with whichever code makes it smallest, header included.
 #[derive(Debug, Clone)]
 struct RunCoder {
     /// The current block's codes: bits in the low half, length in the high half.
     litlen: [u32; LITLEN_SYMBOLS],
     distance_one: u32,
-    /// Whether to count symbols for later blocks' codes (not for input of one block).
-    adaptive: bool,
-    /// Symbols of the current block, for the next block's code.
+    /// Input not yet coded, while all of it may fit one block.
+    held: Option<Vec<u8>>,
+    /// Symbols of the current block: for the next block's code, or for held input's own.
+    /// The literals [`Self::count_word`] counts are in `lanes` until [`Self::count_lanes`].
     freq: [u32; LITLEN_SYMBOLS],
+    /// Literals counted by their position in a word. Neighbouring pixels often filter to the
+    /// same bytes, and one table would make each count wait for the store of the last.
+    lanes: [[u32; 256]; 8],
     /// Input bytes in the current block.
     block_bytes: usize,
     /// Zero bytes seen but not yet emitted.
@@ -661,7 +670,7 @@ struct RunCoder {
     acc: u64,
     count: u32,
     /// Output staged for whole-word stores, `staged` bytes of it so far.
-    stage: Box<[u8; STAGE + 8]>,
+    stage: Box<[u8; STAGE + 16]>,
     staged: usize,
 }
 
@@ -669,53 +678,98 @@ struct RunCoder {
 const STAGE: usize = 4096;
 
 impl RunCoder {
-    fn new(adaptive: bool) -> Self {
-        let mut coder = Self {
-            adaptive,
-            litlen: [0; LITLEN_SYMBOLS],
-            distance_one: 0,
+    /// A coder for about `size` bytes of input.
+    fn new(size: usize) -> Self {
+        Self {
+            litlen: RUN_LENGTH_CODES,
+            distance_one: DISTANCE_ONE,
+            held: (size <= RUN_BLOCK).then(|| Vec::with_capacity(size)),
             freq: [0; LITLEN_SYMBOLS],
+            lanes: [[0; 256]; 8],
             block_bytes: 0,
             run: 0,
             acc: 0,
             count: 0,
-            stage: Box::new([0; STAGE + 8]),
+            stage: Box::new([0; STAGE + 16]),
             staged: 0,
-        };
-        coder.litlen = RUN_LENGTH_CODES;
-        coder.distance_one = DISTANCE_ONE;
-        coder
+        }
     }
 
-    fn use_code(&mut self, lengths: &[u8; LITLEN_SYMBOLS]) {
-        let codes = Codes::new(lengths, &[1, 1]);
+    fn use_code(&mut self, litlen_lengths: &[u8], dist_lengths: &[u8]) {
+        let codes = Codes::new(litlen_lengths, dist_lengths);
         self.litlen.copy_from_slice(&codes.litlen[..LITLEN_SYMBOLS]);
         self.distance_one = codes.dist[0];
     }
 
-    /// Open a block (not final) announcing `lengths`.
-    fn open_block(&mut self, lengths: &[u8; LITLEN_SYMBOLS], out: &mut Vec<u8>) {
+    /// Open a dynamic block (the last if `last_bit` is one) announcing `header`.
+    fn open_block(&mut self, last_bit: u32, header: &DynamicHeader, out: &mut Vec<u8>) {
         self.spill(out);
         let mut bits = BitWriter {
             bits: self.acc,
             count: self.count,
         };
-        bits.put(2 << 1, 3, out);
-        DynamicHeader::new(lengths, &[1, 1]).write(&mut bits, out);
+        bits.put(last_bit | 2 << 1, 3, out);
+        header.write(&mut bits, out);
         self.acc = bits.bits;
         self.count = bits.count;
         self.flush(out);
     }
 
     fn start(&mut self, out: &mut Vec<u8>) {
-        self.open_block(&RUN_LENGTH_CODE, out);
+        if self.held.is_none() {
+            self.open_block(0, &DynamicHeader::new(&RUN_LENGTH_CODE, &[1, 1]), out);
+        }
+    }
+
+    /// Code all the input there is as one block, the last, in the smallest of its own
+    /// symbols' code, the built-in one and the format's fixed one.
+    fn write_held(&mut self, held: &[u8], out: &mut Vec<u8>) {
+        self.encode::<true, false>(held, out);
+        self.end_run::<true, false>(out);
+        self.count_lanes();
+        self.freq[END_OF_BLOCK] = 1;
+        let matches: u64 = self.freq[END_OF_BLOCK + 1..]
+            .iter()
+            .map(|&f| u64::from(f))
+            .sum();
+        // Matches' extra bits cost the same in every code.
+        let cost = |lengths: &[u8], distance_bits: u64| -> u64 {
+            let symbols: u64 = self
+                .freq
+                .iter()
+                .zip(lengths)
+                .map(|(&f, &length)| u64::from(f) * u64::from(length))
+                .sum();
+            symbols + matches * distance_bits
+        };
+        let mut lengths = [0; LITLEN_SYMBOLS];
+        huffman_lengths(&self.freq, RUN_LITERAL_BITS, &mut lengths);
+        let fitted_header = DynamicHeader::new(&lengths, &[1, 1]);
+        let fitted = fitted_header.bits() + cost(&lengths, 1);
+        let built_in = RUN_LENGTH_HEADER_BITS + cost(&RUN_LENGTH_CODE, 1);
+        let fixed = cost(&FIXED_LITLEN_LENGTHS, u64::from(FIXED_DIST_LENGTHS[0]));
+        if fixed <= fitted.min(built_in) {
+            self.put_bits(1 | 1 << 1, 3);
+            self.use_code(&FIXED_LITLEN_LENGTHS, &FIXED_DIST_LENGTHS);
+        } else if fitted <= built_in {
+            self.open_block(1, &fitted_header, out);
+            self.use_code(&lengths, &[1, 1]);
+        } else {
+            self.open_block(1, &DynamicHeader::new(&RUN_LENGTH_CODE, &[1, 1]), out);
+        }
+        out.reserve((fitted.min(built_in).min(fixed) / 8) as usize + 32);
+        self.encode::<false, true>(held, out);
+        self.end_run::<false, true>(out);
+        self.put(self.litlen[END_OF_BLOCK]);
+        self.flush(out);
     }
 
     /// End the block and open the next with the code of its symbols.
     fn next_block(&mut self, out: &mut Vec<u8>) {
-        self.end_run(out);
+        self.end_run::<true, true>(out);
         self.put(self.litlen[END_OF_BLOCK]);
         self.flush(out);
+        self.count_lanes();
         self.freq[END_OF_BLOCK] = 1;
         // Every symbol keeps a code: the next block may use any of them.
         for f in &mut self.freq {
@@ -723,8 +777,8 @@ impl RunCoder {
         }
         let mut lengths = [0; LITLEN_SYMBOLS];
         huffman_lengths(&self.freq, RUN_LITERAL_BITS, &mut lengths);
-        self.open_block(&lengths, out);
-        self.use_code(&lengths);
+        self.open_block(0, &DynamicHeader::new(&lengths, &[1, 1]), out);
+        self.use_code(&lengths, &[1, 1]);
         self.freq = [0; LITLEN_SYMBOLS];
         self.block_bytes = 0;
     }
@@ -741,14 +795,21 @@ impl RunCoder {
         self.count += n;
     }
 
-    /// Stage the whole bytes of the bit buffer (it holds at most 63 bits).
+    /// Stage the whole bytes of the bit buffer (it holds at most 63 bits), without checking
+    /// that there is room for more.
+    #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
+    #[inline(always)]
+    fn store(&mut self) {
+        self.stage[self.staged..self.staged + 8].copy_from_slice(&self.acc.to_le_bytes());
+        self.staged += (self.count / 8) as usize;
+        self.acc >>= self.count & !7;
+        self.count &= 7;
+    }
+
+    /// Stage the whole bytes of the bit buffer, leaving room for two more stores.
     #[inline]
     fn flush(&mut self, out: &mut Vec<u8>) {
-        let whole = self.count / 8;
-        self.stage[self.staged..self.staged + 8].copy_from_slice(&self.acc.to_le_bytes());
-        self.staged += whole as usize;
-        self.acc = self.acc.checked_shr(whole * 8).unwrap_or(0);
-        self.count -= whole * 8;
+        self.store();
         if self.staged >= STAGE {
             self.spill(out);
         }
@@ -760,105 +821,241 @@ impl RunCoder {
         self.staged = 0;
     }
 
-    /// Up to four literals (codes of at most `RUN_LITERAL_BITS`, so at most 48 bits; the
-    /// buffer holds at most 7 between flushes).
+    /// Count the low `8 - drop` bytes of `word` as literals. The `drop` bytes left out must be
+    /// zero.
     #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
     #[inline(always)]
-    fn literals(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
-        debug_assert!(bytes.len() <= 4);
-        for &byte in bytes {
-            if self.adaptive {
-                self.freq[usize::from(byte)] += 1;
-            }
-            self.put(self.litlen[usize::from(byte)]);
+    fn count_word(&mut self, word: u64, drop: usize) {
+        let [a, b, c, d, e, f, g, h] = word.to_le_bytes();
+        let lanes = &mut self.lanes;
+        lanes[0][usize::from(a)] += 1;
+        lanes[1][usize::from(b)] += 1;
+        lanes[2][usize::from(c)] += 1;
+        lanes[3][usize::from(d)] += 1;
+        lanes[4][usize::from(e)] += 1;
+        lanes[5][usize::from(f)] += 1;
+        lanes[6][usize::from(g)] += 1;
+        lanes[7][usize::from(h)] += 1;
+        // The lanes hold at least as many zeros, not yet added.
+        self.freq[0] = self.freq[0].wrapping_sub(drop as u32);
+    }
+
+    /// Move the literals counted so far from `lanes` to `freq`.
+    fn count_lanes(&mut self) {
+        let [a, b, c, d, e, f, g, h] = &self.lanes;
+        for i in 0..256 {
+            let count = a[i] + b[i] + c[i] + d[i] + e[i] + f[i] + g[i] + h[i];
+            self.freq[i] = self.freq[i].wrapping_add(count);
         }
+        self.lanes = [[0; 256]; 8];
+    }
+
+    /// Write the low `8 - drop` bytes of `word` as literals. The `drop` bytes left out must be
+    /// zero.
+    ///
+    /// In two halves: four codes of at most `RUN_LITERAL_BITS` are at most 48 bits, and the
+    /// buffer holds at most 7 between stores.
+    #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
+    #[inline(always)]
+    fn write_word(&mut self, word: u64, drop: usize, out: &mut Vec<u8>) {
+        let codes = &self.litlen;
+        let [a, b, c, d, e, f, g, h] = word.to_le_bytes();
+        let (a, b) = (codes[usize::from(a)], codes[usize::from(b)]);
+        let (c, d) = (codes[usize::from(c)], codes[usize::from(d)]);
+        let ab = u64::from(a & 0xffff) | u64::from(b & 0xffff) << (a >> 16);
+        let cd = u64::from(c & 0xffff) | u64::from(d & 0xffff) << (c >> 16);
+        let first = ab | cd << ((a >> 16) + (b >> 16));
+        // The codes of the bytes left out end each half: cut them off.
+        let zero = codes[0] >> 16;
+        let first_bits =
+            ((a >> 16) + (b >> 16) + (c >> 16) + (d >> 16)) - drop.saturating_sub(4) as u32 * zero;
+
+        self.acc |= (first & ((1 << first_bits) - 1)) << self.count;
+        self.count += first_bits;
+        if drop >= 4 {
+            self.flush(out);
+            return;
+        }
+        self.store();
+        let codes = &self.litlen;
+        let (e, f) = (codes[usize::from(e)], codes[usize::from(f)]);
+        let (g, h) = (codes[usize::from(g)], codes[usize::from(h)]);
+        let ef = u64::from(e & 0xffff) | u64::from(f & 0xffff) << (e >> 16);
+        let gh = u64::from(g & 0xffff) | u64::from(h & 0xffff) << (g >> 16);
+        let second = ef | gh << ((e >> 16) + (f >> 16));
+        let second_bits = ((e >> 16) + (f >> 16) + (g >> 16) + (h >> 16)) - drop as u32 * zero;
+        self.acc |= (second & ((1 << second_bits) - 1)) << self.count;
+        self.count += second_bits;
         self.flush(out);
+    }
+
+    /// Up to four zeros as literals.
+    #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
+    #[inline(always)]
+    fn zeros<const COUNT: bool, const EMIT: bool>(&mut self, zeros: usize, out: &mut Vec<u8>) {
+        if COUNT {
+            self.freq[0] = self.freq[0].wrapping_add(zeros as u32);
+        }
+        if EMIT {
+            self.write_word(0, 8 - zeros, out);
+        }
     }
 
     /// Emit the pending zeros: runs as matches one back after a literal zero, or literals.
     #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
     #[inline(always)]
-    fn end_run(&mut self, out: &mut Vec<u8>) {
+    fn end_run<const COUNT: bool, const EMIT: bool>(&mut self, out: &mut Vec<u8>) {
         if self.run < 1 + MIN_RUN {
             let zeros = std::mem::take(&mut self.run);
-            self.literals(&[0; MIN_RUN][..zeros], out);
+            self.zeros::<COUNT, EMIT>(zeros, out);
             return;
         }
-        self.literals(&[0], out);
+        self.zeros::<COUNT, EMIT>(1, out);
         self.run -= 1;
         while self.run >= MIN_RUN {
             let length = self.run.min(MAX_MATCH);
+            self.run -= length;
             let l = usize::from(LENGTH_SYMBOL[length - MIN_MATCH]);
+            if COUNT {
+                self.freq[257 + l] += 1;
+            }
+            if !EMIT {
+                continue;
+            }
             let code = self.litlen[257 + l];
             let n = code >> 16;
             let extra = (length - usize::from(crate::tables::LENGTH_BASE[l])) as u32;
-            self.freq[257 + l] += 1;
             self.put_bits(
                 u64::from(code & 0xffff | extra << n),
                 n + u32::from(LENGTH_EXTRA[l]),
             );
             self.put(self.distance_one);
             self.flush(out);
-            self.run -= length;
         }
         let rest = std::mem::take(&mut self.run);
-        self.literals(&[0; MIN_RUN][..rest], out);
+        self.zeros::<COUNT, EMIT>(rest, out);
     }
 
     fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
-        let (words, rest) = data.as_chunks::<8>();
-        for chunk in words {
-            if self.block_bytes >= RUN_BLOCK && self.adaptive {
-                self.next_block(out);
+        if let Some(held) = &mut self.held {
+            if data.len() <= RUN_BLOCK - held.len() {
+                held.extend_from_slice(data);
+                return;
             }
-            self.block_bytes += 8;
-            let word = u64::from_le_bytes(*chunk);
-            if word == 0 {
-                self.run += 8;
-                continue;
-            }
-            // Zero bytes before the first nonzero one continue the run; those after the last
-            // nonzero one start the next.
-            let leading = (word.trailing_zeros() / 8) as usize;
-            let trailing = (word.leading_zeros() / 8) as usize;
-            let body = &chunk[leading..8 - trailing];
-            if self.run + leading > MIN_RUN {
-                self.run += leading;
-                self.end_run(out);
-                for group in body.chunks(4) {
-                    self.literals(group, out);
-                }
-            } else {
-                // Too few zeros for a run: they are literals ahead of the body.
-                let zeros = self.run + leading;
-                let mut bytes = [0_u8; 2 * MIN_RUN + 8];
-                bytes[zeros..zeros + body.len()].copy_from_slice(body);
-                for group in bytes[..zeros + body.len()].chunks(4) {
-                    self.literals(group, out);
-                }
-            }
-            self.run = trailing;
+            // More than was announced: code it as it comes after all.
+            let held = self.held.take().unwrap_or_default();
+            self.start(out);
+            self.write_blocks(&held, out);
         }
-        for &byte in rest {
-            self.block_bytes += 1;
-            if byte == 0 {
-                self.run += 1;
-            } else {
-                self.end_run(out);
-                self.literals(&[byte], out);
-            }
-        }
+        self.write_blocks(data, out);
         self.spill(out);
     }
 
+    /// Code `data` as it comes, each block with the code of the one before it.
+    fn write_blocks(&mut self, mut data: &[u8], out: &mut Vec<u8>) {
+        loop {
+            // Whole words fill a block; one more word starts the next.
+            let room = RUN_BLOCK
+                .saturating_sub(self.block_bytes)
+                .next_multiple_of(8);
+            if data.len() < room + 8 {
+                self.encode::<true, true>(data, out);
+                self.block_bytes += data.len();
+                return;
+            }
+            let (block, rest) = data.split_at(room);
+            self.encode::<true, true>(block, out);
+            self.next_block(out);
+            data = rest;
+        }
+    }
+
+    /// Take `data` apart into literals and runs, which are counted (for a code), written in
+    /// the current code, or both.
+    fn encode<const COUNT: bool, const EMIT: bool>(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        let (words, rest) = data.as_chunks::<8>();
+        if let Some((first, later)) = words.split_first() {
+            let mut word = u64::from_le_bytes(*first);
+            for next in later {
+                let next = u64::from_le_bytes(*next);
+                self.word::<COUNT, EMIT>(word, next, out);
+                word = next;
+            }
+            // What follows is not known here: zeros at the end stay pending.
+            self.word::<COUNT, EMIT>(word, 0, out);
+        }
+        for &byte in rest {
+            if byte == 0 {
+                self.run += 1;
+            } else {
+                self.end_run::<COUNT, EMIT>(out);
+                self.literals::<COUNT, EMIT>(u64::from(byte), 7, out);
+            }
+        }
+    }
+
+    /// Take one word apart, knowing the `next`.
+    #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
+    #[inline(always)]
+    fn word<const COUNT: bool, const EMIT: bool>(
+        &mut self,
+        word: u64,
+        next: u64,
+        out: &mut Vec<u8>,
+    ) {
+        if word == 0 {
+            self.run += 8;
+            return;
+        }
+        // Zero bytes before the first nonzero one continue the run. Those after the last
+        // nonzero one start the next, unless the next word shows them too few for one.
+        let leading = (word.trailing_zeros() / 8) as usize;
+        let trailing = (word.leading_zeros() / 8) as usize;
+        let run_ahead = trailing + (next.trailing_zeros() / 8) as usize > MIN_RUN;
+        let pending = trailing * usize::from(run_ahead);
+        if self.run + leading > MIN_RUN {
+            self.run += leading;
+            self.end_run::<COUNT, EMIT>(out);
+            self.literals::<COUNT, EMIT>(word >> (8 * leading), leading + pending, out);
+        } else {
+            // Too few zeros for a run: they are literals ahead of the rest.
+            if self.run > 0 {
+                self.zeros::<COUNT, EMIT>(self.run, out);
+            }
+            self.literals::<COUNT, EMIT>(word, pending, out);
+        }
+        self.run = pending;
+    }
+
+    /// The low `8 - drop` bytes of `word` as literals, the rest being zero.
+    #[allow(clippy::inline_always)] // Measured: the run coder's inner loop needs it.
+    #[inline(always)]
+    fn literals<const COUNT: bool, const EMIT: bool>(
+        &mut self,
+        word: u64,
+        drop: usize,
+        out: &mut Vec<u8>,
+    ) {
+        if COUNT {
+            self.count_word(word, drop);
+        }
+        if EMIT {
+            self.write_word(word, drop, out);
+        }
+    }
+
     fn finish(&mut self, out: &mut Vec<u8>) {
-        self.end_run(out);
-        self.put(self.litlen[END_OF_BLOCK]);
-        self.flush(out);
-        // An empty final block: fixed code, end of block.
-        self.put_bits(1 | 1 << 1, 3);
-        self.put_bits(0, 7);
-        self.flush(out);
+        if let Some(held) = self.held.take() {
+            self.write_held(&held, out);
+        } else {
+            self.end_run::<true, true>(out);
+            self.put(self.litlen[END_OF_BLOCK]);
+            self.flush(out);
+            // An empty final block: fixed code, end of block.
+            self.put_bits(1 | 1 << 1, 3);
+            self.put_bits(0, 7);
+            self.flush(out);
+        }
         self.spill(out);
         if self.count > 0 {
             out.push(self.acc as u8);
@@ -1280,5 +1477,121 @@ mod tests {
         let codes = Codes::new(&RUN_LENGTH_CODE, &[1, 1]);
         assert_eq!(codes.litlen[..LITLEN_SYMBOLS], RUN_LENGTH_CODES);
         assert_eq!(codes.dist[0], DISTANCE_ONE);
+        let header = DynamicHeader::new(&RUN_LENGTH_CODE, &[1, 1]);
+        assert_eq!(header.bits(), RUN_LENGTH_HEADER_BITS);
+    }
+
+    /// Filtered rows of a 64x64 picture: a gradient along each row, one flat channel each of
+    /// the others, opaque.
+    fn small_picture() -> Vec<u8> {
+        (0..64_u32)
+            .flat_map(|_| {
+                std::iter::once(1_u8).chain((0..64_u32).flat_map(|x| {
+                    if x == 0 {
+                        [0, 64, 128, 255]
+                    } else {
+                        [1, 0, 0, 0]
+                    }
+                }))
+            })
+            .collect()
+    }
+
+    fn in_pieces(announced: usize, piece: usize, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut deflater = Deflater::with_expected_size(Format::Zlib, Level::RunLength, announced);
+        for piece in data.chunks(piece) {
+            deflater.write(piece, &mut out);
+        }
+        deflater.finish(&mut out);
+        out
+    }
+
+    /// Bytes from a fixed generator, `zeros` in 256 of them zero.
+    fn mixed(len: usize, zeros: u32) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_u32;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                if state >> 24 < zeros {
+                    0
+                } else {
+                    (state >> 8) as u8 & 0x1f
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn small_input_is_coded_with_its_own_symbols_code() {
+        // Three residuals and runs: the built-in code, made for photographs, takes 3 bits for
+        // the commonest and a dozen for the rest.
+        let picture = small_picture();
+        let mut fitted = Vec::new();
+        let mut deflater =
+            Deflater::with_expected_size(Format::Raw, Level::RunLength, picture.len());
+        deflater.write(&picture, &mut fitted);
+        deflater.finish(&mut fitted);
+        let mut streamed = Vec::new();
+        let mut deflater = Deflater::new(Format::Raw, Level::RunLength);
+        deflater.write(&picture, &mut streamed);
+        deflater.finish(&mut streamed);
+        assert!(
+            fitted.len() * 3 < streamed.len() * 2,
+            "{} bytes fitted, {} with the built-in code",
+            fitted.len(),
+            streamed.len()
+        );
+        for coded in [fitted, streamed] {
+            assert_eq!(crate::inflate(&coded, 1 << 20).unwrap(), picture);
+        }
+    }
+
+    #[test]
+    fn small_input_never_grows_past_the_built_in_or_fixed_code() {
+        for len in [0, 1, 7, 8, 9, 40, 300, 5000] {
+            for zeros in [0, 128, 250, 256] {
+                let data = mixed(len, zeros);
+                let small = in_pieces(len, usize::MAX, &data);
+                let streamed = in_pieces(usize::MAX, usize::MAX, &data);
+                assert!(small.len() <= streamed.len(), "{len} bytes, {zeros} zeros");
+                // The fixed code takes at most nine bits a byte.
+                assert!(small.len() <= 2 + 4 + (10 + 9 * len).div_ceil(8));
+                assert_eq!(crate::zlib_decompress(&small, 1 << 20).unwrap(), data);
+            }
+        }
+    }
+
+    #[test]
+    fn small_output_does_not_depend_on_how_the_input_is_split() {
+        let data = mixed(20_000, 200);
+        let whole = in_pieces(data.len(), usize::MAX, &data);
+        for piece in [1, 5, 8, 257, 4096] {
+            assert_eq!(in_pieces(data.len(), piece, &data), whole);
+        }
+    }
+
+    #[test]
+    fn input_past_what_was_announced_or_held_round_trips() {
+        for len in [
+            RUN_BLOCK - 1,
+            RUN_BLOCK,
+            RUN_BLOCK + 1,
+            RUN_BLOCK + 9,
+            2 * RUN_BLOCK + 17,
+        ] {
+            let data = mixed(len, 220);
+            for announced in [0, 100, RUN_BLOCK, usize::MAX] {
+                for piece in [1021, 100_000, usize::MAX] {
+                    let coded = in_pieces(announced, piece, &data);
+                    assert!(
+                        crate::zlib_decompress(&coded, 1 << 24).unwrap() == data,
+                        "{len} bytes announced as {announced} in pieces of {piece}"
+                    );
+                }
+            }
+        }
     }
 }
