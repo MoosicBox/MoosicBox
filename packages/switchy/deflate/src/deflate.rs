@@ -1064,26 +1064,32 @@ fn emit(tokens: &[u32], codes: &Codes, bits: &mut BitWriter, out: &mut Vec<u8>) 
     bits.put(c & 0xffff, c >> 16, out);
 }
 
-/// Huffman code lengths no longer than `limit` for `freqs`. At least two symbols get codes
+/// Huffman code lengths no longer than `limit` for `freqs` (at most `LITLEN_SYMBOLS`). At least two symbols get codes
 /// (zlib's rule: some decoders reject a one-code alphabet), so unused ones may be included.
 fn huffman_lengths(freqs: &[u32], limit: u8, lengths: &mut [u8]) {
     lengths.fill(0);
-    let mut leaves: Vec<(u32, u16)> = freqs
-        .iter()
-        .enumerate()
-        .filter(|&(_, &f)| f > 0)
-        .map(|(s, &f)| (f, s as u16))
-        .collect();
-    let unused = freqs.iter().enumerate().filter(|&(_, &f)| f == 0);
-    for (filler, _) in unused.take(2_usize.saturating_sub(leaves.len())) {
-        leaves.push((0, filler as u16));
+    let mut leaves = [(0_u32, 0_u16); LITLEN_SYMBOLS];
+    let mut n = 0;
+    for (symbol, &freq) in freqs.iter().enumerate() {
+        if freq > 0 {
+            leaves[n] = (freq, symbol as u16);
+            n += 1;
+        }
     }
+    let unused = freqs.iter().enumerate().filter(|&(_, &f)| f == 0);
+    for (filler, _) in unused.take(2_usize.saturating_sub(n)) {
+        leaves[n] = (0, filler as u16);
+        n += 1;
+    }
+    let leaves = &mut leaves[..n];
     leaves.sort_unstable();
-    let n = leaves.len();
     // Two-queue Huffman construction: leaves in frequency order, merged nodes in creation
     // order (which is also frequency order). Nodes 0..n are leaves.
-    let mut weight: Vec<u64> = leaves.iter().map(|&(f, _)| u64::from(f)).collect();
-    let mut parent = vec![0_usize; 2 * n - 1];
+    let mut weight = [0_u64; 2 * LITLEN_SYMBOLS - 1];
+    for (weight, &(freq, _)) in weight.iter_mut().zip(leaves.iter()) {
+        *weight = u64::from(freq);
+    }
+    let mut parent = [0_u16; 2 * LITLEN_SYMBOLS - 1];
     let (mut next_leaf, mut next_node) = (0, n);
     for node in n..2 * n - 1 {
         let mut pick = || {
@@ -1096,15 +1102,15 @@ fn huffman_lengths(freqs: &[u32], limit: u8, lengths: &mut [u8]) {
             }
         };
         let (a, b) = (pick(), pick());
-        weight.push(weight[a] + weight[b]);
-        parent[a] = node;
-        parent[b] = node;
+        weight[node] = weight[a] + weight[b];
+        parent[a] = node as u16;
+        parent[b] = node as u16;
     }
     // Depths, root first, clamped to the limit; then repair the Kraft sum.
-    let mut depth = vec![0_u32; 2 * n - 1];
+    let mut depth = [0_u32; 2 * LITLEN_SYMBOLS - 1];
     let mut count = [0_u32; 16];
     for node in (0..2 * n - 2).rev() {
-        depth[node] = depth[parent[node]] + 1;
+        depth[node] = depth[usize::from(parent[node])] + 1;
     }
     for &d in &depth[..n] {
         count[d.min(u32::from(limit)) as usize] += 1;
@@ -1132,8 +1138,9 @@ struct DynamicHeader {
     litlen_count: usize,
     dist_count: usize,
     code_length_count: usize,
-    /// Run-length coded code lengths: (symbol, extra bits value).
-    items: Vec<(u8, u8)>,
+    /// Run-length coded code lengths: (symbol, extra bits value), `item_count` of them.
+    items: [(u8, u8); LITLEN_SYMBOLS + DIST_SYMBOLS],
+    item_count: usize,
     lengths: [u8; CODE_LENGTH_SYMBOLS],
     codes: [u16; CODE_LENGTH_SYMBOLS],
 }
@@ -1142,41 +1149,46 @@ impl DynamicHeader {
     fn new(litlen: &[u8], dist: &[u8]) -> Self {
         let litlen_count = 257.max(litlen.iter().rposition(|&l| l > 0).map_or(0, |i| i + 1));
         let dist_count = 1.max(dist.iter().rposition(|&l| l > 0).map_or(0, |i| i + 1));
-        let all: Vec<u8> = litlen[..litlen_count]
-            .iter()
-            .chain(&dist[..dist_count])
-            .copied()
-            .collect();
-        let mut items = Vec::new();
+        let mut all = [0_u8; LITLEN_SYMBOLS + DIST_SYMBOLS];
+        all[..litlen_count].copy_from_slice(&litlen[..litlen_count]);
+        all[litlen_count..litlen_count + dist_count].copy_from_slice(&dist[..dist_count]);
+        let all = &all[..litlen_count + dist_count];
+        // No more items than lengths: an item covers at least one.
+        let mut items = [(0_u8, 0_u8); LITLEN_SYMBOLS + DIST_SYMBOLS];
+        let mut item_count = 0;
+        let mut push = |item| {
+            items[item_count] = item;
+            item_count += 1;
+        };
         let mut i = 0;
         while i < all.len() {
             let value = all[i];
             let run = all[i..].iter().take_while(|&&l| l == value).count();
             if value == 0 && run >= 3 {
                 let n = run.min(138);
-                items.push(if n >= 11 {
+                push(if n >= 11 {
                     (18, (n - 11) as u8)
                 } else {
                     (17, (n - 3) as u8)
                 });
                 i += n;
             } else if value != 0 && run >= 4 {
-                items.push((value, 0));
+                push((value, 0));
                 i += 1;
                 let mut repeats = run - 1;
                 while repeats >= 3 {
                     let n = repeats.min(6);
-                    items.push((16, (n - 3) as u8));
+                    push((16, (n - 3) as u8));
                     i += n;
                     repeats -= n;
                 }
             } else {
-                items.push((value, 0));
+                push((value, 0));
                 i += 1;
             }
         }
         let mut freq = [0_u32; CODE_LENGTH_SYMBOLS];
-        for &(symbol, _) in &items {
+        for &(symbol, _) in &items[..item_count] {
             freq[usize::from(symbol)] += 1;
         }
         let mut lengths = [0_u8; CODE_LENGTH_SYMBOLS];
@@ -1194,6 +1206,7 @@ impl DynamicHeader {
             dist_count,
             code_length_count,
             items,
+            item_count,
             lengths,
             codes,
         }
@@ -1209,9 +1222,13 @@ impl DynamicHeader {
         }
     }
 
+    fn items(&self) -> &[(u8, u8)] {
+        &self.items[..self.item_count]
+    }
+
     fn bits(&self) -> u64 {
         let items: u64 = self
-            .items
+            .items()
             .iter()
             .map(|&(s, _)| u64::from(self.lengths[usize::from(s)]) + u64::from(Self::item_extra(s)))
             .sum();
@@ -1225,7 +1242,7 @@ impl DynamicHeader {
         for &symbol in &CODE_LENGTH_ORDER[..self.code_length_count] {
             bits.put(u32::from(self.lengths[symbol]), 3, out);
         }
-        for &(symbol, extra) in &self.items {
+        for &(symbol, extra) in self.items() {
             let s = usize::from(symbol);
             bits.put(u32::from(self.codes[s]), u32::from(self.lengths[s]), out);
             bits.put(u32::from(extra), Self::item_extra(symbol), out);
