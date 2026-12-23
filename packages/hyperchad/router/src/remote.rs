@@ -58,6 +58,8 @@ pub struct RemoteOrigin {
     csrf_cookie: Mutex<Option<String>>,
     /// The app's breakpoints, as the server last sent them.
     triggers: Mutex<BTreeMap<String, hyperchad_transformer::ResponsiveTrigger>>,
+    /// Headers the app adds to every request for a page (see `set_header`).
+    headers: Mutex<BTreeMap<String, String>>,
 }
 
 impl std::fmt::Debug for RemoteOrigin {
@@ -105,6 +107,7 @@ impl RemoteOrigin {
             cookie_file: None,
             csrf_cookie: Mutex::new(None),
             triggers: Mutex::new(BTreeMap::new()),
+            headers: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -171,6 +174,38 @@ impl RemoteOrigin {
         self.cookies.lock().unwrap().extend(cookies);
     }
 
+    /// Sends `name: value` with every request for a page from now on, or with
+    /// `None` stops sending it: something the server should know of the app
+    /// that changes while it runs, such as the device's push registration.
+    /// The request's own headers win over it.
+    pub fn set_header(&self, name: &str, value: Option<&str>) {
+        let mut headers = self
+            .headers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let name = name.to_ascii_lowercase();
+        match value {
+            Some(value) => headers.insert(name, value.to_owned()),
+            None => headers.remove(&name),
+        };
+    }
+
+    /// The app's headers (`set_header`) `request` doesn't set itself.
+    fn app_headers(&self, request: &RouteRequest) -> Vec<(String, String)> {
+        self.headers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _)| {
+                !request
+                    .headers
+                    .keys()
+                    .any(|own| own.eq_ignore_ascii_case(name))
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+
     fn url(&self, request: &RouteRequest) -> String {
         let mut url = format!("{}{}", self.base, request.path);
         if !request.query.is_empty() {
@@ -220,6 +255,9 @@ impl RemoteOrigin {
         let url = self.url(&request);
         let method = request.method.to_string();
         let mut builder = self.client.request(&method, &url);
+        for (name, value) in self.app_headers(&request) {
+            builder = builder.header(&name, &value);
+        }
         for (name, value) in &request.headers {
             if !matches!(
                 name.to_ascii_lowercase().as_str(),
@@ -679,6 +717,36 @@ mod tests {
             origin.cookies().get("session").map(String::as_str),
             Some("abc123")
         );
+    }
+
+    #[test_log::test(switchy_async::test(real_time))]
+    async fn the_apps_headers_go_with_every_page_request_until_cleared() {
+        let origin = |base| {
+            let origin = RemoteOrigin::new(base).unwrap();
+            origin.set_header("X-Push-Registration", Some("fcm:abc"));
+            origin.set_header("x-gone", Some("1"));
+            origin.set_header("X-Gone", None);
+            origin
+        };
+        let (base, received) = serve_once(view_response(&View::default(), ""));
+        origin(base)
+            .request(RouteRequest::from_path("/", crate::RequestInfo::default()))
+            .await
+            .unwrap();
+        let sent = received.recv().unwrap().to_ascii_lowercase();
+        assert!(sent.contains("x-push-registration: fcm:abc"), "{sent}");
+        assert!(!sent.contains("x-gone"), "{sent}");
+
+        // The request's own header wins.
+        let (base, received) = serve_once(view_response(&View::default(), ""));
+        let mut request = RouteRequest::from_path("/", crate::RequestInfo::default());
+        request
+            .headers
+            .insert("x-push-registration".into(), "fcm:own".into());
+        origin(base).request(request).await.unwrap();
+        let sent = received.recv().unwrap().to_ascii_lowercase();
+        assert!(sent.contains("x-push-registration: fcm:own"), "{sent}");
+        assert!(!sent.contains("fcm:abc"), "{sent}");
     }
 
     #[test_log::test(switchy_async::test(real_time))]
