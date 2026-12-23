@@ -187,21 +187,9 @@ fn android_shell(
         &package_dir.join("GeneratedPlugins.kt"),
         android_registry(project),
     )?;
-    if let Some(icon) = &project.config.icon {
-        let icon = Icon::load(&project.path(icon))?;
-        for (density, scale) in [
-            ("mdpi", 2),
-            ("hdpi", 3),
-            ("xhdpi", 4),
-            ("xxhdpi", 6),
-            ("xxxhdpi", 8),
-        ] {
-            files::write(
-                &dir.join(format!("app/src/main/res/mipmap-{density}/ic_launcher.png")),
-                icon.png(24 * scale)?,
-            )?;
-        }
-    }
+    // The same launcher icons as the other Android toolkits, the adaptive
+    // icon too.
+    android::icons(project, &dir.join("app/src/main/res"))?;
     Ok(())
 }
 
@@ -267,8 +255,8 @@ fn manifest(project: &Project, release: bool) -> String {
             xml(permission)
         );
     }
-    let icon = if project.config.icon.is_some() {
-        "\n        android:icon=\"@mipmap/ic_launcher\""
+    let icon = if project.config.icon.is_some() || project.config.android.adaptive_icon.is_some() {
+        "\n        android:icon=\"@mipmap/ic_launcher\"\n        android:roundIcon=\"@mipmap/ic_launcher_round\""
     } else {
         ""
     };

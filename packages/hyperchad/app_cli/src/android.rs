@@ -441,7 +441,7 @@ fn registry(project: &Project) -> String {
 
 /// The launcher icons: `icon` at every density, and the adaptive icon if the
 /// app has one.
-fn icons(project: &Project, res: &Path) -> Result<()> {
+pub fn icons(project: &Project, res: &Path) -> Result<()> {
     if let Some(icon) = &project.config.icon {
         let icon = Icon::load(&project.path(icon))?;
         for (density, scale) in DENSITIES {
