@@ -163,6 +163,9 @@ fn remote_images(
     })
 }
 
+/// The lasting state the live source's connection events describe.
+const LIVE_CONNECTION_STATE: &str = "shared-state-connection";
+
 fn submit_view(handle: &DocumentHandle, content: Content) {
     if let Content::View(view) = content
         && let Err(error) = handle.submit(DocumentCommand::Apply {
@@ -345,7 +348,15 @@ impl<M: FontMetrics> Session<M> {
         );
         for message in &messages {
             let (name, value) = message.global_event();
-            self.host.dispatch_global(name, value);
+            match message {
+                // Whether the source is connected holds until it changes, so a
+                // page that arrives later shows it too.
+                LiveMessage::Connected | LiveMessage::Disconnected => {
+                    self.host
+                        .dispatch_sticky_global(LIVE_CONNECTION_STATE, name, value);
+                }
+                LiveMessage::Event { .. } => self.host.dispatch_global(name, value),
+            }
         }
         while let Ok((name, value)) = self.events.1.try_recv() {
             self.host.dispatch_global(&name, value.as_deref());

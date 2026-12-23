@@ -97,6 +97,12 @@ pub struct NativeHost<C> {
     /// Scrollers a swap replaced whose offsets were carried to their
     /// replacements; the toolkit is told once they're in the scene.
     carried_scroll: Vec<ElementKey>,
+    /// Global events that describe a lasting state (such as whether the live
+    /// connection is up), by the state they describe; delivered again whenever
+    /// the document changes, so a page that arrives later shows that state too.
+    sticky: BTreeMap<String, (String, Option<String>)>,
+    /// The document revision the lasting states were last delivered to.
+    sticky_revision: Option<u64>,
     effects: Vec<HostEffect>,
     diagnostics: Vec<String>,
 }
@@ -158,6 +164,8 @@ impl<C: Calc> NativeHost<C> {
                 last_release: None,
                 extra_patches: Vec::new(),
                 carried_scroll: Vec::new(),
+                sticky: BTreeMap::new(),
+                sticky_revision: None,
                 effects: Vec::new(),
                 diagnostics: Vec::new(),
             },
@@ -238,6 +246,19 @@ impl<C: Calc> NativeHost<C> {
                 EventValue::String(value.to_owned())
             }),
         });
+    }
+
+    /// Delivers a global event that describes a lasting state, as
+    /// [`Self::dispatch_global`] does, and delivers it again whenever the
+    /// document changes until another event for the same `state` replaces it.
+    ///
+    /// A page that arrives after the state changed then still shows it.
+    pub fn dispatch_sticky_global(&mut self, state: &str, name: &str, value: Option<&str>) {
+        self.sticky.insert(
+            state.to_owned(),
+            (name.to_owned(), value.map(str::to_owned)),
+        );
+        self.dispatch_global(name, value);
     }
 
     /// What the toolkit should do outside the app, in order.
@@ -1090,6 +1111,11 @@ impl<C: Calc> NativeHost<C> {
         }
         if drained {
             self.layout_dirty = true;
+        }
+        // A route completion changes the document too (a link, a post, a
+        // refresh); the event router must see every change before geometry
+        // refreshes against it.
+        if drained || self.events_revision != Some(self.document.revision()) {
             self.events_revision = Some(self.document.revision());
             match self.events.reconcile(&self.document) {
                 Ok(events) => self.routed.extend(events),
@@ -1133,13 +1159,7 @@ impl<C: Calc> NativeHost<C> {
             self.poll_route_boundary();
         }
         self.events.end_input_batch();
-        for event in std::mem::take(&mut self.routed) {
-            if let Err(error) = self.actions.dispatch(&self.document, &event, now_ms) {
-                self.diagnose(error);
-            }
-            let effects = self.actions.take_effects();
-            self.apply_effects(effects, event.source);
-        }
+        self.run_routed(now_ms);
         if let Err(error) = self.actions.tick(now_ms) {
             self.diagnose(error);
         }
@@ -1156,6 +1176,21 @@ impl<C: Calc> NativeHost<C> {
         // Action styles and completed routes change the layout this same frame.
         if self.layout_dirty {
             self.project();
+        }
+        // Once a changed document is laid out (whether a command, a navigation
+        // or a swap changed it), its new elements see the lasting states too,
+        // in this same frame.
+        if self.replay_sticky() {
+            self.events.end_input_batch();
+            self.run_routed(now_ms);
+            let ui_states = self.actions.ui_states().revision();
+            if ui_states != self.ui_state_revision {
+                self.ui_state_revision = ui_states;
+                self.layout_dirty = true;
+            }
+            if self.layout_dirty {
+                self.project();
+            }
         }
         let geometry = self.scene_geometry.as_ref()?;
         let paths = &self.paths;
@@ -1176,6 +1211,34 @@ impl<C: Calc> NativeHost<C> {
             None if extra.is_empty() => None,
             None => Some(self.scene.patch_frame(extra)),
         }
+    }
+
+    /// Runs the actions of the events routed so far.
+    fn run_routed(&mut self, now_ms: u64) {
+        for event in std::mem::take(&mut self.routed) {
+            if let Err(error) = self.actions.dispatch(&self.document, &event, now_ms) {
+                self.diagnose(error);
+            }
+            let effects = self.actions.take_effects();
+            self.apply_effects(effects, event.source);
+        }
+    }
+
+    /// Delivers the lasting states to a document that changed since they were
+    /// last delivered; true if it did.
+    fn replay_sticky(&mut self) -> bool {
+        if self.sticky.is_empty()
+            || self.geometry.is_none()
+            || self.sticky_revision == Some(self.document.revision())
+        {
+            return false;
+        }
+        self.sticky_revision = Some(self.document.revision());
+        let sticky = self.sticky.clone();
+        for (name, value) in sticky.values() {
+            self.dispatch_global(name, value.as_deref());
+        }
+        true
     }
 
     /// The scroll offsets the toolkit's views need after a build: carried
@@ -2191,6 +2254,143 @@ mod tests {
             .dispatch_global("shared-state-event", Some(r#"{"revision":2}"#));
         harness.settle();
         assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lasting_state_shows_on_pages_that_arrive_after_it_changed() {
+        // A page whose hidden indicator shows on `shared-state-connected`, as a
+        // page's `fx-global-shared-state-connected` does.
+        let status_page = || {
+            let mut view = page(
+                r#"<div><span>page</span><span id="online" sx-hidden="true">online</span></div>"#,
+            );
+            let root = view.primary.as_mut().unwrap();
+            let indicator = root.find_element_by_str_id_mut("online").unwrap();
+            indicator.actions.push(hyperchad_actions::Action {
+                trigger: hyperchad_actions::ActionTrigger::Event(
+                    "shared-state-connected".to_owned(),
+                ),
+                effect: hyperchad_actions::ActionType::display_by_id("online").into(),
+            });
+            view
+        };
+        let online = |harness: &Harness| harness.texts().contains(&"online".to_owned());
+        for sticky in [true, false] {
+            let mut harness = Harness::with_view(Router::new(), status_page());
+            assert!(!online(&harness));
+            if sticky {
+                harness.host.dispatch_sticky_global(
+                    "shared-state-connection",
+                    "shared-state-connected",
+                    None,
+                );
+            } else {
+                harness.host.dispatch_global("shared-state-connected", None);
+            }
+            harness.settle();
+            assert!(online(&harness));
+
+            // A new page, rendered with the indicator hidden.
+            harness.host.navigate_to(status_page()).unwrap();
+            harness.settle();
+            assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+            assert_eq!(online(&harness), sticky, "sticky: {sticky}");
+        }
+    }
+
+    /// A page whose hidden indicator shows on `shared-state-connected`, as a
+    /// page's `fx-global-shared-state-connected` does; its action also names
+    /// elements the page doesn't have.
+    fn status_page() -> View {
+        let mut view = page(
+            r#"<div><div id="refresh" sx-hidden="true"><span>r</span></div><span>game</span><span id="online" sx-hidden="true">online</span></div>"#,
+        );
+        let root = view.primary.as_mut().unwrap();
+        // Reloads the page on a live update, as a game page does.
+        root.find_element_by_str_id_mut("refresh")
+            .unwrap()
+            .actions
+            .push(hyperchad_actions::Action {
+                trigger: hyperchad_actions::ActionTrigger::Event("shared-state-event".to_owned()),
+                effect: hyperchad_actions::ActionType::Navigate {
+                    url: "/game".to_owned(),
+                }
+                .into(),
+            });
+        let indicator = root.find_element_by_str_id_mut("online").unwrap();
+        indicator.actions.push(hyperchad_actions::Action {
+            trigger: hyperchad_actions::ActionTrigger::Event("shared-state-connected".to_owned()),
+            effect: hyperchad_actions::ActionType::Multi(vec![
+                hyperchad_actions::ActionType::no_display_by_id("missing"),
+                hyperchad_actions::ActionType::display_by_id("online"),
+            ])
+            .into(),
+        });
+        view
+    }
+
+    #[test]
+    fn a_routed_page_is_ready_for_events_once_it_arrives() {
+        let router = Router::new().with_route("/game", |_: RouteRequest| async { status_page() });
+        let mut harness = Harness::new(router, "<div><span>home</span></div>");
+        harness.host.input(Input::Open {
+            url: "/game".to_owned(),
+        });
+        harness.settle();
+        assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+        harness.host.dispatch_global("shared-state-connected", None);
+        harness.settle();
+        assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+        assert!(harness.texts().contains(&"online".to_owned()));
+    }
+
+    #[test]
+    fn a_lasting_state_stays_shown_when_a_live_update_reloads_the_page() {
+        let router = Router::new().with_route("/game", |_: RouteRequest| async { status_page() });
+        let mut harness = Harness::with_view(router, status_page());
+        harness.host.dispatch_sticky_global(
+            "shared-state-connection",
+            "shared-state-connected",
+            None,
+        );
+        harness.settle();
+        assert!(harness.texts().contains(&"online".to_owned()));
+        for _ in 0..2 {
+            harness
+                .host
+                .dispatch_global("shared-state-event", Some("{}"));
+            harness.settle();
+            assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+            assert!(
+                harness.texts().contains(&"online".to_owned()),
+                "{:?}",
+                harness.texts()
+            );
+        }
+    }
+
+    #[test]
+    fn a_lasting_state_from_another_page_shows_on_a_routed_one() {
+        let router = Router::new().with_route("/game", |_: RouteRequest| async { status_page() });
+        let mut harness = Harness::new(router, "<div><span>home</span></div>");
+        harness.host.dispatch_sticky_global(
+            "shared-state-connection",
+            "shared-state-connected",
+            None,
+        );
+        harness.settle();
+        // Opened through the router, as links, posts and refreshes are.
+        harness.host.input(Input::Open {
+            url: "/game".to_owned(),
+        });
+        harness.settle();
+        assert_eq!(harness.host.take_diagnostics(), Vec::<String>::new());
+        assert!(harness.texts().contains(&"game".to_owned()));
+        assert!(
+            harness.texts().contains(&"online".to_owned()),
+            "{:?}",
+            harness.texts()
+        );
     }
 
     #[test]
