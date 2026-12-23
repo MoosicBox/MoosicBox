@@ -839,6 +839,14 @@ tap and Scoop bucket repositories must exist, and the AUR account must have
 the workflow's SSH key; a new AUR package is created by its first push, and
 a new winget package is submitted for review by its first release.
 
+A caller can prepare and check each target's build: `rust-components`
+adds rustup components (such as `llvm-tools`), `pre-build` runs shell
+commands on the build runner before `clippier dist build` (with `TARGET`
+set; `KEY=VALUE` lines it appends to `$GITHUB_ENV`, such as `RUSTFLAGS`
+for a profile-guided build's profile, reach the build), and `post-build`
+runs after it, before packaging, to check the binaries. All three are
+empty by default.
+
 ## Usage
 
 Clippier provides several subcommands for different analysis tasks:

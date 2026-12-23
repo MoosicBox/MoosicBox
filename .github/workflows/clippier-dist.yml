@@ -85,6 +85,18 @@ on:
                 description: "KEY=VALUE lines exported to every build job"
                 type: string
                 default: ""
+            rust-components:
+                description: "Extra rustup components build runners need (e.g. llvm-tools for profile-guided builds)"
+                type: string
+                default: ""
+            pre-build:
+                description: "Shell commands each build runner runs before `clippier dist build` (TARGET is the target); KEY=VALUE lines it appends to $GITHUB_ENV, such as RUSTFLAGS, reach the build"
+                type: string
+                default: ""
+            post-build:
+                description: "Shell commands each build runner runs after `clippier dist build` and before packaging (TARGET is the target), e.g. to check the binaries; failing fails the build"
+                type: string
+                default: ""
             packages-prefix:
                 description: "Path of this project on the shared package host (bucket prefix); defaults to the repository name, `/` for the bucket root"
                 type: string
@@ -213,11 +225,14 @@ jobs:
               shell: bash
               env:
                   EXTRA_TARGETS: ${{ inputs.extra-rust-targets }}
+                  COMPONENTS: ${{ inputs.rust-components }}
                   BUILD_ENV: ${{ inputs.build-env }}
               run: |
                   rustup show active-toolchain || rustup toolchain install
                   # shellcheck disable=SC2086 # a list of targets
                   rustup target add '${{ matrix.target }}' $EXTRA_TARGETS
+                  # shellcheck disable=SC2086 # a list of components
+                  if [ -n "${COMPONENTS// /}" ]; then rustup component add $COMPONENTS; fi
                   if [ -n "$BUILD_ENV" ]; then printf '%s\n' "$BUILD_ENV" >> "$GITHUB_ENV"; fi
 
             - name: Install Linux build packages
@@ -245,9 +260,25 @@ jobs:
               shell: bash
               run: eval "$INSTALL_CLIPPIER"
 
+            # The caller's own preparation, such as training a profile-guided build's
+            # profile; what it appends to $GITHUB_ENV reaches the build below.
+            - name: Prepare the build
+              if: inputs.pre-build != ''
+              shell: bash
+              env:
+                  TARGET: ${{ matrix.target }}
+              run: ${{ inputs.pre-build }}
+
             - name: Build and stage
               shell: bash
               run: clippier dist build ${{ needs.plan.outputs.args }} --dist "$DIST" --target '${{ matrix.target }}' --stage -- ${{ inputs.build-args }}
+
+            - name: Check the build
+              if: inputs.post-build != ''
+              shell: bash
+              env:
+                  TARGET: ${{ matrix.target }}
+              run: ${{ inputs.post-build }}
 
             - name: Package the archive and npm platform package
               shell: bash
