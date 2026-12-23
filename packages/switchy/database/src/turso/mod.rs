@@ -687,14 +687,23 @@ impl<T: crate::query::Expression + ?Sized> ToSql for T {
                 value.render_table('"'),
                 value.on.render('"')
             ),
-            ExpressionType::Sort(value) => format!(
-                "({}) {}",
-                value.expression.to_sql(),
-                match value.direction {
+            ExpressionType::Sort(value) => {
+                let expression = value.expression.to_sql();
+                let direction = match value.direction {
                     SortDirection::Asc => "ASC",
                     SortDirection::Desc => "DESC",
+                };
+                // Turso does not look through parentheses when it matches ORDER BY against
+                // the primary key or an index: `ORDER BY (id)` scans and sorts the table.
+                if matches!(
+                    value.expression.expression_type(),
+                    ExpressionType::Identifier(_)
+                ) {
+                    format!("{expression} {direction}")
+                } else {
+                    format!("({expression}) {direction}")
                 }
-            ),
+            }
             ExpressionType::NotLike(value) => format!(
                 "({} NOT LIKE {})",
                 value.left.to_sql(),
@@ -3720,6 +3729,31 @@ mod tests {
         TursoDatabase::new(":memory:")
             .await
             .expect("Failed to create in-memory Turso database")
+    }
+
+    #[cfg(feature = "raw-sql")]
+    #[switchy_async::test]
+    async fn sorting_by_the_primary_key_does_not_sort_the_table() {
+        let db = create_test_db().await;
+        db.exec_raw("CREATE TABLE sorted (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+            .await
+            .expect("create table");
+        for direction in [
+            crate::query::SortDirection::Asc,
+            crate::query::SortDirection::Desc,
+        ] {
+            let query = crate::query::select("sorted")
+                .columns(&["id", "name"])
+                .sort("id", direction)
+                .limit(1);
+            let plan = db
+                .query_raw(&format!("EXPLAIN {}", query.to_sql()))
+                .await
+                .expect("explain");
+            assert_ne!(plan.len(), 0);
+            assert!(!format!("{plan:?}").contains("Sorter"), "{plan:?}");
+        }
+        drop(db);
     }
 
     #[cfg(feature = "raw-sql")]
