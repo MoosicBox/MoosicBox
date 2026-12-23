@@ -88,6 +88,14 @@ pub struct AndroidConfig {
     /// its middle 66 always shown) over a background color. Without it the
     /// launcher shows `icon` as is.
     pub adaptive_icon: Option<AdaptiveIcon>,
+    /// The status bar's icon for the app's notifications (an SVG or PNG on a
+    /// square canvas): Android draws only its shape, in white, so it should
+    /// be a silhouette on a transparent background. Without it notifications
+    /// show the launcher icon, as a square.
+    pub notification_icon: Option<PathBuf>,
+    /// String resources (`@string/<name>`), for libraries that read their
+    /// configuration from them: Firebase's `google_app_id`, say.
+    pub strings: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -137,6 +145,11 @@ pub struct PluginAndroid {
     /// Maven coordinates it uses.
     #[serde(default)]
     pub dependencies: Vec<String>,
+    /// Other plugins whose Kotlin it uses, by name (a push provider uses the
+    /// notifications plugin's, say). Their crates must be among the app's
+    /// dependencies too.
+    #[serde(default)]
+    pub plugins: Vec<String>,
 }
 
 /// A plugin's Swift: the `.swift` files in `source`.

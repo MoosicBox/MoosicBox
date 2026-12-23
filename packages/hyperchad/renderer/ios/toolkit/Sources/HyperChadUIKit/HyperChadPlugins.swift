@@ -23,12 +23,21 @@ public protocol HyperChadPlugin: AnyObject {
 
     /// A link the app was opened with; true if the plugin handled it.
     func open(url: URL) -> Bool
+
+    /// The device's token for Apple's push service, once the app registered
+    /// for remote notifications (`registerForRemoteNotifications`).
+    func didRegisterForRemoteNotifications(deviceToken: Data)
+
+    /// Registering for remote notifications failed.
+    func didFailToRegisterForRemoteNotifications(error: Error)
 }
 
 public extension HyperChadPlugin {
     func attach() {}
     func onMessage(method _: String, payload _: String) {}
     func open(url _: URL) -> Bool { false }
+    func didRegisterForRemoteNotifications(deviceToken _: Data) {}
+    func didFailToRegisterForRemoteNotifications(error _: Error) {}
 }
 
 /// The plugin host: the app's ``HyperChadPlugin``s and the channel to its Rust.
@@ -38,6 +47,8 @@ public final class HyperChadPlugins {
     private var plugins: [String: HyperChadPlugin] = [:]
     private var order: [String] = []
     private var attached = false
+    private var pageOpener: ((String) -> Void)?
+    private var pendingPage: String?
 
     /// Adds `plugin`; call before ``attach()``.
     public func register(_ plugin: HyperChadPlugin) {
@@ -73,6 +84,35 @@ public final class HyperChadPlugins {
     @discardableResult
     public func open(url: URL) -> Bool {
         order.contains { plugins[$0]?.open(url: url) == true }
+    }
+
+    /// Opens the app at `page` (a path, such as `/games/42`): for a
+    /// notification's tap, say. Until the app's window shows the app, the page
+    /// waits for it.
+    public func openPage(_ page: String) {
+        if let pageOpener { pageOpener(page) } else { pendingPage = page }
+    }
+
+    /// How the app's window opens a page (see ``openPage(_:)``); the generated
+    /// app sets it once it shows the app, and gets any page that was waiting.
+    public func setPageOpener(_ opener: @escaping (String) -> Void) {
+        pageOpener = opener
+        if let page = pendingPage {
+            pendingPage = nil
+            opener(page)
+        }
+    }
+
+    /// Hands the plugins the device's token for Apple's push service, from the
+    /// app delegate.
+    public func didRegisterForRemoteNotifications(deviceToken: Data) {
+        for name in order { plugins[name]?.didRegisterForRemoteNotifications(deviceToken: deviceToken) }
+    }
+
+    /// Tells the plugins registering for remote notifications failed, from the
+    /// app delegate.
+    public func didFailToRegisterForRemoteNotifications(error: Error) {
+        for name in order { plugins[name]?.didFailToRegisterForRemoteNotifications(error: error) }
     }
 
     /// Sends the app's Rust an event from `plugin`; `payload` is JSON.

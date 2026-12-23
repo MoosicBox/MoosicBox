@@ -288,6 +288,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        HyperChadPlugins.shared.didRegisterForRemoteNotifications(deviceToken: deviceToken)
+    }
+
+    func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        HyperChadPlugins.shared.didFailToRegisterForRemoteNotifications(error: error)
+    }
+
     func application(
         _: UIApplication,
         configurationForConnecting session: UISceneSession,
@@ -309,6 +317,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 {{ROOT}}
         window.makeKeyAndVisible()
         self.window = window
+        // Plugins open pages (a notification's tap) through the window too.
+        HyperChadPlugins.shared.setPageOpener { [weak self] page in self?.send?(.open(url: page)) }
         options.urlContexts.first.map { open($0.url) }
     }
 

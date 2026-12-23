@@ -21,6 +21,13 @@ object HyperChadPlugins {
     private val main = Handler(Looper.getMainLooper())
     private var attached = false
 
+    /**
+     * Whether the app's Rust is connected: false in a process Android started
+     * for a plugin's service or receiver (a pushed message) without the app.
+     */
+    val isAttached: Boolean
+        get() = attached
+
     /** Adds [plugin]; call before [attach]. */
     fun register(plugin: HyperChadPlugin) {
         plugins[plugin.name] = plugin
@@ -59,6 +66,26 @@ object HyperChadPlugins {
     fun newIntent(activity: Activity, intent: Intent) {
         plugins.values.forEach { it.onNewIntent(activity, intent) }
     }
+
+    /**
+     * An intent that opens the app at [page] (a path, such as `/games/42`),
+     * starting it if it isn't running: for a notification's tap, say. The
+     * app's activity opens the page whichever toolkit shows it.
+     */
+    fun pageIntent(context: Context, page: String): Intent {
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: Intent().setPackage(context.packageName)
+        return launch
+            .setAction(ACTION_OPEN_PAGE)
+            .putExtra(EXTRA_PAGE, page)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
+
+    /** The page [intent] opens, if it's a [pageIntent]. */
+    fun page(intent: Intent?): String? = intent?.getStringExtra(EXTRA_PAGE)
+
+    private const val ACTION_OPEN_PAGE = "com.hyperchad.action.OPEN_PAGE"
+    private const val EXTRA_PAGE = "com.hyperchad.page"
 
     /** Sends the app's Rust an event from [plugin]; [payload] is JSON. */
     fun emit(plugin: String, event: String, payload: String = "null") {

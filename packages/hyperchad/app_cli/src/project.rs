@@ -262,5 +262,20 @@ fn plugins(metadata: &Metadata, root: &Package) -> Result<Vec<Plugin>> {
             });
         }
     }
+    for plugin in &found {
+        let uses = plugin
+            .config
+            .android
+            .iter()
+            .flat_map(|android| &android.plugins);
+        for name in uses {
+            if !found.iter().any(|other| other.config.name == *name) {
+                anyhow::bail!(
+                    "the plugin `{}` uses the plugin `{name}`, which isn't among the app's dependencies",
+                    plugin.config.name
+                );
+            }
+        }
+    }
     Ok(found)
 }

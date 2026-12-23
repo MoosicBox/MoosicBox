@@ -190,6 +190,7 @@ fn android_shell(
     // The same launcher icons as the other Android toolkits, the adaptive
     // icon too.
     android::icons(project, &dir.join("app/src/main/res"))?;
+    android::strings(project, &dir.join("app/src/main/res"))?;
     Ok(())
 }
 
@@ -230,11 +231,7 @@ fn settings(
             );
             files::write(
                 &dir.join("plugins").join(name).join("build.gradle.kts"),
-                android::plugin_build(
-                    name,
-                    &plugin.dir.join(&plugin_android.source),
-                    &plugin_android.dependencies,
-                ),
+                android::plugin_build(name, &plugin.dir, plugin_android),
             )?;
             let _ = writeln!(deps, "    implementation(project(\":plugin-{name}\"))");
         }
@@ -609,8 +606,13 @@ class MainActivity : FlutterActivity() {
         link(intent)?.let { links?.invokeMethod("open", it) }
     }
 
-    /** The app's page a link names (`scheme://host/path?query` is `/host/path?query`), if it's one of the app's. */
+    /**
+     * The app's page [intent] opens: one a plugin names
+     * ([HyperChadPlugins.pageIntent]), or the page a link names
+     * (`scheme://host/path?query` is `/host/path?query`) if it's one of the app's.
+     */
     private fun link(intent: Intent?): String? {
+        HyperChadPlugins.page(intent)?.let { return it }
         val uri = intent?.data ?: return null
         if (uri.scheme !in setOf<String>({{SCHEMES}})) return null
         val path = "/" + (uri.host ?: "") + (uri.encodedPath ?: "")
@@ -627,6 +629,7 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate {
   private var links: FlutterMethodChannel?
   private var pending: String?
+  private var ready = false
 
   override func application(
     _ application: UIApplication,
@@ -643,19 +646,36 @@ import UIKit
         if call.method == "ready" {
           reply(self?.pending)
           self?.pending = nil
+          self?.ready = true
         } else {
           reply(FlutterMethodNotImplemented)
         }
       }
       links = channel
     }
+    // Plugins open pages (a notification's tap) as links do.
+    HyperChadPlugins.shared.setPageOpener { [weak self] page in self?.openPage(page) }
     return result
+  }
+
+  private func openPage(_ page: String) {
+    if ready { links?.invokeMethod("open", arguments: page) } else { pending = page }
+  }
+
+  override func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+    HyperChadPlugins.shared.didRegisterForRemoteNotifications(deviceToken: deviceToken)
+    super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
+  }
+
+  override func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+    HyperChadPlugins.shared.didFailToRegisterForRemoteNotifications(error: error)
+    super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
   }
 
   override func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
     if HyperChadPlugins.shared.open(url: url) { return true }
     guard let page = hyperChadLink(url) else { return super.application(app, open: url, options: options) }
-    links?.invokeMethod("open", arguments: page)
+    openPage(page)
     return true
   }
 }
