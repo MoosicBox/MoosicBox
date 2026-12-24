@@ -27,4 +27,4 @@ Options:
 
 stderr:
 
-status: ExitStatus(unix_wait_status(0))
+status: exit status: 0

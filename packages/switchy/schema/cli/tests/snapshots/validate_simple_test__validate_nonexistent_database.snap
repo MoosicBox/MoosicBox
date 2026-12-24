@@ -7,4 +7,4 @@ stdout:
 stderr:
 Error: Config("SQLite connection error: error returned from database: (code: 14) unable to open database file")
 
-status: ExitStatus(unix_wait_status(256))
+status: exit status: 1

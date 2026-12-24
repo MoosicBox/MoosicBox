@@ -44,7 +44,7 @@ async fn test_validate_command_help() {
         {stdout}\n\
         stderr:\n\
         {stderr}\n\
-        status: {status:?}",
+        status: {status}",
     );
     let clean_output = strip_ansi_codes(&output);
 
@@ -76,7 +76,7 @@ async fn test_validate_empty_migrations_directory() {
         {stdout}\n\
         stderr:\n\
         {stderr}\n\
-        status: {status:?}",
+        status: {status}",
     );
 
     // Filter out paths and URLs for consistent snapshots
@@ -123,7 +123,7 @@ async fn test_validate_with_verbose_flag() {
         {stdout}\n\
         stderr:\n\
         {stderr}\n\
-        status: {status:?}",
+        status: {status}",
     );
 
     // Filter out paths and URLs for consistent snapshots
@@ -165,7 +165,7 @@ async fn test_validate_with_strict_flag() {
         {stdout}\n\
         stderr:\n\
         {stderr}\n\
-        status: {status:?}",
+        status: {status}",
     );
 
     // Filter out paths and URLs for consistent snapshots
@@ -205,7 +205,7 @@ async fn test_validate_nonexistent_database() {
         {stdout}\n\
         stderr:\n\
         {stderr}\n\
-        status: {status:?}",
+        status: {status}",
     );
 
     // Filter out the specific path for consistent snapshots
@@ -236,7 +236,7 @@ async fn test_validate_nonexistent_migrations_directory() {
         {stdout}\n\
         stderr:\n\
         {stderr}\n\
-        status: {status:?}",
+        status: {status}",
     );
 
     // Filter out the database URL for consistent snapshots

@@ -12,4 +12,4 @@ Migration table: __switchy_migrations
 stderr:
 Error: Migration(Io(Os { code: 2, kind: NotFound, message: "No such file or directory" }))
 
-status: ExitStatus(unix_wait_status(256))
+status: exit status: 1

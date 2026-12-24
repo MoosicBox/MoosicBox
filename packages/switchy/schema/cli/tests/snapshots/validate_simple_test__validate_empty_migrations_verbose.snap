@@ -12,4 +12,4 @@ Migration table: __switchy_migrations
 
 stderr:
 
-status: ExitStatus(unix_wait_status(0))
+status: exit status: 0
