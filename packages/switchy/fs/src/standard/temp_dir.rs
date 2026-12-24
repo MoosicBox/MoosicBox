@@ -381,7 +381,7 @@ impl TempDir {
     }
 
     /// Deprecated alias for [`keep`](Self::keep).
-    #[deprecated = "use TempDir::keep()"]
+    #[deprecated(since = "0.2.0", note = "use TempDir::keep()")]
     #[must_use]
     pub fn into_path(self) -> PathBuf {
         self.keep()

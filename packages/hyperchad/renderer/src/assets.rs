@@ -103,6 +103,14 @@ impl TryFrom<PathBuf> for AssetPathTarget {
     }
 }
 
+impl core::str::FromStr for AssetPathTarget {
+    type Err = std::io::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
+
 impl TryFrom<&str> for AssetPathTarget {
     type Error = std::io::Error;
 

@@ -3809,7 +3809,7 @@ pub mod temp_dir {
         }
 
         /// Deprecated alias for `keep()`
-        #[deprecated = "use TempDir::keep()"]
+        #[deprecated(since = "0.2.0", note = "use TempDir::keep()")]
         #[must_use]
         pub fn into_path(self) -> PathBuf {
             self.keep()

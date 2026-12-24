@@ -2982,8 +2982,7 @@ mod pass_widths {
                 };
             }
 
-            self.calculated_font_size = self.font_size.as_ref().map_or_else(
-                || {
+            self.calculated_font_size = self.font_size.as_ref().map_or({
                     match self.element {
                         Element::Heading { size } if !defaults.plain_headings => {
                             Some(default_heading_prop!(size, font_size))
@@ -2992,8 +2991,7 @@ mod pass_widths {
                             context.calculated_font_size
                         }
                     }
-                },
-                |font_size| {
+                }, |font_size| {
                     let calculated_font_size = font_size.calc(
                         context
                             .calculated_font_size
@@ -3004,8 +3002,7 @@ mod pass_widths {
                     log::trace!("calculate_font_size: setting font_size={font_size} to calculated_font_size={calculated_font_size}");
 
                     Some(calculated_font_size)
-                },
-            );
+                });
 
             // The browser defaults the HTML renderer keeps (it only resets
             // `body`, buttons and tables). Heading margins are em-based

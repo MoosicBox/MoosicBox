@@ -39,7 +39,7 @@ fn broadcast_reaches_created_waiters_but_not_future_waiters() {
 fn cancelling_selected_waiter_transfers_its_notification() {
     let notify = Notify::new();
     let mut first = Box::pin(notify.notified());
-    let mut second = Box::pin(notify.notified());
+    let mut second = std::pin::pin!(notify.notified());
     let mut cx = Context::from_waker(std::task::Waker::noop());
     assert!(first.as_mut().poll(&mut cx).is_pending());
     assert!(second.as_mut().poll(&mut cx).is_pending());

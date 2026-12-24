@@ -125,13 +125,13 @@ pub struct Coverage {
 impl Coverage {
     /// The number of pairs.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.pairs.len()
     }
 
     /// Whether the run recorded no pair.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.pairs.is_empty()
     }
 

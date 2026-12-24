@@ -114,9 +114,9 @@ scenarios! {
         let t = Trace::default();
         let mutex = s::Mutex::new(0);
         let guard = mutex.try_lock().unwrap();
-        let mut a = Box::pin(mutex.lock());
+        let mut a = std::pin::pin!(mutex.lock());
         let mut b = Box::pin(mutex.lock());
-        let mut c = Box::pin(mutex.lock());
+        let mut c = std::pin::pin!(mutex.lock());
         t.poll("a", a.as_mut());
         t.poll("b", b.as_mut());
         t.poll("c", c.as_mut());
@@ -145,7 +145,7 @@ scenarios! {
         let mutex = s::Mutex::new(());
         let guard = mutex.try_lock().unwrap();
         let mut a = Box::pin(mutex.lock());
-        let mut b = Box::pin(mutex.lock());
+        let mut b = std::pin::pin!(mutex.lock());
         t.poll("a", a.as_mut());
         t.poll("b", b.as_mut());
         drop(guard);
@@ -199,11 +199,11 @@ scenarios! {
         let lock = s::RwLock::new(1);
         let r1 = lock.try_read().unwrap();
         let r2 = lock.try_read().unwrap();
-        let mut w = Box::pin(lock.write());
+        let mut w = std::pin::pin!(lock.write());
         t.poll("w", w.as_mut());
         // A reader arriving after a waiting writer waits behind it.
         t.note(format!("try_read: {}", lock.try_read().is_ok()));
-        let mut r3 = Box::pin(lock.read());
+        let mut r3 = std::pin::pin!(lock.read());
         t.poll("r3", r3.as_mut());
         drop(r1);
         t.note("r1 dropped");
@@ -234,10 +234,10 @@ scenarios! {
         let t = Trace::default();
         let lock = s::RwLock::new(0);
         let held = lock.try_write().unwrap();
-        let mut r1 = Box::pin(lock.read());
-        let mut r2 = Box::pin(lock.read());
-        let mut w = Box::pin(lock.write());
-        let mut r3 = Box::pin(lock.read());
+        let mut r1 = std::pin::pin!(lock.read());
+        let mut r2 = std::pin::pin!(lock.read());
+        let mut w = std::pin::pin!(lock.write());
+        let mut r3 = std::pin::pin!(lock.read());
         t.poll("r1", r1.as_mut());
         t.poll("r2", r2.as_mut());
         t.poll("w", w.as_mut());
@@ -321,8 +321,8 @@ scenarios! {
         let held = semaphore.try_acquire().unwrap();
         t.note(format!("available {}", semaphore.available_permits()));
         // Wants two: takes the one available and waits for the other.
-        let mut a = Box::pin(semaphore.acquire_many(2));
-        let mut b = Box::pin(semaphore.acquire());
+        let mut a = std::pin::pin!(semaphore.acquire_many(2));
+        let mut b = std::pin::pin!(semaphore.acquire());
         t.poll("a", a.as_mut());
         t.poll("b", b.as_mut());
         t.note(format!("available {}", semaphore.available_permits()));
@@ -356,7 +356,7 @@ scenarios! {
         let t = Trace::default();
         let semaphore = s::Semaphore::new(1);
         let mut a = Box::pin(semaphore.acquire_many(2));
-        let mut b = Box::pin(semaphore.acquire());
+        let mut b = std::pin::pin!(semaphore.acquire());
         t.poll("a", a.as_mut());
         t.poll("b", b.as_mut());
         t.note(format!("available {}", semaphore.available_permits()));
@@ -374,8 +374,8 @@ scenarios! {
         let semaphore = Arc::new(s::Semaphore::new(1));
         let held = Arc::clone(&semaphore).try_acquire_owned().unwrap();
         t.note(format!("owned: {}", Arc::ptr_eq(held.semaphore(), &semaphore)));
-        let mut a = Box::pin(semaphore.acquire());
-        let mut b = Box::pin(Arc::clone(&semaphore).acquire_many_owned(1));
+        let mut a = std::pin::pin!(semaphore.acquire());
+        let mut b = std::pin::pin!(Arc::clone(&semaphore).acquire_many_owned(1));
         t.poll("a", a.as_mut());
         t.poll("b", b.as_mut());
         semaphore.close();
@@ -402,8 +402,8 @@ scenarios! {
     pub fn notify_one_and_last_pick_oldest_and_newest() -> Vec<String> {
         let t = Trace::default();
         let notify = s::Notify::new();
-        let mut first = Box::pin(notify.notified());
-        let mut second = Box::pin(notify.notified());
+        let mut first = std::pin::pin!(notify.notified());
+        let mut second = std::pin::pin!(notify.notified());
         let mut third = Box::pin(notify.notified());
         t.poll("a", first.as_mut());
         t.poll("b", second.as_mut());
@@ -419,8 +419,8 @@ scenarios! {
         // No waiter: one permit is stored, and two notifications coalesce.
         notify.notify_one();
         notify.notify_one();
-        let mut fourth = Box::pin(notify.notified());
-        let mut fifth = Box::pin(notify.notified());
+        let mut fourth = std::pin::pin!(notify.notified());
+        let mut fifth = std::pin::pin!(notify.notified());
         t.poll("d", fourth.as_mut());
         t.poll("e", fifth.as_mut());
         notify.notify_last();
@@ -432,11 +432,11 @@ scenarios! {
     pub fn notify_waiters_reaches_created_futures_in_order() -> Vec<String> {
         let t = Trace::default();
         let notify = Arc::new(s::Notify::new());
-        let mut a = Box::pin(notify.notified());
-        let mut b = Box::pin(Arc::clone(&notify).notified_owned());
-        let mut c = Box::pin(notify.notified());
-        let mut unpolled = Box::pin(notify.notified());
-        let mut enabled = Box::pin(notify.notified());
+        let mut a = std::pin::pin!(notify.notified());
+        let mut b = std::pin::pin!(Arc::clone(&notify).notified_owned());
+        let mut c = std::pin::pin!(notify.notified());
+        let mut unpolled = std::pin::pin!(notify.notified());
+        let mut enabled = std::pin::pin!(notify.notified());
         t.poll("a", a.as_mut());
         t.poll("b", b.as_mut());
         t.poll("c", c.as_mut());
@@ -449,10 +449,10 @@ scenarios! {
         t.poll("b", b.as_mut());
         t.poll("a", a.as_mut());
         // It stores no permit.
-        let mut later = Box::pin(notify.notified());
+        let mut later = std::pin::pin!(notify.notified());
         t.poll("later", later.as_mut());
         // An enabled waiter can be picked without a waker.
-        let mut quiet = Box::pin(notify.notified());
+        let mut quiet = std::pin::pin!(notify.notified());
         t.note(format!("enable: {}", quiet.as_mut().enable()));
         notify.notify_one();
         t.poll("later", later.as_mut());
@@ -504,15 +504,15 @@ scenarios! {
     pub fn oneshot_close_and_closed() -> Vec<String> {
         let t = Trace::default();
         let (mut sender, mut receiver) = s::oneshot::channel::<u32>();
-        t.poll("closed", Box::pin(std::future::poll_fn(|cx| sender.poll_closed(cx))).as_mut());
+        t.poll("closed", std::pin::pin!(std::future::poll_fn(|cx| sender.poll_closed(cx))));
         receiver.close();
         t.note(format!("is_closed {}", sender.is_closed()));
-        t.poll("closed", Box::pin(sender.closed()).as_mut());
+        t.poll("closed", std::pin::pin!(sender.closed()));
         t.note(format!("{:?}", sender.send(7)));
         t.note(format!("{:?}", receiver.try_recv()));
 
         let (mut sender, receiver) = s::oneshot::channel::<u32>();
-        let mut closed = Box::pin(sender.closed());
+        let mut closed = std::pin::pin!(sender.closed());
         t.poll("closed", closed.as_mut());
         drop(receiver);
         t.poll("closed", closed.as_mut());
@@ -532,8 +532,8 @@ scenarios! {
         let mut second = sender.subscribe();
         t.note(format!("receivers {} len {} empty {}", sender.receiver_count(), sender.len(), sender.is_empty()));
         {
-            let mut a = Box::pin(first.recv());
-            let mut b = Box::pin(second.recv());
+            let mut a = std::pin::pin!(first.recv());
+            let mut b = std::pin::pin!(second.recv());
             t.poll("first", a.as_mut());
             t.poll("second", b.as_mut());
             t.note(format!("sent to {:?}", sender.send(1)));
@@ -585,7 +585,7 @@ scenarios! {
         t.note(format!("strong {} same {}", sender.strong_count(), sender.same_channel(&clone)));
         drop(clone);
         {
-            let mut closed = Box::pin(sender.closed());
+            let mut closed = std::pin::pin!(sender.closed());
             t.poll("closed", closed.as_mut());
             let mut waiting = Box::pin(receiver.recv());
             t.note(format!("{:?}", t.poll("rx", waiting.as_mut())));
@@ -624,9 +624,9 @@ scenarios! {
                 grandchild.is_cancelled()
             ));
         };
-        let mut waiting = Box::pin(grandchild.cancelled());
-        let mut owned = Box::pin(grandchild.clone().cancelled_owned());
-        let mut on_root = Box::pin(root.cancelled());
+        let mut waiting = std::pin::pin!(grandchild.cancelled());
+        let mut owned = std::pin::pin!(grandchild.clone().cancelled_owned());
+        let mut on_root = std::pin::pin!(root.cancelled());
         t.poll("waiting", waiting.as_mut());
         t.poll("owned", owned.as_mut());
         t.poll("root", on_root.as_mut());
@@ -644,16 +644,16 @@ scenarios! {
     pub fn cancellation_runs_and_guards() -> Vec<String> {
         let t = Trace::default();
         let token = CancellationToken::default();
-        let ran = t.poll("run", Box::pin(token.run_until_cancelled(std::future::ready(3))).as_mut());
+        let ran = t.poll("run", std::pin::pin!(token.run_until_cancelled(std::future::ready(3))));
         t.note(format!("{ran:?}"));
-        let mut pending = Box::pin(token.run_until_cancelled(std::future::pending::<()>()));
+        let mut pending = std::pin::pin!(token.run_until_cancelled(std::future::pending::<()>()));
         t.poll("pending", pending.as_mut());
         token.cancel();
         t.note(format!("{:?}", t.poll("pending", pending.as_mut())));
-        let ran = t.poll("cancelled", Box::pin(token.run_until_cancelled(std::future::ready(4))).as_mut());
+        let ran = t.poll("cancelled", std::pin::pin!(token.run_until_cancelled(std::future::ready(4))));
         t.note(format!("{ran:?}"));
         let owned = CancellationToken::new();
-        let ran = t.poll("owned", Box::pin(owned.run_until_cancelled_owned(std::future::ready(5))).as_mut());
+        let ran = t.poll("owned", std::pin::pin!(owned.run_until_cancelled_owned(std::future::ready(5))));
         t.note(format!("{ran:?}"));
 
         let guarded = CancellationToken::new();

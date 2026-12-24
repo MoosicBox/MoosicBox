@@ -164,7 +164,7 @@ struct CoefficientMemo {
 }
 
 impl CoefficientMemo {
-    pub(crate) fn retained(&self) -> usize {
+    pub(crate) const fn retained(&self) -> usize {
         self.lsf.len() + self.lpc.len()
     }
 }

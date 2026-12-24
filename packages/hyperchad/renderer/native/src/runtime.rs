@@ -295,7 +295,7 @@ mod tests {
             .unwrap();
         let router = hyperchad_router::Router::new()
             .with_route("/runtime-boundary", |_| async { View::default() });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         let mut context = Context::from_waker(Waker::noop());
         assert!(work.as_mut().poll(&mut context).is_pending());
         let prepared = routing.try_take().unwrap();
@@ -398,7 +398,7 @@ mod tests {
         handle.submit(command("first")).unwrap();
         let before_wait = host_wakes.load(Ordering::SeqCst);
         let mut context = Context::from_waker(Waker::noop());
-        let mut pending = Box::pin(handle.submit_async(command("second")));
+        let mut pending = std::pin::pin!(handle.submit_async(command("second")));
         assert!(pending.as_mut().poll(&mut context).is_pending());
         assert_eq!(host_wakes.load(Ordering::SeqCst), before_wait + 1);
         let mut document = Document::new();
@@ -442,14 +442,14 @@ mod tests {
         let mut context = Context::from_waker(Waker::noop());
         let (handle, inbox) = document_channel_with_capacity(NonZeroUsize::new(1).unwrap());
         handle.submit(command("fills-capacity")).unwrap();
-        let mut pending = Box::pin(handle.submit_async(command("waiting-owned")));
+        let mut pending = std::pin::pin!(handle.submit_async(command("waiting-owned")));
         assert!(pending.as_mut().poll(&mut context).is_pending());
         drop(inbox);
         let Poll::Ready(Err(error)) = pending.as_mut().poll(&mut context) else {
             panic!("disconnected admission must return its command");
         };
         assert_owned(error, "waiting-owned");
-        let mut disconnected = Box::pin(handle.submit_async(command("already-closed")));
+        let mut disconnected = std::pin::pin!(handle.submit_async(command("already-closed")));
         let Poll::Ready(Err(error)) = disconnected.as_mut().poll(&mut context) else {
             panic!("already disconnected admission must return immediately");
         };

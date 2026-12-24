@@ -1785,7 +1785,7 @@ mod tests {
                     }]))
                 }
             });
-            let mut work = Box::pin(worker.run(router.clone()));
+            let mut work = std::pin::pin!(worker.run(router.clone()));
             let mut context = request(source);
             context.method = method;
             context.headers.insert("X-Test".into(), "value".into());
@@ -1813,7 +1813,7 @@ mod tests {
                 );
             }
             // Local dispatch must NOT also publish into App's navigation consumer.
-            let mut app_channel = Box::pin(router.wait_for_navigation());
+            let mut app_channel = std::pin::pin!(router.wait_for_navigation());
             assert!(
                 app_channel
                     .as_mut()
@@ -1955,7 +1955,7 @@ mod tests {
         });
         let (mut routing, worker) = coordinator();
         routing.submit(&mut document, context).unwrap();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         assert!(called.load(Ordering::Acquire));
         assert!(matches!(
@@ -1988,7 +1988,7 @@ mod tests {
         let (mut routing, worker) = coordinator();
         routing.submit(&mut document, request(source)).unwrap();
         let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut work = Box::pin(worker.run(RecordingOrigin(paths.clone())));
+        let mut work = std::pin::pin!(worker.run(RecordingOrigin(paths.clone())));
         pump(work.as_mut());
         assert_eq!(*paths.lock().unwrap(), ["/local"]);
         assert!(matches!(
@@ -2005,7 +2005,7 @@ mod tests {
         routing.request_timeout_ms = 1_000;
         let id = routing.submit(&mut document, request(source)).unwrap();
         let router = Router::new().with_route("/local", |_| std::future::pending::<View>());
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
 
         // The clock starts at the first check; nothing expires before the deadline.
@@ -2043,7 +2043,7 @@ mod tests {
         });
         let first = routing.submit(&mut document, request(source)).unwrap();
         let second = routing.submit(&mut document, request(source)).unwrap();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         let completion = routing.try_complete(&mut document).unwrap();
         assert_eq!(completion.id, first);
@@ -2064,7 +2064,7 @@ mod tests {
             View::default()
         });
         let id = routing.submit(&mut document, request(source)).unwrap();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         assert!(routing.cancel(&mut document, id));
         assert_eq!(
@@ -2093,7 +2093,7 @@ mod tests {
             view
         });
         routing.submit(&mut document, request(source)).unwrap();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         document
             .apply_view(View::from(Container::default()), ViewOrigin::Navigation)
@@ -2135,7 +2135,7 @@ mod tests {
             routing.submit(&mut document, form),
             Err(RoutingError::DuplicateSubmit)
         );
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         assert_eq!(*seen.lock().unwrap(), [Method::Patch, Method::Post]);
     }
@@ -2230,7 +2230,7 @@ mod tests {
         let router = Router::new().with_route_result("/automatic", |_| async {
             Err::<View, _>(std::io::Error::other("temporary"))
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         let request = automatic_frame(&mut routing, &document).pop().unwrap();
         routing.submit(&mut document, request).unwrap();
         assert!(automatic_frame(&mut routing, &document).is_empty());
@@ -2308,7 +2308,7 @@ mod tests {
         let router = Router::new().with_route("/automatic", |_| async {
             automatic_view(automatic_node(2, 10.0, "revealed"))
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         for _ in 0..4 {
             let request = automatic_frame(&mut routing, &document)
                 .pop()
@@ -2445,7 +2445,7 @@ mod tests {
                 view
             });
             routing.submit(&mut document, request(source)).unwrap();
-            let mut work = Box::pin(worker.run(router));
+            let mut work = std::pin::pin!(worker.run(router));
             pump(work.as_mut());
             let outcome = routing.try_complete(&mut document).unwrap().outcome;
             if cookies {
@@ -2514,7 +2514,7 @@ mod tests {
         assert!(!value.contains_key("status"));
         assert!(!value.contains_key("headers"));
         assert!(!value.contains_key("body"));
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         assert!(routing.try_take().is_none()); // handler cannot run before G/H before.
         assert!(routing.start(id));
@@ -2594,7 +2594,7 @@ mod tests {
             let mut context = request(source);
             context.swap = strategy.clone();
             routing.submit(&mut document, context).unwrap();
-            let mut work = Box::pin(worker.run(router));
+            let mut work = std::pin::pin!(worker.run(router));
             pump(work.as_mut());
             assert!(matches!(
                 routing.try_complete(&mut document).unwrap().outcome,
@@ -2664,7 +2664,7 @@ mod tests {
         let mut context = request(source);
         context.swap = SwapStrategy::None;
         routing.submit(&mut document, context).unwrap();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         let Ok(NativeOutcome::Applied(summary)) =
             routing.try_complete(&mut document).unwrap().outcome
@@ -2698,7 +2698,7 @@ mod tests {
         navigation.scope = "navigation".into();
         navigation.trigger = Trigger::Navigation;
         routing.submit(&mut document, navigation).unwrap();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         let completion = routing.try_complete(&mut document).unwrap();
         assert_eq!(completion.id, old);
@@ -2729,7 +2729,7 @@ mod tests {
         routing.reconcile(&mut document);
         assert!(!document.request_is_current(&ticket));
         let _ = routing.start(id); // A late host release cannot revive cancelled authority.
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         assert!(!called.load(Ordering::Acquire));
         assert!(matches!(
@@ -2789,7 +2789,7 @@ mod tests {
                 context.method = Method::Head;
             }
             routing.submit(&mut document, context).unwrap();
-            let mut work = Box::pin(worker.run(router));
+            let mut work = std::pin::pin!(worker.run(router));
             pump(work.as_mut());
             let prepared = routing.try_take().unwrap();
             let has_primary = prepared.has_primary();
@@ -2891,7 +2891,7 @@ mod tests {
         other.scope = "independent".into();
         let other_id = routing.submit(&mut document, other).unwrap();
         let other_ticket = routing.pending[&other_id].ticket.clone();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         let prepared = routing.try_take().unwrap();
         assert!(routing.cancel_prepared(&mut document, &prepared));
@@ -2942,8 +2942,8 @@ mod tests {
             .submit(&mut other_document, request(other_source))
             .unwrap();
         assert_eq!(id, other_id); // IDs alone are deliberately not ticket authority.
-        let mut work = Box::pin(worker.run(router.clone()));
-        let mut other_work = Box::pin(other_worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router.clone()));
+        let mut other_work = std::pin::pin!(other_worker.run(router));
         pump(work.as_mut());
         pump(other_work.as_mut());
         let prepared = routing.try_take().unwrap();
@@ -2985,7 +2985,7 @@ mod tests {
         let mut context = request(source);
         context.method = Method::Head;
         routing.submit(&mut document, context).unwrap();
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         pump(work.as_mut());
         let Ok(NativeOutcome::Metadata(metadata)) =
             routing.try_complete(&mut document).unwrap().outcome

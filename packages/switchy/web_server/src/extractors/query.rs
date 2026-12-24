@@ -353,7 +353,7 @@ mod tests {
 
         // Since we're using Ready future, we can use futures::executor::block_on
         // or in this case, we know it's a Ready future so we can handle it directly
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         let waker = std::task::Waker::noop();
         let mut context = Context::from_waker(waker);
 

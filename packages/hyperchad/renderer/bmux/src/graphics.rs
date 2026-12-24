@@ -323,12 +323,12 @@ impl GraphicsStore {
     }
     /// Number of resident resources.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.resources.len()
     }
     /// Whether the cache is empty.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.resources.is_empty()
     }
     /// Borrow RGBA bytes and dimensions without allocating or refreshing LRU.

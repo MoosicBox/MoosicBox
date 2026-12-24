@@ -621,6 +621,14 @@ pub enum QobuzAlbumReleaseType {
     Download,
 }
 
+impl core::str::FromStr for QobuzAlbumReleaseType {
+    type Err = strum::ParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
+
 impl TryFrom<&str> for QobuzAlbumReleaseType {
     type Error = strum::ParseError;
 

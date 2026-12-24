@@ -918,7 +918,7 @@ async fn interval_reset_discards_immediately_due_tick() {
     let waker = std::task::Waker::noop().clone();
     let mut context = std::task::Context::from_waker(&waker);
     {
-        let mut tick = Box::pin(interval.tick());
+        let mut tick = std::pin::pin!(interval.tick());
         assert!(tick.as_mut().poll(&mut context).is_pending());
     }
     // Cancelling the borrowed future must not manufacture a ready tick.

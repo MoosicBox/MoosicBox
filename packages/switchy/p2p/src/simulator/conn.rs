@@ -230,7 +230,7 @@ impl Stream {
         }
     }
 
-    fn sendable(&self) -> bool {
+    const fn sendable(&self) -> bool {
         self.reset_sent.is_none()
             && self.peer_stopped.is_none()
             && ((!self.send_buf.is_empty() && self.send_max > self.send_offset)
@@ -241,7 +241,7 @@ impl Stream {
         self.peer_stopped.is_some() || self.reset_sent.is_some() || matches!(self.fin, Fin::Acked)
     }
 
-    fn recv_done(&self) -> bool {
+    const fn recv_done(&self) -> bool {
         self.recv_reset.is_some()
             || self.recv_stopped
             || (self.recv_fin && self.recv_buf.is_empty())

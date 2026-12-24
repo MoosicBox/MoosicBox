@@ -15,7 +15,7 @@ fn scoped_publication_is_repeatable() {
     };
     fn run() -> Vec<u8> {
         let owner = Arc::new(Filesystem::new());
-        let mut future = Box::pin(scope_filesystem(owner, async {
+        let mut future = std::pin::pin!(scope_filesystem(owner, async {
             let lock = OpenOptions::new()
                 .write(true)
                 .create_new(true)

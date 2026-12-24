@@ -88,6 +88,14 @@ impl std::fmt::Display for State {
     }
 }
 
+impl core::str::FromStr for State {
+    type Err = serde_json::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
+
 impl<'a> TryFrom<&'a str> for State {
     type Error = serde_json::Error;
 

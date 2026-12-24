@@ -663,6 +663,14 @@ impl TryFrom<serde_json::Value> for Content {
     }
 }
 
+impl core::str::FromStr for Content {
+    type Err = ParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
+
 impl<'a> TryFrom<&'a str> for Content {
     type Error = ParseError;
 
@@ -700,6 +708,14 @@ impl From<Vec<Container>> for Content {
 impl From<View> for Content {
     fn from(value: View) -> Self {
         Self::View(Box::new(value))
+    }
+}
+
+impl core::str::FromStr for View {
+    type Err = ParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
     }
 }
 

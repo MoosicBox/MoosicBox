@@ -42,7 +42,7 @@ fn process_request_sync(
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
 
-    let mut future = Box::pin(server.process_request(request));
+    let mut future = std::pin::pin!(server.process_request(request));
 
     loop {
         match future.as_mut().poll(&mut context) {

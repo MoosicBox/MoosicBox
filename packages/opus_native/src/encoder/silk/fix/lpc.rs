@@ -962,10 +962,8 @@ impl ChannelEncoder {
                 let shift = res_nrg_interp_q - res_nrg_q;
                 let is_interp_lower = if shift >= 0 {
                     (res_nrg_interp >> shift) < res_nrg
-                } else if -shift < 32 {
-                    res_nrg_interp < (res_nrg >> -shift)
                 } else {
-                    false
+                    -shift < 32 && res_nrg_interp < (res_nrg >> -shift)
                 };
                 if is_interp_lower {
                     res_nrg = res_nrg_interp;

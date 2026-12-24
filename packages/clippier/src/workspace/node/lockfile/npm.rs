@@ -44,16 +44,15 @@ fn parse_packages_section(json: &serde_json::Value) -> Result<Vec<NodeLockEntry>
         }
 
         // Extract package name from path: "node_modules/@scope/name" -> "@scope/name"
-        let name = path.strip_prefix("node_modules/").map_or_else(
-            || path.as_str(),
-            |stripped| {
+        let name = path
+            .strip_prefix("node_modules/")
+            .map_or(path.as_str(), |stripped| {
                 // Handle nested node_modules (dependency of dependency)
                 // e.g., "node_modules/foo/node_modules/bar" -> "bar"
                 stripped
                     .rfind("node_modules/")
                     .map_or(stripped, |last_nm| &stripped[last_nm + 13..])
-            },
-        );
+            });
 
         if let Some(version) = info.get("version").and_then(serde_json::Value::as_str) {
             let dependencies = extract_dependencies(info);

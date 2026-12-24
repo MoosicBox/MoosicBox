@@ -405,6 +405,15 @@ pub enum Base64DecodeError {
 }
 
 #[cfg(feature = "base64")]
+impl core::str::FromStr for TunnelResponse {
+    type Err = Base64DecodeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
+
+#[cfg(feature = "base64")]
 impl TryFrom<&str> for TunnelResponse {
     type Error = Base64DecodeError;
 

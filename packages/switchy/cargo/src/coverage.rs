@@ -68,7 +68,7 @@ impl Executed {
 
     /// How many files the export covers.
     #[must_use]
-    pub fn files(&self) -> usize {
+    pub const fn files(&self) -> usize {
         self.lines.len()
     }
 }

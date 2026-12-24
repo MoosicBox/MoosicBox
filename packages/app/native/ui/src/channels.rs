@@ -107,8 +107,8 @@ impl ChannelSection {
     /// about, else its videos.
     #[must_use]
     pub fn first(tabs: &ChannelTabs) -> Self {
-        tabs.tabs.first().map_or_else(
-            || {
+        tabs.tabs.first().map_or(
+            {
                 if tabs.about {
                     Self::About
                 } else {

@@ -114,12 +114,12 @@ impl<T> ChannelInner<T> {
     }
 
     /// Checks if the channel has no messages.
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
 
     /// Returns the number of messages in the channel.
-    fn len(&self) -> usize {
+    const fn len(&self) -> usize {
         self.queue.len()
     }
 }
@@ -976,7 +976,7 @@ mod tests {
                 close_barrier.wait();
                 drop(receiver);
             });
-            let mut send = Box::pin(sender.send_async(1));
+            let mut send = std::pin::pin!(sender.send_async(1));
             barrier.wait();
             let first = send.as_mut().poll(&mut context);
             close.join().unwrap();
@@ -1018,7 +1018,7 @@ mod tests {
                 drain_barrier.wait();
                 assert_eq!(drain_receiver.try_recv().unwrap(), 0);
             });
-            let mut send = Box::pin(sender.send_async(1));
+            let mut send = std::pin::pin!(sender.send_async(1));
             barrier.wait();
             let first = send.as_mut().poll(&mut context);
             drain.join().unwrap();

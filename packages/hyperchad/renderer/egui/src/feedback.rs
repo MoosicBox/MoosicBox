@@ -1727,7 +1727,7 @@ mod tests {
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             async { hyperchad_renderer::View::default() }
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         assert!(
             work.as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -2089,7 +2089,7 @@ mod tests {
                 })
             }
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         assert!(
             work.as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -2184,7 +2184,7 @@ mod tests {
                 async move { view }
             },
         );
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         assert!(
             work.as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -2328,7 +2328,7 @@ mod tests {
                 ..Container::default()
             })
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         assert!(
             work.as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -2487,7 +2487,7 @@ mod tests {
                 ..Container::default()
             })
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         assert!(
             work.as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -2625,7 +2625,7 @@ mod tests {
                 ..Container::default()
             })
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         assert!(
             work.as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -2722,7 +2722,7 @@ mod tests {
                 ..Default::default()
             }
         });
-        let mut work = Box::pin(worker.run(router));
+        let mut work = std::pin::pin!(worker.run(router));
         assert!(
             work.as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))

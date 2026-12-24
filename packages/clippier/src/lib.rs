@@ -1468,7 +1468,7 @@ pub fn fetch_features(
     if offset < features.len() {
         features = features[offset..].to_vec();
     } else {
-        features = vec![];
+        features.clear();
     }
 
     if let Some(max_count) = max {
@@ -2484,7 +2484,7 @@ pub async fn generate_dockerfile(
     let target_package_path = dependencies
         .iter()
         .find(|(name, _)| name == target_package)
-        .map_or_else(|| default_target_path.as_str(), |(_, path)| path.as_str());
+        .map_or(default_target_path.as_str(), |(_, path)| path.as_str());
 
     // Create the Dockerfile content
     let dockerfile_content = generate_dockerfile_content(

@@ -1018,7 +1018,7 @@ impl ToolRegistry {
 
     /// Returns the number of available tools
     #[must_use]
-    pub fn available_count(&self) -> usize {
+    pub const fn available_count(&self) -> usize {
         self.available.len()
     }
 

@@ -1298,8 +1298,7 @@ impl TunnelSender {
 
                     if !overflow_buf.is_empty() {
                         overflow_buf.push_str(&base64);
-                        base64 = overflow_buf;
-                        overflow_buf = String::new();
+                        base64 = std::mem::take(&mut overflow_buf);
                     }
                     let end = min(base64.len(), buf_size - prefix.len());
                     let data = &base64[..end];
@@ -1309,8 +1308,7 @@ impl TunnelSender {
 
                     if size == 0 {
                         while !overflow_buf.is_empty() {
-                            let base64 = overflow_buf;
-                            overflow_buf = String::new();
+                            let base64 = std::mem::take(&mut overflow_buf);
                             let end = min(base64.len(), buf_size - prefix.len());
                             let data = &base64[..end];
                             overflow_buf.push_str(&base64[end..]);

@@ -2537,7 +2537,7 @@ mod tests {
                 .submit(hyperchad_renderer::View::default(), ViewOrigin::Navigation)
                 .unwrap();
         }
-        let mut pending = Box::pin(renderer.render(hyperchad_renderer::View::default()));
+        let mut pending = std::pin::pin!(renderer.render(hyperchad_renderer::View::default()));
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(pending.as_mut().poll(&mut context).is_pending());
         let mut frame = renderer.take_frame(&egui::Context::default()).unwrap();
@@ -2575,7 +2575,7 @@ mod tests {
                 .submit(hyperchad_renderer::View::default(), ViewOrigin::Navigation)
                 .unwrap();
         }
-        let mut canvas = Box::pin(renderer.render_canvas(CanvasUpdate {
+        let mut canvas = std::pin::pin!(renderer.render_canvas(CanvasUpdate {
             target: "chart".into(),
             canvas_actions: vec![CanvasAction::Clear],
         }));
@@ -2601,13 +2601,12 @@ mod tests {
         let capacity = receiver.capacity().unwrap();
         for index in 0..capacity {
             assert!(matches!(
-                Box::pin(renderer.emit_event(format!("fill-{index}"), None))
-                    .as_mut()
+                std::pin::pin!(renderer.emit_event(format!("fill-{index}"), None))
                     .poll(&mut context),
                 std::task::Poll::Ready(Ok(()))
             ));
         }
-        let mut event = Box::pin(renderer.emit_event("last".into(), Some("value".into())));
+        let mut event = std::pin::pin!(renderer.emit_event("last".into(), Some("value".into())));
         assert!(event.as_mut().poll(&mut context).is_pending());
         assert!(receiver.try_recv().is_ok());
         assert!(matches!(
@@ -2637,7 +2636,7 @@ mod tests {
         let receiver = renderer.take_response_receiver().unwrap();
         assert!(retained.take_response_receiver().is_err());
         let frame = renderer.take_frame(&egui::Context::default()).unwrap();
-        let mut waiter = Box::pin(retained.wait_for_navigation());
+        let mut waiter = std::pin::pin!(retained.wait_for_navigation());
         let waker = std::task::Waker::noop();
         let mut context = std::task::Context::from_waker(waker);
         assert!(waiter.as_mut().poll(&mut context).is_pending());

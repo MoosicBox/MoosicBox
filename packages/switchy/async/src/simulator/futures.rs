@@ -520,13 +520,13 @@ mod tests {
             let waker = std::task::Waker::noop().clone();
             let mut context = Context::from_waker(&waker);
             {
-                let mut tick = Box::pin(interval.tick());
+                let mut tick = std::pin::pin!(interval.tick());
                 assert!(tick.as_mut().poll(&mut context).is_pending());
             }
             let _ = switchy_time::simulator::next_step();
             assert!(interval.poll_tick(&mut context).is_ready());
             // Consuming through poll_tick starts the next period for tick too.
-            let mut tick = Box::pin(interval.tick());
+            let mut tick = std::pin::pin!(interval.tick());
             assert!(tick.as_mut().poll(&mut context).is_pending());
             assert!(tick.as_mut().poll(&mut context).is_pending());
             let _ = switchy_time::simulator::next_step();

@@ -32,277 +32,6 @@ mod spec;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod clipped_prepare_tests {
-    use super::*;
-    use crate::layout::{DefaultLeafMeasure, LayoutOptions, layout};
-    use hyperchad_transformer::{Element, Input};
-
-    #[test]
-    fn projection_prepare_is_candidate_bounded_and_resolves_offscreen_tab_geometry() {
-        use crate::layout::RetainedLayout;
-        use std::sync::Arc;
-
-        for count in [128, 1024] {
-            let root = Container {
-                overflow_y: hyperchad_transformer::models::LayoutOverflow::Auto,
-                children: (0..count)
-                    .map(|index| Container {
-                        str_id: Some(format!("input-{index}")),
-                        height: Some(hyperchad_transformer::Number::Integer(16)),
-                        element: Element::Input {
-                            input: Input::Text {
-                                value: Some("retained".into()),
-                                placeholder: None,
-                            },
-                            name: None,
-                            autofocus: None,
-                        },
-                        ..Container::default()
-                    })
-                    .collect(),
-                ..Container::default()
-            };
-            let tree =
-                Arc::new(layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap());
-            let projection = RetainedLayout::new(tree.clone())
-                .project(&BTreeMap::new())
-                .unwrap();
-            let mut controls = Controls::new();
-            controls.reconcile(&root);
-            controls.prepare(&tree);
-            controls.prepare_projection(&projection);
-            assert_eq!(
-                controls.prepare_work.candidate_nodes,
-                projection.visible_nodes().len()
-            );
-            assert!(controls.prepare_work.visited_nodes <= projection.visible_nodes().len());
-            assert!(controls.prepare_work.visited_nodes < count);
-            assert_eq!(controls.prepare_work.new_placements, 0);
-            assert_eq!(controls.prepare_work.retained_placements, 0);
-            controls.prepare_projection(&projection);
-            assert!(controls.prepare_work.cleared_layouts <= projection.visible_nodes().len());
-            let outcome = controls.traverse(true);
-            let key = format!("input-{}", count - 1);
-            assert_eq!(controls.focused(), Some(key.as_str()));
-            assert!(
-                outcome
-                    .events
-                    .contains(&ControlEvent::Reveal { key: key.clone() })
-            );
-            let expected = projection.node(&key).unwrap();
-            let prepared = controls.nodes[&key].prepared.as_ref().unwrap();
-            assert_eq!(prepared.bounds, expected.content_bounds);
-            assert_eq!(prepared.clip, expected.clip);
-            assert_eq!(prepared.path, expected.path);
-            assert_eq!(prepared.hit_regions, expected.hit_regions);
-            assert_eq!(prepared.order, expected.paint_order);
-            controls.prepare_projection(&projection);
-            assert!(controls.prepare_work.visited_nodes <= projection.visible_nodes().len() + 1);
-            assert!(controls.nodes[&key].prepared.is_some());
-            controls.traverse(false);
-            assert_eq!(controls.focused(), Some("input-0"));
-            controls.focus(None);
-            let moved = projection
-                .reproject(&BTreeMap::from([(
-                    tree.root_key.clone(),
-                    crate::layout::ScrollOffset { x: 0, y: 32 },
-                )]))
-                .unwrap();
-            controls.prepare_projection(&moved);
-            controls.traverse(true);
-            let expected = moved.node(&key).unwrap();
-            let prepared = controls.nodes[&key].prepared.as_ref().unwrap();
-            assert_eq!(prepared.bounds, expected.content_bounds);
-            assert_eq!(prepared.clip, expected.clip);
-            // A moved viewport must never use the retained baseline placement.
-            assert_ne!(prepared.bounds, tree.get(&key).unwrap().content_bounds);
-        }
-    }
-
-    #[test]
-    fn warm_clipped_prepare_reuses_placements_and_preserves_lazy_focus_geometry() {
-        const COUNT: usize = 128;
-        let root = Container {
-            children: (0..COUNT)
-                .map(|index| Container {
-                    str_id: Some(format!("input-{index}")),
-                    element: Element::Input {
-                        input: Input::Text {
-                            value: Some("retained".into()),
-                            placeholder: None,
-                        },
-                        name: None,
-                        autofocus: None,
-                    },
-                    ..Container::default()
-                })
-                .collect(),
-            ..Container::default()
-        };
-        let mut tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
-        for node in &mut tree.nodes {
-            node.clip = CellRect::default();
-            // Exercise retained region storage as well as structural paths.
-            node.hit_regions = vec![node.content_bounds];
-        }
-        let mut controls = Controls::new();
-        controls.reconcile(&root);
-        controls.prepare(&tree);
-        assert_eq!(controls.prepare_work.new_placements, COUNT);
-        assert_eq!(controls.prepare_work.native_layouts, 0);
-        let storage: BTreeMap<_, _> = controls
-            .nodes
-            .iter()
-            .map(|(key, control)| {
-                let placement = control.deferred.as_ref().unwrap();
-                (
-                    key.clone(),
-                    (placement.path.as_ptr(), placement.hit_regions.as_ptr()),
-                )
-            })
-            .collect();
-        controls.prepare(&tree);
-        assert_eq!(
-            controls.prepare_work,
-            PrepareWork {
-                visited_nodes: tree.nodes.len(),
-                retained_placements: COUNT,
-                ..PrepareWork::default()
-            }
-        );
-        for (key, control) in &controls.nodes {
-            let placement = control.deferred.as_ref().unwrap();
-            assert_eq!(
-                (placement.path.as_ptr(), placement.hit_regions.as_ptr()),
-                storage[key],
-                "warm prepare must retain offscreen allocation storage"
-            );
-        }
-        // Reverse Tab reaches the final offscreen control, with exactly the
-        // placement and native geometry the original eager path would produce.
-        let outcome = controls.traverse(true);
-        let key = format!("input-{}", COUNT - 1);
-        assert_eq!(controls.focused(), Some(key.as_str()));
-        assert!(
-            outcome
-                .events
-                .contains(&ControlEvent::Reveal { key: key.clone() })
-        );
-        let node = tree.nodes.iter().find(|node| node.key == key).unwrap();
-        let prepared = controls.nodes[&key].prepared.as_ref().unwrap();
-        assert_eq!(prepared.bounds, node.content_bounds);
-        assert_eq!(prepared.clip, node.clip);
-        assert_eq!(prepared.path, node.path);
-        assert_eq!(prepared.hit_regions, node.hit_regions);
-        assert_eq!(prepared.order, node.paint_order);
-        let bounds = node.content_bounds;
-        let expected = controls.nodes[&key].component(&key, true).layout(
-            Constraints::new(
-                bounds.width,
-                bounds.width,
-                bounds.height,
-                Some(bounds.height),
-            ),
-            &mut LayoutCx::new(),
-        );
-        assert_eq!(format!("{:?}", prepared.layout), format!("{expected:?}"));
-        controls.traverse(false);
-        assert_eq!(controls.focused(), Some("input-0"));
-        // A retained placement is not current geometry after removal/closing.
-        for node in &mut tree.nodes {
-            node.visible = false;
-        }
-        controls.prepare(&tree);
-        assert_eq!(controls.prepare_work.cleared_layouts, 2);
-        assert_eq!(controls.prepare_work.new_placements, 0);
-        assert_eq!(controls.prepare_work.retained_placements, 0);
-        controls.traverse(false);
-        assert_eq!(controls.focused(), None);
-        controls.focus(Some(&key));
-        assert!(controls.nodes[&key].prepared.is_none());
-    }
-
-    #[test]
-    fn clipped_prepare_clears_geometry_preserves_focus_and_reveals_again() {
-        let root = Container {
-            str_id: Some("input".into()),
-            element: Element::Input {
-                input: Input::Text {
-                    value: Some("retained".into()),
-                    placeholder: None,
-                },
-                name: Some("input".into()),
-                autofocus: None,
-            },
-            ..Container::default()
-        };
-        let tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
-        let mut controls = Controls::new();
-        controls.reconcile(&root);
-        controls.prepare(&tree);
-        assert!(controls.nodes["input"].prepared.is_some());
-        let mut clipped = tree.clone();
-        clipped.nodes[0].clip = CellRect::default();
-        controls.prepare(&clipped);
-        assert!(controls.nodes["input"].prepared.is_none());
-        assert!(controls.nodes["input"].deferred.is_some());
-        // Offscreen controls remain in keyboard order, with native layout built
-        // lazily on focus rather than dropping the next key before a repaint.
-        controls.traverse(false);
-        assert_eq!(controls.focused.as_deref(), Some("input"));
-        assert!(controls.nodes["input"].prepared.is_some());
-        assert!(controls.nodes["input"].deferred.is_some());
-        controls.prepare(&clipped);
-        assert!(controls.nodes["input"].prepared.is_some());
-        let NativeState::Text(state) = &controls.nodes["input"].state else {
-            panic!("text state")
-        };
-        assert_eq!(state.borrow().buffer().text(), "retained");
-        controls.focus(None);
-        controls.prepare(&clipped);
-        assert!(controls.nodes["input"].prepared.is_none());
-        let mut buffer = bmux_tui::buffer::Buffer::empty(Rect::new(0, 0, 80, 24));
-        let mut frame = bmux_tui::frame::Frame::new(&mut buffer);
-        assert!(!controls.paint("input", &mut PaintCx::new(&mut frame)));
-        controls.prepare(&tree);
-        assert!(controls.nodes["input"].prepared.is_some());
-        assert!(controls.nodes["input"].deferred.is_some());
-    }
-
-    #[test]
-    fn clipped_captured_control_retains_release_geometry() {
-        let root = Container {
-            str_id: Some("button".into()),
-            element: Element::Button { r#type: None },
-            ..Container::default()
-        };
-        let mut tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
-        let mut controls = Controls::new();
-        controls.reconcile(&root);
-        controls.captured = Some("button".into());
-        tree.nodes[0].clip = CellRect::default();
-        controls.prepare(&tree);
-        assert!(controls.nodes["button"].prepared.is_some());
-        controls.captured = None;
-        controls.prepare(&tree);
-        assert!(controls.nodes["button"].prepared.is_none());
-        let projection = crate::layout::RetainedLayout::new(std::sync::Arc::new(tree))
-            .project(&BTreeMap::new())
-            .unwrap();
-        controls.captured = Some("button".into());
-        controls.prepare_projection(&projection);
-        assert!(controls.nodes["button"].prepared.is_some());
-        assert_eq!(
-            controls.nodes["button"].prepared.as_ref().unwrap().clip,
-            CellRect::default()
-        );
-        controls.captured = None;
-        controls.prepare_projection(&projection);
-        assert!(controls.nodes["button"].prepared.is_none());
-    }
-}
-
 use spec::{ButtonContent, Kind, Spec};
 
 /// A control value. Secrets are deliberately absent from semantic event payloads.
@@ -1488,5 +1217,276 @@ impl Control {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod clipped_prepare_tests {
+    use super::*;
+    use crate::layout::{DefaultLeafMeasure, LayoutOptions, layout};
+    use hyperchad_transformer::{Element, Input};
+
+    #[test]
+    fn projection_prepare_is_candidate_bounded_and_resolves_offscreen_tab_geometry() {
+        use crate::layout::RetainedLayout;
+        use std::sync::Arc;
+
+        for count in [128, 1024] {
+            let root = Container {
+                overflow_y: hyperchad_transformer::models::LayoutOverflow::Auto,
+                children: (0..count)
+                    .map(|index| Container {
+                        str_id: Some(format!("input-{index}")),
+                        height: Some(hyperchad_transformer::Number::Integer(16)),
+                        element: Element::Input {
+                            input: Input::Text {
+                                value: Some("retained".into()),
+                                placeholder: None,
+                            },
+                            name: None,
+                            autofocus: None,
+                        },
+                        ..Container::default()
+                    })
+                    .collect(),
+                ..Container::default()
+            };
+            let tree =
+                Arc::new(layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap());
+            let projection = RetainedLayout::new(tree.clone())
+                .project(&BTreeMap::new())
+                .unwrap();
+            let mut controls = Controls::new();
+            controls.reconcile(&root);
+            controls.prepare(&tree);
+            controls.prepare_projection(&projection);
+            assert_eq!(
+                controls.prepare_work.candidate_nodes,
+                projection.visible_nodes().len()
+            );
+            assert!(controls.prepare_work.visited_nodes <= projection.visible_nodes().len());
+            assert!(controls.prepare_work.visited_nodes < count);
+            assert_eq!(controls.prepare_work.new_placements, 0);
+            assert_eq!(controls.prepare_work.retained_placements, 0);
+            controls.prepare_projection(&projection);
+            assert!(controls.prepare_work.cleared_layouts <= projection.visible_nodes().len());
+            let outcome = controls.traverse(true);
+            let key = format!("input-{}", count - 1);
+            assert_eq!(controls.focused(), Some(key.as_str()));
+            assert!(
+                outcome
+                    .events
+                    .contains(&ControlEvent::Reveal { key: key.clone() })
+            );
+            let expected = projection.node(&key).unwrap();
+            let prepared = controls.nodes[&key].prepared.as_ref().unwrap();
+            assert_eq!(prepared.bounds, expected.content_bounds);
+            assert_eq!(prepared.clip, expected.clip);
+            assert_eq!(prepared.path, expected.path);
+            assert_eq!(prepared.hit_regions, expected.hit_regions);
+            assert_eq!(prepared.order, expected.paint_order);
+            controls.prepare_projection(&projection);
+            assert!(controls.prepare_work.visited_nodes <= projection.visible_nodes().len() + 1);
+            assert!(controls.nodes[&key].prepared.is_some());
+            controls.traverse(false);
+            assert_eq!(controls.focused(), Some("input-0"));
+            controls.focus(None);
+            let moved = projection
+                .reproject(&BTreeMap::from([(
+                    tree.root_key.clone(),
+                    crate::layout::ScrollOffset { x: 0, y: 32 },
+                )]))
+                .unwrap();
+            controls.prepare_projection(&moved);
+            controls.traverse(true);
+            let expected = moved.node(&key).unwrap();
+            let prepared = controls.nodes[&key].prepared.as_ref().unwrap();
+            assert_eq!(prepared.bounds, expected.content_bounds);
+            assert_eq!(prepared.clip, expected.clip);
+            // A moved viewport must never use the retained baseline placement.
+            assert_ne!(prepared.bounds, tree.get(&key).unwrap().content_bounds);
+        }
+    }
+
+    #[test]
+    fn warm_clipped_prepare_reuses_placements_and_preserves_lazy_focus_geometry() {
+        const COUNT: usize = 128;
+        let root = Container {
+            children: (0..COUNT)
+                .map(|index| Container {
+                    str_id: Some(format!("input-{index}")),
+                    element: Element::Input {
+                        input: Input::Text {
+                            value: Some("retained".into()),
+                            placeholder: None,
+                        },
+                        name: None,
+                        autofocus: None,
+                    },
+                    ..Container::default()
+                })
+                .collect(),
+            ..Container::default()
+        };
+        let mut tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
+        for node in &mut tree.nodes {
+            node.clip = CellRect::default();
+            // Exercise retained region storage as well as structural paths.
+            node.hit_regions = vec![node.content_bounds];
+        }
+        let mut controls = Controls::new();
+        controls.reconcile(&root);
+        controls.prepare(&tree);
+        assert_eq!(controls.prepare_work.new_placements, COUNT);
+        assert_eq!(controls.prepare_work.native_layouts, 0);
+        let storage: BTreeMap<_, _> = controls
+            .nodes
+            .iter()
+            .map(|(key, control)| {
+                let placement = control.deferred.as_ref().unwrap();
+                (
+                    key.clone(),
+                    (placement.path.as_ptr(), placement.hit_regions.as_ptr()),
+                )
+            })
+            .collect();
+        controls.prepare(&tree);
+        assert_eq!(
+            controls.prepare_work,
+            PrepareWork {
+                visited_nodes: tree.nodes.len(),
+                retained_placements: COUNT,
+                ..PrepareWork::default()
+            }
+        );
+        for (key, control) in &controls.nodes {
+            let placement = control.deferred.as_ref().unwrap();
+            assert_eq!(
+                (placement.path.as_ptr(), placement.hit_regions.as_ptr()),
+                storage[key],
+                "warm prepare must retain offscreen allocation storage"
+            );
+        }
+        // Reverse Tab reaches the final offscreen control, with exactly the
+        // placement and native geometry the original eager path would produce.
+        let outcome = controls.traverse(true);
+        let key = format!("input-{}", COUNT - 1);
+        assert_eq!(controls.focused(), Some(key.as_str()));
+        assert!(
+            outcome
+                .events
+                .contains(&ControlEvent::Reveal { key: key.clone() })
+        );
+        let node = tree.nodes.iter().find(|node| node.key == key).unwrap();
+        let prepared = controls.nodes[&key].prepared.as_ref().unwrap();
+        assert_eq!(prepared.bounds, node.content_bounds);
+        assert_eq!(prepared.clip, node.clip);
+        assert_eq!(prepared.path, node.path);
+        assert_eq!(prepared.hit_regions, node.hit_regions);
+        assert_eq!(prepared.order, node.paint_order);
+        let bounds = node.content_bounds;
+        let expected = controls.nodes[&key].component(&key, true).layout(
+            Constraints::new(
+                bounds.width,
+                bounds.width,
+                bounds.height,
+                Some(bounds.height),
+            ),
+            &mut LayoutCx::new(),
+        );
+        assert_eq!(format!("{:?}", prepared.layout), format!("{expected:?}"));
+        controls.traverse(false);
+        assert_eq!(controls.focused(), Some("input-0"));
+        // A retained placement is not current geometry after removal/closing.
+        for node in &mut tree.nodes {
+            node.visible = false;
+        }
+        controls.prepare(&tree);
+        assert_eq!(controls.prepare_work.cleared_layouts, 2);
+        assert_eq!(controls.prepare_work.new_placements, 0);
+        assert_eq!(controls.prepare_work.retained_placements, 0);
+        controls.traverse(false);
+        assert_eq!(controls.focused(), None);
+        controls.focus(Some(&key));
+        assert!(controls.nodes[&key].prepared.is_none());
+    }
+
+    #[test]
+    fn clipped_prepare_clears_geometry_preserves_focus_and_reveals_again() {
+        let root = Container {
+            str_id: Some("input".into()),
+            element: Element::Input {
+                input: Input::Text {
+                    value: Some("retained".into()),
+                    placeholder: None,
+                },
+                name: Some("input".into()),
+                autofocus: None,
+            },
+            ..Container::default()
+        };
+        let tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
+        let mut controls = Controls::new();
+        controls.reconcile(&root);
+        controls.prepare(&tree);
+        assert!(controls.nodes["input"].prepared.is_some());
+        let mut clipped = tree.clone();
+        clipped.nodes[0].clip = CellRect::default();
+        controls.prepare(&clipped);
+        assert!(controls.nodes["input"].prepared.is_none());
+        assert!(controls.nodes["input"].deferred.is_some());
+        // Offscreen controls remain in keyboard order, with native layout built
+        // lazily on focus rather than dropping the next key before a repaint.
+        controls.traverse(false);
+        assert_eq!(controls.focused.as_deref(), Some("input"));
+        assert!(controls.nodes["input"].prepared.is_some());
+        assert!(controls.nodes["input"].deferred.is_some());
+        controls.prepare(&clipped);
+        assert!(controls.nodes["input"].prepared.is_some());
+        let NativeState::Text(state) = &controls.nodes["input"].state else {
+            panic!("text state")
+        };
+        assert_eq!(state.borrow().buffer().text(), "retained");
+        controls.focus(None);
+        controls.prepare(&clipped);
+        assert!(controls.nodes["input"].prepared.is_none());
+        let mut buffer = bmux_tui::buffer::Buffer::empty(Rect::new(0, 0, 80, 24));
+        let mut frame = bmux_tui::frame::Frame::new(&mut buffer);
+        assert!(!controls.paint("input", &mut PaintCx::new(&mut frame)));
+        controls.prepare(&tree);
+        assert!(controls.nodes["input"].prepared.is_some());
+        assert!(controls.nodes["input"].deferred.is_some());
+    }
+
+    #[test]
+    fn clipped_captured_control_retains_release_geometry() {
+        let root = Container {
+            str_id: Some("button".into()),
+            element: Element::Button { r#type: None },
+            ..Container::default()
+        };
+        let mut tree = layout(&root, &LayoutOptions::default(), &DefaultLeafMeasure).unwrap();
+        let mut controls = Controls::new();
+        controls.reconcile(&root);
+        controls.captured = Some("button".into());
+        tree.nodes[0].clip = CellRect::default();
+        controls.prepare(&tree);
+        assert!(controls.nodes["button"].prepared.is_some());
+        controls.captured = None;
+        controls.prepare(&tree);
+        assert!(controls.nodes["button"].prepared.is_none());
+        let projection = crate::layout::RetainedLayout::new(std::sync::Arc::new(tree))
+            .project(&BTreeMap::new())
+            .unwrap();
+        controls.captured = Some("button".into());
+        controls.prepare_projection(&projection);
+        assert!(controls.nodes["button"].prepared.is_some());
+        assert_eq!(
+            controls.nodes["button"].prepared.as_ref().unwrap().clip,
+            CellRect::default()
+        );
+        controls.captured = None;
+        controls.prepare_projection(&projection);
+        assert!(controls.nodes["button"].prepared.is_none());
     }
 }

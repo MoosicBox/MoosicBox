@@ -564,7 +564,7 @@ impl Document {
 
     /// Number of live request scopes; useful for lifecycle diagnostics.
     #[must_use]
-    pub fn pending_requests(&self) -> usize {
+    pub const fn pending_requests(&self) -> usize {
         self.requests.len()
     }
 

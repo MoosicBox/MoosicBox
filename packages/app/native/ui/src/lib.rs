@@ -573,6 +573,14 @@ impl TryFrom<&String> for Action {
     }
 }
 
+impl core::str::FromStr for Action {
+    type Err = serde_json::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.try_into()
+    }
+}
+
 impl<'a> TryFrom<&'a str> for Action {
     type Error = serde_json::Error;
 

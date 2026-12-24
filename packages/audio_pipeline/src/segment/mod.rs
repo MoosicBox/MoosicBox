@@ -1006,12 +1006,12 @@ impl Segment {
 
     /// Whether the segment has delivered its end of stream.
     #[must_use]
-    pub fn is_finished(&self) -> bool {
+    pub const fn is_finished(&self) -> bool {
         self.finished && !self.holds_output()
     }
 
     /// Whether output held back by an interrupted wait for room is still to be sent.
-    fn holds_output(&self) -> bool {
+    const fn holds_output(&self) -> bool {
         matches!(&self.sink.node, SinkNode::Queue { overflow, .. } if !overflow.is_empty())
     }
 
