@@ -196,10 +196,14 @@ pub fn search<U: Unit>(
                 _ => {}
             }
         }
+        // (At the end too: a thread that did not fit may be the one that matches.)
+        if curr.full || next.full {
+            return Err(OverLimit);
+        }
         if at >= end {
             break;
         }
-        if work > limits.work || curr.full || next.full {
+        if work > limits.work {
             return Err(OverLimit);
         }
         at += 1;
@@ -283,4 +287,30 @@ fn closure<U: Unit>(
     let copied = 2 * slots.len() as u64;
     (active.dense.len() - states) as u64 * STATE_WORK
         + (active.threads.len() - threads) as u64 * copied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cache, Limits, OverLimit, search};
+    use crate::hir::{self, Flags};
+    use crate::{nfa, parse};
+
+    #[test]
+    fn a_thread_that_does_not_fit_at_the_end_is_no_missing_match() {
+        let ast = parse::parse("a|b|").unwrap();
+        let hir = hir::translate(&ast, Flags::initial(false, false), false).unwrap();
+        let nfa = nfa::compile(&hir, false, 1 << 20, false).ok().unwrap();
+        let run = |slots: usize| {
+            let limits = Limits {
+                slots,
+                ..Limits::NONE
+            };
+            let mut cache = Cache::default();
+            let mut found = [0; 2];
+            search(&nfa, &mut cache, b"", 0, 0, false, &mut found, limits)
+        };
+        // Three threads of two slots; the last one matches.
+        assert_eq!(run(6), Ok(true));
+        assert_eq!(run(4), Err(OverLimit));
+    }
 }
