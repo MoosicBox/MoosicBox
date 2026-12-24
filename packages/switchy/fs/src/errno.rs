@@ -3,9 +3,10 @@
 //! The simulator reports failures as the same `std::io::Error` values the host operating
 //! system produces. On Unix every error is built from the host's raw `errno`, so both
 //! [`std::io::Error::kind`] and [`std::io::Error::raw_os_error`] match what a native call
-//! returns. Other platforms receive the closest [`std::io::ErrorKind`], except that the
-//! Windows-only errors of the simulated Windows personality carry their native Windows
-//! error codes on Windows hosts.
+//! returns. Other platforms receive the closest [`std::io::ErrorKind`] with the text Linux
+//! gives the error, since simulated programs store error texts and a run must observe the
+//! same on every host. The exception is the Windows-only errors of the simulated Windows
+//! personality, which carry their native Windows error codes on Windows hosts.
 
 /// A POSIX error number reported by a filesystem operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,29 @@ impl Errno {
     }
 }
 
+/// The text Linux gives `errno` as a [`std::io::Error`].
+#[cfg(any(not(unix), all(test, target_os = "linux")))]
+const fn linux_text(errno: Errno) -> &'static str {
+    match errno {
+        Errno::NoEnt => "No such file or directory (os error 2)",
+        Errno::Exist => "File exists (os error 17)",
+        Errno::NotDir => "Not a directory (os error 20)",
+        Errno::IsDir => "Is a directory (os error 21)",
+        Errno::NotEmpty => "Directory not empty (os error 39)",
+        Errno::Loop => "Too many levels of symbolic links (os error 40)",
+        Errno::Access | Errno::SharingViolation => "Permission denied (os error 13)",
+        Errno::Perm | Errno::PrivilegeNotHeld => "Operation not permitted (os error 1)",
+        Errno::NoSpc => "No space left on device (os error 28)",
+        Errno::Io => "Input/output error (os error 5)",
+        Errno::BadF => "Bad file descriptor (os error 9)",
+        Errno::Inval => "Invalid argument (os error 22)",
+        Errno::Stale => "Stale file handle (os error 116)",
+        Errno::Busy => "Device or resource busy (os error 16)",
+        Errno::WouldBlock => "Resource temporarily unavailable (os error 11)",
+        Errno::XDev => "Invalid cross-device link (os error 18)",
+    }
+}
+
 impl From<Errno> for std::io::Error {
     fn from(errno: Errno) -> Self {
         #[cfg(unix)]
@@ -115,12 +139,12 @@ impl From<Errno> for std::io::Error {
             match errno {
                 Errno::SharingViolation => Self::from_raw_os_error(SHARING_VIOLATION),
                 Errno::PrivilegeNotHeld => Self::from_raw_os_error(PRIVILEGE_NOT_HELD),
-                _ => Self::new(errno.kind(), format!("{errno:?}")),
+                _ => Self::new(errno.kind(), linux_text(errno)),
             }
         }
         #[cfg(not(any(unix, windows)))]
         {
-            Self::new(errno.kind(), format!("{errno:?}"))
+            Self::new(errno.kind(), linux_text(errno))
         }
     }
 }
@@ -137,5 +161,36 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::DirectoryNotEmpty);
         let error = std::io::Error::from(Errno::WouldBlock);
         assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_hosts_give_the_texts_linux_does() {
+        for errno in [
+            Errno::NoEnt,
+            Errno::Exist,
+            Errno::NotDir,
+            Errno::IsDir,
+            Errno::NotEmpty,
+            Errno::Loop,
+            Errno::Access,
+            Errno::Perm,
+            Errno::NoSpc,
+            Errno::Io,
+            Errno::BadF,
+            Errno::Inval,
+            Errno::Stale,
+            Errno::Busy,
+            Errno::WouldBlock,
+            Errno::XDev,
+            Errno::SharingViolation,
+            Errno::PrivilegeNotHeld,
+        ] {
+            assert_eq!(
+                std::io::Error::from(errno).to_string(),
+                super::linux_text(errno),
+                "{errno:?}"
+            );
+        }
     }
 }
