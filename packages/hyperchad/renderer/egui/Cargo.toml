@@ -69,6 +69,7 @@ default = ["bundled-fonts", "wayland", "wgpu", "x11"]
 bundled-fonts = []
 
 fail-on-warnings = [
+    "hyperchad_platform?/fail-on-warnings",
     "hyperchad_actions/fail-on-warnings",
     "hyperchad_color/fail-on-warnings",
     "hyperchad_renderer/fail-on-warnings",

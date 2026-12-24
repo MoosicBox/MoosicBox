@@ -11,6 +11,7 @@
 //! replaced) answers [`Outcome::Gone`]: the server should forget it.
 //!
 //! ```rust,no_run
+//! # #[cfg(all(feature = "fcm", any(feature = "reqwest", feature = "simulator")))]
 //! # async fn example(service_account: &str) -> Result<(), hyperchad_push::Error> {
 //! use hyperchad_push::{Message, Push, Registration};
 //!
@@ -33,7 +34,8 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-#[cfg(feature = "fcm")]
+// Sending needs one of `switchy_http`'s clients.
+#[cfg(all(feature = "fcm", any(feature = "reqwest", feature = "simulator")))]
 pub mod fcm;
 
 use std::{collections::BTreeMap, sync::Arc};

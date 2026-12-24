@@ -52,4 +52,4 @@ fcm = [
 # The HTTP client sends go through (`switchy_http`'s): reqwest, or the
 # simulator's for deterministic tests.
 reqwest   = ["switchy_http?/reqwest"]
-simulator = ["switchy_http?/simulator"]
+simulator = ["switchy_http?/simulator", "switchy_time?/simulator"]

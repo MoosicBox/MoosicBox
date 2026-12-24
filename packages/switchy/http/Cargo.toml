@@ -133,7 +133,7 @@ net-tokio = [
 ]
 
 reqwest   = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
-simulator = []
+simulator = ["switchy_deflate?/simulator", "switchy_time?/simulator"]
 
 json   = ["dep:serde_json", "reqwest?/form", "reqwest?/json", "serde"]
 stream = ["dep:futures-core", "reqwest?/stream"]
@@ -146,4 +146,4 @@ deflate = ["dep:switchy_deflate", "reqwest?/deflate"]
 gzip    = ["dep:switchy_deflate", "reqwest?/gzip"]
 zstd    = ["dep:switchy_zstd", "reqwest?/zstd"]
 
-serde = ["dep:serde", "switchy_http_models/serde"]
+serde = ["dep:serde", "switchy_http_cookie?/serde", "switchy_http_models/serde"]

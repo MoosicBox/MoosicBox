@@ -96,7 +96,10 @@ fail-on-warnings = [
 # app uses until another is selected.
 bundled = ["dep:moosicbox_app_native_bundled", "moosicbox_app_native/bundled"]
 
-all-decoders = ["moosicbox_app_native/all-decoders"]
+all-decoders = [
+    "moosicbox_app_native/all-decoders",
+    "moosicbox_app_native_bundled?/all-decoders",
+]
 
 # Exports the app to the Flutter toolkit (the C interface, as on iOS) instead of
 # Android's native-view toolkits (`hyperchad-app --toolkit android-flutter`).

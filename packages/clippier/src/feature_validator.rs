@@ -1804,19 +1804,27 @@ fn extract_all_dependencies(cargo_value: &Value, include_dev: bool) -> Vec<(Stri
         section_deps
     };
 
-    // Regular dependencies
-    if let Some(dependencies) = cargo_value.get("dependencies") {
-        deps.extend(extract_from_section(dependencies));
-    }
+    // The package's own sections, then those of each `[target.'cfg(..)']`.
+    let targets = cargo_value
+        .get("target")
+        .and_then(Value::as_table)
+        .into_iter()
+        .flat_map(|targets| targets.values());
+    for sections in std::iter::once(cargo_value).chain(targets) {
+        // Regular dependencies
+        if let Some(dependencies) = sections.get("dependencies") {
+            deps.extend(extract_from_section(dependencies));
+        }
 
-    // Build dependencies
-    if let Some(build_dependencies) = cargo_value.get("build-dependencies") {
-        deps.extend(extract_from_section(build_dependencies));
-    }
+        // Build dependencies
+        if let Some(build_dependencies) = sections.get("build-dependencies") {
+            deps.extend(extract_from_section(build_dependencies));
+        }
 
-    // Dev dependencies (optional)
-    if include_dev && let Some(dev_dependencies) = cargo_value.get("dev-dependencies") {
-        deps.extend(extract_from_section(dev_dependencies));
+        // Dev dependencies (optional)
+        if include_dev && let Some(dev_dependencies) = sections.get("dev-dependencies") {
+            deps.extend(extract_from_section(dev_dependencies));
+        }
     }
 
     // Remove duplicates while preserving the most permissive optional status
@@ -2236,6 +2244,32 @@ dev_dep = "1.0"
 
         let deps_with_dev_map: BTreeMap<String, bool> = deps_with_dev.into_iter().collect();
         assert!(deps_with_dev_map.contains_key("dev_dep"));
+    }
+
+    #[test]
+    fn target_dependencies_are_dependencies() {
+        let value: Value = toml::from_str(
+            r#"[dependencies]
+everywhere = "1.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_dep = { version = "1.0", optional = true }
+
+[target.'cfg(target_os = "ios")'.dev-dependencies]
+ios_dev_dep = "1.0"
+"#,
+        )
+        .unwrap();
+
+        let deps: BTreeMap<_, _> = extract_all_dependencies(&value, false)
+            .into_iter()
+            .collect();
+        assert_eq!(
+            deps,
+            BTreeMap::from([("android_dep".into(), true), ("everywhere".into(), false)])
+        );
+        let with_dev: BTreeMap<_, _> = extract_all_dependencies(&value, true).into_iter().collect();
+        assert!(with_dev.contains_key("ios_dev_dep"));
     }
 
     #[test]

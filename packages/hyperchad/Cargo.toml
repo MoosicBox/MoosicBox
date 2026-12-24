@@ -123,6 +123,7 @@ serde = [
     "hyperchad_color?/serde",
     "hyperchad_renderer?/serde",
     "hyperchad_router?/serde",
+    "hyperchad_transformer?/serde",
     "hyperchad_transformer_models?/serde",
     "renderer-serde",
     "transformer-models-serde",

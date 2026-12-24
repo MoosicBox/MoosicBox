@@ -61,12 +61,14 @@ simd = ["hyperchad_transformer/simd"]
 format              = ["hyperchad_transformer/format"]
 syntax-highlighting = ["hyperchad_transformer/syntax-highlighting"]
 
-json = ["hyperchad_renderer/json"]
+json = ["hyperchad_renderer/json", "switchy_http?/json"]
 serde = [
     "dep:serde",
     "dep:serde_json",
     "dep:serde_urlencoded",
     "hyperchad_renderer/serde",
+    "hyperchad_transformer/serde",
+    "switchy_http?/serde",
 ]
 
 form = ["dep:base64", "dep:hyper_old", "dep:mime_old", "serde"]
