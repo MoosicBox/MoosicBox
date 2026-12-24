@@ -3,15 +3,17 @@
 
 #[cfg(any(feature = "sync", feature = "util"))]
 pub mod faults;
-#[cfg(feature = "io")]
+#[cfg(all(feature = "io", not(switchy_sync_only)))]
 pub mod io;
 #[cfg(any(switchy_native_built, switchy_injected))]
 pub mod join;
 #[cfg(feature = "sync")]
 pub mod sync;
+#[cfg(not(switchy_sync_only))]
 pub mod task;
+#[cfg(not(switchy_sync_only))]
 pub mod task_local;
-#[cfg(feature = "util")]
+#[cfg(all(feature = "util", not(switchy_sync_only)))]
 pub mod util;
 #[cfg(any(feature = "sync", feature = "util"))]
 pub mod waiters;

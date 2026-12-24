@@ -216,8 +216,12 @@ pub mod simulator;
     clippy::significant_drop_in_scrutinee,
     clippy::struct_excessive_bools
 )]
-#[cfg(switchy_owned)]
+#[cfg(any(switchy_owned, switchy_sync_only))]
 pub(crate) mod shared;
+
+/// Synchronization primitives, with no backend selected: those that only need wakers.
+#[cfg(switchy_sync_only)]
+pub use shared::sync;
 
 // The injected backend (its docs are its own): present with the `injected` feature, for
 // `install`; the selected backend only where neither `simulator` nor `tokio` is enabled.

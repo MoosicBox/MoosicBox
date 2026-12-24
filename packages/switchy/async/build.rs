@@ -7,6 +7,10 @@
 //!    `native` is enabled too (crates enable `native` as their floor).
 //! 4. `native`: switchy's own runtime.
 //!
+//! With none of them, `sync` is still there, less the channels whose timed receives need a clock
+//! (`mpsc` and `mpmc`): its primitives only use wakers. So a library that needs a lock selects no
+//! backend, which stays the application's choice.
+//!
 //! So Tokio hosts and simulations are unchanged by a dependency that enables `injected`, but a
 //! host on `native` is not: if a crate it links enables `injected` (directly, or by feature
 //! unification with a package built in the same cargo invocation, which shares one build of
@@ -50,5 +54,9 @@ fn main() {
     }
     if simulator || native || injected {
         println!("cargo::rustc-cfg=switchy_owned");
+    }
+    println!("cargo::rustc-check-cfg=cfg(switchy_sync_only)");
+    if feature("sync") && !(simulator || tokio || injected || native) {
+        println!("cargo::rustc-cfg=switchy_sync_only");
     }
 }

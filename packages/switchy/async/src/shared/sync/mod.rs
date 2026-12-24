@@ -13,7 +13,9 @@ pub mod barrier;
 mod blocking;
 pub mod broadcast;
 pub mod chan;
+#[cfg(not(switchy_sync_only))]
 pub mod mpmc;
+#[cfg(not(switchy_sync_only))]
 pub mod mpsc;
 mod mutex;
 mod notify;

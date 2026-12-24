@@ -18,12 +18,17 @@ examples = false
 actix-web     = { workspace = true, optional = true }
 futures       = { workspace = true, optional = true }
 qstring       = { workspace = true, optional = true }
-switchy_async = { workspace = true, features = ["sync", "tokio"] }
+switchy_async = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-serial_test   = { workspace = true }
-switchy_async = { workspace = true, features = ["macros", "sync", "time"] }
-test-log      = { workspace = true }
+serial_test = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "macros",
+    "sync",
+    "time",
+    "tokio",
+] }
+test-log = { workspace = true }
 
 [features]
 default = ["api", "events"]

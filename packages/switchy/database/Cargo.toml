@@ -20,7 +20,10 @@ group = "switchy"
 moosicbox_assert   = { workspace = true }
 moosicbox_profiles = { workspace = true }
 
-switchy_async = { workspace = true, features = ["sync", "tokio"] }
+# The application chooses switchy_async's backend. Database drivers that run on Tokio select it
+# through `_tokio`; the SQLite ones (`sqlite-rusqlite`, `turso`) work on any, so an image with no
+# runtime of its own (a plugin on its host's executor) can use them.
+switchy_async = { workspace = true, features = ["sync"] }
 switchy_time  = { workspace = true, features = ["chrono", "std"] }
 
 # DB Dependencies
@@ -159,9 +162,13 @@ api = ["dep:actix-web", "moosicbox_profiles/api"]
 
 _any_backend = []
 
+# Drivers that need a Tokio runtime.
+_tokio = ["switchy_async/tokio"]
+
 _sqlite = []
 duckdb = [
     "_any_backend",
+    "_tokio",
     "dep:duckdb",
     "dep:regex",
     "placeholder-question-mark",
@@ -179,6 +186,7 @@ mysql-sqlx = [
 postgres = ["_any_backend", "dep:regex", "dep:tokio-util", "postgres-raw"]
 postgres-raw = [
     "_any_backend",
+    "_tokio",
     "dep:deadpool-postgres",
     "dep:postgres-protocol",
     "dep:tokio-postgres",
@@ -213,7 +221,7 @@ sqlite-sqlx = [
     "sqlx",
     "sqlx/sqlite",
 ]
-sqlx = ["_any_backend"]
+sqlx = ["_any_backend", "_tokio"]
 turso = [
     "_any_backend",
     "_sqlite",
@@ -226,6 +234,7 @@ turso = [
 libsql = [
     "_any_backend",
     "_sqlite",
+    "_tokio",
     "dep:base64",
     "dep:regex",
     "dep:reqwest",
@@ -238,11 +247,12 @@ libsql = [
 ]
 
 # ClickHouse servers over the HTTP interface.
-clickhouse = ["_any_backend", "dep:reqwest", "dep:serde_json"]
+clickhouse = ["_any_backend", "_tokio", "dep:reqwest", "dep:serde_json"]
 
 # Microsoft SQL Server (and Azure SQL) over TDS, with rustls TLS.
 mssql = [
     "_any_backend",
+    "_tokio",
     "dep:tiberius",
     "dep:tokio-util",
     "dep:uuid",
@@ -254,7 +264,14 @@ mssql = [
 
 # Oracle Database 12c and later over ODPI-C (the `oracle` crate). Oracle
 # Instant Client is loaded at run time, so building doesn't need it.
-oracle = ["_any_backend", "dep:oracle", "tokio/rt", "tokio/sync", "tokio/time"]
+oracle = [
+    "_any_backend",
+    "_tokio",
+    "dep:oracle",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+]
 
 # Explicit whole-artifact allocator opt-in; never included by `turso` or defaults.
 # Not suitable for independently linked native plugins on macOS.

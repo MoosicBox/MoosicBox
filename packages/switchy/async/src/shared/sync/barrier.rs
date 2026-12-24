@@ -18,6 +18,8 @@ use super::oneshot;
 /// # // No executor is installed for the injected backend here.
 /// # #[cfg(feature = "injected")]
 /// # if switchy_async::injected::is_selected() { return; }
+/// # #[cfg(any(feature = "_any_backend", feature = "injected"))]
+/// # {
 /// # switchy_async::Builder::new().build().unwrap().block_on(async {
 /// let mut handles = Vec::with_capacity(10);
 /// let barrier = Arc::new(Barrier::new(10));
@@ -45,6 +47,7 @@ use super::oneshot;
 /// // Exactly one barrier will resolve as the "leader"
 /// assert_eq!(num_leaders, 1);
 /// # });
+/// # }
 /// ```
 #[derive(Debug)]
 pub struct Barrier {
