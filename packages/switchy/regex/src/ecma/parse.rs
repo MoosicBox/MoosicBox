@@ -1,5 +1,8 @@
 //! Regular expression pattern syntax (ECMA-262 22.2.1 with Annex B in non-Unicode mode).
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use super::UnicodeData;
 
 /// A set of code point ranges (sorted, merged).
@@ -130,7 +133,7 @@ pub enum Node {
     /// A lookaround: (body, behind, negate).
     Look(Box<Self>, bool, bool),
     /// A back reference to one or more groups (named groups may be duplicated).
-    BackRef(Vec<usize>),
+    BackRef(Arc<[usize]>),
     /// Quantifier: (body, min, max, greedy, first capture index inside, capture count inside).
     Repeat(Box<Self>, u32, Option<u32>, bool, usize, usize),
 }
@@ -208,9 +211,11 @@ struct P<'a> {
     /// The alternatives the parser is inside: (disjunction, alternative) from the outside in.
     path: Vec<(u32, u32)>,
     disjunctions: u32,
-    /// Each group's path, for telling whether two groups of one name can both take part
-    /// (empty for unnamed groups, which never clash).
-    paths: Vec<Vec<(u32, u32)>>,
+    /// The path of the latest group of each name, for telling whether two groups of one name
+    /// can both take part. (One that is exclusive with the latest is exclusive with those
+    /// before it: they are exclusive with the latest at a disjunction inside, at or outside
+    /// the one that separates it from the new group, and each way separates them too.)
+    paths: BTreeMap<String, Vec<(u32, u32)>>,
     /// Only checking the syntax: no tree or character sets are built (the nodes returned are
     /// stand-ins that keep only what the checks look at).
     check: bool,
@@ -583,14 +588,11 @@ impl P<'_> {
                         let idx = self.groups;
                         // One name may name several groups only when no match can take part
                         // in two of them: they sit in different alternatives.
-                        let clash = self.names.iter().zip(&self.paths).any(|(n, path)| {
-                            n.as_deref() == Some(name.as_str()) && !exclusive(path, &self.path)
-                        });
-                        if clash {
+                        let latest = self.paths.insert(name.clone(), self.path.clone());
+                        if latest.is_some_and(|path| !exclusive(&path, &self.path)) {
                             return Err("duplicate capture group name".into());
                         }
                         self.names.push(Some(name));
-                        self.paths.push(self.path.clone());
                         let body = self.disjunction()?;
                         if !self.eat(')') {
                             return Err("unterminated group".into());
@@ -602,7 +604,6 @@ impl P<'_> {
                 self.groups += 1;
                 let idx = self.groups;
                 self.names.push(None);
-                self.paths.push(Vec::new());
                 let body = self.disjunction()?;
                 if !self.eat(')') {
                     return Err("unterminated group".into());
@@ -696,7 +697,7 @@ impl P<'_> {
             let n = self.number().unwrap_or(0) as usize;
             self.max_backref = self.max_backref.max(n);
             if self.u || n <= self.total_groups() {
-                return Ok(Node::BackRef(vec![n]));
+                return Ok(Node::BackRef(Arc::from([n])));
             }
             // Annex B: legacy octal escape or identity.
             self.i = save;
@@ -713,7 +714,9 @@ impl P<'_> {
             if (self.u || self.has_named) && self.eat('<') {
                 let name = self.group_name()?;
                 self.backref_names.push(name);
-                return Ok(Node::BackRef(vec![usize::MAX - self.backref_names.len()]));
+                return Ok(Node::BackRef(Arc::from([
+                    usize::MAX - self.backref_names.len()
+                ])));
             }
             if self.u || self.has_named {
                 return Err("invalid named reference".into());
@@ -1517,7 +1520,7 @@ fn parse(units: &[u16], flags: Flags, data: &dyn UnicodeData, check: bool) -> R<
         backref_names: Vec::new(),
         path: Vec::new(),
         disjunctions: 0,
-        paths: Vec::new(),
+        paths: BTreeMap::new(),
         max_backref: 0,
         check,
     };
@@ -1534,13 +1537,9 @@ fn parse(units: &[u16], flags: Flags, data: &dyn UnicodeData, check: bool) -> R<
     }
     let names = std::mem::take(&mut p.names);
     if check || p.backref_names.is_empty() {
-        // Nothing to resolve (checking needs only the errors below).
-        if check {
-            for n in &p.backref_names {
-                if !names.iter().any(|x| x.as_deref() == Some(n.as_str())) {
-                    return Err("invalid named capture referenced".into());
-                }
-            }
+        // Nothing to resolve (checking needs only this error).
+        if p.backref_names.iter().any(|n| !p.paths.contains_key(n)) {
+            return Err("invalid named capture referenced".into());
         }
         return Ok(Pattern {
             node,
@@ -1548,19 +1547,24 @@ fn parse(units: &[u16], flags: Flags, data: &dyn UnicodeData, check: bool) -> R<
             names,
         });
     }
-    // Resolve named back references.
+    // Resolve named back references. Those to one name share its groups: a pattern may repeat
+    // both many times.
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, name) in names.iter().enumerate() {
+        if let Some(name) = name {
+            by_name.entry(name).or_default().push(i + 1);
+        }
+    }
+    let by_name: BTreeMap<&str, Arc<[usize]>> = by_name
+        .into_iter()
+        .map(|(name, groups)| (name, groups.into()))
+        .collect();
     let mut resolved = Vec::new();
     for n in &p.backref_names {
-        let groups: Vec<usize> = names
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| x.as_deref() == Some(n.as_str()))
-            .map(|(i, _)| i + 1)
-            .collect();
-        if groups.is_empty() {
+        let Some(groups) = by_name.get(n.as_str()) else {
             return Err("invalid named capture referenced".into());
-        }
-        resolved.push(groups);
+        };
+        resolved.push(groups.clone());
     }
     let node = resolve_named(node, &resolved);
     Ok(Pattern {
@@ -1571,19 +1575,14 @@ fn parse(units: &[u16], flags: Flags, data: &dyn UnicodeData, check: bool) -> R<
 }
 
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
-fn resolve_named(n: Node, resolved: &[Vec<usize>]) -> Node {
+fn resolve_named(n: Node, resolved: &[Arc<[usize]>]) -> Node {
     match n {
-        Node::BackRef(v) => Node::BackRef(
-            v.into_iter()
-                .flat_map(|x| {
-                    if x > usize::MAX - 1 - resolved.len() && x < usize::MAX {
-                        resolved[usize::MAX - x - 1].clone()
-                    } else {
-                        vec![x]
-                    }
-                })
-                .collect(),
-        ),
+        Node::BackRef(v) => Node::BackRef(match v[..] {
+            [x] if x > usize::MAX - 1 - resolved.len() && x < usize::MAX => {
+                resolved[usize::MAX - x - 1].clone()
+            }
+            _ => v,
+        }),
         Node::Seq(v) => Node::Seq(v.into_iter().map(|x| resolve_named(x, resolved)).collect()),
         Node::Alt(v) => Node::Alt(v.into_iter().map(|x| resolve_named(x, resolved)).collect()),
         Node::Group(b, i) => Node::Group(Box::new(resolve_named(*b, resolved)), i),

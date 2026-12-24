@@ -88,7 +88,13 @@ assert_eq!(caps[1], Some((3, 7)));
   the two are disjoint (`\d+\.`, `\w*$`). Searches skip to the units a match can start with,
   and a pattern anchored at the input's start tries one position. Steps are choices taken back,
   counted iterations and characters scanned (sixteen to a step); one start position may take
-  200 million, and a match may hold two million stack entries (25 MB).
+  100 million, a whole search 134 million, and a match may hold two million stack entries
+  (25 MB).
+- Nothing a pattern or subject does takes unbounded memory or time. One run of the NFA
+  simulation holds at most 16 MiB of group positions for each of two subject positions (slots
+  exist for live threads, not for every state) and stops after a few seconds' work; past
+  either, the search fails like one out of steps. Caches over 1 MiB are given back after a
+  search, and `Regex::memory_usage` says what the matchers built so far hold.
 - A pattern's first executions run on that matcher too, under a step budget linear in the
   subject: building the automata costs more than a handful of matches, and pages compile many
   patterns they run once or twice. Once the pattern has spent 50 000 steps, when it searches

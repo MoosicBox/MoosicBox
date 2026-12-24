@@ -19,6 +19,8 @@
 //! Every choice taken back, loop iteration and sixteen characters scanned is a step, charged
 //! against the caller's budget.
 
+use std::sync::Arc;
+
 use super::parse::{CharSet, Node, Pattern};
 use super::{Captures, Flags, MatchError, UnicodeData, is_high, is_low};
 use crate::look::is_line_terminator;
@@ -170,7 +172,7 @@ struct Look {
 /// A back reference.
 #[derive(Debug)]
 struct BackRef {
-    groups: Vec<usize>,
+    groups: Arc<[usize]>,
     back: bool,
     /// `Canonicalize`'s mode when case-insensitive.
     fold: Option<bool>,
@@ -238,6 +240,8 @@ pub struct Machine {
     start: Option<Box<First>>,
     /// Whether a match can only start at the start of the input.
     anchored: bool,
+    /// The bytes all of this takes.
+    memory: usize,
 }
 
 /// `value` as an instruction operand (a pattern's length bounds every index).
@@ -270,12 +274,38 @@ impl Machine {
                 groups: pattern.groups,
                 start: None,
                 anchored: anchored(&pattern.node, flags),
+                memory: 0,
             },
         };
         compiler.node(&pattern.node, flags, false);
         compiler.op(Op::Match);
         compiler.look_ahead();
+        compiler.code.memory = compiler.code.measure();
         compiler.code
+    }
+
+    /// The bytes the compiled pattern takes.
+    pub const fn memory(&self) -> usize {
+        self.memory
+    }
+
+    fn measure(&self) -> usize {
+        let ranges: usize = self
+            .sets
+            .iter()
+            .map(|set| match &set.high {
+                High::Ranges { set, .. } => set.ranges.capacity() * size_of::<(u32, u32)>(),
+                High::All(_) => 0,
+            })
+            .sum();
+        size_of::<Self>()
+            + self.ops.capacity() * size_of::<Op>()
+            + self.sets.capacity() * size_of::<Set>()
+            + ranges
+            + self.runs.capacity() * size_of::<Run>()
+            + self.loops.capacity() * size_of::<Loop>()
+            + self.looks.capacity() * size_of::<Look>()
+            + self.refs.capacity() * size_of::<BackRef>()
     }
 
     /// Whether a match can only start at the start of the input.
@@ -1009,6 +1039,9 @@ impl Machine {
                             .collect(),
                     ));
                 }
+                // An attempt checks its limit where it goes back or iterates; one that only
+                // scans and fails is held to it here.
+                Outcome::NoMatch if *budget == 0 => return Err(MatchError::TooComplex),
                 Outcome::NoMatch => {}
                 Outcome::Spent | Outcome::Full(_) => return Err(MatchError::TooComplex),
             }
@@ -1298,10 +1331,12 @@ impl<U: Unit, const PAIRS: bool> Runner<'_, U, PAIRS> {
                             }
                             pos = end;
                         } else {
-                            let Some(end) = self.give_back(run, end, low) else {
+                            let Some(found) = self.give_back(run, end, low) else {
+                                steps += u64::from(n >> 4);
                                 break 'fail;
                             };
-                            pos = end;
+                            steps += (end.abs_diff(found) >> 4) as u64;
+                            pos = found;
                             if pos != low {
                                 push!(GREEDY | index(pc), index(pos), index(low));
                             }
@@ -1316,15 +1351,14 @@ impl<U: Unit, const PAIRS: bool> Runner<'_, U, PAIRS> {
                         }
                         // Taking no more characters is one way to go on from the entry.
                         let left = run.max - run.min;
-                        match self.take_until(run, low, left) {
-                            Some((next, taken)) => {
-                                steps += u64::from(taken >> 4);
-                                pos = next;
-                                if left > taken {
-                                    push!(LAZY | index(pc), index(pos), left - taken);
-                                }
-                            }
-                            None => break 'fail,
+                        let (next, taken) = self.take_until(run, low, left);
+                        steps += u64::from(taken >> 4);
+                        let Some(next) = next else {
+                            break 'fail;
+                        };
+                        pos = next;
+                        if left > taken {
+                            push!(LAZY | index(pc), index(pos), left - taken);
                         }
                     }
                     Op::Split(to) => {
@@ -1524,6 +1558,7 @@ impl<U: Unit, const PAIRS: bool> Runner<'_, U, PAIRS> {
                         self.backward(a as usize)
                     };
                     let Some(end) = self.give_back(run, shorter, low) else {
+                        steps += (shorter.abs_diff(low) >> 4) as u64;
                         continue;
                     };
                     steps += (shorter.abs_diff(end) >> 4) as u64;
@@ -1535,10 +1570,11 @@ impl<U: Unit, const PAIRS: bool> Runner<'_, U, PAIRS> {
                     let Some(next) = self.take(run, a as usize) else {
                         continue;
                     };
-                    let Some((next, taken)) = self.take_until(run, next, b - 1) else {
+                    let (next, taken) = self.take_until(run, next, b - 1);
+                    steps += u64::from(taken >> 4);
+                    let Some(next) = next else {
                         continue;
                     };
-                    steps += u64::from(taken >> 4);
                     pos = next;
                     if b - 1 > taken {
                         push!(tag, index(pos), b - 1 - taken);
@@ -1551,19 +1587,23 @@ impl<U: Unit, const PAIRS: bool> Runner<'_, U, PAIRS> {
     }
 
     /// The first position from `pos` on a lazy run can stop at so that what follows has a
-    /// chance, taking at most `most` more characters, and how many it took.
+    /// chance, taking at most `most` more characters (`None` without one), and how many it
+    /// took.
     #[inline]
-    fn take_until(&self, run: &Run, mut pos: usize, most: u32) -> Option<(usize, u32)> {
+    fn take_until(&self, run: &Run, mut pos: usize, most: u32) -> (Option<usize>, u32) {
         let mut taken = 0;
         if !run.back {
             while !run.next.admits(self.haystack, pos) {
                 if taken == most {
-                    return None;
+                    return (None, taken);
                 }
-                pos = self.step(run.atom, pos)?;
+                let Some(next) = self.step(run.atom, pos) else {
+                    return (None, taken);
+                };
+                pos = next;
                 taken += 1;
             }
         }
-        Some((pos, taken))
+        (Some(pos), taken)
     }
 }

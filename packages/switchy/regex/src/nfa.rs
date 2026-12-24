@@ -85,6 +85,8 @@ pub struct Nfa {
     pub unit_classes: UnitClasses,
     /// Whether some state clears capture slots (one-pass DFAs do not handle that).
     pub clears: bool,
+    /// The bytes the states and classes take, about.
+    pub memory: usize,
 }
 
 /// A partition of the 65 536 code unit values into classes no transition or assertion
@@ -100,6 +102,11 @@ pub struct UnitClasses {
 }
 
 impl UnitClasses {
+    /// The bytes the rows take.
+    pub fn memory(&self) -> usize {
+        size_of_val(&*self.high) + size_of_val(&*self.rows)
+    }
+
     /// The class of `unit`.
     #[inline]
     pub fn get(&self, unit: u16) -> usize {
@@ -311,6 +318,16 @@ pub fn compile(hir: &Hir, reverse: bool, limit: usize, wide: bool) -> Result<Nfa
     };
     let can_be_empty = reaches_match_without_input(&states, start);
     let clears = states.iter().any(|s| matches!(s, State::Clear { .. }));
+    let memory = unit_classes.memory()
+        + states.capacity() * size_of::<State>()
+        + states
+            .iter()
+            .map(|state| match state {
+                State::Bytes(transitions) => size_of_val(&**transitions),
+                State::Union(alternates) => size_of_val(&**alternates),
+                _ => 0,
+            })
+            .sum::<usize>();
     Ok(Nfa {
         states,
         start,
@@ -322,6 +339,7 @@ pub fn compile(hir: &Hir, reverse: bool, limit: usize, wide: bool) -> Result<Nfa
         wide,
         unit_classes,
         clears,
+        memory,
     })
 }
 

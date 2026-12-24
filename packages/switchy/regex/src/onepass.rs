@@ -104,6 +104,15 @@ pub fn build(nfa: &Nfa) -> Option<OnePass> {
     })
 }
 
+impl OnePass {
+    /// The bytes the tables take.
+    pub fn memory(&self) -> usize {
+        self.table.capacity() * size_of::<Transition>()
+            + self.matches.capacity() * size_of::<Option<Epsilons>>()
+            + self.units.as_ref().map_or(0, UnitClasses::memory)
+    }
+}
+
 struct Builder<'a> {
     nfa: &'a Nfa,
     stride: usize,

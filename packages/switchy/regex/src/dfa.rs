@@ -220,6 +220,18 @@ impl Cache {
         }
     }
 
+    /// The bytes the states built so far take, with the room kept after clearing them.
+    pub fn memory(&self) -> usize {
+        // Each key is held twice: in the list and in the map (with an id and a control byte).
+        const KEY: usize = 2 * size_of::<Key>() + 8;
+        let seeds = self.memory - self.keys.len() * (self.stride * 4 + 64);
+        self.transitions.capacity() * 4
+            + self.keys.capacity() * KEY
+            + seeds
+            + (self.visited.capacity() + self.stack.capacity() + self.leaves.capacity()) * 4
+            + self.units.memory()
+    }
+
     fn clear(&mut self) {
         self.keys.clear();
         self.map.clear();

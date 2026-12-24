@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use builtin::Builtin;
 
-use crate::pikevm::NONE;
+use crate::pikevm::{Limits, NONE, OverLimit};
 use crate::program::{DEFAULT_SIZE_LIMIT, Program};
 use crate::unit::Unit;
 use lower::Encoding;
@@ -136,8 +136,9 @@ pub type Captures = Vec<Option<(usize, usize)>>;
 /// Why a match could not be decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatchError {
-    /// The backtracking matcher ran out of steps (only patterns with back references or
-    /// lookaround use it).
+    /// The search ran out of steps or memory: a pattern with back references or lookaround
+    /// that tries too many ways to match, or one with thousands of groups or states on a long
+    /// subject.
     TooComplex,
 }
 
@@ -155,8 +156,8 @@ pub struct Regex {
     latin1: OnceLock<Option<Box<Program>>>,
     /// The pattern compiled for the backtracking matcher, on first use.
     machine: OnceLock<Box<Machine>>,
-    /// Steps the backtracking matcher has taken for this pattern, while the automata are not
-    /// built (see [`TIER_UP_STEPS`]).
+    /// Steps the backtracking matcher has taken for this pattern (the automata take over from
+    /// [`TIER_UP_STEPS`] on, if they can run it).
     spent: AtomicU64,
 }
 
@@ -170,7 +171,17 @@ const TIER_UP_STEPS: u64 = 50_000;
 /// the match goes, so it is tried first on a subject of any length.
 const TIER_UP_LEN: usize = 8192;
 /// The most steps one position may take.
-const MAX_STEPS: u64 = 200_000_000;
+const MAX_STEPS: u64 = 100_000_000;
+/// The most steps one search may take over all its positions: a few seconds' worth (nothing
+/// can interrupt a search, and a pattern that scans to the end from each position takes time
+/// quadratic in the subject).
+const MAX_SEARCH_STEPS: u64 = 1 << 27;
+/// What the automata may use for one search: 16 MiB of groups' positions (at each of two
+/// positions in the subject), and work for a few seconds.
+const LIMITS: Limits = Limits {
+    slots: (16 << 20) / size_of::<usize>(),
+    work: 1 << 32,
+};
 
 /// Steps the backtracking matcher may take on a subject of `len` units before the automata
 /// take over: linear in the subject, so tiering keeps every search linear.
@@ -241,6 +252,28 @@ impl Regex {
         self.flags
     }
 
+    /// The bytes the matchers built so far take: nothing before the first match, and not the
+    /// pattern as parsed. It grows as matches build more of the automata. Constant time.
+    #[must_use]
+    pub fn memory_usage(&self) -> usize {
+        let program = |cell: &OnceLock<Option<Box<Program>>>| {
+            cell.get()
+                .and_then(Option::as_ref)
+                .map_or(0, |program| program.memory())
+        };
+        self.machine.get().map_or(0, |machine| machine.memory())
+            + program(&self.utf16)
+            + program(&self.latin1)
+    }
+
+    /// The steps the backtracking matcher has taken for this pattern in all, for a caller that
+    /// bounds the time its searches take together (one step is some nanoseconds; the
+    /// automata's searches take time linear in the subject and are not counted).
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.spent.load(Ordering::Relaxed)
+    }
+
     /// Whether matching runs on the linear-time automata (no back references or lookaround).
     #[must_use]
     pub const fn is_linear(&self) -> bool {
@@ -253,7 +286,7 @@ impl Regex {
     ///
     /// # Errors
     ///
-    /// * [`MatchError::TooComplex`]: the backtracking matcher ran out of steps.
+    /// * [`MatchError::TooComplex`]: the search ran out of steps or memory.
     pub fn exec_utf16(
         &self,
         haystack: &[u16],
@@ -267,7 +300,7 @@ impl Regex {
     ///
     /// # Errors
     ///
-    /// * [`MatchError::TooComplex`]: the backtracking matcher ran out of steps.
+    /// * [`MatchError::TooComplex`]: the search ran out of steps or memory.
     pub fn exec_latin1(
         &self,
         haystack: &[u8],
@@ -290,7 +323,7 @@ impl Regex {
             let hir = lower::lower(&self.pattern, self.flags, self.data, encoding)?;
             Program::from_hir("", &hir, U::WIDE, false, DEFAULT_SIZE_LIMIT)
                 .ok()
-                .map(Box::new)
+                .map(|program| Box::new(program.with_limits(LIMITS)))
         })
         .as_deref()
     }
@@ -326,7 +359,10 @@ impl Regex {
             }
         }
         if let Some(program) = self.program::<U>() {
-            let Some(slots) = program.captures_at(haystack, start, sticky) else {
+            let found = program
+                .captures_at(haystack, start, sticky)
+                .map_err(|OverLimit| MatchError::TooComplex)?;
+            let Some(slots) = found else {
                 return Ok(None);
             };
             let mut caps: Captures = slots
@@ -336,8 +372,12 @@ impl Regex {
             caps.resize(self.pattern.groups + 1, None);
             return Ok(Some(caps));
         }
-        let mut budget = u64::MAX;
-        self.backtrack(haystack, start, sticky, &mut budget)
+        let mut budget = MAX_SEARCH_STEPS;
+        let found = self.backtrack(haystack, start, sticky, &mut budget);
+        let spent = self.spent.load(Ordering::Relaxed);
+        self.spent
+            .store(spent + (MAX_SEARCH_STEPS - budget), Ordering::Relaxed);
+        found
     }
 
     /// Whether the automata for `U` haystacks are built.

@@ -29,6 +29,20 @@ pub struct Cache {
     stack: Vec<Frame>,
 }
 
+impl Cache {
+    /// Gives memory above `keep` bytes back.
+    pub fn trim(&mut self, keep: usize) {
+        if self.memory() > keep {
+            *self = Self::default();
+        }
+    }
+
+    /// The bytes held.
+    pub const fn memory(&self) -> usize {
+        self.visited.capacity() * 8 + self.stack.capacity() * size_of::<Frame>()
+    }
+}
+
 /// Whether a search of `start..=end` is small enough to backtrack.
 pub const fn fits(nfa: &Nfa, start: usize, end: usize) -> bool {
     nfa.states.len().saturating_mul(end - start + 1) <= MAX_VISITED

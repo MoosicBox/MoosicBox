@@ -1,6 +1,7 @@
 //! A compiled pattern and the searches over it, on bytes. [`crate::Regex`] and
 //! [`crate::bytes::Regex`] are views of this.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::backtrack;
@@ -12,12 +13,16 @@ use crate::look::is_char_boundary;
 use crate::nfa::{self, Nfa};
 use crate::onepass::{self, OnePass};
 use crate::parse;
-use crate::pikevm::{self, NONE};
+use crate::pikevm::{self, Limits, NONE, OverLimit};
 use crate::pool::Pool;
 use crate::unit::Unit;
 
 /// The default limit on a compiled pattern's size, as in regex 1.x.
 pub const DEFAULT_SIZE_LIMIT: usize = 10 * (1 << 20);
+
+/// The most memory a program keeps between searches in each cache that has no limit of its
+/// own (the lazy DFAs do): one search that needed much must not hold on to it.
+const KEEP: usize = 1 << 20;
 
 /// How a pattern is compiled.
 #[derive(Clone, Debug)]
@@ -52,6 +57,10 @@ pub struct Program {
     /// The one-pass DFA that places groups, built at the first search for them (`None` when
     /// the pattern is not one-pass).
     onepass: OnceLock<Option<OnePass>>,
+    /// What one simulation of the NFA may use.
+    limits: Limits,
+    /// The bytes the caches held after the last search.
+    cached: AtomicUsize,
 }
 
 /// What the pattern's form lets a search skip.
@@ -157,6 +166,11 @@ impl Caches {
             backtrack: backtrack::Cache::default(),
         }
     }
+
+    /// The bytes held.
+    fn memory(&self) -> usize {
+        self.forward.memory() + self.reverse.memory() + self.pike.memory() + self.backtrack.memory()
+    }
 }
 
 impl Program {
@@ -194,13 +208,43 @@ impl Program {
             shape,
             caches: Pool::new(),
             onepass: OnceLock::new(),
+            limits: Limits::NONE,
+            cached: AtomicUsize::new(0),
         })
+    }
+
+    /// Makes searches give up past `limits` (only [`Program::captures_at`] reports it: a
+    /// program with limits is searched with nothing else).
+    pub const fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The bytes the program takes, with the caches of the thread that searched last.
+    pub fn memory(&self) -> usize {
+        size_of::<Self>()
+            + self.forward.memory
+            + self.reverse.memory
+            + self
+                .onepass
+                .get()
+                .and_then(Option::as_ref)
+                .map_or(0, OnePass::memory)
+            + self.cached.load(Ordering::Relaxed)
     }
 
     /// Runs `f` with a set of caches no other search is using.
     fn with_caches<T>(&self, f: impl FnOnce(&mut Caches) -> T) -> T {
-        self.caches
-            .with(|| Caches::new(&self.forward, &self.reverse, &self.shape), f)
+        self.caches.with(
+            || Caches::new(&self.forward, &self.reverse, &self.shape),
+            |caches| {
+                let out = f(caches);
+                caches.pike.trim(KEEP);
+                caches.backtrack.trim(KEEP);
+                self.cached.store(caches.memory(), Ordering::Relaxed);
+                out
+            },
+        )
     }
 
     /// Whether some assertion looks at Unicode word characters.
@@ -272,7 +316,9 @@ impl Program {
                         len,
                         false,
                         &mut [],
+                        self.limits,
                     )
+                    .unwrap_or(false)
                 },
                 |found| found.is_some(),
             )
@@ -299,48 +345,54 @@ impl Program {
 
     /// The leftmost-first match at or after `start`.
     pub fn find<U: Unit>(&self, haystack: &[U], start: usize) -> Option<(usize, usize)> {
-        self.find_at(haystack, start, false)
+        self.find_at(haystack, start, false).unwrap_or(None)
     }
 
     /// The leftmost-first match at or after `start`, or with `anchored`, the match starting at
-    /// `start`.
-    pub fn find_at<U: Unit>(
+    /// `start`; an error when deciding that takes more than the program's limits.
+    fn find_at<U: Unit>(
         &self,
         haystack: &[U],
         start: usize,
         anchored: bool,
-    ) -> Option<(usize, usize)> {
+    ) -> Result<Option<(usize, usize)>, OverLimit> {
         if !anchored && let Some(needle) = &self.shape.exact {
-            return needle
+            return Ok(needle
                 .find(haystack, start)
-                .map(|at| (at, at + needle.units::<U>()));
+                .map(|at| (at, at + needle.units::<U>())));
         }
         let mut start = start;
         loop {
             if self.ruled_out(haystack, start, anchored) {
-                return None;
+                return Ok(None);
             }
             let candidate = if anchored {
                 start
             } else {
-                self.first_candidate(haystack, start)?
+                match self.first_candidate(haystack, start) {
+                    Some(candidate) => candidate,
+                    None => return Ok(None),
+                }
             };
-            let found =
-                self.with_caches(|caches| self.find_once(caches, haystack, candidate, anchored))?;
+            let Some(found) =
+                self.with_caches(|caches| self.find_once(caches, haystack, candidate, anchored))?
+            else {
+                return Ok(None);
+            };
             if found.0 == found.1
                 && self.skips_splits()
                 && !is_char_boundary(U::bytes(haystack), found.1)
             {
                 if anchored {
-                    return None;
+                    return Ok(None);
                 }
                 start = found.1 + 1;
                 if start > haystack.len() {
-                    return None;
+                    return Ok(None);
                 }
                 continue;
             }
-            return Some(found);
+            return Ok(Some(found));
         }
     }
 
@@ -350,13 +402,13 @@ impl Program {
         haystack: &[U],
         start: usize,
         anchored: bool,
-    ) -> Option<(usize, usize)> {
+    ) -> Result<Option<(usize, usize)>, OverLimit> {
         let len = haystack.len();
         let anchored_start = anchored || self.shape.anchored_start;
         if self.shape.anchored_end && !anchored_start {
             // Every match ends at the end: the leftmost start of one that does is the match.
             return match dfa::find_start(&self.reverse, &mut caches.reverse, haystack, start, len) {
-                Ok(found) => found.map(|found| (found, len)),
+                Ok(found) => Ok(found.map(|found| (found, len))),
                 Err(dfa::GaveUp) => self.pike_find(caches, haystack, start, false),
             };
         }
@@ -370,15 +422,15 @@ impl Program {
             false,
             if anchored { None } else { self.prefixes() },
         ) {
-            Ok(None) => return None,
+            Ok(None) => return Ok(None),
             Ok(Some(end)) => end,
             Err(dfa::GaveUp) => return self.pike_find(caches, haystack, start, anchored_start),
         };
         if anchored_start {
-            return Some((start, end));
+            return Ok(Some((start, end)));
         }
         match dfa::find_start(&self.reverse, &mut caches.reverse, haystack, start, end) {
-            Ok(Some(found)) => Some((found, end)),
+            Ok(Some(found)) => Ok(Some((found, end))),
             Ok(None) | Err(dfa::GaveUp) => self.pike_find(caches, haystack, start, false),
         }
     }
@@ -389,7 +441,7 @@ impl Program {
         haystack: &[U],
         start: usize,
         anchored: bool,
-    ) -> Option<(usize, usize)> {
+    ) -> Result<Option<(usize, usize)>, OverLimit> {
         let mut slots = [NONE; 2];
         let found = pikevm::search(
             &self.forward,
@@ -399,29 +451,33 @@ impl Program {
             haystack.len(),
             anchored,
             &mut slots,
-        );
-        found.then(|| slots.into())
+            self.limits,
+        )?;
+        Ok(found.then(|| slots.into()))
     }
 
     /// The leftmost-first match at or after `start` with every group's slots.
     pub fn captures<U: Unit>(&self, haystack: &[U], start: usize) -> Option<Vec<usize>> {
-        self.captures_at(haystack, start, false)
+        self.captures_at(haystack, start, false).unwrap_or(None)
     }
 
     /// The leftmost-first match at or after `start` (or with `anchored`, the match starting at
-    /// `start`) with every group's slots.
+    /// `start`) with every group's slots; an error when finding it takes more than the
+    /// program's limits.
     pub fn captures_at<U: Unit>(
         &self,
         haystack: &[U],
         start: usize,
         anchored: bool,
-    ) -> Option<Vec<usize>> {
-        let (found_start, found_end) = self.find_at(haystack, start, anchored)?;
+    ) -> Result<Option<Vec<usize>>, OverLimit> {
+        let Some((found_start, found_end)) = self.find_at(haystack, start, anchored)? else {
+            return Ok(None);
+        };
         let mut slots = vec![NONE; self.forward.slots];
         if self.forward.slots == 2 {
             slots[0] = found_start;
             slots[1] = found_end;
-            return Some(slots);
+            return Ok(Some(slots));
         }
         if let Some(onepass) = self.onepass.get_or_init(|| {
             if self.forward.clears {
@@ -437,20 +493,20 @@ impl Program {
                 self.pattern,
                 String::from_utf8_lossy(U::bytes(haystack))
             );
-            return matched.then_some(slots);
+            return Ok(matched.then_some(slots));
         }
         // The match is known; the groups only have to be placed inside it: by backtracking
         // when the span is short enough, else by the NFA simulation (the same answer).
         let matched = self.with_caches(|caches| {
             if backtrack::fits(&self.forward, found_start, found_end) {
-                backtrack::search_anchored(
+                Ok(backtrack::search_anchored(
                     &self.forward,
                     &mut caches.backtrack,
                     haystack,
                     found_start,
                     found_end,
                     &mut slots,
-                )
+                ))
             } else {
                 pikevm::search(
                     &self.forward,
@@ -460,14 +516,15 @@ impl Program {
                     found_end,
                     true,
                     &mut slots,
+                    self.limits,
                 )
             }
-        });
+        })?;
         debug_assert!(
             matched,
             "the match found is found again anchored at its start"
         );
-        matched.then_some(slots)
+        Ok(matched.then_some(slots))
     }
 }
 

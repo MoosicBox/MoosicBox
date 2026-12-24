@@ -14,6 +14,29 @@ use crate::unit::Unit;
 /// An unset capture slot.
 pub const NONE: usize = usize::MAX;
 
+/// What one search may use; past it, the search gives up.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The capture slots the threads at one position may hold in all.
+    pub slots: usize,
+    /// The work: a unit for each state explored and each capture slot copied.
+    pub work: u64,
+}
+
+impl Limits {
+    pub const NONE: Self = Self {
+        slots: usize::MAX,
+        work: u64::MAX,
+    };
+}
+
+/// A search that ran past its [`Limits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverLimit;
+
+/// What exploring a state counts for as work, next to copying a slot.
+const STATE_WORK: u64 = 8;
+
 /// Reusable memory for searches with one NFA.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
@@ -29,26 +52,60 @@ enum Frame {
     Restore { slot: usize, value: usize },
 }
 
-/// The states live at one position, in priority order, each with its capture slots.
+impl Cache {
+    /// Gives memory above `keep` bytes back.
+    pub fn trim(&mut self, keep: usize) {
+        if self.memory() > keep {
+            *self = Self::default();
+        }
+    }
+
+    /// The bytes held.
+    pub const fn memory(&self) -> usize {
+        self.curr.memory()
+            + self.next.memory()
+            + self.stack.capacity() * size_of::<Frame>()
+            + self.scratch.capacity() * size_of::<usize>()
+    }
+}
+
+/// The states live at one position, and in priority order the threads there: the states that
+/// read a unit or match, each with its capture slots. (Most states are only passed through, and
+/// a pattern with many groups has as many states as slots, so slots for each state would take
+/// memory quadratic in the pattern.)
 #[derive(Clone, Debug, Default)]
 struct Active {
     dense: Vec<StateId>,
     sparse: Vec<u32>,
+    threads: Vec<StateId>,
+    /// `per_state` slots for each thread.
     slots: Vec<usize>,
     per_state: usize,
+    /// The most `slots` may hold, and whether a thread did not fit.
+    most: usize,
+    full: bool,
 }
 
 impl Active {
-    fn reset(&mut self, states: usize, per_state: usize) {
-        self.dense.clear();
+    fn reset(&mut self, states: usize, per_state: usize, most: usize) {
+        self.clear();
+        self.most = most;
+        self.full = false;
         if self.sparse.len() != states {
             self.sparse = vec![0; states];
         }
         self.per_state = per_state;
-        let needed = states * per_state;
-        if self.slots.len() != needed {
-            self.slots = vec![NONE; needed];
-        }
+    }
+
+    fn clear(&mut self) {
+        self.dense.clear();
+        self.threads.clear();
+        self.slots.clear();
+    }
+
+    const fn memory(&self) -> usize {
+        (self.dense.capacity() + self.sparse.capacity() + self.threads.capacity()) * 4
+            + self.slots.capacity() * size_of::<usize>()
     }
 
     fn contains(&self, id: StateId) -> bool {
@@ -66,15 +123,27 @@ impl Active {
         true
     }
 
-    fn slots_of(&mut self, id: StateId) -> &mut [usize] {
-        let start = id as usize * self.per_state;
-        &mut self.slots[start..start + self.per_state]
+    /// Adds the thread in state `id`, if there is room.
+    fn push(&mut self, id: StateId, slots: &[usize]) {
+        if self.slots.len() + slots.len() > self.most {
+            self.full = true;
+            return;
+        }
+        self.threads.push(id);
+        self.slots.extend_from_slice(slots);
+    }
+
+    fn slots_of(&self, thread: usize) -> &[usize] {
+        let start = thread * self.per_state;
+        &self.slots[start..start + self.per_state]
     }
 }
 
 /// Searches `haystack[start..end]` (assertions see all of `haystack`). `slots` receives the
 /// match's capture slots (as many as it has room for: none to only decide whether there is a
-/// match, two for its bounds, all for every group). Returns whether there is a match.
+/// match, two for its bounds, all for every group). Returns whether there is a match, unless
+/// deciding that takes more than `limits`.
+#[allow(clippy::too_many_arguments)] // The span, the anchoring and the limits of one search.
 pub fn search<U: Unit>(
     nfa: &Nfa,
     cache: &mut Cache,
@@ -83,16 +152,18 @@ pub fn search<U: Unit>(
     end: usize,
     anchored: bool,
     slots: &mut [usize],
-) -> bool {
+    limits: Limits,
+) -> Result<bool, OverLimit> {
     let per_state = slots.len();
+    let mut work = 0;
     let Cache {
         curr,
         next,
         stack,
         scratch,
     } = cache;
-    curr.reset(nfa.states.len(), per_state);
-    next.reset(nfa.states.len(), per_state);
+    curr.reset(nfa.states.len(), per_state, limits.slots);
+    next.reset(nfa.states.len(), per_state, limits.slots);
     scratch.clear();
     scratch.resize(per_state, NONE);
     let mut matched = false;
@@ -103,22 +174,22 @@ pub fn search<U: Unit>(
         }
         if !matched && (!anchored || at == start) {
             scratch.fill(NONE);
-            closure(nfa, stack, scratch, curr, haystack, at, nfa.start);
+            work += closure(nfa, stack, scratch, curr, haystack, at, nfa.start);
         }
-        for i in 0..curr.dense.len() {
-            let id = curr.dense[i];
+        for i in 0..curr.threads.len() {
+            let id = curr.threads[i];
             match &nfa.states[id as usize] {
                 State::Bytes(transitions) => {
                     let Some(byte) = haystack.get(at).filter(|_| at < end).map(|u| u.get()) else {
                         continue;
                     };
                     if let Some(t) = crate::nfa::step(transitions, byte) {
-                        scratch.copy_from_slice(curr.slots_of(id));
-                        closure(nfa, stack, scratch, next, haystack, at + 1, t.next);
+                        scratch.copy_from_slice(curr.slots_of(i));
+                        work += closure(nfa, stack, scratch, next, haystack, at + 1, t.next);
                     }
                 }
                 State::Match => {
-                    slots.copy_from_slice(curr.slots_of(id));
+                    slots.copy_from_slice(curr.slots_of(i));
                     matched = true;
                     break;
                 }
@@ -128,15 +199,19 @@ pub fn search<U: Unit>(
         if at >= end {
             break;
         }
+        if work > limits.work || curr.full || next.full {
+            return Err(OverLimit);
+        }
         at += 1;
         std::mem::swap(curr, next);
-        next.dense.clear();
+        next.clear();
     }
-    matched
+    Ok(matched)
 }
 
 /// Adds the states reachable from `id` without consuming input to `active`, in priority order,
-/// recording capture positions on the way (`slots` is restored before returning).
+/// recording capture positions on the way (`slots` is restored before returning). Returns the
+/// work done (see [`Limits::work`]).
 fn closure<U: Unit>(
     nfa: &Nfa,
     stack: &mut Vec<Frame>,
@@ -145,7 +220,8 @@ fn closure<U: Unit>(
     haystack: &[U],
     at: usize,
     id: StateId,
-) {
+) -> u64 {
+    let (states, threads) = (active.dense.len(), active.threads.len());
     stack.push(Frame::Explore(id));
     while let Some(frame) = stack.pop() {
         let mut id = match frame {
@@ -161,7 +237,7 @@ fn closure<U: Unit>(
             }
             match &nfa.states[id as usize] {
                 State::Bytes(_) | State::Match | State::Fail => {
-                    active.slots_of(id).copy_from_slice(slots);
+                    active.push(id, slots);
                     break;
                 }
                 State::Look { look: l, next } => {
@@ -204,4 +280,7 @@ fn closure<U: Unit>(
             }
         }
     }
+    let copied = 2 * slots.len() as u64;
+    (active.dense.len() - states) as u64 * STATE_WORK
+        + (active.threads.len() - threads) as u64 * copied
 }

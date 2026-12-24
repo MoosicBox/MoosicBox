@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 
+use super::parse::Node;
 use super::*;
 
 fn utf16(s: &str) -> Vec<u16> {
@@ -712,7 +713,7 @@ fn agree(
     }
     if let Some(slots) = re
         .program::<u16>()
-        .map(|program| program.captures_at(units, from, sticky))
+        .map(|program| program.captures_at(units, from, sticky).unwrap())
     {
         let end = slots.map(|slots| (slots[0], slots[1]));
         assert_eq!(end, want.as_ref().and_then(|c| c[0]), "automata {}", what());
@@ -747,7 +748,7 @@ fn groups(pattern: &str, f: &str, text: &str, start: usize, sticky: bool) -> Opt
     // The automata, when they can run the pattern, and the public search agree.
     assert_eq!(re.exec_utf16(&units, start, sticky).unwrap(), found);
     if let Some(program) = re.program::<u16>() {
-        let slots = program.captures_at(&units, start, sticky);
+        let slots = program.captures_at(&units, start, sticky).unwrap();
         assert_eq!(
             slots.map(|s| (s[0], s[1])),
             found.as_ref().and_then(|c| c[0]),
@@ -943,6 +944,113 @@ fn catastrophic_patterns_run_out_of_steps() {
     let long = utf16(&"a".repeat(3_000_000));
     let re = compile("(?:(?=a)a)*b", "");
     assert_eq!(re.exec_utf16(&long, 0, false), Err(MatchError::TooComplex));
+}
+
+#[test]
+fn many_groups_on_a_long_subject_stay_within_the_limits() {
+    let text = utf16(&"ab".repeat(20_000));
+    // As many threads as slots each: giving every state slots took gigabytes.
+    let re = compile(&"(a|b)*".repeat(2000), "");
+    assert_eq!(re.exec_utf16(&text, 0, false), Err(MatchError::TooComplex));
+    assert!(re.memory_usage() < 16 << 20, "{}", re.memory_usage());
+    // The same with few groups works.
+    let re = compile(&"(a|b)*".repeat(20), "");
+    let found = re.exec_utf16(&text, 0, false).unwrap().unwrap();
+    assert_eq!(found[0], Some((0, text.len())));
+    assert_eq!(found[1], Some((text.len() - 1, text.len())));
+}
+
+#[test]
+fn scanning_to_the_end_from_every_position_gives_up() {
+    // Each attempt reads the whole text and fails: that is work too, though nothing is
+    // chosen or repeated.
+    let text = utf16(&"a".repeat(1_000_000));
+    for pattern in ["(?=a*x)a", "(?=a*?x)a", "(?=a*b*x)a", "(?=a*?b*x)a"] {
+        let re = compile(pattern, "");
+        assert_eq!(
+            re.backtrack(&text, 0, false, &mut 3_000_000),
+            Err(MatchError::TooComplex),
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
+fn steps_add_up() {
+    let re = compile("(?=(a*)*b)a", "");
+    let text = utf16(&"a".repeat(12));
+    assert_eq!(re.steps(), 0);
+    re.exec_utf16(&text, 0, false).unwrap();
+    let once = re.steps();
+    assert!(once > 100, "{once}");
+    re.exec_utf16(&text, 0, false).unwrap();
+    assert_eq!(re.steps(), 2 * once);
+}
+
+#[test]
+fn memory_grows_with_what_matches_build() {
+    let re = compile("(?:a|b)*a(?:a|b){14}c", "");
+    assert_eq!(re.memory_usage(), 0);
+    re.exec_utf16(&utf16("ab"), 0, false).unwrap();
+    let machine = re.memory_usage();
+    assert!(machine > 0);
+    let mut seed = 1_u32;
+    let text: Vec<u16> = (0..30_000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            0x61 + u16::from(seed >> 16 & 1 == 1)
+        })
+        .collect();
+    re.exec_utf16(&text, 0, false).unwrap();
+    // The states of the lazy DFA fill its cache.
+    assert!(re.memory_usage() > 1 << 20, "{}", re.memory_usage());
+}
+
+#[test]
+fn references_to_one_name_share_its_groups() {
+    let groups = vec!["(?<a>x)"; 3000].join("|");
+    let pattern = format!("(?:{groups}){}", "\\k<a>".repeat(3000));
+    let parsed = compile(&pattern, "").pattern;
+    let Node::Seq(items) = &parsed.node else {
+        panic!("a sequence");
+    };
+    let shared = |node: &Node| match node {
+        Node::BackRef(groups) => std::sync::Arc::clone(groups),
+        other => panic!("a back reference, not {other:?}"),
+    };
+    let first = shared(&items[1]);
+    assert_eq!(first.len(), 3000);
+    assert!(std::sync::Arc::ptr_eq(&first, &shared(&items[3000])));
+    let re = compile("(?:(?<a>x)|(?<a>y))\\k<a>", "");
+    let found = re.exec_utf16(&utf16("xyy"), 0, false).unwrap().unwrap();
+    assert_eq!(found[0], Some((1, 3)));
+}
+
+#[test]
+fn groups_of_one_name_must_exclude_each_other() {
+    for (pattern, valid) in [
+        ("(?<a>x)|(?<a>y)|(?<a>z)", true),
+        ("(?:(?<a>x)|(?<a>y))(?<a>z)", false),
+        ("(?<a>x)(?:(?<a>y)|(?<a>z))", false),
+        ("(?:(?:(?<a>x)|(?<a>y))|(?<a>z))", true),
+        ("(?:(?<a>x)|(?:(?<a>y)|(?<a>z)))", true),
+        ("(?<a>x)|(?:(?<a>y)|b)(?<a>z)", false),
+        ("(?<a>x)|(?<b>y)(?<a>z)|(?<b>.)", true),
+        ("(?<a>(?<a>x))", false),
+    ] {
+        let units = utf16(pattern);
+        let flags = flags("u");
+        assert_eq!(
+            Regex::new(&units, flags, &Builtin).is_ok(),
+            valid,
+            "{pattern}"
+        );
+        assert_eq!(
+            Regex::validate(&units, flags, &Builtin).is_ok(),
+            valid,
+            "{pattern}"
+        );
+    }
 }
 
 #[test]
