@@ -1074,7 +1074,11 @@ impl Database for RusqliteDatabase {
             ));
         }
         connection
-            .backup(rusqlite::DatabaseName::Main, destination, None)
+            .backup(
+                rusqlite::MAIN_DB,
+                destination,
+                None::<fn(rusqlite::backup::Progress)>,
+            )
             .map_err(RusqliteDatabaseError::Rusqlite)?;
         drop(connection);
         Ok(())
@@ -1739,7 +1743,11 @@ impl Database for RusqliteTransaction {
             ));
         }
         connection
-            .backup(rusqlite::DatabaseName::Main, destination, None)
+            .backup(
+                rusqlite::MAIN_DB,
+                destination,
+                None::<fn(rusqlite::backup::Progress)>,
+            )
             .map_err(RusqliteDatabaseError::Rusqlite)?;
         drop(connection);
         Ok(())
@@ -2451,7 +2459,6 @@ fn from_row_inner(
     let columns = row
         .as_ref()
         .column_names()
-        .into_iter()
         .enumerate()
         .map(|(index, name)| {
             let value = row.get::<_, Value>(index)?;
@@ -4005,7 +4012,6 @@ fn update_and_get_row(
 
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -4062,7 +4068,6 @@ fn update_and_get_rows(
     bind_values(&mut statement, Some(&all_values), false, 0)?;
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -4498,7 +4503,6 @@ fn rusqlite_query_raw_result(
 
     let mut columns: Vec<crate::ResultColumn> = stmt
         .columns()
-        .iter()
         .map(|column| crate::ResultColumn {
             name: column.name().to_string(),
             type_name: column.decl_type().map(ToString::to_string),
@@ -4517,7 +4521,6 @@ fn rusqlite_query_raw_result(
             if stmt_ref.column_count() != columns.len() {
                 columns = stmt_ref
                     .column_names()
-                    .into_iter()
                     .map(|name| crate::ResultColumn {
                         name: name.to_string(),
                         type_name: None,
@@ -4787,7 +4790,6 @@ fn select(
     let mut statement = connection.prepare_cached(&query)?;
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -4989,7 +4991,6 @@ fn delete(
     let mut statement = connection.prepare_cached(&query)?;
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -5064,7 +5065,6 @@ fn find_row(
     let mut statement = connection.prepare_cached(&query)?;
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -5210,7 +5210,6 @@ fn insert_and_get_row(
     let mut statement = connection.prepare_cached(&query)?;
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -5369,7 +5368,6 @@ fn update_chunk(
     let mut statement = connection.prepare_cached(&query)?;
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -5506,7 +5504,6 @@ fn upsert_chunk(
     let mut statement = connection.prepare_cached(&query)?;
     let column_names = statement
         .column_names()
-        .iter()
         .map(std::string::ToString::to_string)
         .collect::<Vec<_>>();
 
@@ -6141,8 +6138,7 @@ impl RusqliteDatabase {
             .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?;
 
         // Get column names from the statement
-        let column_names: Vec<String> =
-            stmt.column_names().iter().map(|&s| s.to_string()).collect();
+        let column_names: Vec<String> = stmt.column_names().map(ToString::to_string).collect();
 
         // Execute query and use existing to_rows helper
         let rows = stmt
@@ -6223,8 +6219,7 @@ impl RusqliteDatabase {
             .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?;
 
         // Get column names
-        let column_names: Vec<String> =
-            stmt.column_names().iter().map(|&s| s.to_string()).collect();
+        let column_names: Vec<String> = stmt.column_names().map(ToString::to_string).collect();
 
         // Convert only filtered params using existing conversion
         let rusqlite_params: Vec<RusqliteDatabaseValue> =
@@ -6278,8 +6273,7 @@ impl RusqliteTransaction {
             .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?;
 
         // Get column names from the statement
-        let column_names: Vec<String> =
-            stmt.column_names().iter().map(|&s| s.to_string()).collect();
+        let column_names: Vec<String> = stmt.column_names().map(ToString::to_string).collect();
 
         // Execute query and use existing to_rows helper
         let rows = stmt
@@ -6348,8 +6342,7 @@ impl RusqliteTransaction {
             .map_err(|e| DatabaseError::QueryFailed(e.to_string()))?;
 
         // Get column names
-        let column_names: Vec<String> =
-            stmt.column_names().iter().map(|&s| s.to_string()).collect();
+        let column_names: Vec<String> = stmt.column_names().map(ToString::to_string).collect();
 
         // Convert only filtered params using existing conversion
         let rusqlite_params: Vec<RusqliteDatabaseValue> =
