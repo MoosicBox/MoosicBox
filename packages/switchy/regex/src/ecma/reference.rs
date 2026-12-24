@@ -1,5 +1,5 @@
-//! A backtracking matcher following the specification's continuation semantics, for the
-//! patterns the automata cannot run (back references and lookaround).
+//! The specification's matcher, written as the specification writes it (closures as
+//! continuations, groups copied at each choice): what the tests hold the engines against.
 
 use super::UnicodeData;
 use super::parse::{CharSet, Modifiers, Node, Pattern};
@@ -23,7 +23,7 @@ pub struct MatchFlags {
 use super::MatchError;
 
 const MAX_DEPTH: u32 = 6000;
-const MAX_STEPS: u64 = 200_000_000;
+const MAX_STEPS: u64 = 100_000;
 
 /// Capture positions: `caps[0]` is the whole match.
 pub type Captures = Vec<Option<(usize, usize)>>;
@@ -274,25 +274,20 @@ impl<'a, U: Unit> M<'a, U> {
                 match cap {
                     None => k(self, pos),
                     Some((s, e)) => {
-                        let len = e - s;
-                        if forward {
-                            if pos + len > self.input.len() {
-                                false
-                            } else {
-                                let ok = (0..len).all(|i| {
-                                    self.canon(self.unit(s + i)) == self.canon(self.unit(pos + i))
-                                });
-                                ok && k(self, pos + len)
+                        // Character by character, as the input is a list of them.
+                        let (mut i, mut at) = (if forward { s } else { e }, pos);
+                        while i != (if forward { e } else { s }) {
+                            let (Some((want, i2)), Some((got, at2))) =
+                                (self.read(i, forward), self.read(at, forward))
+                            else {
+                                return self.leave(false);
+                            };
+                            if self.canon(want) != self.canon(got) {
+                                return self.leave(false);
                             }
-                        } else if pos < len {
-                            false
-                        } else {
-                            let start = pos - len;
-                            let ok = (0..len).all(|i| {
-                                self.canon(self.unit(s + i)) == self.canon(self.unit(start + i))
-                            });
-                            ok && k(self, start)
+                            (i, at) = (i2, at2);
                         }
+                        k(self, at)
                     }
                 }
             }
@@ -307,8 +302,12 @@ impl<'a, U: Unit> M<'a, U> {
                 }
             }
         };
+        self.leave(r)
+    }
+
+    const fn leave(&mut self, result: bool) -> bool {
         self.depth -= 1;
-        r
+        result
     }
 
     fn seq(
@@ -482,30 +481,12 @@ impl<'a, U: Unit> M<'a, U> {
 /// # Errors
 ///
 /// * The pattern is too complex for the backtracking budget.
-#[cfg(test)]
 pub fn match_at<U: Unit>(
     p: &Pattern,
     data: &dyn UnicodeData,
     input: &[U],
     start: usize,
     f: MatchFlags,
-) -> Result<Option<Captures>, MatchError> {
-    let mut budget = MAX_STEPS;
-    match_at_budget(p, data, input, start, f, &mut budget)
-}
-
-/// [`match_at`] within `budget` steps, which it reduces by the steps it took.
-///
-/// # Errors
-///
-/// * The budget (or the recursion limit) ran out.
-pub fn match_at_budget<U: Unit>(
-    p: &Pattern,
-    data: &dyn UnicodeData,
-    input: &[U],
-    start: usize,
-    f: MatchFlags,
-    budget: &mut u64,
 ) -> Result<Option<Captures>, MatchError> {
     let mut m = M {
         input,
@@ -514,7 +495,7 @@ pub fn match_at_budget<U: Unit>(
         caps: vec![None; p.groups + 1],
         depth: 0,
         steps: 0,
-        limit: (*budget).min(MAX_STEPS),
+        limit: MAX_STEPS,
         error: None,
     };
     let mut end = None;
@@ -526,10 +507,8 @@ pub fn match_at_budget<U: Unit>(
         return Err(e);
     }
     if !ok {
-        *budget = budget.saturating_sub(m.steps);
         return Ok(None);
     }
-    *budget = budget.saturating_sub(m.steps);
     let mut caps = m.caps;
     caps[0] = Some((start, end.unwrap_or(start)));
     Ok(Some(caps))

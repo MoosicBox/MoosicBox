@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 
 fn utf16(s: &str) -> Vec<u16> {
@@ -31,7 +33,7 @@ fn reference(re: &Regex, input: &[u16], start: usize, sticky: bool) -> Option<Ca
     let mut at = start;
     loop {
         if let Some(c) =
-            backtrack::match_at(&re.pattern, re.data, input, at, re.flags.matching()).unwrap()
+            reference::match_at(&re.pattern, re.data, input, at, re.flags.matching()).unwrap()
         {
             return Some(c);
         }
@@ -471,4 +473,516 @@ fn unbuilt_regex_is_small() {
         "Regex is {} bytes",
         std::mem::size_of::<Regex>()
     );
+}
+
+/// A small deterministic generator (xorshift).
+struct Random(u64);
+
+impl Random {
+    const fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() >> 16).unwrap_or(0) % n
+    }
+
+    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+        from[self.below(from.len())]
+    }
+}
+
+const ATOMS: &[&str] = &[
+    "a",
+    "b",
+    "c",
+    "A",
+    "K",
+    "s",
+    "k",
+    "0",
+    "-",
+    "\\.",
+    ".",
+    "\\d",
+    "\\D",
+    "\\w",
+    "\\W",
+    "\\s",
+    "\\S",
+    "[ab]",
+    "[^a]",
+    "[a-c]",
+    "[^a-z]",
+    "[A-Z]",
+    "[^\\s]",
+    "[\\w-]",
+    "\\n",
+    "\u{e9}",
+    "\u{b5}",
+    "[\u{e0}-\u{ff}]",
+    "\u{17f}",
+    "\u{212a}",
+    "\\u{1F600}",
+    "\u{1F600}",
+    "[^]",
+    "[]",
+    "\\uD83D",
+    "\\uDE00",
+    "[\u{1F600}-\u{1F601}a]",
+    "[\u{100}-\u{20ff}]",
+    "\u{3c3}",
+    "ab",
+    "abc",
+];
+const COMMON: &[&str] = &["a", "b", ".", "\\w", "[ab]", "[^c]"];
+const ASSERTIONS: &[&str] = &["^", "$", "\\b", "\\B"];
+const QUANTIFIERS: &[&str] = &[
+    "*", "+", "?", "*?", "+?", "??", "{2}", "{0}", "{1,2}", "{2,3}?", "{0,2}", "{1,}", "{2,}?",
+];
+
+/// A random pattern: `groups` counts its groups so far.
+fn pattern(random: &mut Random, depth: usize, groups: &mut usize, flags: &str) -> String {
+    let sets = flags.contains('v');
+    let unicode = sets || flags.contains('u');
+    let mut out = String::new();
+    for _ in 0..=random.below(4) {
+        let choice = random.below(if depth == 0 { 8 } else { 20 });
+        let mut quantifiable = true;
+        match choice {
+            0..=5 => {
+                // Half of the time one the subjects are full of, so that patterns match.
+                let common = random.below(2) == 0;
+                let atom = random.pick(if common { COMMON } else { ATOMS });
+                // `\u{...}` is a repeated `u` without the flags.
+                out.push_str(if atom.starts_with("\\u{") && !unicode {
+                    "u"
+                } else {
+                    atom
+                });
+            }
+            6 => {
+                out.push_str(random.pick(ASSERTIONS));
+                quantifiable = false;
+            }
+            7 if sets => out.push_str(random.pick(&[
+                "[\\q{ab|b|}]",
+                "[\\q{abc|ab}c]",
+                "[\\w--[a-b]]",
+                "[\\w&&[^k]]",
+            ])),
+            7 => {
+                // A group to come counts too: the reference then matches the empty string.
+                let _ = write!(out, "(?:\\{}|b)", random.below(3) + 1);
+            }
+            8..=12 => {
+                *groups += 1;
+                out.push('(');
+                if random.below(4) == 0 {
+                    let _ = write!(out, "?<g{groups}>");
+                }
+                out.push_str(&pattern(random, depth - 1, groups, flags));
+                out.push(')');
+            }
+            13 | 14 => {
+                out.push_str(random.pick(&["(?:", "(?:", "(?i:", "(?-i:", "(?s:", "(?m-i:"]));
+                out.push_str(&pattern(random, depth - 1, groups, flags));
+                out.push(')');
+            }
+            15 | 16 => {
+                out.push_str("(?:");
+                for i in 0..=random.below(3) {
+                    if i > 0 {
+                        out.push('|');
+                    }
+                    out.push_str(&pattern(random, depth - 1, groups, flags));
+                }
+                out.push(')');
+            }
+            _ => {
+                out.push_str(random.pick(&["(?=", "(?!", "(?<=", "(?<!"]));
+                out.push_str(&pattern(random, depth - 1, groups, flags));
+                out.push(')');
+                quantifiable = false;
+            }
+        }
+        if quantifiable && random.below(3) == 0 {
+            out.push_str(random.pick(QUANTIFIERS));
+        }
+    }
+    if random.below(6) == 0 {
+        out.push('|');
+        if random.below(3) > 0 {
+            out.push_str(&pattern(random, depth.saturating_sub(1), groups, flags));
+        }
+    }
+    out
+}
+
+/// Holds every engine a pattern can run on against the specification's matcher, on generated
+/// patterns and subjects, from every start, sticky or not, over both encodings. Returns how
+/// many patterns compiled and how many of those matched something.
+fn differential(seed: u64, cases: usize) -> (usize, usize) {
+    const UNITS: &[u16] = &[
+        0x61, 0x61, 0x62, 0x62, 0x63, 0x41, 0x4B, 0x6B, 0x73, 0x53, 0x30, 0x2D, 0x2E, 0x20, 0x0A,
+        0xE9, 0xC9, 0xB5, 0x17F, 0x212A, 0x3C3, 0x3C2, 0x3BC, 0xD83D, 0xDE00, 0xDE01, 0x2028,
+    ];
+    let mut random = Random(seed);
+    let (mut compiled, mut matched) = (0, 0);
+    for _ in 0..cases {
+        let f = random.pick(&[
+            "", "", "i", "i", "m", "s", "u", "iu", "v", "iv", "ims", "imsu",
+        ]);
+        let source = pattern(&mut random, 3, &mut 0, f);
+        let Ok(re) = Regex::new(&utf16(&source), flags(f), &Builtin) else {
+            continue;
+        };
+        compiled += 1;
+        let mut any = false;
+        for _ in 0..4 {
+            let narrow = random.below(2) == 0;
+            let units: Vec<u16> = (0..random.below(10))
+                .map(|_| {
+                    let common = random.below(2) == 0;
+                    UNITS[random.below(if common { 4 } else { UNITS.len() })]
+                })
+                .filter(|&u| !narrow || u < 256)
+                .collect();
+            let bytes: Option<Vec<u8>> = units.iter().map(|&u| u8::try_from(u).ok()).collect();
+            for start in 0..=units.len() {
+                for sticky in [false, true] {
+                    any |= agree(&re, &source, f, &units, bytes.as_deref(), (start, sticky));
+                }
+            }
+        }
+        matched += usize::from(any);
+    }
+    (compiled, matched)
+}
+
+/// Whether there was a match, once every engine agrees on it.
+fn agree(
+    re: &Regex,
+    source: &str,
+    f: &str,
+    units: &[u16],
+    bytes: Option<&[u8]>,
+    (start, sticky): (usize, bool),
+) -> bool {
+    let mut from = start;
+    if re.flags.unicode_mode()
+        && start > 0
+        && start < units.len()
+        && is_low(units[start])
+        && is_high(units[start - 1])
+    {
+        from -= 1;
+    }
+    let mut at = from;
+    let want = loop {
+        // Patterns too complex for the reference are not compared.
+        let Ok(found) = reference::match_at(&re.pattern, re.data, units, at, re.flags.matching())
+        else {
+            return false;
+        };
+        if found.is_some() || sticky || at >= units.len() {
+            break found;
+        }
+        let pair = re.flags.unicode_mode()
+            && is_high(units[at])
+            && units.get(at + 1).is_some_and(|&u| is_low(u));
+        at += if pair { 2 } else { 1 };
+    };
+    let what = || format!("/{source}/{f} on {units:x?} from {start} sticky {sticky}");
+    let mut budget = u64::MAX;
+    let got = re.backtrack(units, from, sticky, &mut budget).unwrap();
+    assert_eq!(got, want, "{}", what());
+    assert_eq!(
+        re.exec_utf16(units, start, sticky).unwrap(),
+        want,
+        "{}",
+        what()
+    );
+    if let Some(bytes) = bytes {
+        let got = re.backtrack(bytes, from, sticky, &mut budget).unwrap();
+        assert_eq!(got, want, "latin1 {}", what());
+    }
+    if let Some(slots) = re
+        .program::<u16>()
+        .map(|program| program.captures_at(units, from, sticky))
+    {
+        let end = slots.map(|slots| (slots[0], slots[1]));
+        assert_eq!(end, want.as_ref().and_then(|c| c[0]), "automata {}", what());
+    }
+    want.is_some()
+}
+
+#[test]
+fn engines_match_the_specification_on_generated_patterns() {
+    let (compiled, matched) = differential(0x9E37_79B9_7F4A_7C15, 6000);
+    // The generator must keep producing patterns that compile and match.
+    assert!(compiled > 3500, "{compiled}");
+    assert!(matched * 5 > compiled * 2, "{matched} of {compiled}");
+}
+
+/// `cargo test --release -p switchy_regex -- --ignored generated`
+#[test]
+#[ignore = "takes a minute in release builds"]
+fn engines_match_the_specification_on_many_generated_patterns() {
+    for seed in 1..=20 {
+        differential(seed * 0x2545_F491_4F6C_DD1D, 20_000);
+    }
+}
+
+/// Every group of the match in `text` from `start`, on the backtracking matcher.
+fn groups(pattern: &str, f: &str, text: &str, start: usize, sticky: bool) -> Option<Captures> {
+    let re = compile(pattern, f);
+    let units = utf16(text);
+    let found = re
+        .backtrack(&units, start, sticky, &mut u64::MAX.clone())
+        .unwrap();
+    // The automata, when they can run the pattern, and the public search agree.
+    assert_eq!(re.exec_utf16(&units, start, sticky).unwrap(), found);
+    if let Some(program) = re.program::<u16>() {
+        let slots = program.captures_at(&units, start, sticky);
+        assert_eq!(
+            slots.map(|s| (s[0], s[1])),
+            found.as_ref().and_then(|c| c[0]),
+            "{pattern}"
+        );
+    }
+    found
+}
+
+#[test]
+fn repeated_characters_stop_where_the_rest_can_go_on() {
+    let spans = |c: Option<Captures>| c.unwrap();
+    // What follows is disjoint from the run: one place to stop.
+    assert_eq!(
+        spans(groups("(\\d+)(\\.\\d+)?%", "", "12.50%", 0, false)),
+        vec![Some((0, 6)), Some((0, 2)), Some((2, 5))]
+    );
+    assert_eq!(groups("\\w*$", "", "ab c-", 0, true), None);
+    // Not disjoint: the run gives characters back, last first.
+    assert_eq!(
+        spans(groups("(.*)(a.)", "", "xayaz", 0, false)),
+        vec![Some((0, 5)), Some((0, 3)), Some((3, 5))]
+    );
+    // Never below its least count, nor past its most.
+    assert_eq!(groups("a{2,3}ab", "", "aab", 0, false), None);
+    assert_eq!(groups("^a{2,3}b", "", "aaaab", 0, false), None);
+    assert_eq!(
+        spans(groups("(a{2,3})(a*)b", "", "aaaab", 0, false)),
+        vec![Some((0, 5)), Some((0, 3)), Some((3, 4))]
+    );
+    // Lazy: stops where what follows can start, and goes on when it fails there.
+    assert_eq!(
+        spans(groups("^(.+?)(deg|rad)$", "i", "degreeRAD", 0, false)),
+        vec![Some((0, 9)), Some((0, 6)), Some((6, 9))]
+    );
+    assert_eq!(groups("^a{0,2}?b", "", "aaab", 0, false), None);
+    // What follows can be the end, a line's end, or empty.
+    assert_eq!(
+        spans(groups("a*?$", "m", "aa\nb", 0, false)),
+        vec![Some((0, 2))]
+    );
+    assert_eq!(
+        spans(groups("(a*)(?:b|)", "", "aac", 0, false)),
+        vec![Some((0, 2)), Some((0, 2))]
+    );
+    // A pair is one character to give back.
+    assert_eq!(
+        spans(groups("(.*)(.)", "u", "a\u{1F600}\u{1F601}", 0, false)),
+        vec![Some((0, 5)), Some((0, 3)), Some((3, 5))]
+    );
+    assert_eq!(
+        spans(groups(
+            "(?<=(.*)(.))b",
+            "u",
+            "\u{1F600}\u{1F601}b",
+            0,
+            false
+        )),
+        vec![Some((4, 5)), Some((0, 2)), Some((2, 4))]
+    );
+}
+
+#[test]
+fn anchored_and_sticky_searches_try_one_position() {
+    assert_eq!(groups("^b", "", "ab", 1, false), None);
+    assert_eq!(groups("(?:^a|^b)c", "", "xbc", 1, false), None);
+    assert_eq!(
+        groups("(?:^|b)c", "", "abc", 0, false).unwrap()[0],
+        Some((1, 3))
+    );
+    assert_eq!(
+        groups("^b", "m", "a\nb", 0, false).unwrap()[0],
+        Some((2, 3))
+    );
+    assert_eq!(
+        groups("(?m:^b)", "", "a\nb", 1, false).unwrap()[0],
+        Some((2, 3))
+    );
+    assert_eq!(groups("(?-m:^b)", "m", "a\nb", 1, false), None);
+    assert_eq!(
+        groups("(?:^a)?b", "", "xb", 0, false).unwrap()[0],
+        Some((1, 2))
+    );
+    assert_eq!(groups("b", "", "ab", 0, true), None);
+    assert_eq!(groups("b", "", "ab", 1, true).unwrap()[0], Some((1, 2)));
+    // Empty matches, at the end too.
+    assert_eq!(groups("b*", "", "ab", 0, true).unwrap()[0], Some((0, 0)));
+    assert_eq!(groups("b*", "", "ab", 2, false).unwrap()[0], Some((2, 2)));
+    assert_eq!(groups("$", "", "ab", 0, false).unwrap()[0], Some((2, 2)));
+    assert_eq!(groups("b", "", "ab", 2, false), None);
+}
+
+#[test]
+fn taking_a_choice_back_restores_the_groups() {
+    // The first alternative sets a group, then fails.
+    assert_eq!(
+        groups("(?:(a)b|(a)c)", "", "ac", 0, false).unwrap(),
+        vec![Some((0, 2)), None, Some((0, 1))]
+    );
+    // An iteration that fails leaves the groups of the one before.
+    assert_eq!(
+        groups("(?:(a)|(b)(?=c))+", "", "abab", 0, false).unwrap(),
+        vec![Some((0, 1)), Some((0, 1)), None]
+    );
+    assert_eq!(
+        groups("(?:(?<x>a)|b){2,3}c", "", "aabc", 0, false).unwrap(),
+        vec![Some((0, 4)), None]
+    );
+    // A lookahead's groups stay, one way only; a negative one's never.
+    assert_eq!(
+        groups("(?=(a*))a*b\\1", "", "aabaa", 0, false).unwrap(),
+        vec![Some((0, 5)), Some((0, 2))]
+    );
+    assert_eq!(
+        groups("(?=(a+))\\1b", "", "aab", 0, false).unwrap(),
+        vec![Some((0, 3)), Some((0, 2))]
+    );
+    assert_eq!(groups("^(?=(a+))a\\1", "", "aab", 0, false), None);
+    assert_eq!(
+        groups("(?!(a)b)a(\\1c)", "", "ac", 0, false).unwrap(),
+        vec![Some((0, 2)), None, Some((1, 2))]
+    );
+    // Lookbehind matches backward: the later group takes first.
+    assert_eq!(
+        groups("(?<=(\\d+)(\\d+))$", "", "1053", 0, false).unwrap(),
+        vec![Some((4, 4)), Some((0, 1)), Some((1, 4))]
+    );
+    // References in Unicode mode compare characters, with their case variants.
+    assert_eq!(
+        find("(\u{10400})\\1", "iu", "\u{10400}\u{10428}"),
+        Some((0, 4))
+    );
+    assert_eq!(find("(k)\\1", "iu", "k\u{212A}"), Some((0, 2)));
+    let re = compile("(\\uD83D)\\1", "u");
+    let units = [0xD83D, 0xD83D, 0xDE00];
+    assert_eq!(re.exec_utf16(&units, 0, false).unwrap(), None);
+}
+
+#[test]
+fn long_subjects_need_no_recursion() {
+    // Lookaround keeps these on the backtracking matcher.
+    let text = utf16(&"a".repeat(1_000_000));
+    for (pattern, end) in [
+        ("(?:(?=a)a)*", 1_000_000),
+        ("(?:(?!b)[^])*", 1_000_000),
+        ("(?:(?=a)(a)){0,200000}", 200_000),
+        ("(?:(?=a)a)+?$", 1_000_000),
+    ] {
+        let re = compile(pattern, "");
+        assert!(!re.is_linear());
+        let found = re.exec_utf16(&text, 0, false).unwrap().unwrap();
+        assert_eq!(found[0], Some((0, end)), "{pattern}");
+    }
+}
+
+#[test]
+fn catastrophic_patterns_run_out_of_steps() {
+    // Exponential, and beyond the automata: the step limit must stop each of them.
+    let text = utf16(&"a".repeat(64));
+    let bytes = [b'a'; 64];
+    for (pattern, f) in [
+        ("(?=a)(?:a|a)*b", ""),
+        ("(?=a)(a+)+b", ""),
+        ("(a*)*\\1b", ""),
+        ("(?=a)(?:a|aa)+$x", ""),
+        ("(?=a)(?:a?){64}b", ""),
+        ("(?=(?:a|a)*b)", "i"),
+        ("(?<=b(?:a|a)*)$", ""),
+        ("(?!(?:a|a)*b)a{99}", "u"),
+        ("(?=a)(?:(?:a|a){2,})*?b", ""),
+    ] {
+        let re = compile(pattern, f);
+        assert!(!re.is_linear(), "{pattern}");
+        let mut budget = 3_000_000;
+        assert_eq!(
+            re.backtrack(&text, 0, false, &mut budget),
+            Err(MatchError::TooComplex),
+            "/{pattern}/{f}"
+        );
+        let mut budget = 3_000_000;
+        assert_eq!(
+            re.backtrack(&bytes[..], 0, false, &mut budget),
+            Err(MatchError::TooComplex),
+            "latin1 /{pattern}/{f}"
+        );
+    }
+    // Iterations that consume nothing are steps too, and memory is bounded.
+    let re = compile("(?=a)(?:(?:)){4000000000}", "");
+    assert_eq!(
+        re.backtrack(&text, 0, false, &mut 3_000_000),
+        Err(MatchError::TooComplex)
+    );
+    let long = utf16(&"a".repeat(3_000_000));
+    let re = compile("(?:(?=a)a)*b", "");
+    assert_eq!(re.exec_utf16(&long, 0, false), Err(MatchError::TooComplex));
+}
+
+#[test]
+fn case_variants_are_found_when_compiling() {
+    // Each class's bitmap against `Canonicalize`, for every unit below 256.
+    let classes = [
+        "[a-c]",
+        "[^k]",
+        "\\w",
+        "\\W",
+        "\\s",
+        "[\u{e0}-\u{ef}]",
+        "[^\u{b5}]",
+        "[\u{3bc}]",
+        "[\u{178}]",
+        "[\u{17f}]",
+        "[\u{212a}\u{212b}]",
+        "[^]",
+        "[]",
+        "[0-9]",
+        "[\\x80-\\uffff]",
+        "k",
+        "s",
+        "\u{b5}",
+        "\u{df}",
+        "\u{1e9e}",
+        "\u{e5}",
+        "@",
+        "[@-\\[]",
+    ];
+    for class in classes {
+        for f in ["", "i", "u", "iu", "v", "iv"] {
+            let re = compile(class, f);
+            for unit in (0..0x250).chain([0x39C, 0x3BC, 0x1E9E, 0x212A, 0x212B]) {
+                let units = [unit];
+                let want = reference(&re, &units, 0, true);
+                let got = re.backtrack(&units, 0, true, &mut 100_000).unwrap();
+                assert_eq!(got, want, "/{class}/{f} on {unit:x}");
+                assert_eq!(re.exec_utf16(&units, 0, false).unwrap(), want);
+            }
+        }
+    }
 }

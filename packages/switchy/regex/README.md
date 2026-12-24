@@ -79,17 +79,29 @@ assert_eq!(caps[1], Some((3, 7)));
   surrogate pairs, or lone surrogates guarded by assertions); the NFA's transitions take 16-bit
   units, classified by two-level tables, and literal prefilters scan a UTF-16 haystack's bytes
   with the same SIMD scanners, keeping unit-aligned hits. The rest (and quantifiers whose body
-  can match empty over a range of counts) run on a matcher that follows the specification's
-  continuation semantics, with a step budget.
-- A pattern's first executions on short subjects (up to 1024 units) run on the specification
-  matcher, under a step budget linear in the subject: building the automata costs more than a
-  handful of matches, and pages compile many patterns they run once or twice. Once the pattern
-  has spent 200 000 matcher steps, on a longer subject, or when a match exceeds its budget, the
-  automata take over, so every search stays linear.
+  can match empty over a range of counts) run on a backtracking matcher, with a step budget.
+- The backtracking matcher (`src/ecma/machine.rs`) runs a pattern compiled to a small
+  instruction list on an explicit stack, so it neither recurses nor allocates for most
+  matches: a choice taken back restores the groups set since from the stack. Characters are
+  classified once, case variants included (a bitmap below 256). A repeated character knows the
+  units what follows it can start with: it stops only there, and keeps no choice at all when
+  the two are disjoint (`\d+\.`, `\w*$`). Searches skip to the units a match can start with,
+  and a pattern anchored at the input's start tries one position. Steps are choices taken back,
+  counted iterations and characters scanned (sixteen to a step); one start position may take
+  200 million, and a match may hold two million stack entries (25 MB).
+- A pattern's first executions run on that matcher too, under a step budget linear in the
+  subject: building the automata costs more than a handful of matches, and pages compile many
+  patterns they run once or twice. Once the pattern has spent 50 000 steps, when it searches
+  more than 8192 units (a search of a single position is tried first whatever the length), or
+  when a match exceeds its budget, the automata take over, so every search stays linear.
 - Unicode data (properties, case mappings, identifier characters) comes from the caller through
   `UnicodeData`; `Builtin` serves this crate's Unicode 16 tables.
-- `src/ecma/tests.rs` checks the automata against the specification matcher at every start
-  position of a set of haystacks, and patterns exponential for a backtracker over 30 000 units.
+- `src/ecma/reference.rs` is the specification's matcher written as the specification writes
+  it. `src/ecma/tests.rs` checks every engine against it on generated patterns and subjects
+  (each flag, lookaround, references, modifiers, class strings), at every start position,
+  sticky or not, over both encodings: a few thousand patterns in each test run, 400 000 with
+  `cargo test --release -p switchy_regex -- --ignored generated`. Patterns exponential for a
+  backtracker run over 30 000 units on the automata, and out of steps where those cannot run.
 
 ## Evidence
 

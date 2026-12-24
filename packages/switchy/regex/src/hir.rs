@@ -257,7 +257,9 @@ impl Hir {
     /// The fewest bytes a match can be, or `None` if it can never match.
     pub fn minimum_len(&self) -> Option<usize> {
         match self {
-            Self::Empty | Self::Look(_) | Self::Clear { .. } => Some(0),
+            Self::Empty | Self::Look(_) | Self::Clear { .. } | Self::Repetition { min: 0, .. } => {
+                Some(0)
+            }
             Self::Literal(bytes) => Some(bytes.len()),
             Self::Class(Class::Unicode(c)) => c.ranges().first().map(|r| r.0.len_utf8()),
             Self::Class(Class::Bytes(c)) => (!c.is_empty()).then_some(1),
@@ -269,12 +271,8 @@ impl Hir {
             Self::Concat(subs) => subs.iter().try_fold(0_usize, |sum, sub| {
                 Some(sum.saturating_add(sub.minimum_len()?))
             }),
-            Self::Alternation(subs) => subs
-                .iter()
-                .map(Self::minimum_len)
-                .collect::<Option<Vec<_>>>()?
-                .into_iter()
-                .min(),
+            // An alternative that can never match does not keep the others from it.
+            Self::Alternation(subs) => subs.iter().filter_map(Self::minimum_len).min(),
         }
     }
 
