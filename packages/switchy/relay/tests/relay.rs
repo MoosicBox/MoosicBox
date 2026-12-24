@@ -158,7 +158,14 @@ async fn a_tls_relay_serves_https_with_its_self_signed_certificate() {
         .await
         .unwrap();
     within(endpoint.online()).await;
-    assert!(relay.metrics().accepts >= 1);
+    // The relay counts a client once it starts serving it, which may be just after the client
+    // sees itself connected.
+    within(async {
+        while relay.metrics().accepts == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     endpoint.close().await;
     relay.shutdown().await.unwrap();
 }
