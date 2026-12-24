@@ -516,11 +516,10 @@ impl<T: Expression + ?Sized> ToSql for T {
             }
             ExpressionType::DatabaseValue(value) => match value {
                 null if null.is_null() => "NULL".to_string(),
-                // Convert the instant to UTC before dropping its timezone.
-                DatabaseValue::Now => "timezone('UTC', NOW())".to_string(),
+                DatabaseValue::Now => NOW_UTC.to_string(),
                 DatabaseValue::NowPlus(interval) => {
                     let interval_str = format_duckdb_interval(interval);
-                    format!("(timezone('UTC', NOW()) + INTERVAL '{interval_str}')")
+                    format!("({NOW_UTC} + INTERVAL '{interval_str}')")
                 }
                 _ => "?".to_string(),
             },
@@ -631,6 +630,13 @@ fn duckdb_time(unit: ::duckdb::types::TimeUnit, value: i64) -> Option<chrono::Na
     let frac = u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?;
     chrono::NaiveTime::from_num_seconds_from_midnight_opt(secs, frac)
 }
+
+/// Now, as a UTC `TIMESTAMP` without a timezone.
+///
+/// `timezone('UTC', NOW())` would say the same, but it comes from the `icu` extension, which
+/// `DuckDB` downloads on first use: offline it fails, and processes installing it at once trip
+/// over each other. These functions are built in.
+const NOW_UTC: &str = "make_timestamp(epoch_us(NOW()))";
 
 /// A `TIMESTAMP` value in `unit`s since the Unix epoch to a UTC date/time.
 fn duckdb_timestamp(unit: ::duckdb::types::TimeUnit, value: i64) -> Option<chrono::NaiveDateTime> {
@@ -1649,12 +1655,10 @@ fn duckdb_transform_query_for_params(
     params: &[DatabaseValue],
 ) -> Result<(String, Vec<DatabaseValue>), DatabaseError> {
     transform_query_for_params(query, params, &QuestionMarkHandler, |param| match param {
-        DatabaseValue::Now => Some("timezone('UTC', NOW())".to_string()),
+        DatabaseValue::Now => Some(NOW_UTC.to_string()),
         DatabaseValue::NowPlus(interval) => {
             let interval_str = format_duckdb_interval(interval);
-            Some(format!(
-                "(timezone('UTC', NOW()) + INTERVAL '{interval_str}')"
-            ))
+            Some(format!("({NOW_UTC} + INTERVAL '{interval_str}')"))
         }
         _ => None,
     })
@@ -1722,10 +1726,10 @@ fn duckdb_default_value_sql(value: &DatabaseValue) -> String {
         DatabaseValue::UInt64(v) | DatabaseValue::UInt64Opt(Some(v)) => v.to_string(),
         DatabaseValue::Real32(v) | DatabaseValue::Real32Opt(Some(v)) => v.to_string(),
         DatabaseValue::Real64(v) | DatabaseValue::Real64Opt(Some(v)) => v.to_string(),
-        DatabaseValue::Now => "timezone('UTC', NOW())".to_string(),
+        DatabaseValue::Now => NOW_UTC.to_string(),
         DatabaseValue::NowPlus(interval) => {
             let interval_str = format_duckdb_interval(interval);
-            format!("(timezone('UTC', NOW()) + INTERVAL '{interval_str}')")
+            format!("({NOW_UTC} + INTERVAL '{interval_str}')")
         }
         DatabaseValue::Bytes(v) | DatabaseValue::BytesOpt(Some(v)) => {
             let mut hex = String::with_capacity(v.len() * 2);
