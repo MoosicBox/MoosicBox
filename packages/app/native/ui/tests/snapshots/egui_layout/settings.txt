@@ -73,46 +73,46 @@ div [0 0 1000x600]
             div#profile-prompt hidden
             section [280 20 690x452]
               div [280 20 690x452]
-                form [280 20 690x40]
-                  div [280 20 631x40]
-                    div [280 20 631x40]
-                      div [280 20 631x14]
+                form [280 20 560x40]
+                  div [280 20 501x40]
+                    div [280 20 501x40]
+                      div [280 20 501x14]
                         text [280 20 32x14] "Name"
-                      input [280 38 631x22]
-                  button [919 32 51x28]
-                    text [930 38 29x16] "Save"
+                      input [280 38 501x22]
+                  button [789 32 51x28]
+                    text [800 38 29x16] "Save"
                 div [280 76 690x59]
                   heading [280 93 690x24]
                     text [280 93 116x24] "Connections"
                 div#settings-connections [280 151 690x321]
-                  div [280 151 690x132]
-                    div [297 168 656x14]
+                  div [280 151 560x132]
+                    div [297 168 526x14]
                       text [297 168 73x14] "Connected to"
-                    div [297 188 656x18]
+                    div [297 188 526x18]
                       text [297 188 105x18] "Seeded fixture"
-                    div [297 212 656x16]
+                    div [297 212 526x16]
                       text [297 212 110x16] "http://127.0.0.1:9"
-                    div#settings-connection-status [297 238 656x28]
+                    div#settings-connection-status [297 238 526x28]
                       div [297 248 8x8]
-                      div [313 244 544x16]
+                      div [313 244 414x16]
                         text [313 244 68x16] "Connected"
-                      button [865 238 88x28]
-                        text [876 244 66x16] "Reconnect"
-                  form [280 293 690x179]
-                    div [297 310 656x14]
+                      button [735 238 88x28]
+                        text [746 244 66x16] "Reconnect"
+                  form [280 293 560x179]
+                    div [297 310 526x14]
                       text [297 310 58x14] "Connected"
-                    div [297 334 656x40]
-                      div [297 334 656x14]
+                    div [297 334 526x40]
+                      div [297 334 526x14]
                         text [297 334 32x14] "Name"
-                      input#connection-name-5365656465642066697874757265 [297 352 656x22]
-                    div [297 384 656x40]
-                      div [297 384 656x14]
+                      input#connection-name-5365656465642066697874757265 [297 352 526x22]
+                    div [297 384 526x40]
+                      div [297 384 526x14]
                         text [297 384 42x14] "API URL"
-                      input#connection-api-url-5365656465642066697874757265 [297 402 656x22]
-                    div [297 434 656x38]
-                      div [297 434 656x14]
+                      input#connection-api-url-5365656465642066697874757265 [297 402 526x22]
+                    div [297 434 526x38]
+                      div [297 434 526x14]
                         text [297 434 36x14] "Profile"
-                      div [297 452 656x20]
+                      div [297 452 526x20]
                         div#connection-profile-field-5365656465642066697874757265 hidden
                     div#connection-sign-in-5365656465642066697874757265 hidden
                     div hidden
