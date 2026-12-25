@@ -92,7 +92,17 @@ jobs:
               printf 'export PATH="%s:$PATH"\n' "$PATH" >>"$file"
             fi
           done
-          ln -s "$GITHUB_WORKSPACE" "$HOME/${GITHUB_REPOSITORY#*/}" || true
+          here="$HOME/${GITHUB_REPOSITORY#*/}"
+          if [ ! -e "$here" ]; then
+            cd "$GITHUB_WORKSPACE"
+            # The checkout's sign-in is for the directory it was made in.
+            { git config --local --get-regexp '^includeif\.gitdir:' || true; } | while read -r key value; do
+              case "$key" in *"$GITHUB_WORKSPACE"*) git config --local "${key%%"$GITHUB_WORKSPACE"*}$here${key#*"$GITHUB_WORKSPACE"}" "$value" ;; esac
+            done
+            cd "$way"
+            mv "$GITHUB_WORKSPACE" "$here"
+            ln -s "$here" "$GITHUB_WORKSPACE"
+          fi
 
           printf '%s\n' "$ticket" >share/ticket
           cut -d' ' -f1,2 host_key.pub >share/host_key
