@@ -133,8 +133,6 @@ impl Fcm {
         let response = self
             .client
             .post(&self.account.token_uri)
-            // A map, not pairs: `switchy_http` encodes forms through JSON,
-            // where pairs become nested arrays that don't URL-encode.
             .form(&json!({
                 "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
                 "assertion": assertion,
