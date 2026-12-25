@@ -68,7 +68,8 @@ impl CrashPolicy {
     }
 
     /// Process crash (for example `SIGKILL`): every completed write and directory change
-    /// survives, but handles are invalidated and locks released.
+    /// survives, but handles are invalidated and locks released. What was not synchronized
+    /// still is not: a later power loss takes it.
     #[must_use]
     pub const fn process_crash() -> Self {
         Self {

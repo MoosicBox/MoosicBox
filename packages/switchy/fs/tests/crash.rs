@@ -189,6 +189,31 @@ fn process_crash_keeps_everything_but_handles_and_locks() {
     });
 }
 
+/// A process that dies synchronizes nothing: the power cut after it takes what was at risk.
+#[test]
+fn process_crash_makes_nothing_durable() {
+    scenario(7, |fs| {
+        in_fs(fs, || {
+            let mut kept = sync::File::open_with("/kept", &create_new()).unwrap();
+            kept.write_all(b"synced").unwrap();
+            kept.sync_all().unwrap();
+            sync::sync_directory("/").unwrap();
+            kept.write_all(b", unsynced").unwrap();
+            sync::write("/lost", b"no directory entry").unwrap();
+        });
+        fs.crash(&CrashPolicy::process_crash());
+        in_fs(fs, || {
+            assert_eq!(sync::read("/kept").unwrap(), b"synced, unsynced");
+            assert_eq!(sync::read("/lost").unwrap(), b"no directory entry");
+        });
+        fs.crash(&CrashPolicy::drop_all_pending());
+        in_fs(fs, || {
+            assert_eq!(sync::read("/kept").unwrap(), b"synced");
+            assert!(sync::read("/lost").is_err());
+        });
+    });
+}
+
 #[test]
 fn torn_writes_keep_whole_sectors() {
     let mut outcomes = std::collections::BTreeSet::new();

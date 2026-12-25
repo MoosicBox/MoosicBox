@@ -1162,6 +1162,10 @@ impl Vfs {
     /// Simulate a crash: rebuild the visible state from durable state per `policy`.
     /// Every handle becomes stale and every lock is released.
     pub fn crash(&mut self, policy: &CrashPolicy, draw: &mut dyn FnMut(u64) -> u64) {
+        if *policy == CrashPolicy::process_crash() {
+            self.close_handles();
+            return;
+        }
         // Directory changes.
         let journal = std::mem::take(&mut self.journal);
         let mut lost: BTreeSet<(Ino, OsString)> = BTreeSet::new();
@@ -1237,6 +1241,25 @@ impl Vfs {
         self.used = self.inodes.values().map(Inode::live_len).sum();
         self.locks.clear();
         self.generation += 1;
+    }
+
+    /// What the system does for processes that die: close their files, which releases their
+    /// locks and discards what only they held. Nothing is lost, and nothing made durable: what
+    /// was not synchronized still is not.
+    fn close_handles(&mut self) {
+        self.locks.clear();
+        self.generation += 1;
+        let open: Vec<Ino> = self
+            .inodes
+            .iter()
+            .filter(|(_, inode)| inode.open > 0)
+            .map(|(ino, _)| *ino)
+            .collect();
+        for ino in open {
+            if self.account(ino, |inode| inode.open = 0).is_ok() {
+                self.maybe_gc(ino);
+            }
+        }
     }
 
     /// Recompute link counts and parent pointers from the root after a crash, dropping
