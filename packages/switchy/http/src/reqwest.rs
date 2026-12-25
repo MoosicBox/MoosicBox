@@ -141,12 +141,6 @@ impl GenericRequestBuilder<crate::ReqwestResponse> for RequestBuilder {
         self.0 = Some(builder.timeout(timeout));
     }
 
-    #[cfg(feature = "json")]
-    fn form(&mut self, form: &serde_json::Value) {
-        let builder = self.0.take().unwrap();
-        self.0 = Some(builder.form(form));
-    }
-
     async fn send(&mut self) -> Result<crate::ReqwestResponse, Error> {
         let builder = self.0.take().unwrap();
         Ok(crate::ResponseWrapper(Response {
@@ -461,6 +455,44 @@ mod tests {
             assert_eq!(request.matches("content-type").count(), 1, "{request}");
             assert!(request.ends_with(r#"{"type":"video"}"#), "{request}");
         });
+    }
+
+    /// A list of pairs is a form too: it once went through JSON, came out as
+    /// nested arrays, and failed every request with a builder error.
+    #[cfg(feature = "json")]
+    #[test_log::test]
+    fn test_form_of_pairs_is_sent_url_encoded() {
+        on_tokio(async {
+            let (addr, server) = recording_server();
+            let response = crate::ReqwestClient::new()
+                .post(&format!("http://{addr}/token"))
+                .form(&[("grant_type", "jwt bearer"), ("assertion", "a&b=c")])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NoContent);
+
+            let request = server.join().unwrap();
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("content-type: application/x-www-form-urlencoded\r\n"),
+                "{request}"
+            );
+            assert!(
+                request.ends_with("grant_type=jwt+bearer&assertion=a%26b%3Dc"),
+                "{request}"
+            );
+        });
+    }
+
+    #[cfg(feature = "json")]
+    #[test_log::test]
+    #[should_panic(expected = "a form must be a struct, a map, or a list of pairs")]
+    fn test_form_that_cannot_be_url_encoded_panics_when_built() {
+        let _ = crate::ReqwestClient::new()
+            .post("http://localhost/token")
+            .form(&serde_json::json!({"nested": {"a": 1}}));
     }
 
     #[test_log::test]

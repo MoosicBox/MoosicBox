@@ -192,9 +192,6 @@ pub trait GenericRequestBuilder<R>: Send + Sync {
     /// [`GenericClientBuilder::timeout`]. It covers connecting, sending, and reading the whole
     /// response body.
     fn timeout(&mut self, timeout: Duration);
-    /// Set the request body as a form (requires `json` feature).
-    #[cfg(feature = "json")]
-    fn form(&mut self, form: &serde_json::Value);
     /// Send the HTTP request.
     ///
     /// # Errors
@@ -465,11 +462,6 @@ macro_rules! impl_http {
                     self.0.timeout(timeout);
                 }
 
-                #[cfg(feature = "json")]
-                fn form(&mut self, form: &serde_json::Value) {
-                    self.0.form(form);
-                }
-
                 async fn send(&mut self) -> Result<ModuleResponse, Error> {
                     self.0.send().await
                 }
@@ -495,15 +487,24 @@ macro_rules! impl_http {
                     self
                 }
 
-                /// Set the request body as form data.
+                /// Set the request body as URL-encoded form data, with its
+                /// `content-type`. The form is a struct, a map, or a list of
+                /// `(name, value)` pairs.
                 ///
                 /// # Panics
                 ///
-                /// * If the `serde_json` serialization to bytes fails
+                /// * If the form isn't one of those, or has a nested value
                 #[must_use]
                 pub fn form<T: serde::Serialize + ?Sized>(mut self, form: &T) -> Self {
-                    let value = serde_json::to_value(form).unwrap();
-                    <Self as GenericRequestBuilder<ModuleResponse>>::form(&mut self, &value);
+                    let body = serde_urlencoded::to_string(form).unwrap_or_else(|e| {
+                        panic!("a form must be a struct, a map, or a list of pairs: {e}")
+                    });
+                    <Self as GenericRequestBuilder<ModuleResponse>>::header(
+                        &mut self,
+                        "content-type",
+                        "application/x-www-form-urlencoded",
+                    );
+                    <Self as GenericRequestBuilder<ModuleResponse>>::body(&mut self, body.into());
                     self
                 }
             }

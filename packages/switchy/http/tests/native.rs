@@ -106,6 +106,59 @@ fn posts_json_and_streams_a_chunked_answer() {
     });
 }
 
+#[cfg(feature = "json")]
+#[test]
+fn posts_a_url_encoded_form_of_pairs_or_a_map() {
+    common::block_on(async {
+        let (base, server) = serve(|head, body| {
+            assert_eq!(
+                head.headers.get("content-type"),
+                Some("application/x-www-form-urlencoded")
+            );
+            // Pairs keep their order; a JSON object's keys come sorted.
+            let expected: &[u8] = if head.target == "/pairs" {
+                b"grant_type=jwt+bearer&assertion=a%26b%3Dc"
+            } else {
+                b"assertion=a%26b%3Dc&grant_type=jwt+bearer"
+            };
+            assert_eq!(body, expected);
+            b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()
+        });
+        let client = client();
+        let pairs = client
+            .post(&format!("{base}/pairs"))
+            .form(&[("grant_type", "jwt bearer"), ("assertion", "a&b=c")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pairs.status(), 204);
+        drop(pairs);
+        let map = client
+            .post(&format!("{base}/map"))
+            .form(&serde_json::json!({"grant_type": "jwt bearer", "assertion": "a&b=c"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(map.status(), 204);
+        drop(map);
+        drop(client);
+        assert_eq!(server.join().unwrap().len(), 2);
+    });
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn a_form_that_cannot_be_url_encoded_fails_the_request() {
+    common::block_on(async {
+        let result = client()
+            .post("http://127.0.0.1:9/never")
+            .form(&serde_json::json!({"nested": {"a": 1}}))
+            .send()
+            .await;
+        assert!(result.is_err());
+    });
+}
+
 #[test]
 fn redirects_can_be_disabled_and_bodies_bounded() {
     common::block_on(async {

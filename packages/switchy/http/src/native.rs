@@ -647,6 +647,25 @@ impl RequestBuilder {
         self
     }
 
+    /// Set a URL-encoded form body (a struct, a map, or a list of `(name,
+    /// value)` pairs) and `Content-Type: application/x-www-form-urlencoded`.
+    #[cfg(feature = "json")]
+    #[must_use]
+    pub fn form<T: serde::Serialize + ?Sized>(mut self, form: &T) -> Self {
+        match serde_urlencoded::to_string(form) {
+            Ok(body) => {
+                self.body = body.into_bytes();
+                if !self.headers.contains("content-type") {
+                    self = self.header("Content-Type", "application/x-www-form-urlencoded");
+                }
+            }
+            Err(error) => {
+                self.error.get_or_insert(Error::Io(io::Error::other(error)));
+            }
+        }
+        self
+    }
+
     /// Override the client's deadline for this request.
     #[must_use]
     pub const fn timeout(mut self, timeout: Duration) -> Self {

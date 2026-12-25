@@ -20833,6 +20833,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "strum 0.28.0",
  "switchy_async",
  "switchy_brotli",

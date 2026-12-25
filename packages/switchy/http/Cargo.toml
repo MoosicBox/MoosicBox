@@ -44,13 +44,14 @@ reqwest = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true }
 
-async-trait = { workspace = true }
-bytes       = { workspace = true }
-paste       = { workspace = true }
-serde       = { workspace = true, features = ["std"], optional = true }
-serde_json  = { workspace = true, optional = true, features = ["std"] }
-strum       = { workspace = true, features = ["derive", "std"] }
-thiserror   = { workspace = true, features = ["std"] }
+async-trait      = { workspace = true }
+bytes            = { workspace = true }
+paste            = { workspace = true }
+serde            = { workspace = true, features = ["std"], optional = true }
+serde_json       = { workspace = true, optional = true, features = ["std"] }
+serde_urlencoded = { workspace = true, optional = true }
+strum            = { workspace = true, features = ["derive", "std"] }
+thiserror        = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # Reference encoders for the content decoding tests.
@@ -136,7 +137,7 @@ net-tokio = [
 reqwest   = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
 simulator = ["switchy_deflate?/simulator", "switchy_time?/simulator"]
 
-json   = ["dep:serde_json", "reqwest?/form", "reqwest?/json", "serde"]
+json   = ["dep:serde_json", "dep:serde_urlencoded", "reqwest?/json", "serde"]
 stream = ["dep:futures-core", "reqwest?/stream"]
 
 # Compression (decompression) features: reqwest's, and owned decoders for `native`

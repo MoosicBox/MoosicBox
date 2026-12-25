@@ -97,9 +97,6 @@ impl GenericRequestBuilder<crate::SimulatorResponse> for RequestBuilder {
 
     fn timeout(&mut self, _timeout: Duration) {}
 
-    #[cfg(feature = "json")]
-    fn form(&mut self, _form: &serde_json::Value) {}
-
     async fn send(&mut self) -> Result<crate::SimulatorResponse, Error> {
         Ok(crate::ResponseWrapper(Response::default()))
     }
@@ -272,7 +269,7 @@ mod tests {
     }
 
     /// Test that the form serialization path works correctly through the macro-generated client.
-    /// This exercises the `form()` method which serializes via `serde_json::to_value`.
+    /// This exercises the `form()` method, which URL-encodes the body.
     #[cfg(feature = "json")]
     #[test_log::test(switchy_async::test)]
     async fn test_simulator_form_body_serialization() {
