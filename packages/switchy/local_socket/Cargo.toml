@@ -1,0 +1,44 @@
+[package]
+authors     = { workspace = true }
+categories  = ["asynchronous", "network-programming", "simulation"]
+description = "Unix domain sockets and Windows named pipes behind one API, with a deterministic simulator"
+edition     = { workspace = true }
+keywords    = ["ipc", "named-pipe", "simulation", "socket", "unix"]
+license     = { workspace = true }
+name        = "switchy_local_socket"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_async      = { workspace = true, features = ["io"] }
+switchy_fs         = { workspace = true, optional = true, features = ["simulator"] }
+switchy_simulation = { workspace = true, optional = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+switchy_async     = { workspace = true, features = ["rt-multi-thread", "time"] }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "switchy_async/fail-on-warnings",
+    "switchy_fs?/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
+]
+
+# The operating system's sockets and pipes.
+native = ["switchy_async/native", "switchy_async/net", "switchy_async/sync"]
+# Sockets of the simulation run. Takes precedence over `native`.
+simulator = [
+    "dep:switchy_fs",
+    "dep:switchy_simulation",
+    "switchy_async/simulator",
+]

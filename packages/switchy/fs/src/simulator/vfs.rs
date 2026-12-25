@@ -105,6 +105,8 @@ enum Node {
     File(FileNode),
     Dir(DirNode),
     Symlink(PathBuf),
+    /// A bound socket, by the id its owner gave it.
+    Socket(u64),
 }
 
 /// The timestamps of an inode.
@@ -176,6 +178,7 @@ impl Inode {
             Node::File(_) => FileKind::File,
             Node::Dir(_) => FileKind::Dir,
             Node::Symlink(_) => FileKind::Symlink,
+            Node::Socket(_) => FileKind::Other,
         }
     }
 
@@ -929,6 +932,9 @@ impl Vfs {
         if is_dir && spec.writable() {
             return Err(Errno::IsDir);
         }
+        if matches!(self.inode(ino)?.node, Node::Socket(_)) {
+            return Err(Errno::NxIo);
+        }
         if spec.read {
             self.check_access(ino, READ)?;
         }
@@ -978,6 +984,7 @@ impl Vfs {
             }
             Node::Dir(_) => return Err(Errno::IsDir),
             Node::Symlink(_) => return Err(Errno::Inval),
+            Node::Socket(_) => return Err(Errno::NxIo),
         };
         self.mark_accessed(ino);
         Ok(count)
@@ -1203,7 +1210,7 @@ impl Vfs {
                     file.pending.clear();
                 }
                 Node::Dir(dir) => dir.entries = dir.durable.clone(),
-                Node::Symlink(_) => {}
+                Node::Symlink(_) | Node::Socket(_) => {}
             }
             let keep_meta = match policy.file_data {
                 FileDataLoss::DropPending => false,
@@ -1288,6 +1295,7 @@ impl Vfs {
                     .count() as u64,
             ),
             Node::Symlink(target) => (len_u64(target.as_os_str().as_encoded_bytes()), inode.nlink),
+            Node::Socket(_) => (0, inode.nlink),
         };
         Ok(Metadata {
             len,
@@ -1691,6 +1699,38 @@ impl Vfs {
                 self.link(dir, name, ino)
             }
         }
+    }
+
+    /// Create the entry of socket `id` at `path`, as `bind` does: with every permission but the
+    /// umask's, and never over an existing entry.
+    pub fn bind_socket(&mut self, start: Ino, path: &Path, id: u64) -> Result<()> {
+        self.fault(OpClass::DirOp)?;
+        match self.resolve_entry(start, path, false)? {
+            Entry::Dir(_) | Entry::Named { ino: Some(_), .. } => Err(Errno::Exist),
+            Entry::Named {
+                dir,
+                name,
+                ino: None,
+                ..
+            } => {
+                self.ensure_linked(dir)?;
+                self.check_access(dir, WRITE | SEARCH)?;
+                let ino = self.alloc(Node::Socket(id), 0o777 & !self.umask);
+                self.link(dir, name, ino)
+            }
+        }
+    }
+
+    /// The socket at `path`, which connecting needs write permission to, or `None` if the entry
+    /// is not a socket.
+    pub fn socket_at(&mut self, start: Ino, path: &Path) -> Result<Option<u64>> {
+        self.fault(OpClass::Open)?;
+        let ino = self.resolve(start, path, true)?;
+        self.check_access(ino, WRITE)?;
+        Ok(match self.inode(ino)?.node {
+            Node::Socket(id) => Some(id),
+            _ => None,
+        })
     }
 
     pub fn read_link(&mut self, start: Ino, path: &Path) -> Result<PathBuf> {

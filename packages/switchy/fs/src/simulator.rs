@@ -520,6 +520,29 @@ fn with_vfs<T>(
     work(&mut vfs).map_err(Into::into)
 }
 
+/// Create the entry of a bound local socket at `path`: a [`FileKind::Other`](crate::FileKind::Other) entry holding
+/// `id`, which [`socket_at`] finds. It has every permission but the umask's.
+///
+/// For the simulator of local sockets (`switchy_local_socket`), which owns what listens and
+/// what is connected; the filesystem owns only the names.
+///
+/// # Errors
+/// * `EEXIST` if the path exists, `ENOENT` (missing parent), `EACCES`, injected faults
+pub fn bind_socket(path: impl AsRef<std::path::Path>, id: u64) -> std::io::Result<()> {
+    with_vfs(OpClass::DirOp, |vfs| {
+        vfs.bind_socket(ROOT, path.as_ref(), id)
+    })
+}
+
+/// The id [`bind_socket`] gave the socket at `path` (following symbolic links), or `None` if
+/// the entry is not a socket.
+///
+/// # Errors
+/// * `ENOENT`, `EACCES` (connecting to a socket needs write permission), injected faults
+pub fn socket_at(path: impl AsRef<std::path::Path>) -> std::io::Result<Option<u64>> {
+    with_vfs(OpClass::Open, |vfs| vfs.socket_at(ROOT, path.as_ref()))
+}
+
 /// A callback run at the start of simulated filesystem operations; see
 /// [`set_operation_hook`].
 pub type OperationHook = Arc<dyn Fn(OpClass) + Send + Sync>;

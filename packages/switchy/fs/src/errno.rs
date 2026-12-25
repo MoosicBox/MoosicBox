@@ -43,6 +43,8 @@ pub enum Errno {
     WouldBlock,
     /// `EXDEV`: the operation crosses filesystems (simulated namespaces).
     XDev,
+    /// `ENXIO`: opening a socket.
+    NxIo,
     /// Windows `ERROR_SHARING_VIOLATION`: the file is open (simulated Windows
     /// personality). Reported as `EACCES` on Unix hosts.
     SharingViolation,
@@ -73,6 +75,7 @@ impl Errno {
             Self::Busy => E::BUSY,
             Self::WouldBlock => E::WOULDBLOCK,
             Self::XDev => E::XDEV,
+            Self::NxIo => E::NXIO,
         }
         .raw_os_error()
     }
@@ -87,7 +90,7 @@ impl Errno {
             Self::NotDir => K::NotADirectory,
             Self::IsDir => K::IsADirectory,
             Self::NotEmpty => K::DirectoryNotEmpty,
-            Self::Loop | Self::Io | Self::BadF => K::Other,
+            Self::Loop | Self::Io | Self::BadF | Self::NxIo => K::Other,
             Self::Access | Self::Perm | Self::SharingViolation | Self::PrivilegeNotHeld => {
                 K::PermissionDenied
             }
@@ -121,6 +124,7 @@ const fn linux_text(errno: Errno) -> &'static str {
         Errno::Busy => "Device or resource busy (os error 16)",
         Errno::WouldBlock => "Resource temporarily unavailable (os error 11)",
         Errno::XDev => "Invalid cross-device link (os error 18)",
+        Errno::NxIo => "No such device or address (os error 6)",
     }
 }
 
@@ -183,6 +187,7 @@ mod tests {
             Errno::Busy,
             Errno::WouldBlock,
             Errno::XDev,
+            Errno::NxIo,
             Errno::SharingViolation,
             Errno::PrivilegeNotHeld,
         ] {

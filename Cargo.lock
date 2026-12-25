@@ -20885,6 +20885,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_local_socket"
+version = "0.6.0"
+dependencies = [
+ "pretty_assertions",
+ "switchy_async",
+ "switchy_fs 0.6.0",
+ "switchy_simulation",
+]
+
+[[package]]
 name = "switchy_log"
 version = "0.6.0"
 dependencies = [

@@ -178,6 +178,7 @@ default-members = [
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
     "packages/switchy/http/wire",
+    "packages/switchy/local_socket",
     "packages/switchy/log",
     "packages/switchy/macro_toolkit",
     "packages/switchy/mdns",
@@ -420,6 +421,7 @@ members = [
     "packages/switchy/http/examples/simple_get",
     "packages/switchy/http/models",
     "packages/switchy/http/wire",
+    "packages/switchy/local_socket",
     "packages/switchy/log",
     "packages/switchy/macro_toolkit",
     "packages/switchy/mdns",
@@ -639,6 +641,7 @@ switchy_http_cache            = { version = "0.6.0", default-features = false, p
 switchy_http_cookie           = { version = "0.6.0", default-features = false, path = "packages/switchy/http/cookie" }
 switchy_http_models           = { version = "0.6.0", default-features = false, path = "packages/switchy/http/models" }
 switchy_http_wire             = { version = "0.6.0", default-features = false, path = "packages/switchy/http/wire" }
+switchy_local_socket          = { version = "0.6.0", default-features = false, path = "packages/switchy/local_socket" }
 switchy_log                   = { version = "0.6.0", default-features = false, path = "packages/switchy/log" }
 switchy_macro_toolkit         = { version = "0.6.0", default-features = false, path = "packages/switchy/macro_toolkit" }
 switchy_mdns                  = { version = "0.6.0", default-features = false, path = "packages/switchy/mdns" }
