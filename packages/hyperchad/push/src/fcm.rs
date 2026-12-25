@@ -133,10 +133,12 @@ impl Fcm {
         let response = self
             .client
             .post(&self.account.token_uri)
-            .form(&[
-                ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
-                ("assertion", assertion.as_str()),
-            ])
+            // A map, not pairs: `switchy_http` encodes forms through JSON,
+            // where pairs become nested arrays that don't URL-encode.
+            .form(&json!({
+                "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion": assertion,
+            }))
             .send()
             .await
             .map_err(|e| Error::Http(e.to_string()))?;
