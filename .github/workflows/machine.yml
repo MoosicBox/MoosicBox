@@ -1,0 +1,110 @@
+# Lends a runner as a remote machine to `bcode machine` and `bmux machine`. Only the holder of the SSH
+# key named when it is started can connect. Everything on it is lost when the job ends.
+name: Machine
+run-name: machine ${{ inputs.name }} (${{ inputs.minutes }} min)
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: Name of the machine
+        required: true
+      key:
+        description: SSH public key that may connect
+        required: true
+      minutes:
+        description: How long it runs, at most 360
+        default: "120"
+      runner:
+        description: Runner label
+        default: ubuntu-24.04
+
+# What Git and the job's token may do in this repository from the machine.
+permissions:
+  contents: write
+
+jobs:
+  machine:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ fromJSON(inputs.minutes) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Open the way in
+        env:
+          KEY: ${{ inputs.key }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          set -euo pipefail
+          umask 077
+          case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) build=linux-x86_64 sum=579cca9f0a52fe5ffff4e5872afa70c5d7c35f9400e271d5fdfc2f2eb0799d46 ;;
+          Linux-aarch64) build=linux-aarch64 sum=71da64f13fec9f429626ea42df36d91fbed3b3b8e8dedd4038f41661d0eed9d7 ;;
+          Darwin-arm64) build=darwin-aarch64 sum=5d445cc123d9d615ae12f0e2a8e98d256cbc0692ff43b44d7418df6abccb6a77 ;;
+          Darwin-x86_64) build=darwin-x86_64 sum=4152777ec2a53aa625db23eaeb0315d01f8c06074c7564f0970f079a5ca60c99 ;;
+          *) echo "::error::this runner's system is not supported"; exit 1 ;;
+          esac
+          way="$RUNNER_TEMP/machine"
+          mkdir -p "$way/share"
+          cd "$way"
+          curl -fsSL --retry 3 -o pipe.tar.gz "https://github.com/n0-computer/dumbpipe/releases/download/v0.40.4/dumbpipe-v0.40.4-$build.tar.gz"
+          echo "$sum  pipe.tar.gz" | shasum -a 256 -c -
+          tar -xzf pipe.tar.gz
+          pipe=$(find "$way" -name dumbpipe -type f | head -n 1)
+          chmod 700 "$pipe"
+
+          printf '%s\n' "$KEY" >authorized_keys
+          ssh-keygen -q -t ed25519 -N '' -C '' -f host_key
+          cat >sshd_config <<EOF
+          ListenAddress 127.0.0.1:2222
+          HostKey $way/host_key
+          AuthorizedKeysFile $way/authorized_keys
+          PidFile $way/sshd.pid
+          AllowUsers $(id -un)
+          AuthenticationMethods publickey
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          StrictModes no
+          ClientAliveInterval 30
+          Subsystem sftp internal-sftp
+          EOF
+          sshd=$(command -v sshd || echo /usr/sbin/sshd)
+          if [ ! -x "$sshd" ]; then
+            sudo apt-get update -q && sudo apt-get install -y -q openssh-server
+          fi
+          "$sshd" -t -f "$way/sshd_config"
+          RUNNER_TRACKING_ID='' nohup "$sshd" -D -e -f "$way/sshd_config" >sshd.log 2>&1 &
+          RUNNER_TRACKING_ID='' nohup "$pipe" listen-tcp --host 127.0.0.1:2222 >pipe.log 2>&1 &
+          for _ in $(seq 60); do
+            ticket=$(sed -n 's/^dumbpipe connect[a-z-]* \([a-z0-9]*\).*/\1/p' pipe.log | head -n 1)
+            if [ -n "$ticket" ]; then break; fi
+            sleep 1
+          done
+          if [ -z "$ticket" ]; then
+            echo "::error::the runner could not be made reachable"
+            exit 1
+          fi
+
+          # A connection gets the job's PATH, and the repository beside the home directory's files.
+          for file in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.zprofile"; do
+            if [ "$file" = "$HOME/.profile" ] || [ -e "$file" ] || [ "$(uname -s)" = Darwin ]; then
+              printf 'export PATH="%s:$PATH"\n' "$PATH" >>"$file"
+            fi
+          done
+          ln -s "$GITHUB_WORKSPACE" "$HOME/${GITHUB_REPOSITORY#*/}" || true
+
+          printf '%s\n' "$ticket" >share/ticket
+          cut -d' ' -f1,2 host_key.pub >share/host_key
+          id -un >share/user
+          echo $(($(date +%s) + MINUTES * 60)) >share/ends
+      # Nothing secret: the ticket is an address, and connecting takes the key.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: machine
+          path: ${{ runner.temp }}/machine/share
+          retention-days: 1
+      - name: Stay on
+        run: |
+          echo "Cancel this run to end the machine."
+          while :; do sleep 60; done
