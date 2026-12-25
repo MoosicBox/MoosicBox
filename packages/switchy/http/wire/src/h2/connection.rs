@@ -450,7 +450,7 @@ impl Connection {
 
     /// How many streams are open (in any open or half-closed state).
     #[must_use]
-    pub fn active_streams(&self) -> usize {
+    pub const fn active_streams(&self) -> usize {
         self.streams.len()
     }
 

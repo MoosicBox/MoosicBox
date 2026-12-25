@@ -374,7 +374,7 @@ impl Terminal {
     }
 
     /// Bytes typed and not yet read.
-    fn typed(&self) -> usize {
+    const fn typed(&self) -> usize {
         self.input.len() + self.line.len()
     }
 
