@@ -313,7 +313,7 @@ impl Listener {
     /// * If the accept [fault](Faults::accept) strikes
     pub fn poll_accept(&self, cx: &Context<'_>) -> Poll<io::Result<Stream>> {
         let rate = lock(&self.kernel.settings).faults.accept;
-        let mut stream = {
+        let mut stream = loop {
             let mut waiting = lock(&self.queue.waiting);
             if waiting.streams.is_empty() {
                 if !waiting.acceptors.iter().any(|w| w.will_wake(cx.waker())) {
@@ -326,9 +326,14 @@ impl Listener {
                     "too many open files (injected fault)",
                 )));
             }
-            match waiting.streams.pop_front() {
-                Some(stream) => stream,
-                None => return Poll::Pending,
+            let next = waiting.streams.pop_front();
+            drop(waiting);
+            // A pipe client that left before it was accepted never connected; a socket's is
+            // accepted, with what it sent.
+            if let Some(stream) = next
+                && (matches!(self.held, Held::Socket(_)) || !stream.peer_left())
+            {
+                break stream;
             }
         };
         if let Held::Pipe(key) = &self.held {
@@ -504,6 +509,11 @@ impl Stream {
                 "named pipes have no peer user id",
             )
         })
+    }
+
+    /// Whether the peer closed its end.
+    fn peer_left(&self) -> bool {
+        lock(&self.outbound.state).unread
     }
 
     /// Ends the outbound direction.

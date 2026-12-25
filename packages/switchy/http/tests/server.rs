@@ -241,3 +241,50 @@ fn bad_websocket_versions_get_426() {
         assert!(text.contains("Sec-WebSocket-Version: 13"));
     });
 }
+
+/// Out of file descriptors twice, then a connection, then nothing more.
+struct Starved(std::sync::Mutex<(u32, Option<switchy_async::io::DuplexStream>)>);
+
+impl switchy_http::server::Acceptor for Starved {
+    async fn accept(
+        &self,
+    ) -> std::io::Result<(switchy_http::server::Connection, std::net::SocketAddr)> {
+        let connection = {
+            let mut state = self.0.lock().unwrap();
+            if state.0 > 0 {
+                state.0 -= 1;
+                return Err(std::io::Error::other("too many open files"));
+            }
+            state.1.take()
+        };
+        match connection {
+            Some(connection) => Ok((Box::new(connection), ([127, 0, 0, 1], 1).into())),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[test]
+fn a_failed_accept_does_not_end_the_server() {
+    use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    common::block_on(async {
+        let (mut client, connection) = switchy_async::io::duplex(4096);
+        let mut out = String::new();
+        switchy_http::server::serve(
+            Starved(std::sync::Mutex::new((2, Some(connection)))),
+            ServerConfig::default(),
+            echo,
+            async {
+                client
+                    .write_all(b"GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                client.read_to_string(&mut out).await.unwrap();
+            },
+        )
+        .await
+        .unwrap();
+        assert!(out.ends_with("GET /a 0"), "{out}");
+    });
+}

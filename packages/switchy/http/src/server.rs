@@ -39,6 +39,11 @@ impl Acceptor for crate::net::TcpListener {
     }
 }
 
+/// How long accepting pauses after a failure: at first, and at most (it doubles while they
+/// repeat).
+const ACCEPT_PAUSE: Duration = Duration::from_millis(10);
+const MAX_ACCEPT_PAUSE: Duration = Duration::from_secs(1);
+
 const READ_CHUNK: usize = 16 * 1024;
 
 /// Limits applied to every connection.
@@ -213,9 +218,12 @@ pub fn websocket_upgrade(request: &Request) -> Result<ws::Upgrade, Response> {
 /// Each connection runs on its own task, calling `handler` for each request. Connections
 /// already open (and upgraded `WebSocket`s) keep running on the runtime after this returns.
 ///
+/// A failed accept concerns one connection, or a shortage that passes (the process is out of
+/// file descriptors): it is logged, and accepting resumes after a pause.
+///
 /// # Errors
 ///
-/// * If accepting fails
+/// * Never now: kept for what may end a server later
 pub async fn serve<H, F>(
     listener: impl Acceptor,
     config: ServerConfig,
@@ -228,12 +236,27 @@ where
 {
     let handler = Arc::new(handler);
     let mut shutdown = std::pin::pin!(shutdown);
+    let mut pause = ACCEPT_PAUSE;
     loop {
         let accepted = switchy_async::select! {
             () = &mut shutdown => return Ok(()),
             accepted = listener.accept() => accepted,
         };
-        let (connection, peer) = accepted?;
+        let (connection, peer) = match accepted {
+            Ok(accepted) => {
+                pause = ACCEPT_PAUSE;
+                accepted
+            }
+            Err(error) => {
+                switchy_log::warn!("connection not accepted: {error}");
+                switchy_async::select! {
+                    () = &mut shutdown => return Ok(()),
+                    () = crate::net::rt::time::sleep(pause) => {}
+                }
+                pause = (pause * 2).min(MAX_ACCEPT_PAUSE);
+                continue;
+            }
+        };
         let handler = Arc::clone(&handler);
         crate::net::rt::task::spawn(async move {
             let _ = serve_connection(connection, peer, config, &*handler).await;

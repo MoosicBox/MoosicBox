@@ -20839,6 +20839,7 @@ dependencies = [
  "switchy_http_cookie",
  "switchy_http_models",
  "switchy_http_wire",
+ "switchy_log",
  "switchy_rustls",
  "switchy_tcp",
  "switchy_time",

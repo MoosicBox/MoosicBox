@@ -23,6 +23,7 @@ switchy_http_cache  = { workspace = true, optional = true }
 switchy_http_cookie = { workspace = true, optional = true, features = ["time"] }
 switchy_http_models = { workspace = true }
 switchy_http_wire   = { workspace = true, optional = true }
+switchy_log         = { workspace = true, optional = true }
 switchy_time        = { workspace = true, optional = true, features = ["std"] }
 switchy_url         = { workspace = true, optional = true }
 switchy_zstd        = { workspace = true, optional = true }
@@ -63,8 +64,8 @@ switchy_async = { workspace = true, features = [
     "tokio",
 ] }
 switchy_http_cache = { workspace = true }
+test-log = { workspace = true }
 zstd = { workspace = true }
-test-log     = { workspace = true }
 
 [features]
 default = ["json", "reqwest", "simulator", "stream"]
@@ -110,7 +111,7 @@ cache = ["dep:switchy_http_cache", "dep:switchy_time", "native"]
 # The Public Suffix List for the cookie jar (rejects `Domain=co.uk` and the like).
 cookies-psl = ["cookies", "switchy_http_cookie?/psl"]
 # Async HTTP/1.1 server with WebSocket upgrades (`switchy_http::server`).
-server = ["native", "switchy_async/macros"]
+server = ["dep:switchy_log", "native", "switchy_async/macros"]
 # Sockets from switchy's own runtime (`switchy_async::net`, the native backend).
 net-switchy = [
     "native",

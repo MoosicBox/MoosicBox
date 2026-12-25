@@ -14,6 +14,9 @@ use switchy_async::{
 
 use crate::{Name, unsupported};
 
+/// A client connected to the waiting instance, and closed its end again.
+const ERROR_NO_DATA: i32 = 232;
+
 /// A claimed pipe name, accepting connections.
 #[derive(Debug)]
 pub struct Listener {
@@ -54,7 +57,13 @@ impl Listener {
     /// * The operating system's error
     pub async fn accept(&self) -> io::Result<Stream> {
         let mut waiting = self.waiting.lock().await;
-        waiting.connect().await?;
+        while let Err(error) = waiting.connect().await {
+            if error.raw_os_error() != Some(ERROR_NO_DATA) {
+                return Err(error);
+            }
+            // The client left already: free its instance for the next one.
+            waiting.disconnect()?;
+        }
         let next = instance(&self.name, false)?;
         Ok(Stream(End::Server(mem::replace(&mut *waiting, next))))
     }

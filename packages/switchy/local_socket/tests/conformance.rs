@@ -177,6 +177,26 @@ fn a_client_may_write_before_it_is_accepted() {
 }
 
 #[test]
+fn a_client_that_left_before_it_was_accepted_does_not_stop_the_next() {
+    each("left", |scene| async move {
+        let listener = Listener::bind(&scene.name).expect("bind");
+        drop(Stream::connect(&scene.name).await.expect("connect"));
+        if scene.kind == Kind::Path {
+            // It is accepted, and has nothing to say.
+            let mut server = listener.accept().await.expect("accept");
+            assert!(is_end(&server.read(&mut [0; 1]).await));
+        }
+        // A pipe's instance is busy with it until the listener accepts again.
+        let accepting = task::spawn(async move { listener.accept().await.map(|_| ()) });
+        while let Err(error) = Stream::connect(&scene.name).await {
+            assert_eq!(error.raw_os_error(), Some(PIPE_BUSY), "{error}");
+            task::yield_now().await;
+        }
+        accepting.await.expect("the server").expect("accept");
+    });
+}
+
+#[test]
 fn a_dropped_peer_reads_as_the_end_after_its_data() {
     each("eof", |scene| async move {
         let listener = Listener::bind(&scene.name).expect("bind");
