@@ -17,9 +17,9 @@ examples = false
 group = "hyperchad"
 
 [dependencies]
-hyperchad_platform = { workspace = true, optional = true }
 hyperchad_actions = { workspace = true, features = ["handler", "logic"] }
 hyperchad_color = { workspace = true }
+hyperchad_platform = { workspace = true, optional = true }
 hyperchad_renderer = { workspace = true, features = ["canvas"] }
 hyperchad_renderer_native_protocol = { workspace = true }
 hyperchad_router = { workspace = true }
@@ -37,31 +37,38 @@ switchy_async = { workspace = true, optional = true, features = [
 ] }
 
 async-trait = { workspace = true, optional = true }
-emath     = { workspace = true }
-flume     = { workspace = true }
-libc      = { workspace = true, optional = true }
-log       = { workspace = true }
-profiling = { workspace = true, optional = true }
-resvg     = { workspace = true, optional = true }
+emath       = { workspace = true }
+flume       = { workspace = true }
+libc        = { workspace = true, optional = true }
+log         = { workspace = true }
+profiling   = { workspace = true, optional = true }
+resvg       = { workspace = true, optional = true }
 
 [features]
 default = []
 
 fail-on-warnings = [
-    "hyperchad_platform?/fail-on-warnings",
-    "switchy_async?/fail-on-warnings",
     "hyperchad_actions/fail-on-warnings",
     "hyperchad_color/fail-on-warnings",
+    "hyperchad_platform?/fail-on-warnings",
     "hyperchad_renderer/fail-on-warnings",
     "hyperchad_renderer_native_protocol/fail-on-warnings",
     "hyperchad_router/fail-on-warnings",
     "hyperchad_transformer/fail-on-warnings",
+    "switchy_async?/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
 ]
 
-# Running an app for a platform host (`session`, `wake`): Android, iOS.
-app = ["dep:async-trait", "dep:libc", "dep:resvg", "dep:switchy_async"]
+# Running an app for a platform host (`session`, `wake`): Android, iOS. Its
+# plugins hear about the pages it shows.
+app = [
+    "dep:async-trait",
+    "dep:hyperchad_platform",
+    "dep:libc",
+    "dep:resvg",
+    "dep:switchy_async",
+]
 # The C interface to an app session (`ffi`): the iOS toolkits, Flutter.
-ffi = ["app", "dep:hyperchad_platform", "hyperchad_transformer/layout"]
+ffi = ["app", "hyperchad_transformer/layout"]
 
 profiling = ["dep:profiling", "hyperchad_transformer/profiling"]

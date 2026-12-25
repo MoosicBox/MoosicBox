@@ -672,6 +672,12 @@ import UIKit
     super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
   }
 
+  // Plugins handle remote notifications, not Flutter's: the app's Dart has none.
+  override func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+    HyperChadPlugins.shared.didReceiveRemoteNotification(userInfo)
+    completionHandler(.newData)
+  }
+
   override func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
     if HyperChadPlugins.shared.open(url: url) { return true }
     guard let page = hyperChadLink(url) else { return super.application(app, open: url, options: options) }

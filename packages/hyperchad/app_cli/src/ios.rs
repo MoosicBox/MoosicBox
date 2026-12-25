@@ -298,6 +298,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(
         _: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        HyperChadPlugins.shared.didReceiveRemoteNotification(userInfo)
+        completionHandler(.newData)
+    }
+
+    func application(
+        _: UIApplication,
         configurationForConnecting session: UISceneSession,
         options _: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {

@@ -89,6 +89,19 @@ pub fn send_json(plugin: &str, method: &str, payload: &str) {
     send_json(plugin, method, payload);
 }
 
+/// The name the platform's plugin host answers to itself: messages to it are
+/// about the app as a whole, and reach every plugin.
+pub const HOST: &str = "hyperchad";
+
+/// Tells every plugin the app now shows `page` (a path, with any query).
+///
+/// The renderer calls it when a navigation completes, so a plugin can act on
+/// what the user is looking at (clear the notifications about it, say). Plugins
+/// get it as `onPageShown` on Android and `pageShown(_:)` on iOS.
+pub fn page_shown(page: &str) {
+    send(HOST, "pageShown", &page);
+}
+
 /// Handles `plugin`'s events with `handler` (see [`EventHandler`]).
 pub fn on_event(plugin: &str, handler: impl Fn(&str, &str) + Send + Sync + 'static) {
     channel()
@@ -167,9 +180,14 @@ mod tests {
                 .push(format!("{plugin}.{method} {payload}"));
         });
         super::send_json("media", "clear", "{}");
+        super::page_shown("/games/42?zoom=2");
         assert_eq!(
             *sent.lock().unwrap(),
-            [r#"media.update {"playing":true}"#, "media.clear {}"]
+            [
+                r#"media.update {"playing":true}"#,
+                "media.clear {}",
+                r#"hyperchad.pageShown "/games/42?zoom=2""#,
+            ]
         );
 
         let received = Arc::new(Mutex::new(Vec::new()));

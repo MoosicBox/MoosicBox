@@ -24,6 +24,12 @@ interface HyperChadPlugin {
 
     fun onActivityCreated(activity: Activity) {}
 
+    /**
+     * The app now shows [page] (a path, with any query), whichever way the
+     * user got there.
+     */
+    fun onPageShown(page: String) {}
+
     /** The app's activity got a new intent (a link opened while it runs). */
     fun onNewIntent(activity: Activity, intent: Intent) {}
 

@@ -84,6 +84,7 @@ object HyperChadPlugins {
     /** The page [intent] opens, if it's a [pageIntent]. */
     fun page(intent: Intent?): String? = intent?.getStringExtra(EXTRA_PAGE)
 
+    private const val HOST = "hyperchad"
     private const val ACTION_OPEN_PAGE = "com.hyperchad.action.OPEN_PAGE"
     private const val EXTRA_PAGE = "com.hyperchad.page"
 
@@ -96,8 +97,23 @@ object HyperChadPlugins {
     @JvmStatic
     fun dispatch(plugin: String, method: String, payload: String) {
         main.post {
-            plugins[plugin]?.onMessage(method, payload)
-                ?: Log.w("HyperChadPlugins", "no plugin $plugin for $method")
+            if (plugin == HOST) {
+                host(method, payload)
+            } else {
+                plugins[plugin]?.onMessage(method, payload)
+                    ?: Log.w("HyperChadPlugins", "no plugin $plugin for $method")
+            }
+        }
+    }
+
+    /** A message about the whole app (`hyperchad_platform::HOST`), for every plugin. */
+    private fun host(method: String, payload: String) {
+        when (method) {
+            "pageShown" -> {
+                val page = org.json.JSONArray("[$payload]").getString(0)
+                plugins.values.forEach { it.onPageShown(page) }
+            }
+            else -> Log.w("HyperChadPlugins", "unknown host message $method")
         }
     }
 

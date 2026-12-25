@@ -929,6 +929,8 @@ impl<C: Calc> NativeHost<C> {
                     }
                     self.current_url.clone_from(&completion.context.path);
                     self.scroll.clear();
+                    #[cfg(feature = "app")]
+                    hyperchad_platform::page_shown(&completion.context.url());
                 } else {
                     self.carry_scroll(scrolled);
                 }

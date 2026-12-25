@@ -24,20 +24,30 @@ public protocol HyperChadPlugin: AnyObject {
     /// A link the app was opened with; true if the plugin handled it.
     func open(url: URL) -> Bool
 
+    /// The app now shows `page` (a path, with any query), whichever way the
+    /// user got there.
+    func pageShown(_ page: String)
+
     /// The device's token for Apple's push service, once the app registered
     /// for remote notifications (`registerForRemoteNotifications`).
     func didRegisterForRemoteNotifications(deviceToken: Data)
 
     /// Registering for remote notifications failed.
     func didFailToRegisterForRemoteNotifications(error: Error)
+
+    /// A remote notification reached the app, which may be in the background:
+    /// a silent one (`content-available`), say.
+    func didReceiveRemoteNotification(_ userInfo: [AnyHashable: Any])
 }
 
 public extension HyperChadPlugin {
     func attach() {}
     func onMessage(method _: String, payload _: String) {}
     func open(url _: URL) -> Bool { false }
+    func pageShown(_: String) {}
     func didRegisterForRemoteNotifications(deviceToken _: Data) {}
     func didFailToRegisterForRemoteNotifications(error _: Error) {}
+    func didReceiveRemoteNotification(_: [AnyHashable: Any]) {}
 }
 
 /// The plugin host: the app's ``HyperChadPlugin``s and the channel to its Rust.
@@ -71,12 +81,30 @@ public final class HyperChadPlugins {
             let message = String(cString: method)
             let json = payload.map { String(cString: $0) } ?? "null"
             DispatchQueue.main.async {
+                if name == "hyperchad" {
+                    HyperChadPlugins.shared.host(method: message, payload: json)
+                    return
+                }
                 guard let target = HyperChadPlugins.shared.plugins[name] else {
                     NSLog("HyperChadPlugins: no plugin %@ for %@", name, message)
                     return
                 }
                 target.onMessage(method: message, payload: json)
             }
+        }
+    }
+
+    /// A message about the whole app (`hyperchad_platform::HOST`), for every
+    /// plugin.
+    private func host(method: String, payload: String) {
+        switch method {
+        case "pageShown":
+            guard let data = "[\(payload)]".data(using: .utf8),
+                  let page = (try? JSONSerialization.jsonObject(with: data) as? [String])?.first
+            else { return }
+            for name in order { plugins[name]?.pageShown(page) }
+        default:
+            NSLog("HyperChadPlugins: unknown host message %@", method)
         }
     }
 
@@ -113,6 +141,11 @@ public final class HyperChadPlugins {
     /// app delegate.
     public func didFailToRegisterForRemoteNotifications(error: Error) {
         for name in order { plugins[name]?.didFailToRegisterForRemoteNotifications(error: error) }
+    }
+
+    /// Hands the plugins a remote notification, from the app delegate.
+    public func didReceiveRemoteNotification(_ userInfo: [AnyHashable: Any]) {
+        for name in order { plugins[name]?.didReceiveRemoteNotification(userInfo) }
     }
 
     /// Sends the app's Rust an event from `plugin`; `payload` is JSON.
