@@ -29,7 +29,8 @@ reports:
 - the platform's math library (`powf`, `exp`, `ln`, trigonometry: their last bits differ
   between systems; use `libm`'s);
 - foreign functions: `libc`, and `extern` blocks;
-- process-wide mutable state (a `static` lock, atomic or lazy value, and `thread_local!`);
+- process-wide mutable state (a `static` lock, atomic or lazy value, itself or inside a type of
+  the crate's own, and `thread_local!`);
 - code chosen by operating system outside the files allowed to.
 
 A macro from another crate is scanned where it is invoked, not expanded: a macro that reaches

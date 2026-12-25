@@ -21,8 +21,9 @@
 //!   once per import: a primitive imported under a name is reported at its `use`, not at
 //!   each use of the name;
 //! * a method call or string literal a pattern names (`.canonicalize`, `/proc/self`);
-//! * process-wide mutable state: a `static` holding a lock, an atomic or a lazy value, and
-//!   `thread_local!` (fleet workers run many runs on one thread);
+//! * process-wide mutable state: a `static` holding a lock, an atomic or a lazy value, itself
+//!   or in a type of this crate's, and `thread_local!` (fleet workers run many runs on one
+//!   thread);
 //! * a `cfg` naming an operating system outside the files allowed to;
 //! * an `extern` block: foreign functions, which reach the host past every simulator.
 //!
@@ -384,13 +385,101 @@ struct SourceFile {
 struct CrateTree {
     files: Vec<SourceFile>,
     scopes: BTreeMap<Vec<String>, Scope>,
+    /// The names in the fields of each type the crate defines, by the type's own name: types
+    /// that share one count as one, which can report too much but misses nothing.
+    types: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Names of types whose values change behind a shared reference.
+const MUTABLE: &[&str] = &[
+    "Once",
+    "LazyLock",
+    "Lazy",
+    "Atomic",
+    "Mutex",
+    "RwLock",
+    "Cell",
+    "Condvar",
+    "Notify",
+    "Semaphore",
+];
+
+/// The names a type is written with, but for those of functions it points to: these hold
+/// nothing.
+#[derive(Default)]
+struct TypeNames(BTreeSet<String>);
+
+impl Visit<'_> for TypeNames {
+    fn visit_ident(&mut self, ident: &proc_macro2::Ident) {
+        self.0.insert(ident.to_string());
+    }
+
+    fn visit_type_fn_ptr(&mut self, _: &syn::TypeFnPtr) {}
+}
+
+fn type_names(ty: &syn::Type) -> BTreeSet<String> {
+    let mut names = TypeNames::default();
+    names.visit_type(ty);
+    names.0
 }
 
 impl CrateTree {
+    /// Whether a value of type `ty` can change behind a shared reference: `ty` names a lock,
+    /// an atomic or a lazy value, or one of the crate's types that holds one.
+    fn holds_state(&self, ty: &syn::Type) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut names: Vec<String> = type_names(ty).into_iter().collect();
+        while let Some(name) = names.pop() {
+            if MUTABLE.iter().any(|kind| name.contains(kind)) {
+                return true;
+            }
+            if let Some(fields) = self.types.get(&name)
+                && seen.insert(name)
+            {
+                names.extend(fields.iter().cloned());
+            }
+        }
+        false
+    }
+
+    /// Record what the type `item` defines is made of.
+    fn index_type(&mut self, item: &Item, features: &BTreeSet<String>) {
+        let mut names = BTreeSet::new();
+        let mut fields = |fields: &syn::Fields| {
+            for field in fields.iter().filter(|f| compiled(&f.attrs, features)) {
+                names.extend(type_names(&field.ty));
+            }
+        };
+        let ident = match item {
+            Item::Struct(item) => {
+                fields(&item.fields);
+                &item.ident
+            }
+            Item::Enum(item) => {
+                for variant in &item.variants {
+                    if compiled(&variant.attrs, features) {
+                        fields(&variant.fields);
+                    }
+                }
+                &item.ident
+            }
+            Item::Type(item) => {
+                names.extend(type_names(&item.ty));
+                &item.ident
+            }
+            _ => return,
+        };
+        self.types
+            .entry(ident.to_string())
+            .or_default()
+            .extend(names);
+    }
+
     fn load(src: &Path, features: &BTreeSet<String>) -> std::io::Result<Self> {
         let mut tree = Self {
             files: Vec::new(),
             scopes: BTreeMap::new(),
+            types: BTreeMap::new(),
         };
         let mut roots: Vec<PathBuf> = ["lib.rs", "main.rs"]
             .iter()
@@ -514,6 +603,7 @@ impl CrateTree {
                     }
                 }
                 other => {
+                    self.index_type(other, features);
                     if let Some(name) = item_name(other) {
                         self.scopes
                             .entry(module.to_vec())
@@ -885,13 +975,8 @@ impl Scanner<'_> {
             Item::Use(item_use) => self.use_item(item_use),
             Item::Static(item_static) => {
                 self.attributes(&item_static.attrs);
-                let ty = item_static.ty.to_token_stream().to_string();
-                if [
-                    "OnceLock", "LazyLock", "OnceCell", "Lazy <", "Atomic", "Mutex", "RwLock",
-                ]
-                .iter()
-                .any(|kind| ty.contains(kind))
-                {
+                if self.tree.holds_state(&item_static.ty) {
+                    let ty = item_static.ty.to_token_stream();
                     self.report(
                         item_static.span(),
                         format!("process-wide: static {}: {ty}", item_static.ident),
@@ -1494,6 +1579,24 @@ mod tests {
             1
         );
         assert_eq!(check("static NAMES: &[&str] = &[];"), NONE);
+        // Through the crate's own types, however deep, and however they contain each other.
+        let lock = "struct Guarded { lock: Mutex<()>, name: &'static str }\n\
+                    enum Kept { No, Yes(Box<Kept>, Guarded) }\ntype Alias = Kept;\n";
+        for ty in ["Guarded", "Kept", "Alias", "&[Alias]"] {
+            assert_eq!(
+                check(&format!("{lock}static X: {ty} = make();")).len(),
+                1,
+                "{ty}"
+            );
+        }
+        // Not through what holds none: plain types, functions, fields not compiled.
+        assert_eq!(
+            check(
+                "struct Plain { make: fn() -> Mutex<u8>, #[cfg(feature = \"off\")] lock: Mutex<u8> }\n\
+                 static X: Plain = make();"
+            ),
+            NONE
+        );
         assert_eq!(
             check("thread_local! { static X: u8 = 0; }"),
             ["src/lib.rs:1: process-wide: thread_local!"]
