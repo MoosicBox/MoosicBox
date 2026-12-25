@@ -19,6 +19,9 @@
 //! ```text
 //! switchy_cargo --manifest-path simulation/Cargo.toml --package my-simulation
 //! ```
+//!
+//! With `--status` it reports instead how much of a product workspace its simulations cover
+//! ([`status`]), and fails if a crate covers less than the committed record says.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -29,6 +32,7 @@ pub mod coverage;
 pub mod graph;
 pub mod manifest;
 pub mod scan;
+pub mod status;
 
 use std::{
     fmt::{self, Write as _},
@@ -102,12 +106,7 @@ impl Check {
         package: impl Into<String>,
     ) -> Result<Self, String> {
         let manifest_path = manifest_path.into();
-        let path = config_path(&manifest_path);
-        let config = match std::fs::read_to_string(&path) {
-            Ok(text) => Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
+        let config = workspace_config(&manifest_path)?;
         Ok(Self::new(manifest_path, package, config))
     }
 
@@ -235,6 +234,20 @@ pub fn config_path(manifest_path: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("determinism.toml")
+}
+
+/// The `determinism.toml` beside `manifest_path`, or an empty configuration without one.
+///
+/// # Errors
+///
+/// * If it cannot be read or parsed
+pub fn workspace_config(manifest_path: &Path) -> Result<Config, String> {
+    let path = config_path(manifest_path);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Config::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 impl Report {

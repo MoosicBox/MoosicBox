@@ -12,11 +12,19 @@
 //! version = "^1"          # a semver requirement (default: any version)
 //! verdict = "restricted"
 //! reason = "new_v4 reads OS randomness; the shared rules forbid it"
+//!
+//! # What `--status` measures, and the record that keeps it from slipping.
+//! [status]
+//! product = "../Cargo.toml"
+//! simulations = ["my-simulation"]
+//! record = "coverage.txt"
 //! ```
 //!
 //! Every crate from a registry or git repository that a simulation links must match an
 //! audit entry, as with `cargo vet`: a new crate, or a version outside its entry's
 //! requirement, fails the check until someone audits it.
+
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -67,6 +75,20 @@ pub struct Config {
     /// The audit of every crate linked from outside the workspace.
     #[serde(rename = "audit")]
     pub audits: Vec<Audit>,
+    /// What the simulations are meant to cover ([`crate::status`]).
+    pub status: Option<StatusConfig>,
+}
+
+/// What a workspace's coverage is measured of (`[status]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusConfig {
+    /// The product workspace's `Cargo.toml`, relative to the configuration.
+    pub product: PathBuf,
+    /// The simulation packages.
+    pub simulations: Vec<String>,
+    /// The committed record of what they cover, relative to the configuration.
+    pub record: PathBuf,
 }
 
 impl Config {

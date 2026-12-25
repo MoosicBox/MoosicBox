@@ -12,12 +12,14 @@ use clap::Parser;
 /// Check that everything a simulation links runs deterministically under it.
 #[derive(Debug, Parser)]
 #[command(name = "switchy_cargo", version)]
+// Each is a command-line flag of its own.
+#[allow(clippy::struct_excessive_bools)]
 struct Args {
     /// The simulation workspace's Cargo.toml (its determinism.toml sits beside it).
     #[arg(long, default_value = "Cargo.toml")]
     manifest_path: PathBuf,
     /// The simulation's package (more than one may be given).
-    #[arg(long = "package", short = 'p', required = true)]
+    #[arg(long = "package", short = 'p', required_unless_present = "status")]
     packages: Vec<String>,
     /// Print audit entries (verdict `unaudited`, with this reason) for the linked crates the
     /// list does not cover, to accept them as they are, instead of failing on them.
@@ -34,11 +36,34 @@ struct Args {
     /// of the simulation's coverage-instrumented runs: fail if a file of such a crate ran.
     #[arg(long, value_name = "EXPORT")]
     coverage: Option<PathBuf>,
+    /// Report how much of the product workspace the simulations cover instead (`[status]` in
+    /// determinism.toml), and fail if a crate covers less than the record says.
+    #[arg(long)]
+    status: bool,
+    /// With `--status`, write the record.
+    #[arg(long, requires = "status")]
+    update: bool,
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
     let mut passed = true;
+    if args.status {
+        return match switchy_cargo::status::check(&args.manifest_path, args.update) {
+            Ok((report, held)) => {
+                println!("{report}");
+                if held {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut baseline = std::collections::BTreeSet::new();
     if let Some(export) = &args.coverage {
         return check_claims(&args, export);
