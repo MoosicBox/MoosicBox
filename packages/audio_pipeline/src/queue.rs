@@ -147,7 +147,7 @@ impl BoundedQueue {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    const fn has_room(&self, state: &State) -> bool {
+    fn has_room(&self, state: &State) -> bool {
         state.entries.is_empty() || state.cost < self.capacity
     }
 

@@ -1,1 +1,3 @@
-
+# The oldest Rust that must build this workspace (bmux pins it), so that clippy suggests
+# nothing newer, such as `const` for functions whose bodies only later releases allow.
+msrv = "1.99.0"

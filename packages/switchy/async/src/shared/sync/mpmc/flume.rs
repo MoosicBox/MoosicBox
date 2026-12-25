@@ -114,12 +114,12 @@ impl<T> ChannelInner<T> {
     }
 
     /// Checks if the channel has no messages.
-    const fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
 
     /// Returns the number of messages in the channel.
-    const fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.queue.len()
     }
 }

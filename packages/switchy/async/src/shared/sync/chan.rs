@@ -199,7 +199,7 @@ impl<T> State<T> {
         wakers
     }
 
-    const fn is_finished(&self) -> bool {
+    fn is_finished(&self) -> bool {
         self.queue.is_empty() && (self.senders == 0 || self.receiver_closed) && self.reserved == 0
     }
 }

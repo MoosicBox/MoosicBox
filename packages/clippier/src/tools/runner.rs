@@ -391,7 +391,7 @@ impl<'a> ToolRunner<'a> {
         self
     }
 
-    const fn selected_file_count(&self) -> Option<usize> {
+    fn selected_file_count(&self) -> Option<usize> {
         match &self.format_selection {
             FormatSelection::Files(files) => Some(files.len()),
             FormatSelection::All | FormatSelection::NoRepository => None,

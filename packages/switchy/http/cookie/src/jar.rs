@@ -264,13 +264,13 @@ impl CookieJar {
 
     /// The number of cookies stored (including any not yet evicted as expired).
     #[must_use]
-    pub const fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.cookies.len()
     }
 
     /// Whether the jar is empty.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.cookies.is_empty()
     }
 

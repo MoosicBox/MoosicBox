@@ -121,13 +121,13 @@ impl<T> JoinSet<T> {
 
     /// The number of tasks in the set, including finished tasks not yet joined.
     #[must_use]
-    pub const fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.tasks.len()
     }
 
     /// Whether the set has no tasks.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
 

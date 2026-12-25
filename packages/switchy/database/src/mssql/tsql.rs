@@ -405,7 +405,7 @@ pub(super) struct SessionModes {
 
 impl SessionModes {
     /// Whether the session is known to run statements normally.
-    pub(super) const fn is_normal(&self) -> bool {
+    pub(super) fn is_normal(&self) -> bool {
         self.on.is_empty() && !self.unknown
     }
 
