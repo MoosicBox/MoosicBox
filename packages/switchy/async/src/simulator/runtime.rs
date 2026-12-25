@@ -138,7 +138,7 @@ impl Handle {
     /// together with the runtime's other tasks on the calling thread, as a multi-thread tokio
     /// runtime does.
     pub fn block_on<F: Future>(&self, f: F) -> F::Output {
-        if Runtime::current().is_some_and(|current| current == *self.runtime) {
+        if Runtime::driving().is_some_and(|driving| driving == *self.runtime) {
             return self.runtime.block_on_nested(f);
         }
         self.runtime.block_on(f)
@@ -353,7 +353,7 @@ impl PartialEq for Runtime {
 impl GenericRuntime for Runtime {
     fn block_on<F: Future>(&self, future: F) -> F::Output {
         assert!(
-            Self::current().is_none(),
+            Self::driving().is_none(),
             "Cannot run block_on within a runtime"
         );
         switchy_log::trace!("block_on");
@@ -941,11 +941,17 @@ impl Runtime {
     /// Returns `None` if no runtime is currently active on this thread.
     #[must_use]
     pub fn current() -> Option<Self> {
-        if RUNTIME.is_set() {
-            Some(RUNTIME.with(Clone::clone))
-        } else {
-            ENTERED.with_borrow(|entered| entered.last().cloned())
-        }
+        Self::driving().or_else(|| ENTERED.with_borrow(|entered| entered.last().cloned()))
+    }
+
+    /// The runtime whose tasks this thread is running, unlike one it only entered.
+    fn driving() -> Option<Self> {
+        RUNTIME.is_set().then(|| RUNTIME.with(Clone::clone))
+    }
+
+    /// [`Self::current`], which spawning needs.
+    fn expect_current() -> Self {
+        Self::current().expect("no simulator runtime is active on this thread")
     }
 }
 
@@ -1225,7 +1231,7 @@ impl Spawner {
 ///
 /// * If no runtime is currently running
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-    RUNTIME.with(|runtime| runtime.spawn(future))
+    Runtime::expect_current().spawn(future)
 }
 
 /// Spawns a non-Send future onto the current runtime.
@@ -1237,7 +1243,7 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
 ///
 /// * If no runtime is currently running
 pub fn spawn_local<T: 'static>(future: impl Future<Output = T> + 'static) -> JoinHandle<T> {
-    RUNTIME.with(|runtime| runtime.spawn_local(future))
+    Runtime::expect_current().spawn_local(future)
 }
 
 /// Spawns a blocking task onto the current runtime.
@@ -1252,7 +1258,7 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    RUNTIME.with(|runtime| runtime.spawn_blocking(func))
+    Runtime::expect_current().spawn_blocking(func)
 }
 
 /// Runs a future to completion on the current runtime.
@@ -1549,7 +1555,13 @@ fn start_blocking_thread<F, R>(
         // under test's own spawns.
         .fault_free(true)
         .spawn(move || {
+            // Its work can spawn and block on that runtime, as on tokio's blocking pool.
+            let entered = Handle {
+                runtime: Arc::new(done.clone()),
+            };
+            let entered = entered.enter();
             let _ = result.send(func());
+            drop(entered);
             drop(finished);
             done.tasks.fetch_sub(1, Ordering::SeqCst);
             done.notify();

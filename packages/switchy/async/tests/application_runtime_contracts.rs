@@ -1269,3 +1269,26 @@ async fn dropping_sender_wakes_receiver_with_closed_result() {
     assert!(receiver.await.is_err());
     handle.await.expect("join");
 }
+
+#[test]
+fn blocking_work_can_use_the_runtime_it_was_started_from() {
+    let runtime = switchy_async::runtime::Builder::new().build().unwrap();
+    let (spawned, blocked_on) = runtime.block_on(async {
+        switchy_async::task::spawn_blocking(|| {
+            let spawned = switchy_async::task::spawn(async {
+                switchy_async::task::yield_now().await;
+                1
+            });
+            let runtime = switchy_async::runtime::Handle::try_current().expect("a runtime");
+            let blocked_on = runtime.block_on(async {
+                switchy_async::task::yield_now().await;
+                2
+            });
+            (spawned, blocked_on)
+        })
+        .await
+        .expect("the blocking work")
+    });
+    assert_eq!(blocked_on, 2);
+    assert_eq!(runtime.block_on(spawned).expect("the task"), 1);
+}
