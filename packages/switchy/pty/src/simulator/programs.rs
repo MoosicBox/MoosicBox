@@ -160,6 +160,17 @@ fn pwd(process: &mut Process) -> i32 {
     i32::from(process.write(format!("{cwd}\n").as_bytes()).is_err())
 }
 
+/// `delayed-echo MILLIS WORDS`: sleep, then `echo WORDS`.
+fn delayed_echo(process: &mut Process) -> i32 {
+    let millis: u64 = arg(process, 1, 100);
+    process.sleep(Duration::from_millis(millis));
+    let line = format!(
+        "{}\n",
+        process.args().get(2..).unwrap_or_default().join(" ")
+    );
+    i32::from(process.write(line.as_bytes()).is_err())
+}
+
 /// Write the arguments to standard output (`echo`) or error (`echo-err`).
 fn echo(process: &mut Process) -> i32 {
     let line = format!("{}\n", process.args()[1..].join(" "));
@@ -193,7 +204,7 @@ fn out_err(process: &mut Process) -> i32 {
 /// * `shell N`: N children in its process group.
 /// * `resize-reporter`: reports every window size change.
 /// * `query-responder`: asks the terminal a question and waits for the answer.
-/// * `printenv NAME`, `pwd`, `echo ARGS`, `echo-err ARGS`.
+/// * `printenv NAME`, `pwd`, `echo ARGS`, `echo-err ARGS`, `delayed-echo MILLIS ARGS`.
 pub fn install_default_programs() {
     register_program("cat", cat);
     register_program("flood", flood);
@@ -209,6 +220,7 @@ pub fn install_default_programs() {
     register_program("printenv", printenv);
     register_program("pwd", pwd);
     register_program("echo", echo);
+    register_program("delayed-echo", delayed_echo);
     register_program("echo-err", echo_err);
     register_program("out-err", out_err);
 }

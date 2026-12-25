@@ -48,6 +48,29 @@ impl<T> Blocking<T> {
     }
 }
 
+#[cfg(all(windows, feature = "process"))]
+impl<T> Blocking<T> {
+    /// The value itself.
+    ///
+    /// # Errors
+    ///
+    /// * If an operation is still in flight, which has the value
+    pub fn into_inner(self) -> io::Result<T> {
+        match self.state {
+            State::Idle(Some(inner)) => Ok(inner),
+            State::Idle(None) | State::Busy(_) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "a read or write of the pipe is still under way",
+            )),
+        }
+    }
+
+    /// Whether bytes were read that nobody took yet.
+    pub const fn has_unread(&self) -> bool {
+        self.pos < self.buf.len()
+    }
+}
+
 impl<T: Send + 'static> Blocking<T> {
     /// Waits for the operation in flight, keeping its buffer; returns its result.
     fn poll_busy(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {

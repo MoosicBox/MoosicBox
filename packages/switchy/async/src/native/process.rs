@@ -529,7 +529,8 @@ impl Child {
         }
     }
 
-    /// Sends the child a kill signal without waiting.
+    /// Sends the child a kill signal without waiting. Nothing happens if it was already waited
+    /// for.
     ///
     /// # Errors
     ///
@@ -539,10 +540,7 @@ impl Child {
             return Err(io::Error::other("child already consumed"));
         };
         if inner.status.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid argument: can't kill an exited process",
-            ));
+            return Ok(());
         }
         inner.child.kill()
     }

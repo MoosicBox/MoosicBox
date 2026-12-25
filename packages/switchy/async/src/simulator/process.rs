@@ -1,738 +1,433 @@
-//! Simulated process spawning and management.
+//! Child processes of the simulation run, waited for asynchronously.
 //!
-//! Provides fully deterministic mock implementations for testing.
-//! No real processes are spawned - all behavior is controlled via the [`ProcessRegistry`].
-//!
-//! # Example
-//!
-//! ```ignore
-//! use switchy_async::process::{Command, MockResponse, ProcessRegistry, set_registry};
-//!
-//! // Set up mock responses
-//! let registry = ProcessRegistry::new();
-//! registry.register(
-//!     MockResponse::success()
-//!         .for_program("rustfmt")
-//!         .with_stdout(b"Formatted successfully")
-//! );
-//! set_registry(registry);
-//!
-//! // Now Command will return the mocked response
-//! let output = Command::new("rustfmt").output().await.unwrap();
-//! assert!(output.status.success());
-//! ```
+//! They are `switchy_process`'s: programs registered with
+//! `switchy_pty::simulator::register_program`, on simulated threads, with bounded pipes, exit
+//! statuses, signals and faults. See that crate's README for what is modelled.
 
-use std::collections::VecDeque;
-use std::ffi::OsStr;
-use std::io::{self, Cursor};
-use std::path::Path;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::{
+    ffi::OsStr,
+    fmt, io,
+    path::Path,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
-use crate::shared::io::{AsyncRead, ReadBuf};
+use switchy_process::simulator::Defaults;
+use switchy_pty::simulator::host::{self, HostChild, PipeRead, PipeWrite};
 
-/// Simulated exit status.
-///
-/// Unlike `std::process::ExitStatus`, this is fully controlled by tests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExitStatus {
-    code: Option<i32>,
+use crate::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
+    simulator::time::{Sleep, sleep},
+};
+
+pub use switchy_process::simulator::{ExitStatus, Output, Stdio};
+
+/// Waiting for the kernel, which does some things by itself later (a delayed signal, a fault):
+/// a timer polls again by then.
+#[derive(Default)]
+struct Waiting {
+    due: Option<Pin<Box<Sleep>>>,
 }
 
-impl ExitStatus {
-    /// Creates a successful exit status (code 0).
-    #[must_use]
-    pub const fn from_success() -> Self {
-        Self { code: Some(0) }
-    }
-
-    /// Creates an exit status with the given code.
-    #[must_use]
-    pub const fn from_code(code: i32) -> Self {
-        Self { code: Some(code) }
-    }
-
-    /// Creates an exit status representing termination by signal (no code).
-    #[must_use]
-    pub const fn from_signal() -> Self {
-        Self { code: None }
-    }
-
-    /// Returns true if the process exited successfully (code 0).
-    #[must_use]
-    pub const fn success(&self) -> bool {
-        matches!(self.code, Some(0))
-    }
-
-    /// Returns the exit code, if any.
-    #[must_use]
-    pub const fn code(&self) -> Option<i32> {
-        self.code
+impl fmt::Debug for Waiting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Waiting").finish_non_exhaustive()
     }
 }
 
-impl Default for ExitStatus {
-    fn default() -> Self {
-        Self::from_success()
-    }
-}
-
-/// Simulated process output.
-///
-/// Contains the exit status and captured stdout/stderr.
-#[derive(Debug, Clone, Default)]
-pub struct Output {
-    /// The exit status of the process.
-    pub status: ExitStatus,
-    /// The data that the process wrote to stdout.
-    pub stdout: Vec<u8>,
-    /// The data that the process wrote to stderr.
-    pub stderr: Vec<u8>,
-}
-
-/// Configuration for standard I/O streams.
-///
-/// Mirrors `std::process::Stdio` but is fully simulated.
-#[derive(Debug, Clone, Copy, Default)]
-pub enum Stdio {
-    /// Inherit the parent's stdio.
-    #[default]
-    Inherit,
-    /// Capture the stdio as a pipe.
-    Piped,
-    /// Discard the stdio (like /dev/null).
-    Null,
-}
-
-impl From<std::process::Stdio> for Stdio {
-    fn from(stdio: std::process::Stdio) -> Self {
-        // We can't inspect std::process::Stdio, so default to Inherit
-        // In practice, tests should use our Stdio directly
-        let _ = stdio;
-        Self::Inherit
-    }
-}
-
-/// A mock response for a simulated command.
-///
-/// Use the builder methods to configure the response.
-#[derive(Debug, Clone)]
-pub struct MockResponse {
-    /// Program name matcher (None = match any)
-    pub program: Option<String>,
-    /// Arguments matcher (None = match any)
-    pub args: Option<Vec<String>>,
-    /// Simulated stdout
-    pub stdout: Vec<u8>,
-    /// Simulated stderr
-    pub stderr: Vec<u8>,
-    /// Simulated exit code
-    pub exit_code: i32,
-    /// Optional delay before returning (for timing tests)
-    #[cfg(feature = "time")]
-    pub delay: Option<std::time::Duration>,
-    /// If true, simulate spawn failure instead of returning output
-    pub fail_to_spawn: bool,
-    /// Error message if `fail_to_spawn` is true
-    pub spawn_error: Option<String>,
-}
-
-impl Default for MockResponse {
-    fn default() -> Self {
-        Self::success()
-    }
-}
-
-impl MockResponse {
-    /// Creates a successful response with no output.
-    #[must_use]
-    pub const fn success() -> Self {
-        Self {
-            program: None,
-            args: None,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            exit_code: 0,
-            #[cfg(feature = "time")]
-            delay: None,
-            fail_to_spawn: false,
-            spawn_error: None,
+impl Waiting {
+    fn poll<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        mut attempt: impl FnMut(&Context<'_>) -> Poll<T>,
+    ) -> Poll<T> {
+        loop {
+            if let Poll::Ready(value) = attempt(cx) {
+                self.due = None;
+                return Poll::Ready(value);
+            }
+            let Some(due) = host::next_due() else {
+                self.due = None;
+                return Poll::Pending;
+            };
+            let mut timer = Box::pin(sleep(
+                due.saturating_duration_since(switchy_time::instant_now()),
+            ));
+            if timer.as_mut().poll(cx).is_pending() {
+                self.due = Some(timer);
+                return Poll::Pending;
+            }
         }
     }
-
-    /// Creates a failed response with the given exit code.
-    #[must_use]
-    pub const fn failure(exit_code: i32) -> Self {
-        Self {
-            program: None,
-            args: None,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            exit_code,
-            #[cfg(feature = "time")]
-            delay: None,
-            fail_to_spawn: false,
-            spawn_error: None,
-        }
-    }
-
-    /// Sets the program name to match.
-    #[must_use]
-    pub fn for_program(mut self, program: impl Into<String>) -> Self {
-        self.program = Some(program.into());
-        self
-    }
-
-    /// Sets the arguments to match.
-    #[must_use]
-    pub fn for_args<I, S>(mut self, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.args = Some(args.into_iter().map(Into::into).collect());
-        self
-    }
-
-    /// Sets stdout content.
-    #[must_use]
-    pub fn with_stdout(mut self, stdout: impl Into<Vec<u8>>) -> Self {
-        self.stdout = stdout.into();
-        self
-    }
-
-    /// Sets stderr content.
-    #[must_use]
-    pub fn with_stderr(mut self, stderr: impl Into<Vec<u8>>) -> Self {
-        self.stderr = stderr.into();
-        self
-    }
-
-    /// Sets the exit code.
-    #[must_use]
-    pub const fn with_exit_code(mut self, code: i32) -> Self {
-        self.exit_code = code;
-        self
-    }
-
-    /// Sets a simulated delay before the command completes.
-    ///
-    /// Requires the `time` feature.
-    #[cfg(feature = "time")]
-    #[must_use]
-    pub const fn with_delay(mut self, delay: std::time::Duration) -> Self {
-        self.delay = Some(delay);
-        self
-    }
-
-    /// Makes the command fail to spawn with the given error message.
-    #[must_use]
-    pub fn fail_spawn(mut self, message: impl Into<String>) -> Self {
-        self.fail_to_spawn = true;
-        self.spawn_error = Some(message.into());
-        self
-    }
-
-    /// Checks if this response matches the given program and args.
-    fn matches(&self, program: &str, args: &[String]) -> bool {
-        if let Some(ref expected_program) = self.program
-            && expected_program != program
-        {
-            return false;
-        }
-        if let Some(ref expected_args) = self.args
-            && expected_args != args
-        {
-            return false;
-        }
-        true
-    }
 }
 
-/// Registry for mock process responses.
-///
-/// Tests register expected responses, and [`Command`] consumes them in order.
-#[derive(Debug, Default, Clone)]
-pub struct ProcessRegistry {
-    responses: Arc<Mutex<VecDeque<MockResponse>>>,
-    default_response: Arc<Mutex<Option<MockResponse>>>,
-}
-
-impl ProcessRegistry {
-    /// Creates a new empty registry.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers a mock response (FIFO order).
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal mutex is poisoned.
-    pub fn register(&self, response: MockResponse) {
-        self.responses.lock().unwrap().push_back(response);
-    }
-
-    /// Registers multiple mock responses.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal mutex is poisoned.
-    pub fn register_all<I>(&self, responses: I)
-    where
-        I: IntoIterator<Item = MockResponse>,
-    {
-        let mut queue = self.responses.lock().unwrap();
-        for response in responses {
-            queue.push_back(response);
-        }
-    }
-
-    /// Sets a default response for unmatched commands.
-    ///
-    /// This is returned when no registered response matches.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal mutex is poisoned.
-    pub fn set_default(&self, response: MockResponse) {
-        *self.default_response.lock().unwrap() = Some(response);
-    }
-
-    /// Returns the number of registered responses remaining.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal mutex is poisoned.
-    #[must_use]
-    pub fn remaining(&self) -> usize {
-        self.responses.lock().unwrap().len()
-    }
-
-    /// Clears all registered responses.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal mutex is poisoned.
-    pub fn clear(&self) {
-        self.responses.lock().unwrap().clear();
-        *self.default_response.lock().unwrap() = None;
-    }
-
-    /// Takes the next matching response.
-    fn take_response(&self, program: &str, args: &[String]) -> Option<MockResponse> {
-        let mut responses = self.responses.lock().unwrap();
-
-        // Find first matching response
-        if let Some(idx) = responses.iter().position(|r| r.matches(program, args)) {
-            return responses.remove(idx);
-        }
-
-        drop(responses);
-
-        // Fall back to default
-        self.default_response.lock().unwrap().clone()
-    }
-}
-
-thread_local! {
-    static PROCESS_REGISTRY: std::cell::RefCell<Option<ProcessRegistry>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Sets the process registry for the current thread/simulation.
-///
-/// # Example
-///
-/// ```ignore
-/// let registry = ProcessRegistry::new();
-/// registry.register(MockResponse::success().for_program("ls"));
-/// set_registry(registry);
-/// ```
-pub fn set_registry(registry: ProcessRegistry) {
-    PROCESS_REGISTRY.with(|r| {
-        *r.borrow_mut() = Some(registry);
-    });
-}
-
-/// Clears the process registry for the current thread.
-pub fn clear_registry() {
-    PROCESS_REGISTRY.with(|r| {
-        *r.borrow_mut() = None;
-    });
-}
-
-/// Gets the current process registry, if set.
-#[must_use]
-pub fn get_registry() -> Option<ProcessRegistry> {
-    PROCESS_REGISTRY.with(|r| r.borrow().clone())
-}
-
-/// Simulated async command builder.
-///
-/// Mirrors `tokio::process::Command` but returns mocked responses
-/// from the [`ProcessRegistry`].
+/// A process builder, as [`switchy_process::Command`], whose children are waited for
+/// asynchronously.
 #[derive(Debug)]
 pub struct Command {
-    program: String,
-    args: Vec<String>,
-    current_dir: Option<std::path::PathBuf>,
-    stdin: Stdio,
-    stdout: Stdio,
-    stderr: Stdio,
+    command: switchy_process::simulator::Command,
+    kill_on_drop: bool,
+}
+
+impl From<switchy_process::simulator::Command> for Command {
+    fn from(command: switchy_process::simulator::Command) -> Self {
+        Self {
+            command,
+            kill_on_drop: false,
+        }
+    }
 }
 
 impl Command {
-    /// Creates a new `Command` for the given program.
+    /// A command running `program`, with the run's environment.
     #[must_use]
-    pub fn new<S: AsRef<OsStr>>(program: S) -> Self {
-        Self {
-            program: program.as_ref().to_string_lossy().to_string(),
-            args: Vec::new(),
-            current_dir: None,
-            stdin: Stdio::default(),
-            stdout: Stdio::default(),
-            stderr: Stdio::default(),
-        }
+    pub fn new(program: impl AsRef<OsStr>) -> Self {
+        switchy_process::simulator::Command::new(program).into()
+    }
+
+    /// The blocking command.
+    #[must_use]
+    pub const fn as_std(&self) -> &switchy_process::simulator::Command {
+        &self.command
+    }
+
+    /// The blocking command, mutably.
+    pub const fn as_std_mut(&mut self) -> &mut switchy_process::simulator::Command {
+        &mut self.command
     }
 
     /// Adds an argument.
-    pub fn arg<S: AsRef<OsStr>>(&mut self, arg: S) -> &mut Self {
-        self.args.push(arg.as_ref().to_string_lossy().to_string());
+    pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+        self.command.arg(arg);
         self
     }
 
-    /// Adds multiple arguments.
+    /// Adds arguments.
     pub fn args<I, S>(&mut self, args: I) -> &mut Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        for arg in args {
-            self.arg(arg);
-        }
+        self.command.args(args);
+        self
+    }
+
+    /// Sets an environment variable.
+    pub fn env(&mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
+        self.command.env(key, value);
+        self
+    }
+
+    /// Sets environment variables.
+    pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+    {
+        self.command.envs(vars);
+        self
+    }
+
+    /// Removes an environment variable.
+    pub fn env_remove(&mut self, key: impl AsRef<OsStr>) -> &mut Self {
+        self.command.env_remove(key);
+        self
+    }
+
+    /// Clears the environment.
+    pub fn env_clear(&mut self) -> &mut Self {
+        self.command.env_clear();
         self
     }
 
     /// Sets the working directory.
-    pub fn current_dir<P: AsRef<Path>>(&mut self, dir: P) -> &mut Self {
-        self.current_dir = Some(dir.as_ref().to_path_buf());
+    pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        self.command.current_dir(dir);
         self
     }
 
-    /// Sets the stdin configuration.
-    pub fn stdin<T: Into<Stdio>>(&mut self, cfg: T) -> &mut Self {
-        self.stdin = cfg.into();
+    /// Configures the child's standard input.
+    pub fn stdin(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
+        self.command.stdin(cfg);
         self
     }
 
-    /// Sets the stdout configuration.
-    pub fn stdout<T: Into<Stdio>>(&mut self, cfg: T) -> &mut Self {
-        self.stdout = cfg.into();
+    /// Configures the child's standard output.
+    pub fn stdout(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
+        self.command.stdout(cfg);
         self
     }
 
-    /// Sets the stderr configuration.
-    pub fn stderr<T: Into<Stdio>>(&mut self, cfg: T) -> &mut Self {
-        self.stderr = cfg.into();
+    /// Configures the child's standard error.
+    pub fn stderr(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
+        self.command.stderr(cfg);
         self
     }
 
-    /// Executes the command and collects output.
-    ///
-    /// Returns the mocked response from the registry, or a default success
-    /// if no response is registered.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the mock is configured to fail spawn.
-    pub async fn output(&mut self) -> io::Result<Output> {
-        let response = get_registry()
-            .and_then(|r| r.take_response(&self.program, &self.args))
-            .unwrap_or_default();
-
-        if response.fail_to_spawn {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                response
-                    .spawn_error
-                    .unwrap_or_else(|| "command not found".to_string()),
-            ));
-        }
-
-        // Simulate delay if configured
-        #[cfg(feature = "time")]
-        if let Some(delay) = response.delay {
-            crate::time::sleep(delay).await;
-        }
-
-        Ok(Output {
-            status: ExitStatus::from_code(response.exit_code),
-            stdout: response.stdout,
-            stderr: response.stderr,
-        })
+    /// Kills the child when its [`Child`] is dropped before it exits.
+    pub const fn kill_on_drop(&mut self, kill_on_drop: bool) -> &mut Self {
+        self.kill_on_drop = kill_on_drop;
+        self
     }
 
-    /// Spawns the command as a child process.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the mock is configured to fail.
-    pub fn spawn(&mut self) -> io::Result<Child> {
-        let response = get_registry()
-            .and_then(|r| r.take_response(&self.program, &self.args))
-            .unwrap_or_default();
+    /// Puts the child in process group `group` (0: a new group led by the child).
+    pub const fn process_group(&mut self, group: i32) -> &mut Self {
+        self.command.set_process_group(group.unsigned_abs());
+        self
+    }
 
-        if response.fail_to_spawn {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                response
-                    .spawn_error
-                    .unwrap_or_else(|| "command not found".to_string()),
-            ));
-        }
+    /// Accepts Windows' process creation flags, which change nothing in simulation (see
+    /// [`switchy_process::windows::CommandExt`]).
+    pub const fn creation_flags(&mut self, _flags: u32) -> &mut Self {
+        self
+    }
 
-        // Create stdout/stderr handles based on Stdio configuration
-        let stdout = if matches!(self.stdout, Stdio::Piped) {
-            Some(ChildStdout::new(response.stdout.clone()))
-        } else {
-            None
-        };
-
-        let stderr = if matches!(self.stderr, Stdio::Piped) {
-            Some(ChildStderr::new(response.stderr.clone()))
-        } else {
-            None
-        };
-
+    fn start(&mut self, defaults: Defaults) -> io::Result<Child> {
+        let mut process = self.command.start(defaults)?;
         Ok(Child {
-            response,
-            stdout,
-            stderr,
+            stdin: process.stdin.take().map(ChildStdin::new),
+            stdout: process.stdout.take().map(ChildStdout::new),
+            stderr: process.stderr.take().map(ChildStderr::new),
+            process: Some(process),
+            kill_on_drop: self.kill_on_drop,
+            waiting: Waiting::default(),
         })
+    }
+
+    /// Starts the child.
+    ///
+    /// # Errors
+    ///
+    /// * As [`host::spawn`]
+    pub fn spawn(&mut self) -> io::Result<Child> {
+        self.start(Defaults::Inherit)
+    }
+
+    /// Runs the child to its end, with its output captured and no input unless configured.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::spawn`]
+    pub async fn output(&mut self) -> io::Result<Output> {
+        self.start(Defaults::Capture)?.wait_with_output().await
+    }
+
+    /// Runs the child to its end, returning its exit status.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::spawn`]
+    pub async fn status(&mut self) -> io::Result<ExitStatus> {
+        self.spawn()?.wait().await
     }
 }
 
-/// Simulated child process handle.
-///
-/// Created by [`Command::spawn`].
+/// A running (or finished) child process. One dropped before it was waited for is reaped when
+/// it exits (and killed first with [`Command::kill_on_drop`]).
 #[derive(Debug)]
 pub struct Child {
-    response: MockResponse,
-    /// Handle to the child's standard output.
-    ///
-    /// This is `Some` if stdout was set to `Stdio::piped()` on the command.
-    /// Use `.take()` to take ownership of the handle.
+    /// The child's standard input, if piped.
+    pub stdin: Option<ChildStdin>,
+    /// The child's standard output, if piped.
     pub stdout: Option<ChildStdout>,
-    /// Handle to the child's standard error.
-    ///
-    /// This is `Some` if stderr was set to `Stdio::piped()` on the command.
-    /// Use `.take()` to take ownership of the handle.
+    /// The child's standard error, if piped.
     pub stderr: Option<ChildStderr>,
+    /// `None` only while dropping.
+    process: Option<HostChild>,
+    kill_on_drop: bool,
+    waiting: Waiting,
 }
 
+// Fallible as the other backends' are.
+#[allow(clippy::unnecessary_wraps)]
 impl Child {
-    /// Waits for the child to exit.
+    const fn process(&mut self) -> &mut HostChild {
+        self.process
+            .as_mut()
+            .expect("the process is there until the child drops")
+    }
+
+    /// The child's process id, until it has been waited for.
+    #[must_use]
+    pub fn id(&self) -> Option<u32> {
+        self.process
+            .as_ref()
+            .filter(|process| process.exit().is_none())
+            .map(HostChild::id)
+    }
+
+    /// The exit status if the child has exited, reaping it; `None` if it still runs.
     ///
     /// # Errors
     ///
-    /// This simulated version never fails.
+    /// * Never in simulation
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        Ok(self.process().try_wait().map(Into::into))
+    }
+
+    /// Waits for the child to exit (closing its stdin first).
+    ///
+    /// # Errors
+    ///
+    /// * Never in simulation
+    ///
+    /// # Panics
+    ///
+    /// * Never: the process is there until the child drops
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
-        #[cfg(feature = "time")]
-        if let Some(delay) = self.response.delay {
-            crate::time::sleep(delay).await;
-        }
-        Ok(ExitStatus::from_code(self.response.exit_code))
+        drop(self.stdin.take());
+        let Self {
+            process, waiting, ..
+        } = self;
+        let process = process
+            .as_mut()
+            .expect("the process is there until the child drops");
+        let exit = std::future::poll_fn(|cx| waiting.poll(cx, |cx| process.poll_exit(cx))).await;
+        Ok(exit.into())
     }
 
-    /// Waits for the child to exit and collects output.
+    /// Sends the child a kill signal without waiting. Nothing happens if it was already waited
+    /// for.
     ///
     /// # Errors
     ///
-    /// This simulated version never fails.
-    pub async fn wait_with_output(self) -> io::Result<Output> {
-        #[cfg(feature = "time")]
-        if let Some(delay) = self.response.delay {
-            crate::time::sleep(delay).await;
-        }
-        Ok(Output {
-            status: ExitStatus::from_code(self.response.exit_code),
-            stdout: self.response.stdout.clone(),
-            stderr: self.response.stderr.clone(),
-        })
-    }
-
-    /// Forces the child process to exit.
-    ///
-    /// In the simulator, this is a no-op since there's no real process to kill.
-    /// The method exists for API compatibility with `tokio::process::Child`.
-    ///
-    /// # Errors
-    ///
-    /// This simulated version never fails.
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // Keep async for API compatibility with tokio::process::Child
-    pub async fn kill(&mut self) -> io::Result<()> {
-        // No-op in simulator - there's no real process to kill
+    /// * Never in simulation
+    pub fn start_kill(&mut self) -> io::Result<()> {
+        self.process().kill();
         Ok(())
     }
+
+    /// Kills the child and waits for it.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::start_kill`]
+    pub async fn kill(&mut self) -> io::Result<()> {
+        self.start_kill()?;
+        self.wait().await.map(drop)
+    }
+
+    /// Waits for the child, collecting its piped stdout and stderr.
+    ///
+    /// # Errors
+    ///
+    /// * Never in simulation
+    pub async fn wait_with_output(mut self) -> io::Result<Output> {
+        async fn read_all<R: AsyncRead + Unpin>(reader: Option<R>) -> io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            if let Some(mut reader) = reader {
+                reader.read_to_end(&mut bytes).await?;
+            }
+            Ok(bytes)
+        }
+        drop(self.stdin.take());
+        let stdout = read_all(self.stdout.take());
+        let stderr = read_all(self.stderr.take());
+        let (stdout, stderr) = crate::join!(stdout, stderr);
+        Ok(Output {
+            status: self.wait().await?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    }
 }
 
-/// A handle to a child process's standard input.
-///
-/// In the simulator, this is a no-op sink that discards all written data.
-#[derive(Debug)]
-pub struct ChildStdin;
-
-/// A handle to a child process's standard output.
-///
-/// In the simulator, this reads from the mocked stdout data.
-#[derive(Debug)]
-pub struct ChildStdout {
-    data: Cursor<Vec<u8>>,
-}
-
-impl ChildStdout {
-    /// Creates a new `ChildStdout` with the given data.
-    pub(crate) const fn new(data: Vec<u8>) -> Self {
-        Self {
-            data: Cursor::new(data),
+impl Drop for Child {
+    fn drop(&mut self) {
+        if let Some(process) = self.process.take() {
+            if self.kill_on_drop {
+                process.kill();
+            }
+            process.reap_later();
         }
     }
+}
+
+macro_rules! pipe {
+    ($name:ident, $pipe:ty, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Debug)]
+        pub struct $name {
+            pipe: $pipe,
+            waiting: Waiting,
+        }
+
+        impl $name {
+            fn new(pipe: $pipe) -> Self {
+                Self {
+                    pipe,
+                    waiting: Waiting::default(),
+                }
+            }
+        }
+
+        // Fallible, as the operating system's pipes are.
+        impl TryFrom<$name> for Stdio {
+            type Error = io::Error;
+
+            fn try_from(end: $name) -> io::Result<Self> {
+                Ok(end.pipe.into())
+            }
+        }
+    };
+}
+
+pipe!(ChildStdin, PipeWrite, "A child's standard input.");
+pipe!(ChildStdout, PipeRead, "A child's standard output.");
+pipe!(ChildStderr, PipeRead, "A child's standard error.");
+
+impl AsyncWrite for ChildStdin {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let Self { pipe, waiting } = &mut *self;
+        waiting.poll(cx, |cx| pipe.poll_write(cx, bytes))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn poll_read(
+    pipe: &mut PipeRead,
+    waiting: &mut Waiting,
+    cx: &mut Context<'_>,
+    buffer: &mut ReadBuf<'_>,
+) -> Poll<io::Result<()>> {
+    waiting
+        .poll(cx, |cx| pipe.poll_read(cx, buffer.initialize_unfilled()))
+        .map(|read| {
+            buffer.advance(read);
+            Ok(())
+        })
 }
 
 impl AsyncRead for ChildStdout {
     fn poll_read(
         mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let data = self.data.get_ref();
-        #[allow(clippy::cast_possible_truncation)]
-        // Position can never exceed Vec length (which is usize)
-        let pos = self.data.position() as usize;
-        let remaining = &data[pos..];
-
-        let to_read = std::cmp::min(remaining.len(), buf.remaining());
-        buf.put_slice(&remaining[..to_read]);
-        self.data.set_position((pos + to_read) as u64);
-
-        Poll::Ready(Ok(()))
-    }
-}
-
-/// A handle to a child process's standard error.
-///
-/// In the simulator, this reads from the mocked stderr data.
-#[derive(Debug)]
-pub struct ChildStderr {
-    data: Cursor<Vec<u8>>,
-}
-
-impl ChildStderr {
-    /// Creates a new `ChildStderr` with the given data.
-    pub(crate) const fn new(data: Vec<u8>) -> Self {
-        Self {
-            data: Cursor::new(data),
-        }
+        let Self { pipe, waiting } = &mut *self;
+        poll_read(pipe, waiting, cx, buffer)
     }
 }
 
 impl AsyncRead for ChildStderr {
     fn poll_read(
         mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let data = self.data.get_ref();
-        #[allow(clippy::cast_possible_truncation)]
-        // Position can never exceed Vec length (which is usize)
-        let pos = self.data.position() as usize;
-        let remaining = &data[pos..];
-
-        let to_read = std::cmp::min(remaining.len(), buf.remaining());
-        buf.put_slice(&remaining[..to_read]);
-        self.data.set_position((pos + to_read) as u64);
-
-        Poll::Ready(Ok(()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_log::test]
-    fn exit_status_success() {
-        let status = ExitStatus::from_success();
-        assert!(status.success());
-        assert_eq!(status.code(), Some(0));
-    }
-
-    #[test_log::test]
-    fn exit_status_failure() {
-        let status = ExitStatus::from_code(1);
-        assert!(!status.success());
-        assert_eq!(status.code(), Some(1));
-    }
-
-    #[test_log::test]
-    fn exit_status_signal() {
-        let status = ExitStatus::from_signal();
-        assert!(!status.success());
-        assert_eq!(status.code(), None);
-    }
-
-    #[test_log::test]
-    fn mock_response_builder() {
-        let response = MockResponse::success()
-            .for_program("test")
-            .with_stdout(b"hello".to_vec())
-            .with_stderr(b"error".to_vec())
-            .with_exit_code(42);
-
-        assert_eq!(response.program, Some("test".to_string()));
-        assert_eq!(response.stdout, b"hello");
-        assert_eq!(response.stderr, b"error");
-        assert_eq!(response.exit_code, 42);
-    }
-
-    #[test_log::test]
-    fn mock_response_matches() {
-        let response = MockResponse::success().for_program("cargo");
-
-        assert!(response.matches("cargo", &[]));
-        assert!(!response.matches("rustc", &[]));
-
-        let response_any = MockResponse::success();
-        assert!(response_any.matches("anything", &[]));
-    }
-
-    #[test_log::test]
-    fn registry_fifo_order() {
-        let registry = ProcessRegistry::new();
-        registry.register(MockResponse::success().for_program("first"));
-        registry.register(MockResponse::success().for_program("second"));
-
-        let first = registry.take_response("first", &[]);
-        assert!(first.is_some());
-        assert_eq!(first.unwrap().program, Some("first".to_string()));
-
-        let second = registry.take_response("second", &[]);
-        assert!(second.is_some());
-        assert_eq!(second.unwrap().program, Some("second".to_string()));
-
-        assert!(registry.take_response("third", &[]).is_none());
-    }
-
-    #[test_log::test]
-    fn registry_default_response() {
-        let registry = ProcessRegistry::new();
-        registry.set_default(MockResponse::failure(99));
-
-        let response = registry.take_response("unknown", &[]);
-        assert!(response.is_some());
-        assert_eq!(response.unwrap().exit_code, 99);
+        let Self { pipe, waiting } = &mut *self;
+        poll_read(pipe, waiting, cx, buffer)
     }
 }

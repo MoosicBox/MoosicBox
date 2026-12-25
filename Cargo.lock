@@ -20580,6 +20580,8 @@ dependencies = [
  "switchy_async_macros",
  "switchy_error_derive",
  "switchy_log",
+ "switchy_process",
+ "switchy_pty",
  "switchy_random",
  "switchy_simulation",
  "switchy_thread",
@@ -20958,6 +20960,16 @@ dependencies = [
  "test-log",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "switchy_process"
+version = "0.6.0"
+dependencies = [
+ "pretty_assertions",
+ "switchy_env",
+ "switchy_pty",
+ "switchy_thread",
 ]
 
 [[package]]

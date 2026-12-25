@@ -20,6 +20,8 @@ group = "switchy"
 switchy_async_macros = { workspace = true, optional = true }
 switchy_error_derive = { workspace = true }
 switchy_log          = { workspace = true }
+switchy_process      = { workspace = true, optional = true }
+switchy_pty          = { workspace = true, optional = true }
 switchy_random       = { workspace = true, optional = true, features = ["rand"] }
 switchy_simulation   = { workspace = true, optional = true }
 switchy_thread       = { workspace = true, optional = true }
@@ -78,6 +80,8 @@ fail-on-warnings = [
     "switchy_async_macros?/fail-on-warnings",
     "switchy_error_derive/fail-on-warnings",
     "switchy_log/fail-on-warnings",
+    "switchy_process?/fail-on-warnings",
+    "switchy_pty?/fail-on-warnings",
     "switchy_random?/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
     "switchy_thread?/fail-on-warnings",
@@ -100,6 +104,8 @@ simulator = [
     "dep:switchy_time",
     "macros",
     "switchy_async_macros?/simulator",
+    "switchy_process?/simulator",
+    "switchy_pty?/simulator",
     "switchy_random?/simulator",
     "switchy_thread?/simulator",
     "switchy_time?/random",
@@ -114,6 +120,7 @@ native = [
     "dep:libc",
     "dep:windows-sys",
     "switchy_async_macros?/select",
+    "switchy_pty?/native",
 ]
 # Tasks, timers and the clock delegated to an executor installed at run time
 # (`switchy_async::injected::install`): for an image with no runtime of its own, such as a plugin
@@ -124,8 +131,11 @@ native = [
 # No `_any_backend`: it has no runtime of its own to build.
 injected = ["switchy_async_macros?/select"]
 # The simulator with switchy_thread's simulated threads: `spawn_blocking` runs on one, and an
-# executor with nothing to run lets them run (on the run's clock) until a waker wakes it.
+# executor with nothing to run lets them run (on the run's clock) until a waker wakes it. With
+# `process`, child processes are the run's (see `switchy_process`), as their programs are threads.
 thread-simulator = [
+    "dep:switchy_process",
+    "dep:switchy_pty",
     "dep:switchy_simulation",
     "dep:switchy_thread",
     "simulator",

@@ -17,6 +17,8 @@ std or tokio natively, at no cost, and simulated under their `simulator` feature
 | tokio's runtime, `spawn`, `select!`, channels and locks | `switchy_async` |
 | `std::fs` | `switchy_fs` |
 | `std::env::var` | `switchy_env` |
+| `std::process::Command`, tokio's `process` | `switchy_process`, `switchy_async::process` |
+| Unix sockets, Windows named pipes | `switchy_local_socket` |
 | `rand`, `Uuid::new_v4` | `switchy_random`, `switchy_uuid` |
 | `HashMap`, `HashSet` (iteration order follows a per-process seed) | `BTreeMap`, `BTreeSet` |
 | `static` caches, registries and counters | per-run state (`switchy_simulation::state`) |
@@ -92,7 +94,8 @@ for the host):
   host's `SIMULATOR_*` variables, those the simulation lets through
   (`switchy_env::simulator::pass_through`), and the defaults; or exactly what the run set with
   `isolate`. A run reads the same environment wherever it executes, and runs never see each
-  other's changes. Simulated processes (`switchy_pty`) start from a fixed environment.
+  other's changes. Processes simulated on a terminal (`switchy_pty`) start from a fixed
+  environment; those started without one (`switchy_process`) from the run's.
 - **Identifiers.** Task, runtime and lock identifiers are counted per run
   (`switchy_simulation::next_id`), so they never depend on what ran before in the process.
 

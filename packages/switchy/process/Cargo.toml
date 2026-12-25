@@ -1,0 +1,43 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools::testing", "os", "simulation"]
+description = "The standard library's child processes, with a deterministic simulator"
+edition     = { workspace = true }
+keywords    = ["child", "command", "process", "simulation", "spawn"]
+license     = { workspace = true }
+name        = "switchy_process"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_env = { workspace = true, optional = true }
+switchy_pty = { workspace = true, optional = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+switchy_env       = { workspace = true }
+switchy_pty       = { workspace = true, features = ["native"] }
+switchy_thread    = { workspace = true, features = ["std"] }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "switchy_env?/fail-on-warnings",
+    "switchy_pty?/fail-on-warnings",
+]
+
+# Processes of the simulation run, instead of the operating system's.
+simulator = [
+    "dep:switchy_env",
+    "dep:switchy_pty",
+    "switchy_env/simulator",
+    "switchy_pty/simulator",
+]

@@ -34,6 +34,7 @@
 //! every signal delivered), for checking what a program under test observed; see [`snapshot`]
 //! and [`terminal_written`].
 
+pub mod host;
 mod programs;
 
 pub use programs::install_default_programs;
@@ -45,6 +46,7 @@ use std::{
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -219,6 +221,30 @@ struct SpawnedPipes {
     stderr: Option<u64>,
 }
 
+impl SpawnedPipes {
+    /// The new process's ends of its standard streams, making the pipes `sources` asks for.
+    fn connect(&mut self, state: &mut State, sources: [host::Source; 3]) -> [Stream; 3] {
+        let [stdin, stdout, stderr] = sources;
+        let mut connect = |source, slot: &mut Option<u64>, input: bool| match source {
+            host::Source::Stream(stream) => stream,
+            host::Source::Pipe => {
+                let pipe = Kernel::new_pipe(state);
+                *slot = Some(pipe);
+                if input {
+                    Stream::PipeRead(pipe)
+                } else {
+                    Stream::PipeWrite(pipe)
+                }
+            }
+        };
+        [
+            connect(stdin, &mut self.stdin, true),
+            connect(stdout, &mut self.stdout, false),
+            connect(stderr, &mut self.stderr, false),
+        ]
+    }
+}
+
 /// A read-only view of one process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSnapshot {
@@ -283,6 +309,9 @@ enum Stream {
     Terminal(u64),
     PipeRead(u64),
     PipeWrite(u64),
+    /// The streams of the program under test, which its children may inherit: reading ends at
+    /// once, and what is written is kept ([`host::inherited_output`]).
+    Host,
     Null,
 }
 
@@ -457,6 +486,34 @@ impl Terminal {
     }
 }
 
+/// Who starts a process, and so where it goes.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    /// The program under test, on this terminal.
+    Terminal(u64),
+    /// The program under test, with no terminal.
+    Host {
+        streams: [host::Source; 3],
+        group: Option<u32>,
+    },
+    /// The simulated process `pid`, with these streams.
+    Process {
+        pid: u32,
+        streams: [Stream; 3],
+        placement: Placement,
+    },
+}
+
+impl Origin {
+    /// The simulated process starting it, if one is.
+    const fn parent(&self) -> Option<u32> {
+        match self {
+            Self::Process { pid, .. } => Some(*pid),
+            Self::Terminal(_) | Self::Host { .. } => None,
+        }
+    }
+}
+
 struct Pipe {
     buffer: VecDeque<u8>,
     capacity: usize,
@@ -510,6 +567,8 @@ struct State {
     next_id: u64,
     programs: BTreeMap<String, Program>,
     io: BTreeMap<u32, ProcessIo>,
+    /// What processes wrote to streams inherited from the program under test.
+    inherited: Vec<u8>,
     signal_log: Vec<SignalRecord>,
     /// The last top-level spawn by each simulated thread.
     last_spawned: BTreeMap<usize, Spawned>,
@@ -574,6 +633,8 @@ pub struct Kernel {
     key: u64,
     rng: Arc<Mutex<switchy_simulation::Rng>>,
     state: Mutex<State>,
+    /// Tasks waiting for the kernel to change.
+    wakers: Mutex<Vec<Waker>>,
 }
 
 impl fmt::Debug for Kernel {
@@ -647,6 +708,9 @@ fn observe_run_end() {
     }
     for (id, pipe) in &state.pipes {
         switchy_simulation::observe("pty.pipe", &format!("pipe {id} written"), &pipe.written);
+    }
+    if !state.inherited.is_empty() {
+        switchy_simulation::observe("pty.inherited", "inherited streams", &state.inherited);
     }
     drop(state);
     switchy_simulation::observe_debug("pty.processes", "processes left", &kernel.snapshot());
@@ -934,6 +998,7 @@ impl Kernel {
         Self {
             key: scheduler::new_key(),
             rng,
+            wakers: Mutex::new(Vec::new()),
             state: Mutex::new(State {
                 config,
                 next_pid: first,
@@ -944,6 +1009,7 @@ impl Kernel {
                 next_id: 1,
                 programs: BTreeMap::new(),
                 io: BTreeMap::new(),
+                inherited: Vec::new(),
                 signal_log: Vec::new(),
                 last_spawned: BTreeMap::new(),
                 pending: Vec::new(),
@@ -1075,6 +1141,39 @@ impl Kernel {
     /// Wake everything waiting on the kernel; each rechecks what it waits for.
     fn wake(&self) {
         scheduler::scheduler().wake_all(WaitKey::Io(self.key));
+        let wakers = std::mem::take(&mut *lock(&self.wakers));
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    /// As [`Self::wait_for`], for a task: when `attempt` must be made again, `cx`'s waker is
+    /// woken by the kernel's next change. Deliveries still pending ([`Self::next_due`]) are the
+    /// task's to time.
+    fn poll_for<T>(
+        &self,
+        cx: &Context<'_>,
+        attempt: impl FnOnce(&mut State) -> Wait<T>,
+    ) -> Poll<T> {
+        self.switch();
+        let mut state = lock(&self.state);
+        match attempt(&mut state) {
+            Wait::Done(value) => {
+                drop(state);
+                self.wake();
+                Poll::Ready(value)
+            }
+            Wait::Again => {
+                // Registered before the state can change, so no change is missed.
+                let mut wakers = lock(&self.wakers);
+                if !wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
+                    wakers.push(cx.waker().clone());
+                }
+                drop(wakers);
+                drop(state);
+                Poll::Pending
+            }
+        }
     }
 
     /// Wait for the kernel to change, or until `deadline`. Returns whether it timed out.
@@ -1225,7 +1324,7 @@ impl Kernel {
                     p.writers += 1;
                 }
             }
-            Stream::Null => {}
+            Stream::Host | Stream::Null => {}
         }
     }
 
@@ -1246,7 +1345,7 @@ impl Kernel {
                     p.writers = p.writers.saturating_sub(1);
                 }
             }
-            Stream::Null => {}
+            Stream::Host | Stream::Null => {}
         }
     }
 
@@ -1591,14 +1690,13 @@ impl Kernel {
         id
     }
 
-    /// Start `spec`'s program. `parent` is the simulated process starting it, if one is.
+    /// Start `spec`'s program, for `origin`.
     // One sequence: resolve the program, allocate the process and its streams, start it.
     #[allow(clippy::too_many_lines)]
     fn spawn(
         self: &Arc<Self>,
         spec: &SpawnCommand,
-        terminal: Option<u64>,
-        parent: Option<(u32, [Stream; 3], Placement)>,
+        origin: Origin,
     ) -> io::Result<(u32, SpawnedPipes)> {
         self.switch();
         let argv: Vec<String> = spec
@@ -1613,7 +1711,8 @@ impl Kernel {
         let mut state = lock(&self.state);
         // A process a fatal signal already ended cannot start children (natively, fork fails
         // while a fatal signal is pending), so a group kill cannot miss a child it races with.
-        if let Some((parent_pid, _, _)) = parent
+        let parent = origin.parent();
+        if let Some(parent_pid) = parent
             && state
                 .processes
                 .get(&parent_pid)
@@ -1633,7 +1732,7 @@ impl Kernel {
         };
         let windows = state.config.personality.is_windows();
         // Windows: a process has the console on all of its streams or on none of them.
-        let detached = if parent.is_none() && windows {
+        let detached = if matches!(origin, Origin::Terminal(_)) && windows {
             let streams: [Stdio; 3] = spec.stdio().into();
             let on_console = streams
                 .iter()
@@ -1659,22 +1758,26 @@ impl Kernel {
         let serial = Self::new_id(&mut state);
         switchy_simulation::observe(
             "pty.spawn",
-            &format!(
-                "pid {pid} (serial {serial}) by {:?}: {argv:?}",
-                parent.map(|(pid, _, _)| pid)
-            ),
+            &format!("pid {pid} (serial {serial}) by {parent:?}: {argv:?}"),
             b"",
         );
-        let session_serial = match parent {
+        let session_serial = match origin {
             // A new session (Unix) is its own; a Windows process stays in its parent's job.
-            Some((_, _, Placement::NewSession)) if !windows => serial,
-            Some((p, _, _)) => state.processes[&p].session_serial,
-            None => serial,
+            Origin::Process {
+                placement: Placement::NewSession,
+                ..
+            } if !windows => serial,
+            Origin::Process { pid, .. } => state.processes[&pid].session_serial,
+            Origin::Terminal(_) | Origin::Host { .. } => serial,
         };
         let mut pipes = SpawnedPipes::default();
-        let (group, session, streams, controlling, inherited) =
-            if let Some((parent_pid, parent_streams, placement)) = parent {
-                let parent = &state.processes[&parent_pid];
+        let (group, session, streams, controlling, inherited) = match origin {
+            Origin::Process {
+                pid: parent,
+                streams,
+                placement,
+            } => {
+                let parent = &state.processes[&parent];
                 match placement {
                     Placement::SameGroup | Placement::NewGroup => (
                         if placement == Placement::NewGroup {
@@ -1683,7 +1786,7 @@ impl Kernel {
                             parent.group
                         },
                         parent.session,
-                        parent_streams,
+                        streams,
                         parent.controlling,
                         parent.dispositions.clone(),
                     ),
@@ -1696,44 +1799,37 @@ impl Kernel {
                         BTreeMap::new(),
                     ),
                 }
-            } else {
-                {
-                    let terminal = terminal.expect("a top-level spawn has a terminal");
-                    let (stdin, stdout, stderr) = spec.stdio();
-                    let stream =
-                        |stdio: Stdio, slot: &mut Option<u64>, input: bool, state: &mut State| {
-                            match stdio {
-                                Stdio::Terminal => Stream::Terminal(terminal),
-                                Stdio::Null => Stream::Null,
-                                Stdio::Piped => {
-                                    let pipe = Self::new_pipe(state);
-                                    *slot = Some(pipe);
-                                    if input {
-                                        Stream::PipeRead(pipe)
-                                    } else {
-                                        Stream::PipeWrite(pipe)
-                                    }
-                                }
-                            }
-                        };
-                    let streams = [
-                        stream(stdin, &mut pipes.stdin, true, &mut state),
-                        stream(stdout, &mut pipes.stdout, false, &mut state),
-                        stream(stderr, &mut pipes.stderr, false, &mut state),
-                    ];
-                    // A Windows process with its streams redirected runs without the console.
-                    let controlling =
-                        (spec.is_controlling_terminal() && !detached).then_some(terminal);
-                    if let Some(t) = controlling.and_then(|t| state.terminals.get_mut(&t)) {
-                        t.session = Some(pid);
-                        t.foreground = Some(pid);
-                        if !t.windows {
-                            t.hung_up = false;
-                        }
+            }
+            Origin::Terminal(terminal) => {
+                let source = |stdio| match stdio {
+                    Stdio::Terminal => host::Source::Stream(Stream::Terminal(terminal)),
+                    Stdio::Null => host::Source::Stream(Stream::Null),
+                    Stdio::Piped => host::Source::Pipe,
+                };
+                let (stdin, stdout, stderr) = spec.stdio();
+                let streams =
+                    pipes.connect(&mut state, [source(stdin), source(stdout), source(stderr)]);
+                // A Windows process with its streams redirected runs without the console.
+                let controlling = (spec.is_controlling_terminal() && !detached).then_some(terminal);
+                if let Some(t) = controlling.and_then(|t| state.terminals.get_mut(&t)) {
+                    t.session = Some(pid);
+                    t.foreground = Some(pid);
+                    if !t.windows {
+                        t.hung_up = false;
                     }
-                    (pid, pid, streams, controlling, BTreeMap::new())
                 }
-            };
+                (pid, pid, streams, controlling, BTreeMap::new())
+            }
+            Origin::Host { streams, group } => {
+                let streams = pipes.connect(&mut state, streams);
+                let group = match group {
+                    None => host::GROUP,
+                    Some(0) => pid,
+                    Some(group) => group,
+                };
+                (group, host::GROUP, streams, None, BTreeMap::new())
+            }
+        };
         for stream in streams {
             Self::hold(&mut state, stream);
         }
@@ -1745,7 +1841,10 @@ impl Kernel {
             Self::hold(&mut state, Stream::PipeRead(pipe));
         }
         if parent.is_none() {
-            let terminal = terminal.and_then(|t| state.terminals.get(&t).map(|t| t.name.clone()));
+            let terminal = match origin {
+                Origin::Terminal(t) => state.terminals.get(&t).map(|t| t.name.clone()),
+                Origin::Host { .. } | Origin::Process { .. } => None,
+            };
             let io = ProcessIo {
                 terminal,
                 stdout_pipe: pipes.stdout,
@@ -1764,7 +1863,7 @@ impl Kernel {
             Proc {
                 serial,
                 session_serial,
-                parent: parent.map(|(p, _, _)| p),
+                parent,
                 group,
                 session,
                 program: base.clone(),
@@ -1951,7 +2050,7 @@ impl Process {
                 return Wait::Done(Err(signal));
             }
             match stream {
-                Stream::Null | Stream::PipeWrite(_) => Wait::Done(Ok(0)),
+                Stream::Host | Stream::Null | Stream::PipeWrite(_) => Wait::Done(Ok(0)),
                 Stream::Terminal(t) => {
                     let Some(t) = state.terminals.get_mut(&t) else {
                         return Wait::Done(Ok(0));
@@ -2030,6 +2129,10 @@ impl Process {
                     return Wait::Done(Err(Ok(signal)));
                 }
                 match stream {
+                    Stream::Host => {
+                        state.inherited.extend(rest);
+                        Wait::Done(Ok(rest.len()))
+                    }
                     Stream::Null | Stream::PipeRead(_) => Wait::Done(Ok(rest.len())),
                     Stream::Terminal(t) => {
                         let Some(t) = state.terminals.get_mut(&t) else {
@@ -2205,16 +2308,15 @@ impl Process {
         let streams = self.streams();
         let spawned = self.kernel.spawn(
             &command,
-            None,
-            Some((
-                self.pid,
+            Origin::Process {
+                pid: self.pid,
                 streams,
-                if new_group {
+                placement: if new_group {
                     Placement::NewGroup
                 } else {
                     Placement::SameGroup
                 },
-            )),
+            },
         );
         // Refused because a signal ended this process: end it now.
         self.check(&lock(&self.kernel.state));
@@ -2238,8 +2340,11 @@ impl Process {
         command.cwd(&self.cwd);
         let spawned = self.kernel.spawn(
             &command,
-            None,
-            Some((self.pid, [Stream::Null; 3], Placement::NewSession)),
+            Origin::Process {
+                pid: self.pid,
+                streams: [Stream::Null; 3],
+                placement: Placement::NewSession,
+            },
         );
         self.check(&lock(&self.kernel.state));
         Ok(spawned?.0)
@@ -2271,8 +2376,10 @@ pub(crate) mod backend {
     use switchy_thread::simulator as scheduler;
 
     use super::{
-        ChildExit, HANGUP_CHECKS, HANGUP_GRACE, Kernel, ProcessState, PtySize, Signal,
-        SpawnCommand, State, Stream, Wait, kernel, lock,
+        ChildExit, HANGUP_CHECKS, HANGUP_GRACE, Kernel, Origin, ProcessState, PtySize, Signal,
+        SpawnCommand, State, Stream, Wait,
+        host::{PipeRead, PipeWrite},
+        kernel, lock,
     };
     pub use super::{base_environment, signal_group};
 
@@ -2647,7 +2754,7 @@ pub(crate) mod backend {
         }
 
         pub fn spawn(&self, spec: &SpawnCommand) -> io::Result<Child> {
-            let (pid, pipes) = self.kernel.spawn(spec, Some(self.terminal), None)?;
+            let (pid, pipes) = self.kernel.spawn(spec, Origin::Terminal(self.terminal))?;
             let reader = |pipe| PipeReader {
                 kernel: Arc::clone(&self.kernel),
                 pipe,
@@ -2911,24 +3018,17 @@ pub(crate) mod backend {
             let mut first = true;
             self.kernel
                 .wait_for(None, |state| {
-                    let Some(p) = state.pipes.get_mut(&pipe) else {
-                        return Wait::Done(Ok(0));
-                    };
-                    let mut read = 0;
-                    while read < buffer.len()
-                        && let Some(byte) = p.buffer.pop_front()
-                    {
-                        buffer[read] = byte;
-                        read += 1;
+                    let nonblocking = state.pipes.get(&pipe).is_some_and(|p| p.nonblocking);
+                    match PipeRead::attempt(state, pipe, buffer) {
+                        Wait::Done(read) => Wait::Done(Ok(read)),
+                        Wait::Again if nonblocking && first => {
+                            Wait::Done(Err(io::Error::from(io::ErrorKind::WouldBlock)))
+                        }
+                        Wait::Again => {
+                            first = false;
+                            Wait::Again
+                        }
                     }
-                    if read > 0 || p.writers == 0 {
-                        return Wait::Done(Ok(read));
-                    }
-                    if p.nonblocking && first {
-                        return Wait::Done(Err(io::Error::from(io::ErrorKind::WouldBlock)));
-                    }
-                    first = false;
-                    Wait::Again
                 })
                 .unwrap_or_else(|| unreachable!("reads without a deadline do not time out"))
         }
@@ -2979,21 +3079,7 @@ pub(crate) mod backend {
             }
             let pipe = self.pipe;
             self.kernel
-                .wait_for(None, |state| {
-                    let Some(p) = state.pipes.get_mut(&pipe) else {
-                        return Wait::Done(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
-                    };
-                    if p.readers == 0 {
-                        return Wait::Done(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
-                    }
-                    let room = p.capacity.saturating_sub(p.buffer.len()).min(bytes.len());
-                    if room == 0 {
-                        return Wait::Again;
-                    }
-                    p.buffer.extend(&bytes[..room]);
-                    p.written.extend(&bytes[..room]);
-                    Wait::Done(Ok(room))
-                })
+                .wait_for(None, |state| PipeWrite::attempt(state, pipe, bytes))
                 .unwrap_or_else(|| unreachable!("writes without a deadline do not time out"))
         }
 

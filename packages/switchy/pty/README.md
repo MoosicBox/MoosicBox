@@ -39,6 +39,10 @@ late, and pseudo-consoles whose startup cursor query never comes or comes late. 
 `simulator::terminal_written` report what really happened, for checking what a
 program under test saw.
 
+Processes the program under test starts without a terminal are the same kernel's:
+`simulator::host` starts them, and `switchy_process` and `switchy_async::process`
+put the usual APIs over it.
+
 ## Installation
 
 ```toml

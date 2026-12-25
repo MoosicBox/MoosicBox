@@ -392,7 +392,8 @@ fault was drawn and fired in the run.
 - **`fs`**: File system operations
 - **`io`**: Async I/O operations
 - **`net`**: Networking support
-- **`process`**: Process management
+- **`process`**: Child processes (in simulation, with `thread-simulator`, the run's: see
+  `switchy_process`)
 - **`sync`**: Synchronization primitives (includes channels)
 - **`time`**: Timing utilities
 - **`util`**: Additional utilities

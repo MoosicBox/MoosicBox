@@ -184,6 +184,7 @@ default-members = [
     "packages/switchy/mdns",
     "packages/switchy/network",
     "packages/switchy/p2p",
+    "packages/switchy/process",
     "packages/switchy/pty",
     "packages/switchy/random",
     "packages/switchy/regex",
@@ -427,6 +428,7 @@ members = [
     "packages/switchy/mdns",
     "packages/switchy/network",
     "packages/switchy/p2p",
+    "packages/switchy/process",
     "packages/switchy/pty",
     "packages/switchy/random",
     "packages/switchy/regex",
@@ -647,6 +649,8 @@ switchy_macro_toolkit         = { version = "0.6.0", default-features = false, p
 switchy_mdns                  = { version = "0.6.0", default-features = false, path = "packages/switchy/mdns" }
 switchy_network               = { version = "0.6.0", default-features = false, path = "packages/switchy/network" }
 switchy_p2p                   = { version = "0.6.0", default-features = false, path = "packages/switchy/p2p" }
+switchy_process               = { version = "0.6.0", default-features = false, path = "packages/switchy/process" }
+switchy_pty                   = { version = "0.6.0", default-features = false, path = "packages/switchy/pty" }
 switchy_random                = { version = "0.6.0", default-features = false, path = "packages/switchy/random" }
 switchy_regex                 = { version = "0.6.0", default-features = false, path = "packages/switchy/regex" }
 switchy_rustls                = { version = "0.6.0", default-features = false, path = "packages/switchy/rustls" }

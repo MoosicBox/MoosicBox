@@ -1,0 +1,396 @@
+//! Processes the program under test starts itself, with no terminal: what `std::process` and
+//! asynchronous process APIs are built on in simulation (see `switchy_process` and
+//! `switchy_async::process`).
+//!
+//! They are the kernel's processes like any other: programs registered with
+//! [`register_program`](super::register_program), on simulated threads, with the run's signals,
+//! faults and personality. The program under test itself is the process group [`GROUP`], which
+//! its children join unless they get their own.
+
+use std::{
+    io,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Instant,
+};
+
+use super::{
+    ChildExit, Kernel, Origin, ProcessState, Signal, SpawnCommand, State, Stream, Wait, kernel,
+    lock,
+};
+
+/// The process group and session of the program under test.
+pub const GROUP: u32 = 1;
+
+/// What one of a new process's standard streams is connected to.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Source {
+    /// A new pipe, whose other end the program under test gets.
+    Pipe,
+    /// Something that exists already.
+    Stream(Stream),
+}
+
+/// What one of a new process's standard streams is connected to.
+#[derive(Debug, Default)]
+pub enum Stdio {
+    /// The program under test's own stream: reading it ends at once, and what is written to it
+    /// is kept (see [`inherited_output`]).
+    #[default]
+    Inherit,
+    /// The null device.
+    Null,
+    /// A new pipe, whose other end [`HostChild`] has.
+    Piped,
+    /// The reading end of a pipe, usually another process's output.
+    Read(PipeRead),
+    /// The writing end of a pipe, usually another process's input.
+    Write(PipeWrite),
+}
+
+impl Stdio {
+    const fn source(&self) -> Source {
+        match self {
+            Self::Inherit => Source::Stream(Stream::Host),
+            Self::Null => Source::Stream(Stream::Null),
+            Self::Piped => Source::Pipe,
+            Self::Read(pipe) => Source::Stream(Stream::PipeRead(pipe.pipe)),
+            Self::Write(pipe) => Source::Stream(Stream::PipeWrite(pipe.pipe)),
+        }
+    }
+}
+
+/// How to start a process, besides its command.
+#[derive(Debug, Default)]
+pub struct Options {
+    /// Its standard input.
+    pub stdin: Stdio,
+    /// Its standard output.
+    pub stdout: Stdio,
+    /// Its standard error.
+    pub stderr: Stdio,
+    /// The process group it joins, or 0 for one of its own. The program under test's if unset.
+    /// Windows has no process groups to signal.
+    pub group: Option<u32>,
+}
+
+/// Start `command` with `options`. The command's own standard streams and controlling terminal
+/// are ignored: they are for processes on a terminal.
+///
+/// # Errors
+///
+/// * [`io::ErrorKind::NotFound`] when no registered program has that name
+/// * [`io::ErrorKind::WouldBlock`] under [`Faults::spawn`](super::Faults::spawn)
+pub fn spawn(command: &SpawnCommand, options: &Options) -> io::Result<HostChild> {
+    let kernel = kernel();
+    let (pid, pipes) = kernel.spawn(
+        command,
+        Origin::Host {
+            streams: [
+                options.stdin.source(),
+                options.stdout.source(),
+                options.stderr.source(),
+            ],
+            group: options.group,
+        },
+    )?;
+    let read = |pipe| PipeRead {
+        kernel: Arc::clone(&kernel),
+        pipe,
+    };
+    Ok(HostChild {
+        stdin: pipes.stdin.map(|pipe| PipeWrite {
+            kernel: Arc::clone(&kernel),
+            pipe,
+        }),
+        stdout: pipes.stdout.map(read),
+        stderr: pipes.stderr.map(read),
+        kernel,
+        pid,
+        exit: None,
+    })
+}
+
+/// Everything processes wrote to standard streams they inherited from the program under test,
+/// in order.
+#[must_use]
+pub fn inherited_output() -> Vec<u8> {
+    lock(&kernel().state).inherited.clone()
+}
+
+/// When something the kernel does by itself is next due: a delayed signal, a fault.
+///
+/// A task that waits ([`HostChild::poll_exit`], [`PipeRead::poll_read`], [`PipeWrite::poll_write`])
+/// must poll again by then, so it happens even while everything waits.
+#[must_use]
+pub fn next_due() -> Option<Instant> {
+    kernel().next_due()
+}
+
+/// A process started with [`spawn`]. Dropping it neither ends nor reaps the process.
+#[derive(Debug)]
+pub struct HostChild {
+    /// The writing end of its standard input, if piped.
+    pub stdin: Option<PipeWrite>,
+    /// The reading end of its standard output, if piped.
+    pub stdout: Option<PipeRead>,
+    /// The reading end of its standard error, if piped.
+    pub stderr: Option<PipeRead>,
+    kernel: Arc<Kernel>,
+    pid: u32,
+    /// How it exited, once reaped: its id may be another process's from then on.
+    exit: Option<ChildExit>,
+}
+
+impl HostChild {
+    /// Its process id.
+    #[must_use]
+    pub const fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// How it exited, if it was reaped already.
+    #[must_use]
+    pub const fn exit(&self) -> Option<&ChildExit> {
+        self.exit.as_ref()
+    }
+
+    /// Reap it if it exited.
+    fn reap(state: &mut State, pid: u32) -> Wait<ChildExit> {
+        match state.processes.get(&pid).map(|process| &process.state) {
+            Some(ProcessState::Zombie(exit)) => {
+                let exit = exit.clone();
+                state.processes.remove(&pid);
+                Wait::Done(exit)
+            }
+            Some(ProcessState::Running) => Wait::Again,
+            None => unreachable!("only this handle reaps process {pid}"),
+        }
+    }
+
+    /// How it exited, reaping it, or `None` while it runs.
+    pub fn try_wait(&mut self) -> Option<ChildExit> {
+        if self.exit.is_none() {
+            self.kernel.switch();
+            let reaped = Self::reap(&mut lock(&self.kernel.state), self.pid);
+            if let Wait::Done(exit) = reaped {
+                self.exit = Some(exit);
+            }
+        }
+        self.exit.clone()
+    }
+
+    /// Wait for it to exit, and reap it.
+    pub fn wait(&mut self) -> ChildExit {
+        if let Some(exit) = &self.exit {
+            return exit.clone();
+        }
+        self.kernel.switch();
+        let pid = self.pid;
+        let exit = self
+            .kernel
+            .wait_for(None, |state| Self::reap(state, pid))
+            .unwrap_or_else(|| unreachable!("waits without a deadline do not time out"));
+        self.exit = Some(exit.clone());
+        exit
+    }
+
+    /// Wait for it to exit from a task, and reap it. See [`next_due`].
+    pub fn poll_exit(&mut self, cx: &Context<'_>) -> Poll<ChildExit> {
+        if let Some(exit) = &self.exit {
+            return Poll::Ready(exit.clone());
+        }
+        let pid = self.pid;
+        let exit = self.kernel.poll_for(cx, |state| Self::reap(state, pid));
+        if let Poll::Ready(exit) = &exit {
+            self.exit = Some(exit.clone());
+        }
+        exit
+    }
+
+    /// Kill it (`SIGKILL`, or `TerminateProcess` on Windows). Nothing happens if it exited.
+    pub fn kill(&self) {
+        if self.exit.is_some() {
+            return;
+        }
+        self.kernel.switch();
+        let mut state = lock(&self.kernel.state);
+        self.kernel.send(&mut state, self.pid, Signal::Kill);
+        drop(state);
+        self.kernel.wake();
+    }
+
+    /// Have the process reaped when it exits, as a program does that waits for its children in
+    /// the background.
+    pub fn reap_later(self) {
+        if self.exit.is_some() {
+            return;
+        }
+        let mut state = lock(&self.kernel.state);
+        if let Some(process) = state.processes.get_mut(&self.pid) {
+            process.waited = false;
+            if matches!(process.state, ProcessState::Zombie(_)) {
+                state.processes.remove(&self.pid);
+            }
+        }
+        drop(state);
+    }
+}
+
+/// The reading end of a pipe.
+#[derive(Debug)]
+pub struct PipeRead {
+    kernel: Arc<Kernel>,
+    pipe: u64,
+}
+
+impl PipeRead {
+    pub(super) fn attempt(state: &mut State, pipe: u64, buffer: &mut [u8]) -> Wait<usize> {
+        let Some(pipe) = state.pipes.get_mut(&pipe) else {
+            return Wait::Done(0);
+        };
+        let mut read = 0;
+        while read < buffer.len()
+            && let Some(byte) = pipe.buffer.pop_front()
+        {
+            buffer[read] = byte;
+            read += 1;
+        }
+        if read > 0 || pipe.writers == 0 || buffer.is_empty() {
+            Wait::Done(read)
+        } else {
+            Wait::Again
+        }
+    }
+
+    /// Read what there is, waiting for something. 0 is the end: nothing has the writing end.
+    pub fn read(&mut self, buffer: &mut [u8]) -> usize {
+        self.kernel.switch();
+        let most = self.kernel.cut(buffer.len());
+        let pipe = self.pipe;
+        self.kernel
+            .wait_for(None, |state| {
+                Self::attempt(state, pipe, &mut buffer[..most])
+            })
+            .unwrap_or_else(|| unreachable!("reads without a deadline do not time out"))
+    }
+
+    /// As [`Self::read`], from a task. See [`next_due`].
+    pub fn poll_read(&mut self, cx: &Context<'_>, buffer: &mut [u8]) -> Poll<usize> {
+        let most = self.kernel.cut(buffer.len());
+        let pipe = self.pipe;
+        self.kernel
+            .poll_for(cx, |state| Self::attempt(state, pipe, &mut buffer[..most]))
+    }
+}
+
+impl Drop for PipeRead {
+    fn drop(&mut self) {
+        Kernel::release(&mut lock(&self.kernel.state), Stream::PipeRead(self.pipe));
+        self.kernel.wake();
+    }
+}
+
+/// The writing end of a pipe.
+#[derive(Debug)]
+pub struct PipeWrite {
+    kernel: Arc<Kernel>,
+    pipe: u64,
+}
+
+impl PipeWrite {
+    pub(super) fn attempt(state: &mut State, pipe: u64, bytes: &[u8]) -> Wait<io::Result<usize>> {
+        let broken = || Wait::Done(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+        if bytes.is_empty() {
+            return Wait::Done(Ok(0));
+        }
+        let Some(pipe) = state.pipes.get_mut(&pipe) else {
+            return broken();
+        };
+        if pipe.readers == 0 {
+            return broken();
+        }
+        let room = pipe
+            .capacity
+            .saturating_sub(pipe.buffer.len())
+            .min(bytes.len());
+        if room == 0 {
+            return Wait::Again;
+        }
+        pipe.buffer.extend(&bytes[..room]);
+        pipe.written.extend(&bytes[..room]);
+        Wait::Done(Ok(room))
+    }
+
+    /// Write what there is room for, waiting for some.
+    ///
+    /// # Errors
+    ///
+    /// * [`io::ErrorKind::BrokenPipe`] when nothing has the reading end
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.kernel.switch();
+        let most = self.kernel.cut(bytes.len());
+        let pipe = self.pipe;
+        self.kernel
+            .wait_for(None, |state| Self::attempt(state, pipe, &bytes[..most]))
+            .unwrap_or_else(|| unreachable!("writes without a deadline do not time out"))
+    }
+
+    /// As [`Self::write`], from a task. See [`next_due`].
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::write`]
+    pub fn poll_write(&mut self, cx: &Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        let most = self.kernel.cut(bytes.len());
+        let pipe = self.pipe;
+        self.kernel
+            .poll_for(cx, |state| Self::attempt(state, pipe, &bytes[..most]))
+    }
+}
+
+impl Drop for PipeWrite {
+    fn drop(&mut self) {
+        Kernel::release(&mut lock(&self.kernel.state), Stream::PipeWrite(self.pipe));
+        self.kernel.wake();
+    }
+}
+
+/// Read `pipes` to their ends, whichever has something first, so that a process writing to one
+/// never waits for another to be read.
+pub fn read_all(mut pipes: Vec<(&mut PipeRead, &mut Vec<u8>)>) {
+    let kernel = kernel();
+    let mut buffer = [0_u8; 4096];
+    while !pipes.is_empty() {
+        kernel.switch();
+        let read = kernel.wait_for(None, |state| {
+            for (index, (pipe, _)) in pipes.iter().enumerate() {
+                if let Wait::Done(read) = PipeRead::attempt(state, pipe.pipe, &mut buffer) {
+                    return Wait::Done((index, read));
+                }
+            }
+            Wait::Again
+        });
+        let Some((index, read)) = read else {
+            unreachable!("reads without a deadline do not time out");
+        };
+        if read == 0 {
+            pipes.remove(index);
+        } else {
+            pipes[index].1.extend_from_slice(&buffer[..read]);
+        }
+    }
+}
+
+impl Kernel {
+    /// How much of a transfer of `length` bytes happens at once, under
+    /// [`Faults::short`](super::Faults::short).
+    fn cut(&self, length: usize) -> usize {
+        let short = lock(&self.state).config.faults.short;
+        if length > 1 && self.chance(short) {
+            1 + lock(&self.rng).index(length - 1)
+        } else {
+            length
+        }
+    }
+}

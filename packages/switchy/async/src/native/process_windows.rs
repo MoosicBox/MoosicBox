@@ -350,7 +350,7 @@ impl Child {
         }
     }
 
-    /// Terminates the child without waiting.
+    /// Terminates the child without waiting. Nothing happens if it was already waited for.
     ///
     /// # Errors
     ///
@@ -360,10 +360,7 @@ impl Child {
             return Err(io::Error::other("child already consumed"));
         };
         if inner.status.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid argument: can't kill an exited process",
-            ));
+            return Ok(());
         }
         inner.child.kill()
     }
@@ -427,6 +424,37 @@ pub struct ChildStdout(Blocking<std_process::ChildStdout>);
 /// A child's standard error.
 #[derive(Debug)]
 pub struct ChildStderr(Blocking<std_process::ChildStderr>);
+
+impl TryFrom<ChildStdin> for Stdio {
+    type Error = io::Error;
+
+    fn try_from(pipe: ChildStdin) -> io::Result<Self> {
+        pipe.0.into_inner().map(Self::from)
+    }
+}
+
+macro_rules! into_stdio {
+    ($name:ident) => {
+        /// Fails if a read is under way or its bytes were not all taken: the next process would
+        /// miss them.
+        impl TryFrom<$name> for Stdio {
+            type Error = io::Error;
+
+            fn try_from(pipe: $name) -> io::Result<Self> {
+                if pipe.0.has_unread() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "bytes read from the pipe were not taken",
+                    ));
+                }
+                pipe.0.into_inner().map(Self::from)
+            }
+        }
+    };
+}
+
+into_stdio!(ChildStdout);
+into_stdio!(ChildStderr);
 
 impl AsyncWrite for ChildStdin {
     fn poll_write(
