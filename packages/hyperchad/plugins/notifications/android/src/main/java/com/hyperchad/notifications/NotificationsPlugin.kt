@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -25,6 +26,10 @@ import org.json.JSONObject
  * Events go to the app's Rust once it listens (the tap that started the app
  * waits for it): `permission`, `registered`, `registrationFailed`, `message`
  * and `opened`.
+ *
+ * Showing a page clears the notifications that open it, and a pushed message
+ * whose data has `clear` clears the notification with that id instead of
+ * showing anything.
  */
 class NotificationsPlugin : HyperChadPlugin {
     override val name = NAME
@@ -44,6 +49,7 @@ class NotificationsPlugin : HyperChadPlugin {
                 "cancelAll" -> manager(context).cancelAll()
                 "requestPermission" -> requestPermission(context)
                 "showWhileOpen" -> showWhileOpen = payload.trim() == "true"
+                "clearOnPageShown" -> clearOnPageShown = payload.trim() == "true"
                 "registerPush" -> providers.values.forEach { it.register(context) }
                 "unregisterPush" -> providers.values.forEach { it.unregister(context) }
                 else -> Log.w(NAME, "unknown message $method")
@@ -51,6 +57,11 @@ class NotificationsPlugin : HyperChadPlugin {
         } catch (e: Exception) {
             Log.e(NAME, "$method: $e")
         }
+    }
+
+    override fun onPageShown(page: String) {
+        val context = context ?: return
+        if (clearOnPageShown) clearPage(context, page)
     }
 
     override fun onActivityCreated(activity: Activity) = opened(activity.intent)
@@ -83,6 +94,10 @@ class NotificationsPlugin : HyperChadPlugin {
         private const val DEFAULT_CHANNEL = "default"
         private const val EXTRA_ID = "com.hyperchad.notifications.id"
         private const val EXTRA_DATA = "com.hyperchad.notifications.data"
+        private const val EXTRA_PAGE = "com.hyperchad.notifications.page"
+
+        /** The data key of a pushed message that clears a notification: its id. */
+        const val CLEAR = "clear"
 
         private val main = Handler(Looper.getMainLooper())
         private var context: Context? = null
@@ -90,6 +105,7 @@ class NotificationsPlugin : HyperChadPlugin {
         private var listening = false
         private val waiting = mutableListOf<Pair<String, String>>()
         private var showWhileOpen = true
+        private var clearOnPageShown = true
         private var started = 0
         private var granted: Boolean? = null
 
@@ -108,14 +124,18 @@ class NotificationsPlugin : HyperChadPlugin {
 
         /**
          * A message [provider] received, on any thread, perhaps in a process
-         * Android started just for it. A message whose data has a `title`
-         * shows as a notification (unless the app is open and doesn't want
-         * that); the app gets it as a `message` event if it runs.
+         * Android started just for it. A message whose data has [CLEAR]
+         * clears the notification with that id; one with a `title` shows as a
+         * notification (unless the app is open and doesn't want that). The
+         * app gets it as a `message` event if it runs.
          */
         fun deliver(context: Context, provider: String, data: Map<String, String>) {
             main.post {
                 val title = data["title"]
-                if (title != null && (started == 0 || showWhileOpen)) {
+                val clear = data[CLEAR]
+                if (clear != null) {
+                    manager(context).cancel(clear, 0)
+                } else if (title != null && (started == 0 || showWhileOpen)) {
                     show(
                         context.applicationContext,
                         Shown(
@@ -210,12 +230,26 @@ class NotificationsPlugin : HyperChadPlugin {
                 builder.setStyle(Notification.BigTextStyle().bigText(it))
             }
             shown.group?.let { builder.setGroup(it) }
+            shown.page?.let { builder.addExtras(Bundle().apply { putString(EXTRA_PAGE, it) }) }
             try {
                 manager.notify(shown.id, 0, builder.build())
             } catch (e: SecurityException) {
                 Log.w(NAME, "not allowed to show notifications: $e")
             }
         }
+
+        /** Clears the notifications that open [page], which the app now shows. */
+        private fun clearPage(context: Context, page: String) {
+            val manager = manager(context)
+            val shown = path(page)
+            manager.activeNotifications
+                .filter { it.notification.extras.getString(EXTRA_PAGE)?.let(::path) == shown }
+                .forEach { manager.cancel(it.tag, it.id) }
+        }
+
+        /** A page's path, for comparing pages: without its query, fragment or a trailing slash. */
+        private fun path(page: String) =
+            page.substringBefore('#').substringBefore('?').trimEnd('/').ifEmpty { "/" }
 
         /** The app's `ic_notification` drawable (white on transparent), or its launcher icon. */
         private fun smallIcon(context: Context): Int {

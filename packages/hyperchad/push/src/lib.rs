@@ -76,7 +76,22 @@ pub struct Message {
     pub data: BTreeMap<String, String>,
 }
 
+/// The data key of a message that clears a notification: its value is the
+/// notification's id (see [`Message::clear`]).
+pub const CLEAR: &str = "clear";
+
 impl Message {
+    /// A silent message that clears the notification `id` from the phone,
+    /// showing nothing: for when what it said no longer applies (the user
+    /// acted on it somewhere else, say). `hyperchad_notifications` handles it.
+    #[must_use]
+    pub fn clear(id: impl Into<String>) -> Self {
+        Self {
+            data: BTreeMap::from([(CLEAR.to_owned(), id.into())]),
+            ..Self::default()
+        }
+    }
+
     /// Everything the message carries, as the phone reads it.
     #[must_use]
     pub fn to_data(&self) -> BTreeMap<String, String> {

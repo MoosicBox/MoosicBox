@@ -8,6 +8,9 @@ import UserNotifications
 /// Events go to the app's Rust once it listens (the tap that started the app
 /// waits for it): `permission`, `registered`, `registrationFailed`, `message`
 /// and `opened`. iOS has no notification channels; the app's are ignored.
+///
+/// Showing a page clears the notifications that open it, and a pushed message
+/// whose data has `clear` clears the notification with that id.
 final class NotificationsPlugin: NSObject, HyperChadPlugin, UNUserNotificationCenterDelegate {
     let name = "notifications"
 
@@ -23,6 +26,7 @@ final class NotificationsPlugin: NSObject, HyperChadPlugin, UNUserNotificationCe
     private var listening = false
     private var waiting: [(String, String)] = []
     private var showWhileOpen = true
+    private var clearOnPageShown = true
 
     override init() {}
 
@@ -55,6 +59,8 @@ final class NotificationsPlugin: NSObject, HyperChadPlugin, UNUserNotificationCe
             }
         case "showWhileOpen":
             showWhileOpen = payload.trimmingCharacters(in: .whitespaces) == "true"
+        case "clearOnPageShown":
+            clearOnPageShown = payload.trimmingCharacters(in: .whitespaces) == "true"
         case "registerPush":
             UIApplication.shared.registerForRemoteNotifications()
         case "unregisterPush":
@@ -71,6 +77,27 @@ final class NotificationsPlugin: NSObject, HyperChadPlugin, UNUserNotificationCe
 
     func didFailToRegisterForRemoteNotifications(error: Error) {
         emit("registrationFailed", ["provider": "apns", "error": error.localizedDescription])
+    }
+
+    func pageShown(_ page: String) {
+        guard clearOnPageShown else { return }
+        let shown = Self.path(page)
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { notifications in
+            let ids = notifications
+                .filter { ($0.request.content.userInfo["page"] as? String).map(Self.path) == shown }
+                .map(\.request.identifier)
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
+    // A pushed message, perhaps silent: one whose data has `clear` clears
+    // that notification.
+    func didReceiveRemoteNotification(_ userInfo: [AnyHashable: Any]) {
+        if let id = userInfo["clear"] as? String {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        }
+        emit("message", ["provider": "apns", "data": Self.data(userInfo)])
     }
 
     // A notification arriving while the app is open: pushed ones go to the
@@ -115,6 +142,15 @@ final class NotificationsPlugin: NSObject, HyperChadPlugin, UNUserNotificationCe
         UNUserNotificationCenter.current().add(request) { error in
             if let error { NSLog("notifications: %@", error.localizedDescription) }
         }
+    }
+
+    /// A page's path, for comparing pages: without its query, fragment or a
+    /// trailing slash.
+    private static func path(_ page: String) -> String {
+        var path = Substring(page)
+        if let end = path.firstIndex(where: { $0 == "?" || $0 == "#" }) { path = path[..<end] }
+        while path.count > 1, path.hasSuffix("/") { path = path.dropLast() }
+        return path.isEmpty ? "/" : String(path)
     }
 
     /// A notification's string fields, but Apple's own (`aps`).

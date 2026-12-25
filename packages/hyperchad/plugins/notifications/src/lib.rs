@@ -17,6 +17,12 @@
 //! the rest (see [`Notification`]). The app gets every pushed message that
 //! arrives while it runs as an [`Event::Message`].
 //!
+//! A notification goes away once it has done its job: when the user taps it,
+//! when the app shows the page it opens, however the user got there (see
+//! [`clear_on_page_shown`]), and when the server pushes a message whose data
+//! has [`CLEAR`] with its id, a silent one that shows nothing: for when the
+//! user acted on it somewhere else.
+//!
 //! [`on_event`] hands the app its events: permission answers, registrations,
 //! pushed messages and taps on notifications, including the tap that started
 //! the app.
@@ -157,6 +163,20 @@ pub fn request_permission() {
 pub fn show_while_open(show: bool) {
     hyperchad_platform::send(PLUGIN, "showWhileOpen", &show);
 }
+
+/// Whether showing a page clears the notifications that open it (default:
+/// yes): once the user looks at the game a notification is about, say, it has
+/// done its job, however they got there.
+pub fn clear_on_page_shown(clear: bool) {
+    hyperchad_platform::send(PLUGIN, "clearOnPageShown", &clear);
+}
+
+/// The data key of a pushed message that clears a notification instead of
+/// showing one; its value is the notification's id.
+///
+/// A server sends one when a notification no longer applies (the user acted
+/// on it somewhere else); `hyperchad_push::Message::clear` builds it.
+pub const CLEAR: &str = "clear";
 
 /// Asks every push provider to register the device: each answers with
 /// [`Event::Registered`] or [`Event::RegistrationFailed`].

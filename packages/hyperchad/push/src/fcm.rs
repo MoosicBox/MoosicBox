@@ -250,7 +250,8 @@ fn request(token: &str, message: &Message) -> Value {
         alert.insert("body".to_owned(), json!(body));
     }
     let mut aps = serde_json::Map::new();
-    if alert.is_empty() {
+    let silent = alert.is_empty();
+    if silent {
         aps.insert("content-available".to_owned(), json!(1));
     } else {
         aps.insert("alert".to_owned(), Value::Object(alert));
@@ -264,9 +265,18 @@ fn request(token: &str, message: &Message) -> Value {
         .map(|(key, value)| (key.clone(), json!(value)))
         .collect::<serde_json::Map<_, _>>();
     payload.insert("aps".to_owned(), Value::Object(aps));
-    let mut apple = json!({ "payload": payload });
+    let mut headers = serde_json::Map::new();
     if let Some(id) = &message.id {
-        apple["headers"] = json!({ "apns-collapse-id": id });
+        headers.insert("apns-collapse-id".to_owned(), json!(id));
+    }
+    if silent {
+        // Apple only delivers a silent message as a background push.
+        headers.insert("apns-push-type".to_owned(), json!("background"));
+        headers.insert("apns-priority".to_owned(), json!("5"));
+    }
+    let mut apple = json!({ "payload": payload });
+    if !headers.is_empty() {
+        apple["headers"] = Value::Object(headers);
     }
     json!({
         "message": {
@@ -415,6 +425,20 @@ mod tests {
             silent["message"]["apns"]["payload"]["aps"]["content-available"],
             1
         );
+        assert!(silent["message"]["apns"]["headers"]["apns-collapse-id"].is_null());
+    }
+
+    #[test]
+    fn a_clear_goes_silently_as_a_background_push() {
+        let sent = request("device", &Message::clear("game-42"));
+        let sent = &sent["message"];
+        assert_eq!(sent["data"], json!({ "clear": "game-42" }));
+        assert_eq!(sent["android"]["priority"], "high");
+        let apns = &sent["apns"];
+        assert_eq!(apns["payload"]["clear"], "game-42");
+        assert_eq!(apns["payload"]["aps"], json!({ "content-available": 1 }));
+        assert_eq!(apns["headers"]["apns-push-type"], "background");
+        assert_eq!(apns["headers"]["apns-priority"], "5");
     }
 
     #[test]
