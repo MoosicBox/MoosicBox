@@ -128,8 +128,24 @@ fn remote_release(repository: &str, tag: &str) -> Result<Option<RemoteRelease>> 
     }
 }
 
-/// The `gh release create` command of `release` with `assets`.
-fn create_command(release: &Release, assets: &[PathBuf]) -> Command {
+/// Whether `repository` has the tag `tag`.
+fn tag_exists(repository: &str, tag: &str) -> Result<bool> {
+    let mut command = Command::new("gh");
+    command.args(["api", &format!("repos/{repository}/git/ref/tags/{tag}")]);
+    match output(&mut command) {
+        Ok(_) => Ok(true),
+        Err(DistError::Command { stderr, .. }) if stderr.contains("HTTP 404") => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The `gh release create` command of `release` with `assets`. `target` is
+/// the commit a missing tag is created at.
+///
+/// Leave `target` out when the tag exists: GitHub ignores it then, yet still
+/// refuses it (HTTP 403) from a workflow's own token once the default branch's
+/// workflow files differ from that commit's.
+fn create_command(release: &Release, assets: &[PathBuf], target: Option<&str>) -> Command {
     let plan = &release.plan;
     let mut command = Command::new("gh");
     command
@@ -140,9 +156,8 @@ fn create_command(release: &Release, assets: &[PathBuf]) -> Command {
     if plan.prerelease {
         command.arg("--prerelease");
     }
-    if let Ok(sha) = std::env::var("GITHUB_SHA") {
-        // Creates a nightly tag at the built commit, not the branch head.
-        command.args(["--target", &sha]);
+    if let Some(target) = target {
+        command.args(["--target", target]);
     }
     command.args(assets);
     command
@@ -178,7 +193,14 @@ pub fn publish(release: &Release, dist: &DistDir, options: PublishOptions) -> Re
             );
             return Ok(());
         }
-        Action::Create(assets) => create_command(release, &assets),
+        Action::Create(assets) => {
+            // Creates a nightly tag at the built commit, not the branch head.
+            let target = match std::env::var("GITHUB_SHA") {
+                Ok(sha) if !tag_exists(&release.config.repository, &release.plan.tag)? => Some(sha),
+                _ => None,
+            };
+            create_command(release, &assets, target.as_deref())
+        }
         Action::Upload(assets) => upload_command(release, &assets),
     };
     if options.dry_run {
@@ -252,15 +274,17 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut release = crate::dist::fixtures::release(root.path());
         release.plan.prerelease = true;
-        let create = display_command(&create_command(&release, &[PathBuf::from("x.zip")]));
-        assert!(
-            create.starts_with(
-                "gh release create tool-v1.2.3 --repo acme/tool --title 'tool 1.2.3' \
-                 --generate-notes --prerelease"
-            ),
-            "{create}"
+        let assets = [PathBuf::from("x.zip")];
+        assert_eq!(
+            display_command(&create_command(&release, &assets, None)),
+            "gh release create tool-v1.2.3 --repo acme/tool --title 'tool 1.2.3' \
+             --generate-notes --prerelease x.zip"
         );
-        assert!(create.ends_with(" x.zip"));
+        assert_eq!(
+            display_command(&create_command(&release, &assets, Some("abc123"))),
+            "gh release create tool-v1.2.3 --repo acme/tool --title 'tool 1.2.3' \
+             --generate-notes --prerelease --target abc123 x.zip"
+        );
         assert_eq!(
             display_command(&upload_command(&release, &[PathBuf::from("y.deb")])),
             "gh release upload tool-v1.2.3 --repo acme/tool y.deb"
