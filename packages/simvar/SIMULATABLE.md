@@ -66,10 +66,11 @@ for the host):
   `not-run`, `unaudited`) and a reason; a new crate or version fails until it is audited.
   `--scan-external` scans each external crate by the shared rules, as evidence for an audit.
   A `restricted` crate's uncontrolled entry points, macros included, go in `forbid`.
-- **Claims that crates never run** (local `runs = false`, external `not-run`) are checked
+- **Claims that code never runs** (local `runs = false`, files `only` leaves out, `native`
+  files, external `not-run`) are checked
   against coverage: build the simulation with `-C instrument-coverage`, run it, export the
   merged profile (`llvm-cov export -summary-only`), and `switchy_cargo --coverage EXPORT`
-  fails if a file of such a crate ran. Coverage of the fleets is also the quickest way to
+  fails if such a file ran. Coverage of the fleets is also the quickest way to
   find which external crates need reading: most a simulation links never run.
 
 - **Real clock reads that slipped through** are counted at run time:

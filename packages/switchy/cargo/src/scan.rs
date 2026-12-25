@@ -260,15 +260,7 @@ pub fn scan(
     let mut findings = Vec::new();
     for module in &crate_tree.files {
         let relative = &module.relative;
-        if (!rules.only.is_empty()
-            && !rules
-                .only
-                .iter()
-                .any(|only| relative.starts_with(only.as_str())))
-            || rules
-                .native
-                .iter()
-                .any(|native| relative.starts_with(native.as_str()))
+        if !rules.runs_file(relative)
             || rules.exempt.contains(relative)
             || relative.ends_with("_tests.rs")
             || relative == "tests.rs"

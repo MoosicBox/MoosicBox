@@ -57,6 +57,17 @@ impl Default for Rules {
 }
 
 impl Rules {
+    /// Whether the crate says simulations run the file `relative` (a path under `src/`): not
+    /// in a crate that does not run, a file `only` leaves out, or a `native` one.
+    #[must_use]
+    pub fn runs_file(&self, relative: &str) -> bool {
+        let named = |list: &[String]| {
+            list.iter()
+                .any(|entry| relative.starts_with(entry.as_str()))
+        };
+        self.runs && (self.only.is_empty() || named(&self.only)) && !named(&self.native)
+    }
+
     /// The rules in a package's `metadata` (as `cargo metadata` reports it), checked against
     /// its sources under `src`.
     ///
@@ -119,6 +130,26 @@ mod tests {
             metadata,
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src").as_path(),
         )
+    }
+
+    #[test]
+    fn only_and_native_say_which_files_run() {
+        let listed = rules(&serde_json::json!({ "switchy": { "simulation": {
+            "only": ["scan.rs", "graph.rs"], "native": ["graph.rs"],
+        } } }))
+        .unwrap();
+        assert!(listed.runs_file("scan.rs"));
+        assert!(
+            !listed.runs_file("graph.rs"),
+            "native, although `only` names it"
+        );
+        assert!(!listed.runs_file("lib.rs"));
+        assert!(Rules::default().runs_file("lib.rs"));
+        let not_run = Rules {
+            runs: false,
+            ..Rules::default()
+        };
+        assert!(!not_run.runs_file("lib.rs"));
     }
 
     #[test]

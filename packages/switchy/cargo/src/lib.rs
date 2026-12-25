@@ -147,9 +147,10 @@ impl Check {
 }
 
 impl Check {
-    /// Check the claims that crates the simulation links never run (local crates' `runs =
-    /// false`, external crates' `not-run` audits) against what its instrumented runs `executed`
-    /// ([`coverage`]): every file of such a crate that ran, by crate, with how many of its lines
+    /// Check the claims that code the simulation links never runs (local crates' `runs =
+    /// false`, the files their `only` leaves out and their `native` ones, external crates'
+    /// `not-run` audits) against what its instrumented runs `executed`
+    /// ([`coverage`]): every such file that ran, by crate, with how many of its lines
     /// did. Empty when every claim held.
     ///
     /// # Errors
@@ -160,11 +161,17 @@ impl Check {
         let mut broken = Vec::new();
         for krate in &graph.local {
             let src = krate.dir.join("src");
-            let not_run = Rules::from_metadata(&krate.metadata, &src).is_ok_and(|r| !r.runs);
-            if !not_run {
+            let Ok(rules) = Rules::from_metadata(&krate.metadata, &src) else {
                 continue;
-            }
-            let ran = executed.under(&krate.dir);
+            };
+            let src = src.canonicalize().unwrap_or(src);
+            let mut ran = executed.under(&krate.dir);
+            // A file outside `src/` (a build script) is claimed only by the whole crate.
+            ran.retain(|(file, _)| {
+                file.strip_prefix(&src).map_or(!rules.runs, |relative| {
+                    !rules.runs_file(&relative.to_string_lossy().replace('\\', "/"))
+                })
+            });
             if !ran.is_empty() {
                 broken.push((krate.name.clone(), ran));
             }

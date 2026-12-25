@@ -32,8 +32,8 @@ struct Args {
     /// With `--scan-external`, show each crate's first findings.
     #[arg(long)]
     verbose: bool,
-    /// Check the `runs = false` claims instead, against this `llvm-cov export -summary-only`
-    /// of the simulation's coverage-instrumented runs: fail if a file of such a crate ran.
+    /// Check the claims of code that never runs instead, against this `llvm-cov export -summary-only`
+    /// of the simulation's coverage-instrumented runs: fail if such a file ran.
     #[arg(long, value_name = "EXPORT")]
     coverage: Option<PathBuf>,
     /// Report how much of the product workspace the simulations cover instead (`[status]` in
@@ -132,7 +132,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `--coverage`: check every package's `runs = false` claims against the export.
+/// `--coverage`: check every package's claims of code that never runs against the export.
 fn check_claims(args: &Args, export: &std::path::Path) -> ExitCode {
     let executed = match std::fs::read_to_string(export)
         .map_err(|e| e.to_string())
@@ -151,7 +151,9 @@ fn check_claims(args: &Args, export: &std::path::Path) -> ExitCode {
         {
             Ok(broken) => {
                 for (krate, files) in &broken {
-                    println!("{package}: {krate} is marked `runs = false`, but ran:");
+                    println!(
+                        "{package}: {krate} is said not to run (`runs = false`, `native` or left out of `only`), but ran:"
+                    );
                     for (file, lines) in files {
                         println!("  {} ({lines} lines)", file.display());
                     }
@@ -165,12 +167,12 @@ fn check_claims(args: &Args, export: &std::path::Path) -> ExitCode {
         }
     }
     println!(
-        "{} files in the profile; `runs = false` claims {}",
+        "{} files in the profile; claims of code that never runs {}",
         executed.files(),
         if passed {
             "held"
         } else {
-            "BROKEN: remove the crate's `runs = false` so the check scans it"
+            "BROKEN: drop the claim so the check scans the code"
         }
     );
     if passed {

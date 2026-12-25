@@ -1,13 +1,14 @@
-//! Evidence that the crates marked `runs = false` do not run: what a simulation's
+//! Evidence that the code said not to run does not: what a simulation's
 //! coverage-instrumented runs executed.
 //!
 //! A crate's `runs = false` (an external crate's `not-run` audit) says simulations link it but
-//! never run it inside a run, so it is not scanned (not read). That is a claim the scan cannot
+//! never run it inside a run, so it is not scanned (not read); a running crate's `only` and
+//! `native` say the same of single files. That is a claim the scan cannot
 //! check. A build instrumented for coverage
 //! (`-C instrument-coverage`) can: run the simulation's fleets, merge the profiles
 //! (`llvm-profdata merge`), export a summary (`llvm-cov export -summary-only`), and
 //! [`Executed::from_llvm_cov_export`] reads which lines of which files ran.
-//! [`crate::Check::run_claims`] then reports every file of a `runs = false` crate that ran.
+//! [`crate::Check::run_claims`] then reports every such file that ran.
 //!
 //! The profile covers the whole process, so a line counts even if it ran outside every run
 //! (before the first, say): stricter than the claim, never looser.
