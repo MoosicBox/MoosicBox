@@ -602,7 +602,7 @@ fn mpmc_bounded_backpressure_resumes_after_drain() {
     let signal = Arc::new(WakeSignal(AtomicBool::new(false)));
     let waker = Waker::from(signal.clone());
     let mut context = Context::from_waker(&waker);
-    let mut send = Box::pin(sender.send_async(3));
+    let mut send = std::pin::pin!(sender.send_async(3));
     assert!(send.as_mut().poll(&mut context).is_pending());
     assert_eq!(receiver.try_recv().unwrap(), 1);
     assert!(signal.0.load(Ordering::SeqCst));
@@ -760,7 +760,7 @@ fn mpmc_receiver_drop_wakes_pending_sender_and_returns_payload() {
         let signal = Arc::new(WakeSignal(AtomicBool::new(false)));
         let waker = Waker::from(signal.clone());
         let mut context = Context::from_waker(&waker);
-        let mut send = Box::pin(sender.send_async(7));
+        let mut send = std::pin::pin!(sender.send_async(7));
         assert!(send.as_mut().poll(&mut context).is_pending());
         signal.0.store(false, Ordering::SeqCst);
         drop(receiver);

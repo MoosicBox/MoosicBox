@@ -188,10 +188,14 @@ fn a_client_that_left_before_it_was_accepted_does_not_stop_the_next() {
         }
         // A pipe's instance is busy with it until the listener accepts again.
         let accepting = task::spawn(async move { listener.accept().await.map(|_| ()) });
-        while let Err(error) = Stream::connect(&scene.name).await {
-            assert_eq!(error.raw_os_error(), Some(PIPE_BUSY), "{error}");
+        // Kept until it is accepted: one that left too would leave the server waiting.
+        let _client = loop {
+            match Stream::connect(&scene.name).await {
+                Ok(client) => break client,
+                Err(error) => assert_eq!(error.raw_os_error(), Some(PIPE_BUSY), "{error}"),
+            }
             task::yield_now().await;
-        }
+        };
         accepting.await.expect("the server").expect("accept");
     });
 }

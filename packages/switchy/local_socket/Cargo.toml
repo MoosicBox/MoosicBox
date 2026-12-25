@@ -18,7 +18,7 @@ group = "switchy"
 
 [dependencies]
 switchy_async      = { workspace = true, features = ["io"] }
-switchy_fs         = { workspace = true, optional = true, features = ["simulator"] }
+switchy_fs         = { workspace = true, optional = true }
 switchy_simulation = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -41,4 +41,5 @@ simulator = [
     "dep:switchy_fs",
     "dep:switchy_simulation",
     "switchy_async/simulator",
+    "switchy_fs/simulator",
 ]
