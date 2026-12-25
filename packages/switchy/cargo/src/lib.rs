@@ -117,11 +117,7 @@ impl Check {
     /// * If the dependency graph cannot be resolved
     pub fn run(&self) -> Result<Report, String> {
         let graph = graph::resolve(&self.manifest_path, &self.package)?;
-        let forbidden: Vec<String> = scan::FORBIDDEN
-            .iter()
-            .map(ToString::to_string)
-            .chain(self.config.forbid.iter().cloned())
-            .collect();
+        let forbidden = graph.forbidden(&self.config.forbid);
         let mut report = Report::default();
         for krate in &graph.local {
             let src = krate.dir.join("src");
@@ -199,11 +195,7 @@ impl Check {
     /// * If the dependency graph cannot be resolved
     pub fn scan_external(&self) -> Result<Vec<(graph::ExternalCrate, Vec<Finding>)>, String> {
         let graph = graph::resolve(&self.manifest_path, &self.package)?;
-        let forbidden: Vec<String> = scan::FORBIDDEN
-            .iter()
-            .map(ToString::to_string)
-            .chain(self.config.forbid.iter().cloned())
-            .collect();
+        let forbidden = graph.forbidden(&self.config.forbid);
         Ok(graph
             .external
             .into_iter()

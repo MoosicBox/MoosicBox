@@ -160,14 +160,14 @@ impl Status {
         simulations: &[String],
         forbid: &[String],
     ) -> Result<Self, String> {
-        let forbidden: Vec<String> = scan::FORBIDDEN
-            .iter()
-            .map(ToString::to_string)
-            .chain(forbid.iter().cloned())
-            .collect();
+        // What no simulation controls: a pattern one of them allows does not stand in the way.
+        let mut forbidden = graph::Graph::default().forbidden(forbid);
         let mut linked: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for simulation in simulations {
-            for krate in graph::resolve(manifest_path, simulation)?.local {
+            let graph = graph::resolve(manifest_path, simulation)?;
+            let in_this = graph.forbidden(forbid);
+            forbidden.retain(|pattern| in_this.contains(pattern));
+            for krate in graph.local {
                 linked
                     .entry(krate.name)
                     .or_default()

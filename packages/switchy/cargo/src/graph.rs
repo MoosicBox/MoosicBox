@@ -48,6 +48,26 @@ pub struct Graph {
     pub external: Vec<ExternalCrate>,
 }
 
+impl Graph {
+    /// The patterns forbidden in this build: the shared ones and `extra`, except
+    /// `switchy_uuid`'s generators if it is built with its `simulator` feature, which draws
+    /// from the run's seed (without it they read the operating system's entropy).
+    #[must_use]
+    pub fn forbidden(&self, extra: &[String]) -> Vec<String> {
+        let local = self.local.iter().map(|k| (&k.name, &k.features));
+        let external = self.external.iter().map(|k| (&k.name, &k.features));
+        let seeded_ids = local
+            .chain(external)
+            .any(|(name, features)| name == "switchy_uuid" && features.contains("simulator"));
+        crate::scan::FORBIDDEN
+            .iter()
+            .filter(|pattern| !(seeded_ids && pattern.starts_with("switchy_uuid::")))
+            .map(ToString::to_string)
+            .chain(extra.iter().cloned())
+            .collect()
+    }
+}
+
 /// The host's target triple, as `rustc -vV` reports it.
 fn host() -> Result<String, String> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
@@ -147,4 +167,36 @@ pub fn resolve(manifest_path: &Path, root: &str) -> Result<Graph, String> {
     graph.local.sort_by(|a, b| a.name.cmp(&b.name));
     graph.external.sort();
     Ok(graph)
+}
+
+#[cfg(test)]
+mod forbidden_tests {
+    use super::{BTreeSet, Graph, LocalCrate, PathBuf};
+
+    fn graph(features: &[&str]) -> Graph {
+        Graph {
+            local: vec![LocalCrate {
+                name: "switchy_uuid".to_string(),
+                dir: PathBuf::new(),
+                metadata: serde_json::Value::Null,
+                features: features
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<BTreeSet<_>>(),
+            }],
+            external: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn new_ids_are_forbidden_unless_the_runs_seed_makes_them() {
+        let extra = ["mine".to_string()];
+        let new_v4 = "switchy_uuid::Uuid::new_v4".to_string();
+        let native = graph(&["native"]).forbidden(&extra);
+        assert!(native.contains(&new_v4) && native.contains(&extra[0]));
+        let seeded = graph(&["native", "simulator"]).forbidden(&extra);
+        assert!(!seeded.contains(&new_v4) && seeded.contains(&extra[0]));
+        // Every other source of ids stays forbidden.
+        assert!(seeded.contains(&"new_v4".to_string()));
+    }
 }
