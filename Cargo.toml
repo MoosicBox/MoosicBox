@@ -825,7 +825,10 @@ home = "0.5.12"
 hostname = "0.4.2"
 html-escape = { version = "0.3.0", default-features = false }
 http = "1.5.0"
+http-body-util = { version = "0.1.5", default-features = false }
 httparse = { version = "1.10.1", default-features = false }
+# Newer ones need a newer hyper than moosicbox_downloader is pinned to
+hyper-util = { version = "0.1.17", default-features = false }
 iana-time-zone = { version = "0.1.65", default-features = false }
 id3 = "1.17.2"
 ignore = { version = "0.4.33", default-features = false }

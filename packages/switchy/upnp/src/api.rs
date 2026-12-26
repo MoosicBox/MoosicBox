@@ -86,6 +86,7 @@ impl From<ActionError> for actix_web::Error {
                 ErrorFailedDependency(format!("UPnP error: {rupnp_err:?}"))
             }
             ActionError::MissingProperty(_property) => ErrorInternalServerError(e.to_string()),
+            ActionError::Fault(_code) => ErrorFailedDependency(e.to_string()),
             ActionError::Roxml(roxmltree_err) => {
                 ErrorFailedDependency(format!("roxmltree error: {roxmltree_err:?}"))
             }
@@ -380,7 +381,7 @@ pub struct SetVolumeQuery {
     /// `UPnP` instance ID.
     instance_id: u32,
     /// Volume level to set (0-100).
-    value: u8,
+    value: u16,
 }
 
 #[cfg_attr(
@@ -395,7 +396,7 @@ pub struct SetVolumeQuery {
             ("deviceUdn" = Option<String>, Query, description = "`UPnP` device UDN to get volume info from"),
             ("deviceUrl" = Option<String>, Query, description = "`UPnP` device URL to get volume info from"),
             ("instanceId" = u32, Query, description = "`UPnP` instance ID to get volume info from"),
-            ("value" = u8, Query, description = "Integer to set the device volume to"),
+            ("value" = u16, Query, description = "Integer to set the device volume to"),
         ),
         responses(
             (

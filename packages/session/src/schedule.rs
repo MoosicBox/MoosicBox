@@ -30,8 +30,8 @@ use switchy_database::{profiles::LibraryDatabase, query::FilterableQuery as _};
 use thiserror::Error;
 
 use crate::models::{
-    CreateSessionSchedule, ScheduleAction, ScheduleDay, ScheduleRepeat, ScheduleRun,
-    ScheduleRunResult, ScheduleWhen, Session, SessionSchedule, UpdateSession,
+    CreateSessionSchedule, PlaybackTarget, ScheduleAction, ScheduleDay, ScheduleRepeat,
+    ScheduleRun, ScheduleRunResult, ScheduleWhen, Session, SessionSchedule, UpdateSession,
 };
 
 /// How late a scheduled start may run, in milliseconds. A start missed by
@@ -574,6 +574,8 @@ const FADE_VOLUME_TOLERANCE: f64 = 0.01;
 pub struct Fade {
     /// The session fading in.
     pub session_id: u64,
+    /// Where the session plays: the volume is only meant for there.
+    pub playback_target: Option<PlaybackTarget>,
     /// The volume it rises to.
     pub target: f64,
     /// When it started, in milliseconds since the Unix epoch.
@@ -604,6 +606,7 @@ impl Fade {
         }
         Some(Self {
             session_id: session.id,
+            playback_target: session.playback_target.clone(),
             target: session.volume.filter(|x| *x > 0.0).unwrap_or(1.0),
             started_at: now,
             duration_millis: u64::from(schedule.fade_in_seconds?) * 1000,
@@ -625,12 +628,17 @@ impl Fade {
 
     /// The fade's next step at `now`, given its session as it is now.
     ///
+    /// * If the session plays somewhere else, it ends without a volume, as its target may be
+    ///   far too loud there.
     /// * Once its time is up, it ends at its target volume.
     /// * If the session stopped playing, it ends at its target volume, so
     ///   playing again isn't silent.
     /// * If the session's volume changed from what the fade last set,
     ///   someone turned it up or down, so it ends where they left it.
     pub fn step(&mut self, session: &Session, now: u64) -> FadeStep {
+        if session.playback_target != self.playback_target {
+            return FadeStep::Done(None);
+        }
         if session
             .volume
             .is_some_and(|x| (x - self.volume).abs() > FADE_VOLUME_TOLERANCE)
@@ -785,8 +793,7 @@ mod tests {
 
     use super::*;
     use crate::models::{
-        CreateSession, CreateSessionPlaylist, PlaybackTarget, ScheduleTrigger,
-        UpdateSessionPlaylist,
+        CreateSession, CreateSessionPlaylist, ScheduleTrigger, UpdateSessionPlaylist,
     };
 
     const START: u64 = 1_800_000_000_000;
@@ -1767,6 +1774,17 @@ mod tests {
             fade.clone().step(&session(false, 0.0), START + 1_000),
             FadeStep::Done(Some(1.0))
         );
+        // Somewhere else, its target isn't meant, whether it plays there or not
+        for playing in [true, false] {
+            let moved = Session {
+                playback_target: Some(PlaybackTarget::AudioZone { audio_zone_id: 2 }),
+                ..session(playing, 0.0)
+            };
+            assert_eq!(
+                fade.clone().step(&moved, START + 20_000),
+                FadeStep::Done(None)
+            );
+        }
         assert!(matches!(
             fade.step(&session(true, 0.0), START + 1_000),
             FadeStep::Volume(_)

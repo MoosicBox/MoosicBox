@@ -1,14 +1,16 @@
 //! `UPnP` device scanner implementations.
 //!
 //! This module provides traits and implementations for discovering `UPnP` devices on the network.
-//! It supports both real network discovery via the `rupnp` library and simulated discovery
+//! It supports both real network discovery via SSDP and simulated discovery
 //! for testing purposes via the `simulator` feature.
 
 use std::{pin::Pin, time::Duration};
 
 use async_trait::async_trait;
-use futures::Stream;
+use futures::{Stream, StreamExt as _, TryStreamExt as _};
 use rupnp::{Device, ssdp::SearchTarget};
+
+use crate::request::read_device;
 
 /// Trait for discovering `UPnP` devices on the network.
 ///
@@ -30,7 +32,8 @@ pub trait UpnpScanner: Send + Sync {
 
 /// Real `UPnP` scanner implementation using the `rupnp` library.
 ///
-/// This scanner performs actual network discovery of `UPnP` devices using SSDP.
+/// This scanner performs actual network discovery of `UPnP` devices using SSDP. A device
+/// whose description is longer than any real one is an error.
 #[allow(dead_code)]
 pub struct RupnpScanner;
 
@@ -42,11 +45,14 @@ impl UpnpScanner for RupnpScanner {
         timeout: Duration,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<Device, rupnp::Error>> + Send>>, rupnp::Error>
     {
-        rupnp::discover(search_target, timeout, None)
-            .await
-            .map(|x| {
-                Box::pin(x) as Pin<Box<dyn Stream<Item = Result<Device, rupnp::Error>> + Send>>
-            })
+        // As `rupnp::discover` does it, but for the limit
+        let found = rupnp::ssdp::search(search_target, timeout, 3, None).await?;
+        Ok(Box::pin(
+            found
+                .map_err(rupnp::Error::SSDPError)
+                .map(|found| Ok(found?.location().parse()?))
+                .and_then(read_device),
+        ))
     }
 }
 

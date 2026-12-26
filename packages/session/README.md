@@ -307,7 +307,9 @@ Something has to run them: the server takes the due ones with
 `events` feature's schedules-updated event fires, and sends each session the
 update from `schedule::schedule_update`, then records how each run went with
 `schedule::record_run`. A start that fades in starts silent, and the server
-raises its volume with `schedule::Fade`. Starts missed by more than ten
+raises its volume with `schedule::Fade`: to the session's, or on a UPnP renderer to the
+one the renderer is at. A server that can't read that, such as the one in the apps, starts
+it without a fade. If the session moves meanwhile, the fade ends where it is. Starts missed by more than ten
 minutes, such as while the server was off, are skipped and recorded as missed.
 Each session keeps its last five runs, which `Session` carries as
 `schedule_runs`.

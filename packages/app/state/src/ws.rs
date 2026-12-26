@@ -596,6 +596,7 @@ impl AppState {
                                 .retain(|id, _| !player_ids.contains(id));
                         }
                         {
+                            state.note_sessions(&payload.payload).await;
                             (*state.current_sessions.write().await).clone_from(&payload.payload);
                             // A session that's gone isn't waiting for audio
                             state.buffering_sessions.write().await.retain(|id| {
@@ -650,6 +651,8 @@ impl AppState {
     /// is waiting for audio in `buffering_sessions`. This is a pure state mutation
     /// without player interaction or event triggering.
     pub async fn apply_session_update(&self, update: &ApiUpdateSession) {
+        self.note_volume(update).await;
+
         let mut binding = self.current_sessions.write().await;
         let session = binding
             .iter_mut()

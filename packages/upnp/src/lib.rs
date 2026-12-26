@@ -17,7 +17,15 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+#[cfg(feature = "player")]
+mod follow;
 #[cfg(feature = "listener")]
 pub mod listener;
+#[cfg(all(test, feature = "player"))]
+mod mock;
 #[cfg(feature = "player")]
 pub mod player;
+#[cfg(feature = "player")]
+mod renderer;
+#[cfg(feature = "player")]
+mod volume;

@@ -33,10 +33,7 @@ moosicbox_player                = { workspace = true, features = ["local"] }
 moosicbox_remote_library        = { workspace = true }
 moosicbox_session               = { workspace = true }
 
-moosicbox_upnp = { workspace = true, optional = true, features = [
-    "listener",
-    "player",
-] }
+moosicbox_upnp = { workspace = true, optional = true, features = ["player"] }
 moosicbox_ws = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "sync", "tokio"] }
 switchy_http = { workspace = true, features = ["json", "reqwest", "stream"] }
@@ -51,6 +48,7 @@ strum      = { workspace = true, features = ["std"] }
 thiserror  = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+async-trait   = { workspace = true }
 switchy_async = { workspace = true, features = ["macros", "tokio"] }
 test-log      = { workspace = true }
 

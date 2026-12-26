@@ -28,9 +28,6 @@ use crate::{
     queue::{self, QueueEdit},
 };
 
-/// The volume to restore when playback is unmuted.
-static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
-
 #[derive(Default)]
 struct PendingSeek {
     latest: Option<UpdateSession>,
@@ -467,13 +464,14 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
                     }
                 }
                 Action::ToggleMute => {
-                    let volume = session.volume.unwrap_or(1.0);
-                    let volume = if volume > 0.0 {
-                        *VOLUME_BEFORE_MUTE.write().unwrap() = volume;
-                        0.0
-                    } else {
-                        *VOLUME_BEFORE_MUTE.read().unwrap()
-                    };
+                    let volume = STATE
+                        .toggle_mute(session.session_id, &base.playback_target, session.volume)
+                        .await
+                        .ok_or_else(|| {
+                            AppStateError::unknown(
+                                "the volume before the mute isn't known; set it with the slider, or on the player itself",
+                            )
+                        })?;
 
                     send(UpdateSession {
                         volume: Some(volume),
@@ -1320,6 +1318,7 @@ fn with_queue(update: UpdateSession, session_playlist_id: u64, edit: QueueEdit) 
 
 /// Sends a session update to the server, applying it locally as well.
 async fn send(update: UpdateSession) -> Result<(), AppStateError> {
+    let update = STATE.with_volume_of_target(update).await;
     STATE
         .queue_ws_message(
             InboundPayload::UpdateSession(UpdateSessionPayload { payload: update }),

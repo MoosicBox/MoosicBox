@@ -163,7 +163,9 @@ impl Shuffle {
 }
 
 /// Target destination for playback output.
-#[derive(Debug, Serialize, Deserialize, Clone, EnumString, AsRefStr, PartialEq, Eq)]
+#[derive(
+    Debug, Serialize, Deserialize, Clone, EnumString, AsRefStr, PartialEq, Eq, PartialOrd, Ord,
+)]
 #[serde(tag = "type")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]

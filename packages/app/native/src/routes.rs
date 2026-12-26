@@ -881,6 +881,7 @@ pub async fn playback_target_route(req: RouteRequest) -> Result<Content, RouteEr
             shuffle: None,
             buffering: None,
         };
+        let update = STATE.with_volume_of_target(update).await;
         STATE.apply_session_update(&update.clone().into()).await;
         STATE
             .queue_ws_message(

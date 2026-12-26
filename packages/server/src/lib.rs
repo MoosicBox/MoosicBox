@@ -279,10 +279,6 @@ impl BundledStartup {
 }
 
 static CANCELLATION_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
-#[cfg(feature = "upnp")]
-static UPNP_LISTENER_HANDLE: LazyLock<
-    Arc<std::sync::RwLock<Option<moosicbox_upnp::listener::Handle>>>,
-> = LazyLock::new(|| Arc::new(std::sync::RwLock::new(None)));
 
 static WS_SERVER_HANDLE: LazyLock<switchy_async::sync::RwLock<Option<ws::server::WsServerHandle>>> =
     LazyLock::new(|| switchy_async::sync::RwLock::new(None));
@@ -640,15 +636,7 @@ pub async fn run<T>(
         .spawn_with_name("server: WsServer", ws_server.run());
 
     #[cfg(feature = "upnp")]
-    let (upnp_service_handle, join_upnp_service) = if upnp_players {
-        let upnp_service =
-            moosicbox_upnp::listener::Service::new(moosicbox_upnp::listener::UpnpContext::new());
-        let upnp_service_handle = upnp_service.handle();
-        let join_upnp_service = upnp_service.start();
-
-        *UPNP_LISTENER_HANDLE.write().unwrap() = Some(upnp_service_handle.clone());
-
-        #[cfg(feature = "upnp")]
+    if upnp_players {
         switchy_async::runtime::Handle::current().spawn_with_name(
             "server: register upnp players",
             players::upnp::init(
@@ -657,11 +645,7 @@ pub async fn run<T>(
                 tunnel_handle.clone(),
             ),
         );
-
-        (Some(upnp_service_handle), Some(join_upnp_service))
-    } else {
-        (None, None)
-    };
+    }
 
     #[cfg(feature = "player")]
     let (playback_event_handle, playback_join_handle) = if local_players {
@@ -1159,16 +1143,6 @@ pub async fn run<T>(
                 }
             }
 
-            #[cfg(feature = "upnp")]
-            if let Some(upnp_service_handle) = upnp_service_handle {
-                use moosicbox_upnp::listener::Commander as _;
-
-                log::debug!("Shutting down UpnpListener...");
-                if let Err(e) = upnp_service_handle.shutdown() {
-                    log::error!("Failed to shut down UpnpListener: {e:?}");
-                }
-            }
-
             log::trace!("Connections closed");
             resp
         },
@@ -1192,21 +1166,6 @@ pub async fn run<T>(
                 Ok(())
             }
             #[cfg(not(feature = "player"))]
-            Ok(())
-        },
-        async move {
-            #[cfg(feature = "upnp")]
-            if let Some(join_upnp_service) = join_upnp_service {
-                let resp = join_upnp_service
-                    .await
-                    .expect("Failed to shut down UPnP service")
-                    .map_err(std::io::Error::other);
-                log::debug!("UPnP service closed");
-                resp
-            } else {
-                Ok(())
-            }
-            #[cfg(not(feature = "upnp"))]
             Ok(())
         },
     ) {

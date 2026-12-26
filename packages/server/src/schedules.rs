@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_session::{
-    models::{ScheduleRunResult, SessionSchedule},
+    models::{ScheduleRunResult, Session, SessionSchedule},
     schedule::{
         Fade, FadeStep, next_run_at, now_millis, record_run, schedule_update, take_due_schedules,
         volume_update,
@@ -22,7 +22,7 @@ use moosicbox_session::{
 use switchy_async::util::CancellationToken;
 use switchy_database::profiles::{LibraryDatabase, PROFILES};
 
-use crate::ws::server::WsServerHandle;
+use crate::{CONFIG_DB, ws::server::WsServerHandle};
 
 /// The longest the loop sleeps without looking again, so it notices
 /// changes to the clock.
@@ -31,8 +31,9 @@ const MAX_WAIT: Duration = Duration::from_secs(60);
 /// How often a fade-in raises the volume.
 const FADE_STEP: Duration = Duration::from_millis(500);
 
-/// The fade-ins under way, by profile and session.
-type Fades = BTreeMap<(String, u64), Fade>;
+/// The fade-ins under way, each with the outputs its session played on when it began, by
+/// profile and session.
+type Fades = BTreeMap<(String, u64), (Fade, Option<Vec<String>>)>;
 
 /// Wakes the loop when a session's schedules change.
 static WAKE: LazyLock<(flume::Sender<()>, flume::Receiver<()>)> = LazyLock::new(flume::unbounded);
@@ -141,7 +142,7 @@ async fn run_schedule(
     schedule: &SessionSchedule,
     fades: &mut Fades,
 ) -> Result<(), String> {
-    let session = moosicbox_session::get_session(db, schedule.session_id)
+    let mut session = moosicbox_session::get_session(db, schedule.session_id)
         .await
         .map_err(|e| {
             log::error!(
@@ -157,6 +158,14 @@ async fn run_schedule(
         session.id,
         schedule.action.as_ref().to_lowercase()
     );
+    let mut schedule = schedule.clone();
+    let mut outputs = None;
+    if schedule.fade_in_seconds.is_some() {
+        outputs = session_outputs(&session, profile).await;
+        let volume = output_volume(outputs.as_deref()).await;
+        rise_to_output_volume(&mut schedule, &mut session, volume);
+    }
+    let schedule = &schedule;
     let fade = Fade::for_start(schedule, &session, now_millis());
     if let Err(e) = handle
         .update_session(schedule_update(schedule, &session, profile))
@@ -177,7 +186,7 @@ async fn run_schedule(
     let key = (profile.to_string(), session.id);
     match fade {
         Some(fade) => {
-            fades.insert(key, fade);
+            fades.insert(key, (fade, outputs));
         }
         // A new start or stop ends a fade still under way
         None => {
@@ -188,12 +197,66 @@ async fn run_schedule(
     Ok(())
 }
 
+/// The ids of the outputs `session` plays on. Returns `None` if they can't be told.
+async fn session_outputs(session: &Session, profile: &str) -> Option<Vec<String>> {
+    let config_db = { CONFIG_DB.read().unwrap().clone() }?;
+    let update = volume_update(session, profile, 0.0);
+    moosicbox_session::update_session_audio_output_ids(&update, &config_db)
+        .await
+        .inspect_err(|e| log::error!("Failed to get session {}'s outputs: {e:?}", session.id))
+        .ok()
+}
+
+/// How loud what a session plays on is by itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OutputVolume {
+    /// It's as loud as the session.
+    Session,
+    /// It has a volume of its own that can't be read from here.
+    Unknown,
+    /// It has a volume of its own, from 0.0 to 1.0.
+    Own(f64),
+}
+
+/// Reads how loud `outputs` are. A `UPnP` renderer has a volume of its own, also when it's a
+/// player of an app that this server can't ask.
+// Only a server with `upnp` has renderers to ask
+#[cfg_attr(not(feature = "upnp"), allow(clippy::unused_async))]
+async fn output_volume(outputs: Option<&[String]>) -> OutputVolume {
+    let Some(outputs) = outputs else {
+        return OutputVolume::Unknown;
+    };
+    if !outputs.iter().any(|id| id.starts_with("upnp:")) {
+        return OutputVolume::Session;
+    }
+    #[cfg(feature = "upnp")]
+    let volume = crate::players::upnp::renderer_volume(outputs).await;
+    #[cfg(not(feature = "upnp"))]
+    let volume = None;
+    volume.map_or(OutputVolume::Unknown, OutputVolume::Own)
+}
+
+/// Has the fade-in of `schedule` rise to the volume that what `session` plays on is at, rather
+/// than to the last one the session had, which nobody may have chosen. Where that isn't
+/// known, or silent, it starts without a fade, at whatever volume that has.
+const fn rise_to_output_volume(
+    schedule: &mut SessionSchedule,
+    session: &mut Session,
+    volume: OutputVolume,
+) {
+    match volume {
+        OutputVolume::Session => {}
+        OutputVolume::Own(volume) if volume > 0.0 => session.volume = Some(volume),
+        OutputVolume::Own(_) | OutputVolume::Unknown => schedule.fade_in_seconds = None,
+    }
+}
+
 /// Raises the volume of each session fading in, and forgets the fades that
 /// are over.
 async fn step_fades(handle: &WsServerHandle, fades: &mut Fades) {
     let mut done = vec![];
 
-    for ((profile, session_id), fade) in fades.iter_mut() {
+    for ((profile, session_id), (fade, outputs)) in fades.iter_mut() {
         let session = match PROFILES.get(profile) {
             Some(db) => moosicbox_session::get_session(&db, *session_id).await,
             None => Ok(None),
@@ -210,6 +273,12 @@ async fn step_fades(handle: &WsServerHandle, fades: &mut Fades) {
                 continue;
             }
         };
+
+        if session_outputs(&session, profile).await != *outputs {
+            // Its audio zone has other players now, and the volume isn't meant for those
+            done.push((profile.clone(), *session_id));
+            continue;
+        }
 
         let volume = match fade.step(&session, now_millis()) {
             FadeStep::Volume(volume) => Some(volume),
@@ -230,5 +299,62 @@ async fn step_fades(handle: &WsServerHandle, fades: &mut Fades) {
 
     for key in done {
         fades.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moosicbox_session::models::{ScheduleAction, ScheduleTrigger};
+
+    use super::*;
+
+    #[test]
+    fn a_fade_in_on_a_renderer_never_rises_above_its_volume() {
+        let target = |volume| {
+            let mut schedule = SessionSchedule {
+                action: ScheduleAction::Start,
+                fade_in_seconds: Some(60),
+                id: 1,
+                session_id: 1,
+                trigger: ScheduleTrigger::At { at: 0 },
+                repeat: None,
+                time_zone: None,
+                stop_after_minutes: None,
+            };
+            // The volume every new session has
+            let mut session = Session {
+                volume: Some(1.0),
+                ..Session::default()
+            };
+            rise_to_output_volume(&mut schedule, &mut session, volume);
+            let fade = Fade::for_start(&schedule, &session, 0);
+            let update = schedule_update(&schedule, &session, "master");
+            // It only starts silent if it rises again
+            assert_eq!(update.volume.is_some(), fade.is_some());
+            assert_eq!(update.playing, Some(true));
+            fade.map(|fade| fade.target)
+        };
+        assert_eq!(target(OutputVolume::Own(0.3)), Some(0.3));
+        assert_eq!(target(OutputVolume::Own(0.0)), None);
+        assert_eq!(target(OutputVolume::Unknown), None);
+        assert_eq!(target(OutputVolume::Session), Some(1.0));
+    }
+
+    /// Without the `upnp` feature the players are those of the apps, which the server in an app
+    /// can't ask.
+    #[cfg(not(feature = "upnp"))]
+    #[switchy_async::test]
+    async fn a_renderers_volume_is_unknown_to_a_server_without_upnp() {
+        let volume = async |ids: &[&str]| {
+            let outputs = ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+            output_volume(Some(&outputs)).await
+        };
+        assert_eq!(volume(&["upnp:uuid:1"]).await, OutputVolume::Unknown);
+        assert_eq!(
+            volume(&["cpal:Speakers", "upnp:uuid:1"]).await,
+            OutputVolume::Unknown
+        );
+        assert_eq!(volume(&["cpal:Speakers"]).await, OutputVolume::Session);
+        assert_eq!(output_volume(None).await, OutputVolume::Unknown);
     }
 }

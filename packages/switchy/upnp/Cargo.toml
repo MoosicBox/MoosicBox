@@ -31,7 +31,15 @@ utoipa    = { workspace = true, optional = true }
 
 async-recursion = { workspace = true }
 async-trait     = { workspace = true }
+bytes           = { workspace = true }
 futures         = { workspace = true }
+http            = { workspace = true }
+http-body-util  = { workspace = true }
+hyper-util      = { workspace = true, features = [
+    "client-legacy",
+    "http1",
+    "tokio",
+] }
 itertools       = { workspace = true }
 log             = { workspace = true }
 pin-utils       = { workspace = true }
@@ -46,7 +54,7 @@ xml             = { workspace = true }
 [dev-dependencies]
 switchy_async = { workspace = true, features = ["macros", "net", "tokio"] }
 test-log      = { workspace = true }
-tokio         = { workspace = true }
+tokio         = { workspace = true, features = ["rt"] }
 
 [features]
 default = ["api", "openapi", "simulator"]

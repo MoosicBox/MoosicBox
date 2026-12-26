@@ -317,7 +317,15 @@ impl WsServer {
         let body = serde_json::from_str::<Value>(&payload)
             .map_err(|e| WebsocketMessageError::InvalidPayload(payload, e.to_string()))?;
 
+        #[cfg(feature = "upnp")]
+        let lists_sessions = lists_sessions(&body);
+
         moosicbox_ws::process_message(&self.config_db, body, context, self).await?;
+
+        #[cfg(feature = "upnp")]
+        if lists_sessions {
+            crate::players::upnp::tell_volumes().await;
+        }
 
         Ok(())
     }
@@ -536,6 +544,16 @@ impl WsServer {
 
         Ok(())
     }
+}
+
+/// Whether a client that sends `message` gets the list of sessions, as each does when it
+/// connects.
+#[cfg(feature = "upnp")]
+fn lists_sessions(message: &Value) -> bool {
+    matches!(
+        message.get("type").and_then(Value::as_str),
+        Some("GET_CONNECTION_ID" | "GET_SESSIONS")
+    )
 }
 
 /// Handle and command sender for ws server.
@@ -773,5 +791,20 @@ impl WsServerHandle {
     /// After shutdown, the server will stop accepting new commands and connections.
     pub fn shutdown(&self) {
         self.token.cancel();
+    }
+}
+
+#[cfg(all(test, feature = "upnp"))]
+mod tests {
+    use moosicbox_ws::models::{EmptyPayload, InboundPayload};
+
+    use super::*;
+
+    #[test]
+    fn a_client_that_connects_is_told_the_volumes() {
+        let lists = |message| lists_sessions(&serde_json::to_value(message).unwrap());
+        assert!(lists(InboundPayload::GetConnectionId(EmptyPayload {})));
+        assert!(lists(InboundPayload::GetSessions(EmptyPayload {})));
+        assert!(!lists(InboundPayload::Ping(EmptyPayload {})));
     }
 }
