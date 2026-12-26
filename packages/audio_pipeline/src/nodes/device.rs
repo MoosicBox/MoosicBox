@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     num::NonZeroU32,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -12,11 +12,67 @@ use moosicbox_audio_pipeline_models::{MediaPos, NodeDescriptor, PortKind, Stream
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use crate::{
-    Data, FormatConstraint, FormatInfo, Item, Negotiated, PipelineError, Result, Sink, StreamEvent,
+    Data, ErrorKind, FormatConstraint, FormatInfo, Item, Negotiated, PipelineError, Result, Sink,
+    StreamEvent,
     node::pcm_spec,
     rt::{Mark, RtConsumer, RtProducer, SinkClock, rt_ring},
     segment::sink_descriptor,
 };
+
+/// How long a device may take nothing, not even silence, until it counts as lost.
+const LOST_AFTER: Duration = Duration::from_secs(3);
+
+/// The most one wait for the device counts: more is the machine's doing (it was suspended).
+const LONGEST_WAIT: Duration = Duration::from_millis(100);
+
+/// Notices a device that stopped asking for audio (unplugged, for example).
+///
+/// A device plays silence while it is paused or has nothing to play, so one that plays
+/// nothing at all is gone, whatever its driver reports.
+struct Watch<'a> {
+    clock: &'a SinkClock,
+    played: u64,
+    idle: Duration,
+}
+
+impl<'a> Watch<'a> {
+    fn new(clock: &'a SinkClock) -> Self {
+        Self {
+            clock,
+            played: Self::played(clock),
+            idle: Duration::ZERO,
+        }
+    }
+
+    /// The frames played, silence included.
+    fn played(clock: &SinkClock) -> u64 {
+        clock.consumed_frames() + clock.silent_frames()
+    }
+
+    /// Waits `poll` for the device; fails once it is closed or lost.
+    fn wait(&mut self, poll: Duration) -> Result<()> {
+        if self.clock.is_closed() {
+            return Err(PipelineError::cancelled());
+        }
+        let start = switchy_time::instant_now();
+        switchy_thread::thread::sleep(poll);
+        let played = Self::played(self.clock);
+        if played != self.played {
+            self.played = played;
+            self.idle = Duration::ZERO;
+            return Ok(());
+        }
+        let waited = switchy_time::instant_now().saturating_duration_since(start);
+        self.idle += waited.min(LONGEST_WAIT);
+        if self.idle >= LOST_AFTER {
+            return Err(PipelineError::new(
+                ErrorKind::Device,
+                "the audio device stopped playing",
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Plays decoded audio through an [`rt_ring`].
 ///
@@ -26,6 +82,9 @@ use crate::{
 /// It takes audio at the device's rate and layout only (the pipeline converts to them),
 /// drops audio from before the latest seek, and at the end of the stream waits until the
 /// device has played everything, so the pipeline finishes when the last frame is heard.
+///
+/// A device that stops asking for audio for a few seconds fails the sink with
+/// [`ErrorKind::Device`].
 pub struct RtRingSink {
     name: &'static str,
     producer: RtProducer,
@@ -90,6 +149,7 @@ impl RtRingSink {
         let pts = block.pts();
         let mut offset = 0;
         self.last_track = block.track();
+        let mut watch = Watch::new(&self.clock);
         while offset < frames {
             if block.epoch() < self.clock.flush_epoch() || self.clock.is_held(block.track()) {
                 // A seek started, or the track was replaced in the queue: this block will
@@ -105,10 +165,7 @@ impl RtRingSink {
                 .producer
                 .push(&self.interleaved[offset * channels..], mark);
             if written == 0 {
-                if self.clock.is_closed() {
-                    return Err(PipelineError::cancelled());
-                }
-                switchy_thread::thread::sleep(self.poll);
+                watch.wait(self.poll)?;
             }
             offset += written;
         }
@@ -118,6 +175,7 @@ impl RtRingSink {
     /// Waits until the device has played everything written; `false` when the queue was
     /// changed meanwhile, so that this is not the end after all.
     fn drain(&self) -> Result<bool> {
+        let mut watch = Watch::new(&self.clock);
         loop {
             if self.clock.is_continued(self.last_track) || self.clock.is_held(self.last_track) {
                 return Ok(false);
@@ -125,10 +183,7 @@ impl RtRingSink {
             if self.producer.buffered_frames() == 0 {
                 return Ok(true);
             }
-            if self.clock.is_closed() {
-                return Err(PipelineError::cancelled());
-            }
-            switchy_thread::thread::sleep(self.poll);
+            watch.wait(self.poll)?;
         }
     }
 }
@@ -218,6 +273,7 @@ pub struct ClockedSink {
     capture: DeviceCapture,
     /// In frames.
     latency: Arc<AtomicU64>,
+    lost: Arc<AtomicBool>,
 }
 
 impl ClockedSink {
@@ -239,13 +295,25 @@ impl ClockedSink {
         let (producer, consumer) = rt_ring(frames_in(ring), channels, rate, clock.clone());
         let capture = DeviceCapture::default();
         let latency = Arc::new(AtomicU64::new(0));
+        let lost = Arc::new(AtomicBool::new(false));
         let device = switchy_thread::thread::Builder::new()
             .name("audio_pipeline: simulated device".to_string())
             .spawn({
                 let capture = capture.clone();
                 let latency = Arc::clone(&latency);
+                let lost = Arc::clone(&lost);
                 let period_frames = frames_in(period);
-                move || play(consumer, rate, period_frames, period, &capture, &latency)
+                move || {
+                    play(
+                        consumer,
+                        rate,
+                        period_frames,
+                        period,
+                        &capture,
+                        &latency,
+                        &lost,
+                    );
+                }
             })
             .expect("spawn the simulated device thread");
         Self {
@@ -255,7 +323,14 @@ impl ClockedSink {
             device: Some(device),
             capture,
             latency,
+            lost,
         }
+    }
+
+    /// Set to unplug the device: it takes nothing any more, and tells nobody.
+    #[must_use]
+    pub fn unplugged(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.lost)
     }
 
     /// A device that is `latency` behind (a Bluetooth speaker): what it takes is played, and
@@ -293,6 +368,7 @@ fn play(
     period: Duration,
     capture: &DeviceCapture,
     latency: &AtomicU64,
+    lost: &AtomicBool,
 ) {
     // Taken, but not audible yet
     let mut behind = VecDeque::new();
@@ -301,6 +377,9 @@ fn play(
     let mut played: u64 = 0;
     while !consumer.clock().is_closed() {
         switchy_thread::thread::sleep(period);
+        if lost.load(Ordering::Relaxed) {
+            continue;
+        }
         let elapsed = switchy_time::instant_now().saturating_duration_since(start);
         let due =
             u64::try_from(elapsed.as_micros() * u128::from(rate) / 1_000_000).unwrap_or(u64::MAX);

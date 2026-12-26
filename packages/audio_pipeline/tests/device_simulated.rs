@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use moosicbox_audio_pipeline::{
-    PipelineBuilder, PipelineHandle, PipelineOptions,
+    ErrorKind, PipelineBuilder, PipelineHandle, PipelineOptions,
     models::{ChannelLayout, MediaPos, PipelineEvent, SampleFormat, StreamSpec},
     nodes::{ClockedSink, DeviceCapture, MemorySource},
 };
@@ -247,6 +247,36 @@ fn a_track_starts_progresses_and_ends() {
                 last.rescale(rate(SOURCE_RATE)).frames() + 441 >= 2 * u64::from(SOURCE_RATE),
                 "seed {seed}: last progress {last:?}"
             );
+        });
+    }
+}
+
+/// A device that stops asking for audio fails playback within a few seconds, in the middle
+/// of the audio and at its end, but a paused one (which plays silence) never does.
+#[test]
+fn a_lost_device_is_reported_and_a_paused_one_is_not() {
+    for (seed, lost_after) in [(0, 200), (1, 1_000), (2, 1_950)] {
+        simulate(seed, || {
+            let device = ClockedSink::new(
+                StreamSpec::new(DEVICE_RATE, ChannelLayout::Stereo, SampleFormat::F32),
+                Duration::from_millis(100),
+                Duration::from_millis(10),
+            );
+            let unplugged = device.unplugged();
+            let handle = PipelineBuilder::new(source()).start(device).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            handle.pause();
+            thread::sleep(Duration::from_secs(20));
+            assert!(handle.failure().is_none(), "seed {seed}: failed by a pause");
+            handle.resume();
+            thread::sleep(Duration::from_millis(lost_after - 100));
+            unplugged.store(true, std::sync::atomic::Ordering::Relaxed);
+            let start = switchy_time::instant_now();
+            let error = handle.blocking().finished().unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Device, "seed {seed}: {error}");
+            let took = switchy_time::instant_now() - start;
+            assert!(took < Duration::from_secs(5), "seed {seed}: {took:?}");
+            handle.blocking().stop();
         });
     }
 }
