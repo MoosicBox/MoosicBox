@@ -10,8 +10,7 @@ use futures_util::{
     StreamExt as _,
     future::{Either, select},
 };
-use switchy_async::sync::mpsc;
-use tokio::{pin, time::interval};
+use switchy_async::{pin, sync::mpsc, time::interval};
 
 use crate::ws::{ConnId, server::WsServerHandle};
 
