@@ -1,5 +1,7 @@
+import { isFinalStatus } from './backoff';
 import { v } from './core';
 import {
+    EventStreamContentType,
     FetchEventSourceInit,
     fetchEventSource,
 } from './vendored/fetch-event-source';
@@ -16,6 +18,8 @@ export interface EventSourceStreamOptions {
     includeSessionIdQuery?: boolean;
     headers?: Record<string, string>;
     openWhenHidden?: boolean;
+    /** Keeps trying after an answer that refuses the stream, such as a 401 */
+    retryRefused?: boolean;
     onopen?: FetchEventSourceInit['onopen'];
     onmessage: NonNullable<FetchEventSourceInit['onmessage']>;
     onerror?: FetchEventSourceInit['onerror'];
@@ -98,6 +102,42 @@ export function createEventSourcePath(
     return `${url.pathname}${url.search}`;
 }
 
+/** The answer says that the stream won't open, however often it's tried */
+class StreamRefusedError extends Error {}
+
+function assertEventStream(response: Response) {
+    const { status } = response;
+    // A 204 is how a server tells an event source to stop reconnecting
+    if (status === 204) throw new StreamRefusedError(`HTTP ${status}`);
+    if (!response.ok) throw new Error(`HTTP ${status}`);
+
+    const contentType = response.headers.get('content-type');
+    if (!contentType?.includes(EventStreamContentType)) {
+        throw new Error(`Expected an event stream, got ${contentType}`);
+    }
+}
+
+async function logOpenFailure(response: Response) {
+    if (response.status >= 400) {
+        const status = response.status.toString();
+        console.error('Failed to open SSE', { status });
+    }
+}
+
+function logStreamError(error: unknown) {
+    if (error && typeof error === 'object' && 'message' in error) {
+        console.error('SSE error', error.message);
+    } else {
+        console.error('SSE error', error);
+    }
+}
+
+/**
+ * Follows the event stream at `path` until it's stopped. A connection that
+ * fails or ends is opened again, with pauses that grow while it keeps failing.
+ * Only an answer that refuses the stream ends it: a 204, or without
+ * `retryRefused` a status such as 403 or 404.
+ */
 export function startEventSourceStream(
     path: string,
     options: EventSourceStreamOptions,
@@ -145,28 +185,26 @@ export function startEventSourceStream(
             headers: options.headers,
             signal: controller.signal,
             openWhenHidden: options.openWhenHidden,
-            onopen:
-                options.onopen ??
-                (async (response: Response) => {
-                    if (response.status >= 400) {
-                        const status = response.status.toString();
-                        console.error('Failed to open SSE', { status });
-                    }
-                }),
+            onopen: async (response) => {
+                try {
+                    await (options.onopen ?? logOpenFailure)(response);
+                    assertEventStream(response);
+                } catch (error) {
+                    if (!options.retryRefused && isFinalStatus(response.status))
+                        throw new StreamRefusedError(String(error));
+                    throw error;
+                }
+            },
             onmessage: options.onmessage,
-            onerror:
-                options.onerror ??
-                ((error) => {
-                    if (error) {
-                        if (typeof error === 'object' && 'message' in error) {
-                            console.error('SSE error', error.message);
-                        } else {
-                            console.error('SSE error', error);
-                        }
-                    } else {
-                        console.error('SSE error', error);
-                    }
-                }),
+            onclose: () => {
+                // Such as a server that restarts: throwing opens it again
+                throw new Error('The server ended the stream');
+            },
+            onerror: (error) => {
+                const pause = (options.onerror ?? logStreamError)(error);
+                if (error instanceof StreamRefusedError) throw error;
+                return pause;
+            },
         },
     ).catch((error: unknown) => {
         if (!controller.signal.aborted) {

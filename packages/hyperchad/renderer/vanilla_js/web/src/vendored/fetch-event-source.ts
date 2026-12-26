@@ -1,3 +1,5 @@
+import { Backoff } from '../backoff';
+
 /**
  * Represents a message sent in an event stream
  * https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events#Event_stream_format
@@ -200,6 +202,8 @@ export const EventStreamContentType = 'text/event-stream';
 
 const LastEventId = 'last-event-id';
 
+const SteadyConnectionMs = 5_000;
+
 export interface FetchEventSourceInit extends RequestInit {
     /**
      * The request headers. FetchEventSource only supports the Record<string,string> format.
@@ -233,7 +237,9 @@ export interface FetchEventSourceInit extends RequestInit {
      * operation. Otherwise, you can return an interval (in milliseconds) after
      * which the request will automatically retry (with the last-event-id).
      * If this callback is not specified, or it returns undefined, fetchEventSource
-     * will treat every error as retriable and will try again after 1 second.
+     * will treat every error as retriable and will try again after a pause that
+     * grows with the failures in a row, or at once when the browser is back
+     * online or the page visible again.
      */
     onerror?: (err: unknown) => number | null | undefined | void;
 
@@ -256,7 +262,7 @@ export interface FetchEventSourceInit extends RequestInit {
     /** The maximum retry interval in milliseconds. Defaults to 30_000 */
     retryMaxWaitMs?: number;
 
-    /** The maximum number of retries before giving up. Defaults to 10 */
+    /** The number of failures in a row to give up after. Defaults to never */
     retryMaxCount?: number;
 }
 
@@ -271,15 +277,21 @@ export function fetchEventSource(
         onerror,
         openWhenHidden,
         fetch: inputFetch,
-        retryInterval = 1_000,
-        retryScaler = 2,
-        retryMaxWaitMs = 30_000,
-        retryMaxCount = 10,
+        retryInterval,
+        retryScaler,
+        retryMaxWaitMs,
+        retryMaxCount = Number.POSITIVE_INFINITY,
         ...rest
     }: FetchEventSourceInit,
 ) {
     return new Promise<void>((resolve, reject) => {
-        let retries = 0;
+        // counts the failures in a row: a connection that brings a message or
+        // lasts a while starts over
+        const backoff = new Backoff({
+            first: retryInterval,
+            longest: retryMaxWaitMs,
+            scale: retryScaler,
+        });
 
         // make a copy of the input headers since we may modify it below:
         const headers = { ...inputHeaders };
@@ -289,6 +301,7 @@ export function fetchEventSource(
 
         let curRequestController: AbortController;
         function onVisibilityChange() {
+            backoff.cancel(); // a waiting retry would open a second connection
             curRequestController.abort(); // close existing request on every visibility change
             if (!document.hidden) {
                 create(); // page is now visible again, recreate request.
@@ -299,13 +312,12 @@ export function fetchEventSource(
             document.addEventListener('visibilitychange', onVisibilityChange);
         }
 
-        let retryTimer = 0;
         function dispose() {
             document.removeEventListener(
                 'visibilitychange',
                 onVisibilityChange,
             );
-            window.clearTimeout(retryTimer);
+            backoff.cancel();
             curRequestController.abort();
         }
 
@@ -319,15 +331,22 @@ export function fetchEventSource(
         const onopen = inputOnOpen ?? function defaultOnOpen() {};
 
         async function create() {
-            curRequestController = new AbortController();
+            const requestController = new AbortController();
+            curRequestController = requestController;
+            let steadyTimer = 0;
             try {
                 const response = await fetch(input, {
                     ...rest,
                     headers,
-                    signal: curRequestController.signal,
+                    signal: requestController.signal,
                 });
 
                 await onopen(response);
+                // opening alone is no success: a server may close at once each time
+                steadyTimer = window.setTimeout(
+                    () => backoff.reset(),
+                    SteadyConnectionMs,
+                );
 
                 await getBytes(
                     response.body!,
@@ -343,9 +362,12 @@ export function fetchEventSource(
                                 }
                             },
                             (retry) => {
-                                retryInterval = retry;
+                                backoff.setFirst(retry);
                             },
-                            onmessage,
+                            (message) => {
+                                backoff.reset();
+                                onmessage?.(message);
+                            },
                         ),
                     ),
                 );
@@ -354,18 +376,15 @@ export function fetchEventSource(
                 dispose();
                 resolve();
             } catch (err) {
-                if (!curRequestController.signal.aborted) {
+                if (!requestController.signal.aborted) {
                     // if we haven't aborted the request ourselves:
                     try {
                         // check if we need to retry:
-                        const interval: number =
-                            onerror?.(err) ?? retryInterval;
-                        window.clearTimeout(retryTimer);
-                        retryTimer = window.setTimeout(create, interval);
-                        retryInterval *= retryScaler; // exponential backoff
-                        retryInterval = Math.min(retryInterval, retryMaxWaitMs);
-                        retries++;
-                        if (retries >= retryMaxCount) {
+                        const interval = backoff.wait(
+                            create,
+                            onerror?.(err) ?? undefined,
+                        );
+                        if (backoff.failures >= retryMaxCount) {
                             // we should not retry anymore:
                             dispose();
                             // Max retries hit, check your server or network connection
@@ -381,6 +400,8 @@ export function fetchEventSource(
                         reject(innerErr);
                     }
                 }
+            } finally {
+                window.clearTimeout(steadyTimer);
             }
         }
 

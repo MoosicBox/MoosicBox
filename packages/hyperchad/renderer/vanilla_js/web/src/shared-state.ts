@@ -1,3 +1,4 @@
+import { Backoff, isFinalStatus } from './backoff';
 import { on } from './core';
 import { csrfToken, withCsrfHeader } from './csrf';
 import {
@@ -265,11 +266,14 @@ function sharedStateTransportPath(): string {
     return `${url.pathname}${url.search}`;
 }
 
+/** A post that `failed` may succeed when sent again, one `rejected` won't */
+type PostResult = 'sent' | 'failed' | 'rejected';
+
 async function postSharedStateTransport(
     outbound: SharedStateTransportOutbound,
-): Promise<boolean> {
+): Promise<PostResult> {
     if (!sharedStateSessionId) {
-        return false;
+        return 'rejected';
     }
 
     try {
@@ -297,7 +301,7 @@ async function postSharedStateTransport(
                     requestId: response.headers.get('x-request-id') ?? '',
                     diagnostic,
                 });
-                return false;
+                return 'rejected';
             }
             console.error('Shared-state transport post failed', {
                 status: response.status,
@@ -306,17 +310,17 @@ async function postSharedStateTransport(
                 diagnostic,
                 responseText,
             });
-            return false;
+            return isFinalStatus(response.status) ? 'rejected' : 'failed';
         }
 
-        return true;
+        return 'sent';
     } catch (error) {
         console.error('Shared-state transport post errored', error);
-        return false;
+        return 'failed';
     }
 }
 
-async function subscribeChannel(channelId: string): Promise<boolean> {
+async function subscribeChannel(channelId: string): Promise<PostResult> {
     return postSharedStateTransport({
         Subscribe: {
             channel_id: channelId,
@@ -326,7 +330,7 @@ async function subscribeChannel(channelId: string): Promise<boolean> {
     });
 }
 
-async function unsubscribeChannel(channelId: string): Promise<boolean> {
+async function unsubscribeChannel(channelId: string): Promise<PostResult> {
     return postSharedStateTransport({
         Unsubscribe: {
             channel_id: channelId,
@@ -400,6 +404,10 @@ async function handleSharedStateCommandClick(event: Event): Promise<void> {
 
 let reconciliation: Promise<void> | null = null;
 let reconciliationRequested = false;
+// Without its subscription a channel gets no updates, however well the stream
+// is connected, so subscribing is tried again. It's safe to repeat, unlike a
+// command, which is sent once.
+const reconciliationBackoff = new Backoff();
 
 function reconcileChannelSubscriptions(): Promise<void> {
     reconciliationRequested = true;
@@ -421,13 +429,19 @@ function reconcileChannelSubscriptions(): Promise<void> {
 }
 
 async function reconcileChannelSubscriptionsOnce(): Promise<void> {
+    reconciliationBackoff.cancel();
     if (!sharedStateConnected) {
+        // Connecting again subscribes again
         return;
     }
 
+    let failed = false;
+
     for (const channelId of [...desiredChannels]) {
         if (!subscribedChannels.has(channelId)) {
-            if (await subscribeChannel(channelId)) {
+            const result = await subscribeChannel(channelId);
+            failed ||= result === 'failed';
+            if (result === 'sent') {
                 subscribedChannels.add(channelId);
                 dispatchSharedStateEvent(
                     'shared-state-subscribed',
@@ -439,10 +453,18 @@ async function reconcileChannelSubscriptionsOnce(): Promise<void> {
 
     for (const channelId of [...subscribedChannels]) {
         if (!desiredChannels.has(channelId)) {
-            if (await unsubscribeChannel(channelId)) {
+            const result = await unsubscribeChannel(channelId);
+            failed ||= result === 'failed';
+            if (result === 'sent') {
                 subscribedChannels.delete(channelId);
             }
         }
+    }
+
+    if (failed) {
+        reconciliationBackoff.wait(() => void reconcileChannelSubscriptions());
+    } else {
+        reconciliationBackoff.reset();
     }
 }
 
@@ -553,6 +575,9 @@ function connectSharedStateTransportStream(): void {
             streamIdStorage: sessionStorage,
             streamIdCookieName: SHARED_STATE_SESSION_COOKIE_NAME,
             openWhenHidden: true,
+            // A sign-in check or a proxy may refuse it for a moment, and the
+            // page says nowhere that its shared state stands still
+            retryRefused: true,
         },
     );
 }
