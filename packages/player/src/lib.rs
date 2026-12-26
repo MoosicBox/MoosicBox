@@ -648,6 +648,9 @@ pub struct PlaybackHandler {
     /// How playback repeats when a track or the whole queue finishes,
     /// shared with the running play loop
     pub repeat: Arc<std::sync::RwLock<RepeatMode>>,
+    /// The ID of the playback that went on to its current item by itself, and the item it
+    /// went on from: who edits the queue may not know yet
+    went_on_from: Arc<std::sync::Mutex<Option<(u64, MediaRef)>>>,
 }
 
 #[cfg_attr(feature = "profiling", profiling::all_functions)]
@@ -670,6 +673,7 @@ impl PlaybackHandler {
             output,
             player: Arc::new(player),
             repeat: Arc::default(),
+            went_on_from: Arc::default(),
         }
     }
 
@@ -1108,6 +1112,9 @@ impl PlaybackHandler {
             .filter(|playback| playback.id == played.id && !played.abort.is_cancelled())?;
         let old = playback.clone();
         if let Some(next) = next_position(playback, repeat) {
+            *self.went_on_from.lock().unwrap() = playback
+                .current_item()
+                .map(|item| (playback.id, item.media_ref()));
             playback.position = next;
             playback.progress = 0.0;
             self.player.after_advance(playback);
@@ -1119,6 +1126,20 @@ impl PlaybackHandler {
         drop(binding);
         trigger_playback_event(&playback, &old);
         Some(playback)
+    }
+
+    /// Whether an edit of the queue to `items` was made when the item before the current one
+    /// was still playing, as far as its author knew: they have it at `position`.
+    fn is_behind(&self, position: u16, items: &[MediaItem], playback: &Playback) -> bool {
+        playback.playing
+            && !same_active_track(Some(position), Some(items), playback)
+            && self
+                .went_on_from
+                .lock()
+                .unwrap()
+                .as_ref()
+                .zip(items.get(usize::from(position)))
+                .is_some_and(|((id, from), item)| *id == playback.id && *from == item.media_ref())
     }
 
     /// Marks the playback as not playing, unless the play loop that plays `played` was
@@ -1446,6 +1467,21 @@ impl PlaybackHandler {
                 .with_media_quality(media_quality.unwrap_or_default())
             });
 
+            // An edit of the queue (going to an entry says to play it, or from where) by
+            // someone who has the item before the current one as playing still: that was
+            // played, so what follows it in the new queue is played now
+            let edited_at = position.filter(|position| {
+                seek.is_none()
+                    && !play.unwrap_or(false)
+                    && items
+                        .as_ref()
+                        .is_some_and(|items| self.is_behind(*position, items, &original))
+            });
+            let following = edited_at.map(|position| {
+                let len = items.as_ref().map_or(0, Vec::len);
+                position_after(position, len, self.repeat())
+            });
+            let position = following.flatten().or(position);
             let playing = playing.unwrap_or(original.playing);
             let same_track = same_active_track(position, items.as_deref(), &original);
             let wants_to_play = play.unwrap_or(false) || playing;
@@ -1457,7 +1493,7 @@ impl PlaybackHandler {
                     .unwrap_or(&original.items)
                     .get(usize::from(position.unwrap_or(original.position)))
                     .is_none();
-            let should_stop = stop.unwrap_or(false) || emptied;
+            let should_stop = stop.unwrap_or(false) || emptied || following == Some(None);
             let is_playing = (playing || should_start) && !should_stop;
             let should_resume = same_track && !original.playing && playing && seek.is_none();
             let should_pause = same_track && original.playing && !playing;
@@ -1512,7 +1548,17 @@ impl PlaybackHandler {
 
             log::debug!("update_playback: updating active playback to {playback:?}");
             binding.replace(playback.clone());
+            if should_start {
+                self.went_on_from.lock().unwrap().take();
+            }
             drop(binding);
+            if let Some(position) = edited_at {
+                // Its author learns where playback is
+                let mut edited = playback.clone();
+                edited.position = position;
+                edited.playing = original.playing;
+                trigger_playback_event(&playback, &edited);
+            }
             (
                 original,
                 playback,

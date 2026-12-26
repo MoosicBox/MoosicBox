@@ -47,7 +47,8 @@ Changing the queue, its order, or how it repeats changes what follows the curren
 without a break in it. Nothing buffered of a track that is no longer next is heard: the
 device stops at the end of the current track until the new next one is there, which is in
 time unless the change comes in the track's last moments. (A next track that has started
-already, but was not reported yet, is cut.) Repeating a track or the queue is gapless too.
+already, but was not reported yet, is cut, and so is one started already when the edit comes
+from a client that still has the track before it as playing.) Repeating a track or the queue is gapless too.
 The end of the queue closes the session and frees its devices.
 
 A zone plays to all its outputs at once

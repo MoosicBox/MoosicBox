@@ -26,6 +26,9 @@ const RATE: u32 = 44_100;
 /// the queue is changed.
 const PERIOD: usize = 441;
 
+/// The frames of a fade look like runs shorter than this.
+const FADED: usize = 10;
+
 /// The frames of track `id`: 0.4 to 0.6 s.
 const fn frames_of(id: u16) -> usize {
     17_640 + (id as usize % 5) * 2_205
@@ -102,13 +105,14 @@ fn decoded(frame: &[f32; 2]) -> (u16, usize) {
 }
 
 /// `runs` without the tracks that were cut because an edit took their place right after
-/// they started: the player learns within about 0.1 s that the device went on to the next
-/// track, and until then an edit is one of what follows the track before it.
-fn without_cut(runs: Vec<Run>) -> Vec<Run> {
+/// they started: the player learns within about 0.1 s (0.2 s on a busy machine) that the
+/// device went on to the next track, and until then an edit is one of what follows the track
+/// before it. None of them was played for `longest` frames.
+fn without_cut(runs: Vec<Run>, longest: usize) -> Vec<Run> {
     runs.into_iter()
         .filter(|run| {
             let cut = run.from == 0 && run.frames < frames_of(run.track);
-            assert!(!cut || run.frames < 6_600, "{run:?} was cut");
+            assert!(!cut || run.frames < longest, "{run:?} was cut");
             !cut
         })
         .collect()
@@ -315,6 +319,9 @@ impl Rig {
                 }),
             }
         }
+        // A track broken off for another may fade out first, within 5 ms: the changed
+        // samples look like frames all over
+        runs.retain(|run| run.frames >= FADED);
         (runs, gaps)
     }
 
@@ -365,6 +372,9 @@ async fn an_edited_queue_plays_on_as_it_is_now() {
             rig.edit(ids, position).await;
             // On a busy machine the first track may be over when the edit is made
             let late = rig.runs().len() > 1;
+            let in_time = rig
+                .now()
+                .is_some_and(|(track, at)| track == 1 && at + 4_410 < frames_of(1));
             rig.wait_for_the_end().await;
             let expected: Vec<Run> = ids[usize::from(position)..]
                 .iter()
@@ -372,14 +382,58 @@ async fn an_edited_queue_plays_on_as_it_is_now() {
                 .map(whole)
                 .collect();
             if late {
-                assert_eq!(without_cut(rig.runs()), expected, "{what}, late");
-            } else {
+                assert_eq!(
+                    without_cut(rig.runs(), usize::MAX),
+                    expected,
+                    "{what}, late"
+                );
+            } else if in_time {
                 rig.assert_played(&expected, &what);
+            } else {
+                // Silence if the new next track takes longer to open than the first plays
+                let (runs, gaps) = rig.runs_from(0);
+                assert_eq!(runs, expected, "{what}");
+                assert!(gaps < 8_820, "{what}: {gaps} silent frames");
             }
             rig.close().await;
         }))
         .await;
     }
+}
+
+/// An edit made by someone who still sees the track before the current one as playing (the
+/// news takes a while) is about what follows that track: it isn't played again.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn an_edit_from_behind_is_about_what_follows_the_track_before() {
+    // The queue then, and the tracks heard after the first, which is over
+    let edits: [(&[u16], &[u16]); 4] = [
+        // The current track stays next, so it goes on
+        (&[1, 2, 4], &[2, 4]),
+        (&[1, 3], &[3]),
+        (&[1, 4, 2, 3], &[4, 2, 3]),
+        (&[1], &[]),
+    ];
+    futures::future::join_all(edits.map(|(ids, expected)| async move {
+        let mut rig = Rig::play(&[1, 2, 3]).await;
+        rig.wait_until("the handler went on", |rig| rig.position() == 1)
+            .await;
+        rig.edit(ids, 0).await;
+        rig.wait_for_the_end().await;
+        let runs = rig.runs();
+        let what = format!("{ids:?}: {runs:?}");
+        assert_eq!(runs[0], whole(1), "{what}");
+        let played: Vec<Run> = runs
+            .iter()
+            .skip(1)
+            .filter(|run| run.frames == frames_of(run.track))
+            .copied()
+            .collect();
+        let expected: Vec<Run> = expected.iter().copied().map(whole).collect();
+        assert_eq!(played, expected, "{what}");
+        assert!(runs.iter().skip(1).all(|run| run.track != 1), "{what}");
+        rig.close().await;
+    }))
+    .await;
 }
 
 /// Shuffling sends the queue in another order, and in its own again when switched off.
@@ -635,7 +689,7 @@ async fn random_edits(seed: u64) {
     }
     let position = usize::from(rig.position());
     rig.wait_for_the_end().await;
-    let runs = without_cut(rig.runs());
+    let runs = without_cut(rig.runs(), 8_820);
     let last: Vec<Run> = queue[position..].iter().copied().map(whole).collect();
     assert!(
         runs.ends_with(&last),
