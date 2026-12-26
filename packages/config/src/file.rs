@@ -42,6 +42,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -215,6 +216,25 @@ pub struct PlaybackConfig {
     pub gapless: Option<bool>,
     /// Duration of crossfade between tracks in seconds
     pub crossfade_duration: Option<f32>,
+}
+
+/// The longest crossfade: the overlap is held in memory.
+const MAX_CROSSFADE: Duration = Duration::from_secs(30);
+
+impl PlaybackConfig {
+    /// How long consecutive tracks overlap, if [`Self::crossfade_duration`] is set (zero
+    /// plays them gaplessly). A duration that isn't from 0 to 30 seconds is ignored.
+    #[must_use]
+    pub fn crossfade(&self) -> Option<Duration> {
+        let seconds = self.crossfade_duration?;
+        let duration = Duration::try_from_secs_f32(seconds)
+            .ok()
+            .filter(|duration| *duration <= MAX_CROSSFADE);
+        if duration.is_none() {
+            log::warn!("Ignoring crossfadeDuration {seconds}: it isn't from 0 to 30 seconds");
+        }
+        duration
+    }
 }
 
 /// Audio quality and format preferences.
@@ -600,6 +620,24 @@ mod tests {
         assert_eq!(config.library_paths.as_ref().unwrap().len(), 2);
         assert_eq!(config.playback.as_ref().unwrap().gapless, Some(true));
         assert_eq!(config.audio_quality.as_ref().unwrap().bit_depth, Some(24));
+    }
+
+    #[test_log::test]
+    fn a_crossfade_is_a_duration_from_0_to_30_seconds() {
+        let crossfade = |crossfade_duration| {
+            PlaybackConfig {
+                gapless: None,
+                crossfade_duration,
+            }
+            .crossfade()
+        };
+        assert_eq!(crossfade(None), None);
+        assert_eq!(crossfade(Some(0.0)), Some(Duration::ZERO));
+        assert_eq!(crossfade(Some(2.5)), Some(Duration::from_millis(2_500)));
+        assert_eq!(crossfade(Some(30.0)), Some(Duration::from_secs(30)));
+        for wrong in [-1.0, 30.5, f32::NAN, f32::INFINITY] {
+            assert_eq!(crossfade(Some(wrong)), None);
+        }
     }
 
     // Tests for get_config_file_path()

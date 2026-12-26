@@ -237,6 +237,8 @@ fn load_configurations() -> Result<(), Box<dyn std::error::Error>> {
     // Playback preferences
     playback: {
         gapless: true,
+        // Seconds (0 to 30) consecutive tracks overlap, except those of one album.
+        // Read when a player opens its audio output
         crossfadeDuration: 2.5,
     },
 
