@@ -121,6 +121,10 @@ second, then after pauses that double up to 30 seconds, for as long as its
 element is in the page with that route. It's tried at once when the browser is
 back online or the page visible again. An answer resets the pause.
 
+Each render that repeats such an element loads its route anew and aborts the
+request under way, so an element that is rendered again faster than its route
+can answer never gets an answer.
+
 | Answer                                                 | What happens             |
 | ------------------------------------------------------ | ------------------------ |
 | Network error, `5xx`, 408, 425, 429                    | Tried again, not swapped |

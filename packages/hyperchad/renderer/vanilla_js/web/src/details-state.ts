@@ -136,8 +136,10 @@ export function trackDetails(root: Element, anotherPage: boolean) {
             siblingsBefore.get(element.parentNode)?.get(summary);
         if (same) return same;
 
-        const isElsewhere = () => siblings.get(summaryOf(element));
-        return added || isElsewhere() ? undefined : element;
+        // Finding `node` itself doesn't put the element somewhere else: it had
+        // siblings with the same summary, and is now rendered without them
+        const other = siblings.get(summaryOf(element));
+        return added || (other && other !== node) ? undefined : element;
     };
 
     return (

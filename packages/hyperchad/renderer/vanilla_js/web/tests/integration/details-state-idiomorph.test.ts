@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
+import { triggerHandlers } from '../../src/core';
 import '../../src/idiomorph';
 import { test as testWithWorker } from '../helpers/test-extend';
 import {
@@ -59,6 +60,23 @@ describe('the open state of <details> that a morph reuses', () => {
 
         render(anonymous('B'));
         expect(states()).toEqual([['B', false]]);
+    });
+
+    test('stays when an element refreshes itself beside one with the same summary', () => {
+        start(anonymous('Log') + anonymous('Log'));
+        const [one, other] = document.querySelectorAll('details');
+        toggle(one);
+
+        for (const target of [one, other]) {
+            triggerHandlers('swapHtml', {
+                target,
+                html: anonymous('Log', 'new'),
+                strategy: 'this',
+            });
+            expect(target.textContent).toContain('new');
+            expect(one.open).toBe(true);
+            expect(other.open).toBe(false);
+        }
     });
 
     test('stays with an element that moves', () => {
