@@ -572,6 +572,11 @@ conformance! {
         assert_kind(third.try_lock_shared(), std::io::ErrorKind::WouldBlock);
         drop(second);
         third.try_lock().unwrap();
+        drop(third);
+        // Free, so the waiting form takes it at once.
+        let fourth = fs::File::open(&path).unwrap();
+        fourth.lock().unwrap();
+        assert_kind(fs::File::open(&path).unwrap().try_lock(), std::io::ErrorKind::WouldBlock);
     }
 
     fn anonymous_temp_files(root) {

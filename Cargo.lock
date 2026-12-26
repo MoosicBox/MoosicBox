@@ -20811,6 +20811,7 @@ dependencies = [
  "switchy_async",
  "switchy_random",
  "switchy_simulation",
+ "switchy_thread",
  "switchy_time",
  "test-log",
  "tokio",

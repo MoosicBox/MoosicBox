@@ -2135,6 +2135,7 @@ mod tests {
             create_new: false,
             nofollow: false,
             directory: false,
+            nonblocking: false,
             mode: 0o666,
         }
     }

@@ -336,6 +336,9 @@ pub(crate) struct OpenSpec {
     pub(crate) create_new: bool,
     pub(crate) nofollow: bool,
     pub(crate) directory: bool,
+    /// Only native backends have anything to wait for.
+    #[cfg_attr(not(all(unix, feature = "std")), allow(dead_code))]
+    pub(crate) nonblocking: bool,
     pub(crate) mode: u32,
 }
 
@@ -445,6 +448,7 @@ mod tests {
             create_new: false,
             nofollow: false,
             directory: false,
+            nonblocking: false,
             mode: 0o666,
         };
         assert!(!base.is_valid());

@@ -76,6 +76,20 @@ pub mod sync {
             self.0.set_permissions(permissions.to_std(current))
         }
 
+        /// Take an exclusive OS advisory lock (`flock`), waiting while another handle holds a
+        /// conflicting one. A signal does not end the wait.
+        ///
+        /// # Errors
+        /// * Native lock failures.
+        pub fn lock(&self) -> std::io::Result<()> {
+            loop {
+                match self.0.lock() {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    result => return result,
+                }
+            }
+        }
+
         /// Try to take an exclusive OS advisory lock (`flock`) without waiting.
         ///
         /// # Errors
@@ -593,7 +607,7 @@ pub mod sync {
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
                 options.mode(value.mode);
-                let flags = unix::extra_flags(value.nofollow, value.directory);
+                let flags = unix::extra_flags(&value.spec());
                 if flags != 0 {
                     options.custom_flags(flags);
                 }
@@ -632,13 +646,16 @@ pub mod sync {
 
         /// Extra `open(2)` flags for `std::fs::OpenOptionsExt::custom_flags`.
         #[allow(clippy::cast_possible_wrap)] // flag bits fit in a C int on every Unix
-        pub(super) fn extra_flags(nofollow: bool, directory: bool) -> i32 {
+        pub(super) fn extra_flags(spec: &OpenSpec) -> i32 {
             let mut flags = OFlags::empty();
-            if nofollow {
+            if spec.nofollow {
                 flags |= OFlags::NOFOLLOW;
             }
-            if directory {
+            if spec.directory {
                 flags |= OFlags::DIRECTORY;
+            }
+            if spec.nonblocking {
+                flags |= OFlags::NONBLOCK;
             }
             flags.bits() as i32
         }
@@ -666,6 +683,9 @@ pub mod sync {
             }
             if spec.directory {
                 flags |= OFlags::DIRECTORY;
+            }
+            if spec.nonblocking {
+                flags |= OFlags::NONBLOCK;
             }
             Ok(flags | OFlags::CLOEXEC)
         }

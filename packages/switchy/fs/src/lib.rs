@@ -145,6 +145,7 @@ macro_rules! impl_open_options {
             pub(crate) create_new: bool,
             pub(crate) nofollow: bool,
             pub(crate) directory: bool,
+            pub(crate) nonblocking: bool,
             pub(crate) mode: u32,
         }
 
@@ -169,6 +170,7 @@ macro_rules! impl_open_options {
                     create_new: false,
                     nofollow: false,
                     directory: false,
+                    nonblocking: false,
                     mode: 0o666,
                 }
             }
@@ -238,6 +240,18 @@ macro_rules! impl_open_options {
                 self
             }
 
+            /// Never wait while opening (`O_NONBLOCK`): a FIFO planted where a regular file
+            /// is expected cannot hang the caller, who then checks the kind of what it got.
+            /// It makes no difference to regular files.
+            ///
+            /// Windows has nothing to wait for and ignores it, as does the simulator, whose
+            /// filesystem holds no FIFOs.
+            #[must_use]
+            pub const fn nonblocking(mut self, nonblocking: bool) -> Self {
+                self.nonblocking = nonblocking;
+                self
+            }
+
             /// Permission bits for a newly created file (default `0o666`), reduced by the
             /// process umask. Ignored when opening an existing file and on Windows.
             #[must_use]
@@ -258,6 +272,7 @@ macro_rules! impl_open_options {
                     create_new: self.create_new,
                     nofollow: self.nofollow,
                     directory: self.directory,
+                    nonblocking: self.nonblocking,
                     mode: self.mode,
                 }
             }
@@ -402,6 +417,7 @@ macro_rules! impl_async_fs {
                         create_new: self.create_new,
                         nofollow: self.nofollow,
                         directory: self.directory,
+                        nonblocking: self.nonblocking,
                         mode: self.mode,
                     }
                 }

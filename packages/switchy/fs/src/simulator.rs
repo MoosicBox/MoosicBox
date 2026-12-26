@@ -910,6 +910,9 @@ pub mod sync {
 
     pub use super::{DirEntryInfo, FileId, Metadata, Permissions};
 
+    /// Simulated time between two attempts at a file lock another handle holds.
+    const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(1);
+
     /// File handle for synchronous operations in the simulated filesystem
     ///
     /// Provides read, write, and seek operations on an inode of the simulated filesystem.
@@ -1056,11 +1059,26 @@ pub mod sync {
             self.handle.set_mode(permissions.mode())
         }
 
+        /// Take an exclusive flock-style advisory lock, waiting in simulated time while
+        /// another handle holds a conflicting one (its holder's crash releases it).
+        ///
+        /// # Errors
+        /// * `ESTALE`; `Unsupported` in explicit real-filesystem mode.
+        pub fn lock(&self) -> std::io::Result<()> {
+            loop {
+                match self.try_lock() {
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        switchy_thread::thread::sleep(LOCK_POLL);
+                    }
+                    result => return result,
+                }
+            }
+        }
+
         /// Try to take an exclusive flock-style advisory lock without waiting.
         ///
         /// Locks belong to this handle (not the process): another handle on the same
-        /// inode conflicts even within one thread. A held shared lock is converted. The
-        /// simulator offers no blocking variant; poll and yield instead.
+        /// inode conflicts even within one thread. A held shared lock is converted.
         ///
         /// # Errors
         /// * `WouldBlock` when another handle holds a conflicting lock.

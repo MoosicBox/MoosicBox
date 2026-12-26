@@ -562,7 +562,7 @@ pub mod unsync {
             #[cfg(unix)]
             {
                 options.mode(value.mode);
-                let flags = native_flags(value.nofollow, value.directory);
+                let flags = native_flags(&value);
                 if flags != 0 {
                     options.custom_flags(flags);
                 }
@@ -572,16 +572,19 @@ pub mod unsync {
         }
     }
 
-    /// Extra `open(2)` flags for `nofollow`/`directory`.
+    /// Extra `open(2)` flags for `nofollow`/`directory`/`nonblocking`.
     #[cfg(unix)]
     #[allow(clippy::cast_possible_wrap)] // flag bits fit in a C int on every Unix
-    fn native_flags(nofollow: bool, directory: bool) -> i32 {
+    fn native_flags(options: &OpenOptions) -> i32 {
         let mut flags = rustix::fs::OFlags::empty();
-        if nofollow {
+        if options.nofollow {
             flags |= rustix::fs::OFlags::NOFOLLOW;
         }
-        if directory {
+        if options.directory {
             flags |= rustix::fs::OFlags::DIRECTORY;
+        }
+        if options.nonblocking {
+            flags |= rustix::fs::OFlags::NONBLOCK;
         }
         flags.bits() as i32
     }
@@ -602,7 +605,7 @@ pub mod unsync {
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
                 options.mode(value.mode);
-                let flags = native_flags(value.nofollow, value.directory);
+                let flags = native_flags(&value);
                 if flags != 0 {
                     options.custom_flags(flags);
                 }

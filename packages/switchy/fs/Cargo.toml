@@ -23,6 +23,7 @@ switchy_async = { workspace = true, optional = true, features = [
     "sync",
 ] }
 switchy_simulation = { workspace = true, optional = true }
+switchy_thread = { workspace = true, optional = true }
 switchy_time = { workspace = true, optional = true }
 
 scoped-tls = { workspace = true, optional = true }
@@ -49,6 +50,7 @@ windows-sys = { workspace = true, optional = true, features = [
 pretty_assertions  = { workspace = true }
 switchy_async      = { workspace = true, features = ["macros"] }
 switchy_simulation = { workspace = true }
+switchy_thread     = { workspace = true, features = ["simulator"] }
 switchy_time       = { workspace = true, features = ["simulator"] }
 test-log           = { workspace = true }
 tokio              = { workspace = true, features = ["macros", "rt"] }
@@ -63,6 +65,7 @@ fail-on-warnings = [
     "switchy_async?/fail-on-warnings",
     "switchy_random?/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
+    "switchy_thread?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
 ]
 
@@ -70,9 +73,11 @@ native-directories = ["dep:libc", "dep:windows-sys"]
 simulator = [
     "dep:rustix",
     "dep:switchy_simulation",
+    "dep:switchy_thread",
     "dep:switchy_time",
     "switchy_async?/simulator",
     "switchy_random?/simulator",
+    "switchy_thread/simulator",
     "switchy_time/simulator",
     "sync",
 ]
@@ -87,6 +92,7 @@ std = [
     "dep:rustix",
     "dep:switchy_random",
     "native-directories",
+    "switchy_thread?/std",
     "switchy_time?/std",
     "sync",
 ]
