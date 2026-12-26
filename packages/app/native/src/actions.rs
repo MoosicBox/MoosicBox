@@ -1329,7 +1329,7 @@ async fn send(update: UpdateSession) -> Result<(), AppStateError> {
 
 /// Shows markup rendered into one of the page's slots, such as a dialog or
 /// a toast.
-async fn show(markup: Containers) {
+pub(crate) async fn show(markup: Containers) {
     let Some(renderer) = RENDERER.get() else {
         return;
     };

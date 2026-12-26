@@ -605,6 +605,7 @@ pub async fn run<T>(
             )]));
         }
         moosicbox_player::on_playback_event(crate::events::playback_event::on_event);
+        moosicbox_player::on_playback_error(crate::events::playback_event::on_error);
     }
 
     #[cfg(feature = "downloader")]

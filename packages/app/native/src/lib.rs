@@ -300,6 +300,7 @@ pub fn element_defaults() -> hyperchad::renderer::ElementDefaults {
 #[must_use]
 pub fn init() -> Router {
     moosicbox_player::on_playback_event(events::on_playback_event);
+    moosicbox_player::on_playback_error(events::on_playback_error);
 
     let router = Router::new()
         .with_static_route(&["/", "/home"], |_| async {
@@ -807,6 +808,7 @@ pub async fn init_app_state(
         .with_on_before_handle_ws_message_listener(downloads::track_ws_message)
         .with_on_after_handle_ws_message_listener(downloads::handle_ws_message)
         .with_on_after_handle_ws_message_listener(scans::handle_ws_message)
+        .with_on_after_handle_ws_message_listener(events::handle_ws_message)
         .with_persistence(persistence_db)
         .await
 }

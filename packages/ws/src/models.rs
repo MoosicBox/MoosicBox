@@ -73,6 +73,8 @@ pub enum OutboundPayload {
     ScanEvent(ScanEventPayload),
     /// A profile's `YouTube` sign-in started or stopped working.
     YoutubeAuthHealth(YoutubeAuthHealthPayload),
+    /// A session's player couldn't do what it was asked to.
+    PlaybackError(PlaybackErrorPayload),
     /// List of connections.
     Connections(ConnectionsPayload),
     /// Seek position update.
@@ -201,6 +203,26 @@ pub struct YoutubeAuthHealthPayload {
     /// The profile and its sign-in health
     /// (`moosicbox_youtube_models::health::AuthHealthEvent`) as JSON.
     pub payload: Value,
+}
+
+/// Payload for playback error notifications.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackErrorPayload {
+    /// What went wrong, and where.
+    pub payload: PlaybackError,
+}
+
+/// Something the user asked of a session's player that failed.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackError {
+    /// The session that plays.
+    pub session_id: u64,
+    /// The profile of the session.
+    pub profile: String,
+    /// What went wrong, for the user to read.
+    pub message: String,
 }
 
 /// Payload containing a list of connections.

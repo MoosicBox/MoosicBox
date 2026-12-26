@@ -9,12 +9,12 @@ use hyperchad::renderer::View;
 use moosicbox_app_native_ui::state::State;
 use moosicbox_audio_zone_models::ApiAudioZoneWithSession;
 use moosicbox_music_models::api::ApiTrack;
-use moosicbox_player::Playback;
+use moosicbox_player::{Playback, PlayerError};
 use moosicbox_session_models::{
     ApiConnection, ApiPlaybackTarget, ApiSession, ApiUpdateSession, ApiUpdateSessionPlaylist,
     UpdateSession,
 };
-use moosicbox_ws::models::{InboundPayload, UpdateSessionPayload};
+use moosicbox_ws::models::{InboundPayload, OutboundPayload, UpdateSessionPayload};
 
 use crate::{RENDERER, STATE, STATE_LOCK, convert_state};
 
@@ -197,6 +197,46 @@ pub fn on_playback_event(update: &UpdateSession, current: &Playback) {
             handle_local_playback_event(&state, update, playback_id).await;
         },
     );
+}
+
+/// Playback error listener: shows what one of this app's own players couldn't do. What a
+/// server's player couldn't comes from the server (see [`handle_ws_message`]).
+pub fn on_playback_error(playback: &Playback, error: &PlayerError) {
+    if matches!(error, PlayerError::Cancelled) {
+        return;
+    }
+    let Some(state) = STATE_LOCK.get().cloned() else {
+        return;
+    };
+    let playback_id = playback.id;
+    let message = error.to_string();
+
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "moosicbox_app: show playback error",
+        async move {
+            if is_local_app_playback(&state, playback_id).await {
+                show_playback_error(&message).await;
+            }
+        },
+    );
+}
+
+/// Handles a message from the server: shows what a player of the profile in use couldn't do.
+pub async fn handle_ws_message(message: OutboundPayload) {
+    let OutboundPayload::PlaybackError(error) = message else {
+        return;
+    };
+    let error = error.payload;
+    if error.profile == crate::profile().await {
+        show_playback_error(&error.message).await;
+    }
+}
+
+async fn show_playback_error(message: &str) {
+    crate::actions::show(moosicbox_app_native_ui::toast(&format!(
+        "Playback failed: {message}"
+    )))
+    .await;
 }
 
 pub async fn set_current_session(session: ApiSession) {
