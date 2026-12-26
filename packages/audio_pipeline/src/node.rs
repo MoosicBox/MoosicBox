@@ -238,7 +238,9 @@ pub trait Sink: Send + 'static {
     fn consume(&mut self, item: Item) -> Result<()>;
 
     /// The playback clock of a device sink (or its simulation): the pipeline pauses,
-    /// flushes, and closes the device through it, and reads what it played.
+    /// flushes, and closes the device through it, and reads what it played. The end of the
+    /// stream only counts as reached if the sink, consuming it, marks the clock
+    /// [ended](crate::rt::SinkClock::set_ended).
     fn clock(&self) -> Option<crate::rt::SinkClock> {
         None
     }

@@ -271,7 +271,7 @@ impl Processor for WaveformAnalyzer {
                 self.current_peak = 0.0;
                 self.current_frames = 0;
             }
-            StreamEvent::Format(_) => {}
+            StreamEvent::Format(_) | StreamEvent::Retract { .. } => {}
         }
         out.emit_event(event.clone())
     }

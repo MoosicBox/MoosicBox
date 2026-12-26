@@ -68,6 +68,7 @@ impl Processor for Recorder {
             StreamEvent::Track(_) => "track",
             StreamEvent::Discontinuity { .. } => "discontinuity",
             StreamEvent::EndOfStream => "eos",
+            StreamEvent::Retract { .. } => "retract",
             StreamEvent::Format(_) => "format-event",
         };
         self.log
@@ -106,6 +107,7 @@ fn events_and_data_reach_every_node_in_order() {
             Item::Event(StreamEvent::Format(_)) => "format",
             Item::Event(StreamEvent::Track(_)) => "track",
             Item::Event(StreamEvent::EndOfStream) => "eos",
+            Item::Event(StreamEvent::Retract { .. }) => "retract",
             Item::Event(StreamEvent::Discontinuity { .. }) => "discontinuity",
             Item::Data(_) => "data",
         })
@@ -274,6 +276,7 @@ fn inline_taps_see_every_item_on_their_edge() {
                 TapView::Event(StreamEvent::Format(_)) => "format".to_string(),
                 TapView::Event(StreamEvent::Track(_)) => "track".to_string(),
                 TapView::Event(StreamEvent::EndOfStream) => "eos".to_string(),
+                TapView::Event(StreamEvent::Retract { .. }) => "retract".to_string(),
                 TapView::Event(StreamEvent::Discontinuity { .. }) => "discontinuity".to_string(),
             });
         })

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use moosicbox_audio_pipeline_models::{MediaPos, NodeDescriptor, PortKind, StreamSpec};
+use moosicbox_audio_pipeline_models::{MediaPos, NodeDescriptor, PortKind, StreamSpec, TrackTag};
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use crate::{
@@ -31,6 +31,8 @@ pub struct RtRingSink {
     spec: StreamSpec,
     interleaved: Vec<f32>,
     poll: Duration,
+    /// The last track written.
+    last_track: TrackTag,
     extra_config: BTreeMap<String, String>,
 }
 
@@ -45,6 +47,7 @@ impl RtRingSink {
             spec,
             interleaved: Vec::new(),
             poll: Duration::from_millis(2),
+            last_track: TrackTag(0),
             extra_config: BTreeMap::new(),
         }
     }
@@ -84,9 +87,11 @@ impl RtRingSink {
         block.write_interleaved(&mut self.interleaved);
         let pts = block.pts();
         let mut offset = 0;
+        self.last_track = block.track();
         while offset < frames {
-            if block.epoch() < self.clock.flush_epoch() {
-                // A seek started: this block will never be heard.
+            if block.epoch() < self.clock.flush_epoch() || self.clock.is_held(block.track()) {
+                // A seek started, or the track was replaced in the queue: this block will
+                // never be heard.
                 return Ok(());
             }
             let mark = Mark {
@@ -108,15 +113,21 @@ impl RtRingSink {
         Ok(())
     }
 
-    /// Waits until the device has played everything written.
-    fn drain(&self) -> Result<()> {
-        while self.producer.buffered_frames() > 0 {
+    /// Waits until the device has played everything written; `false` when the queue was
+    /// changed meanwhile, so that this is not the end after all.
+    fn drain(&self) -> Result<bool> {
+        loop {
+            if self.clock.is_continued(self.last_track) || self.clock.is_held(self.last_track) {
+                return Ok(false);
+            }
+            if self.producer.buffered_frames() == 0 {
+                return Ok(true);
+            }
             if self.clock.is_closed() {
                 return Err(PipelineError::cancelled());
             }
             switchy_thread::thread::sleep(self.poll);
         }
-        Ok(())
     }
 }
 
@@ -158,8 +169,14 @@ impl Sink for RtRingSink {
             }
             Item::Event(StreamEvent::EndOfStream) => {
                 self.clock.set_draining(true);
-                self.drain()?;
-                self.clock.set_ended();
+                if self.drain()? {
+                    self.clock.set_ended();
+                }
+                Ok(())
+            }
+            Item::Event(StreamEvent::Retract { after, serial }) => {
+                self.last_track = self.last_track.min(after);
+                self.producer.retract(after, serial);
                 Ok(())
             }
             _ => Ok(()),

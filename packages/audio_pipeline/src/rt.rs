@@ -21,17 +21,22 @@
 //! * discards everything older than a new flush epoch, so a seek cuts over at once;
 //! * fades out over a few milliseconds on pause, then plays silence without consuming, and
 //!   fades back in on resume, continuing from the exact frame;
-//! * plays silence and counts an underrun when the ring runs dry mid-stream.
+//! * plays silence and counts an underrun when the ring runs dry mid-stream;
+//! * stops before the next track while the queue behind the current one is being changed,
+//!   and skips what was buffered of the tracks that were replaced.
 
 use std::{
     num::NonZeroU32,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence},
     },
 };
 
 use moosicbox_audio_pipeline_models::{Epoch, MediaPos, SinkClockStats, TrackTag};
+
+/// Stands for no track at all (tags count up from small numbers).
+const NO_TRACK: u64 = u64::MAX;
 
 /// The pipeline's view of a device: controls it sets, and what the device reports back.
 #[derive(Debug, Clone)]
@@ -44,6 +49,8 @@ impl Default for SinkClock {
         Self {
             inner: Arc::new(ClockInner {
                 volume: AtomicU32::new(1.0f32.to_bits()),
+                hold_after: AtomicU64::new(NO_TRACK),
+                continued: AtomicU64::new(NO_TRACK),
                 ..ClockInner::default()
             }),
         }
@@ -57,6 +64,13 @@ struct ClockInner {
     /// The output volume (an `f32`), applied by the device with a short ramp.
     volume: AtomicU32,
     flush_epoch: AtomicU64,
+    /// The device plays no track after this one ([`NO_TRACK`]: it plays them all). The
+    /// lowest of `holds`, which the callback never locks.
+    hold_after: AtomicU64,
+    /// The cuts the sink has not carried out yet: their serials and the tracks they keep.
+    holds: Mutex<Vec<(u64, u64)>>,
+    /// The track that more audio follows though the stream ended with it.
+    continued: AtomicU64,
     closed: AtomicBool,
     draining: AtomicBool,
     ended: AtomicBool,
@@ -126,6 +140,63 @@ impl SinkClock {
         Epoch(self.inner.flush_epoch.load(Ordering::Acquire))
     }
 
+    /// Plays no track after `after` until the sink carried out cut `serial`: the tracks
+    /// that were to follow have been replaced, and what is buffered of them must not be
+    /// heard. Silence is played if `after` ends first.
+    // Stored under the lock, so concurrent holds and releases apply in order.
+    #[allow(clippy::significant_drop_tightening)]
+    pub(crate) fn hold_after(&self, after: TrackTag, serial: u64) {
+        let mut holds = self
+            .inner
+            .holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        holds.push((serial, after.0));
+        self.apply_holds(&holds);
+    }
+
+    /// Ends the holds of every cut up to `serial` (cuts are carried out in order).
+    #[allow(clippy::significant_drop_tightening)]
+    fn release_hold(&self, serial: u64) {
+        let mut holds = self
+            .inner
+            .holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        holds.retain(|(held, _)| *held > serial);
+        self.apply_holds(&holds);
+    }
+
+    fn apply_holds(&self, holds: &[(u64, u64)]) {
+        let after = holds.iter().map(|(_, after)| *after).min();
+        self.inner
+            .hold_after
+            .store(after.unwrap_or(NO_TRACK), Ordering::Release);
+    }
+
+    /// The last track the device may play.
+    fn held_after(&self) -> u64 {
+        self.inner.hold_after.load(Ordering::Acquire)
+    }
+
+    /// Whether a cut not carried out yet drops `track`.
+    pub(crate) fn is_held(&self, track: TrackTag) -> bool {
+        track.0 > self.held_after()
+    }
+
+    /// Says that more follows `track`, though the stream ended with it: a sink playing out
+    /// its end need not wait for it.
+    pub(crate) fn set_continued(&self, track: Option<TrackTag>) {
+        self.inner
+            .continued
+            .store(track.map_or(NO_TRACK, |track| track.0), Ordering::Release);
+    }
+
+    /// Whether more follows `track` though the stream ended with it.
+    pub(crate) fn is_continued(&self, track: TrackTag) -> bool {
+        self.inner.continued.load(Ordering::Acquire) == track.0
+    }
+
     /// Ends playback: a sink waiting for the device gives up, and the device stops.
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::Release);
@@ -148,6 +219,11 @@ impl SinkClock {
     /// Marks that the device played everything up to the end of the stream.
     pub fn set_ended(&self) {
         self.inner.ended.store(true, Ordering::Release);
+    }
+
+    /// Whether the device played everything up to the end of the stream.
+    pub(crate) fn is_ended(&self) -> bool {
+        self.inner.ended.load(Ordering::Acquire)
     }
 
     fn is_draining(&self) -> bool {
@@ -235,10 +311,13 @@ struct MarkerSlot {
     track: AtomicU64,
     pts_frames: AtomicU64,
     pts_rate: AtomicU32,
+    /// The run was cut from the queue: it must not be heard.
+    retracted: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Marker {
+    index: u64,
     /// The ring frame index of the run's first frame.
     start: u64,
     mark: Mark,
@@ -264,6 +343,7 @@ impl Ring {
         let slot = &self.markers[slot_index(index, self.markers.len())];
         let rate = slot.pts_rate.load(Ordering::Relaxed);
         Marker {
+            index,
             start: slot.start.load(Ordering::Relaxed),
             mark: Mark {
                 epoch: Epoch(slot.epoch.load(Ordering::Relaxed)),
@@ -274,6 +354,14 @@ impl Ring {
                 ),
             },
         }
+    }
+
+    /// Whether the run was cut from the queue. (Its slot is its own until the run after it
+    /// was played: [`RtProducer::push`] leaves the slot of the run being played alone.)
+    fn is_retracted(&self, marker: &Marker) -> bool {
+        self.markers[slot_index(marker.index, self.markers.len())]
+            .retracted
+            .load(Ordering::Relaxed)
     }
 }
 
@@ -363,8 +451,10 @@ impl RtProducer {
         let ring = &*self.ring;
         let frames = (samples.len() / ring.channels).min(self.writable_frames());
         let marker_write = ring.marker_write.load(Ordering::Relaxed);
+        // One slot less than there are: the run being played keeps its own.
         if frames == 0
-            || marker_write - ring.marker_read.load(Ordering::Acquire) >= ring.markers.len() as u64
+            || marker_write - ring.marker_read.load(Ordering::Acquire)
+                >= ring.markers.len() as u64 - 1
         {
             return 0;
         }
@@ -376,6 +466,7 @@ impl RtProducer {
         slot.pts_frames.store(mark.pts.frames(), Ordering::Relaxed);
         slot.pts_rate
             .store(mark.pts.rate().get(), Ordering::Relaxed);
+        slot.retracted.store(false, Ordering::Relaxed);
         let len = ring.samples.len();
         let start = slot_index(write, usize::try_from(ring.capacity).unwrap_or(1)) * ring.channels;
         for (offset, sample) in samples[..frames * ring.channels].iter().enumerate() {
@@ -384,6 +475,22 @@ impl RtProducer {
         ring.marker_write.store(marker_write + 1, Ordering::Release);
         ring.write.store(write + frames as u64, Ordering::Release);
         frames
+    }
+
+    /// Takes back every buffered run of a track after `after`, even the one being played:
+    /// the device skips them. What is pushed next follows the end of `after` without a gap
+    /// if `after` is still playing. Carries out cut `serial`.
+    pub(crate) fn retract(&self, after: TrackTag, serial: u64) {
+        let ring = &*self.ring;
+        let played = ring.marker_read.load(Ordering::Acquire);
+        for index in played.saturating_sub(1)..ring.marker_write.load(Ordering::Relaxed) {
+            let slot = &ring.markers[slot_index(index, ring.markers.len())];
+            if slot.track.load(Ordering::Relaxed) > after.0 {
+                slot.retracted.store(true, Ordering::Relaxed);
+            }
+        }
+        // The device sees the runs retracted once it sees the hold released.
+        ring.clock.release_hold(serial);
     }
 }
 
@@ -427,6 +534,8 @@ impl RtConsumer {
         let paused = self.ring.clock.is_paused();
         let target = self.ring.clock.volume();
         let mut done = 0;
+        // The run of the last frame played, and the ring position after that frame.
+        let mut played = None;
         while done < frames {
             // Paused: fade out what was playing, then hold. Audio that nothing has played
             // from since a flush (or the start) is held at once, so a seek or a new track
@@ -454,6 +563,7 @@ impl RtConsumer {
                         * gain;
             }
             self.ring.read.store(frame + 1, Ordering::Release);
+            played = self.current.map(|current| (current, frame + 1));
             done += 1;
             self.gain = if paused {
                 (self.gain - self.fade_step).max(0.0)
@@ -469,7 +579,8 @@ impl RtConsumer {
                 .inner
                 .silent_frames
                 .fetch_add(silent as u64, Ordering::Relaxed);
-            if !paused && !clock.is_draining() && self.current.is_some() {
+            let held = clock.held_after() != NO_TRACK;
+            if !paused && !held && !clock.is_draining() && self.current.is_some() {
                 clock.inner.underruns.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -479,14 +590,14 @@ impl RtConsumer {
                 .inner
                 .consumed_frames
                 .fetch_add(done as u64, Ordering::Relaxed);
-            if let Some(current) = self.current {
+            if let Some((run, end)) = played {
                 let read = self.ring.read.load(Ordering::Relaxed);
                 let latency =
                     self.ring.write.load(Ordering::Acquire) - read + device_latency_frames;
                 clock.publish(
-                    current.mark.epoch,
-                    current.mark.track,
-                    self.position(current, read),
+                    run.mark.epoch,
+                    run.mark.track,
+                    self.position(run, end),
                     latency,
                 );
             }
@@ -506,10 +617,15 @@ impl RtConsumer {
     }
 
     /// The ring index of the next frame to play, advancing through markers and skipping
-    /// runs older than the latest flush; `None` when the ring is dry.
+    /// runs older than the latest flush or cut from the queue; `None` when the ring is dry
+    /// or the next track is held.
     fn next_frame(&mut self) -> Option<u64> {
         let ring = &*self.ring;
+        let seen_flush = self.seen_flush;
+        let dropped = |run: &Marker| run.mark.epoch.0 < seen_flush || ring.is_retracted(run);
         loop {
+            // First: seeing a hold released is seeing the runs it was about retracted.
+            let held_after = ring.clock.held_after();
             let read = ring.read.load(Ordering::Relaxed);
             if read >= ring.write.load(Ordering::Acquire) {
                 return None;
@@ -518,14 +634,18 @@ impl RtConsumer {
             if marker_read < ring.marker_write.load(Ordering::Acquire) {
                 let next = ring.marker(marker_read);
                 if next.start <= read {
+                    if next.mark.track.0 > held_after && !dropped(&next) {
+                        return None;
+                    }
                     self.current = Some(next);
                     ring.marker_read.store(marker_read + 1, Ordering::Release);
                     continue;
                 }
             }
             match self.current {
-                Some(current) if current.mark.epoch.0 < self.seen_flush => {
-                    // A stale run that arrived after the flush: skip to the next run.
+                Some(current) if dropped(&current) => {
+                    // A stale run that arrived after the flush, or one cut from the queue:
+                    // skip to the next run.
                     let (write, marker_write) = self.pushed();
                     let end = if marker_read < marker_write {
                         ring.marker(marker_read).start
@@ -534,6 +654,7 @@ impl RtConsumer {
                     };
                     ring.read.store(end, Ordering::Release);
                 }
+                Some(current) if current.mark.track.0 > held_after => return None,
                 _ => return Some(read),
             }
         }
@@ -635,6 +756,89 @@ mod tests {
             Some(MediaPos::new(5_010, rate(44_100)))
         );
         assert_eq!(clock.stats().epoch, Epoch(1));
+    }
+
+    fn track(tag: u64) -> Mark {
+        Mark {
+            track: TrackTag(tag),
+            ..mark(0, 0)
+        }
+    }
+
+    #[test]
+    fn a_held_device_stops_after_the_track_and_skips_what_is_retracted() {
+        let clock = SinkClock::new();
+        let (mut producer, mut consumer) = rt_ring(100, 1, 44_100, clock.clone());
+        producer.push(&[1.0; 10], track(1));
+        producer.push(&[2.0; 10], track(2));
+        clock.hold_after(TrackTag(1), 1);
+        let mut out = vec![9.0; 15];
+        consumer.fill(&mut out);
+        assert_eq!(out[..10], [1.0; 10]);
+        assert_eq!(out[10..], [0.0; 5], "the replaced track is not heard");
+        assert_eq!(clock.stats().underruns, 0);
+        assert_eq!(clock.stats().track, Some(TrackTag(1)));
+        producer.retract(TrackTag(1), 1);
+        producer.push(&[3.0; 10], track(3));
+        let mut out = vec![9.0; 10];
+        consumer.fill(&mut out);
+        assert_eq!(out, [3.0; 10]);
+        assert_eq!(clock.stats().track, Some(TrackTag(3)));
+    }
+
+    #[test]
+    fn a_retraction_in_time_leaves_no_gap() {
+        let clock = SinkClock::new();
+        let (mut producer, mut consumer) = rt_ring(100, 1, 44_100, clock.clone());
+        producer.push(&[1.0; 10], track(1));
+        producer.push(&[2.0; 10], track(2));
+        consumer.fill(&mut [0.0; 5]);
+        clock.hold_after(TrackTag(1), 1);
+        producer.retract(TrackTag(1), 1);
+        producer.push(&[3.0; 10], track(3));
+        let mut out = vec![9.0; 15];
+        consumer.fill(&mut out);
+        assert_eq!(out[..5], [1.0; 5]);
+        assert_eq!(out[5..], [3.0; 10]);
+    }
+
+    #[test]
+    fn retracting_the_track_being_played_cuts_it() {
+        let clock = SinkClock::new();
+        let (mut producer, mut consumer) = rt_ring(100, 1, 44_100, clock.clone());
+        producer.push(&[1.0; 5], track(1));
+        producer.push(&[2.0; 50], track(2));
+        consumer.fill(&mut [0.0; 10]);
+        clock.hold_after(TrackTag(1), 1);
+        let mut out = vec![9.0; 5];
+        consumer.fill(&mut out);
+        assert_eq!(out, [0.0; 5]);
+        producer.retract(TrackTag(1), 1);
+        producer.push(&[3.0; 5], track(3));
+        consumer.fill(&mut out);
+        assert_eq!(out, [3.0; 5]);
+    }
+
+    #[test]
+    fn a_later_hold_outlives_an_earlier_retraction() {
+        let clock = SinkClock::new();
+        let (mut producer, mut consumer) = rt_ring(100, 1, 44_100, clock.clone());
+        producer.push(&[1.0; 5], track(1));
+        producer.push(&[2.0; 5], track(2));
+        // The first cut replaces 2 with 3 and 4, the second drops 4.
+        clock.hold_after(TrackTag(1), 1);
+        clock.hold_after(TrackTag(3), 2);
+        assert!(clock.is_held(TrackTag(2)), "the first cut still counts");
+        producer.retract(TrackTag(1), 1);
+        assert!(!clock.is_held(TrackTag(3)));
+        assert!(clock.is_held(TrackTag(4)));
+        producer.push(&[3.0; 5], track(3));
+        producer.push(&[4.0; 5], track(4));
+        let mut out = vec![9.0; 15];
+        consumer.fill(&mut out);
+        assert_eq!(out[..5], [1.0; 5]);
+        assert_eq!(out[5..10], [3.0; 5]);
+        assert_eq!(out[10..], [0.0; 5]);
     }
 
     #[test]

@@ -411,11 +411,13 @@ impl Emitter<'_> {
                         })
                         .and_then(|output| child.emit_event(StreamEvent::Format(output)))
                 }
-                StreamEvent::EndOfStream => flush_adapter(&mut next.adapter, pool, epoch, |data| {
-                    next.stats.record_in(&data);
-                    next.node.process(data, &mut child)
-                })
-                .and_then(|()| next.node.on_event(&event, &mut child)),
+                StreamEvent::EndOfStream | StreamEvent::Retract { .. } => {
+                    flush_adapter(&mut next.adapter, pool, epoch, |data| {
+                        next.stats.record_in(&data);
+                        next.node.process(data, &mut child)
+                    })
+                    .and_then(|()| next.node.on_event(&event, &mut child))
+                }
                 StreamEvent::Discontinuity { .. } => {
                     if let Some(adapter) = &mut next.adapter {
                         adapter.reset();
@@ -511,14 +513,14 @@ impl Emitter<'_> {
                 Item::Event(event) => {
                     let mut result = Ok(());
                     match &event {
-                        StreamEvent::EndOfStream => {
+                        StreamEvent::EndOfStream | StreamEvent::Retract { .. } => {
                             let stats = &sink.stats;
                             result =
                                 flush_adapter(&mut sink.adapter, self.pool, self.epoch, |data| {
                                     stats.record_in(&data);
                                     node.consume(Item::Data(data))
                                 });
-                            self.eos.set(true);
+                            self.eos.set(matches!(event, StreamEvent::EndOfStream));
                         }
                         StreamEvent::Discontinuity { .. } => {
                             if let Some(adapter) = &mut sink.adapter {
@@ -1022,9 +1024,13 @@ impl Segment {
     }
 
     /// Whether the sink consumed an end of stream since the last discontinuity, clearing
-    /// the flag.
-    pub(crate) const fn take_end_of_stream(&self) -> bool {
+    /// the flag. A device that didn't play to an end hasn't: more follows after all.
+    pub(crate) fn take_end_of_stream(&self) -> bool {
         self.eos.replace(false)
+            && match &self.sink.node {
+                SinkNode::Node(node) => node.clock().is_none_or(|clock| clock.is_ended()),
+                SinkNode::Queue { .. } | SinkNode::Tee(_) => true,
+            }
     }
 
     /// The source's capabilities (none for a queue-fed segment).
@@ -1308,6 +1314,13 @@ impl Segment {
         self.guarded(|segment| {
             segment.with_emitter(epoch, |_, out| out.emit_event(StreamEvent::EndOfStream))
         })
+    }
+
+    /// Pulls from the source again after it ended, in the same stream: it has more to
+    /// play after all.
+    pub(crate) fn continue_stream(&mut self) {
+        self.finished = false;
+        self.eos.set(false);
     }
 
     /// Seeks the source to `to` and starts producing `epoch`: announces a

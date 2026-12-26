@@ -807,6 +807,7 @@ impl PipelineBuilder {
             ended: Mutex::new(std::collections::BTreeSet::new()),
             detached: Mutex::new(std::collections::BTreeSet::new()),
             paused: AtomicBool::new(self.options.start_paused),
+            continuing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             state: Mutex::new(PipelineState::Ready),
             outcome: Arc::default(),
@@ -1073,6 +1074,8 @@ enum Command {
         options: EditOptions,
         reply: EditReply,
     },
+    /// The source has more to play after its end.
+    Continue,
 }
 
 struct Shared {
@@ -1094,6 +1097,8 @@ struct Shared {
     /// Branches that failed and were detached.
     detached: Mutex<std::collections::BTreeSet<usize>>,
     paused: AtomicBool,
+    /// A [`Command::Continue`] is on its way: the end just reached isn't the end.
+    continuing: AtomicBool,
     stopping: AtomicBool,
     state: Mutex<PipelineState>,
     /// Set when the pipeline reaches the end of stream, fails, or is stopped; cleared when
@@ -1157,7 +1162,7 @@ impl Shared {
     }
 
     fn reached_end(&self, index: usize, epoch: Epoch) {
-        if epoch != self.current_epoch() {
+        if epoch != self.current_epoch() || self.continuing.load(Ordering::Acquire) {
             return;
         }
         self.ended
@@ -1289,25 +1294,30 @@ impl Shared {
         }
     }
 
+    /// Runs again after the end of stream.
+    fn revive(&self) {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        if matches!(self.state(), PipelineState::Finished) {
+            self.outcome.replace(None);
+            self.set_state(if self.is_paused() {
+                PipelineState::Paused
+            } else {
+                PipelineState::Running
+            });
+        }
+    }
+
     fn handle_seek(&self, segment: &mut Segment, to: SeekTarget, epoch: Epoch, reply: &SeekReply) {
         let result = segment.seek(to, epoch);
         match &result {
             Ok(landed) => {
-                self.ended
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clear();
                 if let Some(at) = landed {
                     self.bus.publish(PipelineEvent::Seeked { epoch, to: *at });
                 }
-                if matches!(self.state(), PipelineState::Finished) {
-                    self.outcome.replace(None);
-                    self.set_state(if self.is_paused() {
-                        PipelineState::Paused
-                    } else {
-                        PipelineState::Running
-                    });
-                }
+                self.revive();
             }
             Err(error) if error.kind == ErrorKind::Unsupported => {}
             Err(error) => self.fail(error),
@@ -1324,6 +1334,7 @@ impl Shared {
                 Command::Edit { reply, .. } => {
                     reply.set(Err(error.clone()));
                 }
+                Command::Continue => {}
             }
         }
     }
@@ -1346,6 +1357,11 @@ impl Shared {
             }
             Command::Edit { op, options, reply } => {
                 reply.set(op.apply(segment, options));
+            }
+            Command::Continue => {
+                segment.continue_stream();
+                self.continuing.store(false, Ordering::Release);
+                self.revive();
             }
         }
     }
@@ -1608,6 +1624,18 @@ impl PipelineHandle {
     pub async fn seek_to(&self, to: SeekTarget) -> Result<MediaPos> {
         let reply = self.begin_seek(to);
         landed(reply.wait_async().await)
+    }
+
+    /// Pulls from the source again after it ended, without a seek: what it now has goes
+    /// right after what it played (a track added to a queue whose last track is still
+    /// being heard).
+    pub fn continue_stream(&self) {
+        let shared = self.shared();
+        if shared.is_stopping() || shared.live.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        shared.continuing.store(true, Ordering::Release);
+        shared.inboxes[shared.seek_segment].send(Command::Continue);
     }
 
     fn begin_edit(&self, op: EditOp, options: EditOptions) -> EditReply {

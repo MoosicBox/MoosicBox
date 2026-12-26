@@ -107,7 +107,7 @@ impl<T: BlockTransform> Processor for TransformNode<T> {
 
     fn on_event(&mut self, event: &StreamEvent, out: &mut Emitter<'_>) -> Result<()> {
         match event {
-            StreamEvent::EndOfStream => {
+            StreamEvent::EndOfStream | StreamEvent::Retract { .. } => {
                 self.transform.flush(out.pool(), &mut self.scratch)?;
                 self.drain(out)?;
             }

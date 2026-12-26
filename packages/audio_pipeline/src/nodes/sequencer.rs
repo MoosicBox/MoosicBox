@@ -29,9 +29,20 @@ use crate::{
     Data, Emitter, ErrorKind, FormatInfo, Item, Negotiated, PipelineBuilder, PipelineError,
     PipelineHandle, Pull, Result, SeekTarget, Sink, Source, SourceCaps, StreamEvent, TrackInfo,
     node::pcm_spec,
-    queue::BoundedQueue,
+    queue::{BoundedQueue, Popped},
+    rt::SinkClock,
     segment::{sink_descriptor, source_descriptor},
 };
+
+/// How long to wait for a track that is still opening before looking at the queue (and the
+/// pipeline's commands) again.
+const OPEN_POLL: Duration = Duration::from_millis(10);
+
+/// How many of the tracks begun are remembered: those that may still be buffered.
+const BEGUN_TRACKS: usize = 16;
+
+/// How many crossfades are remembered: those that may still be buffered.
+const MIXED_TAILS: usize = 4;
 
 /// The end of a track's pipeline: queues its decoded audio (and format changes) for the
 /// sequencer, costed in frames.
@@ -178,9 +189,9 @@ impl TrackFeed {
         }
     }
 
-    fn next(&self) -> Result<Option<Item>> {
-        match self.queue.pop_blocking() {
-            Ok(item) => Ok(item.map(|(_, item)| item)),
+    fn next(&self) -> Result<Popped> {
+        match self.queue.pop_interruptible() {
+            Ok(popped) => Ok(popped),
             // The queue only says the track's pipeline stopped; report why it did.
             Err(error) => Err(self
                 .handle
@@ -227,16 +238,142 @@ impl std::fmt::Debug for SequencedTrack {
     }
 }
 
+/// Tracks begun that were taken out of the queue, not yet taken back by the sequencer.
+#[derive(Debug, Clone, Copy)]
+struct Cut {
+    /// The last track that stays.
+    after: TrackTag,
+    serial: u64,
+    /// The device was already playing a track that was taken out.
+    late: bool,
+}
+
 #[derive(Default)]
 struct Control {
+    /// The tracks not begun yet (the head may be open already).
     queue: VecDeque<SequencedTrack>,
+    /// The tracks begun, up to the one being decoded: the device may still be playing an
+    /// earlier one.
+    begun: VecDeque<SequencedTrack>,
     /// The queue was replaced: the next seek plays its head instead of seeking the
     /// current track.
     replaced: bool,
+    /// The track the next seek is in, if not the one being decoded.
+    seek_in: Option<TrackTag>,
+    cut: Option<Cut>,
+    /// The number of cuts made so far.
+    cuts: u64,
+    /// The sequencer ran out of tracks and ended the stream.
+    ended: bool,
     /// How long consecutive tracks overlap (zero: gapless).
     crossfade: Duration,
     /// The currently active track's inner decode pipeline, for live inspection.
     active_feed: Option<PipelineHandle>,
+    /// What the sequencer may be waiting on.
+    active_queue: Option<StdArc<BoundedQueue>>,
+    /// The devices playing the stream.
+    clocks: Vec<SinkClock>,
+}
+
+impl Control {
+    /// Takes back what was begun after the first `keep` tracks begun: the devices stop
+    /// before it at once, and the sequencer retracts it from the stream.
+    fn cut_begun(&mut self, keep: usize) {
+        let Some(last) = keep.checked_sub(1).and_then(|last| self.begun.get(last)) else {
+            return;
+        };
+        if self.begun.len() <= keep {
+            return;
+        }
+        let after = last.tag;
+        self.begun.truncate(keep);
+        self.cuts += 1;
+        let serial = self.cuts;
+        for clock in &self.clocks {
+            clock.hold_after(after, serial);
+        }
+        let late = self
+            .clocks
+            .first()
+            .and_then(|clock| clock.stats().track)
+            .is_some_and(|playing| playing > after);
+        self.cut = Some(self.cut.map_or(
+            Cut {
+                after,
+                serial,
+                late,
+            },
+            |pending| Cut {
+                after: pending.after.min(after),
+                serial,
+                late: pending.late || late,
+            },
+        ));
+    }
+
+    /// A seek starts: goes back to the track it is in, queueing those begun after it again.
+    fn rewind(&mut self) {
+        let Some(to) = self.seek_in.take().filter(|_| !self.replaced) else {
+            return;
+        };
+        let Some(index) = self.begun.iter().position(|track| track.tag == to) else {
+            return;
+        };
+        for track in self.begun.iter().skip(index + 1).rev() {
+            self.queue.push_front(track.clone());
+        }
+        self.cut_begun(index + 1);
+    }
+
+    /// Tells the sinks whether more follows the last track begun, so that one playing out
+    /// the end of the stream goes on instead.
+    fn announce_more(&self) {
+        let continued = self
+            .begun
+            .back()
+            .filter(|_| !self.queue.is_empty())
+            .map(|track| track.tag);
+        for clock in &self.clocks {
+            clock.set_continued(continued);
+        }
+    }
+
+    /// Makes the sequencer look at the queue again, if it waits for the current track.
+    fn wake(&self) {
+        if let Some(queue) = &self.active_queue {
+            queue.interrupt_consumer();
+        }
+    }
+
+    /// The head of the queue begins.
+    fn begin(&mut self) -> Option<SequencedTrack> {
+        // Taking from the queue puts a replacement into effect.
+        if std::mem::take(&mut self.replaced) {
+            self.begun.clear();
+        }
+        let track = self.queue.pop_front();
+        self.ended = track.is_none();
+        if let Some(track) = &track {
+            self.begun.push_back(track.clone());
+            if self.begun.len() > BEGUN_TRACKS {
+                self.begun.pop_front();
+            }
+        }
+        track
+    }
+}
+
+/// What [`SequencerHandle::set_upcoming`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpcomingChange {
+    /// The track they were to follow is neither queued nor playing: nothing changed.
+    NotPlaying,
+    /// The tracks follow.
+    Applied {
+        /// The stream had ended already: it goes on after
+        /// [`PipelineHandle::continue_stream`].
+        resume: bool,
+    },
 }
 
 /// Controls a [`Sequencer`]'s queue from outside the pipeline.
@@ -252,11 +389,81 @@ impl SequencerHandle {
         let mut control = self.lock();
         control.queue = tracks.into_iter().collect();
         control.replaced = true;
+        // An earlier edit may have said that more follows the track playing
+        for clock in &control.clocks {
+            clock.set_continued(None);
+        }
+        control.wake();
     }
 
-    /// Queues `tracks` after the ones already queued (heard without a seek).
+    /// Queues `tracks` after the ones already queued (heard without a seek, unless the
+    /// stream has ended).
     pub fn append(&self, tracks: impl IntoIterator<Item = SequencedTrack>) {
         self.lock().queue.extend(tracks);
+    }
+
+    /// The devices playing the stream, which [`SequencerHandle::set_upcoming`] keeps from
+    /// playing what is buffered of tracks it takes out.
+    pub fn set_clocks(&self, clocks: impl IntoIterator<Item = SinkClock>) {
+        self.lock().clocks = clocks.into_iter().collect();
+    }
+
+    /// Makes `tracks` the ones that follow `after`, the track being heard, without a break
+    /// in it.
+    ///
+    /// Tags must rise along the queue: a track that stays in its place directly behind
+    /// `after` keeps its tag (and what is buffered of it); every other one gets a tag
+    /// higher than any before.
+    ///
+    /// Decoded audio runs ahead of what is heard, so near the end of `after` the device
+    /// already has the start of the old next track. None of it is played after this
+    /// returns: the devices stop before it at once, the sequencer retracts it
+    /// ([`StreamEvent::Retract`]), and the new next track takes its place, gaplessly unless
+    /// `after` ends before the new track is there. If the old next track was already being
+    /// heard, it is cut and the new one starts. If `after` was mixed into the old next
+    /// track (a crossfade not heard yet), its end is put back.
+    #[must_use]
+    pub fn set_upcoming(
+        &self,
+        after: TrackTag,
+        tracks: impl IntoIterator<Item = SequencedTrack>,
+    ) -> UpcomingChange {
+        let mut tracks: VecDeque<_> = tracks.into_iter().collect();
+        let mut control = self.lock();
+        if let Some(index) = control.queue.iter().position(|track| track.tag == after) {
+            // Not begun yet: nothing after it is, either.
+            control.queue.truncate(index + 1);
+            control.queue.append(&mut tracks);
+            return UpcomingChange::Applied { resume: false };
+        }
+        let index = control.begun.iter().position(|track| track.tag == after);
+        let Some(index) = index.filter(|_| !control.replaced) else {
+            return UpcomingChange::NotPlaying;
+        };
+        control.begun.drain(..index);
+        let kept = control
+            .begun
+            .iter()
+            .skip(1)
+            .zip(&tracks)
+            .take_while(|(begun, track)| begun.tag == track.tag)
+            .count();
+        control.cut_begun(1 + kept);
+        control.queue = tracks.split_off(kept);
+        control.announce_more();
+        let resume = control.ended && (control.cut.is_some() || !control.queue.is_empty());
+        if resume {
+            control.ended = false;
+        }
+        control.wake();
+        drop(control);
+        UpcomingChange::Applied { resume }
+    }
+
+    /// Makes the next seek one in `track`, the track being heard, though near its end a
+    /// later one is being decoded already. The tracks after it are played again.
+    pub fn seek_next_in(&self, track: TrackTag) {
+        self.lock().seek_in = Some(track);
     }
 
     /// Overlaps consecutive tracks by `duration` with an equal-power crossfade (zero for
@@ -271,7 +478,7 @@ impl SequencerHandle {
         self.lock().crossfade
     }
 
-    /// Tags of the tracks queued after the one playing, in order.
+    /// Tags of the tracks queued and not begun yet, in order.
     #[must_use]
     pub fn queued(&self) -> Vec<TrackTag> {
         self.lock().queue.iter().map(|track| track.tag).collect()
@@ -285,8 +492,10 @@ impl SequencerHandle {
         Some((handle.describe(), handle.snapshot()))
     }
 
-    fn set_active_feed(&self, handle: Option<PipelineHandle>) {
-        self.lock().active_feed = handle;
+    fn set_active_feed(&self, feed: Option<&TrackFeed>) {
+        let mut control = self.lock();
+        control.active_feed = feed.and_then(|feed| feed.handle.clone());
+        control.active_queue = feed.map(|feed| StdArc::clone(&feed.queue));
     }
 
     fn lock(&self) -> switchy_thread::sync::MutexGuard<'_, Control> {
@@ -304,9 +513,18 @@ struct Active {
 }
 
 impl Active {
-    fn next_item(&mut self) -> Result<Option<Item>> {
+    const fn new(track: SequencedTrack, feed: TrackFeed) -> Self {
+        Self {
+            track,
+            feed,
+            format: None,
+            pending: VecDeque::new(),
+        }
+    }
+
+    fn next_item(&mut self) -> Result<Popped> {
         match self.pending.pop_front() {
-            Some(item) => Ok(Some(item)),
+            Some(item) => Ok(Popped::Item(self.feed.epoch, item)),
             None => self.feed.next(),
         }
     }
@@ -328,14 +546,25 @@ enum Ahead {
     Opening {
         track: SequencedTrack,
         opened: mpsc::Receiver<Result<TrackFeed>>,
+        /// It was due already: a failure to open it is final.
+        due: bool,
     },
     Open(Active),
 }
 
+/// How far a track opened ahead is.
+enum Opened {
+    Open(Active),
+    Opening(Ahead),
+    /// It failed to open ahead: to be opened again now it is due.
+    Again(SequencedTrack),
+    Failed(PipelineError),
+}
+
 impl Ahead {
     /// Opens `track` from its start on a thread of its own (inline if no thread can be
-    /// started).
-    fn open(track: SequencedTrack) -> Self {
+    /// started). `due`: nothing plays before it any more.
+    fn open(track: SequencedTrack, due: bool) -> Self {
         let (sender, opened) = mpsc::sync_channel(1);
         let open = StdArc::clone(&track.open);
         let start = track.start;
@@ -346,13 +575,13 @@ impl Ahead {
                 let _ = sender.send(open(start));
             });
         match spawned {
-            Ok(_) => Self::Opening { track, opened },
+            Ok(_) => Self::Opening { track, opened, due },
             Err(_) => match Sequencer::open(track.clone(), start) {
                 Ok(active) => Self::Open(active),
                 Err(error) => {
                     let (sender, opened) = mpsc::sync_channel(1);
                     let _ = sender.send(Err(error));
-                    Self::Opening { track, opened }
+                    Self::Opening { track, opened, due }
                 }
             },
         }
@@ -365,22 +594,44 @@ impl Ahead {
         }
     }
 
-    /// The track, once open (waiting for it if it is still opening). A track that failed
-    /// to open is handed back, to be opened again when it is due.
-    fn wait(self) -> std::result::Result<Active, SequencedTrack> {
-        match self {
-            Self::Open(active) => Ok(active),
-            Self::Opening { track, opened } => match opened.recv() {
-                Ok(Ok(feed)) => Ok(Active {
-                    track,
-                    feed,
-                    format: None,
-                    pending: VecDeque::new(),
-                }),
-                Ok(Err(_)) | Err(_) => Err(track),
-            },
+    /// Waits a moment for the track to open.
+    fn wait(self) -> Opened {
+        let (track, opened, due) = match self {
+            Self::Open(active) => return Opened::Open(active),
+            Self::Opening { track, opened, due } => (track, opened, due),
+        };
+        let error = match opened.recv_timeout(OPEN_POLL) {
+            Ok(Ok(feed)) => return Opened::Open(Active::new(track, feed)),
+            Ok(Err(error)) => error,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Opened::Opening(Self::Opening { track, opened, due });
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => PipelineError::new(
+                ErrorKind::Internal,
+                "the thread opening the track stopped before it was open",
+            ),
+        };
+        if due {
+            Opened::Failed(error)
+        } else {
+            Opened::Again(track)
         }
     }
+}
+
+/// What follows the track that ended.
+enum Upcoming {
+    Track(Active),
+    /// Not open yet, or the queue is being changed.
+    Waiting,
+    Nothing,
+}
+
+/// The end of a track, unmixed, that was mixed into the start of the next.
+struct MixedTail {
+    /// The track it was mixed into.
+    into: TrackTag,
+    tail: crate::AudioBlock,
 }
 
 /// Plays a queue of tracks back to back; see the module docs.
@@ -397,6 +648,12 @@ pub struct Sequencer {
     /// can be mixed into the next track.
     held: VecDeque<crate::AudioBlock>,
     held_frames: usize,
+    /// The track of the held blocks has ended: they go out before (or mixed into) the
+    /// next.
+    tail_due: bool,
+    /// The tails mixed lately, to put one back if the track it was mixed into is taken
+    /// out of the queue before it is heard.
+    mixed: VecDeque<MixedTail>,
 }
 
 impl Sequencer {
@@ -415,6 +672,8 @@ impl Sequencer {
                 ready: VecDeque::new(),
                 held: VecDeque::new(),
                 held_frames: 0,
+                tail_due: false,
+                mixed: VecDeque::new(),
             },
             handle,
         )
@@ -422,64 +681,106 @@ impl Sequencer {
 
     fn open(track: SequencedTrack, from: Duration) -> Result<Active> {
         let feed = (track.open)(from)?;
-        Ok(Active {
-            track,
-            feed,
-            format: None,
-            pending: VecDeque::new(),
-        })
+        Ok(Active::new(track, feed))
     }
 
     fn set_current(&mut self, active: Option<Active>) {
         self.handle
-            .set_active_feed(active.as_ref().and_then(|a| a.feed.handle.clone()));
+            .set_active_feed(active.as_ref().map(|active| &active.feed));
         self.current = active;
     }
 
-    /// Makes the head of the queue current (from `from`, or its own start).
-    fn advance(&mut self, from: Option<Duration>) -> Result<bool> {
-        // One look at the queue, so a replacement made meanwhile cannot split it: the
-        // current track and the one opened ahead always come from the same queue.
-        let (head, following) = {
-            let mut control = self.handle.lock();
-            // Taking from the queue puts a replacement into effect (and makes a track
-            // opened ahead from the old queue stale).
-            let replaced = std::mem::take(&mut control.replaced);
-            let reuse_next = self.next.is_some() && from.is_none() && !replaced;
-            let head = if reuse_next {
-                None
-            } else if let Some(track) = control.queue.pop_front() {
-                Some(track)
-            } else {
-                drop(control);
-                self.set_current(None);
-                self.next = None;
-                return Ok(false);
-            };
-            (head, control.queue.pop_front())
+    /// Takes back what was produced of tracks taken out of the queue.
+    fn apply_cut(&mut self) {
+        let Some(cut) = self.handle.lock().cut.take() else {
+            return;
         };
-        match head {
-            None => match self.next.take().map(Ahead::wait) {
-                Some(Ok(active)) => self.set_current(Some(active)),
-                // It failed to open ahead: try again now it is due, and fail if it still
-                // cannot open.
-                Some(Err(track)) => {
-                    let start = track.start;
-                    self.set_current(Some(Self::open(track, start)?));
-                }
-                None => self.set_current(None),
-            },
-            Some(track) => {
-                self.next = None;
-                let start = from.unwrap_or(track.start);
-                self.set_current(Some(Self::open(track, start)?));
+        let after = cut.after;
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.track.tag > after)
+        {
+            self.set_current(None);
+        }
+        self.held.retain(|block| block.track() <= after);
+        // The formats stay, so downstream always knows the format announced.
+        self.ready.retain(|item| match item {
+            Item::Data(Data::Pcm(block)) => block.track() <= after,
+            Item::Event(StreamEvent::Track(track)) => track.tag <= after,
+            _ => true,
+        });
+        self.ready.push_back(Item::Event(StreamEvent::Retract {
+            after,
+            serial: cut.serial,
+        }));
+        // A track that stays was mixed into one that doesn't: its end is still to come.
+        let split = self.mixed.iter().position(|mixed| mixed.into > after);
+        if let Some(mixed) = split.and_then(|index| self.mixed.drain(index..).next())
+            && !cut.late
+            && mixed.tail.track() <= after
+        {
+            self.held.push_back(mixed.tail);
+            self.tail_due = true;
+        }
+        self.held_frames = self.held.iter().map(crate::AudioBlock::frames).sum();
+        self.tail_due &= !self.held.is_empty();
+    }
+
+    /// Opens the head of the queue, so it is ready when the current track ends (gapless).
+    #[allow(clippy::significant_drop_tightening)]
+    fn open_ahead(&mut self) {
+        let due = self.current.is_none();
+        let head = {
+            let control = self.handle.lock();
+            if control.replaced && !due {
+                // The seek to come opens it where it is to start.
+                return;
             }
+            let head = control.queue.front();
+            if head.map(|track| track.tag) == self.next.as_ref().map(|next| next.track().tag) {
+                return;
+            }
+            head.cloned()
+        };
+        // One opened before the queue changed is of no use any more.
+        self.next = None;
+        self.next = head.map(|track| Ahead::open(track, due));
+    }
+
+    /// The head of the queue, once it is open: it begins.
+    // Whether nothing follows is decided and noted in one step.
+    #[allow(clippy::significant_drop_tightening)]
+    fn upcoming(&mut self) -> Result<Upcoming> {
+        self.open_ahead();
+        let Some(next) = self.next.take() else {
+            let mut control = self.handle.lock();
+            if control.cut.is_some() || !control.queue.is_empty() {
+                return Ok(Upcoming::Waiting);
+            }
+            control.begin();
+            return Ok(Upcoming::Nothing);
+        };
+        let tag = next.track().tag;
+        let opened = next.wait();
+        // The queue may have changed while waiting: a track no longer next doesn't begin
+        // (or fail playback).
+        let mut control = self.handle.lock();
+        let is_next =
+            control.cut.is_none() && control.queue.front().is_some_and(|head| head.tag == tag);
+        if is_next && matches!(opened, Opened::Open(_)) {
+            control.begin();
         }
-        // Open the following track now, so it is ready when this one ends (gapless).
-        if let Some(track) = following {
-            self.next = Some(Ahead::open(track));
+        drop(control);
+        match opened {
+            Opened::Open(active) if is_next => return Ok(Upcoming::Track(active)),
+            Opened::Open(active) => self.next = Some(Ahead::Open(active)),
+            Opened::Opening(ahead) => self.next = Some(ahead),
+            Opened::Again(track) if is_next => self.next = Some(Ahead::open(track, true)),
+            Opened::Failed(error) if is_next => return Err(error),
+            Opened::Again(_) | Opened::Failed(_) => {}
         }
-        Ok(true)
+        Ok(Upcoming::Waiting)
     }
 
     /// Queues `format` for output if it differs from the last announced.
@@ -518,6 +819,7 @@ impl Sequencer {
 
     /// Queues every held block for output.
     fn release(&mut self) {
+        self.tail_due = false;
         self.held_frames = 0;
         while let Some(block) = self.held.pop_front() {
             self.ready.push_back(Item::Data(Data::Pcm(block)));
@@ -555,8 +857,24 @@ impl Sequencer {
             }
             self.ready.push_back(Item::Data(Data::Pcm(block)));
         }
+        if let Some(first) = self.held.front() {
+            let start = first.pts().advance(alone as u64);
+            let mut block = pool.block(*first.spec(), overlap, start);
+            block.set_track(first.track());
+            for (channel, plane) in block.planes_mut().enumerate() {
+                plane.copy_from_slice(&tail[channel][alone..]);
+            }
+            if self.mixed.len() == MIXED_TAILS {
+                self.mixed.pop_front();
+            }
+            self.mixed.push_back(MixedTail {
+                into: tag,
+                tail: block,
+            });
+        }
         self.held.clear();
         self.held_frames = 0;
+        self.tail_due = false;
 
         // The overlap, an equal-power mix, belongs to the incoming track.
         self.ready
@@ -585,44 +903,41 @@ impl Sequencer {
         }
     }
 
-    /// The current track ended: continue with the next, mixing the held tail into its
-    /// start when they crossfade.
-    fn end_of_track(&mut self, pool: &crate::BlockPool) -> Result<()> {
-        let crossfades = self.held_frames > 0
-            && self
-                .next
-                .as_ref()
-                .is_some_and(|next| next.track().crossfade_into);
-        if !crossfades {
+    /// The track after the one that ended has begun: mixes the held tail into its start if
+    /// they crossfade, or queues it for output before it. `false` if the queue changed
+    /// before enough of the track was there (to be tried again).
+    fn join(&mut self, pool: &crate::BlockPool) -> Result<bool> {
+        let Some(incoming) = self
+            .current
+            .as_mut()
+            .filter(|incoming| incoming.track.crossfade_into)
+        else {
             self.release();
-            return Ok(());
-        }
-        if !self.advance(None)? {
-            self.release();
-            return Ok(());
-        }
-        let Some(incoming) = &mut self.current else {
-            self.release();
-            return Ok(());
+            return Ok(true);
         };
         // The incoming track's opening, up to the length of the held tail.
         let mut format = None;
         let mut opening = vec![];
         let mut collected = 0;
         let mut ended = false;
+        let mut interrupted = false;
         while collected < self.held_frames {
             match incoming.next_item()? {
-                Some(Item::Event(StreamEvent::Format(info))) => format = Some(info),
-                Some(Item::Data(Data::Pcm(block))) => {
+                Popped::Item(_, Item::Event(StreamEvent::Format(info))) => format = Some(info),
+                Popped::Item(_, Item::Data(Data::Pcm(block))) => {
                     // Raw: prepared only if mixed (otherwise processed again as usual).
                     collected += block.frames();
                     opening.push(block);
                 }
-                Some(Item::Event(StreamEvent::EndOfStream)) | None => {
+                Popped::Item(_, Item::Event(StreamEvent::EndOfStream)) | Popped::End => {
                     ended = true;
                     break;
                 }
-                Some(_) => {}
+                Popped::Item(..) => {}
+                Popped::Interrupted => {
+                    interrupted = true;
+                    break;
+                }
             }
         }
         let same_format = format
@@ -633,7 +948,7 @@ impl Sequencer {
                     .front()
                     .is_some_and(|held| block.spec() == held.spec())
             });
-        if !same_format || opening.is_empty() {
+        if interrupted || !same_format || opening.is_empty() {
             // Different formats do not mix: play the boundary gaplessly instead (the
             // incoming track's opening is processed as usual after the tail).
             incoming
@@ -649,8 +964,10 @@ impl Sequencer {
                     .pending
                     .push_back(Item::Event(StreamEvent::EndOfStream));
             }
-            self.release();
-            return Ok(());
+            if !interrupted {
+                self.release();
+            }
+            return Ok(!interrupted);
         }
         incoming.format = format;
         let tag = incoming.track.tag;
@@ -663,7 +980,24 @@ impl Sequencer {
         if ended {
             // The incoming track was shorter than the overlap; it has ended too.
             self.set_current(None);
+            self.tail_due = !self.held.is_empty();
         }
+        Ok(true)
+    }
+
+    /// Whether the head of the queue takes the held tail into its start.
+    fn next_crossfades(&self) -> bool {
+        self.handle
+            .lock()
+            .queue
+            .front()
+            .is_some_and(|head| head.crossfade_into)
+    }
+
+    /// The current track, reopened for a seek or begun by one, from `time`.
+    fn reopen(&mut self, track: SequencedTrack, time: Duration) -> Result<()> {
+        self.set_current(None);
+        self.set_current(Some(Self::open(track, time)?));
         Ok(())
     }
 }
@@ -692,6 +1026,7 @@ impl Source for Sequencer {
 
     fn pull(&mut self, out: &mut Emitter<'_>) -> Result<Pull> {
         loop {
+            self.apply_cut();
             if let Some(item) = self.ready.pop_front() {
                 match item {
                     Item::Data(data) => {
@@ -702,18 +1037,34 @@ impl Source for Sequencer {
                 }
                 return Ok(Pull::More);
             }
-            if self.current.is_none() && !self.advance(None)? {
-                if self.held.is_empty() {
-                    return Ok(Pull::End);
+            if self.current.is_none() {
+                if !self.held.is_empty() && !self.next_crossfades() {
+                    self.release();
+                    continue;
                 }
-                self.release();
+                match self.upcoming()? {
+                    Upcoming::Track(active) => self.set_current(Some(active)),
+                    // The pipeline handles its commands before the next look.
+                    Upcoming::Waiting => return Ok(Pull::More),
+                    Upcoming::Nothing if self.held.is_empty() => return Ok(Pull::End),
+                    Upcoming::Nothing => self.release(),
+                }
+                continue;
+            }
+            self.open_ahead();
+            if self.tail_due {
+                // The last track ended in a crossfade into this one.
+                if !self.join(out.pool())? {
+                    return Ok(Pull::More);
+                }
                 continue;
             }
             let Some(current) = &mut self.current else {
-                return Ok(Pull::End);
+                continue;
             };
             match current.next_item()? {
-                Some(Item::Event(StreamEvent::Format(format))) => {
+                Popped::Interrupted => return Ok(Pull::More),
+                Popped::Item(_, Item::Event(StreamEvent::Format(format))) => {
                     let starts = current.format.is_none();
                     current.format = Some(format.clone());
                     let tag = current.track.tag;
@@ -729,17 +1080,17 @@ impl Source for Sequencer {
                     }
                     self.announce(&format);
                 }
-                Some(Item::Data(Data::Pcm(block))) => {
+                Popped::Item(_, Item::Data(Data::Pcm(block))) => {
                     let block = current.prepare(block);
                     self.hold(block);
                 }
-                Some(Item::Event(StreamEvent::EndOfStream)) | None => {
+                Popped::Item(_, Item::Event(StreamEvent::EndOfStream)) | Popped::End => {
                     // The track ended: on to the next, in the same stream (gapless, or
                     // crossfaded).
                     self.set_current(None);
-                    self.end_of_track(out.pool())?;
+                    self.tail_due = !self.held.is_empty();
                 }
-                Some(_) => {}
+                Popped::Item(..) => {}
             }
         }
     }
@@ -751,31 +1102,60 @@ impl Source for Sequencer {
                 "a sequencer seeks by time",
             ));
         };
+        self.handle.lock().rewind();
+        self.apply_cut();
         // What was buffered for output is from before the seek (format changes stay, so
-        // downstream always knows the format announced).
+        // downstream always knows the format announced, and so do retractions, which a held
+        // device waits for).
         self.held.clear();
         self.held_frames = 0;
-        self.ready
-            .retain(|item| matches!(item, Item::Event(StreamEvent::Format(_))));
-        let replaced = self.handle.lock().replaced;
-        if replaced {
-            // Play the new queue's head from `time`.
-            self.set_current(None);
-            self.next = None;
-            self.advance(Some(time))?;
-        } else if let Some(mut current) = self.current.take() {
-            if current.feed.try_seek(time) {
-                current.pending.clear();
-                self.set_current(Some(current));
+        self.tail_due = false;
+        self.mixed.clear();
+        self.ready.retain(|item| {
+            matches!(
+                item,
+                Item::Event(StreamEvent::Format(_) | StreamEvent::Retract { .. })
+            )
+        });
+        let begins = {
+            let mut control = self.handle.lock();
+            if control.replaced {
+                // Play the new queue's head from `time`.
+                control.begin().map(|track| (track, true))
+            } else if let Some(track) = control.begun.back().cloned() {
+                // Also after the track ended, with the next not begun.
+                control.ended = false;
+                Some((track, false))
             } else {
-                // Reopen the current track at `time` (the following one stays ready).
-                let track = current.track.clone();
-                self.handle.set_active_feed(None);
-                drop(current);
-                self.set_current(Some(Self::open(track, time)?));
+                control.begin().map(|track| (track, true))
             }
-        } else {
-            self.advance(Some(time))?;
+        };
+        match begins {
+            Some((track, true)) => {
+                self.next = None;
+                self.reopen(track, time)?;
+            }
+            Some((track, false)) => {
+                let seeked = self
+                    .current
+                    .as_mut()
+                    .filter(|current| current.track.tag == track.tag)
+                    .is_some_and(|current| {
+                        let seeked = current.feed.try_seek(time);
+                        if seeked {
+                            current.pending.clear();
+                        }
+                        seeked
+                    });
+                if !seeked {
+                    // Reopen the current track at `time` (the following one stays ready).
+                    self.reopen(track, time)?;
+                }
+            }
+            None => {
+                self.set_current(None);
+                self.next = None;
+            }
         }
         let rate = match &self.announced.format {
             Format::Pcm(spec) => NonZeroU32::new(spec.sample_rate).unwrap_or(NonZeroU32::MIN),

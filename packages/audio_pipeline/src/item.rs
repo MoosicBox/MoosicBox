@@ -186,6 +186,16 @@ pub enum StreamEvent {
         /// Where the new data starts.
         at: Option<MediaPos>,
     },
+    /// The queue changed: what was sent of the tracks after `after` (tagged higher) is
+    /// taken back. Nodes holding buffered data emit it before forwarding (it may still be
+    /// `after`'s); a device drops what it hasn't played of the later tracks.
+    Retract {
+        /// The last track that still plays.
+        after: TrackTag,
+        /// Which queue edit this carries out (see
+        /// [`SequencerHandle::set_upcoming`](crate::nodes::SequencerHandle::set_upcoming)).
+        serial: u64,
+    },
     /// No more data will follow. Nodes holding buffered data emit it before forwarding.
     EndOfStream,
 }

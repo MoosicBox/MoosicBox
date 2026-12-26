@@ -24,6 +24,7 @@ pub use mix::MixSource;
 pub use resample::Resample;
 pub use sequencer::{
     PcmFeedSink, SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener,
+    UpcomingChange,
 };
 pub use stream::{ByteStream, ByteStreamSink, byte_stream};
 pub use transform::{BlockTransform, TransformNode};

@@ -134,7 +134,11 @@ impl BlockingByteReader {
                     self.ended = true;
                     return Ok(false);
                 }
-                Item::Event(StreamEvent::Discontinuity { .. } | StreamEvent::Track(_)) => {}
+                Item::Event(
+                    StreamEvent::Discontinuity { .. }
+                    | StreamEvent::Track(_)
+                    | StreamEvent::Retract { .. },
+                ) => {}
             }
         }
     }

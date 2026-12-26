@@ -3,8 +3,9 @@
 //! Capacity is counted in cost units (frames for decoded audio, bytes otherwise; events
 //! cost nothing), so memory is bounded by duration or size rather than item count. Each
 //! entry carries the epoch it was produced in: a flush drops entries from older epochs
-//! (keeping format events, so the consumer always knows the current format), and pushes
-//! from an older epoch are discarded on arrival.
+//! (keeping format events, so the consumer always knows the current format, and
+//! retractions, which release a device held for them), and pushes from an older epoch are
+//! discarded on arrival.
 //!
 //! Both ends can block (a segment thread) or poll (an async task), in any combination.
 
@@ -162,7 +163,9 @@ impl BoundedQueue {
     }
 
     fn enqueue(&self, mut state: MutexGuard<'_, State>, epoch: Epoch, item: Item) {
-        if epoch < state.min_epoch {
+        // A device may be held until it sees a retraction, whatever was seeked meanwhile.
+        let retraction = matches!(item, Item::Event(StreamEvent::Retract { .. }));
+        if epoch < state.min_epoch && !retraction {
             self.counters.flushed_items.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -431,7 +434,11 @@ impl BoundedQueue {
         let before = state.entries.len();
         let min = state.min_epoch;
         state.entries.retain(|entry| {
-            entry.epoch >= min || matches!(entry.item, Item::Event(StreamEvent::Format(_)))
+            entry.epoch >= min
+                || matches!(
+                    entry.item,
+                    Item::Event(StreamEvent::Format(_) | StreamEvent::Retract { .. })
+                )
         });
         let flushed = (before - state.entries.len()) as u64;
         state.cost = state.entries.iter().map(|entry| entry.cost).sum();
