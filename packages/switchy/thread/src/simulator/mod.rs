@@ -594,7 +594,11 @@ enum Fate {
 }
 
 struct Inner {
+    /// Every thread of the run, finished ones too: its index is its identity.
     threads: Vec<ThreadRecord>,
+    /// The indices of those that have not finished, in order (and of some that just have):
+    /// what a decision looks at, so one costs no more late in a run that starts many.
+    live: Vec<ThreadIndex>,
     running: ThreadIndex,
     decisions: u64,
     trace_hash: u64,
@@ -615,6 +619,20 @@ struct Inner {
     trace: Option<Trace>,
     /// The run's coverage, when [`Config::interleaving_coverage`] is set.
     coverage: Option<coverage::Recorder>,
+}
+
+impl Inner {
+    /// The threads that have not finished, in order (and some that just have).
+    fn live(&self) -> impl Iterator<Item = (ThreadIndex, &ThreadRecord)> {
+        self.live.iter().map(|&index| (index, &self.threads[index]))
+    }
+
+    /// Do `f` to each of [`Self::live`].
+    fn each_live(&mut self, mut f: impl FnMut(&mut ThreadRecord)) {
+        for &index in &self.live {
+            f(&mut self.threads[index]);
+        }
+    }
 }
 
 /// Called at every scheduling decision, before the chosen thread runs.
@@ -766,6 +784,7 @@ impl Scheduler {
                     footprint: Footprint::default(),
                     spawned_at: None,
                 }],
+                live: vec![0],
                 running: 0,
                 decisions: 0,
                 trace_hash: 0xcbf2_9ce4_8422_2325,
@@ -801,13 +820,10 @@ impl Scheduler {
     pub fn others_alive(&self) -> bool {
         let me = self.me();
         self.touch_any();
-        lock(&self.inner)
-            .threads
-            .iter()
-            .enumerate()
-            .any(|(index, thread)| {
-                index != me && !thread.daemon && thread.state != ThreadState::Finished
-            })
+        let inner = lock(&self.inner);
+        inner.live().any(|(index, thread)| {
+            index != me && !thread.daemon && thread.state != ThreadState::Finished
+        })
     }
 
     /// The calling thread's index in this run.
@@ -1019,6 +1035,7 @@ impl Scheduler {
             spawned_at: coverage::current(),
         });
         let child = inner.threads.len() - 1;
+        inner.live.push(child);
         if inner.config.weak_memory {
             inner.memory.fence(parent);
             inner.memory.spawned(parent, child);
@@ -1150,12 +1167,11 @@ impl Scheduler {
     /// [`Self::wake_all`] for this crate's own primitives; it touches what `key` names.
     pub(crate) fn wake_all_on(&self, key: WaitKey) {
         self.touch_wait(key);
-        let mut inner = lock(&self.inner);
-        for thread in &mut inner.threads {
+        lock(&self.inner).each_live(|thread| {
             if matches!(thread.state, ThreadState::Blocked { key: k, .. } if k == key) {
                 thread.state = ThreadState::Runnable;
             }
-        }
+        });
     }
 
     /// Make one thread blocked on `key` runnable, picked with the run's seed. Returns whether
@@ -1176,9 +1192,7 @@ impl Scheduler {
         self.touch(Object::WakeOrder, true);
         let mut inner = lock(&self.inner);
         let waiting: Vec<ThreadIndex> = inner
-            .threads
-            .iter()
-            .enumerate()
+            .live()
             .filter(|(_, t)| matches!(t.state, ThreadState::Blocked { key: k, .. } if k == key))
             .map(|(i, _)| i)
             .collect();
@@ -1402,30 +1416,26 @@ impl Scheduler {
     /// Pick the next thread after `from` reached a switch point at `op`, and hand it the
     /// baton.
     fn schedule(&self, inner: &mut Inner, from: ThreadIndex, op: Op) {
+        let Inner { threads, live, .. } = &mut *inner;
+        live.retain(|&index| threads[index].state != ThreadState::Finished);
         let (next, runnable) = loop {
             Self::expire_timers(inner);
             let runnable: Vec<ThreadIndex> = inner
-                .threads
-                .iter()
-                .enumerate()
+                .live()
                 .filter(|(_, t)| t.state == ThreadState::Runnable)
                 .map(|(i, _)| i)
                 .collect();
             if !runnable.is_empty() {
                 break (self.pick(inner, from, &runnable), runnable);
             }
-            if let Some(idle) = inner
-                .threads
-                .iter()
-                .position(|t| t.state == ThreadState::Idle)
-            {
+            let idle = inner.live().find(|(_, t)| t.state == ThreadState::Idle);
+            if let Some((idle, _)) = idle {
                 inner.threads[idle].state = ThreadState::Runnable;
                 break (idle, vec![idle]);
             }
             let earliest = inner
-                .threads
-                .iter()
-                .filter_map(|t| match t.state {
+                .live()
+                .filter_map(|(_, t)| match t.state {
                     ThreadState::Blocked { deadline, .. } => deadline,
                     _ => None,
                 })
@@ -1481,7 +1491,7 @@ impl Scheduler {
 
     fn expire_timers(inner: &mut Inner) {
         let now = switchy_time::simulator::instant_now();
-        for thread in &mut inner.threads {
+        inner.each_live(|thread| {
             if let ThreadState::Blocked {
                 deadline: Some(deadline),
                 ..
@@ -1491,7 +1501,7 @@ impl Scheduler {
                 thread.state = ThreadState::Runnable;
                 thread.timed_out = true;
             }
-        }
+        });
     }
 
     /// Pick among `runnable`, recording the choice in the run's schedule.
@@ -1603,12 +1613,12 @@ impl Scheduler {
             let _site = coverage::enter_at(site);
             Self::cover(&mut inner, me, Object::Thread(me), true);
         }
-        for thread in &mut inner.threads {
+        inner.each_live(|thread| {
             if matches!(thread.state, ThreadState::Blocked { key: WaitKey::Join(j), .. } if j == me)
             {
                 thread.state = ThreadState::Runnable;
             }
-        }
+        });
         if inner.threads[me].fate == Fate::Alive {
             self.schedule(&mut inner, me, Op::Exit);
         } else {
