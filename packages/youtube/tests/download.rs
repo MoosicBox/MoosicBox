@@ -254,17 +254,11 @@ async fn itag_251_is_downloaded_as_a_tagged_ogg_opus_in_its_channels_folder() {
         .path()
         .join(CHANNEL)
         .join(format!("Video_{ID}_{ID}.opus"));
-    let webm = saved.with_extension("webm");
     assert_eq!(downloaded.path, saved.to_str().unwrap());
-    assert_eq!(
-        events,
-        vec![
-            format!("path {}", webm.display()),
-            "size Some(121422)".to_string(),
-            format!("path {}", saved.display()),
-        ]
-    );
-    assert!(!webm.exists());
+    // It's saved where it was to be, so no other path is announced
+    assert_eq!(events, vec!["size Some(121422)".to_string()]);
+    let files = std::fs::read_dir(saved.parent().unwrap()).unwrap().count();
+    assert_eq!(files, 1, "nothing it was made from is left");
     assert_bounded(&path);
 
     let mut reader = OggOpusReader::new(std::fs::File::open(&saved).unwrap()).unwrap();

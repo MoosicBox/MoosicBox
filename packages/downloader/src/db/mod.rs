@@ -11,7 +11,9 @@ use switchy_database::{
 
 pub mod models;
 
-use self::models::{CreateDownloadTask, DownloadLocation, DownloadTask, DownloaderSettings};
+use self::models::{
+    CreateDownloadTask, DownloadLocation, DownloadTask, DownloadTaskState, DownloaderSettings,
+};
 
 /// Creates or updates a download location in the database.
 ///
@@ -200,6 +202,69 @@ pub async fn get_download_tasks(
         .to_value_type()?)
 }
 
+/// Retrieves the download task with `task_id`, if there is one.
+///
+/// # Errors
+///
+/// * If the database operation fails
+pub async fn get_download_task(
+    db: &LibraryDatabase,
+    task_id: u64,
+) -> Result<Option<DownloadTask>, DatabaseFetchError> {
+    Ok(db
+        .select("download_tasks")
+        .where_eq("id", task_id)
+        .execute_first(&**db)
+        .await?
+        .as_ref()
+        .to_value_type()?)
+}
+
+/// Retrieves the download tasks that were waiting or underway when their queue stopped,
+/// in the order they were queued.
+///
+/// One that can't be read (its source is gone from this server) fails with a reason,
+/// rather than keeping the others from going on.
+///
+/// # Errors
+///
+/// * If the database operation fails
+pub async fn get_unfinished_download_tasks(
+    db: &LibraryDatabase,
+) -> Result<Vec<DownloadTask>, DatabaseFetchError> {
+    let rows = db
+        .select("download_tasks")
+        .where_in(
+            "state",
+            [DownloadTaskState::Pending, DownloadTaskState::Started]
+                .iter()
+                .map(|state| state.as_ref().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .sort("id", switchy_database::query::SortDirection::Asc)
+        .execute(&**db)
+        .await?;
+
+    let mut tasks = vec![];
+    for row in &rows {
+        match row.to_value_type() {
+            Ok(task) => tasks.push(task),
+            Err(e) => {
+                log::error!("Can't go on with download task {:?}: {e:?}", row.id());
+                if let Some(id) = row.id() {
+                    db.update("download_tasks")
+                        .where_eq("id", id)
+                        .value("state", DownloadTaskState::Error.as_ref())
+                        .value("error", format!("The download can't be continued: {e}"))
+                        .execute(&**db)
+                        .await?;
+                }
+            }
+        }
+    }
+    Ok(tasks)
+}
+
 /// Deletes a download task from the database.
 ///
 /// Returns the deleted task if found, or `None` if no task existed with that ID.
@@ -224,10 +289,10 @@ pub async fn delete_download_task(
 /// The download task states that are history: done with, one way or
 /// another, rather than waiting or underway.
 #[cfg(feature = "api")]
-pub const DOWNLOAD_HISTORY_STATES: [models::DownloadTaskState; 3] = [
-    models::DownloadTaskState::Finished,
-    models::DownloadTaskState::Error,
-    models::DownloadTaskState::Cancelled,
+pub const DOWNLOAD_HISTORY_STATES: [DownloadTaskState; 3] = [
+    DownloadTaskState::Finished,
+    DownloadTaskState::Error,
+    DownloadTaskState::Cancelled,
 ];
 
 /// Deletes the download history: the tasks that finished, failed or were

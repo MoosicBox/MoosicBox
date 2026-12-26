@@ -193,6 +193,7 @@ fn queue_download_tasks(query: &str) -> Vec<ApiDownloadTask> {
             total_bytes: None,
             speed: None,
             error: None,
+            outcome: None,
         })
         .collect::<Vec<_>>();
     tasks.extend(queued.iter().cloned());

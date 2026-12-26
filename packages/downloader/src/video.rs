@@ -11,7 +11,8 @@
 //! Either is tagged with the video's title, its channel as the artist, its upload date,
 //! and its thumbnail as the cover: Vorbis comments (with a `METADATA_BLOCK_PICTURE`) in
 //! the Opus file's comment header, MP4 atoms in the M4A file. Files are saved under a
-//! folder per channel (see [`video_download_path`]).
+//! folder per channel (see [`video_download_path`]), once they're complete (see
+//! [`crate::partial`]).
 //!
 //! The downloaded video is added to the library and linked to its file (see
 //! [`moosicbox_library::db::video::set_video_file`]): the library video's source
@@ -19,21 +20,20 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, atomic::Ordering},
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
 use atomic_float::AtomicF64;
 use base64::Engine as _;
 use futures::StreamExt as _;
-use moosicbox_audiotags::{MimeType, Picture, Tag, TagType};
+use moosicbox_audiotags::{MimeType, Picture, TagType};
 use moosicbox_files::{
-    SaveBytesStreamToFileError, fetch_bytes_from_remote_url,
+    fetch_bytes_from_remote_url,
     files::track::{
-        GetTrackBytesError, MediaSourceError, forget_media_sources, get_media_source,
-        media_source_refresher, passthrough_bytes,
+        MediaSourceError, forget_media_sources, get_media_source, media_source_refresher,
     },
-    sanitize_filename, save_bytes_stream_to_file_with_speed_listener,
+    sanitize_filename,
 };
 use moosicbox_library::{db::video::VideoItemKind, video::LibraryVideoError};
 use moosicbox_media_api::MediaApis;
@@ -51,7 +51,12 @@ use thiserror::Error;
 
 use crate::{
     DownloadApiSource, GetCreateDownloadTasksError,
-    db::models::{CreateDownloadTask, DownloadItem},
+    db::models::{CreateDownloadTask, DownloadItem, DownloadOutcome},
+    fetch::{
+        FetchError, Progress, fetch_source, is_transient_media_source, is_transient_video_api,
+        within,
+    },
+    partial::{PartialDownload, has_content},
     queue::{GenericProgressEvent, ProgressListener},
     remux::{RemuxError, webm_opus_to_ogg},
 };
@@ -64,6 +69,15 @@ const OPUS_VENDOR: &[u8] = b"MoosicBox";
 
 /// The largest cover image fetched.
 const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
+
+/// How long a source has to say what a video is and where its stream is: it may run a
+/// program that reads several pages to find out, which takes longer than bytes may stall.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Held while a video is added to the library: two of the same channel at once could each
+/// add it.
+static LINKING: LazyLock<switchy_async::sync::Mutex<()>> =
+    LazyLock::new(|| switchy_async::sync::Mutex::new(()));
 
 static CLIENT: LazyLock<switchy_http::Client> =
     LazyLock::new(|| switchy_http::Client::builder().build().unwrap());
@@ -242,9 +256,7 @@ impl VideoTags {
     ///
     /// * If the file can't be read as MP4 or written
     pub fn write_mp4(&self, path: &Path) -> Result<(), moosicbox_audiotags::Error> {
-        let mut tag = Tag::new()
-            .with_tag_type(TagType::Mp4)
-            .read_from_path(path)?;
+        let mut tag = crate::read_tag(path, TagType::Mp4)?;
         tag.set_title(&self.title);
         if let Some(artist) = &self.artist {
             tag.set_artist(artist);
@@ -315,6 +327,8 @@ pub struct DownloadedVideo {
     pub video: Video,
     /// The file, named for what it holds (see [`VideoAudioFile`]).
     pub path: String,
+    /// Whether it replaced a file, or was there already.
+    pub outcome: DownloadOutcome,
 }
 
 /// Errors downloading a video's audio.
@@ -343,10 +357,7 @@ pub enum DownloadVideoError {
     UnsupportedFormat(StreamFormat),
     /// Fetching the stream's bytes failed.
     #[error(transparent)]
-    GetTrackBytes(#[from] GetTrackBytesError),
-    /// Saving the bytes failed.
-    #[error(transparent)]
-    SaveBytesStreamToFile(#[from] SaveBytesStreamToFileError),
+    Fetch(#[from] FetchError),
     /// Remuxing to Ogg Opus failed.
     #[error(transparent)]
     Remux(#[from] RemuxError),
@@ -367,13 +378,28 @@ pub enum DownloadVideoError {
     Join(#[from] tokio::task::JoinError),
 }
 
-/// Downloads the audio of video `video_id` of `source` (see the [module docs](self)).
+impl DownloadVideoError {
+    /// Whether trying again may succeed (see [`FetchError::is_transient`]).
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Fetch(e) => e.is_transient(),
+            Self::VideoApi(e) => is_transient_video_api(e),
+            Self::MediaSource(e) => is_transient_media_source(e),
+            _ => false,
+        }
+    }
+}
+
+/// Downloads the audio of video `video_id` of `source` (see the [module docs](self)), once.
+///
+/// An attempt that fails isn't repeated here (the download queue does), but keeps what it
+/// fetched for the next one to continue.
 ///
 /// It is saved at `path` with the extension of the file it gets (announced with a
-/// [`GenericProgressEvent::Path`] before anything is written: the `WebM` bytes of a
-/// stream remuxed to Ogg Opus first, then the `.opus` file), tagged, and linked to the
-/// library's video. A partial download at the path is resumed. A read that stalls for
-/// `timeout_duration` is retried from where the file ends.
+/// [`GenericProgressEvent::Path`] when that isn't `path`), once it's complete and tagged,
+/// and linked to the library's video. A video that's downloaded already is only linked. A
+/// source that says nothing for `timeout_duration` has failed.
 ///
 /// # Errors
 ///
@@ -382,14 +408,15 @@ pub enum DownloadVideoError {
 ///   [`DownloadVideoError::MediaSource`] if it has no stream for it or resolving it fails
 /// * [`DownloadVideoError::NotAudioOnly`] and [`DownloadVideoError::UnsupportedFormat`]
 ///   if the stream isn't one this downloader saves
-/// * [`DownloadVideoError::GetTrackBytes`] and
-///   [`DownloadVideoError::SaveBytesStreamToFile`] if fetching or saving the bytes fails
+/// * [`DownloadVideoError::Fetch`] if the source doesn't answer, or fetching or saving the
+///   bytes fails
 /// * [`DownloadVideoError::Remux`] and [`DownloadVideoError::Tag`] if the file can't be
 ///   remuxed or tagged
 /// * [`DownloadVideoError::Library`] and [`DownloadVideoError::DatabaseFetch`] if the
 ///   video can't be added to the library or linked to its file
 /// * [`DownloadVideoError::IO`] if a file operation fails
-#[allow(clippy::too_many_arguments)]
+// The partial download is held until it's published or given up
+#[allow(clippy::too_many_arguments, clippy::significant_drop_tightening)]
 pub async fn download_video_id(
     media_apis: &MediaApis,
     db: &LibraryDatabase,
@@ -407,102 +434,137 @@ pub async fn download_video_id(
     let api = media_apis
         .video(source)
         .ok_or_else(|| DownloadVideoError::ApiNotFound(source.clone()))?;
-    let video = api
-        .video(video_id)
-        .await?
+    // Without a limit on the bytes, there's none on the rest either
+    let resolve_timeout = timeout_duration.map(|timeout| timeout.max(RESOLVE_TIMEOUT));
+    let video = within(resolve_timeout, api.video(video_id))
+        .await??
         .ok_or(DownloadVideoError::NotFound)?;
     let media = video.media_ref();
     let request = MediaQualityRequest::audio_only(quality);
 
     // A video already downloaded (with its file there) is done: its file plays
-    if let Some(saved) = downloaded_file(media_apis, &media, request).await? {
-        return already_downloaded(&**api, db, &video.id, saved, &on_progress, path).await;
+    let downloaded = within(
+        resolve_timeout,
+        downloaded_file(media_apis, &media, request),
+    )
+    .await??;
+    if let Some(saved) = downloaded {
+        announce_path(&on_progress, Path::new(&saved), path).await;
+        return within(
+            resolve_timeout,
+            already_downloaded(&**api, db, &video.id, saved),
+        )
+        .await?;
     }
     // Resolved afresh: a cached source may be a file that's gone since
     forget_media_sources(&media);
-    let stream = get_media_source(media_apis, &media, Some(request)).await?;
+    let stream = within(
+        resolve_timeout,
+        get_media_source(media_apis, &media, Some(request)),
+    )
+    .await??;
     let file = VideoAudioFile::for_stream(&stream.format())?;
 
     let saved = PathBuf::from(path).with_extension(file.extension());
-    let fetched = match file {
-        VideoAudioFile::OggOpus => {
-            saved.with_extension(stream.format().extension().unwrap_or("webm"))
-        }
-        VideoAudioFile::M4a => saved.clone(),
+    announce_path(&on_progress, &saved, path).await;
+    let progress = Progress {
+        listener: on_progress,
+        speed,
     };
-    announce_path(&on_progress, &fetched, path).await;
 
-    let size = stream_size(media_apis, &stream).await;
-    (on_progress.lock().await)(GenericProgressEvent::Size { bytes: size }).await;
+    let partial = PartialDownload::acquire(&saved).await?;
 
-    if let Some(parent) = fetched.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+    // One kept as the source has it can be compared with it: tagged, it's no smaller. Its
+    // library may have lost it, or be another profile's.
+    if file == VideoAudioFile::M4a && has_content(&saved).await {
+        let size = within(resolve_timeout, stream_size(media_apis, &stream)).await?;
+        let len = tokio::fs::metadata(&saved).await?.len();
+        if size.is_some_and(|size| len >= size) {
+            progress
+                .tell(GenericProgressEvent::Size { bytes: size })
+                .await;
+            partial.discard().await;
+            let saved = saved.to_string_lossy().into_owned();
+            let linked = already_downloaded(&**api, db, &video.id, saved);
+            let downloaded = within(resolve_timeout, linked).await??;
+            forget_media_sources(&media);
+            return Ok(downloaded);
+        }
     }
+
+    let content = format!(
+        "video {source} {} {} {}",
+        video.id,
+        quality.as_ref(),
+        stream.format().label()
+    );
     let refresher = media_source_refresher(media_apis.clone(), media.clone(), Some(request));
-    loop {
-        let start = switchy_fs::unsync::metadata(&fetched)
-            .await
-            .ok()
-            .map(|metadata| metadata.len())
-            .filter(|len| *len > 0);
-        if let (Some(start), Some(size)) = (start, size)
-            && start >= size
-        {
-            log::debug!(
-                "download_video_id: {} is already fetched",
-                fetched.display()
-            );
-            break;
-        }
-        match fetch(
-            &stream,
-            size,
-            start,
-            &refresher,
-            &fetched,
-            &on_progress,
-            &speed,
-            timeout_duration,
-        )
-        .await
-        {
-            Ok(()) => break,
-            Err(DownloadVideoError::SaveBytesStreamToFile(SaveBytesStreamToFileError::Read {
-                source,
-                ..
-            })) if source.kind() == std::io::ErrorKind::TimedOut => {
-                log::warn!(
-                    "download_video_id: fetching video {video_id} stalled; resuming where it stopped"
-                );
-            }
-            Err(e) => return Err(e),
-        }
-    }
+    fetch_source(
+        &stream,
+        Some(refresher),
+        &content,
+        &partial,
+        &progress,
+        timeout_duration,
+    )
+    .await?;
 
-    let tags = VideoTags::new(&video, fetch_cover(&video.thumbnails).await);
-    match file {
-        VideoAudioFile::OggOpus => {
-            let (from, to) = (fetched.clone(), saved.clone());
-            tokio::task::spawn_blocking(move || remux_to_ogg(&from, &to, &tags)).await??;
-            announce_path(&on_progress, &saved, &fetched.to_string_lossy()).await;
-        }
-        VideoAudioFile::M4a => {
-            let to = saved.clone();
-            tokio::task::spawn_blocking(move || tags.write_mp4(&to)).await??;
-        }
-    }
+    // A cover is a nicety: one that takes too long is left out
+    let cover = within(resolve_timeout, fetch_cover(&video.thumbnails))
+        .await
+        .ok()
+        .flatten();
+    let outcome = make_file(file, partial, VideoTags::new(&video, cover)).await?;
     log::debug!(
-        "download_video_id: saved video {video_id} at {}",
+        "download_video_id: saved video {video_id} at {}: {outcome:?}",
         saved.display()
     );
 
-    let video = link_library_video(&**api, db, &video.id, &saved).await?;
+    let linked = link_library_video(&**api, db, &video.id, &saved);
+    let video = within(resolve_timeout, linked).await??;
     // It plays from its file now, not from where it was cached as playing from
     forget_media_sources(&media);
     Ok(DownloadedVideo {
         video,
         path: saved.to_string_lossy().into_owned(),
+        outcome,
     })
+}
+
+/// Makes the bytes fetched into `partial` the `file` a video is saved as, tagged with
+/// `tags`, and puts it at its target.
+///
+/// Bytes that can't be made into it are removed, so that downloading the video again
+/// fetches them afresh rather than finding them whole and failing the same way.
+async fn make_file(
+    file: VideoAudioFile,
+    partial: PartialDownload,
+    tags: VideoTags,
+) -> Result<DownloadOutcome, DownloadVideoError> {
+    let fetched = partial.bytes().to_path_buf();
+    let (made, result) = match file {
+        VideoAudioFile::OggOpus => {
+            let made = partial.work();
+            let to = made.clone();
+            let result =
+                tokio::task::spawn_blocking(move || remux_to_ogg(&fetched, &to, &tags)).await?;
+            (made, result)
+        }
+        VideoAudioFile::M4a => {
+            // Tagged, they aren't the source's bytes anymore
+            partial.forget_record().await;
+            let made = fetched.clone();
+            let result = tokio::task::spawn_blocking(move || tags.write_mp4(&fetched)).await?;
+            (made, result.map_err(DownloadVideoError::from))
+        }
+    };
+    if let Err(e) = result {
+        if matches!(e, DownloadVideoError::Remux(_) | DownloadVideoError::Tag(_)) {
+            partial.discard().await;
+        }
+        return Err(e);
+    }
+    Ok(partial.publish(&made).await?)
 }
 
 /// How big `stream` is, if its source says.
@@ -518,20 +580,20 @@ async fn stream_size(media_apis: &MediaApis, stream: &MediaStreamSource) -> Opti
 }
 
 /// Finishes downloading video `video_id` of `api`'s source, already downloaded to
-/// `saved`: its library video is linked to it again, and it's saved there rather than
-/// at `path`.
+/// `saved`: its library video is linked to it again.
 async fn already_downloaded(
     api: &dyn VideoApi,
     db: &LibraryDatabase,
     video_id: &Id,
     saved: String,
-    on_progress: &switchy_async::sync::Mutex<ProgressListener>,
-    path: &str,
 ) -> Result<DownloadedVideo, DownloadVideoError> {
     log::debug!("download_video_id: video {video_id} is already downloaded at {saved}");
-    announce_path(on_progress, Path::new(&saved), path).await;
     let video = link_library_video(api, db, video_id, Path::new(&saved)).await?;
-    Ok(DownloadedVideo { video, path: saved })
+    Ok(DownloadedVideo {
+        video,
+        path: saved,
+        outcome: DownloadOutcome::Skipped,
+    })
 }
 
 /// The file `media` (a source's video) is already downloaded to, if it is and the file
@@ -579,98 +641,17 @@ async fn announce_path(
     }
 }
 
-/// Fetches `stream`'s bytes from `start` into `path`.
-#[allow(clippy::too_many_arguments)]
-async fn fetch(
-    stream: &MediaStreamSource,
-    size: Option<u64>,
-    start: Option<u64>,
-    refresher: &moosicbox_files::files::remote::SourceRefresher,
-    path: &Path,
-    on_progress: &Arc<switchy_async::sync::Mutex<ProgressListener>>,
-    speed: &Arc<AtomicF64>,
-    timeout_duration: Option<Duration>,
-) -> Result<(), DownloadVideoError> {
-    log::debug!("Fetching {} from {start:?}", path.display());
-    let bytes = passthrough_bytes(
-        stream.clone(),
-        AudioFormat::Source,
-        size,
-        start,
-        None,
-        Some(refresher.clone()),
-    )
-    .await?;
-    let mut reader = bytes.stream;
-    if let Some(timeout_duration) = timeout_duration {
-        reader = reader.with_timeout(timeout_duration);
-    }
-
-    speed.store(0.0, Ordering::SeqCst);
-    let result = save_bytes_stream_to_file_with_speed_listener(
-        reader.map(|x| match x {
-            Ok(Ok(x)) => Ok(x),
-            Ok(Err(e)) | Err(e) => Err(e),
-        }),
-        path,
-        start,
-        Box::new({
-            let on_progress = on_progress.clone();
-            let speed = speed.clone();
-            move |bytes_per_second| {
-                let on_progress = on_progress.clone();
-                let speed = speed.clone();
-                Box::pin(async move {
-                    (on_progress.lock().await)(GenericProgressEvent::Speed { bytes_per_second })
-                        .await;
-                    speed.store(bytes_per_second, Ordering::SeqCst);
-                })
-            }
-        }),
-        Some(Box::new({
-            let on_progress = on_progress.clone();
-            move |read, total| {
-                let on_progress = on_progress.clone();
-                Box::pin(async move {
-                    (on_progress.lock().await)(GenericProgressEvent::BytesRead { read, total })
-                        .await;
-                })
-            }
-        })),
-    )
-    .await;
-    speed.store(0.0, Ordering::SeqCst);
-    Ok(result?)
-}
-
-/// Remuxes the `WebM` Opus file `from` to an Ogg Opus file at `to` tagged with `tags`,
-/// then removes `from`. The Ogg file is written next to `to` and renamed into place, so
-/// `to` is never a partial file. A `from` that can't be remuxed is removed too, so that
-/// downloading the video again fetches it afresh rather than finding it whole and failing
-/// the same way.
+/// Remuxes the `WebM` Opus file `from` to an Ogg Opus file at `to` tagged with `tags`.
 fn remux_to_ogg(from: &Path, to: &Path, tags: &VideoTags) -> Result<(), DownloadVideoError> {
-    let partial = to.with_extension("opus.part");
-    let result = (|| {
-        let input = std::fs::File::open(from)?;
-        let output = std::io::BufWriter::new(std::fs::File::create(&partial)?);
-        let remuxed = webm_opus_to_ogg(input, output, &tags.opus_tags())?;
-        log::debug!(
-            "Remuxed {} to Ogg Opus: {} packets, {} samples",
-            from.display(),
-            remuxed.packets,
-            remuxed.samples
-        );
-        std::fs::rename(&partial, to)?;
-        Ok::<_, DownloadVideoError>(())
-    })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&partial);
-        if matches!(e, DownloadVideoError::Remux(_)) {
-            let _ = std::fs::remove_file(from);
-        }
-        return Err(e);
-    }
-    std::fs::remove_file(from)?;
+    let input = std::fs::File::open(from)?;
+    let output = std::io::BufWriter::new(std::fs::File::create(to)?);
+    let remuxed = webm_opus_to_ogg(input, output, &tags.opus_tags())?;
+    log::debug!(
+        "Remuxed {} to Ogg Opus: {} packets, {} samples",
+        from.display(),
+        remuxed.packets,
+        remuxed.samples
+    );
     Ok(())
 }
 
@@ -682,6 +663,7 @@ async fn link_library_video(
     video_id: &Id,
     path: &Path,
 ) -> Result<Video, DownloadVideoError> {
+    let _linking = LINKING.lock().await;
     let video = moosicbox_library::video::add_video(api, db, video_id).await?;
     let not_in_library = || LibraryVideoError::NotInLibrary {
         kind: VideoItemKind::Video,

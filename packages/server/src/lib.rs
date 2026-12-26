@@ -612,7 +612,7 @@ pub async fn run<T>(
     }
 
     #[cfg(feature = "downloader")]
-    events::download_event::init().await;
+    events::download_event::init();
 
     #[cfg(feature = "scan")]
     events::scan_event::init().await;
@@ -1110,6 +1110,11 @@ pub async fn run<T>(
             {
                 moosicbox_scan::watch::stop_all();
                 moosicbox_scan::cancel();
+            }
+            #[cfg(feature = "downloader")]
+            {
+                log::debug!("Stopping downloads...");
+                moosicbox_downloader::stop_all_downloads().await;
             }
             CANCELLATION_TOKEN.cancel();
 

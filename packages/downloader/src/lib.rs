@@ -9,7 +9,7 @@
 #![doc = "file tagging."]
 
 use std::{
-    error::Error,
+    collections::BTreeMap,
     num::ParseIntError,
     path::{Path, PathBuf},
     str::FromStr,
@@ -17,26 +17,28 @@ use std::{
     time::Duration,
 };
 
-use crate::queue::GenericProgressEvent;
-use async_recursion::async_recursion;
+use crate::{
+    fetch::{FetchError, Progress, fetch_source, fetch_stream, flattened, within},
+    partial::{PartialDownload, has_content},
+    queue::GenericProgressEvent,
+};
 use async_trait::async_trait;
 use atomic_float::AtomicF64;
 use db::{
     create_download_task,
     models::{CreateDownloadTask, DownloadItem, DownloadTask, DownloaderSettings},
 };
-use futures::StreamExt;
 use id3::Timestamp;
-use moosicbox_audiotags::{Tag, TagType};
+use moosicbox_audiotags::{AudioTag, FlacTag, Id3v2Tag, Mp4Tag, TagType};
 use moosicbox_config::get_config_dir_path;
 use moosicbox_files::{
-    GetContentLengthError, SaveBytesStreamToFileError,
+    CoverBytes,
     files::{
         album::{AlbumCoverError, get_album_cover_bytes},
         artist::{ArtistCoverError, get_artist_cover_bytes},
-        track::{GetTrackBytesError, MediaSourceError, get_track_bytes},
+        track::get_track_bytes,
     },
-    get_content_length, sanitize_filename, save_bytes_stream_to_file_with_speed_listener,
+    sanitize_filename,
 };
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_media_api::MediaApis;
@@ -53,15 +55,15 @@ use moosicbox_music_models::{
 };
 use moosicbox_os_interop::path::to_native_path;
 use moosicbox_remote_library::RemoteLibraryMusicApi;
-use queue::{DownloadQueue, ProgressListener};
+use queue::{DownloadQueue, ProgressEvent, ProgressListener, ProgressListenerRefFut};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, EnumDiscriminants, EnumIter, EnumString};
 use switchy_async::sync::RwLock;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
-use tokio::select;
 use video::{DownloadVideoError, DownloadedVideo};
 
+pub use db::models::DownloadOutcome;
 pub use db::{
     create_download_location, delete_download_location, get_download_location,
     get_download_locations,
@@ -72,12 +74,53 @@ pub use moosicbox_music_api::models::AudioQualityTier;
 pub mod api;
 
 pub(crate) mod db;
+pub mod fetch;
+pub mod partial;
 pub mod queue;
 pub mod remux;
 pub mod video;
 
-static DOWNLOAD_QUEUE: LazyLock<Arc<RwLock<DownloadQueue>>> =
-    LazyLock::new(|| Arc::new(RwLock::new(DownloadQueue::new())));
+/// Each profile's download queue, by the profile's name.
+static DOWNLOAD_QUEUES: LazyLock<RwLock<BTreeMap<String, ProfileQueue>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// A profile's download queue, and the library it is for.
+struct ProfileQueue {
+    db: LibraryDatabase,
+    queue: DownloadQueue,
+}
+
+/// A listener for how any profile's downloads go. It's told whose download each event is
+/// about: task ids are each profile's own.
+pub type ProfileProgressListener =
+    Box<dyn (Fn(&str, &ProgressEvent) -> ProgressListenerRefFut) + Send + Sync>;
+
+static PROGRESS_LISTENERS: LazyLock<std::sync::RwLock<Vec<ProfileProgressListener>>> =
+    LazyLock::new(|| std::sync::RwLock::new(vec![]));
+
+/// Adds a listener for how every profile's downloads go, those queued already included.
+///
+/// # Panics
+///
+/// * If the lock of the listeners is poisoned
+pub fn add_progress_listener(listener: ProfileProgressListener) {
+    PROGRESS_LISTENERS.write().unwrap().push(listener);
+}
+
+/// Tells every [`PROGRESS_LISTENERS`] of `event`, about a download of `profile`.
+fn tell_listeners(profile: &str, event: &ProgressEvent) -> ProgressListenerRefFut {
+    let told = PROGRESS_LISTENERS
+        .read()
+        .unwrap()
+        .iter()
+        .map(|listener| listener(profile, event))
+        .collect::<Vec<_>>();
+    Box::pin(async move {
+        for told in told {
+            told.await;
+        }
+    })
+}
 
 /// Download API source for identifying where to download content from.
 ///
@@ -228,8 +271,8 @@ fn music_api_from_source(
     })
 }
 
-/// Creates the download tasks a request asks for and queues them, returning
-/// the tasks (each one pending, as its listeners hear).
+/// Creates the download tasks a request of `profile` asks for and queues them in the
+/// profile's queue, returning the tasks (each one pending, as its listeners hear).
 ///
 /// # Errors
 ///
@@ -266,11 +309,12 @@ fn music_api_from_source(
 ///     source: DownloadApiSource::Api("Tidal".try_into()?),
 /// };
 ///
-/// download(request, db, media_apis).await?;
+/// download("master", request, db, media_apis).await?;
 /// # Ok(())
 /// # }
 /// ```
 pub async fn download(
+    profile: &str,
     request: DownloadRequest,
     db: LibraryDatabase,
     media_apis: MediaApis,
@@ -334,15 +378,11 @@ pub async fn download(
         );
     }
 
+    // First, so it doesn't take these for downloads left unfinished
+    let mut queue = download_queue(profile, &db, &media_apis).await?;
     let tasks = create_download_tasks(&db, tasks).await?;
-
-    let queue = get_default_download_queue(db.clone(), media_apis).await;
-    let mut download_queue = queue.write().await;
-
-    let queued = download_queue.add_tasks_to_queue(tasks.clone()).await;
-    download_queue.process();
-
-    drop(download_queue);
+    let queued = queue.add_tasks_to_queue(tasks.clone()).await;
+    queue.process();
 
     // Each as it's queued now (one queued already is as it was)
     Ok(tasks
@@ -357,28 +397,98 @@ pub async fn download(
         .collect())
 }
 
-/// Gets or initializes the global download queue with database and downloader.
+/// `profile`'s download queue, with its library and its accounts at the sources.
 ///
-/// If the global queue doesn't have a database or downloader configured, this function
-/// will initialize them with the provided parameters.
-pub(crate) async fn get_default_download_queue(
-    db: LibraryDatabase,
-    media_apis: MediaApis,
-) -> Arc<RwLock<DownloadQueue>> {
-    let queue = { DOWNLOAD_QUEUE.read().await.clone() };
-
-    if !queue.has_database() {
-        let mut queue = DOWNLOAD_QUEUE.write().await;
-        *queue = queue.clone().with_database(db.clone());
+/// The first time it's asked for, its downloads that never finished (the server stopped)
+/// are queued again, so no task waits or runs without a queue.
+///
+/// # Errors
+///
+/// * If the unfinished downloads can't be read from the database
+pub(crate) async fn download_queue(
+    profile: &str,
+    db: &LibraryDatabase,
+    media_apis: &MediaApis,
+) -> Result<DownloadQueue, DatabaseFetchError> {
+    // Held until its unfinished downloads are queued: nobody gets a queue without them
+    let mut queues = DOWNLOAD_QUEUES.write().await;
+    if let Some(existing) = queues.get(profile) {
+        if Arc::ptr_eq(&existing.db.database, &db.database) {
+            return Ok(existing.queue.clone());
+        }
+        // A profile added again after it was removed: its library is another
+        existing.queue.stop();
     }
-    if !queue.has_downloader() {
-        let mut queue = DOWNLOAD_QUEUE.write().await;
-        *queue = queue
-            .clone()
-            .with_downloader(Box::new(MoosicboxDownloader::new(db, media_apis)));
-    }
 
-    DOWNLOAD_QUEUE.clone()
+    let unfinished = db::get_unfinished_download_tasks(db).await?;
+    let mut queue = DownloadQueue::new()
+        .with_database(db.clone())
+        .with_downloader(Box::new(MoosicboxDownloader::new(
+            db.clone(),
+            media_apis.clone(),
+        )))
+        .add_progress_listener(Box::new({
+            let profile = profile.to_string();
+            move |event| tell_listeners(&profile, event)
+        }));
+    if !unfinished.is_empty() {
+        log::info!(
+            "Going on with {} unfinished downloads of profile {profile}",
+            unfinished.len()
+        );
+        queue.add_tasks_to_queue(unfinished).await;
+        queue.process();
+    }
+    queues.insert(
+        profile.to_string(),
+        ProfileQueue {
+            db: db.clone(),
+            queue: queue.clone(),
+        },
+    );
+    drop(queues);
+    Ok(queue)
+}
+
+/// `profile`'s download queue, if it has been used or resumed.
+#[cfg(feature = "api")]
+pub(crate) async fn existing_download_queue(profile: &str) -> Option<DownloadQueue> {
+    DOWNLOAD_QUEUES
+        .read()
+        .await
+        .get(profile)
+        .map(|existing| existing.queue.clone())
+}
+
+/// Goes on with `profile`'s downloads that never finished, as when the server stopped
+/// while they were waiting or running. To be called once the profile is set up.
+///
+/// # Errors
+///
+/// * If the unfinished downloads can't be read from the database
+pub async fn resume_downloads(
+    profile: &str,
+    db: &LibraryDatabase,
+    media_apis: &MediaApis,
+) -> Result<(), DatabaseFetchError> {
+    download_queue(profile, db, media_apis).await.map(|_| ())
+}
+
+/// Stops `profile`'s downloads, for when the profile is removed.
+pub async fn stop_downloads(profile: &str) {
+    let removed = DOWNLOAD_QUEUES.write().await.remove(profile);
+    if let Some(removed) = removed {
+        removed.queue.stop();
+    }
+}
+
+/// Stops every profile's downloads, for when the server stops. Those unfinished go on
+/// where they were the next time ([`resume_downloads`]).
+pub async fn stop_all_downloads() {
+    let stopped = std::mem::take(&mut *DOWNLOAD_QUEUES.write().await);
+    for stopped in stopped.values() {
+        stopped.queue.stop();
+    }
 }
 
 /// Error getting the download path.
@@ -826,6 +936,8 @@ pub struct DownloadedTrack {
     pub track: Track,
     /// The file it was saved to, named for its container (see [`downloaded_track_path`]).
     pub path: String,
+    /// Whether it replaced a file.
+    pub outcome: DownloadOutcome,
 }
 
 /// Error downloading a track.
@@ -837,21 +949,12 @@ pub enum DownloadTrackError {
     /// Music API operation failed
     #[error(transparent)]
     MusicApi(#[from] moosicbox_music_api::Error),
-    /// Failed to get track source
+    /// Failed to fetch the track's bytes
     #[error(transparent)]
-    MediaSource(#[from] MediaSourceError),
-    /// Failed to get track bytes
-    #[error(transparent)]
-    GetTrackBytes(#[from] GetTrackBytesError),
+    Fetch(#[from] FetchError),
     /// I/O operation failed
     #[error(transparent)]
     IO(#[from] tokio::io::Error),
-    /// Failed to get content length
-    #[error(transparent)]
-    GetContentLength(#[from] GetContentLengthError),
-    /// Failed to save bytes stream to file
-    #[error(transparent)]
-    SaveBytesStreamToFile(#[from] SaveBytesStreamToFileError),
     /// Failed to tag track file
     #[error(transparent)]
     TagTrackFile(#[from] TagTrackFileError),
@@ -863,6 +966,25 @@ pub enum DownloadTrackError {
     NotFound,
 }
 
+impl DownloadTrackError {
+    /// Whether trying again may succeed (see [`FetchError::is_transient`]).
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Fetch(e) => e.is_transient(),
+            Self::MusicApi(e) => fetch::is_transient_music_api(e),
+            Self::DatabaseFetch(_)
+            | Self::IO(_)
+            | Self::TagTrackFile(_)
+            | Self::InvalidSource
+            | Self::NotFound => false,
+        }
+    }
+}
+
+/// Downloads a track, once: an attempt that fails isn't repeated here (the download queue
+/// does), but keeps what it fetched for the next one to continue.
+///
 /// # Errors
 ///
 /// * If there is a database error
@@ -876,7 +998,9 @@ pub enum DownloadTrackError {
 /// * If an item is not found
 ///
 /// The file is saved at `path` with the extension of the container it is downloaded in
-/// (see [`downloaded_track_path`]); the returned [`DownloadedTrack`] says where.
+/// (see [`downloaded_track_path`]); the returned [`DownloadedTrack`] says where. It gets
+/// there once it's complete and tagged (see [`partial`]), replacing the file that's there
+/// as a whole.
 #[allow(clippy::too_many_arguments)]
 pub async fn download_track_id(
     api: &dyn MusicApi,
@@ -892,19 +1016,19 @@ pub async fn download_track_id(
         "Starting download for track_id={track_id} quality={quality:?} source={source:?} path={path}"
     );
 
-    let track = api
-        .track(track_id)
-        .await?
+    let track = within(timeout_duration, api.track(track_id))
+        .await??
         .ok_or(DownloadTrackError::NotFound)?;
 
-    let path = download_track(
+    let (path, outcome) = download_track(
         api,
         path,
         &track,
         quality,
-        None,
-        on_progress,
-        speed,
+        &Progress {
+            listener: on_progress,
+            speed,
+        },
         timeout_duration,
     )
     .await?;
@@ -912,346 +1036,119 @@ pub async fn download_track_id(
     Ok(DownloadedTrack {
         track,
         path: path.to_str().unwrap_or_default().to_string(),
+        outcome,
     })
 }
 
-/// Downloads a track with automatic retry on timeout, returning where it was saved.
-///
-/// This is a wrapper around `download_track_inner` that handles timeout errors by
-/// retrying the download from the last known position.
+/// Downloads `track`, returning where it was saved and whether it replaced a file there.
 ///
 /// # Errors
 ///
-/// * If there is a database error
-/// * If there are errors fetching track info
-/// * If failed to fetch the track source
-/// * If failed to add tags to the downloaded audio file
-/// * If an IO error occurs
-/// * If there is an error saving the bytes stream to the file
-/// * If failed to get the content length of the audio data to download
-/// * If given an invalid `ApiSource`
-/// * If the track is not found
-#[allow(clippy::too_many_arguments)]
-#[async_recursion]
+/// * If the track's source can't be resolved, or it has none
+/// * If its bytes can't be fetched or written
+/// * If the downloaded file can't be tagged
+// The partial download is held until it's published or given up
+#[allow(clippy::significant_drop_tightening)]
 async fn download_track(
     api: &dyn MusicApi,
     path: &str,
     track: &Track,
     quality: AudioQualityTier,
-    start: Option<u64>,
-    on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
-    speed: Arc<AtomicF64>,
+    progress: &Progress,
     timeout_duration: Option<Duration>,
-) -> Result<PathBuf, DownloadTrackError> {
-    match download_track_inner(
-        api,
-        path,
-        track,
-        quality,
-        start,
-        on_progress.clone(),
-        speed.clone(),
+) -> Result<(PathBuf, DownloadOutcome), DownloadTrackError> {
+    log::debug!("Starting download for track={track:?} quality={quality:?} path={path}");
+
+    let source = within(
         timeout_duration,
+        api.media_source(track.into(), MediaQualityRequest::audio_only(quality)),
     )
-    .await
-    {
-        Ok(path) => Ok(path),
-        Err(e) => Err(match e {
-            DownloadTrackInnerError::DatabaseFetch(e) => DownloadTrackError::DatabaseFetch(e),
-            DownloadTrackInnerError::MusicApi(e) => DownloadTrackError::MusicApi(e),
-            DownloadTrackInnerError::MediaSource(e) => DownloadTrackError::MediaSource(e),
-            DownloadTrackInnerError::GetTrackBytes(e) => DownloadTrackError::GetTrackBytes(e),
-            DownloadTrackInnerError::IO(e) => DownloadTrackError::IO(e),
-            DownloadTrackInnerError::GetContentLength(e) => DownloadTrackError::GetContentLength(e),
-            DownloadTrackInnerError::SaveBytesStreamToFile(e) => {
-                DownloadTrackError::SaveBytesStreamToFile(e)
-            }
-            DownloadTrackInnerError::TagTrackFile(e) => DownloadTrackError::TagTrackFile(e),
-            DownloadTrackInnerError::InvalidSource => DownloadTrackError::InvalidSource,
-            DownloadTrackInnerError::NotFound => DownloadTrackError::NotFound,
-            DownloadTrackInnerError::Timeout(start) => {
-                log::warn!("Track download timed out. Trying again at start {start:?}");
-                return download_track(
-                    api,
-                    path,
-                    track,
-                    quality,
-                    start,
-                    on_progress,
-                    speed,
-                    timeout_duration,
-                )
-                .await;
-            }
-        }),
-    }
-}
-
-/// Internal error type for track download operations.
-///
-/// Used internally to handle timeout retries. The `Timeout` variant contains
-/// the byte offset for resuming downloads.
-#[derive(Debug, Error)]
-pub enum DownloadTrackInnerError {
-    /// Database fetch operation failed
-    #[error(transparent)]
-    DatabaseFetch(#[from] DatabaseFetchError),
-    /// Music API operation failed
-    #[error(transparent)]
-    MusicApi(#[from] moosicbox_music_api::Error),
-    /// Failed to get track source
-    #[error(transparent)]
-    MediaSource(#[from] MediaSourceError),
-    /// Failed to get track bytes
-    #[error(transparent)]
-    GetTrackBytes(#[from] GetTrackBytesError),
-    /// I/O operation failed
-    #[error(transparent)]
-    IO(#[from] std::io::Error),
-    /// Failed to get content length
-    #[error(transparent)]
-    GetContentLength(#[from] GetContentLengthError),
-    /// Failed to save bytes stream to file
-    #[error(transparent)]
-    SaveBytesStreamToFile(#[from] SaveBytesStreamToFileError),
-    /// Failed to tag track file
-    #[error(transparent)]
-    TagTrackFile(#[from] TagTrackFileError),
-    /// Invalid track source
-    #[error("Invalid source")]
-    InvalidSource,
-    /// Track not found
-    #[error("Not found")]
-    NotFound,
-    /// Download timed out, contains byte offset for resume
-    #[error("Timeout")]
-    Timeout(Option<u64>),
-}
-
-/// Internal implementation of track download.
-///
-/// Performs the actual download operation with timeout monitoring and resume capability.
-///
-/// # Errors
-///
-/// * If there is a database error
-/// * If there are errors fetching track info
-/// * If failed to fetch the track source
-/// * If failed to add tags to the downloaded audio file
-/// * If an IO error occurs
-/// * If there is an error saving the bytes stream to the file
-/// * If failed to get the content length of the audio data to download
-/// * If given an invalid `ApiSource`
-/// * If the track is not found
-/// * If the download times out (returns `Timeout` variant with resume position)
-#[allow(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    clippy::cognitive_complexity
-)]
-async fn download_track_inner(
-    api: &dyn MusicApi,
-    path: &str,
-    track: &Track,
-    quality: AudioQualityTier,
-    mut start: Option<u64>,
-    on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
-    speed: Arc<AtomicF64>,
-    timeout_duration: Option<Duration>,
-) -> Result<PathBuf, DownloadTrackInnerError> {
-    log::debug!(
-        "Starting download for track={track:?} quality={quality:?} path={path} start={start:?}"
-    );
-
-    let req = api.media_source(track.into(), MediaQualityRequest::audio_only(quality));
-
-    let result = if let Some(timeout_duration) = timeout_duration {
-        select! {
-            result = req => result,
-            () = tokio::time::sleep(timeout_duration) => {
-                return Err(DownloadTrackInnerError::Timeout(start));
-            }
-        }
-    } else {
-        req.await
-    };
-
-    let source = match result {
-        Ok(Some(source)) => source,
-        Ok(None) => {
-            return Err(DownloadTrackInnerError::InvalidSource);
-        }
-        Err(e) => {
-            let is_timeout = e.source().is_some_and(|source| {
-                source.downcast_ref::<hyper::Error>().map_or_else(
-                    || source.to_string() == "operation timed out",
-                    |error| {
-                        error.is_timeout()
-                            || error.is_closed()
-                            || error.is_canceled()
-                            || error.is_incomplete_message()
-                    },
-                )
-            });
-
-            if is_timeout {
-                return Err(DownloadTrackInnerError::Timeout(start));
-            }
-
-            return Err(e.into());
-        }
-    };
-
-    // A segmented source is produced in its own format rather than passed on, so a
-    // partial download can't be resumed by byte offset: it starts over
-    let segmented = matches!(source, MediaStreamSource::Segmented { .. });
-    if segmented {
-        start = None;
-    }
+    .await??
+    .ok_or(DownloadTrackError::InvalidSource)?;
 
     // Named for what is saved: a lossy quality of a FLAC catalog track is an MP3 or
     // M4A file, a video source's audio a WebM file.
     let format = downloaded_format(&source);
-    let track_path = downloaded_track_path(&PathBuf::from_str(path).unwrap(), &format);
+    let track_path = downloaded_track_path(Path::new(path), &format);
     if let Some(saved_path) = track_path.to_str()
         && saved_path != path
     {
-        (on_progress.lock().await)(GenericProgressEvent::Path {
-            path: saved_path.to_string(),
-        })
-        .await;
+        progress
+            .tell(GenericProgressEvent::Path {
+                path: saved_path.to_string(),
+            })
+            .await;
     }
 
-    let size = match &source {
-        MediaStreamSource::LocalFilePath { path, .. } => {
-            if let Ok(file) = tokio::fs::File::open(path).await {
-                (file.metadata().await).map_or(None, |metadata| Some(metadata.len()))
-            } else {
-                None
-            }
-        }
-        MediaStreamSource::RemoteUrl { url, .. } => get_content_length(url, start, None).await?,
-        // Several resources, whose total isn't known until they're read
-        MediaStreamSource::Segmented { .. } => None,
-    };
+    let partial = PartialDownload::acquire(&track_path).await?;
 
-    log::debug!("Got track size: {size:?}");
-
-    (on_progress.lock().await)(GenericProgressEvent::Size { bytes: size }).await;
-
-    let mut bytes = get_track_bytes(
-        api,
-        &track.id,
-        source,
-        AudioFormat::Source,
-        false,
-        start,
-        None,
-    )
-    .await?;
-
-    if let Some(size) = size {
-        bytes.size.replace(size);
-    }
-
-    tokio::fs::create_dir_all(&track_path.parent().unwrap()).await?;
-
-    if !segmented && switchy_fs::unsync::is_file(&track_path).await {
-        log::debug!("Track already downloaded");
-        if start.is_none() {
-            if let Ok(metadata) = switchy_fs::unsync::metadata(&track_path).await {
-                let len = metadata.len();
-                start = Some(len);
-                log::debug!("Resuming track download from {len} bytes");
-            } else {
-                return Ok(track_path);
-            }
-        }
-    }
-
-    log::debug!(
-        "Downloading track to track_path={} start={start:?}",
-        track_path.display()
-    );
-
-    {
-        let mut reader = bytes.stream;
-
-        if let Some(timeout_duration) = timeout_duration {
-            reader = reader.with_timeout(timeout_duration);
-        }
-
-        speed.store(0.0, std::sync::atomic::Ordering::SeqCst);
-
-        let result = save_bytes_stream_to_file_with_speed_listener(
-            reader.map(|x| match x {
-                Ok(Ok(x)) => Ok(x),
-                Ok(Err(e)) | Err(e) => Err(e),
-            }),
-            &track_path,
-            start,
-            Box::new({
-                let speed = speed.clone();
-                let speed_progress = on_progress.clone();
-                move |x| {
-                    let speed = speed.clone();
-                    let speed_progress = speed_progress.clone();
-                    Box::pin(async move {
-                        (speed_progress.lock().await)(GenericProgressEvent::Speed {
-                            bytes_per_second: x,
-                        })
-                        .await;
-                        speed.store(x, std::sync::atomic::Ordering::SeqCst);
-                    })
-                }
-            }),
-            Some(Box::new(move |read, total| {
-                let on_progress = on_progress.clone();
-                Box::pin(async move {
-                    (on_progress.lock().await)(GenericProgressEvent::BytesRead { read, total })
-                        .await;
-                })
-            })),
+    if matches!(source, MediaStreamSource::Segmented { .. }) {
+        // Produced in its own format rather than passed on, so a partial download can't be
+        // resumed by byte offset, and its size isn't known until it's read
+        let bytes = within(
+            timeout_duration,
+            get_track_bytes(
+                api,
+                &track.id,
+                source,
+                AudioFormat::Source,
+                false,
+                None,
+                None,
+            ),
         )
-        .await;
-
-        speed.store(0.0, std::sync::atomic::Ordering::SeqCst);
-
-        if let Err(e) = result {
-            if let SaveBytesStreamToFileError::Read {
-                bytes_read,
-                ref source,
-            } = e
-                && source.kind() == tokio::io::ErrorKind::TimedOut
-            {
-                return Err(DownloadTrackInnerError::Timeout(
-                    (!segmented).then_some(bytes_read),
-                ));
-            }
-
-            return Err(DownloadTrackInnerError::SaveBytesStreamToFile(e));
-        }
+        .await?
+        .map_err(FetchError::from)?;
+        fetch_stream(
+            flattened(bytes.stream),
+            None,
+            &partial,
+            progress,
+            timeout_duration,
+        )
+        .await?;
+    } else {
+        let content = format!(
+            "track {} {} {} {}",
+            api.source(),
+            track.id,
+            quality.as_ref(),
+            format.label()
+        );
+        fetch_source(
+            &source,
+            None,
+            &content,
+            &partial,
+            progress,
+            timeout_duration,
+        )
+        .await?;
     }
 
-    log::debug!(
-        "Finished downloading track to track_path={}",
-        track_path.display()
-    );
-
-    if !tag_track_file(&track_path, track, format.container)? {
-        log::debug!(
-            "Not tagging track_path={}: {} files can't be tagged",
+    // Tagged, they aren't the source's bytes anymore
+    partial.forget_record().await;
+    match tag_track_file(partial.bytes(), track, format.container) {
+        Ok(true) => {}
+        Ok(false) => log::debug!(
+            "Not tagging {}: {} files can't be tagged",
             track_path.display(),
             format.container
-        );
+        ),
+        Err(e) => {
+            partial.discard().await;
+            return Err(e.into());
+        }
     }
+    let file = partial.bytes().to_path_buf();
+    let outcome = partial.publish(&file).await?;
 
     log::debug!(
-        "Completed track download for track_path={}",
+        "Completed track download: {outcome:?} {}",
         track_path.display()
     );
 
-    Ok(track_path)
+    Ok((track_path, outcome))
 }
 
 /// Error tagging a track file with metadata.
@@ -1287,9 +1184,7 @@ pub fn tag_track_file(
         track_path.display()
     );
 
-    let mut tag = Tag::new()
-        .with_tag_type(tag_type)
-        .read_from_path(track_path)?;
+    let mut tag = read_tag(track_path, tag_type)?;
 
     tag.set_title(&track.title);
     tag.set_track_number(u16::try_from(track.number).unwrap());
@@ -1308,6 +1203,27 @@ pub fn tag_track_file(
     Ok(true)
 }
 
+/// Reads the `tag_type` tag of the file at `path`, whatever its extension
+/// (`moosicbox_audiotags::Tag` refuses extensions it doesn't know, even told the type).
+pub(crate) fn read_tag(
+    path: &Path,
+    tag_type: TagType,
+) -> Result<Box<dyn AudioTag + Send + Sync>, moosicbox_audiotags::Error> {
+    Ok(match tag_type {
+        TagType::Id3v2 => match Id3v2Tag::read_from_path(path) {
+            Ok(tag) => Box::new(tag),
+            // Not every MP3 file comes with one
+            Err(moosicbox_audiotags::Error::Id3TagError(id3::Error {
+                kind: id3::ErrorKind::NoTag,
+                ..
+            })) => Box::new(Id3v2Tag::new()),
+            Err(e) => return Err(e),
+        },
+        TagType::Flac => Box::new(FlacTag::read_from_path(path)?),
+        TagType::Mp4 => Box::new(Mp4Tag::read_from_path(path)?),
+    })
+}
+
 /// Error downloading an album.
 #[derive(Debug, Error)]
 pub enum DownloadAlbumError {
@@ -1323,9 +1239,9 @@ pub enum DownloadAlbumError {
     /// I/O operation failed
     #[error(transparent)]
     IO(#[from] std::io::Error),
-    /// Failed to save bytes stream to file
+    /// Failed to fetch a cover's bytes
     #[error(transparent)]
-    SaveBytesStreamToFile(#[from] SaveBytesStreamToFileError),
+    Fetch(#[from] FetchError),
     /// Failed to get artist cover
     #[error(transparent)]
     ArtistCover(#[from] ArtistCoverError),
@@ -1338,6 +1254,29 @@ pub enum DownloadAlbumError {
     /// Album not found
     #[error("Not found")]
     NotFound,
+}
+
+impl DownloadAlbumError {
+    /// Whether trying again may succeed (see [`FetchError::is_transient`]).
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::DownloadTrack(e) => e.is_transient(),
+            Self::Fetch(e) => e.is_transient(),
+            Self::MusicApi(e)
+            | Self::AlbumCover(AlbumCoverError::MusicApi(e))
+            | Self::ArtistCover(ArtistCoverError::MusicApi(e)) => fetch::is_transient_music_api(e),
+            // Also how a cover that couldn't be fetched is reported
+            Self::AlbumCover(AlbumCoverError::NotFound(_))
+            | Self::ArtistCover(ArtistCoverError::NotFound(..)) => true,
+            Self::DatabaseFetch(_)
+            | Self::IO(_)
+            | Self::ArtistCover(_)
+            | Self::AlbumCover(_)
+            | Self::InvalidSource
+            | Self::NotFound => false,
+        }
+    }
 }
 
 /// # Errors
@@ -1391,9 +1330,10 @@ pub async fn download_album_id(
             path,
             track,
             quality,
-            None,
-            on_progress.clone(),
-            speed.clone(),
+            &Progress {
+                listener: on_progress.clone(),
+                speed: speed.clone(),
+            },
             timeout_duration,
         )
         .await?;
@@ -1402,31 +1342,75 @@ pub async fn download_album_id(
     log::debug!("Completed album download for {} tracks", tracks.len());
 
     if try_download_album_cover {
-        download_album_cover(api, db, path, album_id, on_progress.clone(), speed.clone()).await?;
+        download_album_cover(
+            api,
+            db,
+            path,
+            album_id,
+            on_progress.clone(),
+            speed.clone(),
+            timeout_duration,
+        )
+        .await?;
     }
 
     if try_download_artist_cover {
-        download_artist_cover(api, db, path, album_id, on_progress, speed).await?;
+        download_artist_cover(
+            api,
+            db,
+            path,
+            album_id,
+            on_progress,
+            speed,
+            timeout_duration,
+        )
+        .await?;
     }
 
     Ok(())
 }
 
-/// # Panics
-///
-/// * If the track `Path` fails to be converted to a `str`
+/// Saves the cover `cover` gets to `path`, unless a file is there already (it may be one
+/// the user chose), which is skipped.
+async fn download_cover<E>(
+    path: &str,
+    progress: &Progress,
+    timeout_duration: Option<Duration>,
+    cover: impl Future<Output = Result<CoverBytes, E>> + Send,
+) -> Result<DownloadOutcome, DownloadAlbumError>
+where
+    DownloadAlbumError: From<E>,
+{
+    let path = Path::new(path);
+    let partial = PartialDownload::acquire(path).await?;
+    if has_content(path).await {
+        log::debug!("The cover {} is already downloaded", path.display());
+        partial.discard().await;
+        return Ok(DownloadOutcome::Skipped);
+    }
+
+    let cover = within(timeout_duration, cover).await??;
+    fetch_stream(
+        flattened(cover.stream),
+        cover.size,
+        &partial,
+        progress,
+        timeout_duration,
+    )
+    .await?;
+    let file = partial.bytes().to_path_buf();
+    Ok(partial.publish(&file).await?)
+}
+
+/// Downloads an album's cover to `path`, unless there is a file already.
 ///
 /// # Errors
 ///
 /// * If there is a database error
-/// * If there are errors fetching track/album/artist info
-/// * If failed to fetch the track source
-/// * If failed to add tags to the downloaded audio file
+/// * If there are errors fetching the album's info, or it isn't found
+/// * If its cover can't be fetched, or it has none
 /// * If an IO error occurs
-/// * If there is an error saving the bytes stream to the file
-/// * If failed to get the content length of the audio data to download
-/// * If given an invalid `ApiSource`
-/// * If an item is not found
+#[allow(clippy::too_many_arguments)]
 pub async fn download_album_cover(
     api: &dyn MusicApi,
     db: &LibraryDatabase,
@@ -1434,84 +1418,38 @@ pub async fn download_album_cover(
     album_id: &Id,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
-) -> Result<Album, DownloadAlbumError> {
+    timeout_duration: Option<Duration>,
+) -> Result<(Album, DownloadOutcome), DownloadAlbumError> {
     log::debug!("Downloading album cover path={path}");
 
-    speed.store(0.0, std::sync::atomic::Ordering::SeqCst);
-
-    let cover_path = PathBuf::from_str(path).unwrap();
-
-    let album = api
-        .album(album_id)
-        .await?
+    let album = within(timeout_duration, api.album(album_id))
+        .await??
         .ok_or(DownloadAlbumError::NotFound)?;
-
-    if Path::is_file(&cover_path) {
-        log::debug!("Album cover already downloaded");
-        return Ok(album);
-    }
-
-    let bytes = match get_album_cover_bytes(api, db, &album, ImageCoverSize::Max, true).await {
-        Ok(bytes) => bytes,
-        Err(e) => match e {
-            AlbumCoverError::NotFound(_) => {
-                log::debug!("No album cover found");
-                return Ok(album);
-            }
-            _ => {
-                return Err(DownloadAlbumError::AlbumCover(e));
-            }
+    let outcome = download_cover(
+        path,
+        &Progress {
+            listener: on_progress,
+            speed,
         },
-    };
-
-    log::debug!("Got album cover size: {:?}", bytes.size);
-
-    (on_progress.lock().await)(GenericProgressEvent::Size { bytes: bytes.size }).await;
-
-    log::debug!("Saving album cover to {}", cover_path.display());
-
-    let result = save_bytes_stream_to_file_with_speed_listener(
-        bytes.stream.map(|x| match x {
-            Ok(Ok(x)) => Ok(x),
-            Ok(Err(e)) | Err(e) => Err(e),
-        }),
-        &cover_path,
-        None,
-        Box::new({
-            let speed = speed.clone();
-            move |x| {
-                let speed = speed.clone();
-                Box::pin(async move { speed.store(x, std::sync::atomic::Ordering::SeqCst) })
-            }
-        }),
-        None,
+        timeout_duration,
+        get_album_cover_bytes(api, db, &album, ImageCoverSize::Max, true),
     )
-    .await;
+    .await?;
 
-    speed.store(0.0, std::sync::atomic::Ordering::SeqCst);
+    log::debug!("Completed album cover download: {outcome:?}");
 
-    result?;
-
-    log::debug!("Completed album cover download");
-
-    Ok(album)
+    Ok((album, outcome))
 }
 
-/// # Panics
-///
-/// * If the track `Path` fails to be converted to a `str`
+/// Downloads the cover of an album's artist to `path`, unless there is a file already.
 ///
 /// # Errors
 ///
 /// * If there is a database error
-/// * If there are errors fetching track/album/artist info
-/// * If failed to fetch the track source
-/// * If failed to add tags to the downloaded audio file
+/// * If there are errors fetching the artist's info, or they aren't found
+/// * If their cover can't be fetched, or they have none
 /// * If an IO error occurs
-/// * If there is an error saving the bytes stream to the file
-/// * If failed to get the content length of the audio data to download
-/// * If given an invalid `ApiSource`
-/// * If an item is not found
+#[allow(clippy::too_many_arguments)]
 pub async fn download_artist_cover(
     api: &dyn MusicApi,
     db: &LibraryDatabase,
@@ -1519,70 +1457,35 @@ pub async fn download_artist_cover(
     album_id: &Id,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
-) -> Result<Artist, DownloadAlbumError> {
+    timeout_duration: Option<Duration>,
+) -> Result<(Artist, DownloadOutcome), DownloadAlbumError> {
     log::debug!("Downloading artist cover path={path}");
 
-    let cover_path = PathBuf::from_str(path).unwrap();
-
-    let artist = api
-        .album_artist(album_id)
-        .await?
+    let artist = within(timeout_duration, api.album_artist(album_id))
+        .await??
         .ok_or(DownloadAlbumError::NotFound)?;
-
-    if Path::is_file(&cover_path) {
-        log::debug!("Artist cover already downloaded");
-        return Ok(artist);
-    }
-
-    let bytes = match get_artist_cover_bytes(api, db, &artist, ImageCoverSize::Max, true).await {
-        Ok(bytes) => bytes,
-        Err(e) => match e {
-            ArtistCoverError::NotFound(..) => {
-                log::debug!("No artist cover found");
-                return Ok(artist);
-            }
-            _ => {
-                return Err(DownloadAlbumError::ArtistCover(e));
-            }
+    let outcome = download_cover(
+        path,
+        &Progress {
+            listener: on_progress,
+            speed,
         },
-    };
-
-    log::debug!("Got artist cover size: {:?}", bytes.size);
-
-    (on_progress.lock().await)(GenericProgressEvent::Size { bytes: bytes.size }).await;
-
-    log::debug!("Saving artist cover to {}", cover_path.display());
-
-    let result = save_bytes_stream_to_file_with_speed_listener(
-        bytes.stream.map(|x| match x {
-            Ok(Ok(x)) => Ok(x),
-            Ok(Err(e)) | Err(e) => Err(e),
-        }),
-        &cover_path,
-        None,
-        Box::new({
-            let speed = speed.clone();
-            move |x| {
-                let speed = speed.clone();
-                Box::pin(async move { speed.store(x, std::sync::atomic::Ordering::SeqCst) })
-            }
-        }),
-        None,
+        timeout_duration,
+        get_artist_cover_bytes(api, db, &artist, ImageCoverSize::Max, true),
     )
-    .await;
+    .await?;
 
-    speed.store(0.0, std::sync::atomic::Ordering::SeqCst);
+    log::debug!("Completed artist cover download: {outcome:?}");
 
-    result?;
-
-    log::debug!("Completed artist cover download");
-
-    Ok(artist)
+    Ok((artist, outcome))
 }
 
 /// Trait for downloading music content.
 ///
 /// Implementers provide functionality to download tracks, album covers, and artist covers.
+/// Each call is one attempt: a file is only at its path once it's complete, and what a
+/// failed attempt fetched may be kept for the next (see [`partial`]). The download queue
+/// makes the attempts.
 #[async_trait]
 pub trait Downloader {
     /// Returns the current download speed in bytes per second, if available.
@@ -1628,7 +1531,8 @@ pub trait Downloader {
         album_id: &Id,
         source: DownloadApiSource,
         on_progress: ProgressListener,
-    ) -> Result<Album, DownloadAlbumError>;
+        timeout_duration: Option<Duration>,
+    ) -> Result<(Album, DownloadOutcome), DownloadAlbumError>;
 
     /// Downloads an artist cover by album ID.
     ///
@@ -1645,7 +1549,8 @@ pub trait Downloader {
         album_id: &Id,
         source: DownloadApiSource,
         on_progress: ProgressListener,
-    ) -> Result<Artist, DownloadAlbumError>;
+        timeout_duration: Option<Duration>,
+    ) -> Result<(Artist, DownloadOutcome), DownloadAlbumError>;
 
     /// Downloads a video's audio by video ID (see [`video::download_video_id`]).
     ///
@@ -1721,7 +1626,8 @@ impl Downloader for MoosicboxDownloader {
         album_id: &Id,
         source: DownloadApiSource,
         on_progress: ProgressListener,
-    ) -> Result<Album, DownloadAlbumError> {
+        timeout_duration: Option<Duration>,
+    ) -> Result<(Album, DownloadOutcome), DownloadAlbumError> {
         download_album_cover(
             &**music_api_from_source(&self.media_apis.music_apis(), source.clone())?,
             &self.db,
@@ -1729,6 +1635,7 @@ impl Downloader for MoosicboxDownloader {
             album_id,
             Arc::new(switchy_async::sync::Mutex::new(on_progress)),
             self.speed.clone(),
+            timeout_duration,
         )
         .await
     }
@@ -1739,7 +1646,8 @@ impl Downloader for MoosicboxDownloader {
         album_id: &Id,
         source: DownloadApiSource,
         on_progress: ProgressListener,
-    ) -> Result<Artist, DownloadAlbumError> {
+        timeout_duration: Option<Duration>,
+    ) -> Result<(Artist, DownloadOutcome), DownloadAlbumError> {
         download_artist_cover(
             &**music_api_from_source(&self.media_apis.music_apis(), source.clone())?,
             &self.db,
@@ -1747,6 +1655,7 @@ impl Downloader for MoosicboxDownloader {
             album_id,
             Arc::new(switchy_async::sync::Mutex::new(on_progress)),
             self.speed.clone(),
+            timeout_duration,
         )
         .await
     }
@@ -1779,10 +1688,14 @@ impl Downloader for MoosicboxDownloader {
 }
 
 #[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
 mod test {
     use moosicbox_music_api::models::{AudioCodec, VideoCodec, VideoStreamInfo};
 
     use super::*;
+    use moosicbox_audiotags::Tag;
     use moosicbox_music_models::Track;
     use pretty_assertions::assert_eq;
 
@@ -2227,6 +2140,31 @@ mod test {
         }
     }
 
+    #[test_log::test]
+    fn a_temporary_file_is_tagged_whatever_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, container) in [
+            ("test.flac", ContainerFormat::Flac),
+            ("test.mp3", ContainerFormat::Mp3),
+            ("test.m4a", ContainerFormat::Mp4),
+        ] {
+            let partial = dir.path().join(".track.part");
+            std::fs::copy(resource(name), &partial).unwrap();
+            assert!(tag_track_file(&partial, &tagged_track(), container).unwrap());
+            let named = dir.path().join(name);
+            std::fs::rename(&partial, &named).unwrap();
+            let tag = Tag::new().read_from_path(&named).unwrap();
+            assert_eq!(tag.title(), Some("Tagged Title"), "{name}");
+        }
+
+        // An MP3 file without a tag gets one
+        let untagged = dir.path().join("untagged.mp3");
+        std::fs::write(&untagged, [0xFF, 0xFB, 0x90, 0x00]).unwrap();
+        assert!(tag_track_file(&untagged, &tagged_track(), ContainerFormat::Mp3).unwrap());
+        let tag = Tag::new().read_from_path(&untagged).unwrap();
+        assert_eq!(tag.title(), Some("Tagged Title"));
+    }
+
     /// Downloads `track_id` from [`Mp3MusicApi`] to `path`, with the paths its `Path`
     /// events named.
     async fn download_mp3_track(
@@ -2289,9 +2227,16 @@ mod test {
         assert_eq!(tag.artist(), Some("Tagged Artist"));
         assert_eq!(tag.track_number(), Some(3));
 
-        // Downloading again to the path it was saved at announces nothing new.
+        assert_eq!(saved.outcome, DownloadOutcome::Downloaded);
+
+        // Downloading again to the path it was saved at announces nothing new, and
+        // replaces the file rather than adding to it.
+        let before = std::fs::read(&saved_path).unwrap();
         let (result, announced) = download_mp3_track(1, &saved_path).await;
-        assert_eq!(PathBuf::from(result.unwrap().path), saved_path);
+        let again = result.unwrap();
+        assert_eq!(PathBuf::from(&again.path), saved_path);
+        assert_eq!(again.outcome, DownloadOutcome::Replaced);
+        assert!(std::fs::read(&saved_path).unwrap() == before);
         assert!(announced.is_empty(), "{announced:?}");
     }
 

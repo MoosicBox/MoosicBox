@@ -1,25 +1,27 @@
 //! Download queue management and progress tracking.
 //!
-//! Provides a queue system for managing sequential download tasks with progress
-//! tracking and state management. The queue processes tasks one at a time and
-//! notifies listeners of download progress events.
+//! A queue runs a few of its tasks at once, in the order they were queued, and tells its
+//! listeners how they go. A task whose source fails in a way that may pass waits, longer
+//! each time, to be tried again, while the others go on (see [`RetryPolicy`]).
 
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    panic::AssertUnwindSafe,
+    path::{Path, PathBuf},
     pin::Pin,
     str::FromStr as _,
     sync::{Arc, LazyLock},
     time::Duration,
 };
 
-use futures::Future;
+use futures::{Future, FutureExt as _};
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_scan::local::ScanItem;
-use switchy_async::sync::{Mutex, RwLock};
+use switchy_async::sync::{Mutex, Notify, RwLock};
 use switchy_async::task::{JoinError, JoinHandle};
+use switchy_async::time::Instant;
 use switchy_async::util::CancellationToken;
 use switchy_database::{
     DatabaseError, DatabaseValue, Row, profiles::LibraryDatabase, query::FilterableQuery,
@@ -28,9 +30,18 @@ use thiserror::Error;
 
 use crate::{
     DownloadAlbumError, DownloadTrackError, Downloader,
-    db::models::{DownloadItem, DownloadTask, DownloadTaskState},
+    db::{
+        get_download_task,
+        models::{DownloadItem, DownloadOutcome, DownloadTask, DownloadTaskState},
+    },
+    fetch::FetchError,
+    partial::PartialDownload,
     video::DownloadVideoError,
 };
+
+/// How many of a queue's tasks run at once, so that one that hangs doesn't hold up the
+/// others.
+const MAX_RUNNING: usize = 3;
 
 static TIMEOUT_DURATION: LazyLock<Duration> = LazyLock::new(|| Duration::from_secs(30));
 
@@ -87,9 +98,23 @@ pub enum ProcessDownloadQueueError {
     /// The task was cancelled
     #[error("Cancelled")]
     Cancelled,
+    /// The task panicked
+    #[error("The download stopped unexpectedly")]
+    Panicked,
 }
 
 impl ProcessDownloadQueueError {
+    /// Whether trying the task again may succeed: its source, or the way to it, failed.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::DownloadTrack(e) => e.is_transient(),
+            Self::DownloadAlbum(e) => e.is_transient(),
+            Self::DownloadVideo(e) => e.is_transient(),
+            _ => false,
+        }
+    }
+
     /// Why the task failed, in words a person can act on: what went wrong
     /// for them rather than where in the code, with the cause's own words
     /// where they help.
@@ -105,11 +130,13 @@ impl ProcessDownloadQueueError {
                 }
                 DownloadAlbumError::DownloadTrack(e) => describe_track_error(e),
                 DownloadAlbumError::IO(e) => describe_io_error(e),
+                DownloadAlbumError::Fetch(e) => describe_fetch_error(e),
                 e => format!("The cover couldn't be downloaded: {e}"),
             },
             Self::IO(e) => describe_io_error(e),
             Self::LocalScan(e) => format!("It was saved, but scanning it failed: {e}"),
             Self::Cancelled => "Cancelled".to_string(),
+            Self::Panicked => "The download stopped unexpectedly".to_string(),
             e @ (Self::DatabaseFetch(_)
             | Self::Database(_)
             | Self::UpdateTask(_)
@@ -143,10 +170,7 @@ fn describe_video_error(error: &DownloadVideoError) -> String {
             "The video's audio ({}) can't be saved as a file",
             format.container
         ),
-        DownloadVideoError::GetTrackBytes(e) => format!("The download was interrupted: {e}"),
-        DownloadVideoError::SaveBytesStreamToFile(e) => {
-            format!("The download couldn't be saved: {e}")
-        }
+        DownloadVideoError::Fetch(e) => describe_fetch_error(e),
         DownloadVideoError::Remux(e) => format!("The audio couldn't be made into a file: {e}"),
         DownloadVideoError::Tag(e) => format!("The file couldn't be tagged: {e}"),
         DownloadVideoError::Library(e) => format!("It couldn't be added to the library: {e}"),
@@ -161,18 +185,12 @@ fn describe_video_error(error: &DownloadVideoError) -> String {
 /// Why downloading a track failed (see [`ProcessDownloadQueueError::describe`]).
 fn describe_track_error(error: &DownloadTrackError) -> String {
     match error {
-        DownloadTrackError::NotFound
-        | DownloadTrackError::MediaSource(
-            moosicbox_files::files::track::MediaSourceError::NotFound(_),
-        ) => "The track isn't available to download".to_string(),
+        DownloadTrackError::NotFound => "The track isn't available to download".to_string(),
         DownloadTrackError::InvalidSource => {
             "The track can't be downloaded from its source".to_string()
         }
         DownloadTrackError::IO(e) => describe_io_error(e),
-        DownloadTrackError::GetTrackBytes(e) => format!("The download was interrupted: {e}"),
-        DownloadTrackError::SaveBytesStreamToFile(e) => {
-            format!("The download couldn't be saved: {e}")
-        }
+        DownloadTrackError::Fetch(e) => describe_fetch_error(e),
         e => format!("The track couldn't be downloaded: {e}"),
     }
 }
@@ -189,37 +207,47 @@ fn describe_io_error(error: &std::io::Error) -> String {
     }
 }
 
-/// Cancellation tokens of the tasks waiting in or running in any download
-/// queue, by task ID.
-static CANCELLATIONS: LazyLock<std::sync::Mutex<BTreeMap<u64, CancellationToken>>> =
-    LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
-
-/// Returns the cancellation token of the task with `task_id`, registering
-/// one if needed.
-fn cancellation(task_id: u64) -> CancellationToken {
-    CANCELLATIONS
-        .lock()
-        .unwrap()
-        .entry(task_id)
-        .or_default()
-        .clone()
+/// Why a download's bytes couldn't be fetched, in a person's words.
+fn describe_fetch_error(error: &FetchError) -> String {
+    match error {
+        FetchError::IO(e) => describe_io_error(e),
+        e => format!("The download was interrupted: {e}"),
+    }
 }
 
-/// Cancels the task with `task_id` if a download queue has it: a waiting
-/// task is skipped, and a running one stops and its partial file is
-/// removed. Returns whether a queue had it.
-///
-/// # Panics
-///
-/// * If the cancellation registry's lock is poisoned
-#[must_use]
-pub fn cancel_task(task_id: u64) -> bool {
-    CANCELLATIONS
-        .lock()
-        .unwrap()
-        .get(&task_id)
-        .map(CancellationToken::cancel)
-        .is_some()
+/// How a task whose source fails in a way that may pass is tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// How many times a task is tried in all before it fails.
+    pub attempts: u32,
+    /// How long it waits after its first failure. Each wait is twice the one before.
+    pub first_delay: Duration,
+    /// The longest it waits.
+    pub max_delay: Duration,
+}
+
+impl RetryPolicy {
+    /// How long to wait after the `failed`th failure (from 1), or `None` once that was the
+    /// last try.
+    #[must_use]
+    pub fn delay(&self, failed: u32) -> Option<Duration> {
+        (failed < self.attempts).then(|| {
+            2_u32
+                .checked_pow(failed.saturating_sub(1))
+                .and_then(|factor| self.first_delay.checked_mul(factor))
+                .map_or(self.max_delay, |delay| delay.min(self.max_delay))
+        })
+    }
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            attempts: 6,
+            first_delay: Duration::from_secs(5),
+            max_delay: Duration::from_secs(300),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,9 +255,41 @@ struct ProcessDownloadTaskResponse {
     task_id: u64,
 }
 
+/// How far a queued task is.
+#[derive(Debug, Default)]
+struct Run {
+    /// Whether it's being downloaded.
+    running: bool,
+    /// How many times it was tried and failed.
+    failed: u32,
+    /// When it's tried again, after a failure.
+    retry_at: Option<Instant>,
+    /// Cancelled to cancel it while it runs.
+    cancel: CancellationToken,
+    /// Cancelled once it has left the queue.
+    left: CancellationToken,
+    /// Whether it was queued again while it was being cancelled.
+    again: bool,
+}
+
+/// What a queue does next.
+#[derive(Debug)]
+enum Next {
+    /// Run a task, until its token is cancelled.
+    Start(Box<DownloadTask>, CancellationToken),
+    /// Wait for a change, or until a task is to be tried again.
+    Wait(Option<Instant>),
+    /// Nothing is left to do.
+    Done,
+}
+
 #[derive(Debug)]
 struct DownloadQueueState {
+    /// The tasks waiting or running, in the order they were queued.
     tasks: Vec<DownloadTask>,
+    /// How far each of [`Self::tasks`] is, by its id.
+    runs: BTreeMap<u64, Run>,
+    #[cfg(test)]
     results: Vec<Result<ProcessDownloadTaskResponse, ProcessDownloadQueueError>>,
 }
 
@@ -237,31 +297,79 @@ impl DownloadQueueState {
     const fn new() -> Self {
         Self {
             tasks: vec![],
+            runs: BTreeMap::new(),
+            #[cfg(test)]
             results: vec![],
         }
     }
 
-    /// Queues `tasks`, leaving out any already queued (by id). Returns the
-    /// ones queued.
+    /// Queues `tasks`, leaving out any already queued (by id). One of those that waits to
+    /// be tried again is tried at once, and one that's being cancelled is queued again
+    /// after. Returns the ones queued.
     fn add_tasks_to_queue(&mut self, tasks: Vec<DownloadTask>) -> Vec<DownloadTask> {
         let mut added = vec![];
         for task in tasks {
-            if self.tasks.iter().any(|queued| queued.id == task.id) {
+            if let Some(run) = self.runs.get_mut(&task.id) {
                 log::debug!("Download task {} is already queued", task.id);
+                if run.running {
+                    run.again = run.cancel.is_cancelled();
+                } else {
+                    run.failed = 0;
+                    run.retry_at = None;
+                }
                 continue;
             }
+            self.runs.insert(task.id, Run::default());
             self.tasks.push(task.clone());
             added.push(task);
         }
         added
     }
 
-    /// Removes `task` (queued at its `file_path`, and saved at `saved_path`) and any
-    /// duplicate of it from the queue.
-    fn finish_task(&mut self, task: &DownloadTask, saved_path: &str) {
-        self.tasks.retain(|x| {
-            !(task.item == x.item && (task.file_path == x.file_path || saved_path == x.file_path))
+    /// What to do at `now`: the first task that isn't running or waiting to be tried again
+    /// is started, unless `limit` are running. Tasks for the same item run one after
+    /// another.
+    fn next(&mut self, now: Instant, limit: usize) -> Next {
+        if self.tasks.is_empty() {
+            return Next::Done;
+        }
+        let running = self
+            .tasks
+            .iter()
+            .filter(|task| self.runs.get(&task.id).is_some_and(|run| run.running))
+            .map(|task| &task.item)
+            .collect::<Vec<_>>();
+        if running.len() >= limit {
+            return Next::Wait(None);
+        }
+        let ready = self.tasks.iter().find(|task| {
+            self.runs
+                .get(&task.id)
+                .is_some_and(|run| !run.running && run.retry_at.is_none_or(|at| at <= now))
+                && !running.contains(&&task.item)
         });
+        if let Some(task) = ready.cloned()
+            && let Some(run) = self.runs.get_mut(&task.id)
+        {
+            run.running = true;
+            run.retry_at = None;
+            return Next::Start(Box::new(task), run.cancel.clone());
+        }
+        Next::Wait(
+            self.runs
+                .values()
+                .filter_map(|run| run.retry_at)
+                .filter(|at| *at > now)
+                .min(),
+        )
+    }
+
+    /// Removes the task with `task_id` from the queue.
+    fn finish_task(&mut self, task_id: u64) {
+        self.tasks.retain(|task| task.id != task_id);
+        if let Some(run) = self.runs.remove(&task_id) {
+            run.left.cancel();
+        }
     }
 
     /// Records that the task with `task_id` is saved at `path`.
@@ -361,17 +469,35 @@ pub type ProgressListenerRefFut = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub type ProgressListenerRef =
     Box<dyn (Fn(&ProgressEvent) -> ProgressListenerRefFut) + Send + Sync>;
 
+/// How a running download goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DownloadProgress {
+    /// How many bytes it has fetched.
+    pub bytes: u64,
+    /// Its speed in bytes per second.
+    pub speed: f64,
+}
+
 /// Queue for managing and processing download tasks.
 ///
-/// Downloads are processed sequentially in the order they are added.
+/// Downloads are started in the order they are added, a few at once.
 #[derive(Clone)]
 pub struct DownloadQueue {
     progress_listeners: Vec<Arc<ProgressListenerRef>>,
     database: Option<LibraryDatabase>,
     downloader: Option<Arc<Box<dyn Downloader + Send + Sync>>>,
     state: Arc<RwLock<DownloadQueueState>>,
-    #[allow(clippy::type_complexity)]
-    join_handle: Arc<Mutex<Option<JoinHandle<Result<(), ProcessDownloadQueueError>>>>>,
+    /// How the running tasks go, by id.
+    progress: Arc<std::sync::Mutex<BTreeMap<u64, DownloadProgress>>>,
+    /// Told when there may be something else to do.
+    changed: Arc<Notify>,
+    /// Cancelled when the queue stops.
+    stopped: CancellationToken,
+    /// Held while a saved file is scanned: scans of the same artist or album at once
+    /// could each add it to the library.
+    scanning: Arc<Mutex<()>>,
+    join_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    retry_policy: RetryPolicy,
     scan: bool,
 }
 
@@ -384,9 +510,21 @@ impl DownloadQueue {
             database: None,
             downloader: None,
             state: Arc::new(RwLock::new(DownloadQueueState::new())),
+            progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            changed: Arc::new(Notify::new()),
+            stopped: CancellationToken::new(),
+            scanning: Arc::new(Mutex::new(())),
             join_handle: Arc::new(Mutex::new(None)),
+            retry_policy: RetryPolicy::default(),
             scan: true,
         }
+    }
+
+    /// Configures how tasks are tried again when their source fails.
+    #[must_use]
+    pub const fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
+        self.retry_policy = retry_policy;
+        self
     }
 
     /// Returns whether the queue has a database connection configured.
@@ -429,18 +567,39 @@ impl DownloadQueue {
         self
     }
 
-    /// Returns the currently processing download task, if any.
+    /// Returns the first of the queued tasks, if any.
     #[must_use]
     pub async fn current_task(&self) -> Option<DownloadTask> {
         self.state.read().await.current_task().cloned()
     }
 
-    /// Returns the current download speed in bytes per second, if available.
+    /// Returns the speed of the running downloads together in bytes per second, or `None`
+    /// without a downloader.
+    ///
+    /// # Panics
+    ///
+    /// * If the lock of the downloads' progress is poisoned
     #[must_use]
     pub fn speed(&self) -> Option<f64> {
-        self.downloader
-            .clone()
-            .and_then(|downloader| downloader.speed())
+        self.downloader.as_ref()?;
+        Some(
+            self.progress
+                .lock()
+                .unwrap()
+                .values()
+                .map(|progress| progress.speed)
+                .sum(),
+        )
+    }
+
+    /// Returns how the download of the task with `task_id` goes, while it runs.
+    ///
+    /// # Panics
+    ///
+    /// * If the lock of the downloads' progress is poisoned
+    #[must_use]
+    pub fn progress(&self, task_id: u64) -> Option<DownloadProgress> {
+        self.progress.lock().unwrap().get(&task_id).copied()
     }
 
     /// Adds a task to the download queue (see [`Self::add_tasks_to_queue`]).
@@ -449,7 +608,7 @@ impl DownloadQueue {
     }
 
     /// Adds multiple tasks to the download queue, leaving out any already in
-    /// it.
+    /// it (one of those that waits to be tried again is tried at once).
     ///
     /// Each one queued is pending again (a task downloaded or failed before
     /// is downloaded afresh, its error forgotten), and its listeners hear so.
@@ -458,49 +617,48 @@ impl DownloadQueue {
         let pending = tasks
             .into_iter()
             .map(|mut task| {
-                cancellation(task.id);
                 task.state = DownloadTaskState::Pending;
                 task.error = None;
+                task.outcome = None;
                 task
             })
             .collect();
-        let added = self.state.write().await.add_tasks_to_queue(pending);
+        // Held until they're stored as pending, so none is started or ends before that
+        let mut state = self.state.write().await;
+        let added = state.add_tasks_to_queue(pending);
         for task in &added {
-            if self.database.is_none() {
-                self.notify_state(task).await;
-            } else if let Err(e) = self
-                .update_task_state(&mut task.clone(), DownloadTaskState::Pending)
-                .await
-            {
-                log::error!("Failed to set download task {} pending: {e:?}", task.id);
-            }
+            self.store_state(&mut task.clone(), DownloadTaskState::Pending)
+                .await;
         }
+        drop(state);
+        self.changed.notify_one();
         added
     }
 
-    /// Starts processing the download queue.
+    /// Starts processing the download queue, until none of its tasks are left.
     ///
-    /// Returns a handle to the background task processing the queue.
+    /// Returns a handle to starting it; [`Self::add_tasks_to_queue`] while it's processed
+    /// doesn't need another call, but may have one.
     pub fn process(&mut self) -> JoinHandle<Result<(), ProcessDownloadQueueError>> {
-        let join_handle = self.join_handle.clone();
         let this = self.clone();
 
         switchy_async::runtime::Handle::current().spawn_with_name(
             "downloader: queue - process",
             async move {
-                let mut handle = join_handle.lock().await;
+                let mut handle = this.join_handle.lock().await;
 
                 if let Some(handle) = handle.as_mut()
                     && !handle.is_finished()
+                    && let Err(e) = handle.await
                 {
-                    handle.await??;
+                    log::error!("Processing the download queue stopped: {e:?}");
                 }
 
                 handle.replace(switchy_async::runtime::Handle::current().spawn_with_name(
                     "downloader: queue - process_inner",
-                    async move {
-                        this.process_inner().await?;
-                        Ok(())
+                    {
+                        let this = this.clone();
+                        async move { this.process_inner().await }
                     },
                 ));
 
@@ -511,87 +669,225 @@ impl DownloadQueue {
         )
     }
 
-    #[allow(unused)]
+    /// Waits until the queue has nothing left to do.
+    #[cfg(test)]
     async fn shutdown(&self) -> Result<(), ProcessDownloadQueueError> {
         let mut handle = self.join_handle.lock().await;
-
-        if let Some(handle) = handle.as_mut() {
-            if handle.is_finished() {
-                Ok(())
-            } else {
-                Ok(handle.await??)
-            }
-        } else {
-            Ok(())
+        if let Some(handle) = handle.as_mut()
+            && !handle.is_finished()
+        {
+            handle.await?;
         }
-    }
-
-    async fn process_inner(&self) -> Result<(), ProcessDownloadQueueError> {
-        while let Some(mut task) = {
-            let state = self.state.as_ref().read().await;
-            state.tasks.first().cloned()
-        } {
-            // Processing can rename the task's file (to its container's extension): the
-            // queue still knows it by what it was queued as.
-            let queued = task.clone();
-            let token = cancellation(task.id);
-            let result = if token.is_cancelled() {
-                Err(ProcessDownloadQueueError::Cancelled)
-            } else {
-                tokio::select! {
-                    result = self.process_task(&mut task) => result,
-                    () = token.cancelled() => {
-                        // The download stopped partway, so its file is incomplete. It's
-                        // where the download said it saves it, which may not be the
-                        // path the task was queued with.
-                        let saved_path = self
-                            .state
-                            .read()
-                            .await
-                            .task_path(task.id)
-                            .map(str::to_string)
-                            .filter(|path| *path != queued.file_path);
-                        for path in saved_path.iter().chain(std::iter::once(&queued.file_path)) {
-                            if let Err(e) = tokio::fs::remove_file(path).await {
-                                log::debug!("No partial download to remove at {path}: {e:?}");
-                            }
-                        }
-                        Err(ProcessDownloadQueueError::Cancelled)
-                    }
-                }
-            };
-            CANCELLATIONS.lock().unwrap().remove(&task.id);
-
-            let mut state = self.state.write().await;
-
-            match &result {
-                Err(ProcessDownloadQueueError::Cancelled) => {
-                    log::debug!("Cancelled download task {}", task.id);
-                    self.update_task_state(&mut task, DownloadTaskState::Cancelled)
-                        .await?;
-                }
-                Err(err) => {
-                    log::error!("Encountered error when processing task in DownloadQueue: {err:?}");
-                    task.error = Some(err.describe());
-                    self.update_task_state(&mut task, DownloadTaskState::Error)
-                        .await?;
-                }
-                Ok(_) => {}
-            }
-
-            state.results.push(result);
-            let saved_path = state
-                .task_path(queued.id)
-                .unwrap_or(&task.file_path)
-                .to_string();
-            state.finish_task(&queued, &saved_path);
-        }
-
+        drop(handle);
         Ok(())
     }
 
+    /// Stops processing the queue. Its unfinished tasks stay as they are, with what they
+    /// fetched, for another queue to go on with (see [`crate::resume_downloads`]).
+    pub fn stop(&self) {
+        self.stopped.cancel();
+    }
+
+    /// Cancels the task with `task_id`, whatever it's doing: one that's waiting is taken
+    /// from the queue, one that's running stops first, and one that failed, or that no
+    /// queue has (it was left by one), won't be tried again. What it fetched is removed; a
+    /// file it was to replace stays. A task that's finished or cancelled already is left
+    /// alone.
+    ///
+    /// Returns whether there is such a task.
+    ///
+    /// # Errors
+    ///
+    /// * If the database operation fails
+    pub async fn cancel(&self, task_id: u64) -> Result<bool, ProcessDownloadQueueError> {
+        if self.cancel_queued(task_id).await {
+            return Ok(true);
+        }
+        let Some(db) = &self.database else {
+            return Ok(false);
+        };
+        let Some(mut task) = get_download_task(db, task_id).await? else {
+            return Ok(false);
+        };
+        if !matches!(
+            task.state,
+            DownloadTaskState::Finished | DownloadTaskState::Cancelled
+        ) {
+            PartialDownload::discard_stopped(Path::new(&task.file_path)).await;
+            self.store_state(&mut task, DownloadTaskState::Cancelled)
+                .await;
+        }
+        Ok(true)
+    }
+
+    /// Cancels the task with `task_id` if it's queued, and returns whether it was.
+    async fn cancel_queued(&self, task_id: u64) -> bool {
+        let mut state = self.state.write().await;
+        let Some(run) = state.runs.get_mut(&task_id) else {
+            return false;
+        };
+        if run.running {
+            run.again = false;
+            run.cancel.cancel();
+            let left = run.left.clone();
+            drop(state);
+            tokio::select! {
+                () = left.cancelled() => {}
+                () = self.stopped.cancelled() => {}
+            }
+            return true;
+        }
+        if let Some(mut task) = state.tasks.iter().find(|task| task.id == task_id).cloned() {
+            PartialDownload::discard_stopped(Path::new(&task.file_path)).await;
+            self.store_state(&mut task, DownloadTaskState::Cancelled)
+                .await;
+        }
+        #[cfg(test)]
+        state
+            .results
+            .push(Err(ProcessDownloadQueueError::Cancelled));
+        state.finish_task(task_id);
+        drop(state);
+        self.changed.notify_one();
+        true
+    }
+
+    async fn process_inner(&self) {
+        loop {
+            if self.stopped.is_cancelled() {
+                return;
+            }
+            let next = self.state.write().await.next(Instant::now(), MAX_RUNNING);
+            match next {
+                Next::Start(task, cancel) => {
+                    let this = self.clone();
+                    switchy_async::runtime::Handle::current().spawn_with_name(
+                        "downloader: queue - task",
+                        async move {
+                            this.run_task(*task, cancel).await;
+                        },
+                    );
+                }
+                Next::Wait(until) => {
+                    let retry = async {
+                        match until {
+                            Some(at) => switchy_async::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        () = self.changed.notified() => {}
+                        () = retry => {}
+                        () = self.stopped.cancelled() => return,
+                    }
+                }
+                Next::Done => return,
+            }
+        }
+    }
+
+    /// Tries `task` once, and takes it from the queue unless it's to be tried again.
+    async fn run_task(&self, queued: DownloadTask, cancel: CancellationToken) {
+        let mut task = queued.clone();
+        let result = tokio::select! {
+            () = self.stopped.cancelled() => return,
+            () = cancel.cancelled() => Err(ProcessDownloadQueueError::Cancelled),
+            // A panic must not leave the task running for good
+            result = AssertUnwindSafe(self.process_task(&mut task)).catch_unwind() => {
+                result.unwrap_or(Err(ProcessDownloadQueueError::Panicked))
+            }
+        };
+        // It may have failed as it was cancelled
+        let result = result.map_err(|e| {
+            if cancel.is_cancelled() {
+                ProcessDownloadQueueError::Cancelled
+            } else {
+                e
+            }
+        });
+        if let Ok(mut progress) = self.progress.lock() {
+            progress.remove(&task.id);
+        }
+
+        let mut state = self.state.write().await;
+        // Where the download said it's saved, which may not be where it was queued
+        if let Some(path) = state.task_path(task.id) {
+            path.clone_into(&mut task.file_path);
+        }
+        let Some(run) = state.runs.get_mut(&task.id) else {
+            return;
+        };
+        match &result {
+            Err(ProcessDownloadQueueError::Cancelled) => {
+                log::debug!("Cancelled download task {}", task.id);
+                for path in [&queued.file_path, &task.file_path] {
+                    PartialDownload::discard_stopped(Path::new(path)).await;
+                }
+                if run.again {
+                    *run = Run {
+                        left: run.left.clone(),
+                        ..Run::default()
+                    };
+                    self.store_state(&mut task, DownloadTaskState::Pending)
+                        .await;
+                    drop(state);
+                    self.changed.notify_one();
+                    return;
+                }
+                self.store_state(&mut task, DownloadTaskState::Cancelled)
+                    .await;
+            }
+            Err(e) => {
+                run.failed += 1;
+                if e.is_transient()
+                    && let Some(delay) = self.retry_policy.delay(run.failed)
+                {
+                    log::warn!(
+                        "Download task {} failed (try {}), trying again in {delay:?}: {e:?}",
+                        task.id,
+                        run.failed
+                    );
+                    run.running = false;
+                    run.retry_at = Some(Instant::now() + delay);
+                    self.store_state(&mut task, DownloadTaskState::Pending)
+                        .await;
+                    drop(state);
+                    self.changed.notify_one();
+                    return;
+                }
+                log::error!("Download task {} failed: {e:?}", task.id);
+                let reason = e.describe();
+                task.error = Some(if run.failed > 1 {
+                    format!("{reason} (tried {} times)", run.failed)
+                } else {
+                    reason
+                });
+                self.store_state(&mut task, DownloadTaskState::Error).await;
+            }
+            Ok(_) => {
+                self.store_state(&mut task, DownloadTaskState::Finished)
+                    .await;
+            }
+        }
+
+        #[cfg(test)]
+        state.results.push(result);
+        state.finish_task(task.id);
+        drop(state);
+        self.changed.notify_one();
+    }
+
+    /// [`Self::update_task_state`], for a state that holds whether or not it can be stored.
+    async fn store_state(&self, task: &mut DownloadTask, state: DownloadTaskState) {
+        match self.update_task_state(task, state).await {
+            Ok(_) | Err(UpdateTaskError::NoDatabase) => {}
+            Err(e) => log::error!("Failed to set download task {} {state:?}: {e:?}", task.id),
+        }
+    }
+
     /// Moves `task` to `state`, stored with its error (only a failed task
-    /// keeps one), and tells the listeners.
+    /// keeps one) and its outcome (only a finished one does), and tells the
+    /// listeners.
     async fn update_task_state(
         &self,
         task: &mut DownloadTask,
@@ -600,6 +896,9 @@ impl DownloadQueue {
         task.state = state;
         if state != DownloadTaskState::Error {
             task.error = None;
+        }
+        if state != DownloadTaskState::Finished {
+            task.outcome = None;
         }
 
         let row = self
@@ -611,6 +910,12 @@ impl DownloadQueue {
                         DatabaseValue::String(task.state.as_ref().to_string()),
                     ),
                     ("error", DatabaseValue::StringOpt(task.error.clone())),
+                    (
+                        "outcome",
+                        DatabaseValue::StringOpt(
+                            task.outcome.map(|outcome| outcome.as_ref().to_string()),
+                        ),
+                    ),
                 ],
             )
             .await;
@@ -666,13 +971,9 @@ impl DownloadQueue {
             .ok_or(UpdateTaskError::NoRow)
     }
 
-    #[allow(
-        unreachable_code,
-        unused,
-        clippy::too_many_lines,
-        clippy::uninhabited_references,
-        clippy::cognitive_complexity
-    )]
+    /// Downloads `task` once, and adds what it saved to the library. It's finished then,
+    /// but not said to be yet.
+    #[allow(clippy::too_many_lines)]
     async fn process_task(
         &self,
         task: &mut DownloadTask,
@@ -682,7 +983,6 @@ impl DownloadQueue {
         self.update_task_state(task, DownloadTaskState::Started)
             .await?;
 
-        let mut task_size = None;
         let database = self
             .database
             .clone()
@@ -695,9 +995,25 @@ impl DownloadQueue {
         let on_progress = Box::new({
             let database = database.clone();
             let state = self.state.clone();
+            let progress = self.progress.clone();
             move |event: GenericProgressEvent| {
-                if let GenericProgressEvent::Path { path } = &event {
-                    path.clone_into(&mut send_task.file_path);
+                match &event {
+                    GenericProgressEvent::Path { path } => {
+                        path.clone_into(&mut send_task.file_path);
+                    }
+                    GenericProgressEvent::Size { bytes } => {
+                        send_task.total_bytes = bytes.or(send_task.total_bytes);
+                    }
+                    GenericProgressEvent::Speed { bytes_per_second } => {
+                        if let Ok(mut progress) = progress.lock() {
+                            progress.entry(task_id).or_default().speed = *bytes_per_second;
+                        }
+                    }
+                    GenericProgressEvent::BytesRead { total, .. } => {
+                        if let Ok(mut progress) = progress.lock() {
+                            progress.entry(task_id).or_default().bytes = *total as u64;
+                        }
+                    }
                 }
                 let database = database.clone();
                 let state = state.clone();
@@ -720,25 +1036,15 @@ impl DownloadQueue {
                         }
                         GenericProgressEvent::Size { bytes, .. } => {
                             log::debug!("Got size of task: {bytes:?}");
-                            if let Some(size) = bytes {
-                                task_size.replace(size);
-                                let database = database.clone();
-                                switchy_async::runtime::Handle::current().spawn_with_name(
-                                    "downloader: queue - on_progress - size",
-                                    async move {
-                                        if let Err(err) = database
-                                            .update("download_tasks")
-                                            .where_eq("id", task_id)
-                                            .value("total_bytes", size)
-                                            .execute_first(&*database)
-                                            .await
-                                        {
-                                            log::error!(
-                                                "Failed to set DownloadTask total_bytes: {err:?}"
-                                            );
-                                        }
-                                    },
-                                );
+                            if let Some(size) = bytes
+                                && let Err(err) = database
+                                    .update("download_tasks")
+                                    .where_eq("id", task_id)
+                                    .value("total_bytes", size)
+                                    .execute_first(&*database)
+                                    .await
+                            {
+                                log::error!("Failed to set DownloadTask total_bytes: {err:?}");
                             }
                         }
                         GenericProgressEvent::Speed { .. }
@@ -795,7 +1101,7 @@ impl DownloadQueue {
             None
         };
 
-        match &task.item {
+        let outcome: DownloadOutcome = match &task.item.clone() {
             DownloadItem::Track {
                 track_id,
                 quality,
@@ -813,11 +1119,13 @@ impl DownloadQueue {
                     )
                     .await?;
 
+                let outcome = saved.outcome;
                 self.record_saved_path(&database, task, &saved.path).await?;
                 let path = PathBuf::from_str(&saved.path).unwrap();
 
                 if let Some(scanner) = scanner {
-                    let metadata = tokio::fs::File::open(&path).await?.metadata().await?;
+                    let _scanning = self.scanning.lock().await;
+                    let metadata = tokio::fs::metadata(&path).await?;
 
                     moosicbox_scan::local::scan_items(
                         vec![ScanItem::Track {
@@ -833,16 +1141,24 @@ impl DownloadQueue {
 
                     scanner.on_scan_finished().await;
                 }
+                outcome
             }
             DownloadItem::AlbumCover {
                 album_id, source, ..
             } => {
-                let album = downloader
-                    .download_album_cover(&task.file_path, album_id, source.clone(), on_progress)
+                let (album, outcome) = downloader
+                    .download_album_cover(
+                        &task.file_path,
+                        album_id,
+                        source.clone(),
+                        on_progress,
+                        Some(*TIMEOUT_DURATION),
+                    )
                     .await?;
 
                 if let Some(scanner) = scanner {
-                    let metadata = tokio::fs::File::open(&path).await?.metadata().await?;
+                    let _scanning = self.scanning.lock().await;
+                    let metadata = tokio::fs::metadata(&path).await?;
 
                     moosicbox_scan::local::scan_items(
                         vec![ScanItem::AlbumCover {
@@ -858,6 +1174,7 @@ impl DownloadQueue {
 
                     scanner.on_scan_finished().await;
                 }
+                outcome
             }
             DownloadItem::Video {
                 video_id,
@@ -877,16 +1194,24 @@ impl DownloadQueue {
                     .await?;
                 // Not scanned: the file is the library video's audio, not music.
                 self.record_saved_path(&database, task, &saved.path).await?;
+                saved.outcome
             }
             DownloadItem::ArtistCover {
                 album_id, source, ..
             } => {
-                let artist = downloader
-                    .download_artist_cover(&task.file_path, album_id, source.clone(), on_progress)
+                let (artist, outcome) = downloader
+                    .download_artist_cover(
+                        &task.file_path,
+                        album_id,
+                        source.clone(),
+                        on_progress,
+                        Some(*TIMEOUT_DURATION),
+                    )
                     .await?;
 
                 if let Some(scanner) = scanner {
-                    let metadata = tokio::fs::File::open(&path).await?.metadata().await?;
+                    let _scanning = self.scanning.lock().await;
+                    let metadata = tokio::fs::metadata(&path).await?;
 
                     moosicbox_scan::local::scan_items(
                         vec![ScanItem::ArtistCover {
@@ -902,16 +1227,12 @@ impl DownloadQueue {
 
                     scanner.on_scan_finished().await;
                 }
+                outcome
             }
-        }
+        };
 
-        if let Some(size) = task_size {
-            task.total_bytes.replace(size);
-        }
+        task.outcome = Some(outcome);
         self.record_saved_size(task).await;
-
-        self.update_task_state(task, DownloadTaskState::Finished)
-            .await?;
 
         Ok(ProcessDownloadTaskResponse { task_id: task.id })
     }
@@ -952,25 +1273,6 @@ impl DownloadQueue {
 impl Default for DownloadQueue {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Drop for DownloadQueue {
-    fn drop(&mut self) {
-        let handle = self.join_handle.clone();
-
-        switchy_async::runtime::Handle::current().spawn_with_name(
-            "downloader: queue - drop",
-            async move {
-                let mut handle = handle.lock().await;
-                if let Some(handle) = handle.as_mut()
-                    && !handle.is_finished()
-                    && let Err(err) = handle.await
-                {
-                    log::error!("Failed to drop DownloadQueue: {err:?}");
-                }
-            },
-        );
     }
 }
 
@@ -1038,8 +1340,10 @@ mod tests {
                 on_progress(GenericProgressEvent::Path { path: path.clone() }).await;
             }
             if self.stall {
-                std::fs::write(&path, b"partial").unwrap();
+                let partial = PartialDownload::acquire(Path::new(&path)).await.unwrap();
+                partial.restart("", None).await.unwrap();
                 std::future::pending::<()>().await;
+                drop(partial);
             }
             Ok(crate::DownloadedTrack {
                 track: Track {
@@ -1047,6 +1351,7 @@ mod tests {
                     ..Default::default()
                 },
                 path,
+                outcome: DownloadOutcome::Downloaded,
             })
         }
 
@@ -1056,11 +1361,13 @@ mod tests {
             album_id: &Id,
             _source: DownloadApiSource,
             _on_size: ProgressListener,
-        ) -> Result<Album, DownloadAlbumError> {
-            Ok(Album {
+            _timeout_duration: Option<Duration>,
+        ) -> Result<(Album, DownloadOutcome), DownloadAlbumError> {
+            let album = Album {
                 id: album_id.to_owned(),
                 ..Default::default()
-            })
+            };
+            Ok((album, DownloadOutcome::Skipped))
         }
 
         async fn download_artist_cover(
@@ -1069,8 +1376,9 @@ mod tests {
             _album_id: &Id,
             _source: DownloadApiSource,
             _on_size: ProgressListener,
-        ) -> Result<Artist, DownloadAlbumError> {
-            Ok(Artist::default())
+            _timeout_duration: Option<Duration>,
+        ) -> Result<(Artist, DownloadOutcome), DownloadAlbumError> {
+            Ok((Artist::default(), DownloadOutcome::Skipped))
         }
 
         async fn download_video_id(
@@ -1102,8 +1410,10 @@ mod tests {
                 on_progress(GenericProgressEvent::Path { path: path.clone() }).await;
             }
             if self.stall {
-                std::fs::write(&path, b"partial").unwrap();
+                let partial = PartialDownload::acquire(Path::new(&path)).await.unwrap();
+                partial.restart("", None).await.unwrap();
                 std::future::pending::<()>().await;
+                drop(partial);
             }
             Ok(crate::video::DownloadedVideo {
                 video: moosicbox_video_models::Video {
@@ -1111,6 +1421,7 @@ mod tests {
                     ..Default::default()
                 },
                 path,
+                outcome: DownloadOutcome::Downloaded,
             })
         }
     }
@@ -1312,6 +1623,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         }
     }
 
@@ -1373,6 +1685,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         }
     }
 
@@ -1455,6 +1768,7 @@ mod tests {
                 updated: String::new(),
                 total_bytes: None,
                 error: None,
+                outcome: None,
             })
             .await;
 
@@ -1483,6 +1797,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let queued_path = dir.path().join("1_title.flac");
         let saved_path = dir.path().join("1_title.mp3");
+        let partial_path = dir.path().join(".1_title_mp3.part");
+        // Downloaded before: it's only replaced by a whole file
+        std::fs::write(&saved_path, b"whole").unwrap();
         let database = TestDatabase::default();
         let updates = database.updates.clone();
         let mut queue = DownloadQueue::new()
@@ -1500,7 +1817,7 @@ mod tests {
         let handle = queue.process();
 
         let mut waited = Duration::ZERO;
-        while !saved_path.exists() {
+        while !partial_path.exists() {
             assert!(
                 waited < Duration::from_secs(10),
                 "the download never started"
@@ -1520,7 +1837,7 @@ mod tests {
             "the task's stored path is updated before the download finishes"
         );
 
-        assert!(cancel_task(9101));
+        assert!(queue.cancel(9101).await.unwrap());
         handle.await.unwrap().unwrap();
         queue.shutdown().await.unwrap();
 
@@ -1531,12 +1848,13 @@ mod tests {
         ));
         assert!(state.tasks.is_empty(), "the cancelled task left the queue");
         drop(state);
-        assert!(!saved_path.exists(), "the partial file is removed");
+        assert!(!partial_path.exists(), "the partial file is removed");
+        assert_eq!(std::fs::read(&saved_path).unwrap(), b"whole");
         assert!(!queued_path.exists());
     }
 
     #[test_log::test]
-    fn a_task_saved_under_another_path_finishes_with_its_duplicates() {
+    fn a_task_saved_under_another_path_finishes_without_its_duplicates() {
         let mut state = DownloadQueueState::new();
         let task = track_task(1, "/music/1_title.flac".into());
         let duplicate = track_task(2, "/music/1_title.flac".into());
@@ -1548,10 +1866,10 @@ mod tests {
         assert_eq!(state.task_path(2), Some("/music/1_title.flac"));
         assert_eq!(state.task_path(9), None);
 
-        state.finish_task(&task, "/music/1_title.mp3");
+        state.finish_task(task.id);
         assert_eq!(
             state.tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
-            vec![3]
+            vec![2, 3]
         );
     }
 
@@ -1584,11 +1902,15 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
 
         queue.add_tasks_to_queue(vec![task(9001), task(9002)]).await;
-        assert!(cancel_task(9001));
-        assert!(!cancel_task(9003), "a task no queue has can't be cancelled");
+        assert!(queue.cancel(9001).await.unwrap());
+        assert!(
+            !queue.cancel(9003).await.unwrap(),
+            "a task there isn't can't be cancelled"
+        );
 
         queue.process().await.unwrap().unwrap();
         queue.shutdown().await.unwrap();
@@ -1602,7 +1924,6 @@ mod tests {
             ]
         ));
         drop(state);
-        assert!(!cancel_task(9001), "finished tasks leave the registry");
         assert!(
             PathBuf::from(&file_path).exists(),
             "skipped tasks keep files"
@@ -1641,6 +1962,7 @@ mod tests {
                     updated: String::new(),
                     total_bytes: None,
                     error: None,
+                    outcome: None,
                 },
                 DownloadTask {
                     id: 2,
@@ -1661,6 +1983,7 @@ mod tests {
                     updated: String::new(),
                     total_bytes: None,
                     error: None,
+                    outcome: None,
                 },
             ])
             .await;
@@ -1668,7 +1991,7 @@ mod tests {
         queue.process().await.unwrap().unwrap();
         queue.shutdown().await.unwrap();
 
-        let responses = queue
+        let mut responses = queue
             .state
             .read()
             .await
@@ -1677,6 +2000,8 @@ mod tests {
             .map(|result| result.as_ref().ok().cloned())
             .collect::<Vec<_>>();
 
+        // They run at once, so either may be done first
+        responses.sort_by_key(|response| response.as_ref().map(|response| response.task_id));
         assert_eq!(
             responses,
             vec![
@@ -1718,6 +2043,7 @@ mod tests {
                     updated: String::new(),
                     total_bytes: None,
                     error: None,
+                    outcome: None,
                 },
                 DownloadTask {
                     id: 1,
@@ -1738,6 +2064,7 @@ mod tests {
                     updated: String::new(),
                     total_bytes: None,
                     error: None,
+                    outcome: None,
                 },
             ])
             .await;
@@ -1791,6 +2118,7 @@ mod tests {
                 updated: String::new(),
                 total_bytes: None,
                 error: None,
+                outcome: None,
             })
             .await;
 
@@ -1816,6 +2144,7 @@ mod tests {
                 updated: String::new(),
                 total_bytes: None,
                 error: None,
+                outcome: None,
             })
             .await;
 
@@ -1823,7 +2152,7 @@ mod tests {
 
         queue.shutdown().await.unwrap();
 
-        let responses = queue
+        let mut responses = queue
             .state
             .read()
             .await
@@ -1832,6 +2161,8 @@ mod tests {
             .map(|result| result.as_ref().ok().cloned())
             .collect::<Vec<_>>();
 
+        // They run at once, so either may be done first
+        responses.sort_by_key(|response| response.as_ref().map(|response| response.task_id));
         assert_eq!(
             responses,
             vec![
@@ -1872,6 +2203,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
 
         state.add_tasks_to_queue(vec![task]);
@@ -1903,6 +2235,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
         let task2 = DownloadTask {
             id: 2,
@@ -1920,6 +2253,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
 
         state.add_tasks_to_queue(vec![task1, task2]);
@@ -1950,12 +2284,13 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
 
         state.add_tasks_to_queue(vec![task.clone()]);
         assert_eq!(state.tasks.len(), 1);
 
-        state.finish_task(&task, &task.file_path);
+        state.finish_task(task.id);
         assert_eq!(state.tasks.len(), 0);
     }
 
@@ -1981,6 +2316,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
         let task2 = DownloadTask {
             id: 2,
@@ -2001,12 +2337,13 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
 
         state.add_tasks_to_queue(vec![task1.clone()]);
         state.add_tasks_to_queue(vec![task2]);
 
-        state.finish_task(&task1, &task1.file_path);
+        state.finish_task(task1.id);
         assert_eq!(state.tasks.len(), 1);
         assert_eq!(state.tasks[0].file_path, "/test/path2");
     }
@@ -2033,6 +2370,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
         let cover_task = DownloadTask {
             id: 2,
@@ -2050,13 +2388,14 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
 
         state.add_tasks_to_queue(vec![track_task.clone()]);
         state.add_tasks_to_queue(vec![cover_task]);
 
         // Finishing track_task should only remove the track, not the album cover
-        state.finish_task(&track_task, &track_task.file_path);
+        state.finish_task(track_task.id);
         assert_eq!(state.tasks.len(), 1);
         assert!(matches!(
             state.tasks[0].item,
@@ -2124,6 +2463,7 @@ mod tests {
             updated: String::new(),
             total_bytes: None,
             error: None,
+            outcome: None,
         };
 
         queue.add_task_to_queue(task).await;

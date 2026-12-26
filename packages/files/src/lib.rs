@@ -227,6 +227,15 @@ type OnSpeed = Box<dyn (FnMut(f64) -> Pin<Box<dyn Future<Output = ()> + Send>>) 
 type OnProgressFut = Pin<Box<dyn Future<Output = ()> + Send>>;
 type OnProgress = Box<dyn (FnMut(usize, usize) -> OnProgressFut) + Send>;
 
+/// How often a download's speed is measured.
+const SPEED_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How many bytes a second `bytes` read in `elapsed` are.
+#[allow(clippy::cast_precision_loss)]
+fn bytes_per_second(bytes: usize, elapsed: std::time::Duration) -> f64 {
+    bytes as f64 / elapsed.as_secs_f64()
+}
+
 /// Saves a stream of bytes to a file with download speed and progress callbacks.
 ///
 /// Tracks download speed in bytes per second and invokes callbacks for speed updates and progress.
@@ -301,18 +310,17 @@ pub async fn save_bytes_stream_to_file_with_speed_listener<
                         .fetch_add(read, std::sync::atomic::Ordering::SeqCst)
                         + read;
                     let now = switchy_time::instant_now();
-                    let millis = now.duration_since(*last_instant).as_millis();
+                    let elapsed = now.duration_since(*last_instant);
 
-                    if millis >= 1000 {
-                        #[allow(clippy::cast_precision_loss)]
-                        let speed_millis = (bytes as f64) * (millis as f64 / 1000.0);
-                        speed.store(speed_millis, std::sync::atomic::Ordering::SeqCst);
+                    if elapsed >= SPEED_INTERVAL {
+                        let bytes_per_second = bytes_per_second(bytes, elapsed);
+                        speed.store(bytes_per_second, std::sync::atomic::Ordering::SeqCst);
                         log::debug!(
-                            "Speed: {speed_millis} b/s {} KiB/s {} MiB/s",
-                            speed_millis / 1024.0,
-                            speed_millis / 1024.0 / 1024.0,
+                            "Speed: {bytes_per_second} b/s {} KiB/s {} MiB/s",
+                            bytes_per_second / 1024.0,
+                            bytes_per_second / 1024.0 / 1024.0,
                         );
-                        (on_speed.lock().await)(speed_millis).await;
+                        (on_speed.lock().await)(bytes_per_second).await;
                         *last_instant = now;
                         drop(last_instant);
                         bytes_since_last_interval.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -327,6 +335,9 @@ pub async fn save_bytes_stream_to_file_with_speed_listener<
 /// Saves a stream of bytes to a file with progress tracking.
 ///
 /// Invokes the optional progress callback with bytes written per chunk and total bytes written.
+///
+/// When reading the stream fails, the bytes read before it did are in the file, so what's
+/// there can be resumed from its length.
 ///
 /// # Panics
 ///
@@ -368,10 +379,16 @@ pub async fn save_bytes_stream_to_file_with_progress_listener<
     });
 
     while let Some(bytes) = stream.next().await {
-        let bytes = bytes.map_err(|err| SaveBytesStreamToFileError::Read {
-            bytes_read: read as u64,
-            source: err,
-        })?;
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                writer.flush().await?;
+                return Err(SaveBytesStreamToFileError::Read {
+                    bytes_read: read as u64,
+                    source,
+                });
+            }
+        };
 
         let len = bytes.len();
 
@@ -380,7 +397,7 @@ pub async fn save_bytes_stream_to_file_with_progress_listener<
         log::trace!("Writing bytes to {}: {len} ({read} total)", path.display());
 
         writer
-            .write(&bytes)
+            .write_all(&bytes)
             .await
             .map_err(|err| SaveBytesStreamToFileError::Write {
                 bytes_read: read as u64,
@@ -634,6 +651,46 @@ pub async fn search_for_cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_log::test]
+    fn a_speed_is_bytes_over_the_time_they_took() {
+        let speed = |bytes, millis| {
+            bytes_per_second(bytes, std::time::Duration::from_millis(millis)).round()
+        };
+        assert!((speed(1000, 1000) - 1000.0).abs() < f64::EPSILON);
+        assert!((speed(1000, 2000) - 500.0).abs() < f64::EPSILON);
+        assert!((speed(3000, 1500) - 2000.0).abs() < f64::EPSILON);
+    }
+
+    /// Chunks larger than a write takes at once are saved whole, and what was read before
+    /// the stream failed is in the file.
+    #[test_log::test(switchy_async::test(no_simulator))]
+    async fn every_byte_read_is_saved_even_when_the_stream_then_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved");
+        let chunk = |byte: u8, len: usize| Bytes::from(vec![byte; len]);
+
+        let chunks = vec![Ok(chunk(1, 5_000_000)), Ok(chunk(2, 7))];
+        save_bytes_stream_to_file(futures::stream::iter(chunks), &path, None)
+            .await
+            .unwrap();
+        let mut expected = vec![1; 5_000_000];
+        expected.extend([2; 7]);
+        assert!(std::fs::read(&path).unwrap() == expected);
+
+        let chunks = vec![
+            Ok(chunk(3, 11)),
+            Err(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+        ];
+        let error = save_bytes_stream_to_file(futures::stream::iter(chunks), &path, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SaveBytesStreamToFileError::Read { bytes_read: 11, .. }
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), vec![3; 11]);
+    }
 
     #[test_log::test]
     fn test_sanitize_filename_removes_special_characters() {

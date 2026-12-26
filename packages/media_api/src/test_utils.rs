@@ -140,6 +140,7 @@ impl FakeStreams {
 pub struct FakeMusicApi {
     source: ApiSource,
     tracks: Vec<Track>,
+    albums: Vec<Album>,
     auth: Option<ApiAuth>,
     settings: Vec<SourceSetting>,
     search: Option<Result<Vec<ApiGlobalSearchResult>, ()>>,
@@ -156,6 +157,7 @@ impl FakeMusicApi {
         Self {
             source,
             tracks: vec![],
+            albums: vec![],
             auth: None,
             settings: vec![],
             search: None,
@@ -168,6 +170,13 @@ impl FakeMusicApi {
     #[must_use]
     pub fn with_tracks(mut self, tracks: Vec<Track>) -> Self {
         self.tracks = tracks;
+        self
+    }
+
+    /// Has `albums`.
+    #[must_use]
+    pub fn with_albums(mut self, albums: Vec<Album>) -> Self {
+        self.albums = albums;
         self
     }
 
@@ -249,8 +258,8 @@ impl MusicApi for FakeMusicApi {
         Ok(PagingResponse::empty())
     }
 
-    async fn album(&self, _album_id: &Id) -> Result<Option<Album>, moosicbox_music_api::Error> {
-        Ok(None)
+    async fn album(&self, album_id: &Id) -> Result<Option<Album>, moosicbox_music_api::Error> {
+        Ok(self.albums.iter().find(|x| &x.id == album_id).cloned())
     }
 
     async fn album_versions(

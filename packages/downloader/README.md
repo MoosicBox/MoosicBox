@@ -13,8 +13,9 @@ The MoosicBox Downloader package provides functionality for downloading music tr
 - **Track Downloads**: Download music tracks with automatic metadata tagging
 - **Album Downloads**: Download entire albums including all tracks
 - **Cover Art Downloads**: Download album and artist cover images
-- **Queue Management**: Background download queue with progress tracking
-- **Resume Support**: Resume interrupted downloads automatically
+- **Queue Management**: A background download queue per profile, which goes on after a restart
+- **Whole Files Only**: A file appears at its place once it's complete and tagged
+- **Resume Support**: Interrupted downloads go on where they stopped
 - **Progress Tracking**: Real-time download progress and speed monitoring
 - **Audio Quality Selection**: Choose an audio quality tier (`Low`, `Standard`, `Lossless`, `HiRes`, `Highest`)
 - **File Organization**: Automatic file organization by artist/album/track
@@ -54,7 +55,7 @@ moosicbox_downloader = { path = "../downloader" }
 
 ```rust
 use moosicbox_downloader::{download, DownloadRequest, DownloadApiSource, AudioQualityTier};
-use moosicbox_music_api::MusicApis;
+use moosicbox_media_api::MediaApis;
 use moosicbox_music_models::{ApiSource, id::Id};
 use switchy_database::profiles::LibraryDatabase;
 use std::path::PathBuf;
@@ -62,7 +63,7 @@ use std::path::PathBuf;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = LibraryDatabase { /* ... */ };
-    let music_apis = MusicApis::default();
+    let media_apis = MediaApis::new();
     let api_source = ApiSource::library();
 
     // Download a single track
@@ -74,11 +75,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         album_ids: None,
         download_album_cover: Some(true),
         download_artist_cover: Some(true),
+        video_id: None,
+        video_ids: None,
         quality: Some(AudioQualityTier::Highest),
         source: DownloadApiSource::Api(api_source),
     };
 
-    download(request, db, music_apis).await?;
+    download("master", request, db, media_apis).await?;
 
     Ok(())
 }
@@ -93,7 +96,7 @@ use std::path::PathBuf;
 
 async fn download_tracks() -> Result<(), Box<dyn std::error::Error>> {
     let db = /* ... */;
-    let music_apis = /* ... */;
+    let media_apis = /* ... */;
     let api_source = ApiSource::library();
 
     let request = DownloadRequest {
@@ -104,11 +107,13 @@ async fn download_tracks() -> Result<(), Box<dyn std::error::Error>> {
         album_ids: None,
         download_album_cover: Some(true),
         download_artist_cover: Some(true),
+        video_id: None,
+        video_ids: None,
         quality: Some(AudioQualityTier::Highest),
         source: DownloadApiSource::Api(api_source),
     };
 
-    download(request, db, music_apis).await?;
+    download("master", request, db, media_apis).await?;
 
     Ok(())
 }
@@ -123,7 +128,7 @@ use std::path::PathBuf;
 
 async fn download_album() -> Result<(), Box<dyn std::error::Error>> {
     let db = /* ... */;
-    let music_apis = /* ... */;
+    let media_apis = /* ... */;
     let api_source = ApiSource::library();
 
     // Download entire album with covers
@@ -135,11 +140,13 @@ async fn download_album() -> Result<(), Box<dyn std::error::Error>> {
         album_ids: None,
         download_album_cover: Some(true),
         download_artist_cover: Some(true),
+        video_id: None,
+        video_ids: None,
         quality: Some(AudioQualityTier::Highest),
         source: DownloadApiSource::Api(api_source),
     };
 
-    download(request, db, music_apis).await?;
+    download("master", request, db, media_apis).await?;
 
     Ok(())
 }
@@ -186,7 +193,7 @@ async fn queue_downloads() -> Result<(), Box<dyn std::error::Error>> {
     // Start processing
     queue.process();
 
-    // Get current download speed
+    // Get the speed of the running downloads together
     if let Some(speed) = queue.speed() {
         println!("Current speed: {:.2} MB/s", speed / 1_000_000.0);
     }
@@ -232,24 +239,26 @@ async fn manual_downloads(
         Some(Duration::from_secs(30)), // timeout
     ).await?;
 
-    // Download album cover
-    let album = download_album_cover(
+    // Download album cover, unless there is one
+    let (album, outcome) = download_album_cover(
         api,
         db,
         "./downloads/cover.jpg",
         &Id::from(456),
         on_progress.clone(),
         speed.clone(),
+        Some(Duration::from_secs(30)), // timeout
     ).await?;
 
-    // Download artist cover
-    let artist = download_artist_cover(
+    // Download artist cover, unless there is one
+    let (artist, outcome) = download_artist_cover(
         api,
         db,
         "./downloads/artist.jpg",
         &Id::from(456), // album_id used to get artist
         on_progress.clone(),
         speed.clone(),
+        Some(Duration::from_secs(30)), // timeout
     ).await?;
 
     Ok(())
@@ -342,6 +351,8 @@ pub struct DownloadRequest {
     pub album_ids: Option<Vec<Id>>,
     pub download_album_cover: Option<bool>,
     pub download_artist_cover: Option<bool>,
+    pub video_id: Option<Id>,
+    pub video_ids: Option<Vec<Id>>,
     pub quality: Option<AudioQualityTier>,
     pub source: DownloadApiSource,
 }
@@ -392,6 +403,13 @@ pub enum DownloadTaskState {
     Error,
 }
 
+// What a finished download did with its file
+pub enum DownloadOutcome {
+    Downloaded, // there was none
+    Replaced,   // the one there was replaced as a whole
+    Skipped,    // the one there was kept
+}
+
 // Download task
 pub struct DownloadTask {
     pub id: u64,
@@ -399,6 +417,8 @@ pub struct DownloadTask {
     pub item: DownloadItem,
     pub file_path: String,
     pub total_bytes: Option<u64>,
+    pub error: Option<String>,
+    pub outcome: Option<DownloadOutcome>,
     pub created: String,
     pub updated: String,
 }
@@ -426,12 +446,27 @@ pub enum AudioQualityTier {
 ### Key Functions
 
 ```rust
-// Main download function
+// Main download function: queues the request's tasks in the profile's queue
 pub async fn download(
+    profile: &str,
     request: DownloadRequest,
     db: LibraryDatabase,
-    music_apis: MusicApis,
-) -> Result<(), DownloadError>
+    media_apis: MediaApis,
+) -> Result<Vec<DownloadTask>, DownloadError>
+
+// Go on with a profile's downloads after a restart
+pub async fn resume_downloads(
+    profile: &str,
+    db: &LibraryDatabase,
+    media_apis: &MediaApis,
+) -> Result<(), DatabaseFetchError>
+
+// Stop one profile's downloads, or every profile's; resume_downloads goes on with them
+pub async fn stop_downloads(profile: &str)
+pub async fn stop_all_downloads()
+
+// Listen to every profile's downloads
+pub fn add_progress_listener(listener: ProfileProgressListener)
 
 // Download individual track
 pub async fn download_track_id(
@@ -468,7 +503,8 @@ pub async fn download_album_cover(
     album_id: &Id,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
-) -> Result<Album, DownloadAlbumError>
+    timeout_duration: Option<Duration>,
+) -> Result<(Album, DownloadOutcome), DownloadAlbumError>
 
 // Download artist cover
 pub async fn download_artist_cover(
@@ -478,7 +514,8 @@ pub async fn download_artist_cover(
     album_id: &Id,
     on_progress: Arc<switchy_async::sync::Mutex<ProgressListener>>,
     speed: Arc<AtomicF64>,
-) -> Result<Artist, DownloadAlbumError>
+    timeout_duration: Option<Duration>,
+) -> Result<(Artist, DownloadOutcome), DownloadAlbumError>
 
 // Create download tasks
 pub async fn create_download_tasks(
@@ -534,7 +571,7 @@ container it is downloaded in (`.flac`, `.mp3`, `.m4a`, `.opus`, `.webm`, ...): 
 starts with the extension of the track's catalog format, and the download renames it once the
 source says what it is. The download announces the new path before writing
 (`GenericProgressEvent::Path`), and the queue records it on the task right away, so
-progress and cancellation (which removes the partial file) follow the renamed file. A
+progress and cancellation (which removes what was fetched) follow the renamed file. A
 segmented stream is saved transcoded to its codec's own file format.
 
 ### Audio Tagging
@@ -550,13 +587,29 @@ ADTS, WAV) are saved untagged. The tags are:
 - Album artist
 - Release date (when available)
 
-### Resume Support
+### Whole Files and Resuming
 
-Downloads automatically resume from where they left off if interrupted. The downloader:
+A download is written to a hidden temporary file beside its target (`.{name}.part`), and
+renamed into place once its bytes are complete and tagged, so neither the library nor a
+player ever sees a partial file. What becomes of a file that's there already is the task's
+outcome: a track replaces it as a whole, a cover is skipped, and so is a video that's
+downloaded already.
 
-- Checks existing file size
-- Uses HTTP range requests to resume from the last byte
-- Retries on timeout (via recursive retry logic)
+What an attempt fetched is kept, with a record of what it is part of. The next attempt asks
+the source for the rest before it writes anything, and starts over when the source ignores
+the range or its content is another (by its length, `ETag`, or `Last-Modified`). Segmented
+streams and covers always start over.
+
+### Queue
+
+Each profile has a queue of its own, with its own accounts, library, and task ids. A queue
+runs up to three tasks at once, so one that's stuck doesn't hold up the others. A task whose
+source or connection fails is tried again after a wait that doubles each time (up to 6 times
+in all, see `RetryPolicy`), and then fails with a reason; one that can't succeed (not found,
+disk full) fails at once. A source that says nothing for 30 seconds has failed.
+
+Tasks waiting or running when the server stops go on when it starts again. Cancelling works
+in every state: it removes what was fetched, never a finished file.
 
 ### Automatic Scanning
 
@@ -566,11 +619,12 @@ When `scan` is enabled on the download queue (default), completed downloads are 
 
 The downloader consists of several key components:
 
-1. **Download Queue** (`queue.rs`): Manages background download processing with progress tracking
+1. **Download Queue** (`queue.rs`): Runs a profile's tasks, tries them again, and tells how they go
 2. **Downloader Trait**: Abstract interface for different download implementations
 3. **MoosicboxDownloader**: Concrete implementation using MoosicBox music APIs
 4. **Database Models** (`db/models.rs`): Download tasks, locations, and state tracking
-5. **API Models** (`api/models.rs`): REST API request/response types (when `api` feature enabled)
+5. **Fetching** (`fetch.rs`, `partial.rs`): Fetches bytes into temporary files, resumes them, and puts them in place
+6. **API Models** (`api/models.rs`): REST API request/response types (when `api` feature enabled)
 
 ## See Also
 

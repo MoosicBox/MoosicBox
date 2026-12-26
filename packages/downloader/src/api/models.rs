@@ -15,7 +15,8 @@ use strum_macros::{AsRefStr, EnumString};
 use crate::{
     DownloadApiSource,
     db::models::{
-        DownloadItem, DownloadLocation, DownloadTask, DownloadTaskState, DownloaderSettings,
+        DownloadItem, DownloadLocation, DownloadOutcome, DownloadTask, DownloadTaskState,
+        DownloaderSettings,
     },
     queue::ProgressEvent,
 };
@@ -66,6 +67,19 @@ pub enum ApiProgressEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+}
+
+/// A [`ApiProgressEvent`] and the profile whose download it's about: task ids are each
+/// profile's own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiProfileProgressEvent {
+    /// The profile's name, which servers before each profile had its own downloads don't
+    /// say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// How the download goes.
+    #[serde(flatten)]
+    pub event: ApiProgressEvent,
 }
 
 impl From<ProgressEvent> for ApiProgressEvent {
@@ -605,6 +619,10 @@ pub struct ApiDownloadTask {
     /// failed)
     #[serde(default)]
     pub error: Option<String>,
+    /// What the task did with its file: downloaded it, replaced the one that
+    /// was there, or skipped it (`None` unless it finished)
+    #[serde(default)]
+    pub outcome: Option<DownloadOutcome>,
 }
 
 impl From<DownloadTask> for ApiDownloadTask {
@@ -629,6 +647,7 @@ impl From<DownloadTask> for ApiDownloadTask {
             total_bytes: value.total_bytes,
             speed: None,
             error: value.error,
+            outcome: value.outcome,
         }
     }
 }
@@ -657,6 +676,7 @@ impl ToValueType<ApiDownloadTask> for &serde_json::Value {
             total_bytes: self.to_value("total_bytes")?,
             speed: None,
             error: self.to_value("error")?,
+            outcome: self.to_value("outcome")?,
         }))
     }
 }
@@ -919,6 +939,7 @@ mod tests {
             file_path: "/test".to_string(),
             total_bytes: None,
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -957,6 +978,7 @@ mod tests {
             file_path: "/test".to_string(),
             total_bytes: None,
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -998,6 +1020,7 @@ mod tests {
             file_path: "/test/path".to_string(),
             total_bytes: Some(2048),
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1032,6 +1055,7 @@ mod tests {
             file_path: "/test/path".to_string(),
             total_bytes: Some(2048),
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1063,6 +1087,7 @@ mod tests {
             file_path: "/test".to_string(),
             total_bytes: None,
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1107,6 +1132,7 @@ mod tests {
             file_path: "/test".to_string(),
             total_bytes: None,
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1156,6 +1182,7 @@ mod tests {
             file_path: "/test".to_string(),
             total_bytes: None,
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };
@@ -1200,6 +1227,7 @@ mod tests {
             bytes: 0,
             total_bytes: Some(1024),
             error: None,
+            outcome: None,
             speed: None,
         };
 
@@ -1230,6 +1258,7 @@ mod tests {
             bytes: 0,
             total_bytes: None,
             error: None,
+            outcome: None,
             speed: None,
         };
 
@@ -1493,6 +1522,7 @@ mod tests {
             // Set total_bytes to a very small number so actual bytes will exceed it
             total_bytes: Some(1),
             error: None,
+            outcome: None,
             speed: None,
         };
 
@@ -1520,6 +1550,7 @@ mod tests {
             file_path: "/nowhere/title_v1.opus".into(),
             total_bytes,
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         }

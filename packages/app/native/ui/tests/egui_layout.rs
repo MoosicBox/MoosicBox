@@ -300,6 +300,7 @@ fn views() -> Vec<(&'static str, Container)> {
         bytes: 55_000,
         total_bytes: Some(131_426),
         error: None,
+        outcome: None,
         speed: Some(20_000),
     };
     let downloads_page = root(downloads::downloads(

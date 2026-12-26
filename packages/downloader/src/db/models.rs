@@ -131,6 +131,37 @@ impl ToValueType<DownloadTaskState> for &serde_json::Value {
     }
 }
 
+/// What a finished download did with its file.
+#[derive(Debug, Serialize, Deserialize, EnumString, AsRefStr, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum DownloadOutcome {
+    /// There was no file; it was downloaded.
+    Downloaded,
+    /// There was a file already; the one downloaded replaced it as a whole.
+    Replaced,
+    /// There was a file already, which was kept: nothing was downloaded.
+    Skipped,
+}
+
+impl MissingValue<DownloadOutcome> for &switchy_database::Row {}
+impl ToValueType<DownloadOutcome> for DatabaseValue {
+    fn to_value_type(self) -> Result<DownloadOutcome, ParseError> {
+        self.as_str()
+            .and_then(|outcome| DownloadOutcome::from_str(outcome).ok())
+            .ok_or_else(|| ParseError::ConvertType("DownloadOutcome".into()))
+    }
+}
+
+impl ToValueType<DownloadOutcome> for &serde_json::Value {
+    fn to_value_type(self) -> Result<DownloadOutcome, ParseError> {
+        self.as_str()
+            .and_then(|outcome| DownloadOutcome::from_str(outcome).ok())
+            .ok_or_else(|| ParseError::ConvertType("DownloadOutcome".into()))
+    }
+}
+
 impl MissingValue<DownloadApiSource> for &switchy_database::Row {}
 impl ToValueType<DownloadApiSource> for DatabaseValue {
     fn to_value_type(self) -> Result<DownloadApiSource, ParseError> {
@@ -498,6 +529,9 @@ pub struct DownloadTask {
     /// failed)
     #[serde(default)]
     pub error: Option<String>,
+    /// What the task did with its file (`None` unless it finished)
+    #[serde(default)]
+    pub outcome: Option<DownloadOutcome>,
     /// Timestamp when the task was created
     pub created: String,
     /// Timestamp when the task was last updated
@@ -513,6 +547,7 @@ impl ToValueType<DownloadTask> for &switchy_database::Row {
             file_path: self.to_value("file_path")?,
             total_bytes: self.to_value("total_bytes")?,
             error: self.to_value("error")?,
+            outcome: self.to_value("outcome")?,
             created: self.to_value("created")?,
             updated: self.to_value("updated")?,
         })
@@ -528,6 +563,7 @@ impl ToValueType<DownloadTask> for &serde_json::Value {
             file_path: self.to_value("file_path")?,
             total_bytes: self.to_value("total_bytes")?,
             error: self.to_value("error")?,
+            outcome: self.to_value("outcome")?,
             created: self.to_value("created")?,
             updated: self.to_value("updated")?,
         })
@@ -1007,6 +1043,7 @@ mod tests {
             file_path: "/test/path".to_string(),
             total_bytes: None,
             error: None,
+            outcome: None,
             created: String::new(),
             updated: String::new(),
         };

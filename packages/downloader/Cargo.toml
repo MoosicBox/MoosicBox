@@ -37,12 +37,13 @@ switchy_http     = { workspace = true, features = ["reqwest", "stream"] }
 # API Dependencies
 actix-web      = { workspace = true, optional = true }
 moosicbox_auth = { workspace = true, optional = true }
+moosicbox_profiles = { workspace = true, features = ["api"], optional = true }
 utoipa         = { workspace = true, optional = true }
 
-async-recursion     = { workspace = true }
 async-trait         = { workspace = true }
 atomic_float        = { workspace = true }
 base64              = { workspace = true }
+bytes               = { workspace = true }
 futures             = { workspace = true }
 hyper               = { version = "=1.6.0" }
 id3                 = { workspace = true }
@@ -91,6 +92,7 @@ fail-on-warnings = [
     "moosicbox_ogg_opus/fail-on-warnings",
     "moosicbox_os_interop/fail-on-warnings",
     "moosicbox_paging/fail-on-warnings",
+    "moosicbox_profiles?/fail-on-warnings",
     "moosicbox_remote_library/fail-on-warnings",
     "moosicbox_scan/fail-on-warnings",
     "moosicbox_video_api/fail-on-warnings",
@@ -104,6 +106,7 @@ fail-on-warnings = [
 api = [
     "dep:actix-web",
     "dep:moosicbox_auth",
+    "dep:moosicbox_profiles",
     "moosicbox_auth?/api",
     "moosicbox_config/api",
     "moosicbox_files/api",

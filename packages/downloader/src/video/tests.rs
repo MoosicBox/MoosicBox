@@ -7,6 +7,7 @@ use std::{
 
 use moosicbox_audio_decoder::pipeline::{SymphoniaDecoder, SymphoniaDemuxer};
 use moosicbox_audio_pipeline::{Chain, models::PortKind, nodes::CaptureSink};
+use moosicbox_audiotags::Tag;
 use moosicbox_date_utils::chrono::parse_date_time;
 use moosicbox_library::video::LibraryVideoApi;
 use moosicbox_media_api::test_utils::FakeVideoApi;
@@ -422,17 +423,12 @@ async fn a_youtube_opus_stream_is_saved_as_a_tagged_ogg_opus_linked_to_the_libra
 
     let folder = directory.path().join("Musical_Acoustics");
     let saved = folder.join("Sine_Sweep__20_Hz___20_kHz__dl_opus_001.opus");
-    let fetched = saved.with_extension("webm");
     assert_eq!(downloaded.path, saved.to_str().unwrap());
     assert_eq!(
         events,
-        vec![
-            format!("path {}", fetched.display()),
-            "size Some(121422)".to_string(),
-            "read".to_string(),
-            format!("path {}", saved.display()),
-        ]
+        vec!["size Some(121422)".to_string(), "read".to_string()]
     );
+    assert_eq!(downloaded.outcome, DownloadOutcome::Downloaded);
     // The WebM was fetched, remuxed, and removed; nothing partial is left.
     let mut files = std::fs::read_dir(&folder)
         .unwrap()
@@ -554,6 +550,7 @@ async fn a_downloaded_video_plays_its_file_and_isnt_fetched_again() {
     // Downloading it again is done with the file it has
     let (again, events) = fetch(path).await;
     assert_eq!(again.path, downloaded.path);
+    assert_eq!(again.outcome, DownloadOutcome::Skipped);
     assert_eq!(again.video.id, downloaded.video.id);
     assert!(!events.contains(&"read".to_string()), "{events:?}");
 }
@@ -603,7 +600,7 @@ async fn a_youtube_aac_stream_is_kept_as_a_tagged_m4a_linked_to_the_library() {
         vec![downloaded.path.clone()]
     );
 
-    // Downloading it again finds it fetched: it is tagged and linked again, not fetched.
+    // Downloading it again finds it there: it is linked again, not fetched.
     let api = FakeVideoApi::new(tube())
         .with_videos(vec![video(id, vec![])])
         .with_streams(
@@ -611,7 +608,9 @@ async fn a_youtube_aac_stream_is_kept_as_a_tagged_m4a_linked_to_the_library() {
             vec![local_stream(id, fixture("sine_sweep_140.m4a"), m4a_aac())],
         );
     let again = download(api, id, directory.path()).await;
-    assert_eq!(again.result.unwrap().path, downloaded.path);
+    let result = again.result.unwrap();
+    assert_eq!(result.path, downloaded.path);
+    assert_eq!(result.outcome, DownloadOutcome::Skipped);
     assert_eq!(
         again.events,
         vec![
@@ -639,14 +638,54 @@ async fn a_partial_download_is_resumed_where_it_stopped() {
             )
     };
     let path = video_download_path(directory.path(), &video(id, vec![]));
-    let fetched = path.with_extension("webm");
-    std::fs::create_dir_all(fetched.parent().unwrap()).unwrap();
+    // What an attempt that stopped partway leaves
     let source = std::fs::read(fixture("sine_sweep_251.webm")).unwrap();
-    std::fs::write(&fetched, &source[..50_000]).unwrap();
+    let modified = std::fs::metadata(fixture("sine_sweep_251.webm"))
+        .and_then(|metadata| metadata.modified())
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let partial = PartialDownload::acquire(&path).await.unwrap();
+    partial
+        .restart(
+            &format!("video {} {id} HIGHEST {}", tube(), webm_opus().label()),
+            Some(moosicbox_files::files::remote::ContentIdentity {
+                len: Some(source.len() as u64),
+                last_modified: Some(modified.as_nanos().to_string()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    std::fs::write(partial.bytes(), &source[..50_000]).unwrap();
+    let left = partial.bytes().to_path_buf();
+    drop(partial);
 
-    let Download { result, .. } = download(fake(), id, directory.path()).await;
+    let read = Arc::new(Mutex::new(0));
+    let on_progress: ProgressListener = Box::new({
+        let read = read.clone();
+        move |event| {
+            if let GenericProgressEvent::BytesRead { read: bytes, .. } = event {
+                *read.lock().unwrap() += bytes;
+            }
+            Box::pin(async {})
+        }
+    });
+    let result = download_video_id(
+        &MediaApis::from_apis([], [fake().boxed()]),
+        &library().await,
+        path.to_str().unwrap(),
+        &tube(),
+        &Id::from(id),
+        AudioQualityTier::Highest,
+        Arc::new(switchy_async::sync::Mutex::new(on_progress)),
+        Arc::new(AtomicF64::new(0.0)),
+        Some(Duration::from_secs(30)),
+    )
+    .await;
     assert_eq!(result.unwrap().path, path.to_str().unwrap());
-    assert!(!fetched.exists());
+    assert_eq!(*read.lock().unwrap(), source.len() - 50_000);
+    assert!(!left.exists());
     assert_eq!(decoded_frames(&path, "opus"), OPUS_FRAMES);
 }
 
@@ -711,9 +750,13 @@ async fn what_has_no_audio_only_stream_is_not_downloaded() {
     );
     let path = video_download_path(directory.path(), &video(id, vec![]));
     assert!(!path.exists());
-    assert!(!path.with_extension("opus.part").exists());
     // Nor the fetched bytes: downloading it again fetches them afresh.
-    assert!(!path.with_extension("webm").exists());
+    assert!(
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .next()
+            .is_none()
+    );
 
     // A source without videos.
     let db = library().await;
@@ -825,6 +868,7 @@ async fn videos_are_only_downloaded_from_a_source_with_videos() {
     };
 
     let error = crate::download(
+        "videos",
         request(DownloadApiSource::MoosicBox("http://elsewhere".into())),
         db.clone(),
         MediaApis::new(),
@@ -837,6 +881,7 @@ async fn videos_are_only_downloaded_from_a_source_with_videos() {
     );
 
     let error = crate::download(
+        "videos",
         request(DownloadApiSource::Api(tube())),
         db,
         MediaApis::new(),

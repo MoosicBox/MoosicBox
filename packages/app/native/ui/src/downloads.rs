@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use hyperchad::template::{Containers, container};
 use moosicbox_downloader::{
-    DownloadApiSource,
+    DownloadApiSource, DownloadOutcome,
     api::models::{ApiDownloadItem, ApiDownloadTask, ApiDownloadTaskState},
 };
 use moosicbox_media_models::{ArtworkRef, MediaRef, Playable as _};
@@ -490,8 +490,10 @@ impl std::fmt::Display for DownloadTab {
 fn task_button(task: &ApiDownloadTask) -> Containers {
     let (label, route) = match task.state {
         ApiDownloadTaskState::Error | ApiDownloadTaskState::Cancelled => ("Retry", "retry"),
-        ApiDownloadTaskState::Pending | ApiDownloadTaskState::Started => ("Cancel", "cancel"),
-        ApiDownloadTaskState::Paused | ApiDownloadTaskState::Finished => return container! {},
+        ApiDownloadTaskState::Pending
+        | ApiDownloadTaskState::Started
+        | ApiDownloadTaskState::Paused => ("Cancel", "cancel"),
+        ApiDownloadTaskState::Finished => return container! {},
     };
 
     container! {
@@ -550,7 +552,11 @@ fn task_status(task: &ApiDownloadTask) -> Containers {
         }
         ApiDownloadTaskState::Finished => container! {
             div color=#aaa {
-                "Downloaded"
+                (match task.outcome {
+                    Some(DownloadOutcome::Replaced) => "Downloaded again",
+                    Some(DownloadOutcome::Skipped) => "Already downloaded",
+                    Some(DownloadOutcome::Downloaded) | None => "Downloaded",
+                })
                 @if task.bytes > 0 {
                     (format!(" \u{b7} {}", format_size(task.bytes)))
                 }
@@ -892,6 +898,7 @@ mod tests {
             bytes: 1024 * 1024,
             total_bytes: Some(2 * 1024 * 1024),
             error: None,
+            outcome: None,
             speed: None,
         }
     }
@@ -1213,6 +1220,38 @@ mod tests {
         );
         let unknown = render(&download_progress(4, 512, None, None));
         assert!(unknown.contains(">512 B<"), "{unknown}");
+    }
+
+    #[test_log::test]
+    fn a_task_says_what_became_of_its_file_and_can_be_cancelled_until_it_ends() {
+        for (outcome, label) in [
+            (None, "Downloaded"),
+            (Some(DownloadOutcome::Downloaded), "Downloaded"),
+            (Some(DownloadOutcome::Replaced), "Downloaded again"),
+            (Some(DownloadOutcome::Skipped), "Already downloaded"),
+        ] {
+            let task = ApiDownloadTask {
+                state: ApiDownloadTaskState::Finished,
+                outcome,
+                bytes: 0,
+                ..video_task(None)
+            };
+            let status = render(&task_status(&task));
+            assert!(status.contains(&format!(">{label}<")), "{status}");
+            assert_eq!(render(&task_button(&task)), "");
+        }
+        for state in [
+            ApiDownloadTaskState::Pending,
+            ApiDownloadTaskState::Started,
+            ApiDownloadTaskState::Paused,
+        ] {
+            let task = ApiDownloadTask {
+                state,
+                ..video_task(None)
+            };
+            let button = render(&task_button(&task));
+            assert!(button.contains("/downloads/cancel?taskId="), "{button}");
+        }
     }
 
     #[test_log::test]

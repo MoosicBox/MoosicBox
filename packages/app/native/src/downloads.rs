@@ -20,7 +20,9 @@ use moosicbox_app_native_ui::downloads::{
     DOWNLOADS_PAGE_SIZE, DownloadTab, VideoDownloadState, VideoDownloads, download_progress,
     downloaded_video_key, downloads_content, percent, video_download_controls,
 };
-use moosicbox_downloader::api::models::{ApiDownloadTask, ApiProgressEvent};
+use moosicbox_downloader::api::models::{
+    ApiDownloadTask, ApiProfileProgressEvent, ApiProgressEvent,
+};
 use moosicbox_media_models::MediaRef;
 use moosicbox_music_models::ApiSource;
 use moosicbox_paging::Page;
@@ -218,6 +220,7 @@ impl DownloadTracker {
                     total_bytes: None,
                     speed: None,
                     error: error.clone(),
+                    outcome: None,
                 };
                 let total_bytes = self.videos.get(&key).and_then(|x| x.total_bytes);
                 let Some(state) = VideoDownloadState::of_task(&task) else {
@@ -460,14 +463,19 @@ async fn redraw_controls(keys: impl IntoIterator<Item = MediaRef>) {
     }
 }
 
-/// The download event `message` carries, if it carries one.
+/// The download event `message` carries, if it carries one of this app's
+/// profile: other profiles' downloads have ids of their own.
 fn download_event(message: OutboundPayload) -> Option<ApiProgressEvent> {
     let OutboundPayload::DownloadEvent(event) = message else {
         return None;
     };
-    serde_json::from_value(event.payload)
+    let event = serde_json::from_value::<ApiProfileProgressEvent>(event.payload)
         .inspect_err(|e| log::warn!("downloads: unreadable download event: {e:?}"))
-        .ok()
+        .ok()?;
+    event
+        .profile
+        .is_none_or(|profile| profile == moosicbox_app_native_ui::server::profile())
+        .then_some(event.event)
 }
 
 /// Videos whose download controls an event changed, until they're redrawn
@@ -640,6 +648,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn events_of_other_profiles_downloads_are_not_this_ones() {
+        let event = |profile: Option<String>| {
+            let event = ApiProfileProgressEvent {
+                profile,
+                event: ApiProgressEvent::Size {
+                    task_id: 1,
+                    bytes: Some(2),
+                },
+            };
+            download_event(OutboundPayload::DownloadEvent(
+                moosicbox_ws::models::DownloadEventPayload {
+                    payload: serde_json::to_value(event).unwrap(),
+                },
+            ))
+        };
+        let own = moosicbox_app_native_ui::server::profile();
+        assert!(matches!(
+            event(Some(own.clone())),
+            Some(ApiProgressEvent::Size {
+                task_id: 1,
+                bytes: Some(2)
+            })
+        ));
+        assert!(event(Some(format!("not {own}"))).is_none());
+        // A server that doesn't say has the one queue
+        assert!(event(None).is_some());
+    }
+
     fn task(task_id: u64, id: &str, state: ApiDownloadTaskState) -> ApiDownloadTask {
         ApiDownloadTask {
             id: task_id,
@@ -651,6 +688,7 @@ mod tests {
             total_bytes: None,
             speed: None,
             error: None,
+            outcome: None,
         }
     }
 

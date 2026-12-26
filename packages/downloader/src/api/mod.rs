@@ -5,21 +5,25 @@
 
 #![allow(clippy::needless_for_each)]
 
-use std::{path::PathBuf, str::FromStr as _};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr as _,
+};
 
 use crate::{
-    CreateDownloadTasksError, DOWNLOAD_QUEUE, DownloadApiSource, DownloadError, DownloadRequest,
+    CreateDownloadTasksError, DownloadApiSource, DownloadError, DownloadRequest,
     GetCreateDownloadTasksError, GetDownloadPathError,
     api::models::{
         ApiDownloadLocation, ApiDownloadTask, ApiDownloadTaskState, ApiDownloaderSettings,
     },
     db::{
         clear_download_history, create_download_location, delete_download_location,
-        delete_download_task, get_download_locations, get_download_tasks, get_downloader_settings,
-        models::DownloadTaskState, set_downloader_settings,
+        delete_download_task, get_download_locations, get_download_task, get_download_tasks,
+        get_downloader_settings, models::DownloadTaskState, set_downloader_settings,
     },
-    download, get_default_download_queue, get_download_path,
-    queue::{ProcessDownloadQueueError, ProgressListenerRef},
+    download, download_queue, existing_download_queue, get_download_path,
+    partial::PartialDownload,
+    queue::ProcessDownloadQueueError,
 };
 use actix_web::{
     Result, Scope,
@@ -37,6 +41,7 @@ use moosicbox_music_models::{
 };
 use moosicbox_os_interop::path::to_native_path;
 use moosicbox_paging::Page;
+use moosicbox_profiles::api::ProfileName;
 use serde::Deserialize;
 use serde_json::Value;
 use switchy_database::profiles::LibraryDatabase;
@@ -89,12 +94,6 @@ pub fn bind_services<
     ))
 )]
 pub struct Api;
-
-/// Adds a progress listener to the global download queue.
-pub async fn add_progress_listener_to_download_queue(listener: ProgressListenerRef) {
-    let mut queue = DOWNLOAD_QUEUE.write().await;
-    *queue = queue.clone().add_progress_listener(listener);
-}
 
 impl From<GetDownloadPathError> for actix_web::Error {
     fn from(err: GetDownloadPathError) -> Self {
@@ -217,6 +216,7 @@ impl From<DownloadError> for actix_web::Error {
 /// * If creating and enqueueing download tasks fails
 pub async fn download_endpoint(
     query: web::Query<DownloadQuery>,
+    profile: ProfileName,
     db: LibraryDatabase,
     media_apis: MediaApis,
 ) -> Result<Json<Value>> {
@@ -315,7 +315,7 @@ pub async fn download_endpoint(
         source,
     };
 
-    let tasks = download(request, db, media_apis)
+    let tasks = download(profile.as_ref(), request, db, media_apis)
         .await?
         .into_iter()
         .map(ApiDownloadTask::from)
@@ -352,7 +352,8 @@ pub struct RetryDownloadQuery {
     )
 )]
 #[route("/retry-download", method = "POST")]
-/// Re-queues an existing download task by its task ID.
+/// Re-queues an existing download task by its task ID, whatever state it's in: one that's
+/// waiting to be tried again is tried at once, and one that's running goes on.
 ///
 /// # Errors
 ///
@@ -360,23 +361,20 @@ pub struct RetryDownloadQuery {
 /// * If no task exists for the provided task ID
 pub async fn retry_download_endpoint(
     query: web::Query<RetryDownloadQuery>,
+    profile: ProfileName,
     db: LibraryDatabase,
     media_apis: MediaApis,
 ) -> Result<Json<Value>> {
-    let tasks = get_download_tasks(&db)
+    let task = get_download_task(&db, query.task_id)
         .await
-        .map_err(ErrorInternalServerError)?;
-    let task = tasks
-        .into_iter()
-        .find(|x| x.id == query.task_id)
+        .map_err(ErrorInternalServerError)?
         .ok_or_else(|| ErrorNotFound(format!("Task not found with ID {}", query.task_id)))?;
 
-    // The default queue, whose listeners tell clients how it goes
-    let queue = get_default_download_queue(db, media_apis).await;
-    let mut download_queue = queue.write().await;
-    download_queue.add_tasks_to_queue(vec![task]).await;
-    download_queue.process();
-    drop(download_queue);
+    let mut queue = download_queue(profile.as_ref(), &db, &media_apis)
+        .await
+        .map_err(ErrorInternalServerError)?;
+    queue.add_tasks_to_queue(vec![task]).await;
+    queue.process();
 
     Ok(Json(serde_json::json!({"success": true})))
 }
@@ -394,33 +392,39 @@ pub struct CancelDownloadQuery {
         tags = ["Downloader"],
         post,
         path = "/cancel-download",
-        description = "Cancel a waiting or running download task",
+        description = "Cancel a download task, whatever state it is in. A finished one stays finished",
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("taskId" = u64, Query, description = "The task ID to cancel"),
         ),
         responses(
-            (status = 200, description = "The task is cancelled", body = Value),
-            (status = 404, description = "No queue has the task"),
+            (status = 200, description = "The task is cancelled, or was over already", body = Value),
+            (status = 404, description = "The profile has no such task"),
         )
     )
 )]
 #[route("/cancel-download", method = "POST")]
-/// Cancels a waiting or running download task. A running task stops and its
-/// partial file is removed; either way the task ends up cancelled.
+/// Cancels a download task of the profile. A running task stops first; what a task fetched
+/// is removed, and it ends up cancelled. One that's finished stays so.
 ///
 /// # Errors
 ///
-/// * If no download queue has the task, because it already ended or doesn't
-///   exist
+/// * If the profile has no such task
+/// * If reading the task from the database fails
 pub async fn cancel_download_endpoint(
     query: web::Query<CancelDownloadQuery>,
+    profile: ProfileName,
+    db: LibraryDatabase,
+    media_apis: MediaApis,
 ) -> Result<Json<Value>> {
-    if crate::queue::cancel_task(query.task_id) {
+    let queue = download_queue(profile.as_ref(), &db, &media_apis)
+        .await
+        .map_err(ErrorInternalServerError)?;
+    if queue.cancel(query.task_id).await? {
         Ok(Json(serde_json::json!({"success": true})))
     } else {
         Err(ErrorNotFound(format!(
-            "Download task isn't waiting or running: {}",
+            "Download task not found: {}",
             query.task_id
         )))
     }
@@ -454,7 +458,8 @@ pub struct DeleteDownloadTaskQuery {
     )
 )]
 #[route("/delete-download", method = "POST")]
-/// Deletes a queued or historical download task by task ID.
+/// Deletes a queued or historical download task by task ID, cancelling it first if it's
+/// waiting or running. A downloaded file stays.
 ///
 /// # Errors
 ///
@@ -462,15 +467,19 @@ pub struct DeleteDownloadTaskQuery {
 /// * If no task exists for the provided task ID
 pub async fn delete_download_endpoint(
     query: web::Query<DeleteDownloadTaskQuery>,
+    profile: ProfileName,
     db: LibraryDatabase,
 ) -> Result<Json<ApiDownloadTask>> {
-    Ok(Json(
-        delete_download_task(&db, query.task_id)
-            .await
-            .map_err(ErrorInternalServerError)?
-            .ok_or_else(|| ErrorNotFound(format!("Download task not found: {}", query.task_id)))?
-            .into(),
-    ))
+    if let Some(queue) = existing_download_queue(profile.as_ref()).await {
+        queue.cancel(query.task_id).await?;
+    }
+    let task = delete_download_task(&db, query.task_id)
+        .await
+        .map_err(ErrorInternalServerError)?
+        .ok_or_else(|| ErrorNotFound(format!("Download task not found: {}", query.task_id)))?;
+    PartialDownload::discard_stopped(Path::new(&task.file_path)).await;
+
+    Ok(Json(task.into()))
 }
 
 /// Query parameters for the clear download history endpoint.
@@ -526,6 +535,10 @@ pub async fn clear_download_history_endpoint(
     let deleted = clear_download_history(&db)
         .await
         .map_err(ErrorInternalServerError)?;
+    // What the failed ones fetched was kept for trying them again
+    for task in &deleted {
+        PartialDownload::discard_stopped(Path::new(&task.file_path)).await;
+    }
 
     Ok(Json(serde_json::json!({ "deleted": deleted.len() })))
 }
@@ -574,9 +587,9 @@ pub struct GetDownloadTasks {
 ///
 /// * If parsing `state` values into valid task states fails
 /// * If reading tasks from the database fails
-/// * If reading file metadata for the active task fails
 pub async fn download_tasks_endpoint(
     query: web::Query<GetDownloadTasks>,
+    profile: ProfileName,
     db: LibraryDatabase,
 ) -> Result<Json<Page<ApiDownloadTask>>> {
     let offset = query.offset.unwrap_or(0);
@@ -623,18 +636,17 @@ pub async fn download_tasks_endpoint(
         .map(Into::into)
         .collect::<Vec<ApiDownloadTask>>();
 
+    let queue = existing_download_queue(profile.as_ref()).await;
     for task in &mut tasks {
         match task.state {
             ApiDownloadTaskState::Started => {
-                let queue = DOWNLOAD_QUEUE.read().await;
+                let progress = queue
+                    .as_ref()
+                    .and_then(|queue| queue.progress(task.id))
+                    .unwrap_or_default();
                 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-                task.speed.replace(queue.speed().unwrap_or(0.0) as u64);
-                if let Some(current_task) = queue.current_task().await {
-                    let bytes = downloaded_len(&current_task.file_path)
-                        .await
-                        .map_err(ErrorInternalServerError)?;
-                    *task = task.clone().measured(bytes);
-                }
+                task.speed.replace(progress.speed as u64);
+                *task = task.clone().measured(progress.bytes);
             }
             // Its size is the file it saved, while that's there
             ApiDownloadTaskState::Finished => {
@@ -659,9 +671,7 @@ pub async fn download_tasks_endpoint(
     }))
 }
 
-/// How many bytes of the file at `path` are downloaded: none while it
-/// doesn't exist yet (a video's audio is fetched to a file of its own before
-/// it's saved as the task's file).
+/// How many bytes the file at `path` has: none when it doesn't exist.
 ///
 /// # Errors
 ///
@@ -976,6 +986,7 @@ mod tests {
             .run(&**database)
             .await
             .unwrap();
+        moosicbox_profiles::PROFILES.add(name.to_string());
         PROFILES.add_fetch(name, database)
     }
 
@@ -1063,6 +1074,83 @@ mod tests {
         );
 
         PROFILES.remove(PROFILE);
+    }
+
+    /// Tasks left by a server that stopped are no queue's; whatever their state, they can be
+    /// cancelled, tried again, cleared, and deleted.
+    #[actix_web::test]
+    async fn tasks_of_every_state_are_cancelled_retried_cleared_and_deleted() {
+        const PROFILE: &str = "tasks_of_every_state";
+        let db = profile(PROFILE).await;
+        // Without its source every one fails, which is an end too
+        moosicbox_media_api::profiles::PROFILES.upsert(PROFILE.to_string(), MediaApis::new());
+        let states = [
+            DownloadTaskState::Pending,
+            DownloadTaskState::Paused,
+            DownloadTaskState::Cancelled,
+            DownloadTaskState::Started,
+            DownloadTaskState::Finished,
+            DownloadTaskState::Error,
+        ];
+        let app =
+            test::init_service(App::new().service(bind_services(web::scope("/downloader")))).await;
+        let post = |path: &str, id: u64| {
+            test::TestRequest::post()
+                .uri(&format!("/downloader/{path}?taskId={id}"))
+                .insert_header(("moosicbox-profile", PROFILE))
+                .to_request()
+        };
+        let state_of = async |id: u64| {
+            let task = get_download_task(&db, id).await.unwrap();
+            task.map(|task| task.state)
+        };
+
+        for (artist_id, state) in (1..).zip(states) {
+            task(&db, artist_id, state).await;
+        }
+        for (id, state) in (1..).zip(states) {
+            let response = test::call_service(&app, post("cancel-download", id)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{state:?}");
+            let expected = match state {
+                DownloadTaskState::Finished => DownloadTaskState::Finished,
+                _ => DownloadTaskState::Cancelled,
+            };
+            assert_eq!(state_of(id).await, Some(expected), "{state:?}");
+        }
+        let response = test::call_service(&app, post("cancel-download", 99)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let clear = test::TestRequest::delete()
+            .uri("/downloader/download-history?confirm=true")
+            .insert_header(("moosicbox-profile", PROFILE))
+            .to_request();
+        let body: Value = test::read_body_json(test::call_service(&app, clear).await).await;
+        assert_eq!(body, serde_json::json!({ "deleted": states.len() }));
+
+        for (artist_id, state) in (11..).zip(states) {
+            task(&db, artist_id, state).await;
+            let id = get_download_tasks(&db).await.unwrap()[0].id;
+            let response = test::call_service(&app, post("retry-download", id)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{state:?}");
+            let mut ended = None;
+            for _ in 0..500 {
+                ended = state_of(id).await;
+                let queue = existing_download_queue(PROFILE).await.unwrap();
+                if ended == Some(DownloadTaskState::Error) && queue.current_task().await.is_none() {
+                    break;
+                }
+                switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(ended, Some(DownloadTaskState::Error), "{state:?}");
+
+            let response = test::call_service(&app, post("delete-download", id)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{state:?}");
+            assert_eq!(state_of(id).await, None, "{state:?}");
+        }
+
+        crate::stop_downloads(PROFILE).await;
+        PROFILES.remove(PROFILE);
+        moosicbox_media_api::profiles::PROFILES.remove(PROFILE);
     }
 
     #[actix_web::test]
@@ -1259,7 +1347,7 @@ mod tests {
     }
 
     #[actix_web::test]
-    async fn a_file_not_made_yet_has_nothing_downloaded() {
+    async fn a_file_that_isnt_there_has_no_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("video.opus");
         let path = path.to_str().unwrap();

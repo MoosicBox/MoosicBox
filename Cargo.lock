@@ -12109,10 +12109,10 @@ name = "moosicbox_downloader"
 version = "0.6.0"
 dependencies = [
  "actix-web",
- "async-recursion",
  "async-trait",
  "atomic_float",
  "base64 0.23.1",
+ "bytes",
  "futures",
  "hyper 1.6.0",
  "id3",
@@ -12134,6 +12134,7 @@ dependencies = [
  "moosicbox_ogg_opus",
  "moosicbox_os_interop",
  "moosicbox_paging",
+ "moosicbox_profiles",
  "moosicbox_remote_library",
  "moosicbox_scan",
  "moosicbox_schema",
@@ -12221,6 +12222,7 @@ dependencies = [
  "switchy_http",
  "switchy_time",
  "symphonia",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
  "tokio",

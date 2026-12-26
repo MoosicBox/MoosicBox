@@ -158,6 +158,20 @@ async fn add_profile(
     Ok(())
 }
 
+/// Goes on with the downloads `profile` had left when the server stopped.
+#[cfg(feature = "downloader")]
+async fn resume_downloads(profile: &str) {
+    let Some(db) = switchy_database::profiles::PROFILES.get(profile) else {
+        return;
+    };
+    let Some(media_apis) = moosicbox_media_api::profiles::PROFILES.get(profile) else {
+        return;
+    };
+    if let Err(e) = moosicbox_downloader::resume_downloads(profile, &db, &media_apis).await {
+        log::error!("Failed to go on with profile {profile}'s downloads: {e:?}");
+    }
+}
+
 /// Removes a profile and cleans up its resources.
 ///
 /// This function removes the profile from all registries (database profiles, music API profiles,
@@ -177,6 +191,8 @@ async fn remove_profile(
 
     #[cfg(feature = "scan")]
     moosicbox_scan::watch::stop(profile);
+    #[cfg(feature = "downloader")]
+    moosicbox_downloader::stop_downloads(profile).await;
     // Stops its periodic account sync and forgets its sign-in
     #[cfg(feature = "youtube")]
     youtube.remove(profile).await;
@@ -251,6 +267,11 @@ pub async fn init(
 
             #[cfg(feature = "youtube")]
             crate::youtube::apply_provisioning(&youtube);
+
+            #[cfg(feature = "downloader")]
+            for profile in &added {
+                resume_downloads(profile).await;
+            }
 
             Ok(())
         })

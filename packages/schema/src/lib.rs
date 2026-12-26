@@ -2153,6 +2153,24 @@ mod sqlite_tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn test_download_task_outcomes_are_added_and_dropped() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        assert!(db.column_exists("download_tasks", "outcome").await.unwrap());
+
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-26-120000_add_download_task_outcomes")
+            .expect("download task outcomes migration is registered");
+        migration.down(&*db).await.unwrap();
+        assert!(!db.column_exists("download_tasks", "outcome").await.unwrap());
+        migration.up(&*db).await.unwrap();
+        assert!(db.column_exists("download_tasks", "outcome").await.unwrap());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_legacy_track_rows_migrate_to_tagged_media_items() {
         items::register_sources();
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();

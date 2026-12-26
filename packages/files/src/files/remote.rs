@@ -115,6 +115,53 @@ pub struct UnexpectedStatus {
     pub status: u16,
 }
 
+/// A resource whose content isn't what it was, by its length or validators (see
+/// [`RemoteLocation::expecting`]).
+#[derive(Debug, thiserror::Error)]
+#[error("{url} has other content than before")]
+pub struct ContentChanged {
+    /// The URL asked, without its query.
+    pub url: String,
+}
+
+/// What tells one version of a resource's content from another: its length, and the
+/// validators its answers carry (`ETag`, `Last-Modified`), each when known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContentIdentity {
+    /// The content's length in bytes.
+    pub len: Option<u64>,
+    /// Its `ETag`.
+    pub etag: Option<String>,
+    /// When it was last modified, as the source says it.
+    pub last_modified: Option<String>,
+}
+
+impl ContentIdentity {
+    /// Whether nothing is known of the content.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len.is_none() && self.etag.is_none() && self.last_modified.is_none()
+    }
+
+    /// Whether `other` is known to be other content: something both know of differs.
+    #[must_use]
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        fn differ<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
+            matches!((a, b), (Some(a), Some(b)) if a != b)
+        }
+        differ(self.len.as_ref(), other.len.as_ref())
+            || differ(self.etag.as_ref(), other.etag.as_ref())
+            || differ(self.last_modified.as_ref(), other.last_modified.as_ref())
+    }
+
+    /// Fills in what isn't known of the content from `other`.
+    fn learn(&mut self, other: Self) {
+        self.len = self.len.or(other.len);
+        self.etag = self.etag.take().or(other.etag);
+        self.last_modified = self.last_modified.take().or(other.last_modified);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Current {
     url: String,
@@ -123,8 +170,8 @@ struct Current {
     format: StreamFormat,
     /// The source the URL was resolved as.
     source: MediaStreamSource,
-    /// The resource's length, once an answer said.
-    len: Option<u64>,
+    /// The resource's length and validators, once an answer said.
+    identity: ContentIdentity,
 }
 
 /// A remote source's URL and request headers, renewed when they expire or are refused.
@@ -133,6 +180,8 @@ pub struct RemoteLocation {
     current: Arc<Mutex<Current>>,
     refresh: Option<SourceRefresher>,
     chunk_size: u64,
+    /// Whether every answer must be the same content ([`Self::expecting`]).
+    unchanging: bool,
 }
 
 /// `url` without its query (which may carry credentials), for messages.
@@ -162,10 +211,11 @@ impl RemoteLocation {
                 expires_at: *expires_at,
                 format: *format,
                 source: source.clone(),
-                len: None,
+                identity: ContentIdentity::default(),
             })),
             refresh,
             chunk_size: DEFAULT_CHUNK_SIZE,
+            unchanging: false,
         })
     }
 
@@ -177,6 +227,44 @@ impl RemoteLocation {
         self
     }
 
+    /// This location, whose every answer must be the content `identity` describes (and,
+    /// for what it doesn't say, the content the first answer has).
+    ///
+    /// An answer that is other content fails with [`ContentChanged`], so bytes kept from
+    /// an earlier read (or an earlier range) are never continued with another content's.
+    #[must_use]
+    pub fn expecting(mut self, identity: ContentIdentity) -> Self {
+        self.current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .identity = identity;
+        self.unchanging = true;
+        self
+    }
+
+    /// What the answers so far said of the resource's content.
+    #[must_use]
+    pub fn identity(&self) -> ContentIdentity {
+        self.current().identity
+    }
+
+    /// Takes note of what an answer says of the content.
+    ///
+    /// # Errors
+    ///
+    /// * [`ContentChanged`] if the content must not change and isn't what it was
+    fn identify(&self, answered: ContentIdentity) -> Result<(), std::io::Error> {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.unchanging && current.identity.conflicts_with(&answered) {
+            return Err(std::io::Error::other(ContentChanged {
+                url: redacted(&current.url),
+            }));
+        }
+        current.identity.learn(answered);
+        drop(current);
+        Ok(())
+    }
+
     /// The most bytes one request asks for.
     #[must_use]
     pub const fn chunk_size(&self) -> u64 {
@@ -186,13 +274,14 @@ impl RemoteLocation {
     /// The resource's length, when an answer said.
     #[must_use]
     pub fn known_len(&self) -> Option<u64> {
-        self.current().len
+        self.current().identity.len
     }
 
     fn learn_len(&self, len: u64) {
         self.current
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .identity
             .len = Some(len);
     }
 
@@ -262,7 +351,7 @@ impl RemoteLocation {
             headers: headers.clone().unwrap_or_default(),
             expires_at,
             format,
-            len: current.len,
+            identity: current.identity.clone(),
             source: renewed,
         };
         drop(current);
@@ -494,7 +583,13 @@ impl Chunked {
         match status {
             206 => {
                 let content_range = header(&mut response, "content-range");
-                if let Some(total) = content_range.as_deref().and_then(content_range_total) {
+                let total = content_range.as_deref().and_then(content_range_total);
+                self.location.identify(ContentIdentity {
+                    len: total,
+                    etag: header(&mut response, "etag"),
+                    last_modified: header(&mut response, "last-modified"),
+                })?;
+                if let Some(total) = total {
                     self.location.learn_len(total);
                 } else if let Some(end) = content_range.as_deref().and_then(content_range_end)
                     && end < chunk_end
@@ -510,10 +605,14 @@ impl Chunked {
             // The range was ignored: the whole resource, which is what was asked for
             // when reading from the start.
             200 if self.offset == 0 => {
-                if let Some(len) =
-                    header(&mut response, switchy_http::Header::ContentLength.as_ref())
-                        .and_then(|value| value.trim().parse().ok())
-                {
+                let len = header(&mut response, switchy_http::Header::ContentLength.as_ref())
+                    .and_then(|value| value.trim().parse().ok());
+                self.location.identify(ContentIdentity {
+                    len,
+                    etag: header(&mut response, "etag"),
+                    last_modified: header(&mut response, "last-modified"),
+                })?;
+                if let Some(len) = len {
                     self.location.learn_len(len);
                 }
                 Ok(Some(Ranged {
@@ -732,6 +831,33 @@ mod tests {
         for status in [200, 206, 404, 416, 500, 503] {
             assert!(!is_refused(status), "{status}");
         }
+    }
+
+    #[test_log::test]
+    fn content_is_other_content_when_something_known_of_both_differs() {
+        let identity = |len: Option<u64>, etag: Option<&str>| ContentIdentity {
+            len,
+            etag: etag.map(str::to_string),
+            last_modified: None,
+        };
+        let known = identity(Some(10), Some("a"));
+        assert!(!known.conflicts_with(&known));
+        assert!(!known.conflicts_with(&identity(None, Some("a"))));
+        assert!(!known.conflicts_with(&identity(None, None)));
+        assert!(known.conflicts_with(&identity(Some(11), Some("a"))));
+        assert!(known.conflicts_with(&identity(Some(10), Some("b"))));
+
+        // Only a location expecting its content minds
+        let location = || RemoteLocation::new(&remote("https://a?key", webm(), None), None);
+        let expecting = location().unwrap().expecting(known);
+        expecting.identify(identity(Some(10), None)).unwrap();
+        let error = expecting.identify(identity(None, Some("b"))).unwrap_err();
+        let changed = error.get_ref().unwrap().downcast_ref::<ContentChanged>();
+        assert_eq!(changed.unwrap().url, "https://a");
+        let any = location().unwrap();
+        any.identify(identity(None, Some("a"))).unwrap();
+        any.identify(identity(None, Some("b"))).unwrap();
+        assert_eq!(any.identity(), identity(None, Some("a")));
     }
 
     #[test_log::test]
