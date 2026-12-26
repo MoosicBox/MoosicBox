@@ -144,6 +144,8 @@ pub struct Inbox<C> {
 struct InboxState<C> {
     commands: VecDeque<C>,
     kicked: bool,
+    /// The runner is gone: nothing would handle another command.
+    closed: bool,
     wakers: Vec<Waker>,
 }
 
@@ -153,6 +155,7 @@ impl<C> Default for Inbox<C> {
             state: Mutex::new(InboxState {
                 commands: VecDeque::new(),
                 kicked: false,
+                closed: false,
                 wakers: vec![],
             }),
             ready: Condvar::new(),
@@ -162,13 +165,29 @@ impl<C> Default for Inbox<C> {
 
 impl<C> Inbox<C> {
     /// Queues a command and wakes the runner.
-    pub fn send(&self, command: C) {
+    ///
+    /// # Errors
+    ///
+    /// * If the runner is gone: hands the command back
+    pub fn send(&self, command: C) -> Result<(), C> {
         let mut state = lock(&self.state);
+        if state.closed {
+            return Err(command);
+        }
         state.commands.push_back(command);
         let mut wakers = std::mem::take(&mut state.wakers);
         drop(state);
         self.ready.notify_all();
         wake_all(&mut wakers);
+        Ok(())
+    }
+
+    /// Takes the commands left and accepts no more, in one step: every command is either
+    /// among them or handed back to its sender.
+    pub fn close(&self) -> Vec<C> {
+        let mut state = lock(&self.state);
+        state.closed = true;
+        state.commands.drain(..).collect()
     }
 
     /// Wakes the runner without a command, so it re-checks shared flags.
@@ -208,5 +227,19 @@ impl<C> Inbox<C> {
         }
         register(&mut state.wakers, cx.waker());
         Poll::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_inbox_hands_commands_back() {
+        let inbox = Inbox::default();
+        assert_eq!(inbox.send(1), Ok(()));
+        assert_eq!(inbox.close(), [1]);
+        assert_eq!(inbox.send(2), Err(2), "nobody would ever answer it");
+        assert_eq!(inbox.drain(), [0; 0]);
     }
 }

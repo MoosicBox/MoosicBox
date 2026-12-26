@@ -1018,12 +1018,15 @@ impl UpstreamSeek for SeekLink {
         let epoch = Epoch(self.epochs.fetch_add(1, Ordering::AcqRel) + 1);
         queue.flush_before(epoch);
         let reply = SeekReply::default();
-        shared.inboxes[*upstream].send(Command::Seek {
-            to: SeekTarget::Byte(offset),
-            epoch,
-            internal: true,
-            reply: Arc::clone(&reply),
-        });
+        shared.send(
+            *upstream,
+            Command::Seek {
+                to: SeekTarget::Byte(offset),
+                epoch,
+                internal: true,
+                reply: Arc::clone(&reply),
+            },
+        );
         reply.wait()?;
         Ok(epoch)
     }
@@ -1325,17 +1328,24 @@ impl Shared {
         reply.set(result);
     }
 
-    fn reject_commands(inbox: &Inbox<Command>, error: &PipelineError) {
-        for command in inbox.drain() {
-            match command {
-                Command::Seek { reply, .. } => {
-                    reply.set(Err(error.clone()));
-                }
-                Command::Edit { reply, .. } => {
-                    reply.set(Err(error.clone()));
-                }
-                Command::Continue => {}
+    /// Hands `command` to the runner of segment `index`, or answers it if that has exited.
+    fn send(&self, index: usize, command: Command) {
+        if let Err(command) = self.inboxes[index].send(command) {
+            Self::reject(command);
+        }
+    }
+
+    /// Answers a command that no runner will handle.
+    fn reject(command: Command) {
+        let error = PipelineError::new(ErrorKind::Closed, "the pipeline's source has exited");
+        match command {
+            Command::Seek { reply, .. } => {
+                reply.set(Err(error));
             }
+            Command::Edit { reply, .. } => {
+                reply.set(Err(error));
+            }
+            Command::Continue => {}
         }
     }
 
@@ -1419,10 +1429,9 @@ fn exit(segment: &Segment, index: usize, shared: &Shared) {
             shared.inboxes[upstream].kick();
         }
     }
-    Shared::reject_commands(
-        &shared.inboxes[index],
-        &PipelineError::new(ErrorKind::Closed, "the pipeline's source has exited"),
-    );
+    for command in shared.inboxes[index].close() {
+        Shared::reject(command);
+    }
     shared.segment_exited();
 }
 
@@ -1597,12 +1606,15 @@ impl PipelineHandle {
         {
             queue.flush_before(epoch);
         }
-        shared.inboxes[shared.seek_segment].send(Command::Seek {
-            to,
-            epoch,
-            internal: false,
-            reply: Arc::clone(&reply),
-        });
+        shared.send(
+            shared.seek_segment,
+            Command::Seek {
+                to,
+                epoch,
+                internal: false,
+                reply: Arc::clone(&reply),
+            },
+        );
         reply
     }
 
@@ -1635,7 +1647,7 @@ impl PipelineHandle {
             return;
         }
         shared.continuing.store(true, Ordering::Release);
-        shared.inboxes[shared.seek_segment].send(Command::Continue);
+        shared.send(shared.seek_segment, Command::Continue);
     }
 
     fn begin_edit(&self, op: EditOp, options: EditOptions) -> EditReply {
@@ -1654,11 +1666,14 @@ impl PipelineHandle {
             return reply;
         }
         let index = entry.segment.0 as usize;
-        shared.inboxes[index].send(Command::Edit {
-            op,
-            options,
-            reply: Arc::clone(&reply),
-        });
+        shared.send(
+            index,
+            Command::Edit {
+                op,
+                options,
+                reply: Arc::clone(&reply),
+            },
+        );
         // A segment waiting for input, or for room downstream (its consumer paused),
         // handles the edit now instead of after its next item.
         if let Some(queue) = shared.inbound_queues.get(index).and_then(Option::as_ref) {
