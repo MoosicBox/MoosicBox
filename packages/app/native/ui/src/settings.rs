@@ -16,7 +16,7 @@ use moosicbox_app_models::{
     AccountDetails, AuthMethod, Connection, ConnectionStatus, DownloadSettings, MusicApiSettings,
     ScanSettings, ServerSelection, TunnelSettings,
 };
-use moosicbox_scan_models::api::{ApiScanIssues, ApiScanPathEstimate};
+use moosicbox_scan_models::api::{ApiScanIssues, ApiScanPathEstimate, ApiScanPathRemoval};
 use strum::{AsRefStr, EnumString};
 
 use crate::{
@@ -656,6 +656,51 @@ pub fn confirm_large_scan_path(path: &str, estimate: &ApiScanPathEstimate) -> Co
             crate::DialogChoice::Dismiss("Cancel"),
             crate::DialogChoice::Post(
                 "Add anyway",
+                format!(
+                    "{SCAN_PATH_ROUTE}?path={}&confirmed=true",
+                    crate::albums::encode_query_value(path)
+                ),
+            ),
+        ],
+    )
+}
+
+/// Renders the dialog that asks whether to delete the scan path at `path`,
+/// saying what happens to its tracks. `removal` is `None` when the server
+/// doesn't say, such as an older one.
+#[must_use]
+pub fn confirm_delete_scan_path(path: &str, removal: Option<&ApiScanPathRemoval>) -> Containers {
+    let what_happens = match removal {
+        Some(ApiScanPathRemoval { tracks: 0, .. }) => {
+            "No tracks leave the library with it.".to_string()
+        }
+        Some(ApiScanPathRemoval {
+            tracks,
+            purge_after_days,
+        }) => {
+            let leaves = if *tracks == 1 { "leaves" } else { "leave" };
+            let tracks = crate::formatting::counted(*tracks, "track", "tracks");
+            let purged = match purge_after_days {
+                0 => "They're back once you add the folder again.".to_string(),
+                days => format!(
+                    "Unless you add the folder again within {}, they're deleted from the library for good, along with their likes and places in playlists.",
+                    crate::formatting::counted(u64::from(*days), "day", "days"),
+                ),
+            };
+            format!("{tracks} {leaves} the library now. {purged}")
+        }
+        None => "Its tracks may leave the library, and later be deleted from it along with their likes and places in playlists.".to_string(),
+    };
+
+    crate::confirm_dialog_with_details(
+        "Delete this scan path?",
+        &format!(
+            "MoosicBox won't scan {path} any more. {what_happens} The music files stay on disk."
+        ),
+        vec![
+            crate::DialogChoice::Dismiss("Cancel"),
+            crate::DialogChoice::Delete(
+                "Delete",
                 format!(
                     "{SCAN_PATH_ROUTE}?path={}&confirmed=true",
                     crate::albums::encode_query_value(path)
@@ -2251,6 +2296,39 @@ mod tests {
             dialog.contains("/settings/scan/scan-path?path=%2Fhome%2Fme&confirmed=true"),
             "{dialog}"
         );
+    }
+
+    #[test]
+    fn deleting_a_scan_path_asks_and_says_what_leaves_the_library() {
+        let dialog = |removal: Option<(u64, u32)>| {
+            let removal = removal.map(|(tracks, purge_after_days)| ApiScanPathRemoval {
+                tracks,
+                purge_after_days,
+            });
+            format!(
+                "{:?}",
+                Container {
+                    children: confirm_delete_scan_path("/my music", removal.as_ref()),
+                    ..Container::default()
+                }
+            )
+        };
+
+        let some = dialog(Some((1234, 30)));
+        assert!(
+            some.contains("1,234 tracks leave the library now"),
+            "{some}"
+        );
+        assert!(some.contains("within 30 days"), "{some}");
+        assert!(
+            some.contains("/settings/scan/scan-path?path=%2Fmy%20music&confirmed=true"),
+            "{some}"
+        );
+        let kept = dialog(Some((1, 0)));
+        assert!(kept.contains("1 track leaves"), "{kept}");
+        assert!(!kept.contains("deleted from the library"), "{kept}");
+        assert!(dialog(Some((0, 30))).contains("No tracks leave"));
+        assert!(dialog(None).contains("may leave the library"));
     }
 
     fn connections_markup(connections: &Connections<'_>) -> String {

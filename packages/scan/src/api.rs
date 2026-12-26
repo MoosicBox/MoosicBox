@@ -94,6 +94,7 @@ pub fn bind_services<
         .service(get_scan_paths_endpoint)
         .service(add_scan_path_endpoint)
         .service(estimate_scan_path_endpoint)
+        .service(get_scan_path_removal_endpoint)
         .service(remove_scan_path_endpoint)
         .service(get_scan_settings_endpoint)
         .service(update_scan_settings_endpoint)
@@ -154,6 +155,7 @@ impl From<ScanReport> for ApiScanReport {
         get_scan_paths_endpoint,
         add_scan_path_endpoint,
         estimate_scan_path_endpoint,
+        get_scan_path_removal_endpoint,
         remove_scan_path_endpoint,
         get_scan_settings_endpoint,
         update_scan_settings_endpoint,
@@ -168,6 +170,7 @@ impl From<ScanReport> for ApiScanReport {
         ApiScanReport,
         crate::models::api::ApiScanPath,
         crate::models::api::ApiScanPathEstimate,
+        crate::models::api::ApiScanPathRemoval,
         crate::models::api::ApiScanSettings,
     ))
 )]
@@ -690,6 +693,52 @@ pub async fn estimate_scan_path_endpoint(
 pub struct RemoveScanPathQuery {
     /// The filesystem path to remove.
     path: String,
+}
+
+#[cfg(feature = "local")]
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Scan"],
+        get,
+        path = "/scan-path-removal",
+        description = "Get what removing a local scan path would do to the library, to ask before doing it",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("path" = String, Query, description = "Local scan path that could be removed"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "How many tracks would leave the library, and when they'd be deleted from it",
+                body = crate::models::api::ApiScanPathRemoval,
+            )
+        )
+    )
+)]
+/// Counts the tracks that removing a scan path would take out of the
+/// library's listings, so a client can ask before removing it. It changes
+/// nothing.
+///
+/// # Errors
+///
+/// * If the tracks can't be read from the database
+#[actix_web::get("/scan-path-removal")]
+pub async fn get_scan_path_removal_endpoint(
+    query: web::Query<RemoveScanPathQuery>,
+    db: LibraryDatabase,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<crate::models::api::ApiScanPathRemoval>> {
+    let tracks = crate::missing::tracks_only_in(&db, std::path::Path::new(&query.path))
+        .await
+        .map_err(|e| {
+            log::error!("Failed to count the scan path's tracks: {e:?}");
+            ErrorInternalServerError("Failed to count the scan path's tracks")
+        })?;
+
+    Ok(Json(crate::models::api::ApiScanPathRemoval {
+        tracks: tracks.len() as u64,
+        purge_after_days: crate::missing::purge_after_days(),
+    }))
 }
 
 #[cfg(feature = "local")]

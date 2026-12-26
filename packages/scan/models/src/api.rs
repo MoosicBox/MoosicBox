@@ -49,6 +49,18 @@ impl ApiScanPathEstimate {
     }
 }
 
+/// What removing a scan path does to the library, to tell before doing it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiScanPathRemoval {
+    /// How many tracks leave the library's listings and search.
+    pub tracks: u64,
+    /// After how many days those tracks are deleted from the library unless
+    /// a scan finds them again, or 0 when they never are.
+    pub purge_after_days: u32,
+}
+
 /// Why a scan left something out.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

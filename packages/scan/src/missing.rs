@@ -261,6 +261,41 @@ impl RealFolders {
     }
 }
 
+/// The library's tracks that go missing when `folder` stops being a scan
+/// path: the ones in it that no other scan path has.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn tracks_only_in(
+    db: &LibraryDatabase,
+    folder: &Path,
+) -> Result<Vec<u64>, DatabaseFetchError> {
+    let roots = other_scan_roots(db, folder).await?;
+
+    Ok(library_db::get_local_track_files(db)
+        .await?
+        .into_iter()
+        .filter(|track| !track.missing && is_only_in(folder, &roots, Path::new(&track.file)))
+        .map(|track| track.id)
+        .collect())
+}
+
+/// The local scan paths besides `folder`.
+async fn other_scan_roots(
+    db: &LibraryDatabase,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, DatabaseFetchError> {
+    let mut roots = scan_roots(db).await?;
+    roots.retain(|root| root != folder);
+    Ok(roots)
+}
+
+/// Whether `path` is in `folder` and in none of the other scan paths `roots`.
+fn is_only_in(folder: &Path, roots: &[PathBuf], path: &Path) -> bool {
+    path.starts_with(folder) && !roots.iter().any(|root| path.starts_with(root))
+}
+
 /// Marks the tracks in the scan path `folder` missing, except for those that
 /// another scan path has too, as `folder` stops being one. What scans left
 /// out of it is forgotten.
@@ -273,18 +308,9 @@ impl RealFolders {
 /// * If there was a database error
 /// * If the search index can't be rebuilt
 pub async fn leave_folder(db: &LibraryDatabase, folder: &Path) -> Result<MissingTracks, ScanError> {
-    let mut roots = scan_roots(db).await?;
-    roots.retain(|root| root != folder);
-    let left =
-        |path: &Path| path.starts_with(folder) && !roots.iter().any(|root| path.starts_with(root));
-
-    let gone = library_db::get_local_track_files(db)
-        .await?
-        .into_iter()
-        .filter(|track| !track.missing && left(Path::new(&track.file)))
-        .map(|track| track.id)
-        .collect::<Vec<_>>();
-    replace_scan_issues(db, |path| left(Path::new(path)), &[]).await?;
+    let roots = other_scan_roots(db, folder).await?;
+    let gone = tracks_only_in(db, folder).await?;
+    replace_scan_issues(db, |path| is_only_in(folder, &roots, Path::new(path)), &[]).await?;
 
     if library_db::set_tracks_missing(db, &gone, true).await? > 0 {
         log::info!(

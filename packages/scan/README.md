@@ -199,6 +199,7 @@ let scan_scope = bind_services(web::scope("/scan"));
 - `DELETE /scan-origins?origin=API:TIDAL` - Disable a scan origin
 - `GET /scan-paths` - Get local scan paths (requires `local` feature)
 - `POST /scan-paths?path=/music` - Add a local scan path (requires `local` feature)
+- `GET /scan-path-removal?path=/music` - Get how many tracks removing a scan path takes out of the library, and after how many days they're purged (requires `local` feature)
 - `DELETE /scan-paths?path=/music` - Remove a local scan path, marking its tracks missing (requires `local` feature)
 - `POST /run-scan-path?path=/music` - Scan a specific path and get its report (requires `local` feature)
 - `GET /issues?limit=100` - Get the first files that scans left out, and why, with how many there are in all (100 unless given, up to 1000; requires `local` feature)

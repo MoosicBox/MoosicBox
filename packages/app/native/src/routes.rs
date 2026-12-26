@@ -49,7 +49,7 @@ use moosicbox_music_models::{
 };
 use moosicbox_paging::Page;
 use moosicbox_scan_models::api::{
-    ApiScanIssues, ApiScanPath, ApiScanPathEstimate, ApiScanSettings,
+    ApiScanIssues, ApiScanPath, ApiScanPathEstimate, ApiScanPathRemoval, ApiScanSettings,
 };
 use moosicbox_session_models::{
     ApiConnection, ApiPlayedItem, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
@@ -4583,7 +4583,8 @@ pub struct ScanScanPathRequest {
 ///
 /// A very large folder is only added once it's `confirmed`: until then the
 /// answer is a dialog asking whether to add it anyway, which posts it again
-/// confirmed.
+/// confirmed. Deleting one always asks first in the same way, saying how many
+/// tracks leave the library with it.
 ///
 /// # Errors
 ///
@@ -4613,6 +4614,14 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
             add_scan_path(host, path).await?;
         }
         Method::Delete => {
+            if !confirmed {
+                let removal = fetch_scan_path_removal(host, path).await;
+                let dialog = moosicbox_app_native_ui::settings::confirm_delete_scan_path(
+                    path,
+                    removal.as_ref(),
+                );
+                return Ok(Content::builder().with_fragments(dialog).build());
+            }
             let response = CLIENT
                 .delete(&format!("{host}/scan/scan-paths"))
                 .query_param("path", path)
@@ -4636,6 +4645,30 @@ pub async fn settings_scan_scan_path_route(req: RouteRequest) -> Result<Content,
         vec![]
     };
     scan_settings(host, close_dialog).await
+}
+
+/// Fetches what deleting the scan path at `path` does to the library, or
+/// `None` when the server doesn't say, such as an older one.
+async fn fetch_scan_path_removal(host: &str, path: &str) -> Option<ApiScanPathRemoval> {
+    let response = CLIENT
+        .get(&format!("{host}/scan/scan-path-removal"))
+        .query_param("path", path)
+        .for_server()
+        .send()
+        .await
+        .inspect_err(|e| log::debug!("fetch_scan_path_removal: {path}: {e:?}"))
+        .ok()?;
+
+    if !response.status().is_success() {
+        log::debug!("fetch_scan_path_removal: {path}: {}", response.status());
+        return None;
+    }
+
+    response
+        .json()
+        .await
+        .inspect_err(|e| log::debug!("fetch_scan_path_removal: invalid for {path}: {e:?}"))
+        .ok()
 }
 
 /// Counts the folder at `path` on the server, answering a dialog asking

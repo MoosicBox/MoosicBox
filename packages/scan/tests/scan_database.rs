@@ -1206,6 +1206,11 @@ async fn a_removed_folder_takes_its_tracks(db: &LibraryDatabase) {
     let everything = listings(db).await;
     assert_ne!(found("Second"), 0);
 
+    // Only what no other scan path has is counted before it's removed
+    let leaving = moosicbox_scan::missing::tracks_only_in(db, folder)
+        .await
+        .unwrap();
+    assert_eq!(leaving.len(), 2);
     moosicbox_scan::remove_scan_path(db, path).await.unwrap();
 
     assert_eq!(
