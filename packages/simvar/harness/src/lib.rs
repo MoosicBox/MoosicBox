@@ -1336,6 +1336,8 @@ impl<'a, B: SimBootstrap> Simulation<'a, B> {
         log::debug!("after simulation run");
 
         managed_sim.shutdown();
+        // The tasks its hosts and clients left end with the run, while its state is still there.
+        switchy::unsync::runtime::drop_local_tasks();
 
         let mut trace = run_trace();
         #[cfg(feature = "thread")]

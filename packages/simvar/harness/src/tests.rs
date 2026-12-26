@@ -320,6 +320,50 @@ impl Drop for DropFlag {
     }
 }
 
+/// A host with a local task that never finishes and, as many real ones do, reaches the run's
+/// state as it is dropped.
+struct LeftoverBootstrap(Arc<Mutex<Vec<u64>>>);
+
+struct SeedOnDrop(Arc<Mutex<Vec<u64>>>);
+
+impl Drop for SeedOnDrop {
+    fn drop(&mut self) {
+        let seed = switchy::simulation::current().seed();
+        self.0.lock().unwrap().push(seed);
+    }
+}
+
+impl SimBootstrap for LeftoverBootstrap {
+    fn build_sim(&self, mut config: SimConfig) -> SimConfig {
+        *config.duration(Duration::from_millis(10))
+    }
+
+    fn on_start(&self, sim: &mut impl Sim) {
+        let dropped = Arc::clone(&self.0);
+        sim.host("server", move || {
+            let on_drop = SeedOnDrop(Arc::clone(&dropped));
+            async move {
+                task::spawn_local(async move {
+                    let _on_drop = on_drop;
+                    std::future::pending::<()>().await;
+                });
+                std::future::pending::<HostResult>().await
+            }
+        });
+    }
+}
+
+#[test_log::test]
+fn tasks_left_at_a_runs_end_are_dropped_within_it() {
+    let dropped = Arc::default();
+    let bootstrap = LeftoverBootstrap(Arc::clone(&dropped));
+    for seed in [3, 4] {
+        let (result, _) = run(&bootstrap, seed);
+        assert_success(&result);
+    }
+    assert_eq!(*dropped.lock().unwrap(), [3, 4]);
+}
+
 /// What the crash test observed.
 #[derive(Default)]
 struct CrashLog {

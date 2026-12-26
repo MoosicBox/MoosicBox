@@ -101,6 +101,20 @@ impl Drop for LocalFutureProxy {
     }
 }
 
+/// Drops the tasks that [`Runtime::spawn_local`] started on this thread and that never finished,
+/// without polling them again.
+///
+/// A simulation run calls this as it ends. The tasks are kept by the thread, not by their
+/// runtime, so they would otherwise outlive the run: their destructors would run after it, as
+/// the thread exits, and they could be taken for tasks of the thread's next run, which counts
+/// its tasks from the start again.
+pub fn drop_local_tasks() {
+    // One at a time and without the borrow: a destructor may spawn, or drop other tasks.
+    while let Some((_, future)) = LOCAL_FUTURES.with(|futures| futures.borrow_mut().pop_first()) {
+        drop(future);
+    }
+}
+
 type Queue = Arc<Mutex<Vec<Arc<Task>>>>;
 
 /// Every unfinished task of a runtime, by id, queued or not.
@@ -2205,6 +2219,35 @@ mod test {
         })
         .join()
         .unwrap();
+    }
+
+    struct SpawnOnDrop(Runtime, Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for SpawnOnDrop {
+        fn drop(&mut self) {
+            let release = DrainRelease(Arc::clone(&self.1));
+            self.0.spawn_local(async move {
+                let _release = release;
+                std::future::pending::<()>().await;
+            });
+        }
+    }
+
+    #[test_log::test]
+    fn drop_local_tasks_drops_unfinished_tasks_and_what_they_spawn_meanwhile() {
+        let runtime = build_runtime(&Builder::new()).unwrap();
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let on_drop = SpawnOnDrop(runtime.clone(), Arc::clone(&released));
+        let task = runtime.spawn_local(async move {
+            let _on_drop = on_drop;
+            std::future::pending::<()>().await;
+        });
+        runtime.tick();
+
+        super::drop_local_tasks();
+
+        assert!(released.load(std::sync::atomic::Ordering::SeqCst));
+        drop(task);
     }
 
     #[cfg(feature = "time")]
