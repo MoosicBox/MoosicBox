@@ -1180,3 +1180,20 @@ fn relay_urls_name_nodes() {
         assert_eq!(relay_node(other), None, "{other}");
     }
 }
+
+#[test_log::test]
+fn code_binds_on_the_machine_it_runs_on() {
+    simulate(46, || async {
+        let endpoint =
+            switchy_network::in_node("a", async { SimEndpoint::bind(here()).unwrap() }).await;
+        assert_eq!(endpoint.node(), "a");
+        let b = SimEndpoint::bind(config("b")).unwrap();
+        assert_eq!(route_between(&b, &endpoint).await, RouteKind::Direct);
+    });
+}
+
+fn here() -> SimEndpointConfig {
+    SimEndpointConfig::here(
+        EndpointConfig::new(SecretKey::generate()).with_protocols(vec![PROTOCOL.to_vec()]),
+    )
+}

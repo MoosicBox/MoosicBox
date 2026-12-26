@@ -129,6 +129,10 @@ use wire::{Hello, HelloReply, Hints, Message, Packet, Params};
 pub const PORT: u16 = 4433;
 /// The port relays serve.
 const RELAY_PORT: u16 = 443;
+/// The node of the relay endpoints use when no other is asked for, as a
+/// backend's public relays are. There is one only where a simulation runs a
+/// [`SimRelay`] on it.
+pub const DEFAULT_RELAY: &str = "default-relay";
 /// How long an endpoint's own relays may fail it before its fallback relays
 /// join, unless told otherwise.
 pub const DEFAULT_FALLBACK_AFTER: Duration = Duration::from_secs(30);
@@ -219,6 +223,15 @@ impl SimEndpointConfig {
             dials_relays: true,
             datagrams: true,
         }
+    }
+
+    /// An endpoint on the machine the calling code runs on
+    /// ([`switchy_network::current_node`]; `localhost` where there is none),
+    /// on a free port, as code that names no machine binds one.
+    #[must_use]
+    pub fn here(endpoint: EndpointConfig) -> Self {
+        let node = switchy_network::current_node().unwrap_or_else(|| "localhost".to_owned());
+        Self::new(node, endpoint).with_bind_addr(socket::ANY)
     }
 
     /// This configuration also registering with the relay on `node`.
