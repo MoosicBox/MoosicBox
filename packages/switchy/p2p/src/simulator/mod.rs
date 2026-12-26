@@ -316,6 +316,16 @@ struct Refusal {
 }
 
 impl RelayLink {
+    /// How often the endpoint registers with it. A refused endpoint asks again now and then,
+    /// in case the relay's policy changed.
+    const fn register_every(&self) -> Duration {
+        if self.registered || self.refused.is_some() {
+            REGISTER_REFRESH
+        } else {
+            REGISTER_RETRY
+        }
+    }
+
     fn new(node: &str, fallback: bool) -> Self {
         Self {
             node: node.to_owned(),
@@ -327,6 +337,16 @@ impl RelayLink {
             latency: None,
         }
     }
+}
+
+/// Whether the endpoint's timers must run before the next of them is due.
+enum Timers {
+    /// They ran since anything changed but the time.
+    Current,
+    /// As [`Self::Current`], and the endpoint's task waits for a change.
+    Awaited(Waker),
+    /// Something may have changed since they ran.
+    Touched,
 }
 
 struct State {
@@ -360,6 +380,10 @@ struct State {
     wakers: Vec<Waker>,
     woken: Vec<Waker>,
     raw_out: Vec<(PathKey, Vec<u8>)>,
+    timers: Timers,
+    /// How often its timers ran.
+    #[cfg(test)]
+    ticks: u64,
 }
 
 struct Sockets {
@@ -404,8 +428,46 @@ struct Shared {
 }
 
 impl Shared {
-    /// Run `f` on the state, then send what it queued and wake what it woke.
+    /// Run `f` on the state, then send what it queued and wake what it woke. The endpoint's
+    /// timers run soon after, as `f` may have changed when they are due.
     fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        self.run(|state| {
+            if let Timers::Awaited(driver) = std::mem::replace(&mut state.timers, Timers::Touched) {
+                state.woken.push(driver);
+            }
+            f(state)
+        })
+    }
+
+    /// Run the timers due. Returns when the next is, if nothing happens before.
+    fn tick(&self, now: Instant) -> Option<Instant> {
+        self.run(|state| {
+            state.timers = Timers::Current;
+            state.tick(now);
+            state.next_due(now)
+        })
+    }
+
+    /// Whether something happened since the timers last ran, so they must run again. If not,
+    /// `waker` is woken once it does.
+    fn touched(&self, waker: Option<&Waker>) -> bool {
+        // Registered first, so that no change is missed.
+        if let Some(waker) = waker {
+            switchy_network::wake_on_change(waker);
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let touched =
+            matches!(state.timers, Timers::Touched) || state.conns.values().any(peer_went_down);
+        state.timers = if touched {
+            Timers::Touched
+        } else {
+            waker.cloned().map_or(Timers::Current, Timers::Awaited)
+        };
+        touched
+    }
+
+    /// Run `f` on the state, then send what it queued and wake what it woke.
+    fn run<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let result = f(&mut state);
         let mut woken = std::mem::take(&mut state.woken);
@@ -453,6 +515,14 @@ impl Shared {
             Some(result)
         })
     }
+}
+
+/// Whether the node of the connection's peer is down, or started again since.
+fn peer_went_down(conn: &Conn) -> bool {
+    !conn.is_closed()
+        && conn.peer_node.as_ref().is_some_and(|(node, incarnation)| {
+            !switchy_network::is_up(node) || switchy_network::incarnation(node) != *incarnation
+        })
 }
 
 fn wrap(path: &PathKey, local: &PeerId, remote: &PeerId, bytes: Vec<u8>) -> Vec<u8> {
@@ -617,7 +687,47 @@ impl State {
             .push((path.clone(), wrap(path, &local, &remote, bytes)));
     }
 
+    /// When [`Self::tick`] next has something to do, if nothing happens before (`None` if
+    /// never).
+    fn next_due(&self, now: Instant) -> Option<Instant> {
+        if self.closed {
+            return None;
+        }
+        let relays = self.relays.iter().flat_map(|relay| {
+            let lapse = relay.last_ack.filter(|_| relay.registered);
+            [
+                // (One that joined just now is asked at once.)
+                relay
+                    .last_sent
+                    .map_or(Some(now), |at| Some(at + relay.register_every())),
+                lapse.map(|at| at + REGISTER_EXPIRY),
+            ]
+        });
+        let fall_back = self
+            .unserved
+            .filter(|_| !self.fallback.is_empty())
+            .and_then(|since| since.checked_add(self.fallback_after));
+        let refused = self.refused.values().map(|refusal| refusal.at);
+        let hellos = refused.chain(self.ignored.values().copied()).min();
+        let drained = self.draining.values().map(|(_, at)| *at).min();
+        self.conns
+            .values()
+            .map(Conn::next_due)
+            .chain(relays)
+            .chain([
+                fall_back,
+                hellos.map(|at| at + HELLO_MEMORY),
+                drained.map(|at| at + DRAIN_TIME),
+            ])
+            .flatten()
+            .min()
+    }
+
     fn tick(&mut self, now: Instant) {
+        #[cfg(test)]
+        {
+            self.ticks += 1;
+        }
         if self.closed {
             return;
         }
@@ -637,13 +747,7 @@ impl State {
                     reason: Some(format!("no answer for {REGISTER_EXPIRY:?}")),
                 });
             }
-            // A refused endpoint asks again now and then, in case the
-            // relay's policy changed.
-            let every = if relay.registered || relay.refused.is_some() {
-                REGISTER_REFRESH
-            } else {
-                REGISTER_RETRY
-            };
+            let every = relay.register_every();
             if relay
                 .last_sent
                 .is_none_or(|at| now.saturating_duration_since(at) >= every)
@@ -660,11 +764,7 @@ impl State {
         }
         self.fall_back(now);
         for conn in self.conns.values_mut() {
-            if !conn.is_closed()
-                && let Some((node, incarnation)) = &conn.peer_node
-                && (!switchy_network::is_up(node)
-                    || switchy_network::incarnation(node) != *incarnation)
-            {
+            if peer_went_down(conn) {
                 let error = (conn.phase != Phase::Established).then(|| {
                     ConnectError::handshake("the peer's node went down", Some(CloseReason::Reset))
                 });
@@ -1179,6 +1279,9 @@ impl SimEndpoint {
             wakers: vec![],
             woken: vec![],
             raw_out: vec![],
+            timers: Timers::Current,
+            #[cfg(test)]
+            ticks: 0,
         };
         state
             .events
@@ -1212,17 +1315,38 @@ impl SimEndpoint {
 }
 
 /// The endpoint's task: receive datagrams and run timers until it closes.
+///
+/// Its timers run when one is due, and a [`TICK`] after they last did once anything else
+/// happened, as that may have changed them.
 async fn drive(shared: Arc<Shared>) {
-    let mut next_tick = Instant::now();
     let mut buffer = socket::buffer();
+    let mut ticked = Instant::now();
+    let mut due = shared.tick(ticked);
     loop {
         let now = Instant::now();
-        if now >= next_tick {
-            shared.with(|state| state.tick(now));
-            next_tick = now + TICK;
+        let soon = ticked + TICK;
+        let touched = shared.touched(None);
+        let next = if touched {
+            Some(soon)
+        } else {
+            due.map(|due| due.max(soon))
+        };
+        if next.is_some_and(|next| now >= next) {
+            due = shared.tick(now);
+            ticked = now;
+            continue;
         }
-        let wait = next_tick.saturating_duration_since(now).max(TICK);
-        match socket::within(Some(wait), |cx| shared.sockets.poll_recv(cx, &mut buffer)).await {
+        let wait = next.map(|next| next.saturating_duration_since(now));
+        let received = socket::within(wait, |cx| {
+            if let Poll::Ready(received) = shared.sockets.poll_recv(cx, &mut buffer) {
+                return Poll::Ready(Some(received));
+            }
+            if !touched && shared.touched(Some(cx.waker())) {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        });
+        match received.await.flatten() {
             Some(Ok((from, length))) => {
                 shared.with(|state| {
                     state.on_datagram(from, &buffer[..length], Instant::now());

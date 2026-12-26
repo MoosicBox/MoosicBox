@@ -1158,6 +1158,47 @@ impl Conn {
         }
     }
 
+    /// When [`Self::tick`] next has something to do, if nothing happens before: `None` if never,
+    /// and maybe earlier than need be.
+    pub fn next_due(&self) -> Option<Instant> {
+        match self.phase {
+            Phase::Dialing | Phase::Accepting => {
+                Some(self.handshake_deadline.min(self.handshake_next))
+            }
+            Phase::Established => {
+                let idle = self.last_heard.checked_add(self.idle_timeout);
+                let confirm = (!self.confirmed).then_some(self.handshake_next);
+                // A path is probed once neither heard nor probed for a while, and one that was
+                // heard is given up later.
+                let paths = self.paths.values().flat_map(|path| {
+                    let quiet = path.heard.max(path.last_probe).unwrap_or(self.started);
+                    let silent = path.heard.filter(|_| path.open);
+                    [
+                        Some(quiet + PROBE_INTERVAL),
+                        silent.map(|heard| heard + PATH_ALIVE),
+                    ]
+                });
+                let (rto, overtaken) = (self.rto(), self.loss_threshold());
+                let unacked = self.unacked.values().filter(|sent| !sent.sacked);
+                let resends = unacked.map(|sent| {
+                    let wait = if self.is_overtaken(sent) {
+                        rto.min(overtaken)
+                    } else {
+                        rto
+                    };
+                    Some(sent.timer + wait)
+                });
+                [idle, confirm]
+                    .into_iter()
+                    .chain(paths)
+                    .chain(resends)
+                    .flatten()
+                    .min()
+            }
+            Phase::Incoming | Phase::Closed => None,
+        }
+    }
+
     fn tick_established(&mut self, now: Instant) {
         if now.saturating_duration_since(self.last_heard) >= self.idle_timeout {
             self.set_closed(CloseReason::TimedOut, None, now);
@@ -1349,16 +1390,13 @@ impl Conn {
     /// while the acknowledgements that would overtake it are still queued
     /// (behind a rate-limited relay, say).
     fn detect_losses(&mut self, now: Instant) {
-        let Some(largest) = self.largest_acked_tx else {
-            return;
-        };
-        let threshold = self.rtt() * 9 / 8;
+        let threshold = self.loss_threshold();
         let lost: Vec<u64> = self
             .unacked
             .iter()
             .filter(|(_, sent)| {
                 !sent.sacked
-                    && sent.tx.saturating_add(3) <= largest
+                    && self.is_overtaken(sent)
                     && now.saturating_duration_since(sent.timer) >= threshold
             })
             .map(|(seq, _)| *seq)
@@ -1369,6 +1407,17 @@ impl Conn {
         for seq in lost {
             self.retransmit(seq, now);
         }
+    }
+
+    /// Whether packets sent well after `sent` were acknowledged.
+    fn is_overtaken(&self, sent: &Sent) -> bool {
+        self.largest_acked_tx
+            .is_some_and(|largest| sent.tx.saturating_add(3) <= largest)
+    }
+
+    /// How long after it was sent a packet that was overtaken counts as lost.
+    fn loss_threshold(&self) -> Duration {
+        self.rtt() * 9 / 8
     }
 
     fn retransmit_expired(&mut self, now: Instant) {

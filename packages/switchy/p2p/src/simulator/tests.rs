@@ -1241,3 +1241,40 @@ fn here() -> SimEndpointConfig {
         EndpointConfig::new(SecretKey::generate()).with_protocols(vec![PROTOCOL.to_vec()]),
     )
 }
+
+/// How often the timers of `endpoint` ran.
+fn ticks(endpoint: &SimEndpoint) -> u64 {
+    endpoint.shared().run(|state| state.ticks)
+}
+
+#[test_log::test]
+fn an_idle_endpoint_runs_its_timers_only_when_one_is_due() {
+    simulate(2, || async {
+        let [a, b] = ["a", "b"].map(|node| SimEndpoint::bind(config(node)).unwrap());
+        switchy_async::time::sleep(Duration::from_secs(1)).await;
+        let idle = ticks(&a);
+        switchy_async::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(ticks(&a), idle, "an endpoint without connections or relays");
+
+        // Connected: a few for each probe of the path and its answer.
+        let (_near, _far) = connect(&a, &b).await;
+        switchy_async::time::sleep(Duration::from_secs(1)).await;
+        let before = ticks(&a);
+        switchy_async::time::sleep(Duration::from_secs(10)).await;
+        let ran = ticks(&a) - before;
+        assert!((20..=200).contains(&ran), "ran {ran} times in 10 seconds");
+    });
+}
+
+#[test_log::test]
+fn an_idle_connection_ends_as_soon_as_its_peer_crashes() {
+    simulate(2, || async {
+        let [a, b] = ["a", "b"].map(|node| SimEndpoint::bind(config(node)).unwrap());
+        let (near, _far) = connect(&a, &b).await;
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
+        let crashed = Instant::now();
+        switchy_network::node_down("b");
+        assert_eq!(near.closed().await, CloseReason::Reset);
+        assert!(crashed.elapsed() <= Duration::from_millis(5));
+    });
+}

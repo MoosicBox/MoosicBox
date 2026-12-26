@@ -1117,6 +1117,11 @@ mod simulated {
     #[test_log::test]
     fn an_inbound_handshake_past_its_timeout_is_recorded() {
         simulate(37, || async {
+            // The handshake takes longer than no time at all.
+            let latency = Duration::from_millis(5);
+            switchy_network::set_default_policy(
+                switchy_network::LinkPolicy::reliable().with_latency(latency, latency),
+            );
             let secrets: Vec<SecretKey> = (0..2).map(|_| SecretKey::generate()).collect();
             let endpoint = sim_endpoint("host", &secrets[0], None).await;
             let observer = switchy_p2p::Endpoint::observer(&endpoint);
