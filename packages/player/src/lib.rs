@@ -185,6 +185,10 @@ pub enum PlayerError {
     /// Playback on the audio pipeline failed
     #[error("Playback failed: {0}")]
     Playback(String),
+    /// The device playing the audio refused, or stopped answering. The player has already
+    /// waited for it, so this isn't retried.
+    #[error("{0}")]
+    Renderer(String),
     #[error("Invalid state")]
     InvalidState,
     #[error("Invalid source")]
@@ -1059,8 +1063,16 @@ impl PlaybackHandler {
                         }
                         resp = player.play(seek, retry_options) => {
                             if let Err(err) = resp {
-                                log::error!("Playback error occurred: {err:?}");
-
+                                // Whoever cancelled it has set what plays now
+                                if playback.abort.is_cancelled() {
+                                    return Err(PlayerError::Cancelled);
+                                }
+                                if matches!(err, PlayerError::Cancelled) {
+                                    log::debug!("play_playback: Playback was ended elsewhere");
+                                } else {
+                                    log::error!("Playback error occurred: {err:?}");
+                                    player.report_error(&err);
+                                }
                                 player.end_playback(&playback);
                                 return Err(err);
                             }
@@ -1156,6 +1168,19 @@ impl PlaybackHandler {
         let playback = playback.clone();
         drop(binding);
         trigger_playback_event(&playback, &old);
+    }
+
+    /// Tells the listeners registered with [`on_playback_error`] that `error` happened to
+    /// this handler's playback.
+    ///
+    /// # Panics
+    ///
+    /// * If the `playback` `RwLock` is poisoned
+    pub fn report_error(&self, error: &PlayerError) {
+        let playback = self.playback.read().unwrap().clone();
+        if let Some(playback) = playback {
+            send_playback_error(&playback, error);
+        }
     }
 
     /// Triggers playback of the current track.
@@ -1940,6 +1965,32 @@ pub fn on_playback_event(listener: PlaybackEventCallback) {
     PLAYBACK_EVENT_LISTENERS.write().unwrap().push(listener);
 }
 
+/// Callback function type for playback failures.
+type PlaybackErrorCallback = fn(&Playback, &PlayerError);
+
+static PLAYBACK_ERROR_LISTENERS: RwLock<Vec<PlaybackErrorCallback>> = RwLock::new(Vec::new());
+
+/// Registers a callback to be invoked when something the user asked of a playback fails
+/// after the request was answered, such as a track that can't be played.
+///
+/// # Panics
+///
+/// * If the `PLAYBACK_ERROR_LISTENERS` `RwLock` is poisoned
+pub fn on_playback_error(listener: PlaybackErrorCallback) {
+    PLAYBACK_ERROR_LISTENERS.write().unwrap().push(listener);
+}
+
+/// Notifies all registered listeners that `error` happened to `playback`.
+///
+/// # Panics
+///
+/// * If the `PLAYBACK_ERROR_LISTENERS` `RwLock` is poisoned
+pub fn send_playback_error(playback: &Playback, error: &PlayerError) {
+    for listener in PLAYBACK_ERROR_LISTENERS.read().unwrap().iter() {
+        listener(playback, error);
+    }
+}
+
 /// Triggers playback events for registered listeners when playback state changes.
 #[cfg_attr(feature = "profiling", profiling::function)]
 pub fn trigger_playback_event(current: &Playback, previous: &Playback) {
@@ -2073,6 +2124,9 @@ async fn handle_retry<
                     return Err(e);
                 }
                 log::error!("Action failed: {e:?}");
+                if matches!(e, PlayerError::Renderer(_)) {
+                    return Err(e);
+                }
                 if let Some(retry_options) = retry_options {
                     retry_count += 1;
                     if retry_count >= retry_options.max_attempts {
@@ -3610,6 +3664,129 @@ mod tests {
             let rollover = rollover.expect("expected rollover UpdateSession for position 1");
             assert_eq!(rollover.seek, Some(0.0));
         }
+    }
+
+    /// Plays what `play` does with the playback, over and over.
+    #[derive(Debug)]
+    struct ScriptedPlayer {
+        playback: Arc<RwLock<Option<Playback>>>,
+        plays: Arc<std::sync::atomic::AtomicUsize>,
+        play: fn(&mut Playback) -> Result<(), PlayerError>,
+    }
+
+    #[async_trait]
+    impl Player for ScriptedPlayer {
+        async fn trigger_play(&self, _seek: Option<f64>) -> Result<(), PlayerError> {
+            self.plays.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (self.play)(self.playback.write().unwrap().as_mut().unwrap())
+        }
+        async fn trigger_stop(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_pause(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_resume(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError> {
+            Ok(ApiPlaybackStatus {
+                active_playbacks: None,
+            })
+        }
+        fn get_source(&self) -> &PlayerSource {
+            &PlayerSource::Local
+        }
+    }
+
+    /// Plays two tracks with `play` and waits a while. Returns the playback and how often it
+    /// played.
+    async fn play_scripted(
+        session_id: u64,
+        play: fn(&mut Playback) -> Result<(), PlayerError>,
+    ) -> (Playback, usize) {
+        let playback = Arc::new(RwLock::new(None));
+        let plays = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handler = PlaybackHandler::new(ScriptedPlayer {
+            playback: playback.clone(),
+            plays: plays.clone(),
+            play,
+        })
+        .with_playback(playback.clone());
+        handler
+            .play_items(
+                session_id,
+                "master".to_string(),
+                vec![create_test_track(1), create_test_track(2)],
+                Some(0),
+                None,
+                Some(1.0),
+                PlaybackQuality::default(),
+                MediaQualityRequest::default(),
+                None,
+                Some(PlaybackRetryOptions {
+                    max_attempts: 3,
+                    retry_delay: std::time::Duration::from_millis(1),
+                }),
+            )
+            .await
+            .unwrap();
+        switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
+        let playback = playback.read().unwrap().clone().unwrap();
+        (playback, plays.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    static RENDERER_ERRORS: std::sync::Mutex<Vec<(u64, String)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_renderers_error_is_reported_and_not_retried() {
+        on_playback_error(|playback, error| {
+            RENDERER_ERRORS
+                .lock()
+                .unwrap()
+                .push((playback.session_id, error.to_string()));
+        });
+
+        let (playback, plays) = play_scripted(777_003, |_| {
+            Err(PlayerError::Renderer("The device is gone".to_string()))
+        })
+        .await;
+        assert_eq!(plays, 1);
+        assert!(!playback.playing);
+        assert_eq!(playback.position, 0);
+
+        // Ended by somebody else: nothing went wrong, and the queue stays where it is
+        let (playback, plays) = play_scripted(777_004, |_| Err(PlayerError::Cancelled)).await;
+        assert_eq!(plays, 1);
+        assert!(!playback.playing);
+        assert_eq!(playback.position, 0);
+
+        // Nor does an error matter of what makes way, as for a skip: the playback is
+        // another one by the time this play returns
+        let (playback, plays) = play_scripted(777_002, |playback| {
+            playback.abort.cancel();
+            playback.abort = CancellationToken::new();
+            playback.position = 1;
+            playback.progress = 7.0;
+            Err(PlayerError::Renderer("The device is busy".to_string()))
+        })
+        .await;
+        assert_eq!(plays, 1);
+        assert!(playback.playing);
+        assert_eq!(playback.position, 1);
+        assert!((playback.progress - 7.0).abs() < f64::EPSILON);
+
+        let errors = RENDERER_ERRORS.lock().unwrap().clone();
+        assert!(errors.contains(&(777_003, "The device is gone".to_string())));
+        assert!(
+            !errors
+                .iter()
+                .any(|(session_id, _)| [777_002, 777_004].contains(session_id))
+        );
     }
 
     #[cfg(feature = "format-flac")]
