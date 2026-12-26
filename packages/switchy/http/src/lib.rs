@@ -120,6 +120,11 @@ pub enum Error {
     #[error(transparent)]
     Deserialize(#[from] serde_json::Error),
 
+    /// The native client's error (requires `native` feature).
+    #[cfg(feature = "native")]
+    #[error(transparent)]
+    Native(#[from] native::Error),
+
     /// Reqwest HTTP client error (requires `reqwest` feature).
     #[cfg(feature = "reqwest")]
     #[error(transparent)]
@@ -131,12 +136,18 @@ impl Error {
     /// [`GenericClientBuilder::timeout`], [`GenericClientBuilder::connect_timeout`], and
     /// [`GenericRequestBuilder::timeout`]).
     #[must_use]
-    // Without the `reqwest` backend no variant can carry a timeout, so `self` goes unused.
+    // Without a backend no variant can carry a timeout, so `self` goes unused.
     #[cfg_attr(
-        not(feature = "reqwest"),
-        allow(clippy::unused_self, clippy::missing_const_for_fn)
+        not(any(feature = "native", feature = "reqwest")),
+        allow(clippy::unused_self)
     )]
+    // Not const with the `reqwest` backend, whose error's method is not.
+    #[cfg_attr(not(feature = "reqwest"), allow(clippy::missing_const_for_fn))]
     pub fn is_timeout(&self) -> bool {
+        #[cfg(feature = "native")]
+        if let Self::Native(error) = self {
+            return error.is_timeout();
+        }
         #[cfg(feature = "reqwest")]
         if let Self::Reqwest(error) = self {
             return error.is_timeout();
@@ -146,12 +157,18 @@ impl Error {
 
     /// Whether the request failed because the server couldn't be reached.
     #[must_use]
-    // Without the `reqwest` backend no variant can carry a connection error.
+    // Without a backend no variant can carry a connection error.
     #[cfg_attr(
-        not(feature = "reqwest"),
-        allow(clippy::unused_self, clippy::missing_const_for_fn)
+        not(any(feature = "native", feature = "reqwest")),
+        allow(clippy::unused_self)
     )]
+    // Not const with the `reqwest` backend, whose error's method is not.
+    #[cfg_attr(not(feature = "reqwest"), allow(clippy::missing_const_for_fn))]
     pub fn is_connect(&self) -> bool {
+        #[cfg(feature = "native")]
+        if let Self::Native(error) = self {
+            return error.is_connect();
+        }
         #[cfg(feature = "reqwest")]
         if let Self::Reqwest(error) = self {
             return error.is_connect();

@@ -29,7 +29,9 @@ actix-service = { workspace = true, optional = true }
 actix-test    = { workspace = true, optional = true }
 actix-web     = { workspace = true, optional = true }
 
-switchy_fs = { workspace = true, optional = true }
+switchy_async = { workspace = true, features = ["util"], optional = true }
+switchy_fs    = { workspace = true, optional = true }
+switchy_http  = { workspace = true, features = ["server"], optional = true }
 
 base64            = { workspace = true }
 bytes             = { workspace = true }
@@ -49,13 +51,18 @@ utoipa-scalar     = { workspace = true, optional = true }
 utoipa-swagger-ui = { workspace = true, optional = true }
 
 [dev-dependencies]
-test-log = { workspace = true }
+switchy_network    = { workspace = true }
+switchy_simulation = { workspace = true }
+switchy_time       = { workspace = true, features = ["simulator"] }
+test-log           = { workspace = true }
 
 [features]
 default = ["actix", "compress", "cors", "htmx", "openapi-all", "serde", "tls"]
 
 fail-on-warnings = [
+    "switchy_async?/fail-on-warnings",
     "switchy_fs?/fail-on-warnings",
+    "switchy_http?/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
     "switchy_web_server_core/fail-on-warnings",
     "switchy_web_server_cors?/fail-on-warnings",
@@ -69,7 +76,7 @@ actix = [
     "switchy_http_models/actix",
 ]
 
-serde = ["dep:serde_json", "switchy_http_models/serde"]
+serde = ["dep:serde_json", "switchy_http?/serde", "switchy_http_models/serde"]
 
 compress     = []
 cors         = ["dep:actix-cors", "dep:switchy_web_server_cors"]
@@ -89,4 +96,12 @@ openapi-redoc = ["dep:utoipa-redoc", "openapi"]
 openapi-scalar = ["dep:utoipa-scalar", "openapi"]
 openapi-swagger-ui = ["dep:const_format", "dep:utoipa-swagger-ui", "openapi"]
 
-simulator = ["dep:switchy_fs", "switchy_fs?/simulator", "switchy_fs?/tokio"]
+simulator = [
+    "dep:switchy_async",
+    "dep:switchy_fs",
+    "dep:switchy_http",
+    "switchy_async?/simulator",
+    "switchy_fs?/simulator",
+    "switchy_fs?/tokio",
+    "switchy_http?/simulator",
+]

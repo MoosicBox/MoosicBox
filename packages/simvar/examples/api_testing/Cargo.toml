@@ -23,7 +23,7 @@ simvar = { workspace = true, features = [
     "web-server",
 ] }
 switchy_async = { workspace = true, features = ["simulator", "tokio"] }
-switchy_http = { workspace = true, features = ["simulator"] }
+switchy_http = { workspace = true, features = ["json", "simulator"] }
 switchy_http_models = { workspace = true }
 switchy_time = { workspace = true, features = ["random", "simulator"] }
 switchy_uuid = { workspace = true, features = ["simulator"] }

@@ -166,7 +166,7 @@ impl SimBootstrap for ApiTestingBootstrap {
 
     fn on_end(&self, _sim: &mut impl Sim) {
         let results = self.test_results.lock().unwrap();
-        log::info!(
+        println!(
             "API testing completed. Results: {}",
             results.detailed_report()
         );
@@ -322,13 +322,17 @@ async fn start_api_server(port: u16) -> HostResult {
         .with_cors(cors)
         .with_scope(
             Scope::new("/api/v1/users")
-                .post("", |_req| {
+                .post("", |req| {
                     Box::pin(async move {
-                        // In a real implementation, you'd parse the request body properly
+                        let body = req.body().map_or(&[][..], |body| body);
+                        let Ok(request) = serde_json::from_slice::<CreateUserRequest>(body) else {
+                            return Ok(HttpResponse::from_status_code(StatusCode::BadRequest)
+                                .with_body(r#"{"error":"Invalid user"}"#));
+                        };
                         let user = User {
                             id: new_v4_string(),
-                            name: "Test User".to_string(),
-                            email: "test@example.com".to_string(),
+                            name: request.name,
+                            email: request.email,
                             created_at: switchy_time::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .unwrap()
@@ -353,11 +357,11 @@ async fn start_api_server(port: u16) -> HostResult {
                         Ok(HttpResponse::ok().with_body(body))
                     })
                 })
-                .get("/{id}", |_req| {
+                .get("/{id}", |req| {
                     Box::pin(async move {
-                        // In a real implementation, you'd extract the ID from the path
+                        let id = req.path_param("id").unwrap_or_default();
                         let users = DATA_STORE.users.lock().unwrap();
-                        Ok(users.values().next().map_or_else(
+                        Ok(users.get(id).map_or_else(
                             || HttpResponse::not_found().with_body(r#"{"error":"User not found"}"#),
                             |user| {
                                 let body = serde_json::to_string(user).unwrap();
@@ -405,7 +409,7 @@ async fn run_api_test_scenario(
 ) -> ClientResult {
     log::info!("Running test scenario: {scenario:?}");
 
-    let base_url = format!("http://localhost:{server_port}/api/v1");
+    let base_url = format!("http://api-server:{server_port}/api/v1");
     let client = HttpClient::new();
 
     match scenario {
@@ -463,9 +467,10 @@ async fn run_happy_path_tests(
 
     let (passed, error_message, user_id) = match result {
         Ok(response) if response.status() == StatusCode::Created => {
-            // Parse response to get user ID
-            // For simulator, we'll just assume success and generate a fake ID
-            (true, None, Some(new_v4_string()))
+            match response.json::<User>().await {
+                Ok(user) => (true, None, Some(user.id)),
+                Err(e) => (false, Some(e.to_string()), None),
+            }
         }
         Ok(response) => (
             false,

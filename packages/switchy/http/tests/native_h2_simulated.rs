@@ -12,8 +12,10 @@
 #![cfg(all(
     feature = "net-simulator",
     feature = "http2",
-    not(feature = "net-switchy"),
-    not(feature = "net-tokio")
+    any(
+        feature = "simulator",
+        not(any(feature = "net-switchy", feature = "net-tokio"))
+    )
 ))]
 #![allow(clippy::unwrap_used)]
 

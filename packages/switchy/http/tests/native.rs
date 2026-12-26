@@ -2,7 +2,8 @@
 // Loopback sockets: switchy's or Tokio's (the simulator's TCP cannot reach them).
 #![cfg(all(
     feature = "native",
-    any(feature = "net-switchy", feature = "net-tokio")
+    any(feature = "net-switchy", feature = "net-tokio"),
+    not(feature = "simulator")
 ))]
 #![allow(clippy::unwrap_used)]
 

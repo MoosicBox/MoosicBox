@@ -25,6 +25,7 @@ switchy_async = { workspace = true, default-features = false, features = [
     "util",
 ] }
 switchy_network = { workspace = true, optional = true }
+switchy_simulation = { workspace = true, optional = true }
 
 async-trait = { workspace = true }
 log         = { workspace = true }
@@ -34,11 +35,9 @@ tokio       = { workspace = true, optional = true, features = ["net"] }
 
 # Simulator
 bytes      = { workspace = true, optional = true }
-flume      = { workspace = true, optional = true }
 scoped-tls = { workspace = true, optional = true }
 
 [dev-dependencies]
-flume              = { workspace = true, features = ["async"] }
 futures            = { workspace = true }
 pretty_assertions  = { workspace = true }
 serial_test        = { workspace = true }
@@ -52,13 +51,14 @@ default = ["simulator", "tokio"]
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
     "switchy_network?/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
 ]
 
 simulator = [
     "dep:bytes",
-    "dep:flume",
     "dep:scoped-tls",
     "dep:switchy_network",
+    "dep:switchy_simulation",
     "switchy_async/simulator",
 ]
 tokio = ["dep:tokio", "switchy_async/tokio"]

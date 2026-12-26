@@ -65,6 +65,9 @@ switchy_async = { workspace = true, features = [
     "tokio",
 ] }
 switchy_http_cache = { workspace = true }
+switchy_network = { workspace = true }
+switchy_simulation = { workspace = true }
+switchy_time = { workspace = true, features = ["simulator"] }
 test-log = { workspace = true }
 zstd = { workspace = true }
 
@@ -79,6 +82,7 @@ fail-on-warnings = [
     "switchy_http_cookie?/fail-on-warnings",
     "switchy_http_models/fail-on-warnings",
     "switchy_http_wire?/fail-on-warnings",
+    "switchy_log?/fail-on-warnings",
     "switchy_rustls?/fail-on-warnings",
     "switchy_tcp?/fail-on-warnings",
     "switchy_time?/fail-on-warnings",
@@ -123,7 +127,7 @@ net-switchy = [
 # Simulated sockets from the switchy simulator (`switchy_tcp`'s simulator), for
 # deterministic tests of the async client and server. This selects the simulator backend
 # of `switchy_async` for the whole build, so build it in a cargo invocation of its own.
-# Ignored when `net-switchy` or `net-tokio` is enabled too.
+# Ignored when `net-switchy` or `net-tokio` is enabled too (`simulator` is not).
 net-simulator = ["dep:switchy_tcp", "native", "switchy_tcp/simulator"]
 # Sockets from Tokio (`switchy_tcp`), for programs still on the Tokio backend. Ignored when
 # `net-switchy` is enabled too.
@@ -134,8 +138,16 @@ net-tokio = [
     "switchy_tcp/tokio",
 ]
 
-reqwest   = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
-simulator = ["switchy_deflate?/simulator", "switchy_time?/simulator"]
+reqwest = ["dep:reqwest", "reqwest?/query", "switchy_http_models/reqwest"]
+# Everything asynchronous here speaks HTTP over the simulation run's sockets, whichever
+# `net-*` features are enabled too, and `switchy_http::Client` is the `native` client.
+simulator = [
+    "net-simulator",
+    "switchy_async/simulator",
+    "switchy_deflate?/simulator",
+    "switchy_tcp?/simulator",
+    "switchy_time?/simulator",
+]
 
 json   = ["dep:serde_json", "dep:serde_urlencoded", "reqwest?/json", "serde"]
 stream = ["dep:futures-core", "reqwest?/stream"]

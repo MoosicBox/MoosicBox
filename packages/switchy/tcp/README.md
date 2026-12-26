@@ -8,7 +8,7 @@ The TCP package provides:
 
 - **Generic TCP Traits**: Abstract TCP listener and stream interfaces
 - **Tokio Integration**: Production-ready async TCP networking
-- **Simulator Support**: Mock TCP networking for testing
+- **Simulator Support**: TCP between the hosts of a simulation run
 - **Stream Splitting**: Read/write half separation for concurrent operations
 - **Address Handling**: Local and peer address access
 - **Type Safety**: Generic traits for different TCP implementations
@@ -25,7 +25,7 @@ The TCP package provides:
 ### Implementation Support
 
 - **Tokio TCP**: Production async TCP networking
-- **Simulator TCP**: Mock networking for testing and development
+- **Simulator TCP**: Deterministic networking for tests and simulations
 - **Wrapper Types**: Type-safe wrappers for different implementations
 
 ### Stream Operations
@@ -232,6 +232,8 @@ The simulator applies the faults of the run's simulated network
 - Once the peer's node goes down or restarts, reads and writes fail with
   `ConnectionReset`.
 
+`simulator::set_stream_buffer` sets how many bytes on their way a stream holds in each
+direction (256 KiB by default) before its writer waits for the reader.
 `simulator::set_listener_backlog` sets the size of a listener's queue of
 connections not yet accepted.
 
@@ -350,7 +352,6 @@ Core dependencies:
 Simulator-specific dependencies (when `simulator` feature is enabled):
 
 - **bytes**: Byte buffer management
-- **flume**: MPSC channel implementation
 - **scoped-tls**: Thread-local storage for simulator context
 
 ## Use Cases

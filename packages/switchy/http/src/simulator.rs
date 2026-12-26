@@ -1,14 +1,10 @@
-//! Simulator HTTP client backend implementation.
+//! The simulator's HTTP client: the [`native`](crate::native) client over the simulation
+//! run's sockets.
 //!
-//! This module provides a no-op HTTP client backend that returns empty responses without making
-//! any network requests. It is useful for testing and development environments where you want to
-//! avoid real network calls.
-//!
-//! All requests succeed immediately and return empty/default responses:
-//!
-//! * Status: 200 OK
-//! * Headers: Empty
-//! * Body: Empty
+//! Requests reach the run's hosts by name, through its network and its faults, and are
+//! answered by whatever listens there (such as [`crate::server`]). One nobody answers
+//! fails, as it does outside: there is no answer by default. `https` is carried in the clear
+//! (see [`crate::native`]).
 //!
 //! This module is only available when the `simulator` feature is enabled.
 //!
@@ -22,418 +18,249 @@ use std::{collections::BTreeMap, marker::PhantomData, time::Duration};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use switchy_http_wire::Url;
 
 use crate::{
     Error, GenericClient, GenericClientBuilder, GenericRequestBuilder, GenericResponse, Method,
-    StatusCode,
+    StatusCode, native,
 };
 
 /// Simulator HTTP client.
-///
-/// This client provides a no-op implementation that doesn't make any real network requests.
-/// All requests succeed immediately and return empty responses with a 200 OK status.
-#[derive(Default)]
-pub struct Client;
+pub struct Client(native::Client);
 
 impl Client {
     /// Create a new simulator HTTP client.
+    ///
+    /// # Panics
+    ///
+    /// * Never: a simulated client needs nothing from the system
     #[must_use]
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self(native::Client::new().expect("a client without TLS"))
+    }
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl GenericClient<crate::SimulatorRequestBuilder> for Client {
-    fn request(&self, _method: Method, _url: &str) -> crate::SimulatorRequestBuilder {
-        crate::RequestBuilderWrapper(RequestBuilder, PhantomData)
+    fn request(&self, method: Method, url: &str) -> crate::SimulatorRequestBuilder {
+        crate::RequestBuilderWrapper(
+            RequestBuilder {
+                client: self.0.clone(),
+                method,
+                url: Url::parse(url).map_err(native::Error::Url),
+                headers: vec![],
+                body: Bytes::new(),
+                timeout: None,
+            },
+            PhantomData,
+        )
     }
 }
 
 /// Builder for constructing a simulator HTTP client.
 ///
-/// This builder always succeeds when building a client since the simulator
-/// requires no configuration or initialization.
-pub struct ClientBuilder;
+/// Options left unset keep the other backends' defaults (no timeouts, no `User-Agent`).
+#[derive(Debug, Default)]
+pub struct ClientBuilder {
+    timeout: Option<Duration>,
+    connect_timeout: Option<Duration>,
+    user_agent: Option<String>,
+}
 
 impl crate::SimulatorClientBuilder {
     /// Create a new client builder for the simulator HTTP client.
     #[must_use]
     pub const fn new() -> Self {
-        Self(ClientBuilder, PhantomData, PhantomData)
+        Self(
+            ClientBuilder {
+                timeout: None,
+                connect_timeout: None,
+                user_agent: None,
+            },
+            PhantomData,
+            PhantomData,
+        )
     }
 }
 
 impl GenericClientBuilder<crate::SimulatorRequestBuilder, crate::SimulatorClient>
     for ClientBuilder
 {
-    fn timeout(&mut self, _timeout: Duration) {}
+    fn timeout(&mut self, timeout: Duration) {
+        self.timeout = Some(timeout);
+    }
 
-    fn connect_timeout(&mut self, _timeout: Duration) {}
+    fn connect_timeout(&mut self, timeout: Duration) {
+        self.connect_timeout = Some(timeout);
+    }
 
-    fn user_agent(&mut self, _user_agent: &str) {}
+    fn user_agent(&mut self, user_agent: &str) {
+        self.user_agent = Some(user_agent.to_owned());
+    }
 
     fn build(self) -> Result<crate::SimulatorClient, Error> {
-        Ok(crate::ClientWrapper(Client, PhantomData))
+        let mut builder = native::Client::builder();
+        if let Some(timeout) = self.timeout {
+            builder = builder.timeout(timeout);
+        }
+        if let Some(timeout) = self.connect_timeout {
+            builder = builder.connect_timeout(timeout);
+        }
+        if let Some(user_agent) = self.user_agent {
+            builder = builder.user_agent(&user_agent);
+        }
+        Ok(crate::ClientWrapper(Client(builder.build()?), PhantomData))
     }
 }
 
-/// Request builder for simulator HTTP client.
-///
-/// This builder ignores all configuration (headers, query parameters, body) and
-/// always returns an empty successful response when sent.
-pub struct RequestBuilder;
+/// Request builder for the simulator HTTP client.
+pub struct RequestBuilder {
+    client: native::Client,
+    method: Method,
+    url: Result<Url, native::Error>,
+    headers: Vec<(String, String)>,
+    body: Bytes,
+    timeout: Option<Duration>,
+}
 
 #[async_trait]
 impl GenericRequestBuilder<crate::SimulatorResponse> for RequestBuilder {
-    fn header(&mut self, _name: &str, _value: &str) {}
+    fn header(&mut self, name: &str, value: &str) {
+        self.headers.push((name.to_owned(), value.to_owned()));
+    }
 
-    fn query_param(&mut self, _name: &str, _value: &str) {}
+    fn query_param(&mut self, name: &str, value: &str) {
+        if let Ok(url) = &mut self.url {
+            url.append_query_pair(name, value);
+        }
+    }
 
-    fn query_param_opt(&mut self, _name: &str, _value: Option<&str>) {}
+    fn query_param_opt(&mut self, name: &str, value: Option<&str>) {
+        if let Some(value) = value {
+            self.query_param(name, value);
+        }
+    }
 
-    fn query_params(&mut self, _params: &[(&str, &str)]) {}
+    fn query_params(&mut self, params: &[(&str, &str)]) {
+        for (name, value) in params {
+            self.query_param(name, value);
+        }
+    }
 
-    fn body(&mut self, _body: Bytes) {}
+    fn body(&mut self, body: Bytes) {
+        self.body = body;
+    }
 
-    fn timeout(&mut self, _timeout: Duration) {}
+    fn timeout(&mut self, timeout: Duration) {
+        self.timeout = Some(timeout);
+    }
 
     async fn send(&mut self) -> Result<crate::SimulatorResponse, Error> {
-        Ok(crate::ResponseWrapper(Response::default()))
+        // Sent once: the wrapper is consumed by sending.
+        let url = std::mem::replace(
+            &mut self.url,
+            Err(native::Error::Refused("the request was sent already")),
+        )?;
+        let mut request = self
+            .client
+            .request_to(self.method.as_ref(), url)
+            .body(std::mem::take(&mut self.body));
+        for (name, value) in self.headers.drain(..) {
+            request = request.header(&name, &value);
+        }
+        if let Some(timeout) = self.timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request.send().await?;
+        let status = StatusCode::try_from_u16(response.status()).map_err(|_| Error::Decode)?;
+        Ok(crate::ResponseWrapper(Response {
+            status,
+            headers: None,
+            inner: Some(response),
+        }))
     }
 }
 
-/// HTTP response from simulator client.
-///
-/// This response always returns a 200 OK status with empty headers and body.
-#[derive(Default)]
+/// HTTP response from the simulator client.
 pub struct Response {
-    headers: BTreeMap<String, String>,
+    status: StatusCode,
+    headers: Option<BTreeMap<String, String>>,
+    /// None once the body was taken.
+    inner: Option<native::Response>,
+}
+
+impl Response {
+    fn take_body(&mut self) -> Result<native::Response, Error> {
+        self.inner
+            .take()
+            .ok_or(Error::Native(native::Error::Refused(
+                "the body was read already",
+            )))
+    }
 }
 
 #[async_trait]
 impl GenericResponse for Response {
     fn status(&self) -> StatusCode {
-        StatusCode::Ok
+        self.status
     }
 
     fn headers(&mut self) -> &BTreeMap<String, String> {
-        &self.headers
+        let inner = &self.inner;
+        self.headers.get_or_insert_with(|| {
+            inner
+                .iter()
+                .flat_map(|response| response.headers().iter())
+                .filter_map(|(name, value)| {
+                    let value = std::str::from_utf8(value).ok()?;
+                    Some((name.to_ascii_lowercase(), value.to_owned()))
+                })
+                .collect()
+        })
+    }
+
+    fn header_values(&mut self, name: &str) -> Vec<String> {
+        self.inner
+            .iter()
+            .flat_map(|response| response.headers().get_all(name))
+            .filter_map(|value| std::str::from_utf8(value).ok())
+            .map(ToOwned::to_owned)
+            .collect()
     }
 
     async fn text(&mut self) -> Result<String, Error> {
-        Ok(String::new())
+        let bytes = self.bytes().await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     async fn bytes(&mut self) -> Result<Bytes, Error> {
-        Ok(Bytes::new())
+        let mut response = self.take_body()?;
+        let mut body = vec![];
+        while let Some(chunk) = response.chunk().await? {
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body.into())
     }
 
     #[cfg(feature = "stream")]
     fn bytes_stream(
         &mut self,
     ) -> std::pin::Pin<Box<dyn futures_core::Stream<Item = Result<Bytes, Error>> + Send>> {
-        Box::pin(futures_util::stream::empty())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_log::test]
-    fn test_simulator_client_builder_succeeds() {
-        let builder = ClientBuilder;
-        let result =
-            GenericClientBuilder::<crate::SimulatorRequestBuilder, crate::SimulatorClient>::build(
-                builder,
-            );
-        assert!(result.is_ok());
-    }
-
-    #[test_log::test]
-    fn test_simulator_response_returns_ok_status() {
-        let response = Response::default();
-        assert_eq!(response.status(), StatusCode::Ok);
-    }
-
-    #[test_log::test]
-    fn test_simulator_response_returns_empty_headers() {
-        let mut response = Response::default();
-        let headers = response.headers();
-        assert!(headers.is_empty());
-    }
-
-    #[test_log::test]
-    fn test_default_header_values_answer_the_kept_value_case_insensitively() {
-        let mut response = Response {
-            headers: BTreeMap::from([("set-cookie".to_string(), "a=1".to_string())]),
+        let response = match self.take_body() {
+            Ok(response) => response,
+            Err(error) => return Box::pin(futures_util::stream::iter([Err(error)])),
         };
-        assert_eq!(
-            response.header_values("Set-Cookie"),
-            vec!["a=1".to_string()]
-        );
-        assert_eq!(response.header_values("content-type"), Vec::<String>::new());
-    }
-
-    #[test_log::test]
-    fn test_simulator_client_creates_request_builder() {
-        let client = Client::new();
-        let _builder = client.request(Method::Get, "http://example.com");
-        // If we get here without panic, the test passes
-    }
-
-    /// Test the complete request/response flow through the macro-generated HTTP client.
-    /// This exercises the full integration: client creation, request builder configuration,
-    /// sending requests, and consuming responses.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_full_request_response_flow() {
-        let client = crate::SimulatorClient::new();
-
-        // Build and send a request with multiple configurations
-        let response = client
-            .get("http://example.com/test")
-            .header("Authorization", "Bearer token")
-            .query_param("key", "value")
-            .query_param_opt("optional", Some("present"))
-            .query_param_opt("missing", None)
-            .query_params(&[("page", "1"), ("limit", "10")])
-            .send()
-            .await
-            .unwrap();
-
-        // Verify response properties
-        assert_eq!(response.status(), StatusCode::Ok);
-
-        // Verify response body consumption works
-        let text = response.text().await.unwrap();
-        assert_eq!(text, "");
-    }
-
-    /// Test that all HTTP method convenience methods are correctly wired through the macro.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_all_http_methods() {
-        let client = crate::SimulatorClient::new();
-
-        // Test all HTTP method convenience methods work through the macro-generated client
-        let get = client.get("http://example.com").send().await.unwrap();
-        assert_eq!(get.status(), StatusCode::Ok);
-
-        let post = client.post("http://example.com").send().await.unwrap();
-        assert_eq!(post.status(), StatusCode::Ok);
-
-        let put = client.put("http://example.com").send().await.unwrap();
-        assert_eq!(put.status(), StatusCode::Ok);
-
-        let patch = client.patch("http://example.com").send().await.unwrap();
-        assert_eq!(patch.status(), StatusCode::Ok);
-
-        let delete = client.delete("http://example.com").send().await.unwrap();
-        assert_eq!(delete.status(), StatusCode::Ok);
-
-        let head = client.head("http://example.com").send().await.unwrap();
-        assert_eq!(head.status(), StatusCode::Ok);
-
-        let options = client.options("http://example.com").send().await.unwrap();
-        assert_eq!(options.status(), StatusCode::Ok);
-    }
-
-    /// Test that the JSON serialization path works correctly through the macro-generated client.
-    /// This exercises the `json()` method which serializes via `serde_json`.
-    #[cfg(feature = "json")]
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_json_body_serialization() {
-        {
-            #[derive(serde::Serialize)]
-            struct TestPayload {
-                name: String,
-                value: i32,
-            }
-
-            let client = crate::SimulatorClient::new();
-
-            let payload = TestPayload {
-                name: "test".to_string(),
-                value: 42,
-            };
-
-            // Verify the JSON serialization path doesn't panic
-            let response = client
-                .post("http://example.com/api")
-                .json(&payload)
-                .send()
-                .await
-                .unwrap();
-
-            assert_eq!(response.status(), StatusCode::Ok);
-        }
-    }
-
-    /// Test that the form serialization path works correctly through the macro-generated client.
-    /// This exercises the `form()` method, which URL-encodes the body.
-    #[cfg(feature = "json")]
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_form_body_serialization() {
-        {
-            #[derive(serde::Serialize)]
-            struct FormData {
-                username: String,
-                password: String,
-            }
-
-            let client = crate::SimulatorClient::new();
-
-            let form = FormData {
-                username: "user".to_string(),
-                password: "pass".to_string(),
-            };
-
-            // Verify the form serialization path doesn't panic
-            let response = client
-                .post("http://example.com/login")
-                .form(&form)
-                .send()
-                .await
-                .unwrap();
-
-            assert_eq!(response.status(), StatusCode::Ok);
-        }
-    }
-
-    /// Test the `bytes_stream` response method works correctly through the macro-generated response.
-    #[cfg(feature = "stream")]
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_bytes_stream_consumption() {
-        {
-            use futures_util::StreamExt;
-
-            let client = crate::SimulatorClient::new();
-            let response = client.get("http://example.com").send().await.unwrap();
-
-            // Test consuming the response as a stream
-            let mut stream = response.bytes_stream();
-            let chunks: Vec<_> = stream.by_ref().collect().await;
-            assert!(chunks.is_empty());
-        }
-    }
-
-    /// Test that `Response::bytes()` returns empty bytes for simulator.
-    /// This verifies the `bytes()` code path in `GenericResponse` impl is working.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_response_bytes() {
-        {
-            use crate::GenericResponse;
-
-            let mut response = Response::default();
-            let bytes = response.bytes().await.unwrap();
-            assert!(bytes.is_empty());
-        }
-    }
-
-    /// Test that `Response::text()` returns empty string for simulator.
-    /// This verifies the `text()` code path in `GenericResponse` impl is working.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_response_text() {
-        {
-            use crate::GenericResponse;
-
-            let mut response = Response::default();
-            let text = response.text().await.unwrap();
-            assert_eq!(text, "");
-        }
-    }
-
-    /// Test that the underlying `RequestBuilder::body()` method accepts raw bytes.
-    /// This exercises the body path separately from the JSON serialization path.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_request_raw_body() {
-        let client = crate::SimulatorClient::new();
-
-        let body_bytes = Bytes::from_static(b"raw request body content");
-
-        let response = client
-            .post("http://example.com/upload")
-            .body(body_bytes)
-            .send()
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::Ok);
-    }
-
-    /// Test that `SimulatorClient::default()` produces a working client.
-    /// This exercises the Default impl generated by the macro.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_client_default() {
-        let client = crate::SimulatorClient::default();
-
-        let response = client.get("http://example.com").send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::Ok);
-    }
-
-    /// Test that headers can be retrieved through the macro-generated wrapper method.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_response_headers_through_wrapper() {
-        let client = crate::SimulatorClient::new();
-
-        let mut response = client.get("http://example.com").send().await.unwrap();
-
-        // Access headers through the wrapper's headers() method
-        let headers = response.headers();
-        assert!(headers.is_empty());
-    }
-
-    /// Test the `bytes_stream` on the `GenericResponse` trait impl directly.
-    #[cfg(feature = "stream")]
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_response_bytes_stream_trait() {
-        {
-            use crate::GenericResponse;
-            use futures_util::StreamExt;
-
-            let mut response = Response::default();
-
-            let mut stream = response.bytes_stream();
-            let chunks: Vec<_> = stream.by_ref().collect().await;
-            assert!(chunks.is_empty());
-        }
-    }
-
-    /// Test the `Client::request()` method with various HTTP methods.
-    /// This verifies the method parameter is correctly passed through.
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_client_request_with_different_methods() {
-        let client = Client::new();
-
-        // Test that request() works with different method types
-        let methods = [
-            Method::Get,
-            Method::Post,
-            Method::Put,
-            Method::Patch,
-            Method::Delete,
-            Method::Head,
-            Method::Options,
-        ];
-
-        for method in methods {
-            let _builder = client.request(method, "http://example.com");
-            // If we reach here without panic, the test passes
-        }
-    }
-
-    /// Test JSON deserialization of response body.
-    /// This exercises the `json()` method on the Response wrapper.
-    #[cfg(feature = "json")]
-    #[test_log::test(switchy_async::test)]
-    async fn test_simulator_response_json_deserialization_empty() {
-        let client = crate::SimulatorClient::new();
-
-        let response = client.get("http://example.com/api").send().await.unwrap();
-
-        // The simulator returns empty bytes, so deserializing any non-empty type will fail.
-        // But deserializing to an empty structure or Option should work with appropriate JSON.
-        // Since simulator returns empty bytes (not valid JSON), this should fail.
-        let result: Result<serde_json::Value, _> = response.json().await;
-        assert!(result.is_err());
+        Box::pin(futures_util::stream::try_unfold(
+            response,
+            |mut response| async move {
+                let chunk = response.chunk().await?;
+                Ok(chunk.map(|chunk| (Bytes::from(chunk), response)))
+            },
+        ))
     }
 }

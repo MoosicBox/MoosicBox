@@ -418,7 +418,7 @@ Default features: `actix`, `compress`, `cors`, `htmx`, `openapi-all`, `serde`, `
 Available features:
 
 - `actix` - Enable Actix Web backend support (enabled by default)
-- `simulator` - Enable test simulator backend (for testing without Actix)
+- `simulator` - Serve on a simulation run's network instead of Actix's sockets (CORS and compression settings are not applied)
 - `serde` - Enable JSON serialization/deserialization support (enabled by default)
 - `cors` - Enable CORS middleware support (enabled by default)
 - `compress` - Enable response compression (enabled by default)

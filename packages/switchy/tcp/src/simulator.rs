@@ -28,31 +28,31 @@
 //!   the link.
 //! * Once the peer's node goes down (or restarts), reads and writes fail with
 //!   [`io::ErrorKind::ConnectionReset`].
+//!
+//! A stream holds a bounded number of bytes on their way ([`set_stream_buffer`]), so a peer that
+//! stops reading blocks its writer. Shutting a stream down ends what its peer reads, once the
+//! data before it has arrived; the other direction goes on.
+//!
+//! All state belongs to the simulation run, whichever of its threads uses it.
 
 use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{self},
     marker::PhantomData,
     net::{Ipv4Addr, SocketAddr},
     pin::Pin,
     str::FromStr,
-    sync::{
-        RwLock,
-        atomic::{AtomicU16, Ordering},
-    },
-    task::{Context, Poll},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
 use async_trait::async_trait;
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use scoped_tls::scoped_thread_local;
 use switchy_async::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::mpsc::{Receiver, Sender, TrySendError},
     time,
-    util::CancellationToken,
 };
 use switchy_network::Instant;
 
@@ -67,11 +67,20 @@ pub const DEFAULT_LISTENER_BACKLOG: usize = 64;
 /// The default time a connect waits for a partition to heal before it times out.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A bound listener, as connecting clients see it.
-#[derive(Clone)]
+/// The default number of bytes on their way a stream holds in each direction.
+pub const DEFAULT_STREAM_BUFFER: usize = 256 * 1024;
+
+/// The first port given to a client connection.
+const EPHEMERAL_PORT_START: u16 = 40_000;
+
+/// A bound listener.
 struct ListenerEntry {
     id: u64,
-    tx: flume::Sender<(TcpStream, SocketAddr)>,
+    /// Connections not accepted yet, at most `backlog`.
+    queue: VecDeque<(TcpStream, SocketAddr)>,
+    backlog: usize,
+    /// Tasks waiting to accept one.
+    accepting: Vec<Waker>,
     /// The network node that bound it, and that node's incarnation then.
     node: Option<String>,
     incarnation: u64,
@@ -86,17 +95,38 @@ impl ListenerEntry {
     }
 }
 
-thread_local! {
-    static TCP_LISTENERS: RefCell<RwLock<BTreeMap<SocketAddr, ListenerEntry>>> =
-        const { RefCell::new(RwLock::new(BTreeMap::new())) };
-    static NEXT_LISTENER_ID: Cell<u64> = const { Cell::new(1) };
-    static LISTENER_BACKLOG: Cell<usize> = const { Cell::new(DEFAULT_LISTENER_BACKLOG) };
-    static CONNECT_TIMEOUT: Cell<Duration> = const { Cell::new(DEFAULT_CONNECT_TIMEOUT) };
+/// The run's TCP: its listeners, and what new sockets get.
+struct State {
+    listeners: BTreeMap<SocketAddr, ListenerEntry>,
+    next_listener: u64,
+    next_port: u16,
+    backlog: usize,
+    connect_timeout: Duration,
+    stream_buffer: usize,
+}
 
-    static EPHEMERAL_PORT_START: RefCell<AtomicU16> =
-        const { RefCell::new(AtomicU16::new(40000)) };
-    static NEXT_PORT: RefCell<AtomicU16> = RefCell::new(AtomicU16::new(ephemeral_port_start()));
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            listeners: BTreeMap::new(),
+            next_listener: 1,
+            next_port: EPHEMERAL_PORT_START,
+            backlog: DEFAULT_LISTENER_BACKLOG,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            stream_buffer: DEFAULT_STREAM_BUFFER,
+        }
+    }
+}
 
+#[derive(Default)]
+struct Shared(Mutex<State>);
+
+/// Run `f` on the current run's TCP. What `f` takes out must be dropped after: dropping a
+/// listener or stream comes back here.
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let shared = switchy_simulation::state::<Shared>();
+    let mut state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+    f(&mut state)
 }
 
 /// Returns the starting port number for ephemeral port allocation.
@@ -104,17 +134,15 @@ thread_local! {
 /// Ephemeral ports are automatically assigned to client connections when no specific port
 /// is requested.
 #[must_use]
-pub fn ephemeral_port_start() -> u16 {
-    EPHEMERAL_PORT_START.with_borrow(|x| x.load(Ordering::SeqCst))
+pub const fn ephemeral_port_start() -> u16 {
+    EPHEMERAL_PORT_START
 }
 
 /// Resets the ephemeral port counter to its starting value.
 ///
 /// This is useful for test isolation to ensure deterministic port allocation.
 pub fn reset_next_port() {
-    NEXT_PORT.with_borrow(|x| {
-        x.store(ephemeral_port_start(), Ordering::SeqCst);
-    });
+    with_state(|state| state.next_port = EPHEMERAL_PORT_START);
 }
 
 /// Allocates and returns the next available ephemeral port number.
@@ -123,14 +151,13 @@ pub fn reset_next_port() {
 /// the maximum port value.
 #[must_use]
 pub fn next_port() -> u16 {
-    NEXT_PORT.with_borrow(|x| {
-        let mut port = x.fetch_add(1, Ordering::SeqCst);
-
+    with_state(|state| {
+        let port = state.next_port;
         if port == u16::MAX {
-            port = ephemeral_port_start();
-            x.store(port, Ordering::SeqCst);
+            state.next_port = EPHEMERAL_PORT_START;
+            return EPHEMERAL_PORT_START;
         }
-
+        state.next_port += 1;
         port
     })
 }
@@ -173,42 +200,48 @@ pub fn reset_dns() {
 /// The size of the queue of connections not yet accepted of listeners bound from now on.
 #[must_use]
 pub fn listener_backlog() -> usize {
-    LISTENER_BACKLOG.get()
+    with_state(|state| state.backlog)
 }
 
 /// Set the size (at least 1) of the queue of connections not yet accepted of listeners bound
 /// from now on. Connecting to a listener whose queue is full is refused.
 pub fn set_listener_backlog(backlog: usize) {
-    LISTENER_BACKLOG.set(backlog.max(1));
+    with_state(|state| state.backlog = backlog.max(1));
 }
 
 /// How long a connect waits for a partition between its nodes to heal.
 #[must_use]
 pub fn connect_timeout() -> Duration {
-    CONNECT_TIMEOUT.get()
+    with_state(|state| state.connect_timeout)
 }
 
 /// Set how long a connect waits for a partition between its nodes to heal before it fails with
 /// [`io::ErrorKind::TimedOut`].
 pub fn set_connect_timeout(timeout: Duration) {
-    CONNECT_TIMEOUT.set(timeout);
+    with_state(|state| state.connect_timeout = timeout);
+}
+
+/// How many bytes on their way a stream connected from now on holds in each direction.
+#[must_use]
+pub fn stream_buffer() -> usize {
+    with_state(|state| state.stream_buffer)
+}
+
+/// Set how many bytes (at least 1) on their way a stream connected from now on holds in each
+/// direction: a write waits while there are as many.
+pub fn set_stream_buffer(bytes: usize) {
+    with_state(|state| state.stream_buffer = bytes.max(1));
 }
 
 /// Resets all simulator state.
 ///
 /// This includes ephemeral ports, IP addresses, DNS mappings, bound listeners, the listener
-/// backlog and the connect timeout. Useful for ensuring a clean state between tests.
+/// backlog, the connect timeout and the stream buffer. Useful for ensuring a clean state between tests.
 pub fn reset() {
-    reset_next_port();
     reset_next_ip();
     reset_dns();
-    TCP_LISTENERS.with_borrow(|x| {
-        x.write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-    });
-    LISTENER_BACKLOG.set(DEFAULT_LISTENER_BACKLOG);
-    CONNECT_TIMEOUT.set(DEFAULT_CONNECT_TIMEOUT);
+    let old = with_state(std::mem::take);
+    drop(old);
 }
 
 struct Host {
@@ -272,8 +305,10 @@ fn parse_addr(mut addr: String, host: bool) -> Result<(SocketAddr, Option<String
         if host {
             // Within a host, binding a local address binds the host's own name. Any other name
             // is bound as given.
-            if HOST.is_set() && is_local_host_name(&host_name) {
-                host_name = HOST.with(|x| x.addr.clone());
+            if is_local_host_name(&host_name)
+                && let Some(node) = local_node()
+            {
+                host_name = node;
             }
 
             // A name keeps its address, so one host can bind several ports, and bind them again
@@ -284,16 +319,19 @@ fn parse_addr(mut addr: String, host: bool) -> Result<(SocketAddr, Option<String
             return Ok((SocketAddr::new(ip.into(), port), Some(host_name)));
         }
 
-        let ip = switchy_network::lookup(&host_name);
+        // Within a host, a local address is its own, as binding one was.
+        let own = is_local_host_name(&host_name)
+            .then(local_node)
+            .flatten()
+            .and_then(|node| switchy_network::lookup(&node));
+        let ip = own
+            .or_else(|| switchy_network::lookup(&host_name))
+            .or_else(|| Ipv4Addr::from_str(&host_name).ok());
         log::debug!("ip={ip:?} from host_name={host_name}");
 
-        if let Some(ip) = ip {
-            return Ok((SocketAddr::new(ip.into(), port), Some(host_name)));
-        }
-
-        SocketAddr::from_str(&host_name)
-            .map(|x| (x, Some(host_name)))
-            .map_err(|_| io::Error::new(io::ErrorKind::HostUnreachable, "Host unreachable"))?
+        let ip =
+            ip.ok_or_else(|| io::Error::new(io::ErrorKind::HostUnreachable, "Host unreachable"))?;
+        (SocketAddr::new(ip.into(), port), Some(host_name))
     } else {
         (SocketAddr::from_str(&addr)?, None)
     })
@@ -302,14 +340,10 @@ fn parse_addr(mut addr: String, host: bool) -> Result<(SocketAddr, Option<String
 /// In-memory TCP listener for the simulator.
 ///
 /// Listens for incoming TCP connections in the simulator without actual network I/O.
-/// Maintains a queue of pending connections and automatically manages the listener
-/// lifecycle through a cancellation token.
+/// Dropping it frees its address and closes the connections nobody accepted.
 pub struct TcpListener {
-    token: CancellationToken,
     id: u64,
     addr: SocketAddr,
-    // Handles listening for incoming connections
-    rx: flume::Receiver<(TcpStream, SocketAddr)>,
 }
 
 impl TcpListener {
@@ -319,10 +353,6 @@ impl TcpListener {
     ///
     /// * If the `TcpListener` fails to bind the address
     /// * If a listener is already bound to the address (by a node that has not crashed since)
-    ///
-    /// # Panics
-    ///
-    /// * If fails to bind the new listener address to the `TCP_LISTENERS` `RwLock`
     ///
     /// # Examples
     ///
@@ -335,59 +365,46 @@ impl TcpListener {
     /// # Ok(())
     /// # }
     /// ```
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // Tokio's signature
     pub async fn bind(addr: impl Into<String>) -> Result<Self, crate::Error> {
-        async {
-            let (tx, rx) = flume::bounded(listener_backlog());
-            let token = CancellationToken::new();
-            let addr = addr.into();
-            log::debug!("Binding TCP listener to addr={addr}");
+        let addr = addr.into();
+        log::debug!("Binding TCP listener to addr={addr}");
 
-            let (mut addr, _host_name) = parse_addr(addr, true)?;
-            // Port 0 asks for any free port, as with a real socket.
-            if addr.port() == 0 {
-                addr.set_port(next_port());
-            }
-
-            let node = local_node();
-            let incarnation = node.as_deref().map_or(0, switchy_network::incarnation);
-            let id = NEXT_LISTENER_ID.replace(NEXT_LISTENER_ID.get() + 1);
-
-            TCP_LISTENERS.with_borrow_mut(|x| {
-                let mut listeners = x.write().unwrap();
-                // A listener of a crashed node no longer holds its address.
-                if listeners.get(&addr).is_some_and(ListenerEntry::is_live) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AddrInUse,
-                        format!("Address in use: {addr}"),
-                    ));
-                }
-                listeners.insert(
-                    addr,
-                    ListenerEntry {
-                        id,
-                        tx,
-                        node,
-                        incarnation,
-                    },
-                );
-                drop(listeners);
-                Ok(())
-            })?;
-
-            let listener = Self {
-                token,
-                id,
-                addr,
-                rx,
-            };
-
-            assert!(listener.rx.is_empty());
-            assert!(TCP_LISTENERS.with_borrow(|x| x.read().unwrap().contains_key(&listener.addr)));
-            assert!(!listener.token.is_cancelled());
-
-            Ok(listener)
+        let (mut addr, _host_name) = parse_addr(addr, true)?;
+        // Port 0 asks for any free port, as with a real socket.
+        if addr.port() == 0 {
+            addr.set_port(next_port());
         }
-        .await
+
+        let node = local_node();
+        let incarnation = node.as_deref().map_or(0, switchy_network::incarnation);
+        let (id, dead) = with_state(|state| {
+            // A listener of a crashed node no longer holds its address.
+            if state
+                .listeners
+                .get(&addr)
+                .is_some_and(ListenerEntry::is_live)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("Address in use: {addr}"),
+                ));
+            }
+            let id = state.next_listener;
+            state.next_listener += 1;
+            let entry = ListenerEntry {
+                id,
+                queue: VecDeque::new(),
+                backlog: state.backlog,
+                accepting: vec![],
+                node,
+                incarnation,
+            };
+            Ok((id, state.listeners.insert(addr, entry)))
+        })?;
+        drop(dead);
+
+        Ok(Self { id, addr })
     }
 
     /// The address the listener is bound to (with the port chosen when port 0 was asked for).
@@ -400,13 +417,7 @@ impl TcpListener {
         Ok(self.addr)
     }
 
-    /// Shuts down the TCP listener and removes it from the simulator registry.
-    ///
-    /// # Panics
-    ///
-    /// * If the `CancellationToken` is already cancelled
-    /// * If the `CancellationToken` fails to cancel
-    /// * If the `TCP_LISTENERS` `RwLock` fails to remove the listener
+    /// Shuts down the TCP listener and frees its address, as dropping it does.
     ///
     /// # Examples
     ///
@@ -420,38 +431,52 @@ impl TcpListener {
     /// # }
     /// ```
     pub fn shutdown(self) {
-        self.shutdown_inner();
+        drop(self);
     }
 
-    /// # Panics
+    /// Polls for the next connection.
     ///
-    /// * If the `CancellationToken` is already cancelled
-    /// * If the `CancellationToken` fails to cancel
-    /// * If the `TCP_LISTENERS` `RwLock` fails to remove the listener
-    fn shutdown_inner(&self) {
-        log::debug!("Shutting down TCP listener at addr={}", self.addr);
-
-        assert!(!self.token.is_cancelled());
-
-        self.token.cancel();
-        assert!(self.token.is_cancelled());
-
-        // The address may have been bound again since (after this listener's node crashed).
-        TCP_LISTENERS.with_borrow_mut(|x| {
-            let mut listeners = x.write().unwrap();
-            if listeners.get(&self.addr).is_some_and(|x| x.id == self.id) {
-                listeners.remove(&self.addr);
+    /// # Errors
+    ///
+    /// * If the listener's node crashed since it was bound
+    pub fn poll_accept(&self, cx: &Context<'_>) -> Poll<io::Result<(TcpStream, SocketAddr)>> {
+        let polled = with_state(|state| {
+            let entry = state
+                .listeners
+                .get_mut(&self.addr)
+                .filter(|entry| entry.id == self.id && entry.is_live());
+            let Some(entry) = entry else {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    format!("Connection refused: {} is no longer bound", self.addr),
+                )));
+            };
+            if let Some(connection) = entry.queue.pop_front() {
+                return Poll::Ready(Ok(connection));
             }
+            if !entry.accepting.iter().any(|x| x.will_wake(cx.waker())) {
+                entry.accepting.push(cx.waker().clone());
+            }
+            Poll::Pending
         });
+        if polled.is_pending() {
+            // Its node may crash.
+            switchy_network::wake_on_change(cx.waker());
+        }
+        polled
     }
 }
 
 impl Drop for TcpListener {
     fn drop(&mut self) {
-        if self.token.is_cancelled() {
-            return;
-        }
-        self.shutdown_inner();
+        log::debug!("Shutting down TCP listener at addr={}", self.addr);
+
+        // The address may have been bound again since (after this listener's node crashed).
+        let entry = with_state(|state| {
+            let bound = state.listeners.get(&self.addr)?.id == self.id;
+            bound.then(|| state.listeners.remove(&self.addr)).flatten()
+        });
+        drop(entry);
     }
 }
 
@@ -487,25 +512,15 @@ impl crate::SimulatorTcpListener {
 impl GenericTcpListener<crate::SimulatorTcpStream> for TcpListener {
     async fn accept(&self) -> Result<(crate::SimulatorTcpStream, SocketAddr), crate::Error> {
         log::debug!("Accepting connection on TCP listener at addr={}", self.addr);
-        self.rx
-            .recv_async()
-            .await
-            .map_err(|e| {
-                crate::Error::IO(io::Error::new(
-                    io::ErrorKind::ConnectionRefused,
-                    format!("Connection refused: {e:?}"),
-                ))
-            })
-            .map(|(stream, addr)| {
-                log::debug!(
-                    "Accepted connection from addr={addr} on TCP listener at addr={}",
-                    self.addr
-                );
-                (
-                    crate::TcpStreamWrapper(stream, PhantomData, PhantomData),
-                    addr,
-                )
-            })
+        let (stream, addr) = std::future::poll_fn(|cx| self.poll_accept(cx)).await?;
+        log::debug!(
+            "Accepted connection from addr={addr} on TCP listener at addr={}",
+            self.addr
+        );
+        Ok((
+            crate::TcpStreamWrapper(stream, PhantomData, PhantomData),
+            addr,
+        ))
     }
 }
 
@@ -577,6 +592,55 @@ struct Segment {
     bytes: Bytes,
 }
 
+/// Whether the writer of a [`Direction`] writes any more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Open,
+    /// It does not, which the reader learns at the instant (at once without).
+    Ended(Option<Instant>),
+}
+
+/// One direction of a connection.
+struct Direction {
+    segments: VecDeque<Segment>,
+    /// The bytes in `segments`, at most `capacity`.
+    held: usize,
+    capacity: usize,
+    end: End,
+    /// Nobody reads any more.
+    abandoned: bool,
+    reader: Option<Waker>,
+    writer: Option<Waker>,
+}
+
+#[derive(Clone)]
+struct Pipe(Arc<Mutex<Direction>>);
+
+impl Pipe {
+    fn new(capacity: usize) -> Self {
+        Self(Arc::new(Mutex::new(Direction {
+            segments: VecDeque::new(),
+            held: 0,
+            capacity,
+            end: End::Open,
+            abandoned: false,
+            reader: None,
+            writer: None,
+        })))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Direction> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Wake a waker taken from a [`Pipe`], which is unlocked again by now.
+fn wake(waker: Option<Waker>) {
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
 /// Resolves once the network's faults change or `deadline` passes.
 struct Change {
     version: u64,
@@ -594,6 +658,75 @@ impl Future for Change {
         cx.waker().wake_by_ref();
         Poll::Pending
     }
+}
+
+/// The live listener at `address`: its identifier and node.
+fn find_listener(address: SocketAddr) -> io::Result<(u64, Option<String>)> {
+    with_state(|state| {
+        state
+            .listeners
+            .get(&address)
+            .filter(|entry| entry.is_live())
+            .map(|entry| (entry.id, entry.node.clone()))
+    })
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            format!("Failed to connect to {address}"),
+        )
+    })
+}
+
+/// Reach the listener at `peer_addr` from the node `client` over the run's network, waiting out
+/// partitions up to the connect timeout and taking a round trip. Returns the listener's
+/// identifier and node.
+async fn handshake(
+    client: Option<&str>,
+    peer_addr: SocketAddr,
+) -> io::Result<(u64, Option<String>)> {
+    let (mut listener, server) = find_listener(peer_addr)?;
+    if let (Some(client), Some(server)) = (client, server.as_deref())
+        && client != server
+    {
+        let deadline = Instant::now()
+            .checked_add(connect_timeout())
+            .unwrap_or_else(Instant::now);
+        loop {
+            // The handshake needs both directions.
+            if switchy_network::is_blocked(client, server)
+                || switchy_network::is_blocked(server, client)
+            {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!(
+                            "Connecting to {peer_addr} timed out: {client} and {server} are partitioned"
+                        ),
+                    ));
+                }
+                Change {
+                    version: switchy_network::version(),
+                    deadline,
+                }
+                .await;
+                // The listener's node may crash meanwhile.
+                find_listener(peer_addr)?;
+                continue;
+            }
+            let round_trip = switchy_network::sample_latency(client, server)
+                + switchy_network::sample_latency(server, client);
+            if round_trip > Duration::ZERO {
+                time::sleep(round_trip).await;
+            }
+            listener = find_listener(peer_addr)?.0;
+            if !switchy_network::is_blocked(client, server)
+                && !switchy_network::is_blocked(server, client)
+            {
+                break;
+            }
+        }
+    }
+    Ok((listener, server))
 }
 
 /// In-memory TCP stream for the simulator.
@@ -627,10 +760,6 @@ impl TcpStream {
     /// * If a partition between the nodes does not heal within the
     ///   [connect timeout](set_connect_timeout) ([`io::ErrorKind::TimedOut`])
     ///
-    /// # Panics
-    ///
-    /// * If the `TCP_LISTENERS` `RwLock` fails to read
-    ///
     /// # Examples
     ///
     /// ```rust
@@ -647,7 +776,6 @@ impl TcpStream {
         log::debug!("Connecting to server at server_addr={server_addr}");
 
         let client_port = next_port();
-        let client_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), client_port);
         let (peer_addr, _host_name) = parse_addr(server_addr, false).map_err(|e| match e {
             Error::IO(e) => e,
             Error::AddrParse(..) | Error::ParseInt(..) | Error::Send => io::Error::new(
@@ -656,100 +784,54 @@ impl TcpStream {
             ),
         })?;
 
-        let lookup = || {
-            TCP_LISTENERS
-                .with_borrow(|x| x.read().unwrap().get(&peer_addr).cloned())
-                .filter(ListenerEntry::is_live)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::ConnectionRefused,
-                        format!("Failed to connect to {peer_addr}"),
-                    )
-                })
-        };
-        let mut listener = lookup()?;
-
         let client_node = local_node();
-        if let (Some(client), Some(server)) = (client_node.clone(), listener.node.clone())
-            && client != server
-        {
-            let deadline = Instant::now()
-                .checked_add(connect_timeout())
-                .unwrap_or_else(Instant::now);
-            loop {
-                // The handshake needs both directions.
-                if switchy_network::is_blocked(&client, &server)
-                    || switchy_network::is_blocked(&server, &client)
-                {
-                    if Instant::now() >= deadline {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            format!(
-                                "Connecting to {peer_addr} timed out: {client} and {server} are partitioned"
-                            ),
-                        ));
-                    }
-                    Change {
-                        version: switchy_network::version(),
-                        deadline,
-                    }
-                    .await;
-                    // The listener's node may crash meanwhile.
-                    lookup()?;
-                    continue;
-                }
-                let round_trip = switchy_network::sample_latency(&client, &server)
-                    + switchy_network::sample_latency(&server, &client);
-                if round_trip > Duration::ZERO {
-                    time::sleep(round_trip).await;
-                }
-                listener = lookup()?;
-                if !switchy_network::is_blocked(&client, &server)
-                    && !switchy_network::is_blocked(&server, &client)
-                {
-                    break;
-                }
-            }
-        }
+        let (listener, server_node) = handshake(client_node.as_deref(), peer_addr).await?;
 
-        // FIXME: use mpmc::bounded when it's implemented
-        // let (tx1, rx1) = switchy_async::sync::mpsc::bounded(16);
-        // let (tx2, rx2) = switchy_async::sync::mpsc::bounded(16);
+        // The address the server sees: this host's own, except from itself.
+        let client_ip = client_node
+            .as_deref()
+            .filter(|_| client_node != server_node)
+            .map_or(Ipv4Addr::LOCALHOST, switchy_network::address_of);
+        let client_addr = SocketAddr::new(client_ip.into(), client_port);
 
-        let (tx1, rx1) = switchy_async::sync::mpsc::unbounded();
-        let (tx2, rx2) = switchy_async::sync::mpsc::unbounded();
-
-        let client_link = Link::new(client_node.clone(), listener.node.clone());
-        let server_link = Link::new(listener.node.clone(), client_node);
+        let capacity = stream_buffer();
+        let (to_server, to_client) = (Pipe::new(capacity), Pipe::new(capacity));
+        let client_link = Link::new(client_node.clone(), server_node.clone());
+        let server_link = Link::new(server_node, client_node);
 
         let stream_for_client = Self {
             local_addr: client_addr,
             peer_addr,
-            read_half: TcpStreamReadHalf::new(rx2, client_link.clone()),
-            write_half: TcpStreamWriteHalf::new(tx1, client_link),
+            read_half: TcpStreamReadHalf::new(to_client.clone(), client_link.clone()),
+            write_half: TcpStreamWriteHalf::new(to_server.clone(), client_link),
         };
 
         let stream_for_server = Self {
             local_addr: peer_addr,
             peer_addr: client_addr,
-            read_half: TcpStreamReadHalf::new(rx1, server_link.clone()),
-            write_half: TcpStreamWriteHalf::new(tx2, server_link),
+            read_half: TcpStreamReadHalf::new(to_server, server_link.clone()),
+            write_half: TcpStreamWriteHalf::new(to_client, server_link),
         };
 
         // Allow the async runtime to switch to a different Task before sending the connection
         time::sleep(Duration::from_nanos(0)).await;
 
-        listener
-            .tx
-            .try_send((stream_for_server, client_addr))
-            .map_err(|e| match e {
-                flume::TrySendError::Full(..) => {
-                    io::Error::new(io::ErrorKind::ConnectionRefused, "Connection queue is full")
-                }
-                flume::TrySendError::Disconnected(..) => {
-                    io::Error::new(io::ErrorKind::BrokenPipe, "Receiver dropped")
-                }
-            })?;
+        // What the queue does not take is dropped after the state is unlocked.
+        let mut offered = Some((stream_for_server, client_addr));
+        let accepting = with_state(|state| {
+            let entry = state
+                .listeners
+                .get_mut(&peer_addr)
+                .filter(|entry| entry.id == listener && entry.is_live())
+                .ok_or("The listener is gone")?;
+            if entry.queue.len() >= entry.backlog {
+                return Err("Connection queue is full");
+            }
+            entry.queue.extend(offered.take());
+            Ok(std::mem::take(&mut entry.accepting))
+        })
+        .map_err(|why| io::Error::new(io::ErrorKind::ConnectionRefused, why))?;
+        accepting.into_iter().for_each(Waker::wake);
 
         Ok(stream_for_client)
     }
@@ -771,35 +853,42 @@ impl GenericTcpStream<TcpStreamReadHalf, TcpStreamWriteHalf> for TcpStream {
 
 /// Read half of an in-memory TCP stream.
 ///
-/// Receives data from the peer through an in-memory channel. Implements buffering
-/// to handle partial reads efficiently.
+/// Dropping it makes the peer's writes fail.
 pub struct TcpStreamReadHalf {
-    /// Receiver for receiving data from the peer
-    rx: Receiver<Segment>,
-    read_buf: BytesMut,
-    /// The next segment, received but not arrived yet.
-    pending: Option<Segment>,
+    pipe: Pipe,
+    /// What is left of a segment a read took part of.
+    rest: Bytes,
     link: Link,
 }
 impl GenericTcpStreamReadHalf for TcpStreamReadHalf {}
 
 impl TcpStreamReadHalf {
-    fn new(rx: Receiver<Segment>, link: Link) -> Self {
+    const fn new(pipe: Pipe, link: Link) -> Self {
         Self {
-            rx,
-            read_buf: BytesMut::new(),
-            pending: None,
+            pipe,
+            rest: Bytes::new(),
             link,
         }
     }
 }
 
+impl Drop for TcpStreamReadHalf {
+    fn drop(&mut self) {
+        let mut direction = self.pipe.lock();
+        direction.abandoned = true;
+        direction.segments.clear();
+        direction.held = 0;
+        let writer = direction.writer.take();
+        drop(direction);
+        wake(writer);
+    }
+}
+
 /// Write half of an in-memory TCP stream.
 ///
-/// Sends data to the peer through an in-memory channel.
+/// Shutting it down, or dropping it, ends what the peer reads.
 pub struct TcpStreamWriteHalf {
-    /// Sender for sending data to the peer
-    tx: Sender<Segment>,
+    pipe: Pipe,
     link: Link,
     /// When the last segment sent arrives: later ones never overtake it.
     last_arrival: Option<Instant>,
@@ -807,12 +896,42 @@ pub struct TcpStreamWriteHalf {
 impl GenericTcpStreamWriteHalf for TcpStreamWriteHalf {}
 
 impl TcpStreamWriteHalf {
-    const fn new(tx: Sender<Segment>, link: Link) -> Self {
+    const fn new(pipe: Pipe, link: Link) -> Self {
         Self {
-            tx,
+            pipe,
             link,
             last_arrival: None,
         }
+    }
+
+    /// When what is sent now arrives.
+    fn arrival(&mut self) -> Option<Instant> {
+        let at = self
+            .link
+            .arrival()
+            .map(|at| self.last_arrival.map_or(at, |last| at.max(last)));
+        if at.is_some() {
+            self.last_arrival = at;
+        }
+        at
+    }
+
+    fn end(&mut self) {
+        if self.pipe.lock().end != End::Open {
+            return;
+        }
+        let at = self.arrival();
+        let mut direction = self.pipe.lock();
+        direction.end = End::Ended(at);
+        let reader = direction.reader.take();
+        drop(direction);
+        wake(reader);
+    }
+}
+
+impl Drop for TcpStreamWriteHalf {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -851,61 +970,43 @@ impl AsyncRead for TcpStreamReadHalf {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-
-        if !this.read_buf.is_empty() {
-            let to_copy = std::cmp::min(buf.remaining(), this.read_buf.len());
-            buf.put_slice(&this.read_buf.split_to(to_copy));
+        if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-
-        if let Err(e) = this.link.check() {
-            return Poll::Ready(Err(e));
-        }
-
-        if this.pending.is_none() {
-            match Pin::new(&mut this.rx).poll_recv(cx) {
-                Poll::Ready(Some(segment)) => this.pending = Some(segment),
-                Poll::Ready(None) => {
-                    log::trace!("Received empty response");
-                    return Poll::Ready(Ok(()));
-                }
-                Poll::Pending => {
-                    this.link.watch(cx);
-                    return Poll::Pending;
-                }
+        if this.rest.is_empty() {
+            this.link.check()?;
+            // Data and the end alike stall while a partition blocks them.
+            let blocked = this.link.inbound_blocked();
+            let mut direction = this.pipe.lock();
+            let next = match (direction.segments.front(), direction.end) {
+                (Some(segment), _) => Some(segment.at),
+                (None, End::Ended(at)) => Some(at),
+                (None, End::Open) => None,
+            };
+            let Some(at) = next.filter(|_| !blocked) else {
+                direction.reader = Some(cx.waker().clone());
+                drop(direction);
+                this.link.watch(cx);
+                return Poll::Pending;
+            };
+            if at.is_some_and(|at| Instant::now() < at) {
+                drop(direction);
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
             }
+            let Some(segment) = direction.segments.pop_front() else {
+                log::trace!("Read the end of the stream");
+                return Poll::Ready(Ok(()));
+            };
+            direction.held -= segment.bytes.len();
+            let writer = direction.writer.take();
+            drop(direction);
+            wake(writer);
+            log::trace!("Received {} bytes", segment.bytes.len());
+            this.rest = segment.bytes;
         }
-
-        // Data stalls while a partition blocks it, and arrives after the link's latency.
-        if this.link.inbound_blocked() {
-            this.link.watch(cx);
-            return Poll::Pending;
-        }
-        if this
-            .pending
-            .as_ref()
-            .and_then(|x| x.at)
-            .is_some_and(|at| Instant::now() < at)
-        {
-            cx.waker().wake_by_ref();
-            return Poll::Pending;
-        }
-        let Some(Segment { bytes, .. }) = this.pending.take() else {
-            unreachable!("a segment is pending");
-        };
-
-        if bytes.len() < 100 {
-            log::trace!("Received {} bytes ({bytes:?})", bytes.len());
-        } else {
-            log::trace!("Received {} bytes", bytes.len());
-        }
-        this.read_buf.extend_from_slice(&bytes);
-        let to_copy = std::cmp::min(buf.remaining(), this.read_buf.len());
-        let data = this.read_buf.split_to(to_copy);
-        if data.len() < 100 {
-            log::trace!("put_slice ({data:?})");
-        }
-        buf.put_slice(&data);
+        let count = buf.remaining().min(this.rest.len());
+        buf.put_slice(&this.rest.split_to(count));
         Poll::Ready(Ok(()))
     }
 }
@@ -913,51 +1014,54 @@ impl AsyncRead for TcpStreamReadHalf {
 impl AsyncWrite for TcpStreamWriteHalf {
     fn poll_write(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<Result<usize, io::Error>> {
         let this = self.get_mut();
-        if let Err(e) = this.link.check() {
-            return Poll::Ready(Err(e));
+        this.link.check()?;
+        let room = {
+            let mut direction = this.pipe.lock();
+            if direction.abandoned || direction.end != End::Open {
+                let why = if direction.abandoned {
+                    "receiver dropped"
+                } else {
+                    "the stream was shut down"
+                };
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, why)));
+            }
+            let room = direction.capacity - direction.held;
+            if room == 0 {
+                direction.writer = Some(cx.waker().clone());
+            }
+            room
+        };
+        if data.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        if room == 0 {
+            this.link.watch(cx);
+            return Poll::Pending;
         }
 
-        let bytes = Bytes::copy_from_slice(data);
-        let len = bytes.len();
-        let at = this
-            .link
-            .arrival()
-            .map(|at| this.last_arrival.map_or(at, |last| at.max(last)));
-        if at.is_some() {
-            this.last_arrival = at;
-        }
-
-        log::trace!("Sending bytes={bytes:?}");
-        match this.tx.try_send(Segment { at, bytes }) {
-            Ok(()) => {
-                log::trace!("Sent {len} bytes");
-                Poll::Ready(Ok(data.len()))
-            }
-            Err(TrySendError::Full(..)) => {
-                log::trace!("Sender full, cannot send {len} bytes");
-                Poll::Pending
-            }
-            Err(TrySendError::Disconnected(..)) => {
-                log::trace!("Sender closed, cannot send {len} bytes");
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "receiver dropped",
-                )))
-            }
-        }
+        let bytes = Bytes::copy_from_slice(&data[..data.len().min(room)]);
+        let count = bytes.len();
+        let at = this.arrival();
+        let mut direction = this.pipe.lock();
+        direction.held += count;
+        direction.segments.push_back(Segment { at, bytes });
+        let reader = direction.reader.take();
+        drop(direction);
+        wake(reader);
+        log::trace!("Sent {count} bytes");
+        Poll::Ready(Ok(count))
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
-        log::trace!("poll_flush");
         Poll::Ready(Ok(()))
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
-        log::trace!("poll_shutdown");
+        self.get_mut().end();
         Poll::Ready(Ok(()))
     }
 }
@@ -969,9 +1073,13 @@ mod test {
     use pretty_assertions::{assert_eq, assert_ne};
     use serial_test::serial;
     use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
-    use switchy_async::{runtime, task};
+    use switchy_async::{runtime, task, util::CancellationToken};
 
     use super::*;
+
+    fn is_listening(addr: SocketAddr) -> bool {
+        with_state(|state| state.listeners.contains_key(&addr))
+    }
 
     #[switchy_async::test]
     #[test_log::test]
@@ -994,12 +1102,7 @@ mod test {
         let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 8080);
 
         let _listener = TcpListener::bind(addr.to_string()).await.unwrap();
-        TCP_LISTENERS.with_borrow_mut(|x| {
-            assert!(
-                x.read().unwrap().contains_key(&addr),
-                "TcpListener should exist in TCP_LISTENERS"
-            );
-        });
+        assert!(is_listening(addr));
     }
 
     #[switchy_async::test]
@@ -1020,7 +1123,7 @@ mod test {
 
         let listener = TcpListener::bind(addr.to_string()).await.unwrap();
         assert!(
-            listener.rx.is_empty(),
+            with_state(|state| state.listeners[&listener.addr].queue.is_empty()),
             "TcpListener receiver should be empty initially"
         );
     }
@@ -1033,12 +1136,7 @@ mod test {
 
         let listener = TcpListener::bind(addr.to_string()).await.unwrap();
         listener.shutdown();
-        TCP_LISTENERS.with_borrow_mut(|x| {
-            assert!(
-                !x.read().unwrap().contains_key(&addr),
-                "TcpListener should be removed from TCP_LISTENERS"
-            );
-        });
+        assert!(!is_listening(addr));
     }
 
     #[test_log::test]
@@ -1582,15 +1680,11 @@ mod test {
 
             {
                 let _listener = TcpListener::bind(addr.to_string()).await.unwrap();
-                TCP_LISTENERS.with_borrow(|x| {
-                    assert!(x.read().unwrap().contains_key(&addr));
-                });
+                assert!(is_listening(addr));
             } // listener dropped here
 
             // Verify cleanup happened
-            TCP_LISTENERS.with_borrow(|x| {
-                assert!(!x.read().unwrap().contains_key(&addr));
-            });
+            assert!(!is_listening(addr));
         });
 
         runtime.wait().unwrap();
@@ -1708,9 +1802,7 @@ mod test {
         reset_next_port();
 
         // Set port counter to u16::MAX - 1
-        NEXT_PORT.with_borrow(|x| {
-            x.store(u16::MAX - 1, Ordering::SeqCst);
-        });
+        with_state(|state| state.next_port = u16::MAX - 1);
 
         // Get port at MAX - 1
         let port1 = next_port();
@@ -1739,14 +1831,9 @@ mod test {
         // This test verifies that writing to a stream where the other end has been
         // dropped will eventually return a BrokenPipe error.
 
-        // Create the channels directly to test the write half behavior
-        let (tx, rx) = switchy_async::sync::mpsc::unbounded::<Segment>();
-
-        // Drop the receiver
-        drop(rx);
-
-        // Create a write half with the orphaned sender
-        let mut write_half = TcpStreamWriteHalf::new(tx, Link::default());
+        let pipe = Pipe::new(16);
+        drop(TcpStreamReadHalf::new(pipe.clone(), Link::default()));
+        let mut write_half = TcpStreamWriteHalf::new(pipe, Link::default());
 
         // Use the low-level poll_write to verify error behavior
         let waker = futures::task::noop_waker();
@@ -1847,6 +1934,25 @@ mod test {
 
         // Second call should panic because we're out of IPs
         let _ip2 = next_ip();
+    }
+
+    #[test_log::test]
+    fn every_thread_of_a_run_shares_its_listeners_and_no_other_run_does() {
+        let run = switchy_simulation::Context::new(1);
+        let listener = switchy_simulation::with_context(Arc::clone(&run), || {
+            futures::executor::block_on(TcpListener::bind("127.0.0.1:8080")).unwrap()
+        });
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                switchy_simulation::with_context(Arc::clone(&run), || {
+                    assert!(is_listening(listener.addr));
+                });
+                switchy_simulation::with_context(switchy_simulation::Context::new(2), || {
+                    assert!(!is_listening(listener.addr));
+                });
+            });
+        });
+        switchy_simulation::with_context(run, || drop(listener));
     }
 
     /// TCP under the faults of the run's simulated network.

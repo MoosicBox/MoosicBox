@@ -14,6 +14,11 @@
 //! * Path pattern matching with parameter extraction
 //! * Application state management
 //!
+//! With the `simulator` feature, the server [`WebServerBuilder::build_simulator`] builds serves
+//! its routes and static files over the simulation run's network once started: a host of the
+//! run (or another, with `switchy_http`'s client) reaches it by name and port, through the
+//! network's faults. CORS and compression settings are not applied.
+//!
 //! # Example
 //!
 //! ```rust
@@ -45,6 +50,9 @@
 //! assert_eq!(params.get("id"), Some(&"123".to_string()));
 //! assert_eq!(params.get("post_id"), Some(&"456".to_string()));
 //! ```
+
+#[cfg(feature = "simulator")]
+mod serve;
 
 use std::{
     collections::BTreeMap,
@@ -447,10 +455,19 @@ impl SimulationStub {
         self
     }
 
-    /// Get a header value by name
+    /// Get a header value by name (case-insensitive)
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.request.headers.get(name).map(String::as_str)
+        let headers = &self.request.headers;
+        headers
+            .get(name)
+            .or_else(|| {
+                headers
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value)
+            })
+            .map(String::as_str)
     }
 
     /// Get the request path
@@ -545,7 +562,7 @@ impl crate::request::HttpRequestTrait for SimulationStub {
     }
 
     fn header(&self, name: &str) -> Option<&str> {
-        self.request.headers.get(name).map(String::as_str)
+        Self::header(self, name)
     }
 
     fn headers(&self) -> BTreeMap<String, String> {
@@ -1056,9 +1073,13 @@ impl WebServer for SimulatorWebServer {
 }
 
 impl WebServerBuilder {
-    /// Build a simulator web server instance
+    /// Build a simulator web server instance, which serves on the simulation run's network
+    /// from `start` until `stop`. Without the `simulator` feature it serves nothing.
     #[must_use]
     pub fn build_simulator(self) -> Box<dyn WebServer> {
+        #[cfg(feature = "simulator")]
+        return serve::build(self);
+        #[cfg(not(feature = "simulator"))]
         Box::new(SimulatorWebServer {
             scopes: self.scopes,
             routes: BTreeMap::new(),

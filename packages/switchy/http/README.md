@@ -25,7 +25,7 @@ switchy_http = "0.1.4"
 # Real network backend
 # switchy_http = { version = "0.1.4", default-features = false, features = ["reqwest", "json", "stream"] }
 
-# Simulated backend (no network requests)
+# Simulated backend (requests stay within the simulation run's network)
 # switchy_http = { version = "0.1.4", default-features = false, features = ["simulator", "json", "stream"] }
 ```
 
@@ -221,7 +221,7 @@ async fn fetch_with_timeouts() -> Result<(), switchy_http::Error> {
 }
 ```
 
-The simulator backend accepts these options and ignores them.
+The simulator backend honours these options, on the simulated clock.
 
 ### Error Handling
 
@@ -320,7 +320,12 @@ actix underneath. TLS is `rustls` with the operating system's trust store
 
 ### `simulator` Feature
 
-Enables a simulated HTTP backend for testing and development.
+HTTP between the hosts of a simulation run. `switchy_http::Client` is the `native` client over
+the run's simulated TCP, `server` listens on it, and both do so whichever `net-*` features the
+build enables too. A request reaches the host it names, through the network's latency,
+partitions and crashes; one nobody answers fails. `https` is carried in the clear unless the
+client is given a TLS configuration, and the system's trust store and proxy variables are not
+read. The `blocking` client is not simulated.
 
 ### `json` Feature
 

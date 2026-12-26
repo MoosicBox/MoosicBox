@@ -274,7 +274,7 @@ async fn run_client(
 ) -> ClientResult {
     log::info!("Starting client {client_id}");
 
-    let base_url = format!("http://localhost:{server_port}");
+    let base_url = format!("http://web-server:{server_port}");
     let client = HttpClient::new();
     let mut request_count = 0;
 

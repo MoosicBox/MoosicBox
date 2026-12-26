@@ -1,13 +1,17 @@
 //! The async client on switchy's sockets in a build that also selects the simulator backend
-//! (as `--all-features` does): the sockets need a native runtime, and the client's deadlines
+//! (without this crate's own `simulator`): the sockets need a native runtime, and the client's deadlines
 //! and tasks follow them onto it rather than the simulator's, whose timers never elapse
 //! there (and woke their task on every poll, which starved the runtime's I/O).
 //!
 //! ```sh
-//! cargo test -p switchy_http --features native,net-switchy,net-simulator \
+//! cargo test -p switchy_http --no-default-features --features native,net-switchy,net-simulator \
 //!     --test native_beside_simulator
 //! ```
-#![cfg(all(feature = "net-switchy", feature = "net-simulator"))]
+#![cfg(all(
+    feature = "net-switchy",
+    feature = "net-simulator",
+    not(feature = "simulator")
+))]
 #![allow(clippy::unwrap_used)]
 
 use std::{

@@ -12,6 +12,11 @@
 //! TLS connections offer `h2` through ALPN; an HTTP/2 connection carries every request
 //! to its origin concurrently, multiplexed on one connection.
 //!
+//! In a simulation (see [`crate::net`]) the client reaches the run's hosts, by their names.
+//! Unless [`ClientBuilder::tls_config`] gives it a TLS configuration, `https` connections
+//! are carried in the clear there (on port 443 like any other), so a simulated host serves
+//! them as it serves `http`, and no proxies are read from the environment.
+//!
 //! ```rust,no_run
 //! # async fn demo() -> Result<(), switchy_http::native::Error> {
 //! let client = switchy_http::native::Client::builder()
@@ -40,7 +45,7 @@ use std::{
     time::Duration,
 };
 
-use crate::net::rt::time::Instant;
+use crate::net::{SIMULATED, rt::time::Instant};
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use switchy_http_wire::{
     BodyDecoder, BodyKind, Headers, Limits, Parsed, Request, Response as Head, Scheme, Url,
@@ -306,14 +311,18 @@ impl ClientBuilder {
     ///
     /// * [`Error::Tls`] if the platform certificate verifier cannot be set up
     pub fn build(self) -> Result<Client, Error> {
-        let base = match self.tls {
-            Some(config) => (*config).clone(),
-            None => platform_tls()?,
+        let tls = match self.tls {
+            Some(config) => Some(Tls::new((*config).clone())),
+            None if SIMULATED => None,
+            None => Some(Tls::new(platform_tls()?)),
         };
-        let mut h1 = base.clone();
-        h1.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let mut h2 = base;
-        h2.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let proxies = self.proxies.unwrap_or_else(|| {
+            if SIMULATED {
+                Proxies::default()
+            } else {
+                Proxies::from_env()
+            }
+        });
         Ok(Client {
             inner: Arc::new(Inner {
                 timeout: self.timeout,
@@ -321,10 +330,9 @@ impl ClientBuilder {
                 redirect_limit: self.redirect_limit,
                 https_only: self.https_only,
                 user_agent: self.user_agent,
-                proxies: self.proxies.unwrap_or_else(Proxies::from_env),
+                proxies,
                 limits: self.limits,
-                tls_h1: Arc::new(h1),
-                tls_h2: Arc::new(h2),
+                tls,
                 http2: Http2Options {
                     alpn: self.http2.alpn && cfg!(feature = "http2"),
                     prior_knowledge: self.http2.prior_knowledge && cfg!(feature = "http2"),
@@ -424,20 +432,33 @@ impl Drop for Probe {
 }
 
 // The simulator's sockets are large; it is a test backend, so they stay unboxed.
-#[cfg_attr(
-    all(
-        feature = "net-simulator",
-        not(feature = "net-switchy"),
-        not(feature = "net-tokio")
-    ),
-    allow(clippy::large_enum_variant)
-)]
+#[cfg_attr(feature = "net-simulator", allow(clippy::large_enum_variant))]
 enum Acquired {
     Idle(Transport, Slot),
     /// A place for a new connection; `true` if it probes for HTTP/2 (see `Probe`).
     New(Slot, bool),
     #[cfg(feature = "http2")]
     H2(crate::h2_client::H2Connection),
+}
+
+/// TLS as configured, by the protocols it offers.
+#[derive(Debug)]
+struct Tls {
+    h1: Arc<rustls::ClientConfig>,
+    h2: Arc<rustls::ClientConfig>,
+}
+
+impl Tls {
+    fn new(base: rustls::ClientConfig) -> Self {
+        let mut h1 = base.clone();
+        h1.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut h2 = base;
+        h2.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Self {
+            h1: Arc::new(h1),
+            h2: Arc::new(h2),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -449,8 +470,9 @@ struct Inner {
     user_agent: Option<String>,
     proxies: Proxies,
     limits: Limits,
-    tls_h1: Arc<rustls::ClientConfig>,
-    tls_h2: Arc<rustls::ClientConfig>,
+    /// None for a simulated client given no configuration, whose secure connections are
+    /// carried in the clear.
+    tls: Option<Tls>,
     http2: Http2Options,
     pool_config: PoolConfig,
     decompress: bool,
@@ -1136,15 +1158,18 @@ impl Client {
             if !url.scheme().is_secure() {
                 return Ok((tcp, offer_h2));
             }
+            let Some(tls) = &inner.tls else {
+                return Ok((tcp, false));
+            };
             let Transport::Plain(tcp) = tcp else {
                 unreachable!("TLS is only layered on a plain connection")
             };
             let name = rustls::pki_types::ServerName::try_from(url.host_str())
                 .map_err(|_| Error::Url(switchy_http_wire::Error::InvalidHost))?;
             let config = if offer_h2 {
-                Arc::clone(&inner.tls_h2)
+                Arc::clone(&tls.h2)
             } else {
-                Arc::clone(&inner.tls_h1)
+                Arc::clone(&tls.h1)
             };
             let tls = switchy_rustls::connect(config, name, tcp)
                 .await
@@ -1351,14 +1376,7 @@ async fn tunnel(
 /// A connection, plain or TLS. It is a byte stream, so it can carry an upgraded protocol
 /// (see [`Response::upgrade`]).
 // The simulator's sockets are large; it is a test backend, so they stay unboxed.
-#[cfg_attr(
-    all(
-        feature = "net-simulator",
-        not(feature = "net-switchy"),
-        not(feature = "net-tokio")
-    ),
-    allow(clippy::large_enum_variant)
-)]
+#[cfg_attr(feature = "net-simulator", allow(clippy::large_enum_variant))]
 pub enum Transport {
     /// Plain TCP.
     Plain(Tcp),
@@ -1435,14 +1453,7 @@ impl Drop for H2Stream {
 
 #[derive(Debug)]
 // The simulator's sockets are large; it is a test backend, so they stay unboxed.
-#[cfg_attr(
-    all(
-        feature = "net-simulator",
-        not(feature = "net-switchy"),
-        not(feature = "net-tokio")
-    ),
-    allow(clippy::large_enum_variant)
-)]
+#[cfg_attr(feature = "net-simulator", allow(clippy::large_enum_variant))]
 enum Body {
     H1 {
         decoder: BodyDecoder,

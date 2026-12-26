@@ -5,7 +5,8 @@
 #![cfg(all(
     feature = "native",
     feature = "cache",
-    any(feature = "net-switchy", feature = "net-tokio")
+    any(feature = "net-switchy", feature = "net-tokio"),
+    not(feature = "simulator")
 ))]
 #![allow(clippy::unwrap_used)]
 

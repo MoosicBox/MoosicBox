@@ -8,7 +8,8 @@
     feature = "native",
     feature = "gzip",
     feature = "deflate",
-    any(feature = "net-switchy", feature = "net-tokio")
+    any(feature = "net-switchy", feature = "net-tokio"),
+    not(feature = "simulator")
 ))]
 #![allow(clippy::unwrap_used)]
 
