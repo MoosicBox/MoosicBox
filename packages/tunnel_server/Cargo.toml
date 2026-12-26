@@ -67,6 +67,10 @@ tokio = { workspace = true, features = [
 ] }
 tracing = { workspace = true, optional = true }
 
+[dev-dependencies]
+switchy_database            = { workspace = true, features = ["schema"] }
+switchy_database_connection = { workspace = true, features = ["sqlite-sqlx"] }
+
 [features]
 default = [
     "base64",

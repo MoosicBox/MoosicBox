@@ -11,6 +11,8 @@
 mod api;
 mod auth;
 mod db;
+#[cfg(test)]
+mod tests;
 mod ws;
 
 use actix_cors::Cors;

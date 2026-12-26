@@ -93,6 +93,10 @@ moosicbox-tunnel-server
 - `DATABASE_URL`: PostgreSQL connection string
 - `MAX_THREADS`: Maximum blocking threads (default: 64)
 - `ACTIX_WORKERS`: Number of Actix workers
+- `REQUIRE_SENDER_ACCESS_TOKEN`: `true` or `1` refuses MoosicBox servers that
+  connect with only a signature token, as versions before they sent their
+  access token do (default: off, with a warning in the log). Turn it on once
+  every server is updated
 
 ## API Reference
 

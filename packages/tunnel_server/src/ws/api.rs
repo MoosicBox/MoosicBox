@@ -5,9 +5,10 @@
 //! delegates to the handler module for the connection lifecycle.
 
 use crate::WS_SERVER_HANDLE;
-use crate::auth::SignatureAuthorized;
+use crate::auth::WebSocketAuthorized;
 use crate::ws::{ConnectionRole, handler};
 use actix_web::HttpResponse;
+use actix_web::error::ErrorUnauthorized;
 use actix_web::{
     Result, get,
     web::{self},
@@ -21,14 +22,26 @@ use serde::Deserialize;
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectRequest {
-    /// The unique identifier for the connecting client.
-    client_id: String,
     /// Whether this connection is acting as a sender (true) or receiver (false).
     /// Defaults to false if not specified.
     sender: Option<bool>,
     /// Whether a sender wants to be told how many clients are connected for
     /// it. Defaults to false, since older senders can't read those messages.
     client_counts: Option<bool>,
+}
+
+/// Whether a server must show its access token to connect, from
+/// `REQUIRE_SENDER_ACCESS_TOKEN` (off unless it's `true` or `1`).
+///
+/// Servers from before they sent it only show a signature token, so turning
+/// this on turns those away.
+fn require_sender_access_token() -> bool {
+    switchy_env::var("REQUIRE_SENDER_ACCESS_TOKEN")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "1"))
+}
+
+const fn may_connect(role: ConnectionRole, has_access_token: bool, required: bool) -> bool {
+    has_access_token || !required || !role.is_sender()
 }
 
 impl ConnectRequest {
@@ -52,7 +65,8 @@ impl ConnectRequest {
 /// # Errors
 ///
 /// * Returns an error if the WebSocket handshake fails
-/// * Returns [`actix_web::error::ErrorUnauthorized`] if the signature token is invalid
+/// * Returns [`ErrorUnauthorized`] if the token is invalid, or if a sender only
+///   has a signature token and `REQUIRE_SENDER_ACCESS_TOKEN` is on
 #[get("/ws")]
 #[allow(clippy::similar_names, clippy::future_not_send)]
 pub async fn websocket(
@@ -60,8 +74,20 @@ pub async fn websocket(
     stream: web::Payload,
     query: web::Query<ConnectRequest>,
     profile: Option<ProfileNameUnverified>,
-    _: SignatureAuthorized,
+    client: WebSocketAuthorized,
 ) -> Result<HttpResponse, actix_web::Error> {
+    let role = query.role();
+    if !may_connect(role, client.has_access_token, require_sender_access_token()) {
+        log::warn!("Refused a sender without its access token");
+        return Err(ErrorUnauthorized("Unauthorized"));
+    }
+    if role.is_sender() && !client.has_access_token {
+        log::warn!(
+            "Sender client_id={} connected without its access token; update that server",
+            client.client_id
+        );
+    }
+
     let ws_server = WS_SERVER_HANDLE.read().await.as_ref().unwrap().clone();
     let (res, session, msg_stream) = actix_ws::handle(&req, stream)?;
 
@@ -72,11 +98,28 @@ pub async fn websocket(
             ws_server,
             session,
             msg_stream,
-            query.client_id.clone(),
-            query.role(),
+            client.client_id,
+            role,
             profile.map(|x| x.0),
         ),
     );
 
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_senders_can_be_made_to_show_their_access_token() {
+        let sender = ConnectionRole::Sender {
+            client_counts: true,
+        };
+
+        assert!(!may_connect(sender, false, true));
+        assert!(may_connect(sender, true, true));
+        assert!(may_connect(sender, false, false));
+        assert!(may_connect(ConnectionRole::Client, false, true));
+    }
 }

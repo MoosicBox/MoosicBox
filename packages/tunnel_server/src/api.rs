@@ -8,7 +8,8 @@
 #![allow(clippy::future_not_send)]
 
 use actix_web::error::{
-    ErrorBadRequest, ErrorFailedDependency, ErrorInternalServerError, ErrorUnauthorized,
+    ErrorBadRequest, ErrorConflict, ErrorFailedDependency, ErrorInternalServerError,
+    ErrorUnauthorized,
 };
 use actix_web::http::{StatusCode, header};
 use actix_web::web::{self, Json};
@@ -38,7 +39,8 @@ use crate::auth::{
     ClientHeaderAuthorized, GeneralHeaderAuthorized, SignatureAuthorized, hash_token,
 };
 use crate::db::{
-    insert_client_access_token, insert_magic_token, insert_signature_token, select_magic_token,
+    client_is_registered, insert_client_access_token, insert_magic_token, insert_signature_token,
+    select_magic_token,
 };
 use crate::ws::server::service::{Commander, CommanderError};
 use crate::ws::server::{ConnectionIdError, RequestHeaders, get_connection_id};
@@ -107,24 +109,15 @@ pub async fn auth_get_magic_token_endpoint(
 ///
 /// # Errors
 ///
-/// * Returns [`ErrorBadRequest`] if clientId is missing from query parameters.
 /// * Returns [`DatabaseError`] if database operations fail.
 #[route("/auth/magic-token", method = "POST")]
 pub async fn auth_magic_token_endpoint(
     query: web::Query<AuthMagicTokenRequest>,
-    req: HttpRequest,
-    _: ClientHeaderAuthorized,
+    client: ClientHeaderAuthorized,
 ) -> Result<Json<Value>> {
     let token_hash = &hash_token(&query.magic_token);
 
-    let query: Vec<_> = QString::from(req.query_string()).into();
-    let client_id = query
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("clientId"))
-        .map(|(_, value)| value)
-        .ok_or_else(|| ErrorBadRequest("Missing clientId"))?;
-
-    insert_magic_token(client_id, token_hash).await?;
+    insert_magic_token(&client.client_id, token_hash).await?;
 
     Ok(Json(json!({"success": true})))
 }
@@ -146,28 +139,25 @@ pub struct AuthRegisterClientRequest {
 ///
 /// # Errors
 ///
+/// * Returns [`ErrorConflict`] if the client ID is already registered: every
+///   server shares the tunnel access token, so it can't stand for one of them.
 /// * Returns [`DatabaseError`] if database operations fail.
 #[route("/auth/register-client", method = "POST", method = "HEAD")]
 pub async fn auth_register_client_endpoint(
     query: web::Query<AuthRegisterClientRequest>,
     _: GeneralHeaderAuthorized,
 ) -> Result<Json<Value>> {
+    if client_is_registered(&query.client_id).await? {
+        log::warn!("Refused to register a client ID that is already registered");
+        return Err(ErrorConflict("Client ID is already registered"));
+    }
+
     let token = &new_v4_string();
     let token_hash = &hash_token(token);
 
     insert_client_access_token(&query.client_id, token_hash).await?;
 
     Ok(Json(json!({"token": token})))
-}
-
-/// Request parameters for authentication operations.
-///
-/// Generic authentication request containing the client ID.
-#[derive(Debug, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthRequest {
-    /// The unique identifier for the client.
-    client_id: String,
 }
 
 /// Generate a new signature token for a client.
@@ -179,14 +169,11 @@ pub struct AuthRequest {
 ///
 /// * Returns [`DatabaseError`] if database operations fail.
 #[route("/auth/signature-token", method = "POST", method = "HEAD")]
-pub async fn auth_signature_token_endpoint(
-    query: web::Query<AuthRequest>,
-    _: ClientHeaderAuthorized,
-) -> Result<Json<Value>> {
+pub async fn auth_signature_token_endpoint(client: ClientHeaderAuthorized) -> Result<Json<Value>> {
     let token = &new_v4_string();
     let token_hash = &hash_token(token);
 
-    insert_signature_token(&query.client_id, token_hash).await?;
+    insert_signature_token(&client.client_id, token_hash).await?;
 
     Ok(Json(json!({"token": token})))
 }
@@ -219,9 +206,9 @@ pub async fn media_endpoint(
     body: Option<Bytes>,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
-    _: SignatureAuthorized,
+    client: SignatureAuthorized,
 ) -> Result<HttpResponse> {
-    proxy_request(body, req, profile.map(|x| x.0)).await
+    proxy_request(&client.client_id, body, req, profile.map(|x| x.0)).await
 }
 
 /// Proxy a request for an artist cover image through the tunnel.
@@ -239,9 +226,9 @@ pub async fn artist_cover_endpoint(
     body: Option<Bytes>,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
-    _: SignatureAuthorized,
+    client: SignatureAuthorized,
 ) -> Result<HttpResponse> {
-    proxy_request(body, req, profile.map(|x| x.0)).await
+    proxy_request(&client.client_id, body, req, profile.map(|x| x.0)).await
 }
 
 /// Proxy a request for an album cover image through the tunnel.
@@ -259,9 +246,9 @@ pub async fn album_cover_endpoint(
     body: Option<Bytes>,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
-    _: SignatureAuthorized,
+    client: SignatureAuthorized,
 ) -> Result<HttpResponse> {
-    proxy_request(body, req, profile.map(|x| x.0)).await
+    proxy_request(&client.client_id, body, req, profile.map(|x| x.0)).await
 }
 
 /// Proxy any HTTP request through the tunnel connection.
@@ -272,7 +259,7 @@ pub async fn album_cover_endpoint(
 ///
 /// # Errors
 ///
-/// * Returns [`ErrorBadRequest`] if the request parameters are invalid or clientId is missing.
+/// * Returns [`ErrorBadRequest`] if the request parameters are invalid.
 /// * Returns [`ErrorFailedDependency`] if the client is not connected.
 /// * Returns [`ErrorUnauthorized`] if the client access token is invalid.
 #[route(
@@ -288,9 +275,9 @@ pub async fn tunnel_endpoint(
     body: Option<Bytes>,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
-    _: ClientHeaderAuthorized,
+    client: ClientHeaderAuthorized,
 ) -> Result<HttpResponse> {
-    proxy_request(body, req, profile.map(|x| x.0)).await
+    proxy_request(&client.client_id, body, req, profile.map(|x| x.0)).await
 }
 
 #[allow(dead_code)]
@@ -319,8 +306,11 @@ fn get_headers_for_request(req: &HttpRequest) -> Option<Value> {
     }
 }
 
+/// Passes `req` on to the server `client_id`, which must come from the guard
+/// that checked the request's token.
 #[cfg_attr(feature = "telemetry", tracing::instrument)]
 async fn proxy_request(
+    client_id: &str,
     body: Option<Bytes>,
     req: HttpRequest,
     profile: Option<String>,
@@ -334,10 +324,6 @@ async fn proxy_request(
     let path = req.path().strip_prefix('/').expect("Failed to get path");
     let query: Vec<_> = QString::from(req.query_string()).into();
     let query: BTreeMap<_, _> = query.into_iter().collect();
-    let client_id = query
-        .get("clientId")
-        .cloned()
-        .ok_or_else(|| ErrorBadRequest("Missing clientId query param"))?;
     let query = serde_json::to_value(query).unwrap();
 
     let body = body
@@ -347,7 +333,7 @@ async fn proxy_request(
 
     let headers = get_headers_for_request(&req);
 
-    handle_request(&client_id, method, path, query, body, headers, profile).await
+    handle_request(client_id, method, path, query, body, headers, profile).await
 }
 
 #[cfg_attr(feature = "telemetry", tracing::instrument)]

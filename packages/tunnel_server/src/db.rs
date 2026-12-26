@@ -388,6 +388,33 @@ pub async fn insert_client_access_token(
     .await
 }
 
+/// Check if a client ID was ever given an access token, expired or not.
+///
+/// # Errors
+///
+/// * [`DatabaseError::Db`] - Database query failed.
+/// * [`DatabaseError::InitDb`] - Database reconnection failed after I/O error.
+///
+/// # Panics
+///
+/// Panics if the database has not been initialized.
+pub async fn client_is_registered(client_id: &str) -> Result<bool, DatabaseError> {
+    let client_id = client_id.to_owned();
+
+    resilient_exec(Box::new(move || {
+        let client_id = client_id.clone();
+
+        Box::pin(async move {
+            Ok(switchy_database::query::select("client_access_tokens")
+                .where_eq("client_id", client_id)
+                .execute_first(&**DB.lock().await.as_mut().expect("DB not initialized"))
+                .await?
+                .is_some())
+        })
+    }))
+    .await
+}
+
 /// Check if a client access token is valid for the given client ID.
 ///
 /// Returns `true` if a matching non-expired token exists in the database.

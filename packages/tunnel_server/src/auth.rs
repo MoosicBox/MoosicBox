@@ -4,12 +4,10 @@
 //! client access tokens, signature tokens (temporary), and the general tunnel access token.
 //! It also provides a token hashing utility for secure token comparison.
 
-use std::collections::BTreeMap;
 use std::pin::Pin;
-use std::sync::{LazyLock, Mutex};
 
 use actix_web::dev::Payload;
-use actix_web::error::ErrorUnauthorized;
+use actix_web::error::{ErrorBadRequest, ErrorUnauthorized};
 use actix_web::http::header::HeaderValue;
 use actix_web::{FromRequest, HttpRequest, http};
 use futures_util::Future;
@@ -48,23 +46,53 @@ impl FromRequest for GeneralHeaderAuthorized {
 }
 
 fn is_authorized(req: &HttpRequest) -> bool {
-    if let Some(auth) = req.headers().get(http::header::AUTHORIZATION)
-        && let Ok(auth) = auth.to_str()
-    {
-        let token = if auth.to_lowercase().starts_with("bearer ") && auth.len() > 7 {
-            auth[7..].trim_start()
-        } else {
-            return false;
-        };
-
+    req.headers()
+        .get(http::header::AUTHORIZATION)
+        .and_then(token_from_header)
         // Use constant-time comparison to prevent timing attacks
-        return token
-            .as_bytes()
-            .ct_eq(TUNNEL_ACCESS_TOKEN.as_bytes())
-            .into();
-    }
+        .is_some_and(|token| {
+            token
+                .as_bytes()
+                .ct_eq(TUNNEL_ACCESS_TOKEN.as_bytes())
+                .into()
+        })
+}
 
-    false
+/// The token in an `Authorization` header: `Bearer <token>`, or the token
+/// alone, which is how `MoosicBox` servers and players send it.
+fn token_from_header(header: &HeaderValue) -> Option<&str> {
+    let header = header.to_str().ok()?.trim();
+    let token = match header.split_once(' ') {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => token.trim_start(),
+        Some(_) => return None,
+        None => header,
+    };
+    (!token.is_empty()).then_some(token)
+}
+
+/// The one client ID `query_string` names, if any. Its key matches whatever
+/// its case.
+///
+/// Everything a request does must be for this client ID, the one its token
+/// was checked for, so handlers take it from their guard and never read it
+/// from the query themselves.
+///
+/// # Errors
+///
+/// * Returns [`ErrorBadRequest`] if the query names more than one, since then
+///   it isn't clear which server the request is for
+fn client_id_from_query(query_string: &str) -> Result<Option<String>, actix_web::Error> {
+    let query: Vec<_> = QString::from(query_string).into();
+    let mut client_ids = query
+        .into_iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("clientId"))
+        .map(|(_, value)| value);
+
+    let client_id = client_ids.next();
+    if client_ids.next().is_some() {
+        return Err(ErrorBadRequest("More than one clientId"));
+    }
+    Ok(client_id)
 }
 
 /// Request guard that validates client authorization via client access tokens.
@@ -72,7 +100,10 @@ fn is_authorized(req: &HttpRequest) -> bool {
 /// This guard verifies that the request includes a valid client ID in the query
 /// parameters and a matching client access token in the `Authorization` header.
 /// It queries the database to validate the token against the stored hash.
-pub struct ClientHeaderAuthorized;
+pub struct ClientHeaderAuthorized {
+    /// The client ID the token was checked for.
+    pub client_id: String,
+}
 
 impl FromRequest for ClientHeaderAuthorized {
     type Error = actix_web::Error;
@@ -84,9 +115,9 @@ impl FromRequest for ClientHeaderAuthorized {
         let query_string = req.query_string().to_owned();
         let auth_header = req.headers().get(http::header::AUTHORIZATION).cloned();
         Box::pin(async move {
-            match client_is_authorized(&query_string, auth_header).await {
-                Ok(true) => return Ok(Self),
-                Ok(false) => log::warn!("Unauthorized ClientHeaderAuthorized request to '{path}'"),
+            match client_is_authorized(client_id_from_query(&query_string)?, auth_header).await {
+                Ok(Some(client_id)) => return Ok(Self { client_id }),
+                Ok(None) => log::warn!("Unauthorized ClientHeaderAuthorized request to '{path}'"),
                 Err(err) => log::error!("ClientHeaderAuthorized Database error: {err:?}"),
             }
 
@@ -95,39 +126,22 @@ impl FromRequest for ClientHeaderAuthorized {
     }
 }
 
+/// Returns `client_id` if `auth_header` holds an access token for it.
 async fn client_is_authorized(
-    query_string: &str,
+    client_id: Option<String>,
     auth_header: Option<HeaderValue>,
-) -> Result<bool, DatabaseError> {
-    let query: Vec<_> = QString::from(query_string).into();
-    let client_id = query
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("clientId"))
-        .map(|(_, value)| value);
-
-    if let Some(client_id) = client_id {
-        if let Some(auth) = auth_header {
-            if let Ok(auth) = auth.to_str() {
-                let token = if auth.to_lowercase().starts_with("bearer ") && auth.len() > 7 {
-                    auth[7..].trim_start()
-                } else {
-                    log::debug!("UNAUTHORIZED: Invalid bearer token format");
-                    return Ok(false);
-                };
-
-                let token_hash = &hash_token(token);
-                return valid_client_access_token(client_id, token_hash).await;
-            }
-
-            log::debug!("UNAUTHORIZED: Invalid auth header");
-        } else {
-            log::debug!("UNAUTHORIZED: No auth header");
-        }
-    } else {
+) -> Result<Option<String>, DatabaseError> {
+    let Some(client_id) = client_id else {
         log::debug!("UNAUTHORIZED: No client_id in query params");
-    }
+        return Ok(None);
+    };
+    let Some(token) = auth_header.as_ref().and_then(token_from_header) else {
+        log::debug!("UNAUTHORIZED: No token in the auth header");
+        return Ok(None);
+    };
 
-    Ok(false)
+    let valid = valid_client_access_token(&client_id, &hash_token(token)).await?;
+    Ok(valid.then_some(client_id))
 }
 
 /// Request guard that validates signature token authorization.
@@ -135,7 +149,10 @@ async fn client_is_authorized(
 /// This guard verifies that the request includes a valid client ID and signature
 /// token in the query parameters. Signature tokens are temporary tokens used for
 /// request signing and are validated against the database.
-pub struct SignatureAuthorized;
+pub struct SignatureAuthorized {
+    /// The client ID the token was checked for.
+    pub client_id: String,
+}
 
 impl FromRequest for SignatureAuthorized {
     type Error = actix_web::Error;
@@ -146,9 +163,10 @@ impl FromRequest for SignatureAuthorized {
         let path = req.path().to_owned();
         let query_string = req.query_string().to_owned();
         Box::pin(async move {
-            match is_signature_authorized(&query_string).await {
-                Ok(true) => Ok(Self),
-                Ok(false) => {
+            match is_signature_authorized(client_id_from_query(&query_string)?, &query_string).await
+            {
+                Ok(Some(client_id)) => Ok(Self { client_id }),
+                Ok(None) => {
                     log::warn!("Unauthorized SignatureAuthorized request to '{path}'");
                     Err(ErrorUnauthorized("Unauthorized"))
                 }
@@ -163,58 +181,63 @@ impl FromRequest for SignatureAuthorized {
     }
 }
 
-async fn is_signature_authorized(query_string: &str) -> Result<bool, DatabaseError> {
+/// Returns `client_id` if `query_string` holds a signature token for it.
+async fn is_signature_authorized(
+    client_id: Option<String>,
+    query_string: &str,
+) -> Result<Option<String>, DatabaseError> {
     let query: Vec<_> = QString::from(query_string).into();
-    let client_id = query
+    let signature = query
         .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("clientId"))
+        .find(|(key, _)| key.eq_ignore_ascii_case("signature"))
         .map(|(_, value)| value);
 
-    if let Some(client_id) = client_id {
-        let signature = query
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case("signature"))
-            .map(|(_, value)| value);
-
-        if let Some(token) = signature {
-            let token_hash = &hash_token(token);
-            return valid_signature_token(client_id, token_hash).await;
-        }
+    if let (Some(client_id), Some(token)) = (client_id, signature)
+        && valid_signature_token(&client_id, &hash_token(token)).await?
+    {
+        return Ok(Some(client_id));
     }
 
-    Ok(false)
+    Ok(None)
 }
 
-static HASH_CACHE: LazyLock<Mutex<BTreeMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// Request guard for `WebSocket` connections, which can sign in with a client
+/// access token in the `Authorization` header or with a signature token.
+pub struct WebSocketAuthorized {
+    /// The client ID the token was checked for.
+    pub client_id: String,
+    /// Whether the request holds the client's access token, and not only a
+    /// signature token, which is part of every media URL.
+    pub has_access_token: bool,
+}
+
+impl FromRequest for WebSocketAuthorized {
+    type Error = actix_web::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self, actix_web::Error>>>>;
+
+    fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
+        if req.headers().contains_key(http::header::AUTHORIZATION) {
+            let authorized = ClientHeaderAuthorized::from_request(req, payload);
+            return Box::pin(async move {
+                Ok(Self {
+                    client_id: authorized.await?.client_id,
+                    has_access_token: true,
+                })
+            });
+        }
+
+        let authorized = SignatureAuthorized::from_request(req, payload);
+        Box::pin(async move {
+            Ok(Self {
+                client_id: authorized.await?.client_id,
+                has_access_token: false,
+            })
+        })
+    }
+}
 
 /// Hash a token using SHA-256 and return the hexadecimal representation.
-///
-/// This function uses an in-memory cache to avoid re-hashing the same token
-/// multiple times. The cache persists for the lifetime of the application.
-///
-/// # Panics
-///
-/// Panics if the hash cache lock is poisoned (which is recovered from automatically).
 #[must_use]
 pub fn hash_token(token: &str) -> String {
-    if let Some(existing) = HASH_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(token)
-    {
-        return existing.clone();
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(token.as_bytes());
-    let token_hex = hasher.finalize();
-    let hash = hex::encode(token_hex);
-
-    HASH_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(token.to_string(), hash.clone());
-
-    hash
+    hex::encode(Sha256::digest(token.as_bytes()))
 }

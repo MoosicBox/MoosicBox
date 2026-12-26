@@ -59,7 +59,12 @@ use tokio::{
 };
 use tokio_tungstenite::{
     connect_async,
-    tungstenite::{Error, Message, Utf8Bytes},
+    tungstenite::{
+        Error, Message, Utf8Bytes,
+        client::IntoClientRequest as _,
+        handshake::client::Request,
+        http::{HeaderValue, header::AUTHORIZATION},
+    },
 };
 
 use super::{
@@ -97,6 +102,35 @@ pub struct TunnelTarget {
     pub client_id: String,
     /// This server's access token with the tunnel server.
     pub access_token: String,
+}
+
+/// The request that connects to the tunnel server as `target`.
+///
+/// The access token shows that it's the server itself that connects, and not
+/// someone with a media URL, which holds a signature token too. Tunnel servers
+/// from before they checked it only look at the signature token.
+///
+/// # Errors
+///
+/// * [`Error`] if the tunnel server's URL or the access token can't be sent
+fn connect_request(target: &TunnelTarget, signature_token: &str) -> Result<Request, Error> {
+    let TunnelTarget {
+        url,
+        client_id,
+        access_token,
+        ..
+    } = target;
+    let mut request = format!(
+        "{url}?clientId={client_id}&sender=true&clientCounts=true&signature={signature_token}"
+    )
+    .into_client_request()?;
+
+    let mut authorization = HeaderValue::from_str(&format!("Bearer {access_token}"))
+        .map_err(|e| Error::HttpFormat(e.into()))?;
+    authorization.set_sensitive(true);
+    request.headers_mut().insert(AUTHORIZATION, authorization);
+
+    Ok(request)
 }
 
 /// Connection state shared between a [`TunnelSender`] and its handles.
@@ -667,7 +701,7 @@ impl TunnelSender {
                     just_retried = false;
                     continue;
                 };
-                let TunnelTarget { host, url, client_id, access_token } = &target;
+                let TunnelTarget { host, client_id, access_token, .. } = &target;
 
                 let token = if let Some((_, token)) = token.as_ref().filter(|(for_target, _)| *for_target == target) {
                     token.clone()
@@ -719,9 +753,7 @@ impl TunnelSender {
                 log::debug!("Connecting to websocket...");
 
                 match select!(
-                    resp = connect_async(
-                        format!("{url}?clientId={client_id}&sender=true&clientCounts=true&signature={token}"),
-                    ) => resp,
+                    resp = async { connect_async(connect_request(&target, &token)?).await } => resp,
                     () = cancellation_token.cancelled() => {
                         log::debug!("Cancelling connect");
                         break;
@@ -1999,6 +2031,28 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn connecting_shows_the_signature_and_the_access_token() {
+        let request = connect_request(
+            &TunnelTarget {
+                host: "https://tunnel.example.com".to_string(),
+                url: "wss://tunnel.example.com/ws".to_string(),
+                client_id: "client".to_string(),
+                access_token: "access".to_string(),
+            },
+            "signature",
+        )
+        .unwrap();
+
+        assert_eq!(
+            request.uri().to_string(),
+            "wss://tunnel.example.com/ws?clientId=client&sender=true&clientCounts=true\
+             &signature=signature"
+        );
+        assert_eq!(request.headers()[AUTHORIZATION], "Bearer access");
+        assert_eq!(request.headers()["upgrade"], "websocket");
+    }
 
     #[test_log::test]
     fn test_init_binary_request_buffer_first_packet() {
