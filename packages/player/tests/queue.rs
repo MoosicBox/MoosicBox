@@ -40,7 +40,11 @@ fn track(id: u16) -> MediaItem {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("queue_track_{id}.wav"));
     if !path.exists() {
         // Written elsewhere first: another test may read it
-        let part = path.with_extension(format!("{:?}.part", std::thread::current().id()));
+        let part = path.with_extension(format!(
+            "{}.{:?}.part",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::write(&part, wav(id)).unwrap();
         std::fs::rename(&part, &path).unwrap();
     }
@@ -143,6 +147,15 @@ impl Rig {
     }
 
     async fn play_with(ids: &[u16], with: impl FnOnce(LocalPlayer) -> LocalPlayer) -> Self {
+        Self::play_on(Duration::ZERO, ids, with).await
+    }
+
+    /// Plays on a device that is `latency` behind.
+    async fn play_on(
+        latency: Duration,
+        ids: &[u16],
+        with: impl FnOnce(LocalPlayer) -> LocalPlayer,
+    ) -> Self {
         let devices = Devices::default();
         let device = {
             let devices = Arc::clone(&devices);
@@ -155,7 +168,8 @@ impl Rig {
                     ),
                     Duration::from_millis(100),
                     Duration::from_millis(5),
-                );
+                )
+                .with_latency(latency);
                 devices
                     .lock()
                     .unwrap()
@@ -569,6 +583,16 @@ async fn the_end_of_the_queue_frees_the_device() {
     rig.wait_for_the_end().await;
     rig.assert_played(&[whole(1)], "played again");
     rig.close().await;
+}
+
+/// The end of the queue is heard on a device that plays what it takes much later: it isn't
+/// closed before.
+#[test_log::test(switchy_async::test(real_fs, real_time))]
+async fn the_end_of_the_queue_is_heard_on_a_slow_device() {
+    let rig = Rig::play_on(Duration::from_millis(700), &[1, 2], |player| player).await;
+    rig.wait_until("the device is free", |rig| rig.device().1.is_closed())
+        .await;
+    rig.assert_played(&[whole(1), whole(2)], "0.7 s behind");
 }
 
 /// Emptying the queue stops playback.

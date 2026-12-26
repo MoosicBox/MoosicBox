@@ -741,7 +741,8 @@ pub struct PlaybackSession { handle: PipelineHandle, sequencer: SequencerHandle,
 - **Queue changes**: the player keeps the entries after the current one queued in the
   session (up to 16, following the repeat mode, so repeating is gapless) and updates them
   with `set_upcoming` on every change of the queue or repeat mode. A jump to another entry
-  replaces the queue and seeks. The end of the queue closes the session.
+  replaces the queue and seeks. The end of the queue closes the session, after the latency
+  of its devices and a margin: closing one drops what it has not played.
 - **Multi-output zones** (`// TODO: handle more than one output`): the output
   segment ends in a `Tee` into N device sinks, each with its own converters and
   trim `Gain`, aligned by per-device latency. Outputs can be added or removed

@@ -2,7 +2,9 @@
 //! [`rt_ring`](crate::rt_ring), and a simulated device that plays it on `switchy_time`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    num::NonZeroU32,
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -214,6 +216,8 @@ pub struct ClockedSink {
     sink: RtRingSink,
     device: Option<switchy_thread::thread::JoinHandle<()>>,
     capture: DeviceCapture,
+    /// In frames.
+    latency: Arc<AtomicU64>,
 }
 
 impl ClockedSink {
@@ -234,12 +238,14 @@ impl ClockedSink {
         };
         let (producer, consumer) = rt_ring(frames_in(ring), channels, rate, clock.clone());
         let capture = DeviceCapture::default();
+        let latency = Arc::new(AtomicU64::new(0));
         let device = switchy_thread::thread::Builder::new()
             .name("audio_pipeline: simulated device".to_string())
             .spawn({
                 let capture = capture.clone();
+                let latency = Arc::clone(&latency);
                 let period_frames = frames_in(period);
-                move || play(consumer, rate, period_frames, period, &capture)
+                move || play(consumer, rate, period_frames, period, &capture, &latency)
             })
             .expect("spawn the simulated device thread");
         Self {
@@ -248,7 +254,20 @@ impl ClockedSink {
                 .with_poll(period / 2),
             device: Some(device),
             capture,
+            latency,
         }
+    }
+
+    /// A device that is `latency` behind (a Bluetooth speaker): what it takes is played, and
+    /// captured, that much later, or never if it is closed before.
+    #[must_use]
+    pub fn with_latency(self, latency: Duration) -> Self {
+        let rate = NonZeroU32::new(self.sink.spec.sample_rate).unwrap_or(NonZeroU32::MIN);
+        self.latency.store(
+            MediaPos::from_duration(latency, rate).frames(),
+            Ordering::Relaxed,
+        );
+        self
     }
 
     /// What the device has played.
@@ -273,7 +292,10 @@ fn play(
     period_frames: usize,
     period: Duration,
     capture: &DeviceCapture,
+    latency: &AtomicU64,
 ) {
+    // Taken, but not audible yet
+    let mut behind = VecDeque::new();
     let mut buffer = vec![0.0; period_frames * consumer.channels()];
     let start = switchy_time::instant_now();
     let mut played: u64 = 0;
@@ -289,12 +311,18 @@ fn play(
                 .unwrap_or(usize::MAX)
                 .min(period_frames);
             let samples = &mut buffer[..frames * consumer.channels()];
-            consumer.fill(samples);
+            let latency = latency.load(Ordering::Relaxed);
+            consumer.fill_with_latency(samples, latency);
+            behind.extend(samples.iter().copied());
+            let kept = usize::try_from(latency)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(consumer.channels());
+            let audible = behind.len().saturating_sub(kept);
             capture
                 .samples
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(samples);
+                .extend(behind.drain(..audible));
             owed -= frames as u64;
             played += frames as u64;
         }

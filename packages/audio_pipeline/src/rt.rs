@@ -31,6 +31,7 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence},
     },
+    time::Duration,
 };
 
 use moosicbox_audio_pipeline_models::{Epoch, MediaPos, SinkClockStats, TrackTag};
@@ -82,6 +83,10 @@ struct ClockInner {
     played_frames: AtomicU64,
     played_rate: AtomicU32,
     latency_frames: AtomicU64,
+    /// The device's rate, and its own latency when it last played audio (its last sample
+    /// is heard that much later).
+    device_rate: AtomicU32,
+    device_latency_frames: AtomicU64,
     // Plain counters.
     underruns: AtomicU64,
     consumed_frames: AtomicU64,
@@ -224,6 +229,16 @@ impl SinkClock {
     /// Whether the device played everything up to the end of the stream.
     pub(crate) fn is_ended(&self) -> bool {
         self.inner.ended.load(Ordering::Acquire)
+    }
+
+    /// How long the device takes to make audible what it took last, as far as it says.
+    #[must_use]
+    pub fn output_latency(&self) -> Duration {
+        let frames = self.inner.device_latency_frames.load(Ordering::Relaxed);
+        NonZeroU32::new(self.inner.device_rate.load(Ordering::Relaxed))
+            .map_or(Duration::ZERO, |rate| {
+                MediaPos::new(frames, rate).as_duration()
+            })
     }
 
     fn is_draining(&self) -> bool {
@@ -380,6 +395,7 @@ pub fn rt_ring(
 ) -> (RtProducer, RtConsumer) {
     let channels = channels.max(1);
     let capacity_frames = capacity_frames.max(1);
+    clock.inner.device_rate.store(rate, Ordering::Relaxed);
     let ring = Arc::new(Ring {
         samples: (0..capacity_frames * channels)
             .map(|_| AtomicU32::new(0))
@@ -590,6 +606,10 @@ impl RtConsumer {
                 .inner
                 .consumed_frames
                 .fetch_add(done as u64, Ordering::Relaxed);
+            clock.inner.device_latency_frames.store(
+                device_latency_frames.saturating_add(done as u64),
+                Ordering::Relaxed,
+            );
             if let Some((run, end)) = played {
                 let read = self.ring.read.load(Ordering::Relaxed);
                 let latency =

@@ -43,6 +43,14 @@ use crate::{
 /// is always another).
 const UPCOMING_ENTRIES: usize = 16;
 
+/// How much longer than their latency the outputs stay open after the end of the queue: a
+/// device drops what it has not played when it is closed, and what it says of its latency
+/// (above all through a sound server) may be too little.
+const END_MARGIN: Duration = Duration::from_millis(500);
+
+/// The most latency waited for, whatever a device says.
+const MAX_LATENCY: Duration = Duration::from_secs(5);
+
 /// What the session is playing, as the event listener last saw it.
 #[derive(Debug, Clone, Default)]
 struct Status {
@@ -227,16 +235,25 @@ impl Player for LocalPlayer {
     // Decided and done in one step, so nothing starts to play meanwhile
     #[allow(clippy::significant_drop_tightening)]
     async fn after_playback_finished(&self) {
+        // The devices took the last audio, but it isn't heard yet
+        let Some((last, session)) = self.current_tag().zip(self.current_session()) else {
+            return;
+        };
+        let latency = session.output_latency().min(MAX_LATENCY);
+        drop(session);
+        switchy_async::time::sleep(latency + END_MARGIN).await;
+
         let _opening = self.shared.opening.lock().await;
         let session = {
-            // Unless something plays again already
+            // Unless something plays again already, or did and ended just now
             let playback = self.playback.read().unwrap_or_else(PoisonError::into_inner);
             let mut queued = lock(&self.shared.queued);
             let finished = !playback.as_ref().is_some_and(|playback| playback.playing)
+                && self.has_ended(last)
                 && queued
                     .as_ref()
                     .and_then(|queued| queued.entries.front())
-                    .is_some_and(|entry| self.has_ended(entry.tag));
+                    .is_some_and(|entry| entry.tag == last);
             if !finished {
                 return;
             }
@@ -673,6 +690,12 @@ impl LocalPlayer {
         self.listen(&session);
         lock(&self.shared.session).replace(Arc::clone(&session));
         Ok(session)
+    }
+
+    /// What the session calls the entry the handler is at.
+    fn current_tag(&self) -> Option<TrackTag> {
+        let queued = lock(&self.shared.queued);
+        Some(queued.as_ref()?.entries.front()?.tag)
     }
 
     /// Whether the session played the entry `tag` to its end.

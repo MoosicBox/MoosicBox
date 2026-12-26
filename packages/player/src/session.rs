@@ -345,6 +345,14 @@ impl PlaybackSession {
         &self.clocks[0]
     }
 
+    /// How long after the devices took the last audio it is heard on all of them, as far as
+    /// they say.
+    #[must_use]
+    pub fn output_latency(&self) -> Duration {
+        let latencies = self.clocks.iter().map(SinkClock::output_latency);
+        latencies.max().unwrap_or_default()
+    }
+
     /// Every output's clock, the primary first.
     #[must_use]
     pub fn clocks(&self) -> &[SinkClock] {

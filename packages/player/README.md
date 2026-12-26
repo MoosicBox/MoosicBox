@@ -49,7 +49,8 @@ device stops at the end of the current track until the new next one is there, wh
 time unless the change comes in the track's last moments. (A next track that has started
 already, but was not reported yet, is cut, and so is one started already when the edit comes
 from a client that still has the track before it as playing.) Repeating a track or the queue is gapless too.
-The end of the queue closes the session and frees its devices.
+The end of the queue closes the session and frees its devices, once they had time to play
+what they took (their latency and half a second more).
 
 A zone plays to all its outputs at once
 (`LocalPlayer::with_outputs`), each converted for its device and trimmed separately; a
@@ -568,4 +569,3 @@ Key dependencies from Cargo.toml:
 - [MoosicBox Audio Decoder](../audio_decoder/README.md) - Audio format decoding
 - [MoosicBox Session](../session/README.md) - Session management
 - [MoosicBox Music API](../music_api/README.md) - Music metadata API
-
