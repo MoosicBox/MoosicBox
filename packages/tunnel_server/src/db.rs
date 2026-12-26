@@ -87,33 +87,6 @@ pub async fn init() -> Result<(), DatabaseError> {
     }
 }
 
-/// Database record representing an active tunnel connection.
-///
-/// This struct maps a client ID to its WebSocket connection ID in the database.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct Connection {
-    /// The unique identifier for the client.
-    pub client_id: String,
-    /// The WebSocket connection ID for this client.
-    pub tunnel_ws_id: String,
-    /// Timestamp when the connection was first created.
-    pub created: NaiveDateTime,
-    /// Timestamp when the connection was last updated.
-    pub updated: NaiveDateTime,
-}
-
-impl MissingValue<Connection> for &switchy_database::Row {}
-impl ToValueType<Connection> for &Row {
-    fn to_value_type(self) -> Result<Connection, ParseError> {
-        Ok(Connection {
-            client_id: self.to_value("client_id")?,
-            tunnel_ws_id: self.to_value("tunnel_ws_id")?,
-            created: self.to_value("created")?,
-            updated: self.to_value("updated")?,
-        })
-    }
-}
-
 /// Database record for a signature token.
 ///
 /// Signature tokens are temporary tokens used for request signing. They expire
@@ -285,35 +258,6 @@ pub async fn upsert_connection(client_id: &str, tunnel_ws_id: &str) -> Result<()
                 .await?;
 
             Ok(())
-        })
-    }))
-    .await
-}
-
-/// Retrieve a connection record from the database by client ID.
-///
-/// # Errors
-///
-/// * [`DatabaseError::Db`] - Database query failed.
-/// * [`DatabaseError::Parse`] - Failed to parse database row.
-/// * [`DatabaseError::InitDb`] - Database reconnection failed after I/O error.
-///
-/// # Panics
-///
-/// Panics if the database has not been initialized.
-pub async fn select_connection(client_id: &str) -> Result<Option<Connection>, DatabaseError> {
-    let client_id = client_id.to_owned();
-
-    resilient_exec(Box::new(move || {
-        let client_id = client_id.clone();
-
-        Box::pin(async move {
-            Ok(switchy_database::query::select("connections")
-                .where_eq("client_id", client_id)
-                .execute_first(&**DB.lock().await.as_mut().expect("DB not initialized"))
-                .await?
-                .as_ref()
-                .to_value_type()?)
         })
     }))
     .await

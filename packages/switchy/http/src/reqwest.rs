@@ -53,6 +53,7 @@ pub struct ClientBuilder {
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
     user_agent: Option<String>,
+    root_certificates: Option<Vec<u8>>,
 }
 
 impl ClientBuilder {
@@ -61,6 +62,7 @@ impl ClientBuilder {
             timeout: None,
             connect_timeout: None,
             user_agent: None,
+            root_certificates: None,
         }
     }
 }
@@ -86,6 +88,10 @@ impl GenericClientBuilder<crate::ReqwestRequestBuilder, crate::ReqwestClient> fo
         self.user_agent = Some(user_agent.to_owned());
     }
 
+    fn root_certificates(&mut self, pem: &[u8]) {
+        self.root_certificates = Some(pem.to_vec());
+    }
+
     fn build(self) -> Result<crate::ReqwestClient, Error> {
         let mut builder = reqwest::Client::builder();
         if let Some(timeout) = self.timeout {
@@ -96,6 +102,9 @@ impl GenericClientBuilder<crate::ReqwestRequestBuilder, crate::ReqwestClient> fo
         }
         if let Some(user_agent) = self.user_agent {
             builder = builder.user_agent(user_agent);
+        }
+        if let Some(pem) = self.root_certificates {
+            builder = builder.tls_certs_merge(reqwest::Certificate::from_pem_bundle(&pem)?);
         }
         Ok(crate::ClientWrapper(Client(builder.build()?), PhantomData))
     }

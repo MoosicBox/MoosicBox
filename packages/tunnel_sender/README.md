@@ -79,13 +79,11 @@ fn setup_tunnel(config_db: ConfigDatabase) {
         config_db,
     );
 
-    // Start receiving messages from the tunnel
-    let mut receiver = sender.start();
+    // Connect, and receive messages from the tunnel server
+    let messages = sender.start();
 
-    // Process incoming messages (in an async context)
-    // while let Some(message) = receiver.recv().await {
-    //     // Handle tunnel messages
-    // }
+    // Answer them (in an async context); see below
+    // sender.serve(8000, messages, ...).await;
 
     // Close the tunnel when done
     handle.close();
@@ -100,37 +98,52 @@ makes a tunnel that waits for a tunnel server to be set.
 The `settings` module keeps those choices in the config database, in the
 `tunnel_settings` table, with `get_tunnel_settings` and `set_tunnel_settings`.
 
-### Handling Tunnel Requests
+### Answering What Comes In
 
-In addition to `start()`, the main request-processing entry points are:
-
-- `TunnelSender::tunnel_request(...)`: Processes HTTP-like tunnel requests (including track streaming, track info, album covers, and localhost proxying)
-- `TunnelSender::ws_request(...)`: Processes tunneled WebSocket messages through a provided `WebsocketSender`
-- `TunnelSender::abort_request(request_id)`: Cancels an in-progress request stream
-- `TunnelSenderHandle::add_player_action(id, action)`: Registers player actions used by WebSocket request processing
+`TunnelSender::serve(...)` answers everything `start()` receives, until the
+tunnel is closed:
 
 ```rust
-use moosicbox_tunnel::TunnelEncoding;
-use switchy_http::models::Method;
+let messages = sender.start();
 
-// Process an HTTP-like tunnel request
+// Requests the tunnel can't answer itself go to the server on port 8000.
+// Commands reach the clients that aren't connected through the tunnel through
+// the `WebsocketSender` that the closure returns.
 sender
-    .tunnel_request(
-        8500,
-        42,
-        Method::Get,
-        "files/media".to_string(),
-        serde_json::json!({"type": "TRACK", "id": "123"}),
-        None,
-        None,
-        Some("default".to_string()),
-        TunnelEncoding::Binary,
-    )
-    .await?;
-
-// Cancel request 42 if needed
-sender.abort_request(42);
+    .serve(8000, messages, move || {
+        let local = local.clone();
+        async move { Some(local) }
+    })
+    .await;
 ```
+
+- HTTP requests are answered at the same time, and each one gets an answer: its
+  response, an error status, or the end of a response that is cut short
+- The commands of one WebSocket client run one after the other, in the order
+  they were sent. Other clients don't wait for them. One that takes over 2
+  minutes is given up, so the ones after it get their turn
+
+It is made of `TunnelSender::tunnel_request(...)`, `TunnelSender::ws_request(...)`
+and `TunnelSender::abort_request(request_id)`, which can also be used alone.
+`TunnelSenderHandle::add_player_action(id, action)` registers the player actions
+that WebSocket commands use.
+
+### Staying Connected
+
+The tunnel connects again by itself:
+
+- A connection without any sign of life for 20 seconds is closed. One that is
+  lost is opened again at once, and then every 5 seconds until it works
+- The signature token is replaced after 7 days, half of its life, and at once if
+  the tunnel server refuses it
+- Requests that were being answered are stopped, since the tunnel server has
+  told their clients already
+
+`TunnelSender::with_timing(TunnelTiming { .. })` changes these times.
+
+The WebSocket trusts the certificate authorities the operating system trusts,
+and those in the PEM file that `TUNNEL_CA_FILE` names, except on Android, where
+the file has no effect on it.
 
 ### Which Messages Go First
 
@@ -145,9 +158,14 @@ message has a `TrafficClass`:
 - `audio`: tracks being played or downloaded
 
 The default policy sends them in that order, so a large file transfer doesn't
-hold up live updates. Within a class, smaller messages go first. HTTP
-responses are split into numbered packets that the tunnel server puts back in
-order, so sending them out of order is safe.
+hold up live updates. Within a class, smaller messages go first, except for
+pings and WebSocket events, which keep their order. HTTP responses are split
+into numbered packets that the tunnel server puts back in order, so sending them
+out of order is safe.
+
+Of each HTTP response, up to 256 KiB wait at a time. Large downloads then share
+the connection instead of waiting for each other, and aren't read into memory
+faster than they are sent.
 
 ```rust
 use moosicbox_tunnel_sender::priority::PriorityPolicy;
@@ -175,6 +193,7 @@ The library provides several error types for different failure scenarios:
     - Bad requests
     - Not found errors
     - Invalid queries
+    - Timeouts
     - WebSocket message errors
     - I/O errors
     - JSON serialization errors

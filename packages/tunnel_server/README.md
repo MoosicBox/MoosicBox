@@ -97,6 +97,9 @@ moosicbox-tunnel-server
   connect with only a signature token, as versions before they sent their
   access token do (default: off, with a warning in the log). Turn it on once
   every server is updated
+- `MAX_HELD_BYTES`: How many bytes of one response may wait for a client that
+  reads more slowly than its MoosicBox server sends (default: 268435456, which
+  is 256 MiB)
 
 ## API Reference
 
@@ -189,6 +192,19 @@ TUNNEL_ACCESS_TOKEN=your-secure-token cargo run --bin moosicbox-tunnel-server --
 
 - The server is built with Actix Web framework
 - Uses PostgreSQL for data persistence
+- Queries and bodies are passed on byte for byte. Of the headers, only the
+  `Accept`, `Range`, conditional and content ones are
+- A request ends with `424` if the MoosicBox server isn't connected, `502` if
+  its connection is lost, `504` if it doesn't answer for 2 minutes, `413` if the
+  body is over 10 MiB. A download that can't be finished ends in a broken
+  connection, never as if it were complete
+- A response is also cut off once `MAX_HELD_BYTES` of it wait for its client,
+  since the tunnel can't tell the MoosicBox server to slow down. The log says so
+- If a MoosicBox server has more than one connection, the newest gets the
+  requests, and the one before it takes over when that closes
+- WebSocket messages may have up to 8 MiB from players and 16 MiB from
+  MoosicBox servers
+- A WebSocket connection without any sign of life for 20 seconds is closed
 - WebSocket connections are managed through a dedicated service
 - CORS is configured for web client access
 - Supports graceful shutdown with proper cleanup

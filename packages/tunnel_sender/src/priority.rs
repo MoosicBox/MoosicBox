@@ -4,7 +4,9 @@
 //! connection. While the connection is busy, waiting messages queue up, and a
 //! [`PriorityPolicy`] decides which of them goes next. Each message belongs
 //! to a [`TrafficClass`]; a class listed earlier in the policy goes before a
-//! class listed later, and within a class smaller messages go first.
+//! class listed later. Within a class smaller messages go first, except for
+//! pings and WebSocket events: those keep their order, so an old event can't
+//! arrive after a newer one that happens to be smaller.
 //!
 //! The default policy sends pings, then WebSocket events and replies, then
 //! API responses, then pictures, then audio. A large file transfer then
@@ -105,6 +107,8 @@ pub struct PriorityPolicy {
     /// Each class's rank, by [`TrafficClass`] position in
     /// [`TrafficClass::ALL`]: higher goes first.
     ranks: [usize; TrafficClass::ALL.len()],
+    /// Whether size decides between any two messages.
+    size_only: bool,
 }
 
 impl Default for PriorityPolicy {
@@ -129,7 +133,10 @@ impl PriorityPolicy {
         for (position, class) in full.iter().enumerate() {
             ranks[Self::index(*class)] = full.len() - position;
         }
-        Self { ranks }
+        Self {
+            ranks,
+            size_only: false,
+        }
     }
 
     /// A policy where only size decides: smaller messages go first,
@@ -138,6 +145,7 @@ impl PriorityPolicy {
     pub const fn size_only() -> Self {
         Self {
             ranks: [1; TrafficClass::ALL.len()],
+            size_only: true,
         }
     }
 
@@ -158,10 +166,16 @@ impl PriorityPolicy {
     }
 
     /// The priority of a message of `class` that is `size` bytes long:
-    /// higher goes first.
+    /// higher goes first, and of two that are equal the older one.
     #[must_use]
     pub fn priority(&self, class: TrafficClass, size: usize) -> usize {
         let rank = self.ranks[Self::index(class)];
+        let keeps_order = matches!(class, TrafficClass::Control | TrafficClass::Ws);
+        let size = if keeps_order && !self.size_only {
+            0
+        } else {
+            size
+        };
         (rank << SIZE_BITS) | (MAX_SIZE - size.min(MAX_SIZE))
     }
 }
@@ -261,6 +275,15 @@ mod tests {
         assert!(
             policy.priority(TrafficClass::Api, usize::MAX)
                 > policy.priority(TrafficClass::Image, 0)
+        );
+    }
+
+    #[test]
+    fn events_keep_their_order_whatever_their_size() {
+        let policy = PriorityPolicy::default();
+        assert_eq!(
+            policy.priority(TrafficClass::Ws, 10),
+            policy.priority(TrafficClass::Ws, 1_000_000)
         );
     }
 

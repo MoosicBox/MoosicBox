@@ -74,6 +74,7 @@ where
                 only_id,
                 message: Message::Text(value.to_string().into()),
                 class: TrafficClass::Ws,
+                request: None,
             }))
     }
 }

@@ -12,12 +12,14 @@ mod api;
 mod auth;
 mod db;
 #[cfg(test)]
+mod end_to_end;
+mod limits;
+#[cfg(test)]
 mod tests;
 mod ws;
 
 use actix_cors::Cors;
 use actix_web::{App, http, middleware};
-use api::health_endpoint;
 use moosicbox_log_runtime::DynLayer;
 use moosicbox_tunnel_server::CANCELLATION_TOKEN;
 use std::{env, sync::LazyLock};
@@ -101,6 +103,17 @@ fn main() -> Result<(), std::io::Error> {
                 .allow_any_origin()
                 .allowed_methods(vec!["GET", "POST", "OPTIONS", "DELETE", "PUT", "PATCH"])
                 .allowed_headers(vec![
+                    http::header::RANGE,
+                    http::header::IF_RANGE,
+                    http::header::IF_MATCH,
+                    http::header::IF_NONE_MATCH,
+                    http::header::IF_MODIFIED_SINCE,
+                    http::header::IF_UNMODIFIED_SINCE,
+                    http::header::CACHE_CONTROL,
+                    http::header::CONTENT_ENCODING,
+                    http::header::CONTENT_LANGUAGE,
+                    http::header::CONTENT_DISPOSITION,
+                    http::header::CONTENT_RANGE,
                     http::header::AUTHORIZATION,
                     http::header::ACCEPT,
                     http::header::CONTENT_TYPE,
@@ -115,6 +128,11 @@ fn main() -> Result<(), std::io::Error> {
                     http::header::HeaderName::from_static("hx-trigger"),
                 ])
                 .expose_headers(vec![
+                    http::header::ACCEPT_RANGES,
+                    http::header::CONTENT_DISPOSITION,
+                    http::header::CONTENT_LENGTH,
+                    http::header::CONTENT_RANGE,
+                    http::header::ETAG,
                     http::header::HeaderName::from_static("hx-location"),
                     http::header::HeaderName::from_static("hx-push-url"),
                     http::header::HeaderName::from_static("hx-redirect"),
@@ -142,18 +160,7 @@ fn main() -> Result<(), std::io::Error> {
                 .wrap(metrics_handler.request_middleware())
                 .wrap(switchy_telemetry::RequestTracing::new());
 
-            let app = app
-                .service(health_endpoint)
-                .service(ws::api::websocket)
-                .service(api::auth_register_client_endpoint)
-                .service(api::auth_signature_token_endpoint)
-                .service(api::auth_get_magic_token_endpoint)
-                .service(api::auth_magic_token_endpoint)
-                .service(api::auth_validate_signature_token_endpoint)
-                .service(api::media_endpoint)
-                .service(api::artist_cover_endpoint)
-                .service(api::album_cover_endpoint)
-                .service(api::tunnel_endpoint);
+            let app = app.configure(api::configure);
 
             #[allow(clippy::let_and_return)]
             app

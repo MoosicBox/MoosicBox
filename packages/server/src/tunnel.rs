@@ -19,9 +19,7 @@ use actix_web::{
 };
 use moosicbox_auth::{SignedInOrLocal, adopt_client_access_tokens, get_client_id_and_access_token};
 use moosicbox_middleware::tunnel_info::TunnelInfo;
-use moosicbox_tunnel::TunnelRequest;
 use moosicbox_tunnel_sender::{
-    TunnelMessage,
     priority::PriorityPolicy,
     sender::{TunnelSender, TunnelSenderHandle, TunnelTarget},
     settings::{TunnelSettings, get_tunnel_settings, set_tunnel_settings},
@@ -158,11 +156,6 @@ async fn tunnel_target(
 ///
 /// Returns the [`TunnelControl`] the tunnel endpoints use, and the task that
 /// handles the requests that come through the tunnel.
-///
-/// # Panics
-///
-/// * If an incoming tunnel text message cannot be parsed as JSON
-/// * If an unsupported `Frame` tunnel message is received
 #[cfg_attr(feature = "profiling", profiling::function)]
 #[allow(clippy::too_many_lines, clippy::module_name_repetitions)]
 pub async fn setup_tunnel(
@@ -221,86 +214,15 @@ pub async fn setup_tunnel(
         );
     }
 
-    let join_handle = switchy_async::runtime::Handle::current().spawn_with_name("server: tunnel", async move {
-        let mut rx = tunnel.start();
-
-        while let Some(m) = rx.recv().await {
-            match m {
-                TunnelMessage::Text(m) => {
-                    log::debug!("Received text TunnelMessage {m}");
-                    let tunnel = tunnel.clone();
-                    switchy_async::runtime::Handle::current().spawn_with_name("server: tunnel message", async move {
-                        match serde_json::from_str(&m).unwrap() {
-                            TunnelRequest::Http(request) => {
-                                if let Err(err) = tunnel
-                                    .tunnel_request(
-                                        service_port,
-                                        request.request_id,
-                                        request.method,
-                                        request.path,
-                                        request.query,
-                                        request.payload,
-                                        request.headers,
-                                        request.profile,
-                                        request.encoding,
-                                    )
-                                    .await
-                                {
-                                    log::error!("Tunnel request failed: {err:?}");
-                                }
-                            }
-                            TunnelRequest::Ws(request) => {
-                                let sender = WS_SERVER_HANDLE
-                                    .read()
-                                    .await
-                                    .as_ref()
-                                    .ok_or("Failed to get ws server handle")?
-                                    .clone();
-                                if let Err(err) = tunnel
-                                    .ws_request(
-                                        request.conn_id,
-                                        request.request_id,
-                                        request.body.clone(),
-                                        request.profile,
-                                        sender,
-                                    )
-                                    .await
-                                {
-                                    log::error!(
-                                        "Failed to propagate ws request {} from conn_id {}: {err:?}",
-                                        request.request_id,
-                                        request.conn_id
-                                    );
-                                }
-                            }
-                            TunnelRequest::Abort(request) => {
-                                log::debug!("Aborting request {}", request.request_id);
-                                tunnel.abort_request(request.request_id);
-                            }
-                            TunnelRequest::ClientCount(_) => {
-                                // The tunnel sender keeps track of these itself.
-                            }
-                        }
-                        Ok::<_, String>(())
-                    });
-                }
-                TunnelMessage::Binary(bytes) => {
-                    log::warn!(
-                        "Ignoring binary message from the tunnel server (size {})",
-                        bytes.len()
-                    );
-                }
-                TunnelMessage::Ping(_) | TunnelMessage::Pong(_) => {}
-                TunnelMessage::Close => {
-                    log::info!("Tunnel connection was closed");
-                }
-                TunnelMessage::Frame(_) => {
-                    unimplemented!("Frame TunnelMessage is not implemented")
-                }
-            }
-        }
-        log::debug!("Exiting tunnel message loop");
-    });
+    let join_handle =
+        switchy_async::runtime::Handle::current().spawn_with_name("server: tunnel", async move {
+            let messages = tunnel.start();
+            tunnel
+                .serve(service_port, messages, || async {
+                    WS_SERVER_HANDLE.read().await.clone()
+                })
+                .await;
+        });
 
     (control, join_handle)
 }

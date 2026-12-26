@@ -99,7 +99,6 @@ moosicbox_youtube = { workspace = true, optional = true, features = [
 switchy_upnp = { workspace = true, optional = true, features = ["api"] }
 
 # Tunnel dependencies
-moosicbox_tunnel        = { workspace = true, optional = true }
 moosicbox_tunnel_sender = { workspace = true, optional = true }
 
 utoipa            = { workspace = true, optional = true }
@@ -219,7 +218,6 @@ fail-on-warnings = [
     "moosicbox_server_service?/fail-on-warnings",
     "moosicbox_session/fail-on-warnings",
     "moosicbox_tidal?/fail-on-warnings",
-    "moosicbox_tunnel?/fail-on-warnings",
     "moosicbox_tunnel_sender?/fail-on-warnings",
     "moosicbox_upnp?/fail-on-warnings",
     "moosicbox_video_api?/fail-on-warnings",
@@ -263,10 +261,9 @@ tls = [
     "switchy_database_connection/tls",
 ]
 
-base64 = ["moosicbox_tunnel?/base64", "moosicbox_tunnel_sender?/base64"]
+base64 = ["moosicbox_tunnel_sender?/base64"]
 tunnel = [
     "dep:moosicbox_auth",
-    "dep:moosicbox_tunnel",
     "dep:moosicbox_tunnel_sender",
     "dep:serde",
     "moosicbox_middleware/tunnel",

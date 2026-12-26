@@ -7,32 +7,39 @@
 
 #![allow(clippy::future_not_send)]
 
+use actix_web::body::SizedStream;
 use actix_web::error::{
-    ErrorBadRequest, ErrorConflict, ErrorFailedDependency, ErrorInternalServerError,
-    ErrorUnauthorized,
+    ErrorBadGateway, ErrorBadRequest, ErrorConflict, ErrorFailedDependency, ErrorGatewayTimeout,
+    ErrorPayloadTooLarge, ErrorServiceUnavailable, ErrorUnauthorized,
 };
-use actix_web::http::{StatusCode, header};
+use actix_web::http::header::{self, HeaderName};
+use actix_web::http::{Method as HttpMethod, StatusCode};
 use actix_web::web::{self, Json};
 use actix_web::{HttpRequest, Result};
 use actix_web::{HttpResponse, route};
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::Stream;
 use log::{debug, info};
 use moosicbox_profiles::api::ProfileNameUnverified;
 use moosicbox_tunnel::{
-    TunnelEncoding, TunnelHttpRequest, TunnelRequest, TunnelResponse, TunnelStream,
+    MAX_BODY_SIZE, TunnelEncoding, TunnelHttpRequest, TunnelRequest, TunnelStream,
+    TunnelStreamError,
 };
 use qstring::QString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::str::FromStr as _;
-use switchy_async::sync::mpsc::{Receiver, unbounded};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+use switchy_async::sync::mpsc::unbounded;
 use switchy_async::sync::oneshot;
 use switchy_async::util::CancellationToken;
 use switchy_http::models::Method;
 use switchy_uuid::new_v4_string;
-use thiserror::Error;
+use tokio::time::{Sleep, sleep, timeout};
 
 use crate::WS_SERVER_HANDLE;
 use crate::auth::{
@@ -42,8 +49,24 @@ use crate::db::{
     client_is_registered, insert_client_access_token, insert_magic_token, insert_signature_token,
     select_magic_token,
 };
-use crate::ws::server::service::{Commander, CommanderError};
-use crate::ws::server::{ConnectionIdError, RequestHeaders, get_connection_id};
+use crate::limits::{HeldBytes, Limits};
+use crate::ws::server::{Command, RequestHeaders, service::Commander as _};
+
+/// Adds every endpoint of the tunnel server.
+pub fn configure(config: &mut web::ServiceConfig) {
+    config
+        .service(health_endpoint)
+        .service(crate::ws::api::websocket)
+        .service(auth_register_client_endpoint)
+        .service(auth_signature_token_endpoint)
+        .service(auth_get_magic_token_endpoint)
+        .service(auth_magic_token_endpoint)
+        .service(auth_validate_signature_token_endpoint)
+        .service(media_endpoint)
+        .service(artist_cover_endpoint)
+        .service(album_cover_endpoint)
+        .service(tunnel_endpoint);
+}
 
 /// Health check endpoint for monitoring server status.
 ///
@@ -81,21 +104,25 @@ pub struct AuthMagicTokenRequest {
 pub async fn auth_get_magic_token_endpoint(
     query: web::Query<AuthMagicTokenRequest>,
     profile: Option<ProfileNameUnverified>,
+    req: HttpRequest,
 ) -> Result<HttpResponse> {
     let token = &query.magic_token;
     let token_hash = &hash_token(token);
 
     if let Some(magic_token) = select_magic_token(token_hash).await? {
-        handle_request(
-            &magic_token.client_id,
-            Method::Get,
-            "auth/magic-token",
-            json!({"magicToken": token}),
-            None,
-            None,
-            profile.map(|x| x.0),
-        )
-        .await
+        let request = TunnelHttpRequest {
+            request_id: new_request_id(),
+            method: Method::Get,
+            path: "auth/magic-token".to_string(),
+            query: json!({"magicToken": token}),
+            query_string: Some(req.query_string().to_string()),
+            payload: None,
+            body: None,
+            headers: None,
+            encoding: TunnelEncoding::Binary,
+            profile: profile.map(|x| x.0),
+        };
+        handle_request(&magic_token.client_id, request, &req).await
     } else {
         log::warn!("Unauthorized get magic-token request");
         Err(ErrorUnauthorized("Unauthorized"))
@@ -203,7 +230,7 @@ pub async fn auth_validate_signature_token_endpoint(_: SignatureAuthorized) -> R
 /// * Returns [`ErrorUnauthorized`] if the signature token is invalid.
 #[route("/files/media", method = "GET", method = "HEAD", method = "OPTIONS")]
 pub async fn media_endpoint(
-    body: Option<Bytes>,
+    body: web::Payload,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
     client: SignatureAuthorized,
@@ -223,7 +250,7 @@ pub async fn media_endpoint(
 /// * Returns [`ErrorUnauthorized`] if the signature token is invalid.
 #[route("/files/artists/{artist_id}/{size}", method = "GET", method = "HEAD")]
 pub async fn artist_cover_endpoint(
-    body: Option<Bytes>,
+    body: web::Payload,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
     client: SignatureAuthorized,
@@ -243,7 +270,7 @@ pub async fn artist_cover_endpoint(
 /// * Returns [`ErrorUnauthorized`] if the signature token is invalid.
 #[route("/files/albums/{album_id}/{size}", method = "GET", method = "HEAD")]
 pub async fn album_cover_endpoint(
-    body: Option<Bytes>,
+    body: web::Payload,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
     client: SignatureAuthorized,
@@ -272,7 +299,7 @@ pub async fn album_cover_endpoint(
     method = "HEAD"
 )]
 pub async fn tunnel_endpoint(
-    body: Option<Bytes>,
+    body: web::Payload,
     req: HttpRequest,
     profile: Option<ProfileNameUnverified>,
     client: ClientHeaderAuthorized,
@@ -280,38 +307,77 @@ pub async fn tunnel_endpoint(
     proxy_request(&client.client_id, body, req, profile.map(|x| x.0)).await
 }
 
-#[allow(dead_code)]
-enum ResponseType {
-    Stream,
-    Body,
-}
+/// The request headers that are passed on. The rest are for the tunnel server,
+/// like `Authorization`, or only hold for one connection.
+const FORWARDED_REQUEST_HEADERS: [HeaderName; 14] = [
+    header::ACCEPT,
+    header::ACCEPT_LANGUAGE,
+    header::CACHE_CONTROL,
+    header::RANGE,
+    header::IF_RANGE,
+    header::IF_MATCH,
+    header::IF_NONE_MATCH,
+    header::IF_MODIFIED_SINCE,
+    header::IF_UNMODIFIED_SINCE,
+    header::CONTENT_TYPE,
+    header::CONTENT_ENCODING,
+    header::CONTENT_LANGUAGE,
+    header::CONTENT_DISPOSITION,
+    header::CONTENT_RANGE,
+];
 
-#[cfg_attr(feature = "telemetry", tracing::instrument)]
-fn get_headers_for_request(req: &HttpRequest) -> Option<Value> {
+/// The response headers that only hold for one connection. `Content-Length`
+/// is set from the size of the body instead.
+const HOP_BY_HOP_HEADERS: [&str; 9] = [
+    "connection",
+    "content-length",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// The headers of `req` to pass on. Repeated ones become a list.
+///
+/// # Errors
+///
+/// * Returns [`ErrorBadRequest`] if one of them isn't text
+fn get_headers_for_request(req: &HttpRequest) -> Result<Option<Value>> {
     let mut headers = BTreeMap::<String, String>::new();
 
-    for (key, value) in req.headers() {
-        match *key {
-            header::ACCEPT | header::RANGE => {
-                headers.insert(key.to_string(), value.to_str().unwrap().to_string());
-            }
-            _ => {}
+    for name in &FORWARDED_REQUEST_HEADERS {
+        let values = req
+            .headers()
+            .get_all(name)
+            .map(|value| value.to_str())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ErrorBadRequest(format!("Header '{name}' isn't plain text")))?;
+        if !values.is_empty() {
+            headers.insert(name.to_string(), values.join(", "));
         }
     }
 
-    if headers.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_value(headers).unwrap())
-    }
+    Ok((!headers.is_empty()).then(|| json!(headers)))
+}
+
+/// A random ID for a request.
+///
+/// Request id 0 marks WebSocket messages in binary tunnel frames, so HTTP
+/// requests never use it.
+fn new_request_id() -> u64 {
+    switchy_random::rng()
+        .next_u64()
+        .max(moosicbox_tunnel::WS_MESSAGE_REQUEST_ID + 1)
 }
 
 /// Passes `req` on to the server `client_id`, which must come from the guard
 /// that checked the request's token.
-#[cfg_attr(feature = "telemetry", tracing::instrument)]
 async fn proxy_request(
     client_id: &str,
-    body: Option<Bytes>,
+    body: web::Payload,
     req: HttpRequest,
     profile: Option<String>,
 ) -> Result<HttpResponse> {
@@ -321,185 +387,209 @@ async fn proxy_request(
             req.method()
         ))
     })?;
-    let path = req.path().strip_prefix('/').expect("Failed to get path");
     let query: Vec<_> = QString::from(req.query_string()).into();
     let query: BTreeMap<_, _> = query.into_iter().collect();
-    let query = serde_json::to_value(query).unwrap();
 
+    let headers = get_headers_for_request(&req)?;
     let body = body
-        .filter(|bytes| !bytes.is_empty())
-        .map(|bytes| serde_json::from_slice(&bytes))
-        .transpose()?;
+        .to_bytes_limited(MAX_BODY_SIZE)
+        .await
+        .map_err(|_| ErrorPayloadTooLarge(format!("The body is over {MAX_BODY_SIZE} bytes")))??;
 
-    let headers = get_headers_for_request(&req);
-
-    handle_request(client_id, method, path, query, body, headers, profile).await
+    let request = TunnelHttpRequest {
+        request_id: new_request_id(),
+        method,
+        path: req.path().strip_prefix('/').unwrap_or_default().to_string(),
+        query: json!(query),
+        query_string: Some(req.query_string().to_string()),
+        payload: None,
+        body: (!body.is_empty()).then_some(body),
+        headers,
+        encoding: TunnelEncoding::Binary,
+        profile,
+    };
+    handle_request(client_id, request, &req).await
 }
 
-#[cfg_attr(feature = "telemetry", tracing::instrument)]
+/// Changes `request` into one that senders of protocol version 1 can read:
+/// they only take a JSON body, and set the headers that describe it.
+///
+/// # Errors
+///
+/// * Returns [`ErrorBadRequest`] if the body isn't JSON
+fn downgrade_request(request: &mut TunnelHttpRequest) -> Result<()> {
+    if let Some(body) = request.body.take() {
+        request.payload = Some(serde_json::from_slice(&body).map_err(|_| {
+            ErrorBadRequest("This server is too old for a body that isn't JSON; update it")
+        })?);
+    }
+    if let Some(Value::Object(headers)) = &mut request.headers {
+        headers.retain(|name, _| !name.starts_with("content-"));
+    }
+    Ok(())
+}
+
+/// Sends `request` to the server `client_id`, and passes its answer on.
+///
+/// However it ends, the server stops working on the request and nothing of it
+/// is kept: that hangs on the [`TunnelStream`], which exists from the start.
+///
+/// # Errors
+///
+/// * Returns [`ErrorFailedDependency`] if the server isn't connected
+/// * Returns [`ErrorBadGateway`] if the server's connection is lost before
+///   it answers
+/// * Returns [`ErrorGatewayTimeout`] if the server takes too long
+/// * Returns [`ErrorServiceUnavailable`] if the tunnel server is shutting down
 async fn handle_request(
     client_id: &str,
-    method: Method,
-    path: &str,
-    query: Value,
-    payload: Option<Value>,
-    headers: Option<Value>,
-    profile: Option<String>,
+    mut request: TunnelHttpRequest,
+    req: &HttpRequest,
 ) -> Result<HttpResponse> {
-    // Request id 0 marks WebSocket messages in binary tunnel frames, so HTTP
-    // requests never use it.
-    let request_id = switchy_random::rng()
-        .next_u64()
-        .max(moosicbox_tunnel::WS_MESSAGE_REQUEST_ID + 1);
-    let abort_token = CancellationToken::new();
-
+    let shutting_down = |()| ErrorServiceUnavailable("Shutting down");
+    let limits = Limits::of(req);
+    let request_id = request.request_id;
     debug!(
-        "Starting ws request for {request_id} method={method} path={path} headers={headers:?} profile={profile:?} (id {request_id})"
+        "Starting request for request_id={request_id} client_id={client_id} method={} path={} profile={:?}",
+        request.method, request.path, request.profile
     );
 
-    let (headers_rx, rx) = request(
-        client_id,
-        request_id,
-        method,
-        path,
-        query,
-        payload,
-        headers,
-        profile,
-        &abort_token,
-    );
+    let ws_server = WS_SERVER_HANDLE.read().await.clone();
+    let ws_server = ws_server.ok_or_else(|| shutting_down(()))?;
 
-    let mut builder = HttpResponse::Ok();
+    let (headers_tx, headers_rx) = oneshot::channel();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (tx, rx) = unbounded();
+    let held = Arc::new(HeldBytes::new(limits.max_held_bytes));
 
-    let headers = match headers_rx.await {
-        Ok(headers) => headers,
-        Err(err) => {
-            log::error!(
-                "Failed to receive headers for request_id={request_id} client_id={client_id} ({err:?})"
-            );
-            return Err(ErrorFailedDependency("Client with ID is not connected"));
+    let stream = TunnelStream::new(request_id, rx, CancellationToken::new(), {
+        let ws_server = ws_server.clone();
+        move |request_id, completed| {
+            // An error means that the server has shut down.
+            let _ = ws_server.send_command(Command::RequestEnd {
+                request_id,
+                completed,
+            });
+        }
+    });
+
+    ws_server
+        .send_command(Command::RequestStart {
+            request_id,
+            client_id: client_id.to_string(),
+            sender: tx,
+            held: held.clone(),
+            headers_sender: headers_tx,
+            started: started_tx,
+        })
+        .map_err(|_| shutting_down(()))?;
+
+    let Ok(connection) = started_rx.await else {
+        return Err(ErrorFailedDependency("Client with ID is not connected"));
+    };
+    if connection.protocol < 2 {
+        downgrade_request(&mut request)?;
+    }
+    ws_server
+        .send_command(Command::Message {
+            msg: serde_json::to_string(&TunnelRequest::Http(request))?.into(),
+            conn: connection.conn_id,
+        })
+        .map_err(|_| shutting_down(()))?;
+
+    let headers = match timeout(limits.response_timeout, headers_rx).await {
+        Ok(Ok(headers)) => headers,
+        Ok(Err(_)) => {
+            log::error!("Lost the server for request_id={request_id} client_id={client_id}");
+            return Err(ErrorBadGateway("Lost the connection to the server"));
+        }
+        Err(_) => {
+            log::error!("No answer for request_id={request_id} client_id={client_id}");
+            return Err(ErrorGatewayTimeout("The server took too long to answer"));
         }
     };
 
-    let response_type = ResponseType::Stream;
+    let body = Body {
+        stream,
+        held,
+        limit: Some(limits.response_timeout),
+        timer: None,
+    };
+    respond(&headers, body, req.method() == HttpMethod::HEAD)
+}
 
-    builder.status(StatusCode::from_u16(headers.status).map_err(|e| {
-        ErrorInternalServerError(format!(
-            "Received invalid status code {}: {e:?}",
-            headers.status
-        ))
-    })?);
+/// The response with `headers` and `body`.
+fn respond(
+    RequestHeaders { status, headers }: &RequestHeaders,
+    mut body: Body,
+    head: bool,
+) -> Result<HttpResponse> {
+    let status = StatusCode::from_u16(*status)
+        .map_err(|_| ErrorBadGateway(format!("Received invalid status code {status}")))?;
+    let mut builder = HttpResponse::build(status);
 
-    for (key, value) in &headers.headers {
-        builder.insert_header((key.clone(), value.clone()));
-    }
-
-    let tunnel_stream = TunnelStream::new(request_id, rx, abort_token, &|request_id| async move {
-        debug!("Request {request_id} ended");
-        WS_SERVER_HANDLE
-            .read()
-            .await
-            .as_ref()
-            .unwrap()
-            .send_command_async(crate::ws::server::Command::RequestEnd { request_id })
-            .await?;
-        Ok(())
-    });
-
-    match response_type {
-        ResponseType::Stream => Ok(builder.streaming(tunnel_stream)),
-        ResponseType::Body => {
-            let body: Vec<_> = tunnel_stream
-                .collect::<Vec<_>>()
-                .await
-                .into_iter()
-                .filter_map(Result::ok)
-                .flatten()
-                .collect();
-
-            Ok(builder.body(body))
+    let get = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    for (key, value) in headers {
+        if !HOP_BY_HOP_HEADERS
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+        {
+            builder.insert_header((key.as_str(), value.as_str()));
         }
     }
+
+    if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
+        return Ok(builder.finish());
+    }
+
+    // Events may be far apart, so the time between them says nothing.
+    if get("content-type").is_some_and(|value| value.starts_with("text/event-stream")) {
+        body.limit = None;
+    }
+
+    // With the length known, a client can tell a response that was cut off
+    // even if it speaks HTTP/1.0.
+    match get("content-length").and_then(|length| length.trim().parse::<u64>().ok()) {
+        Some(length) if length > 0 || head => Ok(builder.body(SizedStream::new(length, body))),
+        _ => Ok(builder.streaming(body)),
+    }
 }
 
-/// Errors that can occur when processing HTTP requests through the tunnel.
-#[derive(Error, Debug)]
-pub enum RequestError {
-    /// Failed to look up or parse a connection ID.
-    #[error(transparent)]
-    ConnectionId(#[from] ConnectionIdError),
-    /// Failed to send a command to the WebSocket server.
-    #[error(transparent)]
-    Commander(#[from] CommanderError),
+/// A response body that fails when nothing comes for too long.
+struct Body {
+    stream: TunnelStream,
+    /// What came in and wasn't taken from `stream` yet.
+    held: Arc<HeldBytes>,
+    /// How long that may take.
+    limit: Option<Duration>,
+    /// Runs while the next part of the body is waited for.
+    timer: Option<Pin<Box<Sleep>>>,
 }
 
-#[cfg_attr(feature = "telemetry", tracing::instrument)]
-#[allow(clippy::too_many_arguments)]
-fn request(
-    client_id: &str,
-    request_id: u64,
-    method: Method,
-    path: &str,
-    query: Value,
-    payload: Option<Value>,
-    headers: Option<Value>,
-    profile: Option<String>,
-    abort_token: &CancellationToken,
-) -> (oneshot::Receiver<RequestHeaders>, Receiver<TunnelResponse>) {
-    let (headers_tx, headers_rx) = oneshot::channel();
-    let (tx, rx) = unbounded();
+impl Stream for Body {
+    type Item = Result<Bytes, TunnelStreamError>;
 
-    let client_id = client_id.to_string();
-    let path = path.to_string();
-    let abort_token = abort_token.clone();
-
-    switchy_async::runtime::Handle::current().spawn_with_name("tunnel_server_request", async move {
-        debug!("Sending server request {request_id}");
-        let ws_server = WS_SERVER_HANDLE.read().await.as_ref().unwrap().clone();
-        ws_server
-            .send_command_async(crate::ws::server::Command::RequestStart {
-                request_id,
-                sender: tx,
-                headers_sender: headers_tx,
-                abort_request_token: abort_token,
-            })
-            .await?;
-
-        let conn_id = match get_connection_id(&client_id).await {
-            Ok(conn_id) => conn_id,
-            Err(err) => {
-                log::error!(
-                    "Failed to get connection id for request_id={request_id} client_id={client_id}: {err:?}"
-                );
-                ws_server
-                    .send_command_async(crate::ws::server::Command::RequestEnd { request_id })
-                    .await?;
-                return Err(err.into());
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        if let Poll::Ready(next) = Pin::new(&mut this.stream).poll_next(cx) {
+            this.timer = None;
+            if let Some(Ok(bytes)) = &next {
+                this.held.remove(bytes.len());
             }
+            return Poll::Ready(next);
+        }
+        let Some(limit) = this.limit else {
+            return Poll::Pending;
         };
-
-        debug!("Sending server request {request_id} to {conn_id}");
-        ws_server
-            .send_command_async(crate::ws::server::Command::Message {
-                msg: serde_json::to_value(TunnelRequest::Http(TunnelHttpRequest {
-                    request_id,
-                    method,
-                    path: path.clone(),
-                    query,
-                    payload,
-                    headers,
-                    encoding: TunnelEncoding::Binary,
-                    profile,
-                }))
-                .unwrap()
-                .to_string()
-                .into(),
-                conn: conn_id,
-            })
-            .await?;
-        debug!("Sent server request {request_id} to {conn_id}");
-        Ok::<_, RequestError>(())
-    });
-
-    (headers_rx, rx)
+        this.timer
+            .get_or_insert_with(|| Box::pin(sleep(limit)))
+            .as_mut()
+            .poll(cx)
+            .map(|()| Some(Err(TunnelStreamError::TimedOut)))
+    }
 }

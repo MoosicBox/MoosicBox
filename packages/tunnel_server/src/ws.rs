@@ -22,6 +22,8 @@ pub enum ConnectionRole {
         /// Older senders can't read client count messages, so they only get
         /// them when they ask.
         client_counts: bool,
+        /// The version of the tunnel protocol the sender speaks.
+        protocol: u32,
     },
 }
 

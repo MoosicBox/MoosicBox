@@ -6,14 +6,20 @@
 
 use crate::WS_SERVER_HANDLE;
 use crate::auth::WebSocketAuthorized;
-use crate::ws::{ConnectionRole, handler};
+use crate::limits::Limits;
+use crate::ws::{
+    ConnectionRole,
+    handler::{self, LastSeen},
+};
 use actix_web::HttpResponse;
-use actix_web::error::ErrorUnauthorized;
+use actix_web::error::{ErrorServiceUnavailable, ErrorUnauthorized};
 use actix_web::{
-    Result, get,
+    FromRequest as _, Result, get,
+    http::header::{HeaderName, HeaderValue},
     web::{self},
 };
 use moosicbox_profiles::api::ProfileNameUnverified;
+use moosicbox_tunnel::{PROTOCOL_HEADER, PROTOCOL_VERSION};
 use serde::Deserialize;
 
 /// WebSocket connection request parameters.
@@ -45,10 +51,11 @@ const fn may_connect(role: ConnectionRole, has_access_token: bool, required: boo
 }
 
 impl ConnectRequest {
-    fn role(&self) -> ConnectionRole {
+    fn role(&self, protocol: u32) -> ConnectionRole {
         if self.sender.unwrap_or(false) {
             ConnectionRole::Sender {
                 client_counts: self.client_counts.unwrap_or(false),
+                protocol,
             }
         } else {
             ConnectionRole::Client
@@ -76,7 +83,12 @@ pub async fn websocket(
     profile: Option<ProfileNameUnverified>,
     client: WebSocketAuthorized,
 ) -> Result<HttpResponse, actix_web::Error> {
-    let role = query.role();
+    let protocol = moosicbox_tunnel::protocol_version(
+        req.headers()
+            .get(PROTOCOL_HEADER)
+            .and_then(|version| version.to_str().ok()),
+    );
+    let role = query.role(protocol);
     if !may_connect(role, client.has_access_token, require_sender_access_token()) {
         log::warn!("Refused a sender without its access token");
         return Err(ErrorUnauthorized("Unauthorized"));
@@ -88,8 +100,17 @@ pub async fn websocket(
         );
     }
 
-    let ws_server = WS_SERVER_HANDLE.read().await.as_ref().unwrap().clone();
-    let (res, session, msg_stream) = actix_ws::handle(&req, stream)?;
+    let Some(ws_server) = WS_SERVER_HANDLE.read().await.clone() else {
+        return Err(ErrorServiceUnavailable("Shutting down"));
+    };
+    let last_seen = LastSeen::now();
+    let mut stream = last_seen.watch(stream);
+    let stream = web::Payload::from_request(&req, &mut stream).await?;
+    let (mut res, session, msg_stream) = actix_ws::handle(&req, stream)?;
+    res.headers_mut().insert(
+        HeaderName::from_static(PROTOCOL_HEADER),
+        HeaderValue::from(PROTOCOL_VERSION),
+    );
 
     // spawn websocket handler (and don't await it) so that the response is returned immediately
     switchy_async::runtime::Handle::current().spawn_local_with_name(
@@ -101,6 +122,8 @@ pub async fn websocket(
             client.client_id,
             role,
             profile.map(|x| x.0),
+            last_seen,
+            Limits::of(&req),
         ),
     );
 
@@ -115,6 +138,7 @@ mod tests {
     fn only_senders_can_be_made_to_show_their_access_token() {
         let sender = ConnectionRole::Sender {
             client_counts: true,
+            protocol: 2,
         };
 
         assert!(!may_connect(sender, false, true));
