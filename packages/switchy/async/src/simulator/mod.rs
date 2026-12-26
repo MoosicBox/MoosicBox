@@ -32,7 +32,7 @@ pub fn select_start(branches: usize) -> usize {
 
 #[cfg(feature = "io")]
 pub use crate::shared::io;
-#[cfg(all(feature = "process", feature = "thread-simulator"))]
+#[cfg(feature = "process")]
 pub mod process;
 /// The OS's sockets (the native backend's), for code a simulation links but never runs.
 #[cfg(all(feature = "net", switchy_native_built))]

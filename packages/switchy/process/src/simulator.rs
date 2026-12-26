@@ -10,8 +10,11 @@ use std::{
 
 use switchy_pty::{
     ChildExit, SpawnCommand,
-    simulator::host::{self, HostChild, Options, PipeRead, PipeWrite},
+    simulator::host::{HostChild, Options, PipeRead, PipeWrite},
 };
+
+/// The simulated kernel's side of these processes, for an asynchronous API on top of them.
+pub use switchy_pty::simulator::host;
 
 /// How a process ended, as `std::process::ExitStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

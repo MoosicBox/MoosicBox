@@ -552,12 +552,8 @@ macro_rules! impl_async {
         #[cfg(all(feature = "net", any(switchy_tokio, switchy_native_built)))]
         pub use $module::net;
         // The injected backend has the native runtime's when `native` is built, else none. The
-        // simulator's run on simulated threads.
-        #[cfg(all(
-            feature = "process",
-            any(not(switchy_injected), switchy_native_built),
-            any(not(feature = "simulator"), feature = "thread-simulator")
-        ))]
+        // simulator always has its own, so code using them compiles whoever enables it.
+        #[cfg(all(feature = "process", any(not(switchy_injected), switchy_native_built)))]
         pub use $module::process;
         // The simulator has its own; the injected backend the native runtime's, if built.
         #[cfg(all(

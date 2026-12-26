@@ -139,8 +139,8 @@ native = [
 # No `_any_backend`: it has no runtime of its own to build.
 injected = ["switchy_async_macros?/select"]
 # The simulator with switchy_thread's simulated threads: `spawn_blocking` runs on one, and an
-# executor with nothing to run lets them run (on the run's clock) until a waker wakes it. With
-# `process`, child processes are the run's (see `switchy_process`), as their programs are threads.
+# executor with nothing to run lets them run (on the run's clock) until a waker wakes it. The
+# programs of simulated processes (`process`) are such threads, so waiting for one needs this.
 thread-simulator = [
     "dep:switchy_process",
     "dep:switchy_pty",
@@ -155,11 +155,13 @@ io     = ["tokio?/io-std", "tokio?/io-util"]
 macros = ["dep:switchy_async_macros", "tokio?/macros"]
 net    = ["io", "tokio?/net"]
 signal = ["tokio?/signal"]
-# A paused clock (`start_paused`, `time::advance`) on the Tokio backend (the native backend
-# always has it).
-process         = ["io", "macros", "tokio?/process"]
+# Child processes. `switchy_process` only matters in simulation, where they are its; it is enabled
+# here so that `process` is there whatever else enables `simulator`.
+process         = ["dep:switchy_process", "io", "macros", "tokio?/process"]
 rt-multi-thread = ["tokio?/rt-multi-thread"]
 sync            = ["tokio?/sync"]
+# A paused clock (`start_paused`, `time::advance`) on the Tokio backend (the native backend
+# always has it).
 test-util       = ["tokio?/test-util"]
 time            = ["dep:switchy_time", "switchy_time?/std", "tokio?/time"]
 # The simulator's `util` is its own; the Tokio backend's wraps tokio-util (see `tokio`).

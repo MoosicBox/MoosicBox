@@ -12,8 +12,10 @@ use std::{
     task::{Context, Poll},
 };
 
-use switchy_process::simulator::Defaults;
-use switchy_pty::simulator::host::{self, HostChild, PipeRead, PipeWrite};
+use switchy_process::simulator::{
+    Defaults,
+    host::{self, HostChild, PipeRead, PipeWrite},
+};
 
 use crate::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
