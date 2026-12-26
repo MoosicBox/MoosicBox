@@ -1,10 +1,13 @@
 //! Running yt-dlp: the [`YtDlpRunner`] seam, and [`ProcessYtDlpRunner`],
 //! which runs the real program.
 
-use std::{ffi::OsString, io, path::PathBuf, process::Stdio, time::Duration};
+use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
-use switchy_async::io::{AsyncRead, AsyncReadExt as _};
+use switchy_async::{
+    io::{AsyncRead, AsyncReadExt as _},
+    process::{Child, Command, Stdio},
+};
 use thiserror::Error;
 
 /// What a finished yt-dlp run left.
@@ -111,10 +114,10 @@ impl ProcessYtDlpRunner {
     /// # Errors
     ///
     /// * If the program can't be started, or is still busy after the retries
-    async fn spawn(&self, args: &[OsString]) -> io::Result<switchy_async::process::Child> {
+    async fn spawn(&self, args: &[OsString]) -> io::Result<Child> {
         let mut retries = 0;
         loop {
-            match switchy_async::process::Command::new(&self.program)
+            match Command::new(&self.program)
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
