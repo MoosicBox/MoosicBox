@@ -57,7 +57,7 @@ mod db;
 pub mod device;
 pub mod middleware;
 
-use std::sync::LazyLock;
+use std::{sync::LazyLock, time::Duration};
 
 use actix_web::{FromRequest, HttpRequest, dev::Payload, error::ErrorUnauthorized, http};
 use futures::future::{Ready, err, ok};
@@ -118,6 +118,9 @@ pub enum AuthError {
     /// HTTP request failed.
     #[error(transparent)]
     Http(#[from] switchy_http::Error),
+    /// The file named by `TUNNEL_CA_FILE` can't be read.
+    #[error(transparent)]
+    CaFile(#[from] std::io::Error),
     /// Client registration failed.
     #[error("Failed to register client")]
     RegisterClient,
@@ -154,6 +157,36 @@ pub(crate) async fn get_credentials_from_magic_token(
     }
 }
 
+/// How long the tunnel server gets to answer.
+const TUNNEL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The certificate authorities to trust for the tunnel server on top of the
+/// operating system's, from the PEM file that `TUNNEL_CA_FILE` names, if any.
+///
+/// # Errors
+///
+/// * If the file can't be read
+pub fn tunnel_ca_certificates() -> std::io::Result<Option<Vec<u8>>> {
+    let Some(path) = switchy_env::var("TUNNEL_CA_FILE")
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    std::fs::read(&path)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("Can't read {path}: {e}")))
+}
+
+/// A client for requests to the tunnel server.
+fn tunnel_http_client() -> Result<switchy_http::Client, AuthError> {
+    let mut builder = switchy_http::Client::builder().timeout(TUNNEL_TIMEOUT);
+    if let Some(pem) = tunnel_ca_certificates()? {
+        builder = builder.root_certificates(&pem);
+    }
+    Ok(builder.build()?)
+}
+
 /// Sends a magic token to the tunnel server for synchronization.
 ///
 /// Registers the magic token with the tunnel server so it can be used
@@ -172,7 +205,7 @@ async fn tunnel_magic_token(
 ) -> Result<bool, AuthError> {
     let url =
         format!("{tunnel_host}/auth/magic-token?clientId={client_id}&magicToken={magic_token}");
-    let value: Value = switchy_http::Client::new()
+    let value: Value = tunnel_http_client()?
         .post(&url)
         .header(switchy_http::Header::Authorization.as_ref(), access_token)
         .send()
@@ -273,7 +306,7 @@ async fn register_client(host: &str, client_id: &str) -> Result<Option<String>, 
         switchy_env::var("TUNNEL_ACCESS_TOKEN").map_err(|_| AuthError::MissingTunnelAccessToken)?;
     let url = format!("{host}/auth/register-client?clientId={client_id}");
 
-    Ok(switchy_http::Client::new()
+    Ok(tunnel_http_client()?
         .post(&url)
         .header(switchy_http::Header::Authorization.as_ref(), &access_token)
         .send()
@@ -336,7 +369,7 @@ pub async fn fetch_signature_token(
     let url = format!("{host}/auth/signature-token?clientId={client_id}");
 
     log::debug!("Fetching signature token for client_id={client_id}");
-    let response = switchy_http::Client::new()
+    let response = tunnel_http_client()?
         .post(&url)
         .header(switchy_http::Header::Authorization.as_ref(), access_token)
         .send()

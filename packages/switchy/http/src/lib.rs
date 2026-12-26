@@ -226,6 +226,8 @@ pub trait GenericClientBuilder<RB, C: GenericClient<RB>>: Send + Sync {
     fn connect_timeout(&mut self, timeout: Duration);
     /// Set the `User-Agent` header sent with every request.
     fn user_agent(&mut self, user_agent: &str);
+    /// Trust the certificate authorities in `pem`, on top of the usual ones.
+    fn root_certificates(&mut self, pem: &[u8]);
     /// Build the HTTP client.
     ///
     /// # Errors
@@ -609,6 +611,10 @@ macro_rules! impl_http {
                     self.0.user_agent(user_agent);
                 }
 
+                fn root_certificates(&mut self, pem: &[u8]) {
+                    self.0.root_certificates(pem);
+                }
+
                 fn build(self) -> Result<ModuleClient, Error> {
                     self.0.build()
                 }
@@ -635,6 +641,15 @@ macro_rules! impl_http {
                 #[must_use]
                 pub fn user_agent(mut self, user_agent: &str) -> Self {
                     <Self as GenericClientBuilder<ModuleRequestBuilder, ModuleClient>>::user_agent(&mut self, user_agent);
+                    self
+                }
+
+                /// Trust the certificate authorities in `pem`, on top of the
+                /// usual ones. Certificates that can't be read make
+                /// `build` fail.
+                #[must_use]
+                pub fn root_certificates(mut self, pem: &[u8]) -> Self {
+                    <Self as GenericClientBuilder<ModuleRequestBuilder, ModuleClient>>::root_certificates(&mut self, pem);
                     self
                 }
 

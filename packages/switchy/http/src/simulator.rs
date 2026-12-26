@@ -103,6 +103,9 @@ impl GenericClientBuilder<crate::SimulatorRequestBuilder, crate::SimulatorClient
         self.user_agent = Some(user_agent.to_owned());
     }
 
+    /// Simulated connections don't use TLS, so there is nothing to trust.
+    fn root_certificates(&mut self, _pem: &[u8]) {}
+
     fn build(self) -> Result<crate::SimulatorClient, Error> {
         let mut builder = native::Client::builder();
         if let Some(timeout) = self.timeout {
