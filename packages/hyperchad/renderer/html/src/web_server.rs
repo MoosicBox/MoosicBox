@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use flume::Receiver;
 use hyperchad_renderer::{Color, Content, HtmlTagRenderer, RendererEvent};
-use hyperchad_router::{ClientInfo, ClientOs, RequestInfo, RouteRequest, Router};
+use hyperchad_router::{ClientInfo, ClientOs, NavigateError, RequestInfo, RouteRequest, Router};
 use hyperchad_transformer::ResponsiveTrigger;
 use switchy::http::models::Method;
 use switchy_http_models::StatusCode;
@@ -274,6 +274,18 @@ pub struct PreparedRequest {
     req: RouteRequest,
 }
 
+/// Asking for an unknown path again won't help, unlike for a route that failed,
+/// which a client reads from the status
+fn navigate_error(error: NavigateError) -> hyperchad_renderer_html_web_server::WebServerError {
+    hyperchad_renderer_html_web_server::WebServerError::Http {
+        status_code: match error {
+            NavigateError::InvalidPath => StatusCode::NotFound,
+            NavigateError::Handler(_) | NavigateError::Sender => StatusCode::InternalServerError,
+        },
+        source: Box::new(error),
+    }
+}
+
 #[async_trait]
 impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<PreparedRequest>
     for HtmlWebServerResponseProcessor<T>
@@ -318,12 +330,11 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
         &self,
         req: PreparedRequest,
     ) -> Result<HttpResponse, hyperchad_renderer_html_web_server::WebServerError> {
-        let content = self.router.navigate(req.req.clone()).await.map_err(|e| {
-            hyperchad_renderer_html_web_server::WebServerError::Http {
-                status_code: StatusCode::InternalServerError,
-                source: Box::new(e),
-            }
-        })?;
+        let content = self
+            .router
+            .navigate(req.req.clone())
+            .await
+            .map_err(navigate_error)?;
 
         match content {
             Some(content) => {
@@ -362,7 +373,7 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
                 match content {
                     hyperchad_renderer::Content::View(view) => {
                         let full = req.full;
-                        let (body, _content_type) = self
+                        let (body, content_type) = self
                             .to_body(hyperchad_renderer::Content::View(view), req)
                             .await?;
                         let navigation = response_metadata.navigation.as_ref();
@@ -371,6 +382,7 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
                         } else {
                             StatusCode::Ok
                         })
+                        .with_content_type(content_type)
                         .with_body(body.to_vec());
 
                         if has_fragments {
@@ -408,16 +420,11 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
 
                         Ok(response)
                     }
-                    hyperchad_renderer::Content::Raw {
-                        data,
-                        content_type: _,
-                    } => Ok(HttpResponse::new(StatusCode::Ok).with_body(data.to_vec())),
-                    #[cfg(feature = "json")]
-                    hyperchad_renderer::Content::Json(json) => {
-                        let (body, _content_type) = self
-                            .to_body(hyperchad_renderer::Content::Json(json), req)
-                            .await?;
-                        Ok(HttpResponse::new(StatusCode::Ok).with_body(body.to_vec()))
+                    content => {
+                        let (body, content_type) = self.to_body(content, req).await?;
+                        Ok(HttpResponse::new(StatusCode::Ok)
+                            .with_content_type(content_type)
+                            .with_body(body.to_vec()))
                     }
                 }
             }
@@ -522,5 +529,66 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync> WebServerResponseProcessor<Prepar
             }
             hyperchad_renderer::Content::Raw { data, content_type } => (data, content_type),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DefaultHtmlTagRenderer;
+
+    async fn respond(
+        router: Router,
+        path: &str,
+    ) -> Result<HttpResponse, hyperchad_renderer_html_web_server::WebServerError> {
+        let processor =
+            HtmlWebServerResponseProcessor::new(DefaultHtmlTagRenderer::default(), router);
+        let request = PreparedRequest {
+            full: false,
+            req: RouteRequest::from_path(path, RequestInfo::default()),
+        };
+        WebServerResponseProcessor::to_response(&processor, request).await
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn an_answer_names_its_content_type() {
+        let router = Router::new()
+            .with_route("/view", |_req| async {
+                Content::from(hyperchad_router::Container::default())
+            })
+            .with_route("/raw", |_req| async {
+                Content::Raw {
+                    data: Bytes::from_static(b"raw"),
+                    content_type: "text/plain".to_string(),
+                }
+            });
+
+        for (path, content_type) in [
+            ("/view", "text/html; charset=utf-8"),
+            ("/raw", "text/plain"),
+        ] {
+            let response = respond(router.clone(), path)
+                .await
+                .expect("the route answers");
+            assert_eq!(
+                response.headers.get("Content-Type").map(String::as_str),
+                Some(content_type),
+                "{path}"
+            );
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn an_unknown_path_is_not_found() {
+        let error = respond(Router::new(), "/unknown")
+            .await
+            .expect_err("nothing answers the request");
+        assert!(matches!(
+            error,
+            hyperchad_renderer_html_web_server::WebServerError::Http {
+                status_code: StatusCode::NotFound,
+                ..
+            }
+        ));
     }
 }

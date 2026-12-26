@@ -23,9 +23,10 @@ use bytes::Bytes;
 use flume::Receiver;
 use hyperchad_renderer::{Color, Content, HtmlTagRenderer, RendererEvent};
 use hyperchad_renderer_html_actix::actix_web::{
-    error::ErrorInternalServerError, http::header::USER_AGENT,
+    error::{ErrorInternalServerError, ErrorNotFound},
+    http::header::USER_AGENT,
 };
-use hyperchad_router::{ClientInfo, ClientOs, RequestInfo, RouteRequest, Router};
+use hyperchad_router::{ClientInfo, ClientOs, NavigateError, RequestInfo, RouteRequest, Router};
 use hyperchad_transformer::ResponsiveTrigger;
 use switchy::http::models::Method;
 use uaparser::{Parser as _, UserAgentParser};
@@ -322,6 +323,15 @@ pub struct PreparedRequest {
     req: RouteRequest,
 }
 
+/// Asking for an unknown path again won't help, unlike for a route that failed,
+/// which a client reads from the status
+fn navigate_error(error: NavigateError) -> actix_web::Error {
+    match error {
+        NavigateError::InvalidPath => ErrorNotFound(error),
+        NavigateError::Handler(_) | NavigateError::Sender => ErrorInternalServerError(error),
+    }
+}
+
 #[async_trait]
 impl<T: HtmlTagRenderer + Clone + Send + Sync>
     hyperchad_renderer_html_actix::ActixResponseProcessor<PreparedRequest>
@@ -402,7 +412,7 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
             .router
             .navigate(req.req.clone())
             .await
-            .map_err(ErrorInternalServerError)?;
+            .map_err(navigate_error)?;
 
         match content {
             Some(content) => {
@@ -762,6 +772,37 @@ mod tests {
         );
         let untitled = titled_response(None, true).await;
         assert!(untitled.headers().get(crate::TITLE_HEADER).is_none());
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn an_unknown_path_is_not_found_and_a_failing_route_is_a_server_error() {
+        let router = Router::new().with_route_result("/fails", |_req| async {
+            Err::<Content, _>(
+                Box::new(std::io::Error::other("failed")) as Box<dyn std::error::Error>
+            )
+        });
+        let processor = HtmlActixResponseProcessor::new(DefaultHtmlTagRenderer::default(), router);
+
+        for (path, status) in [("/unknown", 404), ("/fails", 500)] {
+            let request = actix_web::test::TestRequest::get()
+                .uri(path)
+                .to_http_request();
+            let prepared = hyperchad_renderer_html_actix::ActixResponseProcessor::prepare_request(
+                &processor, request, None,
+            )
+            .expect("request should prepare");
+            let error = hyperchad_renderer_html_actix::ActixResponseProcessor::to_response(
+                &processor, prepared,
+            )
+            .await
+            .expect_err("nothing answers the request");
+
+            assert_eq!(
+                error.as_response_error().status_code().as_u16(),
+                status,
+                "{path}"
+            );
+        }
     }
 
     #[test_log::test(switchy_async::test)]

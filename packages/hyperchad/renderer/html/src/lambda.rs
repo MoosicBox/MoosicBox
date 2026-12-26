@@ -21,7 +21,7 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use hyperchad_renderer::{Color, HtmlTagRenderer};
-use hyperchad_router::{ClientInfo, ClientOs, RequestInfo, RouteRequest, Router};
+use hyperchad_router::{ClientInfo, ClientOs, NavigateError, RequestInfo, RouteRequest, Router};
 use hyperchad_transformer::ResponsiveTrigger;
 use lambda_http::{Request, RequestExt as _, http::header::USER_AGENT};
 use switchy::http::models::Method;
@@ -349,11 +349,22 @@ impl<T: HtmlTagRenderer + Clone + Send + Sync>
     ) -> Result<Option<hyperchad_renderer_html_lambda::PreparedResponse>, lambda_runtime::Error>
     {
         let full = req.full;
-        let content = self
-            .router
-            .navigate(req.req.clone())
-            .await
-            .map_err(|e| Box::new(e) as lambda_runtime::Error)?;
+        let content = match self.router.navigate(req.req.clone()).await {
+            Ok(content) => content,
+            // Asking again won't help, which a client reads from the status. As an
+            // error it would reach the client as a gateway's server error.
+            Err(e @ NavigateError::InvalidPath) => {
+                return Ok(Some(hyperchad_renderer_html_lambda::PreparedResponse {
+                    content: hyperchad_renderer_html_lambda::Content::Raw {
+                        data: Bytes::from(e.to_string()),
+                        content_type: "text/plain; charset=utf-8".to_string(),
+                    },
+                    headers: vec![],
+                    status: 404,
+                }));
+            }
+            Err(e) => return Err(Box::new(e)),
+        };
 
         if let Some(content) = content {
             let mut headers = self.headers(&content).unwrap_or_default();
@@ -520,6 +531,23 @@ fn parse_cookies(header: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DefaultHtmlTagRenderer;
+
+    #[test_log::test(switchy_async::test)]
+    async fn an_unknown_path_is_not_found() {
+        let processor =
+            HtmlLambdaResponseProcessor::new(DefaultHtmlTagRenderer::default(), Router::new());
+        let request = PreparedRequest {
+            full: false,
+            req: RouteRequest::from_path("/unknown", RequestInfo::default()),
+        };
+        let response = LambdaResponseProcessor::to_response(&processor, request)
+            .await
+            .expect("the request is answered")
+            .expect("the answer has content");
+
+        assert_eq!(response.status, 404);
+    }
 
     #[test_log::test]
     fn test_parse_cookies_single() {
