@@ -728,11 +728,12 @@ impl MusicApi for LibraryMusicApi {
                     .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?,
                 quality,
                 bytes: Some(Some(bytes)),
-                bit_depth: Some(None),
-                audio_bitrate: Some(None),
-                overall_bitrate: Some(None),
-                sample_rate: Some(None),
-                channels: Some(None),
+                // What a scan read stays
+                bit_depth: None,
+                audio_bitrate: None,
+                overall_bitrate: None,
+                sample_rate: None,
+                channels: None,
             },
         )
         .await

@@ -1636,10 +1636,409 @@ mod media_items_fixtures {
     }
 }
 
+/// Local tracks that were added once more for each change of their tags, and
+/// what refers to them.
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod track_identity_fixtures {
+    use pretty_assertions::assert_eq;
+    use serde_json::{Value, json};
+    use switchy_database::{Database, DatabaseValue, query::SortDirection};
+    /// A migration that can be undone and run again.
+    pub type Reversible = dyn switchy_schema::migration::Migration<'static> + 'static;
+
+    pub const MIGRATION: &str = "2026-12-26-230000_identify_local_tracks_by_their_file";
+
+    /// Tracks 1, 2 and 3 are one file, with 3 being the newest that's there, and
+    /// so are 4 and 5, of which 5 is missing. Track 6 is the file of 1 of another
+    /// source, and 7 and 8 have no file.
+    const DUPLICATES: &str = r#"
+        INSERT INTO artists (id, title) VALUES (1, 'Artst'), (2, 'Artist');
+        INSERT INTO albums (id, artist_id, title) VALUES
+            (1, 1, 'Album'), (2, 2, 'Album'), (3, 2, 'Empty before');
+        INSERT INTO tracks
+            (id, album_id, number, title, duration, file, format, source, hidden, missing_since)
+        VALUES
+            (1, 1, 1, 'Sng', 11.495, '/m/1.flac', 'FLAC', 'LOCAL', 0, NULL),
+            (2, 2, 1, 'Sng', 11.495, '/m/1.flac', 'FLAC', 'LOCAL', 1, NULL),
+            (3, 2, 1, 'Song', 11.5, '/m/1.flac', 'FLAC', 'LOCAL', 1, NULL),
+            (4, 2, 2, 'Other', 5, '/m/2.flac', 'FLAC', 'LOCAL', 0, NULL),
+            (5, 2, 2, 'Othr', 5, '/m/2.flac', 'FLAC', 'LOCAL', 0, '2026-12-01 00:00:00'),
+            (6, 2, 1, 'Song', 11.5, '/m/1.flac', 'FLAC', 'TIDAL', 0, NULL),
+            (7, 2, 3, 'Remote', 7, NULL, 'SOURCE', 'TIDAL', 0, NULL),
+            (8, 2, 4, 'Remote', 7, NULL, 'SOURCE', 'TIDAL', 0, NULL);
+        INSERT INTO track_sizes (id, track_id, format, bytes, bit_depth) VALUES
+            (1, 1, 'FLAC', 1, 16), (2, 3, 'FLAC', 2, 16), (3, 3, 'FLAC', 3, 24),
+            (4, 3, 'MP3', 4, NULL), (5, 7, 'SOURCE', 5, NULL);
+        INSERT INTO api_sources (entity_type, entity_id, source, source_id) VALUES
+            ('tracks', 1, 'Tidal', 't1'), ('tracks', 3, 'Tidal', 't3'),
+            ('tracks', 2, 'Qobuz', 'q2'), ('albums', 1, 'Tidal', 'a1'),
+            ('artists', 1, 'Tidal', 'r1');
+        INSERT INTO playlist_items (id, playlist_id, media_type, media_id, api_source, data, duration) VALUES
+            (1, 1, 'TRACK', '1', 'Library', '{"type":"TRACK","trackId":1,"title":"Sng","explicit":true}', 11.495),
+            (2, 1, 'TRACK', '1', 'Tidal', '{"type":"TRACK","trackId":1,"title":"Tidal"}', 1),
+            (3, 1, 'VIDEO', '1', 'Library', '{"type":"VIDEO","videoId":1}', 1),
+            (4, 1, 'TRACK', '3', 'Library', '{"type":"TRACK","trackId":3,"title":"Song"}', 11.5);
+        INSERT INTO session_playlists (id) VALUES (1);
+        INSERT INTO session_playlist_items (id, session_playlist_id, media_type, media_id, api_source, data) VALUES
+            (1, 1, 'TRACK', '2', 'Library', '{"type":"TRACK","trackId":2}');
+        INSERT INTO play_history (id, session_id, media_type, media_id, api_source, data) VALUES
+            (1, 1, 'TRACK', '1', 'Library', '{"type":"TRACK","trackId":1}'),
+            (2, 1, 'TRACK', '5', 'Library', '{"type":"TRACK","trackId":5}');
+        INSERT INTO liked_items (id, media_type, media_id, api_source, data) VALUES
+            (1, 'TRACK', '2', 'Library', '{"type":"TRACK","trackId":2}'),
+            (2, 'TRACK', '3', 'Library', '{"type":"TRACK","trackId":3}'),
+            (3, 'TRACK', '4', 'Library', '{"type":"TRACK","trackId":4}'),
+            (4, 'TRACK', '2', 'Tidal', '{"type":"TRACK","trackId":2}');
+        INSERT INTO sessions (id, session_playlist_id, name, shuffle) VALUES
+            (1, 1, 'Shuffled', '{"type":"ON","unshuffled":[{"kind":"TRACK","id":4,"origin":"LOCAL"},{"kind":"TRACK","id":1,"origin":"LOCAL"},{"kind":"TRACK","id":1,"origin":"API:Tidal"}]}'),
+            (2, 1, 'Unshuffled', NULL);
+        INSERT INTO session_schedules (session_id, action, media) VALUES
+            (1, 'STOP', 'TRACK:LOCAL:1'), (2, 'STOP', 'TRACK:API:Tidal:1');
+    "#;
+
+    /// A library of `files` tracks in albums of ten, each `rows` times, and each
+    /// liked, played and in a playlist.
+    async fn insert_library(db: &dyn Database, files: usize, rows: usize) {
+        let total = files * rows;
+        db.exec_raw(&format!(
+            "
+            INSERT INTO artists (id, title)
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {files} / 50)
+                SELECT i, 'Artist ' || i FROM n;
+            INSERT INTO albums (id, artist_id, title)
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {files} / 10)
+                SELECT i, 1 + i % ({files} / 50), 'Album ' || i FROM n;
+            INSERT INTO tracks (id, album_id, number, title, duration, file, format, source)
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {total})
+                SELECT i, 1 + i % ({files} / 10), 1, 'Song ' || i, 10, '/m/' || (i % {files}), 'FLAC', 'LOCAL'
+                FROM n;
+            INSERT INTO track_sizes (track_id, format, bytes) SELECT id, 'FLAC', 5 FROM tracks;
+            INSERT INTO play_history (session_id, media_type, media_id, api_source, data)
+                SELECT 1, 'TRACK', CAST(id AS TEXT), 'Library', '{{\"type\":\"TRACK\",\"trackId\":' || id || '}}'
+                FROM tracks;
+            INSERT INTO liked_items (media_type, media_id, api_source, data)
+                SELECT media_type, media_id, api_source, data FROM play_history;
+            INSERT INTO playlist_items (playlist_id, media_type, media_id, api_source, data)
+                SELECT 1, media_type, media_id, api_source, data FROM play_history;
+            "
+        ))
+        .await
+        .unwrap();
+    }
+
+    fn json_value(value: &DatabaseValue) -> Value {
+        value
+            .as_str()
+            .map(|x| serde_json::from_str(x).unwrap_or_else(|_| json!(x)))
+            .or_else(|| value.as_i64().map(|x| json!(x)))
+            .or_else(|| value.as_f64().map(|x| json!(x)))
+            .unwrap_or(Value::Null)
+    }
+
+    /// `columns` of every row of `table`, by ID, with the JSON in them parsed.
+    async fn rows(db: &dyn Database, table: &str, columns: &[&str]) -> Vec<Value> {
+        db.select(table)
+            .columns(columns)
+            .sort("id", SortDirection::Asc)
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                Value::Array(
+                    columns
+                        .iter()
+                        .map(|column| json_value(&row.get(column).unwrap()))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// Everything the migration can change.
+    async fn everything(db: &dyn Database) -> Vec<Vec<Value>> {
+        let item = ["id", "media_type", "media_id", "api_source", "data"];
+        vec![
+            rows(db, "artists", &["id", "title"]).await,
+            rows(db, "albums", &["id", "artist_id", "title"]).await,
+            rows(
+                db,
+                "tracks",
+                &[
+                    "id",
+                    "album_id",
+                    "title",
+                    "file",
+                    "source",
+                    "hidden",
+                    "api_sources",
+                ],
+            )
+            .await,
+            rows(db, "track_sizes", &["id", "track_id", "format", "bytes"]).await,
+            rows(db, "playlist_items", &item).await,
+            rows(db, "session_playlist_items", &item).await,
+            rows(db, "play_history", &item).await,
+            rows(db, "liked_items", &item).await,
+            rows(db, "sessions", &["id", "shuffle"]).await,
+            rows(db, "session_schedules", &["id", "media"]).await,
+        ]
+    }
+
+    /// Runs `migration` on tracks that share their file: one of each stays, and
+    /// what refers to the others refers to it.
+    pub async fn check_duplicates_are_merged(db: &dyn Database, migration: &Reversible) {
+        db.exec_raw(DUPLICATES).await.unwrap();
+        migration.up(db).await.unwrap();
+
+        // The newest that isn't missing stays, and is hidden only if all were
+        assert_eq!(
+            rows(db, "tracks", &["id", "title", "hidden", "api_sources"]).await,
+            [
+                json!([3, "Song", 0, [{"id": "t3", "source": "Tidal"}, {"id": "q2", "source": "Qobuz"}]]),
+                json!([4, "Other", 0, []]),
+                json!([6, "Song", 0, []]),
+                json!([7, "Remote", 0, []]),
+                json!([8, "Remote", 0, []]),
+            ]
+        );
+        assert_eq!(
+            rows(db, "track_sizes", &["track_id", "format", "bytes"]).await,
+            [
+                json!([3, "FLAC", 3]),
+                json!([3, "MP3", 4]),
+                json!([7, "SOURCE", 5]),
+            ]
+        );
+        // The album that only had a duplicate went with its artist, while one
+        // that had no tracks before isn't this migration's business
+        assert_eq!(rows(db, "artists", &["id"]).await, [json!([2])]);
+        assert_eq!(rows(db, "albums", &["id"]).await, [json!([2]), json!([3])]);
+        assert_eq!(
+            rows(
+                db,
+                "api_sources",
+                &["entity_type", "entity_id", "source_id"]
+            )
+            .await,
+            [json!(["tracks", 3, "t3"]), json!(["tracks", 3, "q2"])]
+        );
+
+        let song = json!({
+            "type": "TRACK", "trackId": 3, "number": 1, "title": "Song", "duration": 11.5,
+            "album": "Album", "albumId": 2, "artist": "Artist", "artistId": 2,
+        });
+        let mut listed = song.clone();
+        listed["explicit"] = json!(true);
+        assert_eq!(
+            rows(db, "playlist_items", &["media_id", "data", "duration"]).await,
+            [
+                json!([3, listed, 11.5]),
+                json!([1, {"type": "TRACK", "trackId": 1, "title": "Tidal"}, 1.0]),
+                json!([1, {"type": "VIDEO", "videoId": 1}, 1.0]),
+                json!([3, {"type": "TRACK", "trackId": 3, "title": "Song"}, 11.5]),
+            ]
+        );
+        assert_eq!(
+            rows(db, "session_playlist_items", &["media_id", "data"]).await,
+            [json!([3, song])]
+        );
+        let history = rows(db, "play_history", &["media_id", "data"]).await;
+        assert_eq!(history[0], json!([3, song]));
+        assert_eq!(history[1][0], 4);
+        assert_eq!(history[1][1]["title"], "Other");
+        assert_eq!(
+            rows(db, "liked_items", &["id", "media_id", "api_source"]).await,
+            [
+                json!([1, 3, "Library"]),
+                json!([3, 4, "Library"]),
+                json!([4, 2, "Tidal"]),
+            ]
+        );
+        assert_eq!(
+            rows(db, "sessions", &["shuffle"]).await,
+            [
+                json!([{"type": "ON", "unshuffled": [
+                    {"kind": "TRACK", "id": 4, "origin": "LOCAL"},
+                    {"kind": "TRACK", "id": 3, "origin": "LOCAL"},
+                    {"kind": "TRACK", "id": 1, "origin": "API:Tidal"},
+                ]}]),
+                json!([null]),
+            ]
+        );
+        assert_eq!(
+            rows(db, "session_schedules", &["media"]).await,
+            [json!(["TRACK:LOCAL:3"]), json!(["TRACK:API:Tidal:1"])]
+        );
+
+        // Nothing is left to merge, so nothing changes from here on
+        let merged = everything(db).await;
+        migration.down(db).await.unwrap();
+        assert!(!db.column_exists("tracks", "file_modified").await.unwrap());
+        assert_eq!(everything(db).await, merged);
+        migration.up(db).await.unwrap();
+        assert_eq!(everything(db).await, merged);
+        assert!(db.column_exists("tracks", "file_modified").await.unwrap());
+        assert!(
+            db.exec_raw(
+                "INSERT INTO tracks (album_id, number, title, duration, file, source)
+                    VALUES (2, 1, 'New', 1, '/m/1.flac', 'LOCAL')"
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    /// Runs `migration` on a library with rows from before its files were renumbered,
+    /// swapped their names or got other songs: what refers to a song refers to it where
+    /// it is now, and never to another one.
+    pub async fn check_renumbered_files_keep_their_songs(
+        db: &dyn Database,
+        migration: &Reversible,
+    ) {
+        // The first of three songs was deleted, and the others moved up. In the
+        // second album, two swapped their files, and one got a corrected title. Of
+        // two equal ones in the third, nothing tells which the old row is. A new song took
+        // the place of the only one of the fourth.
+        db.exec_raw(
+            r#"
+            INSERT INTO artists (id, title) VALUES (1, 'Artist'), (2, 'Replaced');
+            INSERT INTO albums (id, artist_id, title) VALUES
+                (1, 1, 'Shifted'), (2, 1, 'Swapped'), (3, 1, 'Equal'), (4, 2, 'Old'), (5, 1, 'New');
+            INSERT INTO tracks
+                (id, album_id, number, title, duration, file, format, source, missing_since)
+            VALUES
+                (1, 1, 1, 'A', 100, '/s/1.mp3', 'MP3', 'LOCAL', NULL),
+                (2, 1, 2, 'B', 200, '/s/2.mp3', 'MP3', 'LOCAL', NULL),
+                (3, 1, 3, 'C', 300, '/s/3.mp3', 'MP3', 'LOCAL', '2026-12-01 00:00:00'),
+                (4, 1, 1, 'B', 200.001, '/s/1.mp3', 'MP3', 'LOCAL', NULL),
+                (5, 1, 2, 'C', 300, '/s/2.mp3', 'MP3', 'LOCAL', NULL),
+                (6, 2, 1, 'D', 110, '/w/1.mp3', 'MP3', 'LOCAL', NULL),
+                (7, 2, 2, 'E', 210, '/w/2.mp3', 'MP3', 'LOCAL', NULL),
+                (8, 2, 1, 'E', 210, '/w/1.mp3', 'MP3', 'LOCAL', NULL),
+                (9, 2, 2, 'D', 110, '/w/2.mp3', 'MP3', 'LOCAL', NULL),
+                (10, 2, 3, 'Fx', 310, '/w/3.mp3', 'MP3', 'LOCAL', NULL),
+                (11, 2, 3, 'F', 310, '/w/3.mp3', 'MP3', 'LOCAL', NULL),
+                (12, 3, 1, 'G', 120, '/e/1.mp3', 'MP3', 'LOCAL', NULL),
+                (13, 3, 1, 'H', 220, '/e/1.mp3', 'MP3', 'LOCAL', NULL),
+                (14, 3, 2, 'G', 120, '/e/2.mp3', 'MP3', 'LOCAL', NULL),
+                (15, 3, 3, 'G', 120, '/e/3.mp3', 'MP3', 'LOCAL', NULL),
+                (16, 4, 1, 'I', 130, '/o/1.mp3', 'MP3', 'LOCAL', NULL),
+                (17, 5, 1, 'J', 230, '/o/1.mp3', 'MP3', 'LOCAL', NULL);
+            INSERT INTO track_sizes (track_id, format, bytes) SELECT id, 'MP3', id FROM tracks;
+            INSERT INTO liked_items (id, media_type, media_id, api_source, data)
+                SELECT id, 'TRACK', CAST(id AS TEXT), 'Library', '{"type":"TRACK"}' FROM tracks
+                WHERE id IN (1, 2, 6, 7, 10, 12, 16);
+            "#,
+        )
+        .await
+        .unwrap();
+        migration.up(db).await.unwrap();
+
+        assert_eq!(
+            rows(db, "tracks", &["id", "title", "file", "file_size"]).await,
+            [
+                json!([1, "A", "/s/1.mp3 (replaced, track 1)", 1]),
+                json!([3, "C", "/s/3.mp3", 3]),
+                json!([4, "B", "/s/1.mp3", 4]),
+                json!([5, "C", "/s/2.mp3", 5]),
+                json!([8, "E", "/w/1.mp3", 8]),
+                json!([9, "D", "/w/2.mp3", 9]),
+                json!([11, "F", "/w/3.mp3", 11]),
+                json!([12, "G", "/e/1.mp3 (replaced, track 12)", 12]),
+                json!([13, "H", "/e/1.mp3", 13]),
+                json!([14, "G", "/e/2.mp3", 14]),
+                json!([15, "G", "/e/3.mp3", 15]),
+                json!([16, "I", "/o/1.mp3 (replaced, track 16)", 16]),
+                json!([17, "J", "/o/1.mp3", 17]),
+            ]
+        );
+        for (table, expected) in [
+            ("tracks", vec![1, 3, 12, 16]),
+            ("albums", vec![4]),
+            ("artists", vec![2]),
+        ] {
+            let missing = db
+                .select(table)
+                .columns(&["id", "missing_since"])
+                .sort("id", SortDirection::Asc)
+                .execute(db)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|row| !row.get("missing_since").unwrap().is_null())
+                .map(|row| row.get("id").unwrap().as_i64().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(missing, expected, "{table}");
+        }
+        let likes = rows(db, "liked_items", &["id", "media_id", "data"]).await;
+        let songs = likes
+            .iter()
+            .map(|like| (like[0].clone(), like[1].clone(), like[2]["title"].clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            songs,
+            [
+                (json!(1), json!(1), Value::Null),
+                (json!(2), json!(4), json!("B")),
+                (json!(6), json!(9), json!("D")),
+                (json!(7), json!(8), json!("E")),
+                (json!(10), json!(11), json!("F")),
+                (json!(12), json!(12), Value::Null),
+                (json!(16), json!(16), Value::Null),
+            ]
+        );
+    }
+
+    /// Runs `migration` on 60,000 rows, of which two in three are duplicates.
+    pub async fn check_a_big_library_is_merged(db: &dyn Database, migration: &Reversible) {
+        insert_library(db, 20_000, 3).await;
+        let start = std::time::Instant::now();
+        migration.up(db).await.unwrap();
+        println!("Merged 60000 tracks in {} ms", start.elapsed().as_millis());
+
+        let ids = rows(db, "tracks", &["id"]).await;
+        assert_eq!(ids.len(), 20_000);
+        assert_eq!(rows(db, "track_sizes", &["track_id"]).await.len(), 20_000);
+        for (table, count) in [
+            ("liked_items", 20_000),
+            ("play_history", 60_000),
+            ("playlist_items", 60_000),
+        ] {
+            let media = rows(db, table, &["media_id"]).await;
+            assert_eq!(media.len(), count, "{table}");
+            let known = ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<std::collections::BTreeSet<_>>();
+            assert!(
+                media.iter().all(|x| known.contains(&x.to_string())),
+                "{table}"
+            );
+        }
+    }
+
+    /// Runs `migration` on a library without duplicates: nothing changes.
+    pub async fn check_a_library_without_duplicates_stays(
+        db: &dyn Database,
+        migration: &Reversible,
+    ) {
+        // Without anything at all it works too
+        migration.up(db).await.unwrap();
+        migration.down(db).await.unwrap();
+
+        insert_library(db, 200, 1).await;
+        let before = everything(db).await;
+        migration.up(db).await.unwrap();
+        assert_eq!(everything(db).await, before);
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[cfg(test)]
 mod sqlite_tests {
     use crate::media_items_fixtures as items;
+    use crate::track_identity_fixtures as identity;
     use crate::video_library_fixtures as fixtures;
     use moosicbox_json_utils::ToValueType;
     use moosicbox_music_models::{
@@ -2569,6 +2968,64 @@ mod sqlite_tests {
                 })
         );
     }
+
+    /// The migration that makes a local track's file its identity, on a library
+    /// that has every other one.
+    async fn before_track_identity(
+        db: &dyn switchy_database::Database,
+    ) -> std::sync::Arc<dyn switchy_schema::migration::Migration<'static> + 'static> {
+        migrate_library_sqlite(db).await.unwrap();
+        let migration = get_sqlite_library_migrations()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|migration| migration.id() == identity::MIGRATION)
+            .expect("track identity migration is registered");
+        migration.down(db).await.unwrap();
+        migration
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn tracks_of_one_file_are_merged_sqlx() {
+        let db = switchy_database_connection::init_sqlite_sqlx(None)
+            .await
+            .unwrap();
+        let migration = before_track_identity(&*db).await;
+        identity::check_duplicates_are_merged(&*db, &*migration).await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn tracks_of_one_file_are_merged_rusqlite() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        let migration = before_track_identity(&*db).await;
+        identity::check_duplicates_are_merged(&*db, &*migration).await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn songs_of_renumbered_files_stay_themselves() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        let migration = before_track_identity(&*db).await;
+        identity::check_renumbered_files_keep_their_songs(&*db, &*migration).await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn a_big_library_of_duplicates_is_merged() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        let migration = before_track_identity(&*db).await;
+        identity::check_a_big_library_is_merged(&*db, &*migration).await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
+    async fn a_library_without_duplicates_stays() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        let migration = before_track_identity(&*db).await;
+        identity::check_a_library_without_duplicates_stays(&*db, &*migration).await;
+    }
 }
 
 /// Library migrations against a real `PostgreSQL` server.
@@ -2579,6 +3036,7 @@ mod sqlite_tests {
 #[cfg(test)]
 mod postgres_tests {
     use crate::media_items_fixtures as items;
+    use crate::track_identity_fixtures as identity;
     use crate::video_library_fixtures as fixtures;
     use moosicbox_json_utils::ToValueType;
     use moosicbox_music_models::{
@@ -3016,5 +3474,57 @@ mod postgres_tests {
                 ),
             ]
         );
+    }
+
+    /// A library in a new database called `name` with every migration but the one
+    /// that makes a local track's file its identity, and that one.
+    async fn before_track_identity(
+        name: &str,
+    ) -> Option<(
+        Box<dyn Database>,
+        std::sync::Arc<dyn switchy_schema::migration::Migration<'static> + 'static>,
+    )> {
+        let db = fresh_database(name).await?;
+        migrate_library_postgres(&*db).await.unwrap();
+        let migration = get_postgres_library_migrations()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|migration| migration.id() == identity::MIGRATION)
+            .expect("track identity migration is registered");
+        migration.down(&*db).await.unwrap();
+        Some((db, migration))
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn tracks_of_one_file_are_merged() {
+        if let Some((db, migration)) = before_track_identity("moosicbox_schema_one_file").await {
+            identity::check_duplicates_are_merged(&*db, &*migration).await;
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn songs_of_renumbered_files_stay_themselves() {
+        if let Some((db, migration)) = before_track_identity("moosicbox_schema_moved").await {
+            identity::check_renumbered_files_keep_their_songs(&*db, &*migration).await;
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn a_big_library_of_duplicates_is_merged() {
+        if let Some((db, migration)) = before_track_identity("moosicbox_schema_big").await {
+            identity::check_a_big_library_is_merged(&*db, &*migration).await;
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn a_library_without_duplicates_stays() {
+        if let Some((db, migration)) = before_track_identity("moosicbox_schema_no_dup").await {
+            identity::check_a_library_without_duplicates_stays(&*db, &*migration).await;
+        }
     }
 }

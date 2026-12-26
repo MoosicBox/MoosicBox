@@ -71,7 +71,8 @@ async fn add_album(db: &LibraryDatabase, id: i64, artist_id: i64, title: &str, d
 /// A track's album, source and `(bit_depth, sample_rate)` sizes.
 type TrackSeed<'a> = (i64, &'a TrackApiSource, &'a [(i64, i64)]);
 
-/// A track with a size for each `(bit_depth, sample_rate)` in `sizes`.
+/// A FLAC track with a size for each `(bit_depth, sample_rate)` in `sizes`: the
+/// first is its own, and the others are of what it's converted to.
 async fn add_track(
     db: &LibraryDatabase,
     id: i64,
@@ -92,11 +93,11 @@ async fn add_track(
         .await
         .unwrap();
 
-    for (bit_depth, sample_rate) in sizes {
+    for ((bit_depth, sample_rate), format) in sizes.iter().zip(["FLAC", "AAC", "MP3"]) {
         db.insert("track_sizes")
             .value("track_id", id)
             .value("bytes", 1000_i64)
-            .value("format", "FLAC")
+            .value("format", format)
             .value("bit_depth", *bit_depth)
             .value("sample_rate", *sample_rate)
             .value("channels", 2_i64)
@@ -107,7 +108,7 @@ async fn add_track(
 }
 
 /// Six artists, added out of ID order, with albums and tracks, some tracks
-/// with several sizes of their format and some streamed. Artist 5 and album
+/// with sizes in several formats and some streamed. Artist 5 and album
 /// 6 are hidden, and so is track 9.
 async fn seed(db: &LibraryDatabase) {
     let local = TrackApiSource::Local;
@@ -178,8 +179,8 @@ async fn seed(db: &LibraryDatabase) {
     );
 }
 
-/// The pages callers ask for: none, the default, ones that cut through a
-/// track's rows for its sizes, past the end and empty.
+/// The pages callers ask for: none, the default, some in the middle, past the
+/// end and empty.
 fn pages() -> Vec<(Option<u32>, Option<u32>)> {
     vec![
         (None, None),
@@ -301,11 +302,11 @@ async fn assert_track_pages_match_in_memory(db: &LibraryDatabase) {
     }
 
     // Listing every track leaves out hidden ones and those of hidden albums
-    // and artists; a track has a row for each size of its format.
+    // and artists; a track is listed once, whatever sizes it has.
     let listed = db::get_tracks(db, None).await.unwrap();
     assert_eq!(
         listed.iter().map(|x| x.id).collect::<Vec<_>>(),
-        vec![1, 1, 2, 3, 4, 4, 4, 5, 8, 10, 11, 12]
+        vec![1, 2, 3, 4, 5, 8, 10, 11, 12]
     );
 }
 
@@ -438,11 +439,11 @@ async fn assert_album_contents_match_in_memory(db: &LibraryDatabase) {
         }
     }
 
-    // A track has a row for each size of its format, tracks by number
+    // By number, each once
     let tracks = db::get_album_tracks(db, &Id::Number(8)).await.unwrap();
     assert_eq!(
         tracks.iter().map(|x| x.id).collect::<Vec<_>>(),
-        vec![13, 13, 14, 15]
+        vec![13, 14, 15]
     );
 
     for artist_id in [1_u64, 4, 5, 99] {
@@ -530,15 +531,15 @@ async fn assert_listings_include_hidden_when_asked(db: &LibraryDatabase) {
     let tracks = favorite_tracks(db, None, None, None, None, None, Hidden::Include)
         .await
         .unwrap();
-    assert_eq!(tracks.total(), Some(15));
+    assert_eq!(tracks.total(), Some(12));
     let ids = tracks.items().iter().map(|x| x.id).collect::<Vec<_>>();
     for id in [6, 7, 9] {
         assert!(ids.contains(&id), "track {id} in {ids:?}");
     }
-    let page = favorite_tracks(db, None, Some(13), Some(5), None, None, Hidden::Include)
+    let page = favorite_tracks(db, None, Some(10), Some(5), None, None, Hidden::Include)
         .await
         .unwrap();
-    assert_eq!(page.items(), &tracks.items()[13..]);
+    assert_eq!(page.items(), &tracks.items()[10..]);
 
     // Asking for tracks by ID is the same either way
     let ids = [Id::Number(9), Id::Number(6)];

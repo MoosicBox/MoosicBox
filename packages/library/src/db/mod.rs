@@ -19,9 +19,9 @@ use switchy_database::{
     Database, DatabaseError, DatabaseValue, boxed,
     profiles::LibraryDatabase,
     query::{
-        BooleanExpression, FilterableQuery, JoinCondition, SelectQuery, SortDirection, coalesce,
-        count_all, identifier, qualified_column, schema_predicate, select, where_and, where_eq,
-        where_in, where_not_eq,
+        BooleanExpression, Expression, FilterableQuery, JoinCondition, SelectQuery, SortDirection,
+        coalesce, count_all, identifier, qualified_column, schema_predicate, select, where_and,
+        where_eq, where_in, where_not_eq,
     },
     schema::SchemaExpression,
 };
@@ -30,6 +30,8 @@ use thiserror::Error;
 /// Database model types for library entities.
 pub mod models;
 
+/// What scans of local files change, besides adding to the library.
+pub mod scanned;
 pub mod video;
 
 use crate::{
@@ -853,15 +855,13 @@ pub async fn get_first_album_tracks(
     album_id: &Id,
     limit: Option<usize>,
 ) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
-    // Tracks with the same number, and a track's rows for the sizes of its
-    // format, keep their order from page to page
+    // Tracks with the same number keep their order from page to page
     let query = select_tracks()
         .where_eq("tracks.album_id", album_id)
         .filter(not_hidden("tracks"))
         .filter(not_missing("tracks"))
         .sort("number", SortDirection::Asc)
-        .sort("tracks.id", SortDirection::Asc)
-        .sort("track_sizes.id", SortDirection::Asc);
+        .sort("tracks.id", SortDirection::Asc);
     let query = match limit {
         Some(limit) => query.limit(limit),
         None => query,
@@ -1044,7 +1044,8 @@ pub async fn set_track_size(
     Ok(set_track_sizes(db, &[value]).await?.first().cloned())
 }
 
-/// Sets the audio size information for multiple tracks.
+/// Sets the audio size information for multiple tracks. A track has one size for
+/// each format, which this replaces.
 ///
 /// # Errors
 ///
@@ -1109,33 +1110,7 @@ pub async fn set_track_sizes(
 
     Ok(db
         .upsert_multi("track_sizes")
-        .unique(boxed![
-            identifier("track_id"),
-            coalesce(boxed![
-                identifier("format"),
-                schema_predicate(&SchemaExpression::Text(String::new()))?
-            ]),
-            coalesce(boxed![
-                identifier("audio_bitrate"),
-                schema_predicate(&SchemaExpression::Integer(0))?
-            ]),
-            coalesce(boxed![
-                identifier("overall_bitrate"),
-                schema_predicate(&SchemaExpression::Integer(0))?
-            ]),
-            coalesce(boxed![
-                identifier("bit_depth"),
-                schema_predicate(&SchemaExpression::Integer(0))?
-            ]),
-            coalesce(boxed![
-                identifier("sample_rate"),
-                schema_predicate(&SchemaExpression::Integer(0))?
-            ]),
-            coalesce(boxed![
-                identifier("channels"),
-                schema_predicate(&SchemaExpression::Integer(0))?
-            ]),
-        ])
+        .unique(boxed![identifier("track_id"), identifier("format")])
         .values(values.clone())
         .execute(&**db)
         .await?
@@ -1218,11 +1193,9 @@ pub async fn get_first_tracks(
         return Ok(vec![]);
     };
 
-    // A track's rows for the sizes of its format keep their order too
     let query = select_tracks()
         .filters(filters)
-        .sort("tracks.id", SortDirection::Asc)
-        .sort("track_sizes.id", SortDirection::Asc);
+        .sort("tracks.id", SortDirection::Asc);
     let query = match limit {
         Some(limit) => query.limit(limit),
         None => query,
@@ -1297,9 +1270,8 @@ fn select_tracks() -> SelectQuery<'static> {
     ])
 }
 
-/// Tracks joined with their album, artist and the sizes of their format.
-///
-/// A track has a row for each size of its format, or one row without sizes.
+/// Tracks joined with their album, artist and the size of their format, if it's
+/// known.
 fn track_rows() -> SelectQuery<'static> {
     select("tracks")
         .join(
@@ -1493,8 +1465,15 @@ pub struct LocalTrackFile {
     pub id: u64,
     /// The path of the track's file.
     pub file: String,
+    /// The ID of the track's album.
+    pub album_id: u64,
     /// Whether a scan found the file gone.
     pub missing: bool,
+    /// The file's size in bytes when it was last read.
+    pub size: Option<u64>,
+    /// When the file was last changed as of when it was last read, in nanoseconds
+    /// since the Unix epoch. `None` has the next scan read it again.
+    pub modified: Option<i64>,
 }
 
 /// Retrieves the files of every local track in the library, missing ones
@@ -1507,7 +1486,14 @@ pub async fn get_local_track_files(
     db: &LibraryDatabase,
 ) -> Result<Vec<LocalTrackFile>, DatabaseFetchError> {
     db.select("tracks")
-        .columns(&["id", "file", "missing_since"])
+        .columns(&[
+            "id",
+            "file",
+            "album_id",
+            "missing_since",
+            "file_size",
+            "file_modified",
+        ])
         .where_eq("source", TrackApiSource::Local.to_string())
         .where_not_eq("file", DatabaseValue::Null)
         .sort("id", SortDirection::Asc)
@@ -1518,7 +1504,10 @@ pub async fn get_local_track_files(
             Ok(LocalTrackFile {
                 id: row.to_value("id")?,
                 file: row.to_value("file")?,
+                album_id: row.to_value("album_id")?,
                 missing: row.get("missing_since").is_some_and(|x| !x.is_null()),
+                size: row.to_value("file_size")?,
+                modified: row.to_value("file_modified")?,
             })
         })
         .collect()
@@ -2231,7 +2220,12 @@ pub struct InsertTrack {
     pub file: Option<String>,
 }
 
-/// Adds multiple tracks to the database and returns the created/existing tracks.
+/// Adds multiple tracks to the database and returns the created/existing tracks,
+/// in the order of `tracks`.
+///
+/// A track with a file is that file of its source: when it's there already, it
+/// gets the new details and isn't missing any more. No two of `tracks` can have
+/// the same file and source.
 ///
 /// # Errors
 ///
@@ -2240,66 +2234,85 @@ pub async fn add_tracks(
     db: &LibraryDatabase,
     tracks: Vec<InsertTrack>,
 ) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
-    let values = tracks
-        .iter()
-        .map(|insert| {
-            let mut values = vec![
-                (
-                    "number",
-                    DatabaseValue::Int64(i64::from(insert.track.number)),
-                ),
-                ("duration", DatabaseValue::Real64(insert.track.duration)),
-                (
-                    "album_id",
-                    #[allow(clippy::cast_possible_wrap)]
-                    DatabaseValue::Int64(insert.album_id as i64),
-                ),
-                ("title", DatabaseValue::String(insert.track.title.clone())),
-                (
-                    "format",
-                    DatabaseValue::String(
-                        insert.track.format.unwrap_or_default().as_ref().to_string(),
-                    ),
-                ),
-                (
-                    "source",
-                    DatabaseValue::String(insert.track.source.to_string()),
-                ),
-                (
-                    "explicit",
-                    DatabaseValue::Int64(i64::from(insert.track.explicit)),
-                ),
-            ];
+    insert_tracks(&**db, tracks).await
+}
 
-            if let Some(file) = &insert.file {
-                values.push(("file", DatabaseValue::String(file.clone())));
-            }
+async fn insert_tracks(
+    db: &dyn Database,
+    tracks: Vec<InsertTrack>,
+) -> Result<Vec<LibraryTrack>, DatabaseFetchError> {
+    let (mut filed, mut fileless) = ((vec![], vec![]), (vec![], vec![]));
 
-            values
-        })
-        .collect::<Vec<_>>();
+    for (position, insert) in tracks.into_iter().enumerate() {
+        let mut values = vec![
+            (
+                "number",
+                DatabaseValue::Int64(i64::from(insert.track.number)),
+            ),
+            ("duration", DatabaseValue::Real64(insert.track.duration)),
+            (
+                "album_id",
+                #[allow(clippy::cast_possible_wrap)]
+                DatabaseValue::Int64(insert.album_id as i64),
+            ),
+            ("title", DatabaseValue::String(insert.track.title)),
+            (
+                "format",
+                DatabaseValue::String(insert.track.format.unwrap_or_default().as_ref().to_string()),
+            ),
+            (
+                "source",
+                DatabaseValue::String(insert.track.source.to_string()),
+            ),
+            (
+                "explicit",
+                DatabaseValue::Int64(i64::from(insert.track.explicit)),
+            ),
+        ];
 
-    Ok(db
-        .upsert_multi("tracks")
-        .unique(boxed![
-            coalesce(boxed![
-                identifier("file"),
-                schema_predicate(&SchemaExpression::Text(String::new()))?
-            ]),
-            identifier("album_id"),
-            identifier("title"),
-            identifier("duration"),
-            identifier("number"),
-            coalesce(boxed![
-                identifier("format"),
-                schema_predicate(&SchemaExpression::Text(String::new()))?
-            ]),
-            identifier("source"),
-        ])
-        .values(values)
-        .execute(&**db)
-        .await?
-        .to_value_type()?)
+        let (positions, rows) = insert.file.map_or(&mut fileless, |file| {
+            values.push(("file", DatabaseValue::String(file)));
+            values.push(("missing_since", DatabaseValue::Null));
+            &mut filed
+        });
+        positions.push(position);
+        rows.push(values);
+    }
+
+    let by_file: Vec<Box<dyn Expression>> = boxed![identifier("file"), identifier("source")];
+    let by_details: Vec<Box<dyn Expression>> = boxed![
+        coalesce(boxed![
+            identifier("file"),
+            schema_predicate(&SchemaExpression::Text(String::new()))?
+        ]),
+        identifier("album_id"),
+        identifier("title"),
+        identifier("duration"),
+        identifier("number"),
+        coalesce(boxed![
+            identifier("format"),
+            schema_predicate(&SchemaExpression::Text(String::new()))?
+        ]),
+        identifier("source"),
+    ];
+
+    let mut results = vec![];
+    for (unique, (positions, rows)) in [(by_file, filed), (by_details, fileless)] {
+        if rows.is_empty() {
+            continue;
+        }
+        let tracks: Vec<LibraryTrack> = db
+            .upsert_multi("tracks")
+            .unique(unique)
+            .values(rows)
+            .execute(db)
+            .await?
+            .to_value_type()?;
+        results.extend(positions.into_iter().zip(tracks));
+    }
+    results.sort_by_key(|(position, _)| *position);
+
+    Ok(results.into_iter().map(|(_, track)| track).collect())
 }
 
 /// Parameters for inserting an API source mapping into the database.
@@ -2767,7 +2780,7 @@ mod tests {
             .map(|id| LocalTrackFile {
                 id,
                 file: format!("/gone/{id}.flac"),
-                missing: false,
+                ..listed[0].clone()
             })
             .collect::<Vec<_>>();
         many.insert(0, listed[0].clone());
