@@ -1,3 +1,4 @@
+import { Backoff, isFinalStatus } from './backoff';
 import {
     SwapStrategy,
     appendQueryParams,
@@ -132,16 +133,23 @@ async function handleHtmlResponse(
     signal?: AbortSignal,
 ): Promise<void> {
     const resp = await response;
-    if (signal?.aborted || resp.status === 204) return;
-
-    const contentType = resp.headers.get('content-type');
-    if (!contentType || !contentType.includes('text/html')) {
-        return;
-    }
+    if (signal?.aborted || resp.status === 204 || !isHtml(resp)) return;
 
     const responseText = await resp.text();
     if (signal?.aborted) return;
 
+    applyHtmlResponse(element, resp, responseText);
+}
+
+function isHtml(resp: Response): boolean {
+    return resp.headers.get('content-type')?.includes('text/html') ?? false;
+}
+
+function applyHtmlResponse(
+    element: HTMLElement,
+    resp: Response,
+    responseText: string,
+) {
     const { primary, fragments, deleteSelectors } = parseResponse(
         responseText,
         resp.headers,
@@ -223,6 +231,118 @@ export async function processRoute(
     return false;
 }
 
+// How long a load may take, its content included. One that gets no answer, such
+// as when the network changed meanwhile, must not end a page's updates.
+const LOAD_TIMEOUT_MS = 30_000;
+
+// Set while an element's own load fails, for styles that tell the user: with
+// `retrying`, or `final` when it isn't tried again
+const LOAD_FAILED_ATTR = 'data-hc-load-failed';
+
+// What stops the latest automatic load of each element, for a newer one to
+// take its place: an older answer must not overwrite a newer one
+const latestLoads = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * Loads the route of an element whose trigger fires by itself (`load`,
+ * `revealed`). Nobody is there to repeat such a request, and a page that polls
+ * gets its next one with the answer, so one that fails is tried again with
+ * growing pauses, for as long as the element is in the page with this route.
+ * Only a GET is: a request that may change something is sent once. An answer
+ * that comes when the element no longer is, is dropped.
+ */
+function loadRoute(element: HTMLElement) {
+    latestLoads.get(element)?.();
+
+    const url = element.getAttribute('hx-get');
+    if (!url) {
+        latestLoads.delete(element);
+        processRoute(element).catch((error) =>
+            console.error('Failed to load route', error),
+        );
+        return;
+    }
+
+    const backoff = new Backoff();
+    let request = new AbortController();
+    const stop = () => {
+        backoff.cancel();
+        request.abort();
+    };
+    latestLoads.set(element, stop);
+
+    const route = currentRoute(element);
+    const isWanted = () =>
+        element.isConnected &&
+        latestLoads.get(element) === stop &&
+        currentRoute(element) === route;
+
+    const load = async () => {
+        if (!isWanted()) return;
+
+        const controller = new AbortController();
+        request = controller;
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        let resp: Response;
+        let text: string;
+        try {
+            const answer = elementFetch(
+                url,
+                {
+                    method: 'GET',
+                    headers: { 'hx-request': 'true' },
+                    signal: controller.signal,
+                },
+                element,
+            );
+            // Started after the request, so that the equal limit of the
+            // http-events plugin comes first and dispatches its event
+            timeout = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
+            resp = await answer;
+
+            // The page of a server error (such as a proxy's "Bad Gateway")
+            // must not replace the content, so it's a failure even as HTML
+            if (!resp.ok && !isFinalStatus(resp.status)) {
+                throw new Error(`HTTP ${resp.status}`);
+            }
+            text = await resp.text();
+        } catch (error) {
+            if (!isWanted()) return;
+            element.setAttribute(LOAD_FAILED_ATTR, 'retrying');
+            const pause = backoff.wait(() => void load());
+            console.warn(`Failed to load ${url}, retry in ${pause}ms`, error);
+            return;
+        } finally {
+            clearTimeout(timeout);
+        }
+
+        if (!isWanted()) return;
+
+        if (resp.ok) {
+            element.removeAttribute(LOAD_FAILED_ATTR);
+        } else {
+            element.setAttribute(LOAD_FAILED_ATTR, 'final');
+            console.error(`Failed to load ${url}: HTTP ${resp.status}`);
+        }
+        if (resp.status === 204) return;
+        if (!isHtml(resp)) {
+            // Such as the answer to a request that only tells the server
+            // something: there is nothing to show, and it did arrive
+            if (resp.ok) console.warn(`The answer of ${url} is not HTML`);
+            return;
+        }
+
+        try {
+            applyHtmlResponse(element, resp, text);
+        } catch (error) {
+            // It did arrive, so asking again would bring the same
+            console.error(`Failed to apply the answer of ${url}`, error);
+        }
+    };
+
+    void load();
+}
+
 // Elements with hx-trigger="revealed" fire their route once, the first time
 // they scroll into view, the way an infinite list asks for its next page
 const revealedObserver = new IntersectionObserver((entries) => {
@@ -233,7 +353,7 @@ const revealedObserver = new IntersectionObserver((entries) => {
         revealedObserver.unobserve(element);
 
         if (element.isConnected) {
-            processRoute(element);
+            loadRoute(element);
         }
     }
 });
@@ -247,19 +367,42 @@ function automaticRoute(element: HTMLElement, trigger: string): string {
     return JSON.stringify([trigger, ...routes]);
 }
 
+function currentRoute(element: HTMLElement): string {
+    return automaticRoute(element, element.getAttribute('hx-trigger') ?? '');
+}
+
+// The delayed load that each element waits for
+const delayedLoads = new WeakMap<
+    HTMLElement,
+    { route: string; timer: ReturnType<typeof setTimeout> }
+>();
+
 onAttr('hx-trigger', ({ element, attr }) => {
     const { event, delay } = parseTrigger(attr);
     if (event !== 'load' && event !== 'revealed') return;
     if (!claimAutomaticRoute(element, automaticRoute(element, attr))) return;
 
+    const route = currentRoute(element);
+    const waiting = delayedLoads.get(element);
+    // Rendered again while it waits: starting over could keep it from ever
+    // loading, and a second timer would have it load twice from then on
+    if (waiting?.route === route) return;
+    clearTimeout(waiting?.timer);
+    delayedLoads.delete(element);
+
     switch (event) {
         case 'load':
-            if (delay === undefined) return processRoute(element);
+            if (delay === undefined) return loadRoute(element);
             // `load delay:2s` loads once the element has been in the page a
             // while, the way a status panel checks back on itself
-            setTimeout(() => {
-                if (element.isConnected) processRoute(element);
-            }, delay);
+            delayedLoads.set(element, {
+                route,
+                timer: setTimeout(() => {
+                    delayedLoads.delete(element);
+                    if (element.isConnected && currentRoute(element) === route)
+                        loadRoute(element);
+                }, delay),
+            });
             return;
         case 'revealed':
             return revealedObserver.observe(element);
