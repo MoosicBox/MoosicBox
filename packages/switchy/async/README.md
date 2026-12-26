@@ -337,6 +337,15 @@ as one (features unify over one build of `switchy_async`), it runs on the
 injected backend with no executor installed, and `Builder::build` fails saying
 so. Build such a host in a cargo invocation of its own.
 
+### Signals
+
+With the `signal` feature, `switchy_async::signal` is Tokio's API on every
+backend. In simulation a runtime is a process: `signal::simulator::send` sends a
+Unix signal to one, `send_console` a Windows console event, and each returns
+whether the process catches it or what the system would do with it otherwise
+(ending the process is up to the simulation, with `Runtime::shutdown_now`). No
+simulated code reaches the operating system's signals.
+
 ### Simulated Threads
 
 - **`thread-simulator`**: The simulator together with `switchy_thread`'s

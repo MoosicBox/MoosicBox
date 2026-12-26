@@ -131,6 +131,12 @@ impl Handle {
         usize::try_from(self.runtime.id).unwrap_or(usize::MAX)
     }
 
+    /// Whether [`Runtime::shutdown_now`] stopped the runtime.
+    #[must_use]
+    pub fn is_shut_down(&self) -> bool {
+        self.runtime.is_shut_down()
+    }
+
     /// Runs a future to completion on the runtime.
     ///
     /// This blocks the current thread until the future completes. Called from within this

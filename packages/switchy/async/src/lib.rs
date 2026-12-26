@@ -236,7 +236,8 @@ pub mod injected;
     clippy::significant_drop_in_scrutinee,
     clippy::struct_excessive_bools
 )]
-// Under the simulator (or the injected backend) only its sockets, processes and signals are used.
+// Under the simulator (or the injected backend) only its sockets, processes and signals are used
+// (the simulator has signals of its own).
 #[cfg_attr(
     any(feature = "simulator", switchy_injected),
     allow(dead_code, unused_imports)
@@ -558,7 +559,11 @@ macro_rules! impl_async {
             any(not(feature = "simulator"), feature = "thread-simulator")
         ))]
         pub use $module::process;
-        #[cfg(all(feature = "signal", any(switchy_tokio, switchy_native_built)))]
+        // The simulator has its own; the injected backend the native runtime's, if built.
+        #[cfg(all(
+            feature = "signal",
+            any(feature = "simulator", switchy_tokio, switchy_native_built)
+        ))]
         pub use $module::signal;
         #[cfg(feature = "sync")]
         pub use $module::sync;

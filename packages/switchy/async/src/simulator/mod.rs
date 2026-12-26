@@ -37,9 +37,8 @@ pub mod process;
 /// The OS's sockets (the native backend's), for code a simulation links but never runs.
 #[cfg(all(feature = "net", switchy_native_built))]
 pub use crate::native::net;
-/// The OS's signals (the native backend's), for code a simulation links but never runs.
-#[cfg(all(feature = "signal", switchy_native_built))]
-pub use crate::native::signal;
+#[cfg(feature = "signal")]
+pub mod signal;
 #[cfg(feature = "sync")]
 pub use crate::shared::sync;
 #[cfg(feature = "time")]

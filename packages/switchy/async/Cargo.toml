@@ -61,6 +61,14 @@ test-log          = { workspace = true }
 tokio             = { workspace = true, features = ["sync"] }
 tokio-util        = { workspace = true }
 
+# The signal tests signal themselves.
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true, features = ["std"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# A console to close.
+switchy_pty = { workspace = true, features = ["native"] }
+
 [features]
 default = [
     "fs",

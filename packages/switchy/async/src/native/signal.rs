@@ -366,6 +366,9 @@ pub mod windows {
     //! One console control handler is installed (for the rest of the process) with the first
     //! listener. It reports an event to its listeners and claims it (`TRUE`) while any listen,
     //! leaving it to the default handling otherwise.
+    //!
+    //! Windows ends the process a few seconds after the window closes, the user logs off or the
+    //! system shuts down, whatever listens: a listener has until then to clean up and exit.
 
     use std::{
         collections::BTreeMap,
@@ -411,6 +414,14 @@ pub mod windows {
         };
         for waker in wakers {
             waker.wake();
+        }
+        // Windows ends the process as soon as a handler returns from one of these, handled or
+        // not. Not returning gives the listeners the time it allows (five seconds, when a window
+        // closes). The handler runs on a thread of its own, so nothing else waits.
+        if handled && [CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT].contains(&event) {
+            loop {
+                std::thread::park();
+            }
         }
         BOOL::from(handled)
     }
