@@ -7,24 +7,88 @@
 
 #![allow(clippy::future_not_send)]
 
-use std::time::Duration;
-
-use actix_ws::Message;
-use futures_util::{
-    StreamExt as _,
-    future::{Either, select},
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
 };
-use moosicbox_tunnel::{TunnelResponse, TunnelWsBinaryMessage, TunnelWsResponse};
-use switchy_async::sync::mpsc;
-use tokio::{pin, time::interval};
 
-use super::{ConnectionRole, Msg, server::service::CommanderError};
+use actix_web::{
+    dev,
+    web::{Bytes, Payload},
+};
+use actix_ws::{AggregatedMessage, CloseReason, Closed, ProtocolError};
+use futures_util::StreamExt as _;
+use moosicbox_tunnel::{
+    MAX_CLIENT_MESSAGE_SIZE, MAX_MESSAGE_SIZE, TunnelResponse, TunnelWsBinaryMessage,
+    TunnelWsResponse,
+};
+use switchy_async::{sync::mpsc, task::JoinHandle};
+use tokio::time::{MissedTickBehavior, error::Elapsed, interval, timeout};
 
-/// How often heartbeat pings are sent
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+use super::{
+    ConnId, ConnectionRole, Msg,
+    server::{
+        Command,
+        service::{Commander as _, CommanderError, Handle},
+    },
+};
+use crate::{
+    db::{delete_connection, upsert_connection},
+    limits::Limits,
+};
 
-/// How long before lack of client response causes a timeout
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The slowest connection that still counts as alive while it takes in what
+/// it was sent, in bytes per second.
+const SLOWEST_CONNECTION: u64 = 32 * 1024;
+
+/// The most extra time a connection gets to take in what it was sent.
+const MAX_EXTRA_TIME: Duration = Duration::from_mins(2);
+
+/// When something last came in over a connection.
+///
+/// Counts every part of a message, so a large one on a slow connection isn't
+/// taken for silence.
+#[derive(Clone)]
+pub struct LastSeen(Rc<Cell<Instant>>);
+
+impl LastSeen {
+    /// Starts out as seen just now.
+    pub fn now() -> Self {
+        Self(Rc::new(Cell::new(switchy_time::instant_now())))
+    }
+
+    /// Passes `payload` on, and notes when something comes in.
+    pub fn watch(&self, payload: Payload) -> dev::Payload {
+        let last_seen = self.0.clone();
+        let payload = payload.into_inner().inspect(move |_| {
+            last_seen.set(switchy_time::instant_now());
+        });
+        dev::Payload::Stream {
+            payload: Box::pin(payload),
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        switchy_time::instant_now().duration_since(self.0.get())
+    }
+}
+
+/// One end of a WebSocket connection.
+struct Connection {
+    ws_server: Handle,
+    session: actix_ws::Session,
+    conn_id: ConnId,
+    client_id: String,
+    role: ConnectionRole,
+    profile: Option<String>,
+    last_seen: LastSeen,
+    limits: Limits,
+    /// How many bytes were sent.
+    sent: u64,
+    /// How many of them the other side has, as far as its pongs tell.
+    acknowledged: u64,
+}
 
 /// Handle WebSocket connection lifecycle and message routing.
 ///
@@ -33,197 +97,296 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// connection health via heartbeats, and cleans up resources on disconnection.
 ///
 /// The function runs until the connection is closed by either the client or server,
-/// or until a heartbeat timeout occurs.
+/// or until it showed no sign of life for too long.
 ///
 /// # Errors
 ///
-/// * Returns [`CommanderError`] if communication with the WebSocket server fails.
-///
-/// # Panics
-///
-/// * Panics if sending a pong response fails.
-#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+/// * Returns [`CommanderError`] if the WebSocket server has shut down.
+#[allow(clippy::too_many_arguments)]
 pub async fn handle_ws(
-    ws_server: super::server::service::Handle,
-    mut session: actix_ws::Session,
-    mut msg_stream: actix_ws::MessageStream,
+    ws_server: Handle,
+    session: actix_ws::Session,
+    msg_stream: actix_ws::MessageStream,
     client_id: String,
     role: ConnectionRole,
     profile: Option<String>,
+    last_seen: LastSeen,
+    limits: Limits,
 ) -> Result<(), CommanderError> {
-    let sender = role.is_sender();
-    log::debug!("Connected");
-
-    let mut last_heartbeat = switchy_time::instant_now();
-    let mut interval = interval(HEARTBEAT_INTERVAL);
-
-    let (conn_tx, mut conn_rx) = mpsc::unbounded();
-
-    // unwrap: ws server is not dropped before the HTTP server
+    let (conn_tx, conn_rx) = mpsc::unbounded();
     let conn_id = ws_server.connect(&client_id, role, conn_tx).await?;
-
     log::debug!("Connection id: {conn_id}");
 
-    let close_reason = loop {
-        // most of the futures we process need to be stack-pinned to work with select()
+    let record = role
+        .is_sender()
+        .then(|| record_connection(client_id.clone(), conn_id));
 
-        let tick = interval.tick();
-        pin!(tick);
-
-        let msg_rx = conn_rx.recv_async();
-        pin!(msg_rx);
-
-        // TODO: nested select is pretty gross for readability on the match
-        let messages = select(msg_stream.next(), msg_rx);
-        pin!(messages);
-
-        match select(messages, tick).await {
-            // commands & messages received from client
-            Either::Left((Either::Left((Some(Ok(msg)), _)), _)) => match msg {
-                Message::Ping(bytes) => {
-                    log::trace!("Received ping");
-                    last_heartbeat = switchy_time::instant_now();
-                    session.pong(&bytes).await.unwrap();
-                }
-
-                Message::Pong(_) => {
-                    last_heartbeat = switchy_time::instant_now();
-                }
-
-                Message::Text(text) => {
-                    last_heartbeat = switchy_time::instant_now();
-                    let text: &str = text.as_ref();
-
-                    #[cfg(feature = "base64")]
-                    let finished = if let Ok(response) = text.try_into() {
-                        ws_server.response(conn_id, response).await;
-                        true
-                    } else {
-                        false
-                    };
-
-                    #[cfg(not(feature = "base64"))]
-                    let finished = false;
-
-                    if !finished {
-                        if sender {
-                            if let Ok(response) = serde_json::from_str::<TunnelWsResponse>(text) {
-                                if response.request_id == 0 {
-                                    log::debug!("Propagating ws message {text}");
-                                    if let Err(err) =
-                                        ws_server.ws_message(&client_id, response).await
-                                    {
-                                        log::error!(
-                                            "Failed to propagate ws message from tunnel_server: {err:?}"
-                                        );
-                                    }
-                                } else {
-                                    log::debug!("Propagating ws response");
-                                    if let Err(err) = ws_server.ws_response(response).await {
-                                        log::error!(
-                                            "Failed to propagate ws response from tunnel_server: {err:?}"
-                                        );
-                                    }
-                                }
-                            } else {
-                                log::error!("Invalid TunnelWsResponse: {text}");
-                            }
-                        } else if let Err(err) = ws_server
-                            .ws_request(conn_id, &client_id, profile.clone(), text)
-                            .await
-                        {
-                            log::error!(
-                                "Failed to propagate ws request from tunnel_server: {err:?}"
-                            );
-                        }
-                    }
-                }
-
-                Message::Binary(bytes) => {
-                    last_heartbeat = switchy_time::instant_now();
-
-                    if !sender {
-                        // The MoosicBox server's WebSocket API only speaks JSON text.
-                        log::warn!(
-                            "Ignoring binary message from client conn_id='{conn_id}' client_id='{client_id}' (size {})",
-                            bytes.len()
-                        );
-                    } else if TunnelWsBinaryMessage::is_ws_message(&bytes) {
-                        match TunnelWsBinaryMessage::try_from(bytes) {
-                            Ok(message) => {
-                                ws_server.ws_binary_message(&client_id, message).await?;
-                            }
-                            Err(err) => {
-                                log::error!("Invalid binary ws message: {err:?}");
-                            }
-                        }
-                    } else {
-                        match TunnelResponse::try_from(bytes) {
-                            Ok(response) => ws_server.response(conn_id, response).await,
-                            Err(err) => log::error!("Invalid binary tunnel response: {err:?}"),
-                        }
-                    }
-                }
-
-                Message::Close(reason) => break reason,
-
-                _ => {
-                    break None;
-                }
-            },
-
-            // client WebSocket stream error
-            Either::Left((Either::Left((Some(Err(err)), _)), _)) => {
-                log::error!("WebSocket stream error: {err}");
-                break None;
-            }
-
-            // client WebSocket stream ended
-            Either::Left((Either::Left((None, _)), _)) => {
-                log::debug!("WebSocket stream ended");
-                break None;
-            }
-
-            // ws messages received from other room participants
-            Either::Left((Either::Right((Ok(ws_msg), _)), _)) => {
-                let result = match ws_msg {
-                    Msg::Text(text) => session.text(text).await,
-                    Msg::Binary(bytes) => session.binary(bytes).await,
-                };
-                if let Err(err) = result {
-                    log::error!(
-                        "Failed to send message to conn_id='{conn_id}' client_id='{client_id}': {err:?}"
-                    );
-                }
-            }
-
-            // all connection's message senders were dropped
-            Either::Left((Either::Right((Err(_), _)), _)) => unreachable!(
-                "all connection message senders were dropped; ws server may have panicked"
-            ),
-
-            // heartbeat internal tick
-            Either::Right((_inst, _)) => {
-                // if no heartbeat ping/pong received recently, close the connection
-                if switchy_time::instant_now().duration_since(last_heartbeat) > CLIENT_TIMEOUT {
-                    log::info!(
-                        "client has not sent heartbeat in over {CLIENT_TIMEOUT:?}; disconnecting"
-                    );
-                    break None;
-                }
-
-                // send heartbeat ping
-                let _ = session.ping(b"").await;
-            }
-        }
+    let mut connection = Connection {
+        ws_server: ws_server.clone(),
+        session,
+        conn_id,
+        client_id,
+        role,
+        profile,
+        last_seen,
+        limits,
+        sent: 0,
+        acknowledged: 0,
     };
+    let close_reason = connection.run(msg_stream, conn_rx).await;
 
     log::debug!("handle_ws: disconnecting connection");
-    ws_server.disconnect(conn_id).await;
+    let disconnected = ws_server.send_command(Command::Disconnect { conn: conn_id });
+    if let Some(record) = record {
+        forget_connection(record, conn_id);
+    }
 
     // attempt to close connection gracefully
     log::debug!("handle_ws: closing connection");
-    let _ = session.close(close_reason).await;
+    let _ = timeout(
+        limits.heartbeat_interval,
+        connection.session.close(close_reason),
+    )
+    .await;
 
-    Ok(())
+    disconnected
+}
+
+/// Notes the connection in the database. Nothing waits for that, since the
+/// tunnel works without it.
+fn record_connection(client_id: String, conn_id: ConnId) -> JoinHandle<()> {
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "tunnel_server_record_connection",
+        async move {
+            if let Err(err) = upsert_connection(&client_id, &conn_id.to_string()).await {
+                log::error!("Failed to record connection conn_id={conn_id}: {err:?}");
+            }
+        },
+    )
+}
+
+/// Removes the connection from the database again, once it is in there.
+fn forget_connection(record: JoinHandle<()>, conn_id: ConnId) {
+    switchy_async::runtime::Handle::current().spawn_with_name(
+        "tunnel_server_forget_connection",
+        async move {
+            let _ = record.await;
+            if let Err(err) = delete_connection(&conn_id.to_string()).await {
+                log::error!("Failed to remove connection conn_id={conn_id}: {err:?}");
+            }
+        },
+    );
+}
+
+impl Connection {
+    /// Passes messages on in both directions until the connection ends, and
+    /// returns why it did, if there is something to tell.
+    async fn run(
+        &mut self,
+        msg_stream: actix_ws::MessageStream,
+        mut conn_rx: mpsc::Receiver<Msg>,
+    ) -> Option<CloseReason> {
+        let max_size = if self.role.is_sender() {
+            MAX_MESSAGE_SIZE
+        } else {
+            MAX_CLIENT_MESSAGE_SIZE
+        };
+        let mut msg_stream = msg_stream
+            .max_frame_size(max_size)
+            .aggregate_continuations()
+            .max_continuation_size(max_size);
+
+        let mut heartbeat = interval(self.limits.heartbeat_interval);
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        loop {
+            let open = tokio::select! {
+                msg = msg_stream.recv() => match msg {
+                    Some(Ok(AggregatedMessage::Close(reason))) => return reason,
+                    Some(Ok(msg)) => self.receive(msg).await,
+                    Some(Err(err)) => return self.refuse(&err),
+                    None => {
+                        log::debug!("WebSocket stream ended conn_id='{}'", self.conn_id);
+                        false
+                    }
+                },
+                msg = conn_rx.recv_async() => match msg {
+                    Ok(msg) => self.send(msg).await,
+                    // The WebSocket server has shut down.
+                    Err(_) => false,
+                },
+                _ = heartbeat.tick() => self.check_heartbeat().await,
+            };
+            if !open {
+                return None;
+            }
+        }
+    }
+
+    /// Logs why the other side can't be understood, and returns what to tell
+    /// it.
+    fn refuse(&self, err: &ProtocolError) -> Option<CloseReason> {
+        log::error!(
+            "WebSocket stream error conn_id='{}' client_id='{}': {err}",
+            self.conn_id,
+            self.client_id
+        );
+        matches!(err, ProtocolError::Overflow).then(|| actix_ws::CloseCode::Size.into())
+    }
+
+    /// How long the connection may be silent. It gets more time while it
+    /// takes in a lot of data, since its answers only come after that.
+    fn patience(&self) -> Duration {
+        let outstanding = self.sent.saturating_sub(self.acknowledged);
+        let extra = Duration::from_secs(outstanding / SLOWEST_CONNECTION).min(MAX_EXTRA_TIME);
+        self.limits.connection_timeout + extra
+    }
+
+    /// Whether the connection is still alive. Pings it if so.
+    async fn check_heartbeat(&mut self) -> bool {
+        let silence = self.last_seen.elapsed();
+        let patience = self.patience();
+        if silence > patience {
+            log::info!(
+                "No sign of life from conn_id='{}' client_id='{}' for {silence:?}; disconnecting",
+                self.conn_id,
+                self.client_id
+            );
+            return false;
+        }
+        // The pong repeats this, which tells how much has arrived.
+        let sent = self.sent.to_be_bytes();
+        let result = timeout(patience, self.session.ping(&sent)).await;
+        self.check_sent(&result)
+    }
+
+    /// Sends a message, and returns whether the connection is still open.
+    async fn send(&mut self, msg: Msg) -> bool {
+        self.sent += msg.size() as u64;
+        let patience = self.patience();
+        let result = match msg {
+            Msg::Text(text) => timeout(patience, self.session.text(text)).await,
+            Msg::Binary(bytes) => timeout(patience, self.session.binary(bytes)).await,
+        };
+        self.check_sent(&result)
+    }
+
+    fn check_sent(&self, result: &Result<Result<(), Closed>, Elapsed>) -> bool {
+        let reason = match result {
+            Ok(Ok(())) => return true,
+            Ok(Err(_)) => "it is closed",
+            Err(_) => "it takes nothing in",
+        };
+        log::info!(
+            "Can't send to conn_id='{}' client_id='{}': {reason}; disconnecting",
+            self.conn_id,
+            self.client_id
+        );
+        false
+    }
+
+    /// Handles a message from the other side, and returns whether the
+    /// connection is still open.
+    async fn receive(&mut self, msg: AggregatedMessage) -> bool {
+        let command = match msg {
+            AggregatedMessage::Ping(bytes) => {
+                let result = timeout(self.patience(), self.session.pong(&bytes)).await;
+                return self.check_sent(&result);
+            }
+            AggregatedMessage::Pong(bytes) => {
+                if let Ok(bytes) = <[u8; 8]>::try_from(bytes.as_ref()) {
+                    self.acknowledged = u64::from_be_bytes(bytes).min(self.sent);
+                }
+                None
+            }
+            AggregatedMessage::Text(text) if self.role.is_sender() => self.sender_text(&text),
+            AggregatedMessage::Text(text) => self.client_text(&text),
+            AggregatedMessage::Binary(bytes) if self.role.is_sender() => self.sender_binary(bytes),
+            AggregatedMessage::Binary(bytes) => {
+                // The MoosicBox server's WebSocket API only speaks JSON text.
+                log::warn!(
+                    "Ignoring binary message from client conn_id='{}' client_id='{}' (size {})",
+                    self.conn_id,
+                    self.client_id,
+                    bytes.len()
+                );
+                None
+            }
+            AggregatedMessage::Close(_) => return false,
+        };
+
+        // An error means that the WebSocket server has shut down.
+        command.is_none_or(|command| self.ws_server.send_command(command).is_ok())
+    }
+
+    fn sender_text(&self, text: &str) -> Option<Command> {
+        #[cfg(feature = "base64")]
+        if let Ok(response) = TunnelResponse::try_from(text) {
+            return Some(Command::Response {
+                response,
+                conn_id: self.conn_id,
+            });
+        }
+
+        match serde_json::from_str::<TunnelWsResponse>(text) {
+            Ok(message) if message.request_id == moosicbox_tunnel::WS_MESSAGE_REQUEST_ID => {
+                Some(Command::WsMessage {
+                    client_id: self.client_id.clone(),
+                    message,
+                })
+            }
+            Ok(response) => Some(Command::WsResponse {
+                client_id: self.client_id.clone(),
+                response,
+            }),
+            Err(err) => {
+                log::error!("Invalid TunnelWsResponse (size {}): {err}", text.len());
+                None
+            }
+        }
+    }
+
+    fn client_text(&self, text: &str) -> Option<Command> {
+        match serde_json::from_str(text) {
+            Ok(body) => Some(Command::WsRequest {
+                conn_id: self.conn_id,
+                client_id: self.client_id.clone(),
+                body,
+                profile: self.profile.clone(),
+            }),
+            Err(err) => {
+                log::warn!(
+                    "Ignoring message from client conn_id='{}' (size {}): {err}",
+                    self.conn_id,
+                    text.len()
+                );
+                None
+            }
+        }
+    }
+
+    fn sender_binary(&self, bytes: Bytes) -> Option<Command> {
+        if TunnelWsBinaryMessage::is_ws_message(&bytes) {
+            return match TunnelWsBinaryMessage::try_from(bytes) {
+                Ok(message) => Some(Command::WsBinaryMessage {
+                    client_id: self.client_id.clone(),
+                    message,
+                }),
+                Err(err) => {
+                    log::error!("Invalid binary ws message: {err:?}");
+                    None
+                }
+            };
+        }
+        match TunnelResponse::try_from(bytes) {
+            Ok(response) => Some(Command::Response {
+                response,
+                conn_id: self.conn_id,
+            }),
+            Err(err) => {
+                log::error!("Invalid binary tunnel response: {err:?}");
+                None
+            }
+        }
+    }
 }

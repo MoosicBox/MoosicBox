@@ -298,6 +298,7 @@ format and where else the file is looked for.
 | `WS_HOST`               | WebSocket tunnel host (requires `tunnel` feature)                                 | -                            |
 | `TUNNEL_ACCESS_TOKEN`   | Tunnel server access token (requires `tunnel` feature)                            | -                            |
 | `TUNNEL_ENABLED`        | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)    | `true`                       |
+| `TUNNEL_CA_FILE`        | PEM file with CAs to trust for the tunnel server on top of the system's           | -                            |
 | `TUNNEL_PRIORITY`       | Which tunnel messages go first, such as `audio,ws`, or `size` (requires `tunnel`) | `control,ws,api,image,audio` |
 | `ALLOWED_ORIGINS`       | More web pages' origins that may use the server, separated by commas (`*`: any)   | -                            |
 | `MOOSICBOX_TRAY`        | Set to `0` to run without the tray icon (requires `tray` feature)                 | on when there is a desktop   |
@@ -347,7 +348,7 @@ asked.
 
 Everything the tunnel sends shares one connection, so waiting messages are
 sent in order of priority: pings, then WebSocket events, then API responses,
-then pictures, then audio, and smaller messages first within each. A large
+then pictures, then audio, and smaller responses first within each. A large
 download then doesn't hold up live updates. `TUNNEL_PRIORITY` changes the
 order: list the classes (`control`, `ws`, `api`, `image`, `audio`) highest
 first, and any left out follow in the default order, or use `size` to order by

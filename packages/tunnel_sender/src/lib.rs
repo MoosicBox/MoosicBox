@@ -29,16 +29,19 @@
 //!     config_db,
 //! );
 //!
-//! // Start receiving messages from the tunnel
-//! let mut receiver = sender.start();
+//! // Connect, and stay connected
+//! let messages = sender.start();
 //!
-//! // Process incoming messages
-//! while let Some(message) = receiver.recv().await {
-//!     // Handle tunnel messages
-//! }
-//!
-//! // Close the tunnel when done
-//! handle.close();
+//! // Answer requests with the server on port 8000 of this machine, until
+//! // `handle.close()` is called. Commands reach the clients that aren't
+//! // connected through the tunnel through the local WebSocket server; the
+//! // tunnel's own handle stands in for it here.
+//! sender
+//!     .serve(8000, messages, move || {
+//!         let local = handle.clone();
+//!         async move { Some(local) }
+//!     })
+//!     .await;
 //! # Ok(())
 //! # }
 //! ```
@@ -58,6 +61,10 @@ use serde::Deserialize;
 use serde_aux::prelude::*;
 use thiserror::Error;
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+
+mod connection;
+mod in_flight;
+mod serve;
 
 /// Which outgoing tunnel messages go first. See
 /// [`PriorityPolicy`](priority::PriorityPolicy).
@@ -128,6 +135,9 @@ pub enum TunnelRequestError {
     /// Required profile was not provided or not found.
     #[error("Missing profile")]
     MissingProfile,
+    /// The server on this machine took too long to answer.
+    #[error("Timed out")]
+    Timeout,
     /// Internal server error with underlying cause.
     #[error("Internal server error: {0:?}")]
     InternalServerError(Box<dyn std::error::Error + Send>),
@@ -152,6 +162,28 @@ pub enum TunnelRequestError {
     /// Music API operation error.
     #[error(transparent)]
     MusicApi(#[from] Error),
+}
+
+impl TunnelRequestError {
+    /// The HTTP status that tells the client of this error.
+    #[must_use]
+    pub const fn status(&self) -> u16 {
+        match self {
+            Self::BadRequest(_) | Self::InvalidQuery(_) | Self::MissingProfile => 400,
+            Self::NotFound(_) | Self::UnsupportedRoute => 404,
+            Self::UnsupportedMethod => 405,
+            Self::Request(_) | Self::Reqwest(_) => 502,
+            Self::Timeout => 504,
+            Self::Other(_)
+            | Self::InternalServerError(_)
+            | Self::WebsocketMessage(_)
+            | Self::IO(_)
+            | Self::Join(_)
+            | Self::Regex(_)
+            | Self::SerdeJson(_)
+            | Self::MusicApi(_) => 500,
+        }
+    }
 }
 
 /// Query parameters for a media item's audio (the `files/media` route's).

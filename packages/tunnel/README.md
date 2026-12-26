@@ -34,7 +34,9 @@ let http_request = TunnelRequest::Http(TunnelHttpRequest {
     method: Method::Get,
     path: "/api/tracks".to_string(),
     query: json!({}),
+    query_string: Some(String::new()),
     payload: None,
+    body: None,
     headers: None,
     encoding: TunnelEncoding::Binary,
     profile: Some("default".to_string()),
@@ -99,12 +101,9 @@ async fn handle_tunnel_stream() -> Result<(), Box<dyn std::error::Error>> {
     let request_id = 123;
     let abort_token = CancellationToken::new();
 
-    let on_end = |req_id: u64| async move {
-        println!("Stream ended for request {}", req_id);
-        Ok(())
-    };
-
-    let mut stream = TunnelStream::new(request_id, rx, abort_token, &on_end);
+    let mut stream = TunnelStream::new(request_id, rx, abort_token, |request_id, completed| {
+        println!("Stream ended for request {request_id}, completed={completed}");
+    });
 
     // Consume stream
     while let Some(result) = stream.next().await {
@@ -135,6 +134,7 @@ pub enum TunnelRequest {
     Http(TunnelHttpRequest),
     Ws(TunnelWsRequest),
     Abort(TunnelAbortRequest),
+    ClientCount(TunnelClientCount),
 }
 ```
 
@@ -145,6 +145,7 @@ pub struct TunnelResponse {
     pub request_id: u64,
     pub packet_id: u32,
     pub last: bool,
+    pub aborted: bool,
     pub bytes: Bytes,
     pub status: Option<u16>,
     pub headers: Option<BTreeMap<String, String>>,
@@ -170,7 +171,8 @@ A `Stream` implementation that:
 - Automatically reorders out-of-sequence packets
 - Tracks metrics (packet count, byte count, timing)
 - Supports cancellation via `CancellationToken`
-- Calls an `on_end` callback when the stream completes
+- Fails when the response was cut off, so a part of one never looks complete
+- Calls an `on_end` callback once, when the stream completes or is dropped
 
 ### TunnelEncoding
 
@@ -193,6 +195,15 @@ Enables base64 encoding/decoding support for tunnel responses.
 moosicbox_tunnel = { version = "0.1.4", default-features = false }
 ```
 
+## Protocol Versions
+
+Both sides put their `PROTOCOL_VERSION` in the `PROTOCOL_HEADER` of the
+WebSocket handshake. A side that sends none speaks version 1.
+
+Version 2 added the `query_string` and `body` of HTTP requests, and messages of
+more than 64 KiB, up to `MAX_MESSAGE_SIZE`. A version 1 peer still works: it
+gets the decoded `query` and a JSON `payload`, and no messages it can't read.
+
 ## Error Types
 
 ### TryFromBytesError
@@ -213,8 +224,9 @@ Errors when decoding base64-encoded tunnel responses:
 
 Errors during stream processing:
 
-- `Aborted`: Stream was cancelled
-- `EndOfStream`: Stream ended unexpectedly
+- `Aborted`: The request was cancelled, or the response was cut off
+- `EndOfStream`: The connection was lost before the response was complete
+- `TimedOut`: Nothing came for too long
 
 ## Dependencies
 

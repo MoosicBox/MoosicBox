@@ -36,22 +36,26 @@ switchy_async    = { workspace = true, features = ["tokio"] }
 switchy_database = { workspace = true }
 switchy_http     = { workspace = true, features = ["json", "reqwest"] }
 switchy_random   = { workspace = true, features = ["rand"] }
+switchy_time     = { workspace = true, features = ["std"] }
 
 # Base64 dependencies
 base64 = { workspace = true, optional = true }
 
-async-trait       = { workspace = true }
-bytes             = { workspace = true }
-futures-channel   = { workspace = true }
-futures-util      = { workspace = true }
-log               = { workspace = true }
-regex             = { workspace = true }
-serde             = { workspace = true, features = ["derive", "std"] }
-serde-aux         = { workspace = true }
-serde_json        = { workspace = true, features = ["std"] }
-thiserror         = { workspace = true, features = ["std"] }
-tokio             = { workspace = true, features = ["sync", "tracing"] }
-tokio-tungstenite = { workspace = true }
+async-trait              = { workspace = true }
+bytes                    = { workspace = true }
+futures-channel          = { workspace = true }
+futures-util             = { workspace = true, features = ["sink"] }
+log                      = { workspace = true }
+regex                    = { workspace = true }
+rustls                   = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+serde                    = { workspace = true, features = ["derive", "std"] }
+serde-aux                = { workspace = true }
+serde_json               = { workspace = true, features = ["std"] }
+serde_urlencoded         = { workspace = true }
+thiserror                = { workspace = true, features = ["std"] }
+tokio                    = { workspace = true, features = ["macros", "net", "sync", "time", "tracing"] }
+tokio-tungstenite        = { workspace = true }
 
 [dev-dependencies]
 futures-util              = { workspace = true }
@@ -59,6 +63,7 @@ moosicbox_media_api       = { workspace = true, features = ["test-utils"] }
 moosicbox_schema          = { workspace = true, features = ["sqlite"] }
 moosicbox_video_models    = { workspace = true }
 pretty_assertions         = { workspace = true }
+rcgen                     = { workspace = true }
 switchy                   = { workspace = true, features = ["database-connection-sqlite-sqlx"] }
 switchy_async             = { workspace = true, features = ["macros", "tokio"] }
 switchy_schema_test_utils = { workspace = true, features = ["sqlite"] }
@@ -85,6 +90,7 @@ fail-on-warnings = [
     "switchy_database/fail-on-warnings",
     "switchy_http/fail-on-warnings",
     "switchy_random/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
 ]
 
 base64 = ["dep:base64", "moosicbox_tunnel/base64"]

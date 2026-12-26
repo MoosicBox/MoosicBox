@@ -14,14 +14,11 @@ version     = "0.6.0"
 examples = false
 
 [dependencies]
-moosicbox_assert = { workspace = true }
 switchy_async    = { workspace = true, features = ["sync", "tokio", "util"] }
 switchy_http     = { workspace = true, features = ["serde"] }
 switchy_time     = { workspace = true, features = ["std"] }
 
-# Base64 dependencies
-base64 = { workspace = true, optional = true }
-
+base64       = { workspace = true, features = ["std"] }
 bytes        = { workspace = true }
 futures-util = { workspace = true }
 log          = { workspace = true }
@@ -41,10 +38,9 @@ tokio         = { workspace = true }
 default = ["base64"]
 
 fail-on-warnings = [
-    "moosicbox_assert/fail-on-warnings",
     "switchy_async/fail-on-warnings",
     "switchy_http/fail-on-warnings",
     "switchy_time/fail-on-warnings",
 ]
 
-base64 = ["dep:base64"]
+base64 = []

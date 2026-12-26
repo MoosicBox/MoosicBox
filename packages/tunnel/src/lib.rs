@@ -26,7 +26,7 @@
 use std::{collections::BTreeMap, task::Poll, time::SystemTime};
 
 use bytes::Bytes;
-use futures_util::{Future, Stream};
+use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum_macros::EnumString;
@@ -34,6 +34,48 @@ use switchy_async::sync::mpsc::Receiver;
 use switchy_async::util::CancellationToken;
 use switchy_http::models::Method;
 use thiserror::Error;
+
+/// The version of the tunnel protocol this crate speaks.
+///
+/// Version 2 added [`TunnelHttpRequest::body`], and messages larger than
+/// [`LEGACY_MAX_MESSAGE_SIZE`]. Both sides say their version in the
+/// [`PROTOCOL_HEADER`] of the WebSocket handshake; a side that says nothing
+/// speaks version 1.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// The header of the WebSocket handshake that holds the [`PROTOCOL_VERSION`].
+pub const PROTOCOL_HEADER: &str = "moosicbox-tunnel-protocol";
+
+/// The largest message that may go through the tunnel, in either direction.
+/// A larger one ends the connection, so check before sending one.
+pub const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+
+/// The largest WebSocket message a remote client may send. Smaller than
+/// [`MAX_MESSAGE_SIZE`], since it is wrapped before it goes through the tunnel.
+pub const MAX_CLIENT_MESSAGE_SIZE: usize = 8 * 1024 * 1024;
+
+/// The largest HTTP request body that may go through the tunnel. It still fits
+/// in [`MAX_MESSAGE_SIZE`] once it is encoded as base64.
+pub const MAX_BODY_SIZE: usize = 10 * 1024 * 1024;
+
+/// The largest message a version 1 tunnel server can read.
+pub const LEGACY_MAX_MESSAGE_SIZE: usize = 64 * 1024;
+
+/// The protocol version in a [`PROTOCOL_HEADER`]: 1 when the other side sent
+/// none, or none that can be read.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(moosicbox_tunnel::protocol_version(Some("2")), 2);
+/// assert_eq!(moosicbox_tunnel::protocol_version(None), 1);
+/// ```
+#[must_use]
+pub fn protocol_version(header: Option<&str>) -> u32 {
+    header
+        .and_then(|version| version.trim().parse().ok())
+        .unwrap_or(1)
+}
 
 /// Prefix used to identify base64-encoded tunnel response strings.
 #[cfg(feature = "base64")]
@@ -75,6 +117,9 @@ pub struct TunnelResponse {
     pub packet_id: u32,
     /// Whether this is the final packet for this request.
     pub last: bool,
+    /// Whether the response was cut off here, so what came before isn't all
+    /// of it. Nothing follows this packet.
+    pub aborted: bool,
     /// Response body bytes.
     pub bytes: Bytes,
     /// HTTP status code (present in first packet only).
@@ -114,11 +159,23 @@ pub struct TunnelHttpRequest {
     pub method: Method,
     /// Request path.
     pub path: String,
-    /// Query parameters.
+    /// Query parameters, decoded. A repeated parameter only has one value here.
     pub query: Value,
-    /// Request body payload.
+    /// The query exactly as the client sent it, without the `?`. Missing from
+    /// tunnel servers that speak protocol version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_string: Option<String>,
+    /// Request body payload, for senders that speak protocol version 1. They
+    /// can only take JSON.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payload: Option<Value>,
+    /// The request body exactly as the client sent it. Base64 on the wire.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "base64_bytes"
+    )]
+    pub body: Option<Bytes>,
     /// HTTP headers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<Value>,
@@ -126,6 +183,33 @@ pub struct TunnelHttpRequest {
     pub encoding: TunnelEncoding,
     /// Profile identifier for the request.
     pub profile: Option<String>,
+}
+
+/// Bytes as a base64 string, since JSON can't hold them.
+mod base64_bytes {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use bytes::Bytes;
+    use serde::{Deserialize as _, Deserializer, Serializer, de::Error as _};
+
+    #[allow(clippy::ref_option)]
+    pub fn serialize<S: Serializer>(
+        bytes: &Option<Bytes>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => serializer.serialize_some(&STANDARD.encode(bytes)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Bytes>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|text| STANDARD.decode(text).map(Bytes::from))
+            .transpose()
+            .map_err(D::Error::custom)
+    }
 }
 
 /// WebSocket request sent through the tunnel.
@@ -186,6 +270,13 @@ impl TunnelClientCount {
         }
     }
 }
+
+/// Marks a binary response packet as the last one.
+pub const PACKET_LAST: u8 = 1;
+
+/// Marks a binary response packet as the point where the response was cut off.
+/// Version 1 tunnel servers take it for a packet that isn't the last one.
+pub const PACKET_ABORTED: u8 = 2;
 
 /// Length of the request id that starts every binary tunnel frame.
 const BINARY_REQUEST_ID_LEN: usize = std::mem::size_of::<u64>();
@@ -363,7 +454,8 @@ impl TryFrom<Bytes> for TunnelResponse {
         let mut data = bytes.slice(13..);
         let request_id = u64::from_be_bytes(bytes[..8].try_into()?);
         let packet_id = u32::from_be_bytes(bytes[8..12].try_into()?);
-        let last = u8::from_be_bytes(bytes[12..13].try_into()?) == 1;
+        let last = bytes[12] == PACKET_LAST;
+        let aborted = bytes[12] == PACKET_ABORTED;
         let (status, headers) = if packet_id == 1 {
             if data.len() < 6 {
                 return Err(TryFromBytesError::Truncated);
@@ -385,6 +477,7 @@ impl TryFrom<Bytes> for TunnelResponse {
             request_id,
             packet_id,
             last,
+            aborted,
             bytes: data,
             status,
             headers,
@@ -516,6 +609,7 @@ impl TryFrom<&str> for TunnelResponse {
             request_id,
             packet_id,
             last,
+            aborted: false,
             bytes,
             status,
             headers,
@@ -609,13 +703,22 @@ pub enum TunnelStreamError {
     /// Stream reached end without completing.
     #[error("TunnelStream end of stream")]
     EndOfStream,
+    /// Nothing came for too long.
+    #[error("TunnelStream timed out")]
+    TimedOut,
 }
+
+/// Called with the request ID, and whether the whole response was read.
+type OnEnd = Box<dyn FnOnce(u64, bool) + Send>;
 
 /// Stream of tunnel response packets.
 ///
 /// Implements [`Stream`] to provide ordered response packets for a tunnel request.
 /// Handles out-of-order packet delivery and tracks performance metrics.
-pub struct TunnelStream<'a, F: Future<Output = Result<(), Box<dyn std::error::Error>>>> {
+///
+/// It only ends without an error after the packet marked as the last one, so
+/// a response that was cut off never looks complete.
+pub struct TunnelStream {
     start: SystemTime,
     request_id: u64,
     time_to_first_byte: Option<SystemTime>,
@@ -624,12 +727,13 @@ pub struct TunnelStream<'a, F: Future<Output = Result<(), Box<dyn std::error::Er
     done: bool,
     end_of_stream: bool,
     rx: Receiver<TunnelResponse>,
-    on_end: &'a dyn Fn(u64) -> F,
-    packet_queue: Vec<TunnelResponse>,
+    on_end: Option<OnEnd>,
+    /// Packets that came before the ones they follow.
+    packet_queue: BTreeMap<u32, TunnelResponse>,
     abort_token: CancellationToken,
 }
 
-impl<'a, F: Future<Output = Result<(), Box<dyn std::error::Error>>>> TunnelStream<'a, F> {
+impl TunnelStream {
     /// Creates a new tunnel stream.
     ///
     /// # Arguments
@@ -637,7 +741,8 @@ impl<'a, F: Future<Output = Result<(), Box<dyn std::error::Error>>>> TunnelStrea
     /// * `request_id` - Unique identifier for the request
     /// * `rx` - Channel receiver for incoming response packets
     /// * `abort_token` - Token to signal stream cancellation
-    /// * `on_end` - Callback invoked when the stream completes
+    /// * `on_end` - Called once, when the stream completes or is dropped, with
+    ///   the request ID and whether the whole response was read
     ///
     /// # Examples
     ///
@@ -646,20 +751,18 @@ impl<'a, F: Future<Output = Result<(), Box<dyn std::error::Error>>>> TunnelStrea
     /// use switchy_async::sync::mpsc;
     /// use switchy_async::util::CancellationToken;
     ///
-    /// async fn on_end(_request_id: u64) -> Result<(), Box<dyn std::error::Error>> {
-    ///     Ok(())
-    /// }
-    ///
     /// let (_tx, rx) = mpsc::unbounded::<TunnelResponse>();
     /// let abort_token = CancellationToken::new();
-    /// let _stream = TunnelStream::new(42, rx, abort_token, &on_end);
+    /// let _stream = TunnelStream::new(42, rx, abort_token, |request_id, completed| {
+    ///     println!("Request {request_id} ended, completed={completed}");
+    /// });
     /// ```
     #[must_use]
     pub fn new(
         request_id: u64,
         rx: Receiver<TunnelResponse>,
         abort_token: CancellationToken,
-        on_end: &'a impl Fn(u64) -> F,
+        on_end: impl FnOnce(u64, bool) + Send + 'static,
     ) -> Self {
         Self {
             start: switchy_time::now(),
@@ -670,199 +773,132 @@ impl<'a, F: Future<Output = Result<(), Box<dyn std::error::Error>>>> TunnelStrea
             done: false,
             end_of_stream: false,
             rx,
-            on_end,
-            packet_queue: vec![],
+            on_end: Some(Box::new(on_end)),
+            packet_queue: BTreeMap::new(),
             abort_token,
         }
     }
 
-    /// Processes the next queued packet if available and in sequence.
-    ///
-    /// Returns `Some(Poll)` if a packet was processed, `None` if no packet is ready.
-    fn process_queued_packet(
-        &mut self,
-    ) -> Option<std::task::Poll<Option<Result<Bytes, TunnelStreamError>>>> {
-        if self
-            .packet_queue
-            .first()
-            .is_some_and(|x| x.packet_id == self.packet_count + 1)
-        {
-            let response = self.packet_queue.remove(0);
+    /// Hands out the packet that comes next, and keeps the metrics.
+    fn deliver(&mut self, response: TunnelResponse) -> Result<Bytes, TunnelStreamError> {
+        if response.aborted {
             log::debug!(
-                "poll_next: Sending queued packet_id={} for request_id={}",
-                response.packet_id,
+                "deliver: Response was cut off for request_id={} after {} packets",
                 self.request_id,
+                self.packet_count,
             );
-            Some(return_polled_bytes(self, response))
-        } else {
-            None
+            self.end_of_stream = true;
+            self.end(false);
+            return Err(TunnelStreamError::Aborted);
+        }
+
+        if self.time_to_first_byte.is_none() {
+            self.time_to_first_byte = Some(switchy_time::now());
+        }
+
+        self.packet_count += 1;
+        self.byte_count += response.bytes.len();
+
+        log::trace!(
+            "deliver: request_id={} packet_count={} {} bytes last={}",
+            self.request_id,
+            self.packet_count,
+            response.bytes.len(),
+            response.last,
+        );
+
+        if response.last {
+            self.done = true;
+            self.log_metrics();
+            self.end(true);
+        }
+
+        Ok(response.bytes)
+    }
+
+    fn log_metrics(&self) {
+        let millis_until = |time: SystemTime| {
+            time.duration_since(self.start)
+                .unwrap_or_default()
+                .as_millis()
+        };
+        log::debug!(
+            "Received {} bytes in {} packet{} for request_id={} (took {}ms total, {}ms to first byte)",
+            self.byte_count,
+            self.packet_count,
+            if self.packet_count == 1 { "" } else { "s" },
+            self.request_id,
+            millis_until(switchy_time::now()),
+            self.time_to_first_byte.map_or(0, millis_until),
+        );
+    }
+
+    /// Calls `on_end`, unless it was called before.
+    fn end(&mut self, completed: bool) {
+        if let Some(on_end) = self.on_end.take() {
+            on_end(self.request_id, completed);
         }
     }
 }
 
-/// Converts a tunnel response into a polled stream item.
-///
-/// Updates stream metrics including time to first byte, packet count, and byte count.
-/// Marks the stream as done if the response is the final packet.
-fn return_polled_bytes<F: Future<Output = Result<(), Box<dyn std::error::Error>>>>(
-    stream: &mut TunnelStream<F>,
-    response: TunnelResponse,
-) -> std::task::Poll<Option<Result<Bytes, TunnelStreamError>>> {
-    if stream.time_to_first_byte.is_none() {
-        stream.time_to_first_byte = Some(switchy_time::now());
+impl Drop for TunnelStream {
+    fn drop(&mut self) {
+        self.end(false);
     }
-
-    stream.packet_count += 1;
-
-    log::debug!(
-        "return_polled_bytes: Received packet for request_id={} packet_count={} {} bytes last={}",
-        stream.request_id,
-        stream.packet_count,
-        response.bytes.len(),
-        response.last,
-    );
-
-    if response.last {
-        stream.done = true;
-    }
-
-    stream.byte_count += response.bytes.len();
-
-    Poll::Ready(Some(Ok(response.bytes)))
 }
 
-impl<F: Future<Output = Result<(), Box<dyn std::error::Error>>>> Stream for TunnelStream<'_, F> {
+impl Stream for TunnelStream {
     type Item = Result<Bytes, TunnelStreamError>;
 
-    #[allow(clippy::too_many_lines)]
     fn poll_next(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        let request_id = {
-            let mut stream = self.as_mut();
-            let request_id = stream.request_id;
+    ) -> Poll<Option<Self::Item>> {
+        let stream = &mut *self;
 
-            log::trace!(
-                "poll_next: TunnelStream poll for request_id={request_id} packet_count={}",
-                stream.packet_count,
-            );
-
-            if stream.end_of_stream {
-                log::trace!(
-                    "poll_next: End of stream for request_id={request_id} packet_count={}",
-                    stream.packet_count,
-                );
-                return stream
-                    .process_queued_packet()
-                    .unwrap_or(Poll::Ready(Some(Err(TunnelStreamError::EndOfStream))));
+        loop {
+            if stream.done {
+                return Poll::Ready(None);
             }
-
+            if stream.end_of_stream {
+                return Poll::Ready(Some(Err(TunnelStreamError::EndOfStream)));
+            }
             if stream.abort_token.is_cancelled() {
-                log::debug!("poll_next: Stream is cancelled for request_id={request_id}");
+                log::debug!(
+                    "poll_next: Stream is cancelled for request_id={}",
+                    stream.request_id
+                );
                 return Poll::Ready(Some(Err(TunnelStreamError::Aborted)));
             }
 
-            if stream.done {
-                let end = switchy_time::now();
-
-                log::debug!(
-                    "poll_next: Byte count: {} for request_id={request_id} (received {} packet{}, took {}ms total, {}ms to first byte)",
-                    stream.byte_count,
-                    stream.packet_count,
-                    if stream.packet_count == 1 { "" } else { "s" },
-                    end.duration_since(stream.start).unwrap().as_millis(),
-                    stream
-                        .time_to_first_byte
-                        .map(|t| t.duration_since(stream.start).unwrap().as_millis())
-                        .map_or_else(|| "N/A".into(), |t| t.to_string())
-                );
-
-                (stream.on_end)(stream.request_id);
-
-                return Poll::Ready(None);
+            let next = stream.packet_count + 1;
+            if let Some(response) = stream.packet_queue.remove(&next) {
+                return Poll::Ready(Some(stream.deliver(response)));
             }
 
-            log::debug!(
-                "poll_next: Waiting for next packet for request_id={request_id} packet_count={}",
-                stream.packet_count,
-            );
-            let response = match stream.rx.poll_recv(cx) {
-                Poll::Ready(Some(response)) => response,
-                Poll::Pending => {
-                    log::debug!("poll_next: Pending for request_id={request_id}...");
-                    return stream.process_queued_packet().unwrap_or(Poll::Pending);
-                }
+            match stream.rx.poll_recv(cx) {
+                Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => {
-                    log::debug!("poll_next: Finished");
-                    moosicbox_assert::assert!(
-                        !stream.done,
-                        "Stream is not finished for request_id={request_id}"
+                    log::debug!(
+                        "poll_next: Response ended early for request_id={} after {} packets",
+                        stream.request_id,
+                        stream.packet_count,
                     );
                     stream.end_of_stream = true;
-                    return stream.process_queued_packet().unwrap_or(Poll::Ready(None));
+                    stream.end(false);
                 }
-            };
-            log::debug!(
-                "poll_next: Received next packet for request_id={request_id} packet_count={}: packet_id={} status={:?} last={}",
-                stream.packet_count,
-                response.packet_id,
-                response.status,
-                response.last,
-            );
-
-            if response.packet_id == 1 && response.last {
-                log::debug!(
-                    "poll_next: Received first and final packet for request_id={request_id}"
-                );
-                return return_polled_bytes(&mut stream, response);
+                Poll::Ready(Some(response)) if response.packet_id < next => {
+                    log::warn!(
+                        "poll_next: Ignoring repeated packet_id={} for request_id={}",
+                        response.packet_id,
+                        stream.request_id,
+                    );
+                }
+                Poll::Ready(Some(response)) => {
+                    stream.packet_queue.insert(response.packet_id, response);
+                }
             }
-
-            if response.packet_id == stream.packet_count + 1 {
-                return return_polled_bytes(&mut stream, response);
-            }
-
-            log::debug!(
-                "poll_next: Received future packet_id={} for request_id={request_id}. Waiting for packet {} before continuing",
-                response.packet_id,
-                stream.packet_count + 1,
-            );
-
-            let queued_response = if stream
-                .packet_queue
-                .first()
-                .is_some_and(|x| x.packet_id == stream.packet_count + 1)
-            {
-                let response = stream.packet_queue.remove(0);
-                log::debug!(
-                    "poll_next: Sending queued packet_id={} for request_id={request_id}",
-                    response.packet_id,
-                );
-                Some(return_polled_bytes(&mut stream, response))
-            } else {
-                None
-            };
-
-            if let Some(pos) = stream
-                .packet_queue
-                .iter()
-                .position(|r| r.packet_id > response.packet_id)
-            {
-                stream.packet_queue.insert(pos, response);
-            } else {
-                stream.packet_queue.push(response);
-            }
-
-            if let Some(response) = queued_response {
-                log::debug!("poll_next: Sending queued response for request_id={request_id}");
-                return response;
-            }
-
-            request_id
-        };
-
-        log::debug!("poll_next: Re-polling for response for request_id={request_id}");
-        self.poll_next(cx)
+        }
     }
 }
 
@@ -1060,7 +1096,9 @@ mod tests {
             method: Method::Get,
             path: "/api/test".to_string(),
             query: serde_json::json!({"foo": "bar"}),
+            query_string: None,
             payload: Some(serde_json::json!({"data": "value"})),
+            body: None,
             headers: Some(serde_json::json!({"Authorization": "Bearer token"})),
             encoding: TunnelEncoding::Binary,
             profile: Some("test-profile".to_string()),
@@ -1184,7 +1222,9 @@ mod tests {
             method: Method::Post,
             path: "/test".to_string(),
             query: serde_json::json!({}),
+            query_string: None,
             payload: None,
+            body: None,
             headers: None,
             encoding: TunnelEncoding::Binary,
             profile: None,
@@ -1209,7 +1249,9 @@ mod tests {
             method: Method::Get,
             path: "/".to_string(),
             query: serde_json::json!({}),
+            query_string: None,
             payload: None,
+            body: None,
             headers: None,
             encoding: TunnelEncoding::Binary,
             profile: None,
@@ -1247,6 +1289,7 @@ mod tests {
             request_id,
             packet_id,
             last,
+            aborted: false,
             bytes: Bytes::from(body.to_vec()),
             status: if packet_id == 1 { Some(200) } else { None },
             headers: if packet_id == 1 {
@@ -1258,16 +1301,14 @@ mod tests {
     }
 
     /// Dummy `on_end` callback for tests
-    async fn noop_on_end(_request_id: u64) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
-    }
+    const fn noop_on_end(_request_id: u64, _completed: bool) {}
 
     #[test_log::test(switchy_async::test)]
     async fn test_tunnel_stream_single_packet_first_and_last() {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(123, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(123, rx, abort_token, noop_on_end);
 
         // Send single packet that is both first and last
         tx.send(create_tunnel_response(123, 1, true, b"complete response"))
@@ -1289,7 +1330,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(456, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(456, rx, abort_token, noop_on_end);
 
         // Send packets in order
         tx.send(create_tunnel_response(456, 1, false, b"packet1"))
@@ -1319,7 +1360,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(789, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(789, rx, abort_token, noop_on_end);
 
         // Send packet 2 and 3 first (out of order), then packet 1
         tx.send(create_tunnel_response(789, 2, false, b"packet2"))
@@ -1349,7 +1390,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(111, rx, abort_token.clone(), &noop_on_end);
+        let mut stream = TunnelStream::new(111, rx, abort_token.clone(), noop_on_end);
 
         // Send first packet
         tx.send(create_tunnel_response(111, 1, false, b"packet1"))
@@ -1374,7 +1415,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(222, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(222, rx, abort_token, noop_on_end);
 
         // Send first packet (not last)
         tx.send(create_tunnel_response(222, 1, false, b"packet1"))
@@ -1387,9 +1428,9 @@ mod tests {
         // Close the channel without sending last packet
         drop(tx);
 
-        // Next poll should return EndOfStream error (no queued packets)
-        let result = stream.next().await;
-        assert!(result.is_none());
+        // A response without its last packet was cut off
+        let err = stream.next().await.unwrap().unwrap_err();
+        assert!(matches!(err, TunnelStreamError::EndOfStream));
     }
 
     #[test_log::test(switchy_async::test)]
@@ -1397,7 +1438,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(333, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(333, rx, abort_token, noop_on_end);
 
         // Send packets in reverse order: 5, 4, 3, 2, 1
         // This tests that the queue maintains sorted order for packet IDs
@@ -1428,7 +1469,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(444, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(444, rx, abort_token, noop_on_end);
 
         // Send packets with empty bodies
         tx.send(create_tunnel_response(444, 1, false, b"")).unwrap();
@@ -1450,7 +1491,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(555, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(555, rx, abort_token, noop_on_end);
 
         // Send packets out of order: 2, 3, then close channel before sending 1
         tx.send(create_tunnel_response(555, 2, false, b"packet2"))
@@ -1461,17 +1502,102 @@ mod tests {
         // Close the channel without sending packet 1
         drop(tx);
 
-        // First poll: channel returns None, sets end_of_stream, packets 2,3 queued
-        // but packet 1 is missing so queue can't be processed - returns None
-        let result = stream.next().await;
-        assert!(result.is_none());
-
-        // Second poll: end_of_stream is true, queue still has undeliverable packets
-        // Returns EndOfStream error
-        let result = stream.next().await;
-        assert!(result.is_some());
-        let err = result.unwrap().unwrap_err();
+        // Packet 1 never came, so the others can't be handed out
+        let err = stream.next().await.unwrap().unwrap_err();
         assert!(matches!(err, TunnelStreamError::EndOfStream));
+    }
+
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<(u64, bool)>>>;
+
+    /// An `on_end` callback, and what it was called with.
+    fn recording_on_end() -> (impl FnOnce(u64, bool) + Send + 'static, Calls) {
+        let calls = Calls::default();
+        let on_end = {
+            let calls = calls.clone();
+            move |request_id, completed| calls.lock().unwrap().push((request_id, completed))
+        };
+        (on_end, calls)
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn stream_calls_on_end_once_when_it_completes() {
+        let (tx, rx) = switchy_async::sync::mpsc::unbounded();
+        let (on_end, calls) = recording_on_end();
+        let mut stream = TunnelStream::new(1, rx, CancellationToken::new(), on_end);
+
+        tx.send(create_tunnel_response(1, 1, true, b"all")).unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap().as_ref(), b"all");
+        assert!(stream.next().await.is_none());
+        drop(stream);
+
+        assert_eq!(*calls.lock().unwrap(), vec![(1, true)]);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn stream_calls_on_end_when_it_is_dropped_early() {
+        let (_tx, rx) = switchy_async::sync::mpsc::unbounded();
+        let (on_end, calls) = recording_on_end();
+        drop(TunnelStream::new(2, rx, CancellationToken::new(), on_end));
+
+        assert_eq!(*calls.lock().unwrap(), vec![(2, false)]);
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn stream_fails_where_the_response_was_cut_off() {
+        let (tx, rx) = switchy_async::sync::mpsc::unbounded();
+        let (on_end, calls) = recording_on_end();
+        let mut stream = TunnelStream::new(3, rx, CancellationToken::new(), on_end);
+
+        let mut cut = create_binary_response(3, 3, false, None, None, b"").to_vec();
+        cut[12] = PACKET_ABORTED;
+        // The packet that cuts the response off overtook one with data.
+        tx.send(create_tunnel_response(3, 1, false, b"one"))
+            .unwrap();
+        tx.send(TunnelResponse::try_from(Bytes::from(cut)).unwrap())
+            .unwrap();
+        tx.send(create_tunnel_response(3, 2, false, b"two"))
+            .unwrap();
+
+        assert_eq!(stream.next().await.unwrap().unwrap().as_ref(), b"one");
+        assert_eq!(stream.next().await.unwrap().unwrap().as_ref(), b"two");
+        assert!(matches!(
+            stream.next().await,
+            Some(Err(TunnelStreamError::Aborted))
+        ));
+        drop(stream);
+        assert_eq!(*calls.lock().unwrap(), vec![(3, false)]);
+    }
+
+    #[test_log::test]
+    fn http_request_bodies_keep_every_byte() {
+        let body = Bytes::from((0..=255).collect::<Vec<u8>>());
+        let request = TunnelHttpRequest {
+            request_id: 1,
+            method: Method::Post,
+            path: "/upload".to_string(),
+            query: serde_json::json!({"a": "2"}),
+            query_string: Some("a=1&a=2&b=%26".to_string()),
+            payload: None,
+            body: Some(body.clone()),
+            headers: None,
+            encoding: TunnelEncoding::Binary,
+            profile: None,
+        };
+
+        let json = serde_json::to_string(&request).unwrap();
+        let read: TunnelHttpRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.body, Some(body));
+        assert_eq!(read.query_string.as_deref(), Some("a=1&a=2&b=%26"));
+    }
+
+    #[test_log::test]
+    fn http_requests_of_version_1_can_be_read() {
+        let request: TunnelHttpRequest = serde_json::from_str(
+            r#"{"request_id":1,"method":"GET","path":"a","query":{},"encoding":"BINARY","profile":null}"#,
+        )
+        .unwrap();
+        assert_eq!(request.query_string, None);
+        assert_eq!(request.body, None);
     }
 
     #[test_log::test(switchy_async::test)]
@@ -1479,7 +1605,7 @@ mod tests {
         let (tx, rx) = switchy_async::sync::mpsc::unbounded();
         let abort_token = CancellationToken::new();
 
-        let mut stream = TunnelStream::new(666, rx, abort_token, &noop_on_end);
+        let mut stream = TunnelStream::new(666, rx, abort_token, noop_on_end);
 
         // Send packet 2 first (out of order), causing it to be queued
         tx.send(create_tunnel_response(666, 2, false, b"packet2"))

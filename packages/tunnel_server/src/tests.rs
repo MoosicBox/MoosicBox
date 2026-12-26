@@ -25,7 +25,7 @@ use crate::{
 
 /// The database and the WebSocket server are process-wide, so tests take
 /// turns.
-static TURN: std::sync::LazyLock<Mutex<()>> = std::sync::LazyLock::new(|| Mutex::new(()));
+pub static TURN: std::sync::LazyLock<Mutex<()>> = std::sync::LazyLock::new(|| Mutex::new(()));
 
 /// Two registered servers, `mine` and `victim`, each with an access token
 /// and a signature token, and each connected to the tunnel server.
@@ -62,7 +62,8 @@ async fn token_table(database: &dyn switchy_database::Database, name: &str, key:
         .unwrap();
 }
 
-async fn servers() -> Servers {
+/// Starts the WebSocket server with an empty database.
+pub async fn start_ws_server() -> ws::server::service::Handle {
     let database = switchy_database_connection::init_sqlite_sqlx(None)
         .await
         .unwrap();
@@ -76,6 +77,11 @@ async fn servers() -> Servers {
     let handle = service.handle();
     drop(service.start());
     WS_SERVER_HANDLE.write().await.replace(handle.clone());
+    handle
+}
+
+async fn servers() -> Servers {
+    let handle = start_ws_server().await;
 
     let mut receivers = vec![];
     for id in ["mine", "victim"] {
@@ -88,6 +94,7 @@ async fn servers() -> Servers {
         let (tx, rx) = mpsc::unbounded();
         let role = ConnectionRole::Sender {
             client_counts: false,
+            protocol: 2,
         };
         handle.connect(id, role, tx).await.unwrap();
         receivers.push(rx);
@@ -105,19 +112,7 @@ async fn status(request: TestRequest) -> Option<StatusCode> {
 }
 
 async fn call(request: TestRequest) -> (StatusCode, Option<Value>) {
-    let app = init_service(
-        App::new()
-            .service(ws::api::websocket)
-            .service(api::auth_magic_token_endpoint)
-            .service(api::auth_register_client_endpoint)
-            .service(api::auth_signature_token_endpoint)
-            .service(api::auth_validate_signature_token_endpoint)
-            .service(api::media_endpoint)
-            .service(api::artist_cover_endpoint)
-            .service(api::album_cover_endpoint)
-            .service(api::tunnel_endpoint),
-    )
-    .await;
+    let app = init_service(App::new().configure(api::configure)).await;
     match try_call_service(&app, request.to_request()).await {
         Ok(response) => {
             let status = ServiceResponse::status(&response);

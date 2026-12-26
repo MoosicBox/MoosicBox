@@ -9,15 +9,12 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{
-        Arc, LazyLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
 };
 
 use moosicbox_tunnel::{
-    TunnelAbortRequest, TunnelClientCount, TunnelRequest, TunnelResponse, TunnelWsBinaryMessage,
-    TunnelWsRequest, TunnelWsResponse,
+    MAX_MESSAGE_SIZE, TunnelAbortRequest, TunnelClientCount, TunnelRequest, TunnelResponse,
+    TunnelWsBinaryMessage, TunnelWsRequest, TunnelWsResponse,
 };
 use moosicbox_tunnel_server::CANCELLATION_TOKEN;
 use serde_json::Value;
@@ -27,11 +24,12 @@ use switchy_async::sync::{
     mpsc::{SendError, Sender as UnboundedSender},
     oneshot,
 };
-use switchy_async::util::CancellationToken;
 use thiserror::Error;
 
-use crate::db::{DatabaseError, delete_connection, select_connection, upsert_connection};
-use crate::ws::{ConnId, ConnectionRole, Msg};
+use crate::{
+    limits::HeldBytes,
+    ws::{ConnId, ConnectionRole, Msg},
+};
 
 use self::service::{Commander, CommanderError};
 
@@ -63,18 +61,28 @@ pub enum Command {
     RequestStart {
         /// The unique identifier for this request.
         request_id: u64,
-        /// Channel to send response data chunks.
+        /// The client ID of the `MoosicBox` server the request is for.
+        client_id: String,
+        /// Channel to send response data chunks. It is dropped once nothing
+        /// more can come.
         sender: UnboundedSender<TunnelResponse>,
-        /// Channel to send response headers.
+        /// Counts the bytes in that channel until the client takes them.
+        held: Arc<HeldBytes>,
+        /// Channel to send response headers. It is dropped without any if the
+        /// server's connection is lost first.
         headers_sender: oneshot::Sender<RequestHeaders>,
-        /// Token used to abort the request if needed.
-        abort_request_token: CancellationToken,
+        /// Channel to tell which connection to send the request to. It is
+        /// dropped if the server isn't connected.
+        started: oneshot::Sender<SenderConnection>,
     },
 
-    /// Mark an HTTP request as completed and clean up resources.
+    /// Forget an HTTP request, and tell the server to stop answering it if it
+    /// isn't done.
     RequestEnd {
         /// The unique identifier for the request that ended.
         request_id: u64,
+        /// Whether the whole response came through.
+        completed: bool,
     },
 
     /// Receive a response from a tunneled HTTP request.
@@ -85,16 +93,14 @@ pub enum Command {
         conn_id: ConnId,
     },
 
-    /// Send a WebSocket request to a client.
+    /// Pass a client's WebSocket message on to its `MoosicBox` server.
     WsRequest {
-        /// The unique identifier for this WebSocket request.
-        request_id: u64,
-        /// The connection ID that initiated this request.
+        /// The client connection the message came from.
         conn_id: ConnId,
-        /// The unique identifier for the target client.
+        /// The client ID of the server the message is for.
         client_id: String,
-        /// The request body as a JSON string.
-        body: String,
+        /// The message.
+        body: Value,
         /// Optional profile identifier for request routing.
         profile: Option<String>,
     },
@@ -119,6 +125,9 @@ pub enum Command {
 
     /// Send a WebSocket response back to the originating connection.
     WsResponse {
+        /// The client ID of the sender the response came from. Only one of
+        /// that sender's clients can receive it.
+        client_id: String,
         /// The WebSocket response to send.
         response: TunnelWsResponse,
     },
@@ -139,8 +148,12 @@ impl std::fmt::Display for Command {
 }
 
 /// Async service wrapper types for [`WsServer`] commands and handle operations.
+///
+/// Commands are handled one at a time, in the order they came, so a client's
+/// messages keep their order. None of them may wait for anything slow, since
+/// that would hold up all connections.
 pub mod service {
-    moosicbox_async_service::async_service!(super::Command, super::WsServer);
+    moosicbox_async_service::async_service_sequential!(super::Command, super::WsServer);
 }
 
 #[moosicbox_async_service::async_trait]
@@ -152,218 +165,12 @@ impl service::Processor for service::Service {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn process_command(
         ctx: Arc<RwLock<WsServer>>,
         command: Command,
     ) -> Result<(), Self::Error> {
-        log::debug!("process_command command={command}");
-        match command {
-            Command::Connect {
-                client_id,
-                conn_tx,
-                res_tx,
-                role,
-            } => {
-                let mut binding = ctx.write().await;
-                let response = binding.connect(client_id, role, conn_tx).await;
-                drop(binding);
-                match response {
-                    Ok(id) => {
-                        log::info!("Successfully connected id={id}");
-                        if let Err(error) = res_tx.send(id) {
-                            log::error!("Failed to connect {error:?}");
-                        }
-                    }
-                    Err(err) => log::error!("Failed to connect {err:?}"),
-                }
-            }
-
-            Command::Disconnect { conn } => {
-                let mut binding = ctx.write().await;
-                let response = binding.disconnect(conn).await;
-                drop(binding);
-                if let Err(err) = response {
-                    log::error!("Failed to disconnect {err:?}");
-                }
-            }
-
-            Command::RequestStart {
-                request_id,
-                sender,
-                headers_sender,
-                abort_request_token,
-            } => {
-                let mut ctx = ctx.write().await;
-                ctx.senders.insert(request_id, sender);
-                ctx.headers_senders.insert(request_id, headers_sender);
-                ctx.abort_request_tokens
-                    .insert(request_id, abort_request_token);
-                drop(ctx);
-            }
-
-            Command::RequestEnd { request_id } => {
-                let mut ctx = ctx.write().await;
-                ctx.senders.remove(&request_id);
-                ctx.headers_senders.remove(&request_id);
-                ctx.abort_request_tokens.remove(&request_id);
-                drop(ctx);
-            }
-
-            Command::Response { response, conn_id } => {
-                let request_id = response.request_id;
-                log::debug!("process_command: Handling response for request_id={request_id}");
-
-                if let (Some(status), Some(headers)) = (response.status, &response.headers) {
-                    log::debug!(
-                        "process_command: Response request_id={request_id} status={status} headers={headers:?}"
-                    );
-                    let headers_senders = {
-                        let mut ctx = ctx.write().await;
-                        let headers_senders = ctx.headers_senders.remove(&request_id);
-                        drop(ctx);
-                        headers_senders
-                    };
-                    if let Some(sender) = headers_senders {
-                        if sender
-                            .send(RequestHeaders {
-                                status,
-                                headers: headers.clone(),
-                            })
-                            .is_err()
-                        {
-                            log::warn!(
-                                "process_command: Header sender dropped for request_id={request_id}"
-                            );
-                            {
-                                let mut ctx = ctx.write().await;
-                                ctx.headers_senders.remove(&request_id);
-                                drop(ctx);
-                            }
-                            let response = ctx.read().await.abort_request(conn_id, request_id);
-                            if let Err(err) = response {
-                                log::error!(
-                                    "process_command: Failed to abort request_id={request_id}: {err:?}"
-                                );
-                            }
-                        }
-                    } else {
-                        log::error!(
-                            "process_command: unexpected binary message request_id={request_id} (size {})",
-                            response.bytes.len()
-                        );
-                    }
-                }
-
-                let sender = ctx.read().await.senders.get(&request_id).cloned();
-
-                if let Some(sender) = sender {
-                    let packet_id = response.packet_id;
-                    let last = response.last;
-                    let status = response.status;
-                    log::trace!(
-                        "process_command: Sending response for request_id={request_id} packet_id={packet_id} last={last} status={status:?}"
-                    );
-                    if sender.send(response).is_err() {
-                        log::debug!("process_command: Sender dropped for request_id={request_id}");
-                        let mut binding = ctx.write().await;
-                        binding.senders.remove(&request_id);
-                        drop(binding);
-                        let response = ctx.read().await.abort_request(conn_id, request_id);
-                        if let Err(err) = response {
-                            log::error!(
-                                "process_command: Failed to abort request_id={request_id} {err:?}"
-                            );
-                        }
-                    } else {
-                        log::trace!(
-                            "process_command: Sent response for request_id={request_id} packet_id={packet_id} last={last} status={status:?}"
-                        );
-                    }
-                } else {
-                    log::error!(
-                        "process_command: unexpected binary message request_id={request_id} (size {})",
-                        response.bytes.len()
-                    );
-                }
-            }
-
-            Command::WsRequest {
-                conn_id,
-                client_id,
-                request_id,
-                body,
-                profile,
-            } => match get_connection_id(&client_id).await {
-                Ok(client_conn_id) => {
-                    let value: Value = serde_json::from_str(&body).unwrap();
-                    let body = TunnelRequest::Ws(TunnelWsRequest {
-                        conn_id,
-                        request_id,
-                        body: value,
-                        connection_id: None,
-                        profile,
-                    });
-                    let binding = ctx.read().await;
-                    let response = binding
-                        .send_message_to(client_conn_id, serde_json::to_string(&body).unwrap());
-                    drop(binding);
-
-                    if let Err(error) = response {
-                        log::error!("Failed to send WsRequest to {client_conn_id}: {error:?}");
-                    }
-                    let mut binding = ctx.write().await;
-                    binding.ws_requests.insert(request_id, conn_id);
-                    drop(binding);
-                }
-                Err(err) => {
-                    log::error!("Failed to get connection id: {err:?}");
-                }
-            },
-
-            Command::WsMessage { client_id, message } => {
-                ctx.read().await.route_ws_message(
-                    &client_id,
-                    &message.body.to_string().into(),
-                    message.to_connection_ids.as_deref(),
-                    message.exclude_connection_ids.as_deref(),
-                );
-            }
-
-            Command::WsBinaryMessage { client_id, message } => {
-                ctx.read().await.route_ws_message(
-                    &client_id,
-                    &message.bytes.into(),
-                    message.to_connection_ids.as_deref(),
-                    message.exclude_connection_ids.as_deref(),
-                );
-            }
-
-            Command::WsResponse { response } => {
-                let binding = ctx.read().await;
-                let ws_id = binding.ws_requests.get(&response.request_id).copied();
-                drop(binding);
-                if let Some(ws_id) = ws_id {
-                    let binding = ctx.read().await;
-                    let response = binding.send_message_to(ws_id, response.body.to_string());
-                    drop(binding);
-                    if let Err(error) = response {
-                        log::error!("Failed to send WsResponse to {ws_id}: {error:?}");
-                    }
-                } else {
-                    log::error!("unexpected ws response {}", response.request_id);
-                }
-            }
-
-            Command::Message { conn, msg } => {
-                let binding = ctx.read().await;
-                let response = binding.send_message_to(conn, msg.clone());
-                drop(binding);
-                if let Err(error) = response {
-                    log::error!("Failed to send message to {conn}: {msg:?}: {error:?}");
-                }
-            }
-        }
+        log::trace!("process_command command={command}");
+        ctx.write().await.process(command);
         Ok(())
     }
 }
@@ -395,20 +202,34 @@ pub struct WsServer {
     /// Map of client connection IDs to the client ID (the `MoosicBox` server)
     /// they are connected to.
     client_ids: BTreeMap<ConnId, String>,
+    /// Map of client IDs to the connections of that `MoosicBox` server, the
+    /// newest last. That one gets the requests, and the one before it takes
+    /// over when it closes.
+    sender_conns: BTreeMap<String, Vec<SenderConnection>>,
     /// Sender connections that asked to be told their client count.
     client_count_senders: BTreeSet<ConnId>,
-    /// Map of request IDs to their response data senders.
-    senders: BTreeMap<u64, UnboundedSender<TunnelResponse>>,
-    /// Map of request IDs to their response headers senders.
-    headers_senders: BTreeMap<u64, oneshot::Sender<RequestHeaders>>,
-    /// Map of request IDs to their abort tokens for cancellation.
-    abort_request_tokens: BTreeMap<u64, CancellationToken>,
+    /// Map of request IDs to the HTTP requests in flight.
+    requests: BTreeMap<u64, PendingRequest>,
+}
 
-    /// Tracks total number of historical connections established.
-    visitor_count: Arc<AtomicUsize>,
+/// The connection of a `MoosicBox` server that answers requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SenderConnection {
+    /// The connection ID.
+    pub conn_id: ConnId,
+    /// The version of the tunnel protocol the server speaks.
+    pub protocol: u32,
+}
 
-    /// Map of WebSocket request IDs to the connection IDs that initiated them.
-    ws_requests: BTreeMap<u64, ConnId>,
+/// An HTTP request whose response isn't complete.
+#[derive(Debug)]
+struct PendingRequest {
+    /// The connection the request was sent to, and that has to answer it.
+    conn_id: ConnId,
+    sender: UnboundedSender<TunnelResponse>,
+    held: Arc<HeldBytes>,
+    /// Taken once the headers came.
+    headers_sender: Option<oneshot::Sender<RequestHeaders>>,
 }
 
 /// Errors that can occur when sending WebSocket messages.
@@ -428,29 +249,210 @@ impl WsServer {
     /// Initializes an empty server with no active connections. The server is ready
     /// to accept WebSocket connections and route HTTP requests through tunnel connections.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             sessions: BTreeMap::new(),
             clients: BTreeMap::new(),
             client_ids: BTreeMap::new(),
+            sender_conns: BTreeMap::new(),
             client_count_senders: BTreeSet::new(),
-            senders: BTreeMap::new(),
-            headers_senders: BTreeMap::new(),
-            abort_request_tokens: BTreeMap::new(),
-            visitor_count: Arc::new(AtomicUsize::new(0)),
-            ws_requests: BTreeMap::new(),
+            requests: BTreeMap::new(),
         }
     }
 
-    fn abort_request(&self, id: ConnId, request_id: u64) -> Result<(), WebsocketMessageError> {
-        log::debug!("Aborting request {request_id} (conn_id={id})");
-        if let Some(abort_token) = self.abort_request_tokens.get(&request_id) {
-            abort_token.cancel();
-        } else {
-            log::debug!("No abort token for request {request_id}");
+    fn process(&mut self, command: Command) {
+        match command {
+            Command::Connect {
+                client_id,
+                conn_tx,
+                res_tx,
+                role,
+            } => {
+                let id = self.connect(client_id, role, conn_tx);
+                if res_tx.send(id).is_err() {
+                    log::debug!("Connection id={id} was gone before it was registered");
+                    self.remove_connection(id);
+                }
+            }
+
+            Command::Disconnect { conn } => self.remove_connection(conn),
+
+            Command::RequestStart {
+                request_id,
+                client_id,
+                sender,
+                held,
+                headers_sender,
+                started,
+            } => {
+                let Some(connection) = self.newest_sender(&client_id) else {
+                    log::warn!(
+                        "No server connected for request_id={request_id} client_id={client_id}"
+                    );
+                    return;
+                };
+                self.requests.insert(
+                    request_id,
+                    PendingRequest {
+                        conn_id: connection.conn_id,
+                        sender,
+                        held,
+                        headers_sender: Some(headers_sender),
+                    },
+                );
+                // An error means that the request has just ended, and says so itself.
+                let _ = started.send(connection);
+            }
+
+            Command::RequestEnd {
+                request_id,
+                completed,
+            } => self.end_request(request_id, completed),
+
+            Command::Response { response, conn_id } => self.handle_response(conn_id, response),
+
+            Command::WsRequest {
+                conn_id,
+                client_id,
+                body,
+                profile,
+            } => self.forward_ws_request(conn_id, &client_id, body, profile),
+
+            Command::WsMessage { client_id, message } => self.route_ws_message(
+                &client_id,
+                &message.body.to_string().into(),
+                message.to_connection_ids.as_deref(),
+                message.exclude_connection_ids.as_deref(),
+            ),
+
+            Command::WsBinaryMessage { client_id, message } => self.route_ws_message(
+                &client_id,
+                &message.bytes.into(),
+                message.to_connection_ids.as_deref(),
+                message.exclude_connection_ids.as_deref(),
+            ),
+
+            Command::WsResponse {
+                client_id,
+                response,
+            } => {
+                let conn_id = response.request_id;
+                if self.client_ids.get(&conn_id) != Some(&client_id) {
+                    log::debug!("Dropping ws response for {conn_id}, which is gone");
+                    return;
+                }
+                if let Err(error) = self.send_message_to(conn_id, response.body.to_string()) {
+                    log::error!("Failed to send WsResponse to {conn_id}: {error}");
+                }
+            }
+
+            Command::Message { conn, msg } => {
+                let size = msg.size();
+                if let Err(error) = self.send_message_to(conn, msg) {
+                    log::error!("Failed to send message to {conn} size={size}: {error}");
+                }
+            }
         }
-        let body = TunnelRequest::Abort(TunnelAbortRequest { request_id });
-        self.send_message_to(id, serde_json::to_string(&body).unwrap())
+    }
+
+    fn forward_ws_request(
+        &self,
+        conn_id: ConnId,
+        client_id: &str,
+        body: Value,
+        profile: Option<String>,
+    ) {
+        let Some(sender) = self.newest_sender(client_id) else {
+            log::warn!("No server connected for ws request client_id={client_id}");
+            return;
+        };
+        // The server repeats the request ID in its answer, so the client's
+        // connection ID is all it takes to find the way back.
+        let request = TunnelRequest::Ws(TunnelWsRequest {
+            conn_id,
+            request_id: conn_id,
+            body,
+            connection_id: None,
+            profile,
+        });
+        let message = serde_json::to_string(&request).expect("TunnelRequest serializes");
+        if message.len() > MAX_MESSAGE_SIZE {
+            log::error!(
+                "Dropping ws request from {conn_id}: {} bytes are more than {MAX_MESSAGE_SIZE}",
+                message.len()
+            );
+            return;
+        }
+        if let Err(error) = self.send_message_to(sender.conn_id, message) {
+            log::error!("Failed to send WsRequest to {}: {error}", sender.conn_id);
+        }
+    }
+
+    fn handle_response(&mut self, conn_id: ConnId, mut response: TunnelResponse) {
+        let request_id = response.request_id;
+
+        // Packets still come for a while after a request was aborted.
+        let Some(request) = self.requests.get_mut(&request_id) else {
+            log::debug!("Dropping response packet for request_id={request_id}, which has ended");
+            // The start of a response nobody asked for on this connection: the
+            // sender read the request before it had to connect again
+            if response.packet_id == 1 {
+                self.abort_response(conn_id, request_id);
+            }
+            return;
+        };
+        if request.conn_id != conn_id {
+            log::warn!("Connection {conn_id} answered request_id={request_id} of another one");
+            return;
+        }
+
+        if let Some(status) = response.status
+            && let Some(headers) = response.headers.take()
+            && let Some(headers_sender) = request.headers_sender.take()
+        {
+            log::debug!("Response request_id={request_id} status={status} headers={headers:?}");
+            // An error means that the request has just ended, and says so itself.
+            let _ = headers_sender.send(RequestHeaders { status, headers });
+        }
+        let last = response.last;
+        let too_much = request.held.add(response.bytes.len());
+        let _ = request.sender.send(response);
+
+        if let Some(held) = too_much
+            && !last
+        {
+            log::error!(
+                "Ending request_id={request_id}: its client is too slow, and {held} bytes wait for \
+                 it (MAX_HELD_BYTES)"
+            );
+            // The client still gets what is held, and then sees that the
+            // response is cut off
+            self.end_request(request_id, false);
+        }
+    }
+
+    /// The connection of the server `client_id` that gets its requests.
+    fn newest_sender(&self, client_id: &str) -> Option<SenderConnection> {
+        self.sender_conns.get(client_id)?.last().copied()
+    }
+
+    fn end_request(&mut self, request_id: u64, completed: bool) {
+        let Some(request) = self.requests.remove(&request_id) else {
+            return;
+        };
+        log::debug!("Request {request_id} ended completed={completed}");
+        if !completed {
+            self.abort_response(request.conn_id, request_id);
+        }
+    }
+
+    /// Tells the sender `conn_id` to stop answering a request.
+    fn abort_response(&self, conn_id: ConnId, request_id: u64) {
+        let abort = TunnelRequest::Abort(TunnelAbortRequest { request_id });
+        let message = serde_json::to_string(&abort).expect("TunnelRequest serializes");
+        if let Err(error) = self.send_message_to(conn_id, message) {
+            log::debug!("Failed to abort request_id={request_id}: {error}");
+        }
     }
 
     /// Send message directly to the user.
@@ -515,26 +517,34 @@ impl WsServer {
     }
 
     /// Register new session and assign unique ID to this session
-    async fn connect(
+    fn connect(
         &mut self,
         client_id: String,
         role: ConnectionRole,
         tx: UnboundedSender<Msg>,
-    ) -> Result<ConnId, DatabaseError> {
-        // register session with random connection ID
-        let id = switchy_random::rng().next_u64();
-
-        log::debug!("connect: Someone joined {id} role={role:?}");
+    ) -> ConnId {
+        // Register session with random connection ID. It is never 0, which
+        // stands for "all clients" where a request ID is expected.
+        let id = switchy_random::rng().next_u64().max(1);
 
         self.sessions.insert(id, tx.clone());
 
-        if let ConnectionRole::Sender { client_counts } = role {
-            log::info!("connect: Adding sender connection client_id={client_id} conn_id={id}");
-            upsert_connection(&client_id, &id.to_string()).await?;
-            CACHE_CONNECTIONS_MAP
-                .write()
-                .unwrap()
-                .insert(client_id.clone(), id);
+        if let ConnectionRole::Sender {
+            client_counts,
+            protocol,
+        } = role
+        {
+            log::info!(
+                "connect: Adding sender connection client_id={client_id} conn_id={id} protocol={protocol}"
+            );
+            let connection = SenderConnection {
+                conn_id: id,
+                protocol,
+            };
+            self.sender_conns
+                .entry(client_id.clone())
+                .or_default()
+                .push(connection);
             if client_counts {
                 self.client_count_senders.insert(id);
                 // Let the sender know straight away whether anyone is listening.
@@ -545,43 +555,8 @@ impl WsServer {
             self.add_client(id, client_id, tx);
         }
 
-        let count = self.visitor_count.fetch_add(1, Ordering::SeqCst) + 1;
-        log::debug!("connect: Visitor count: {count}");
-
-        // send id back
-        Ok(id)
-    }
-
-    /// Unregister connection from room map and invoke ws api disconnect.
-    async fn disconnect(&mut self, conn_id: ConnId) -> Result<(), DatabaseError> {
-        log::debug!("disconnect: Someone disconnected {conn_id}");
-        let count = self.visitor_count.fetch_sub(1, Ordering::SeqCst) - 1;
-        log::debug!("disconnect: Visitor count: {count}");
-
-        // Forget the connection before touching the database so a database
-        // error can't leave a dead connection counted as connected.
-        self.remove_connection(conn_id);
-
-        CACHE_CONNECTIONS_MAP
-            .write()
-            .unwrap()
-            .retain(|client_id, id| {
-                if *id == conn_id {
-                    log::info!(
-                        "disconnect: Removed sender connection client_id={client_id} conn_id={id}"
-                    );
-                    false
-                } else {
-                    log::trace!(
-                        "disconnect: Retained sender connection client_id={client_id} conn_id={id}"
-                    );
-                    true
-                }
-            });
-
-        delete_connection(&conn_id.to_string()).await?;
-
-        Ok(())
+        log::debug!("connect: {} connections", self.sessions.len());
+        id
     }
 
     /// Track a client connection and tell its sender how many clients it has.
@@ -592,15 +567,41 @@ impl WsServer {
     }
 
     /// Forget a connection. If it was a client, tell its sender how many
-    /// clients it has left.
+    /// clients it has left. If it was a sender, the requests it didn't answer
+    /// yet fail.
     fn remove_connection(&mut self, conn_id: ConnId) {
         if self.sessions.remove(&conn_id).is_some() {
-            log::debug!("disconnect: Removed session conn_id={conn_id}");
+            log::debug!(
+                "disconnect: Removed session conn_id={conn_id}, {} left",
+                self.sessions.len()
+            );
         }
         if self.clients.remove(&conn_id).is_some() {
             log::info!("disconnect: Removed client connection conn_id={conn_id}");
         }
         self.client_count_senders.remove(&conn_id);
+        let mut taken_over = None;
+        self.sender_conns.retain(|client_id, senders| {
+            let Some(index) = senders.iter().position(|x| x.conn_id == conn_id) else {
+                return true;
+            };
+            senders.remove(index);
+            log::info!(
+                "disconnect: Removed sender connection client_id={client_id} conn_id={conn_id}, {} left",
+                senders.len()
+            );
+            if index > 0 && index == senders.len() {
+                taken_over = Some(client_id.clone());
+            }
+            !senders.is_empty()
+        });
+        if let Some(client_id) = taken_over {
+            // It wasn't told while another one was newer
+            self.notify_client_count(&client_id);
+        }
+        // Dropping their channels tells the requests that nothing more comes.
+        self.requests
+            .retain(|_, request| request.conn_id != conn_id);
         if let Some(client_id) = self.client_ids.remove(&conn_id) {
             self.notify_client_count(&client_id);
         }
@@ -617,13 +618,8 @@ impl WsServer {
     /// Tell the sender connected for `client_id`, if any, how many clients it
     /// has.
     fn notify_client_count(&self, client_id: &str) {
-        let sender_conn_id = CACHE_CONNECTIONS_MAP
-            .read()
-            .unwrap()
-            .get(client_id)
-            .copied();
-        if let Some(sender_conn_id) = sender_conn_id {
-            self.send_client_count(sender_conn_id, client_id);
+        if let Some(sender) = self.newest_sender(client_id) {
+            self.send_client_count(sender.conn_id, client_id);
         }
     }
 
@@ -646,31 +642,6 @@ impl WsServer {
     }
 }
 
-/// Errors that can occur when processing WebSocket requests.
-#[derive(Debug, Error)]
-pub enum WsRequestError {
-    /// Database operation failed.
-    #[error(transparent)]
-    Database(#[from] DatabaseError),
-}
-
-/// Errors that can occur when looking up a connection ID.
-#[derive(Error, Debug)]
-pub enum ConnectionIdError {
-    /// The connection ID string could not be parsed.
-    #[error("Invalid Connection ID '{0}'")]
-    Invalid(String),
-    /// No connection was found for the specified client ID.
-    #[error("Connection ID not found for client_id '{0}'")]
-    NotFound(String),
-    /// Database operation failed.
-    #[error(transparent)]
-    Database(#[from] DatabaseError),
-}
-
-static CACHE_CONNECTIONS_MAP: LazyLock<std::sync::RwLock<BTreeMap<String, ConnId>>> =
-    LazyLock::new(|| std::sync::RwLock::new(BTreeMap::new()));
-
 impl service::Handle {
     /// Register client message sender and obtain connection ID.
     ///
@@ -680,11 +651,7 @@ impl service::Handle {
     ///
     /// # Errors
     ///
-    /// * Returns [`CommanderError`] if the server command channel is closed or the server panicked.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if the connection response channel is dropped before receiving the connection ID.
+    /// * Returns [`CommanderError`] if the server has shut down.
     pub async fn connect(
         &self,
         client_id: &str,
@@ -692,187 +659,14 @@ impl service::Handle {
         conn_tx: UnboundedSender<Msg>,
     ) -> Result<ConnId, CommanderError> {
         let (res_tx, res_rx) = oneshot::channel();
-        // unwrap: ws server should not have been dropped
-        self.send_command_async(Command::Connect {
+        self.send_command(Command::Connect {
             conn_tx,
             res_tx,
             client_id: client_id.to_string(),
             role,
-        })
-        .await?;
+        })?;
 
-        Ok(res_rx.await.unwrap())
-    }
-
-    /// Send a WebSocket request to a client connection.
-    ///
-    /// Routes a WebSocket request from one connection to another client's connection.
-    /// The request is assigned a unique request ID for tracking the response.
-    ///
-    /// # Errors
-    ///
-    /// * Returns [`WsRequestError`] if the database operation fails.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if sending the command to the server fails.
-    pub async fn ws_request(
-        &self,
-        conn_id: ConnId,
-        client_id: &str,
-        profile: Option<String>,
-        msg: impl Into<String> + Send,
-    ) -> Result<(), WsRequestError> {
-        let request_id = switchy_random::rng().next_u64();
-
-        self.send_command_async(Command::WsRequest {
-            request_id,
-            conn_id,
-            client_id: client_id.to_string(),
-            body: msg.into(),
-            profile,
-        })
-        .await
-        .unwrap();
-        Ok(())
-    }
-
-    /// Broadcast or send a WebSocket message to client connections.
-    ///
-    /// Sends a WebSocket message from the sender for `client_id` to specific
-    /// connections (via `to_connection_ids`), to all except specific
-    /// connections (via `exclude_connection_ids`), or to all of its clients.
-    /// Clients of other client IDs never receive it.
-    ///
-    /// # Errors
-    ///
-    /// * Returns [`WsRequestError`] if the database operation fails.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if sending the command to the server fails.
-    pub async fn ws_message(
-        &self,
-        client_id: &str,
-        message: TunnelWsResponse,
-    ) -> Result<(), WsRequestError> {
-        self.send_command_async(Command::WsMessage {
-            client_id: client_id.to_string(),
-            message,
-        })
-        .await
-        .unwrap();
-
-        Ok(())
-    }
-
-    /// Broadcast or send a binary WebSocket message to client connections.
-    ///
-    /// Routed the same way as [`Self::ws_message`].
-    ///
-    /// # Errors
-    ///
-    /// * Returns [`CommanderError`] if the server command channel is closed.
-    pub async fn ws_binary_message(
-        &self,
-        client_id: &str,
-        message: TunnelWsBinaryMessage,
-    ) -> Result<(), CommanderError> {
-        self.send_command_async(Command::WsBinaryMessage {
-            client_id: client_id.to_string(),
-            message,
-        })
-        .await
-    }
-
-    /// Send a WebSocket response back to the originating connection.
-    ///
-    /// Routes a WebSocket response back to the connection that initiated the request,
-    /// identified by the request ID in the response.
-    ///
-    /// # Errors
-    ///
-    /// * Returns [`WsRequestError`] if the database operation fails.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if sending the command to the server fails.
-    pub async fn ws_response(&self, response: TunnelWsResponse) -> Result<(), WsRequestError> {
-        self.send_command_async(Command::WsResponse { response })
-            .await
-            .unwrap();
-
-        Ok(())
-    }
-
-    /// Unregister message sender and clean up connection resources.
-    ///
-    /// Removes the connection from the server and cleans up all associated state
-    /// including database records and in-memory caches.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if sending the disconnect command to the server fails.
-    pub async fn disconnect(&self, conn: ConnId) {
-        // unwrap: ws server should not have been dropped
-        self.send_command_async(Command::Disconnect { conn })
-            .await
-            .unwrap();
-    }
-
-    /// Send an HTTP tunnel response to the request handler.
-    ///
-    /// Routes a response chunk from the client back to the HTTP request handler
-    /// that is waiting for the response. This is used for streaming HTTP responses
-    /// through the WebSocket tunnel.
-    ///
-    /// # Panics
-    ///
-    /// * Panics if sending the response command to the server fails.
-    pub async fn response(&self, conn_id: ConnId, response: TunnelResponse) {
-        self.send_command_async(Command::Response { conn_id, response })
-            .await
-            .unwrap();
-    }
-}
-
-/// Look up the connection ID for a given client ID.
-///
-/// This function first checks an in-memory cache, and if not found, queries the
-/// database to find the connection ID associated with the client ID.
-///
-/// # Errors
-///
-/// * [`ConnectionIdError::NotFound`] - No connection exists for the given client ID.
-/// * [`ConnectionIdError::Invalid`] - The stored connection ID could not be parsed.
-/// * [`ConnectionIdError::Database`] - Database query failed.
-///
-/// # Panics
-///
-/// Panics if the connection cache lock is poisoned.
-pub async fn get_connection_id(client_id: &str) -> Result<ConnId, ConnectionIdError> {
-    let existing = {
-        let lock = CACHE_CONNECTIONS_MAP.read().unwrap();
-        lock.get(client_id).copied()
-    };
-    if let Some(conn_id) = existing {
-        Ok(conn_id)
-    } else {
-        let tunnel_ws_id = select_connection(client_id)
-            .await?
-            .ok_or_else(|| ConnectionIdError::NotFound(client_id.to_string()))?
-            .tunnel_ws_id;
-
-        let conn_id = tunnel_ws_id
-            .parse::<ConnId>()
-            .map_err(|_| ConnectionIdError::Invalid(tunnel_ws_id))?;
-
-        CACHE_CONNECTIONS_MAP
-            .write()
-            .unwrap()
-            .insert(client_id.to_string(), conn_id);
-
-        Ok(conn_id)
+        res_rx.await.map_err(|_| CommanderError::Send)
     }
 }
 
@@ -883,17 +677,218 @@ mod tests {
 
     use super::*;
 
-    /// Registers a sender connection for `client_id` without touching the
-    /// database, and returns its message receiver.
+    /// Registers a sender connection for `client_id`, and returns its message
+    /// receiver.
     fn add_sender(server: &mut WsServer, conn_id: ConnId, client_id: &str) -> mpsc::Receiver<Msg> {
         let (tx, rx) = mpsc::unbounded();
         server.sessions.insert(conn_id, tx);
         server.client_count_senders.insert(conn_id);
-        CACHE_CONNECTIONS_MAP
-            .write()
-            .unwrap()
-            .insert(client_id.to_string(), conn_id);
+        server
+            .sender_conns
+            .entry(client_id.to_string())
+            .or_default()
+            .push(SenderConnection {
+                conn_id,
+                protocol: 2,
+            });
         rx
+    }
+
+    /// Starts a request to `client_id`, and returns its response packets.
+    fn start_request(
+        server: &mut WsServer,
+        request_id: u64,
+        client_id: &str,
+    ) -> mpsc::Receiver<TunnelResponse> {
+        let (headers_sender, _headers) = oneshot::channel();
+        let (sender, packets) = mpsc::unbounded();
+        let (started, _started) = oneshot::channel();
+        server.process(Command::RequestStart {
+            request_id,
+            client_id: client_id.to_string(),
+            sender,
+            held: Arc::new(HeldBytes::new(6)),
+            headers_sender,
+            started,
+        });
+        packets
+    }
+
+    fn packet(request_id: u64) -> TunnelResponse {
+        TunnelResponse {
+            request_id,
+            packet_id: 1,
+            last: false,
+            aborted: false,
+            bytes: bytes::Bytes::from_static(b"body"),
+            status: Some(200),
+            headers: Some(BTreeMap::new()),
+        }
+    }
+
+    #[test]
+    fn a_lost_server_fails_only_its_own_requests() {
+        let mut server = WsServer::new();
+        let _mine_rx = add_sender(&mut server, 1, "mine");
+        let _other_rx = add_sender(&mut server, 2, "other");
+        let _lost = start_request(&mut server, 10, "mine");
+        let _kept = start_request(&mut server, 11, "other");
+
+        server.remove_connection(1);
+
+        assert_eq!(server.requests.keys().collect::<Vec<_>>(), [&11]);
+    }
+
+    #[test]
+    fn only_the_server_that_was_asked_can_answer() {
+        let mut server = WsServer::new();
+        let _mine_rx = add_sender(&mut server, 1, "mine");
+        let _other_rx = add_sender(&mut server, 2, "other");
+        let mut packets = start_request(&mut server, 10, "mine");
+
+        server.handle_response(2, packet(10));
+        assert!(packets.try_recv().is_err());
+        server.handle_response(1, packet(10));
+        assert!(packets.try_recv().is_ok());
+    }
+
+    #[test]
+    fn an_unfinished_request_is_aborted_and_forgotten() {
+        let mut server = WsServer::new();
+        let mut rx = add_sender(&mut server, 1, "mine");
+        let _done = start_request(&mut server, 10, "mine");
+        let _unfinished = start_request(&mut server, 11, "mine");
+
+        server.end_request(10, true);
+        server.end_request(11, false);
+
+        assert!(server.requests.is_empty());
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Msg::Text(r#"{"type":"ABORT","request_id":11}"#.to_string())
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_response_nobody_waits_for_is_aborted_once() {
+        let mut server = WsServer::new();
+        let mut rx = add_sender(&mut server, 1, "mine");
+
+        server.handle_response(1, packet(10));
+        server.handle_response(
+            1,
+            TunnelResponse {
+                packet_id: 2,
+                ..packet(10)
+            },
+        );
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Msg::Text(r#"{"type":"ABORT","request_id":10}"#.to_string())
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn nothing_is_kept_of_a_hundred_thousand_requests() {
+        let mut server = WsServer::new();
+        let mut rx = add_sender(&mut server, 1, "mine");
+
+        for request_id in 1..=100_000 {
+            let mut packets = start_request(&mut server, request_id, "mine");
+            server.handle_response(1, packet(request_id));
+            assert!(packets.try_recv().is_ok());
+            server.process(Command::RequestEnd {
+                request_id,
+                completed: request_id % 3 != 0,
+            });
+            while rx.try_recv().is_ok() {}
+        }
+
+        assert_eq!(server.requests.len(), 0);
+        assert_eq!(server.sessions.len(), 1);
+    }
+
+    #[test]
+    fn a_reconnected_server_outlives_its_old_connection() {
+        let mut server = WsServer::new();
+        let _old = add_sender(&mut server, 1, "mine");
+        let _new = add_sender(&mut server, 2, "mine");
+
+        server.remove_connection(1);
+
+        assert_eq!(server.newest_sender("mine").unwrap().conn_id, 2);
+    }
+
+    #[test]
+    fn an_older_connection_takes_over_when_the_newer_one_closes() {
+        let mut server = WsServer::new();
+        let mut oldest = add_sender(&mut server, 1, "mine");
+        let _middle = add_sender(&mut server, 2, "mine");
+        let _newest = add_sender(&mut server, 3, "mine");
+        let _client = add_client(&mut server, 10, "mine");
+
+        server.remove_connection(2);
+        assert_eq!(server.newest_sender("mine").unwrap().conn_id, 3);
+        assert_eq!(received_counts(&mut oldest), Vec::<u64>::new());
+
+        server.remove_connection(3);
+        assert_eq!(server.newest_sender("mine").unwrap().conn_id, 1);
+        assert_eq!(received_counts(&mut oldest), vec![1]);
+
+        server.remove_connection(1);
+        assert_eq!(server.newest_sender("mine"), None);
+        assert!(server.sender_conns.is_empty());
+    }
+
+    #[test]
+    fn a_response_that_piles_up_is_ended() {
+        let mut server = WsServer::new();
+        let mut rx = add_sender(&mut server, 1, "mine");
+        let mut packets = start_request(&mut server, 10, "mine");
+
+        // Each has 4 bytes, and 6 may wait
+        server.handle_response(1, packet(10));
+        server.requests[&10].held.remove(4);
+        server.handle_response(1, packet(10));
+        assert!(rx.try_recv().is_err());
+        server.handle_response(1, packet(10));
+
+        assert!(server.requests.is_empty());
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Msg::Text(r#"{"type":"ABORT","request_id":10}"#.to_string())
+        );
+        // What came is still there
+        for _ in 0..3 {
+            assert!(packets.try_recv().is_ok());
+        }
+        assert!(packets.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_ws_response_only_reaches_the_senders_own_client() {
+        let mut server = WsServer::new();
+        let mut client = add_client(&mut server, 10, "mine");
+        let respond = |client_id: &str| Command::WsResponse {
+            client_id: client_id.to_string(),
+            response: TunnelWsResponse {
+                request_id: 10,
+                body: serde_json::json!({"ok": true}),
+                exclude_connection_ids: None,
+                to_connection_ids: None,
+            },
+        };
+
+        server.process(respond("other"));
+        assert!(client.try_recv().is_err());
+        server.process(respond("mine"));
+        assert_eq!(
+            client.try_recv().unwrap(),
+            Msg::Text(r#"{"ok":true}"#.to_string())
+        );
     }
 
     fn add_client(server: &mut WsServer, conn_id: ConnId, client_id: &str) -> mpsc::Receiver<Msg> {

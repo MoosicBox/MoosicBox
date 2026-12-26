@@ -9,38 +9,38 @@
 
 use std::{
     collections::BTreeMap,
-    io::Cursor,
+    panic::AssertUnwindSafe,
     sync::{
         Arc, LazyLock, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use async_trait::async_trait;
 #[cfg(feature = "base64")]
 use base64::{Engine as _, engine::general_purpose};
 use bytes::Bytes;
-use futures_util::{
-    Future, Stream, StreamExt,
-    future::{self, ready},
-    pin_mut,
-};
+use futures_util::{FutureExt as _, Sink, Stream, StreamExt, future::ready};
 use moosicbox_auth::AuthError;
-use moosicbox_channel_utils::{MoosicBoxSender as _, futures_channel::PrioritizedSender};
+use moosicbox_channel_utils::{
+    MoosicBoxSender as _,
+    futures_channel::{PrioritizedReceiver, PrioritizedSender},
+};
 use moosicbox_env_utils::default_env_usize;
 use moosicbox_files::{
     api::AlbumCoverQuery,
     files::{
         album::{AlbumCoverError, get_album_cover},
-        track::{get_media_info, parse_media_ref},
+        track::{TrackInfoError, get_media_info, parse_media_ref},
     },
     track_http::{MediaRequest, serve_media_request},
 };
 use moosicbox_music_api::SourceToMusicApi as _;
 use moosicbox_music_models::{ApiSource, id::Id};
 use moosicbox_tunnel::{
-    TunnelClientCount, TunnelEncoding, TunnelWsBinaryMessage, TunnelWsResponse,
+    PACKET_ABORTED, PACKET_LAST, PROTOCOL_HEADER, PROTOCOL_VERSION, TunnelClientCount,
+    TunnelEncoding, TunnelHttpRequest, TunnelWsBinaryMessage, TunnelWsResponse,
 };
 use moosicbox_ws::{PlayerAction, WebsocketContext, WebsocketSendError, WebsocketSender};
 use regex::Regex;
@@ -52,19 +52,16 @@ use thiserror::Error;
 use tokio::{
     select,
     sync::{
-        mpsc::{Receiver, Sender, channel, error::SendError},
+        mpsc::{Receiver, Sender, channel},
         watch,
     },
-    time::sleep,
+    time::{Instant, sleep, timeout, timeout_at},
 };
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{
-        Error, Message, Utf8Bytes,
-        client::IntoClientRequest as _,
-        handshake::client::Request,
-        http::{HeaderValue, header::AUTHORIZATION},
-    },
+use tokio_tungstenite::tungstenite::{
+    Error, Message, Utf8Bytes,
+    client::IntoClientRequest as _,
+    handshake::client::Request,
+    http::{HeaderValue, header::AUTHORIZATION},
 };
 
 use super::{
@@ -72,6 +69,8 @@ use super::{
     TunnelRequestError,
 };
 use crate::{
+    connection::{Connection, LastSeen, connect},
+    in_flight::{InFlight, InFlightRequests, Queued},
     priority::{PriorityPolicy, TrafficClass},
     websocket_sender::TunnelWebsocketSender,
 };
@@ -104,6 +103,72 @@ pub struct TunnelTarget {
     pub access_token: String,
 }
 
+/// How long the tunnel waits before it gives up, and how often it looks.
+///
+/// The defaults suit a real connection; tests use shorter ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TunnelTiming {
+    /// How often the connection is pinged.
+    pub heartbeat_interval: Duration,
+    /// How long the connection may show no sign of life before it's closed
+    /// and opened again.
+    pub connection_timeout: Duration,
+    /// How long getting a signature token, and then connecting, may take.
+    pub connect_timeout: Duration,
+    /// How long to wait before connecting again after a try that failed.
+    pub retry_delay: Duration,
+    /// How old a signature token may get before the next connection uses a
+    /// new one. The tunnel server gives them 14 days.
+    pub token_max_age: Duration,
+    /// How long this machine's server may take to start its response.
+    pub response_timeout: Duration,
+    /// How long one WebSocket command may take before it's given up, since
+    /// the later ones of its client wait for it.
+    pub command_timeout: Duration,
+}
+
+impl Default for TunnelTiming {
+    fn default() -> Self {
+        Self {
+            heartbeat_interval: Duration::from_secs(5),
+            connection_timeout: Duration::from_secs(20),
+            connect_timeout: Duration::from_secs(30),
+            retry_delay: Duration::from_secs(5),
+            token_max_age: Duration::from_hours(7 * 24),
+            response_timeout: Duration::from_mins(2),
+            command_timeout: Duration::from_mins(2),
+        }
+    }
+}
+
+/// A signature token the tunnel server gave out.
+struct SignatureToken {
+    token: String,
+    /// The tunnel server it's for.
+    target: TunnelTarget,
+    fetched: SystemTime,
+}
+
+impl SignatureToken {
+    /// Whether it can still be used for `target`. One from the future is as
+    /// good as expired: the clock was changed, so its age isn't known.
+    fn is_usable(&self, target: &TunnelTarget, max_age: Duration) -> bool {
+        self.target == *target
+            && switchy_time::now()
+                .duration_since(self.fetched)
+                .is_ok_and(|age| age < max_age)
+    }
+}
+
+/// When to connect again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reconnect {
+    Now,
+    Later,
+    /// Nobody reads the messages any more.
+    Never,
+}
+
 /// The request that connects to the tunnel server as `target`.
 ///
 /// The access token shows that it's the server itself that connects, and not
@@ -129,6 +194,10 @@ fn connect_request(target: &TunnelTarget, signature_token: &str) -> Result<Reque
         .map_err(|e| Error::HttpFormat(e.into()))?;
     authorization.set_sensitive(true);
     request.headers_mut().insert(AUTHORIZATION, authorization);
+    // An older tunnel server ignores it, and doesn't answer with its own
+    request
+        .headers_mut()
+        .insert(PROTOCOL_HEADER, HeaderValue::from(PROTOCOL_VERSION));
 
     Ok(request)
 }
@@ -427,6 +496,8 @@ pub struct TunnelResponsePacket {
     pub only_id: Option<u64>,
     /// What kind of response this packet is part of.
     pub class: TrafficClass,
+    /// The HTTP request it answers, if that is still being answered.
+    pub(crate) request: Option<Box<Queued>>,
 }
 
 /// A websocket response with connection filtering options.
@@ -448,13 +519,15 @@ pub struct TunnelSender {
     id: u64,
     sender: Arc<RwLock<Option<PrioritizedSender<TunnelResponseMessage>>>>,
     cancellation_token: CancellationToken,
-    abort_request_tokens: Arc<RwLock<BTreeMap<u64, CancellationToken>>>,
+    /// The HTTP requests being answered.
+    in_flight: InFlightRequests,
     player_actions: Arc<RwLock<Vec<(u64, PlayerAction)>>>,
     config_db: ConfigDatabase,
     state: Arc<TunnelState>,
     priority_policy: PriorityPolicy,
-    /// The [`TrafficClass`] of each HTTP request being answered.
-    request_classes: Arc<RwLock<BTreeMap<u64, TrafficClass>>>,
+    pub(crate) timing: TunnelTiming,
+    /// Passes requests on to this machine's server.
+    http_client: Arc<switchy_http::Client>,
 }
 
 /// Turns a WebSocket message for the remote clients into the frame the tunnel
@@ -507,6 +580,196 @@ fn encode_ws_message(ws: TunnelResponseWs) -> Result<Message, serde_json::Error>
     }
 }
 
+/// Sends what is queued, until the connection is lost.
+async fn write_messages(
+    messages: PrioritizedReceiver<TunnelResponseMessage>,
+    write: impl Sink<Message, Error = Error>,
+    max_message_size: usize,
+) {
+    let result = messages
+        .filter_map(|message| ready(outgoing(message, max_message_size)))
+        .map(Ok)
+        .forward(write)
+        .await;
+    if let Err(err) = result {
+        log::error!("Failed to send to the tunnel server: {err:?}");
+    }
+}
+
+/// The frame to send for `message`, unless nobody wants it any more or it
+/// can't be sent.
+fn outgoing(message: TunnelResponseMessage, max_message_size: usize) -> Option<Message> {
+    // The tunnel server would close the connection over it
+    let fits = |size: usize| {
+        if size > max_message_size {
+            log::error!(
+                "Dropping a message of {size} bytes: the tunnel server takes up to {max_message_size}"
+            );
+        }
+        size <= max_message_size
+    };
+    // Before the work of encoding it, which only makes it longer
+    if !fits(message.len()) {
+        return None;
+    }
+
+    let message = match message {
+        TunnelResponseMessage::Packet(packet) => {
+            let aborted = packet
+                .request
+                .is_some_and(|queued| queued.request.abort.is_cancelled());
+            log::debug!(
+                "{} packet request_id={} packet_id={} size={}",
+                if aborted {
+                    "Skipping aborted"
+                } else {
+                    "Sending"
+                },
+                packet.request_id,
+                packet.packet_id,
+                packet.message.len()
+            );
+            if aborted {
+                return None;
+            }
+            packet.message
+        }
+        TunnelResponseMessage::Ws(ws) => encode_ws_message(ws)
+            .inspect_err(|err| log::error!("Dropping a ws message that isn't JSON: {err:?}"))
+            .ok()?,
+        TunnelResponseMessage::Ping => Message::Ping(Bytes::new()),
+    };
+
+    fits(message.len()).then_some(message)
+}
+
+/// The headers that only hold for the connection to this machine's server.
+const HOP_BY_HOP_HEADERS: [&str; 8] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// The query string for `request`: as the client sent it, or put together
+/// again when an older tunnel server only sent what it read from it.
+fn query_string(request: &TunnelHttpRequest) -> Result<String, TunnelRequestError> {
+    if let Some(query) = &request.query_string {
+        return Ok(query.clone());
+    }
+    let pairs = match &request.query {
+        Value::Null => vec![],
+        Value::Object(query) => query
+            .iter()
+            .map(|(key, value)| {
+                let value = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), ToString::to_string);
+                (key, value)
+            })
+            .collect(),
+        _ => {
+            return Err(TunnelRequestError::InvalidQuery(
+                "Expected an object".to_string(),
+            ));
+        }
+    };
+    serde_urlencoded::to_string(pairs).map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))
+}
+
+/// The status and the message that tell the client of `err`.
+fn error_answer(err: &TunnelRequestError) -> (u16, String) {
+    let status = err.status();
+    let message = if status < 500 {
+        err.to_string()
+    } else {
+        // Its details are only for the log
+        "The server failed to answer the request".to_string()
+    };
+    (status, message)
+}
+
+/// The headers of a request, by their names in lower case.
+fn header_map(headers: Option<&Value>) -> BTreeMap<String, String> {
+    headers
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| Some((name.to_ascii_lowercase(), value.as_str()?.to_string())))
+        .collect()
+}
+
+/// Cuts a response into binary packets.
+struct BinaryPackets<'a> {
+    tunnel: &'a TunnelSender,
+    request_id: u64,
+    packet_id: u32,
+    /// The packet being filled.
+    packet: Vec<u8>,
+}
+
+impl<'a> BinaryPackets<'a> {
+    fn new(
+        tunnel: &'a TunnelSender,
+        request_id: u64,
+        status: u16,
+        headers: &BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            tunnel,
+            request_id,
+            packet_id: 1,
+            packet: TunnelSender::packet_header(request_id, 1, 0, status, headers),
+        }
+    }
+
+    /// Whether the packet has nothing to say yet.
+    fn is_empty(&self) -> bool {
+        self.packet_id > 1 && self.packet.len() == *BINARY_REQUEST_BUFFER_OFFSET
+    }
+
+    /// Adds `data` to the response, and sends the packets it fills.
+    async fn push(&mut self, mut data: &[u8]) -> Result<(), TunnelRequestError> {
+        let limit = WS_MAX_PACKET_SIZE.max(1024);
+        loop {
+            let room = limit.saturating_sub(self.packet.len()).min(data.len());
+            let (fits, rest) = data.split_at(room);
+            self.packet.extend_from_slice(fits);
+            if rest.is_empty() {
+                return Ok(());
+            }
+            data = rest;
+            self.flush().await?;
+        }
+    }
+
+    /// Sends the packet as it is, and starts the next one.
+    async fn flush(&mut self) -> Result<(), TunnelRequestError> {
+        let next_id = self.packet_id.checked_add(1).ok_or_else(|| {
+            TunnelRequestError::Other("The response has too many packets".to_string())
+        })?;
+        let next = TunnelSender::packet_header(self.request_id, next_id, 0, 0, &BTreeMap::new());
+        let packet = std::mem::replace(&mut self.packet, next);
+        self.tunnel
+            .send_in_turn(self.request_id, self.packet_id, packet.into())
+            .await?;
+        self.packet_id = next_id;
+        Ok(())
+    }
+
+    /// Sends the last packet.
+    async fn finish(mut self) -> Result<(), TunnelRequestError> {
+        self.packet[*BINARY_REQUEST_BUFFER_OFFSET - 1] = PACKET_LAST;
+        self.tunnel
+            .send_in_turn(self.request_id, self.packet_id, self.packet.into())
+            .await
+    }
+}
+
 /// Resolves once the tunnel is turned off or pointed at another tunnel
 /// server, so a connection, or an attempt at one, should stop.
 async fn interrupted(
@@ -520,10 +783,13 @@ async fn interrupted(
 }
 
 static BINARY_REQUEST_BUFFER_OFFSET: LazyLock<usize> = LazyLock::new(|| {
-    std::mem::size_of::<usize>() + // request_id
+    std::mem::size_of::<u64>() + // request_id
     std::mem::size_of::<u32>() + // packet_id
     std::mem::size_of::<u8>() // last
 });
+
+/// How long the start of a packet waits for more to send along with it.
+const PACKET_DELAY: Duration = Duration::from_millis(50);
 
 static DEFAULT_WS_MAX_PACKET_SIZE: usize = 1024 * 64;
 static WS_MAX_PACKET_SIZE: usize =
@@ -578,12 +844,13 @@ impl TunnelSender {
                 id,
                 sender,
                 cancellation_token,
-                abort_request_tokens: Arc::new(RwLock::new(BTreeMap::new())),
+                in_flight: InFlightRequests::default(),
                 player_actions,
                 config_db,
                 state,
                 priority_policy: PriorityPolicy::default(),
-                request_classes: Arc::new(RwLock::new(BTreeMap::new())),
+                timing: TunnelTiming::default(),
+                http_client: Arc::new(switchy_http::Client::new()),
             },
             handle,
         )
@@ -593,6 +860,14 @@ impl TunnelSender {
     #[must_use]
     pub const fn with_priority_policy(mut self, policy: PriorityPolicy) -> Self {
         self.priority_policy = policy;
+        self
+    }
+
+    /// Sets how long the tunnel waits before it gives up. See
+    /// [`TunnelTiming`].
+    #[must_use]
+    pub const fn with_timing(mut self, timing: TunnelTiming) -> Self {
+        self.timing = timing;
         self
     }
 
@@ -616,6 +891,12 @@ impl TunnelSender {
         self
     }
 
+    /// How many HTTP requests are being answered right now.
+    #[must_use]
+    pub fn requests_in_flight(&self) -> usize {
+        self.in_flight.len()
+    }
+
     /// Adds a player action to be tracked by the tunnel sender.
     ///
     /// # Panics
@@ -627,340 +908,339 @@ impl TunnelSender {
         self
     }
 
-    async fn message_handler(
-        tx: Sender<TunnelMessage>,
-        m: Message,
-    ) -> Result<(), SendError<TunnelMessage>> {
-        log::trace!("Message from tunnel ws server: {m:?}");
-        tx.send(match m {
-            Message::Text(m) => TunnelMessage::Text(m.to_string()),
-            Message::Binary(m) => TunnelMessage::Binary(m),
-            Message::Ping(m) => TunnelMessage::Ping(m.to_vec()),
-            Message::Pong(m) => TunnelMessage::Pong(m.to_vec()),
-            Message::Close(_m) => TunnelMessage::Close,
-            Message::Frame(m) => TunnelMessage::Frame(m),
-        })
-        .await
-    }
-
-    /// Starts the tunnel connection and returns a receiver for incoming messages.
+    /// Connects to the tunnel server, and returns a receiver for what it sends.
     ///
-    /// Initiates the WebSocket connection to the tunnel server and returns a channel
-    /// receiver for processing incoming tunnel messages.
+    /// The tunnel stays connected until it's closed or the receiver is
+    /// dropped: a connection that is lost, or shows no sign of life, is opened
+    /// again. [`Self::serve`] answers the messages.
     #[must_use]
     pub fn start(&self) -> Receiver<TunnelMessage> {
-        self.start_tunnel(Self::message_handler)
-    }
-
-    fn is_request_aborted(
-        request_id: u64,
-        tokens: &Arc<RwLock<BTreeMap<u64, CancellationToken>>>,
-    ) -> bool {
-        if let Some(token) = tokens.read().unwrap().get(&request_id) {
-            return token.is_cancelled();
-        }
-        false
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn start_tunnel<T, O>(&self, handler: fn(sender: Sender<T>, m: Message) -> O) -> Receiver<T>
-    where
-        T: Send + 'static,
-        O: Future<Output = Result<(), SendError<T>>> + Send + 'static,
-    {
         let (tx, rx) = channel(1024);
-
-        let sender_arc = self.sender.clone();
-        let abort_request_tokens = self.abort_request_tokens.clone();
-        let cancellation_token = self.cancellation_token.clone();
-        let state = self.state.clone();
-        let priority_policy = self.priority_policy.clone();
+        let tunnel = self.clone();
 
         switchy_async::runtime::Handle::current().spawn_with_name("tunnel_sender", async move {
-            let mut enabled_rx = state.enabled.subscribe();
-            let mut target_rx = state.target.subscribe();
-            // The signature token, and the tunnel server it's for
-            let mut token: Option<(TunnelTarget, String)> = None;
-            let mut just_retried = false;
-
-            loop {
-                let enabled = *enabled_rx.borrow_and_update();
-                let target = target_rx.borrow_and_update().clone();
-                let Some(target) = target.filter(|_| enabled) else {
-                    sender_arc.write().unwrap().take();
-                    if enabled {
-                        log::info!("No tunnel server is set; waiting for one");
-                    } else {
-                        log::info!("Tunnel is turned off; waiting for it to be turned on");
-                    }
-                    select!(
-                        _ = enabled_rx.changed() => {}
-                        _ = target_rx.changed() => {}
-                        () = cancellation_token.cancelled() => break,
-                    );
-                    just_retried = false;
-                    continue;
-                };
-                let TunnelTarget { host, client_id, access_token, .. } = &target;
-
-                let token = if let Some((_, token)) = token.as_ref().filter(|(for_target, _)| *for_target == target) {
-                    token.clone()
-                } else {
-                    log::debug!("Fetching signature token from {host}...");
-                    match select!(
-                        resp = moosicbox_auth::fetch_signature_token(host, client_id, access_token) => resp,
-                        () = cancellation_token.cancelled() => {
-                            log::debug!("Cancelling fetch");
-                            break;
-                        }
-                    ) {
-                        Ok(Some(fetched)) => token.insert((target.clone(), fetched)).1.clone(),
-                        result => {
-                            match result {
-                                Ok(_) => log::error!("Failed to fetch token, no response"),
-                                Err(AuthError::Unauthorized) => {
-                                    log::error!("Unauthorized response from fetch_signature_token");
-                                }
-                                Err(err) => log::error!("Failed to fetch signature token: {err:?}"),
-                            }
-                            select!(
-                                () = sleep(Duration::from_secs(5)) => {}
-                                () = cancellation_token.cancelled() => {
-                                    log::debug!("Cancelling retry");
-                                    break;
-                                }
-                                () = interrupted(&mut enabled_rx, &mut target_rx) => {
-                                    log::info!("Tunnel turned off or changed while fetching its token");
-                                }
-                            );
-                            continue;
-                        }
-                    }
-                };
-
-                let close_token = CancellationToken::new();
-
-                let (txf, rxf) = moosicbox_channel_utils::futures_channel::unbounded();
-                let txf = prioritized(txf, priority_policy.clone());
-
-                sender_arc.write().unwrap().replace(txf.clone());
-                // A new connection hears its client count from the tunnel
-                // server; until then, assume someone may be listening.
-                state
-                    .remote_client_count
-                    .store(UNKNOWN_CLIENT_COUNT, Ordering::SeqCst);
-
-                log::debug!("Connecting to websocket...");
-
-                match select!(
-                    resp = async { connect_async(connect_request(&target, &token)?).await } => resp,
-                    () = cancellation_token.cancelled() => {
-                        log::debug!("Cancelling connect");
-                        break;
-                    }
-                    () = interrupted(&mut enabled_rx, &mut target_rx) => {
-                        log::info!("Tunnel turned off or changed while connecting");
-                        sender_arc.write().unwrap().take();
-                        continue;
-                    }
-                ) {
-                    Ok((ws_stream, _)) => {
-                        log::debug!("WebSocket handshake has been successfully completed");
-                        state.connected.store(true, Ordering::SeqCst);
-
-                        if just_retried {
-                            log::info!("WebSocket successfully reconnected");
-                            just_retried = false;
-                        }
-
-                        let (write, read) = ws_stream.split();
-
-                        let ws_writer = rxf
-                                .filter(|message| {
-                                    match message {
-                                        TunnelResponseMessage::Packet(packet) => {
-                                            if Self::is_request_aborted(packet.request_id, &abort_request_tokens) {
-                                                log::debug!(
-                                                    "Not sending packet from aborted request request_id={} packet_id={} size={}",
-                                                    packet.request_id,
-                                                    packet.packet_id,
-                                                    packet.message.len()
-                                                );
-                                                return ready(false);
-                                            }
-                                        },
-                                        TunnelResponseMessage::Ws(_ws) => {}
-                                        TunnelResponseMessage::Ping => {}
-                                    }
-
-                                    ready(true)
-                                })
-                                .map(|message| {
-                                    match message {
-                                        TunnelResponseMessage::Packet(packet) => {
-                                            log::debug!(
-                                                "Sending packet from request request_id={} packet_id={} size={}",
-                                                packet.request_id,
-                                                packet.packet_id,
-                                                packet.message.len()
-                                            );
-                                            Ok(packet.message)
-                                        },
-                                        TunnelResponseMessage::Ws(ws) => {
-                                            encode_ws_message(ws).map_err(|e| {
-                                                log::error!("Serde error occurred: {e:?}");
-                                                tokio_tungstenite::tungstenite::Error::AlreadyClosed
-                                            })
-                                        },
-                                        TunnelResponseMessage::Ping => {
-                                            log::trace!("Sending ping");
-                                            Ok(Message::Ping(Bytes::new()))
-                                        }
-                                    }
-                                })
-                                .forward(write);
-
-                        let ws_reader = read.for_each(|m| async {
-                            let m = match m {
-                                Ok(m) => m,
-                                Err(e) => {
-                                    log::error!("Send Loop error: {e:?}");
-                                    close_token.cancel();
-                                    return;
-                                }
-                            };
-
-                            // Handled here, in order, rather than in a spawned
-                            // task so an older count can't overwrite a newer one.
-                            if let Message::Text(text) = &m
-                                && let Some(TunnelClientCount { count }) =
-                                    TunnelClientCount::from_message(text)
-                            {
-                                log::debug!("Tunnel server has {count} remote client(s)");
-                                state.remote_client_count.store(count, Ordering::SeqCst);
-                                return;
-                            }
-
-                            switchy_async::runtime::Handle::current().spawn_with_name("tunnel_sender: Process WS message", {
-                                let tx = tx.clone();
-                                let close_token = close_token.clone();
-
-                                async move {
-                                    if let Err(e) = handler(tx.clone(), m).await {
-                                        log::error!("Handler Send Loop error: {e:?}");
-                                        close_token.cancel();
-                                    }
-                                }
-                            });
-                        });
-
-                        let pinger = switchy_async::runtime::Handle::current().spawn_with_name("tunnel_sender: pinger", {
-                            let txf = txf.clone();
-                            let close_token = close_token.clone();
-                            let cancellation_token = cancellation_token.clone();
-
-                            async move {
-                                loop {
-                                    select!(
-                                        () = close_token.cancelled() => { break; }
-                                        () = cancellation_token.cancelled() => { break; }
-                                        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
-                                            log::trace!("Sending ping to tunnel");
-                                            if let Err(e) = txf.send(TunnelResponseMessage::Ping) {
-                                                log::error!("Pinger Send Loop error: {e:?}");
-                                                close_token.cancel();
-                                                break;
-                                            }
-                                        }
-                                    );
-                                }
-                            }
-                        });
-
-                        pin_mut!(ws_writer, ws_reader);
-                        // Turned off or pointed elsewhere, so reconnect (or
-                        // wait) right away rather than after a retry delay
-                        let switched = select!(
-                            () = close_token.cancelled() => false,
-                            () = cancellation_token.cancelled() => false,
-                            () = interrupted(&mut enabled_rx, &mut target_rx) => {
-                                log::info!("Tunnel turned off or changed; closing connection");
-                                true
-                            }
-                            _ = future::select(ws_writer, ws_reader) => false,
-                        );
-                        if !close_token.is_cancelled() {
-                            close_token.cancel();
-                        }
-                        log::debug!("start_tunnel: Waiting for pinger to finish...");
-                        if let Err(e) = pinger.await {
-                            log::warn!("start_tunnel: Pinger failed to finish: {e:?}");
-                        }
-                        state.connected.store(false, Ordering::SeqCst);
-                        // The count belonged to the closed connection.
-                        state
-                            .remote_client_count
-                            .store(UNKNOWN_CLIENT_COUNT, Ordering::SeqCst);
-                        log::info!("WebSocket connection closed");
-
-                        if switched {
-                            sender_arc.write().unwrap().take();
-                            just_retried = false;
-                            continue;
-                        }
-                    }
-                    Err(err) => {
-                        if let Error::Http(response) = err {
-                            if let Ok(body) =
-                                std::str::from_utf8(response.body().as_ref().unwrap_or(&vec![]))
-                            {
-                                log::error!("error ({}): {body}", response.status());
-                            } else {
-                                log::error!("body: (unable to get body)");
-                            }
-                        } else {
-                            log::error!("Failed to connect to websocket server: {err:?}");
-                        }
-                    }
-                }
-
-                if just_retried {
-                    select!(
-                        () = sleep(Duration::from_secs(5)) => {}
-                        () = cancellation_token.cancelled() => {
-                            log::debug!("Cancelling retry");
-                            break;
-                        }
-                        () = interrupted(&mut enabled_rx, &mut target_rx) => {
-                            log::info!("Tunnel turned off or changed while waiting to reconnect");
-                            sender_arc.write().unwrap().take();
-                        }
-                    );
-                } else {
-                    just_retried = true;
-                }
-            }
-
-            state.connected.store(false, Ordering::SeqCst);
+            select!(
+                () = tunnel.stay_connected(&tx) => {}
+                () = tunnel.cancellation_token.cancelled() => {}
+            );
+            tunnel.disconnected();
             log::debug!("Tunnel closed");
         });
 
         rx
     }
 
-    /// The [`TrafficClass`] of the response to `request_id`: what its path
-    /// says, or [`TrafficClass::Api`] for a request that isn't being
-    /// answered by [`Self::tunnel_request`].
-    fn request_class(&self, request_id: u64) -> TrafficClass {
-        self.request_classes
+    /// Connects whenever the tunnel is turned on, has a tunnel server, and
+    /// isn't connected.
+    async fn stay_connected(&self, messages: &Sender<TunnelMessage>) {
+        let mut enabled_rx = self.state.enabled.subscribe();
+        let mut target_rx = self.state.target.subscribe();
+        let mut token = None;
+
+        loop {
+            let enabled = *enabled_rx.borrow_and_update();
+            let target = target_rx.borrow_and_update().clone();
+            let Some(target) = target.filter(|_| enabled) else {
+                if enabled {
+                    log::info!("No tunnel server is set; waiting for one");
+                } else {
+                    log::info!("Tunnel is turned off; waiting for it to be turned on");
+                }
+                select!(
+                    _ = enabled_rx.changed() => {}
+                    _ = target_rx.changed() => {}
+                );
+                continue;
+            };
+
+            let reconnect = select!(
+                reconnect = self.connect_once(&target, &mut token, messages) => reconnect,
+                () = interrupted(&mut enabled_rx, &mut target_rx) => {
+                    log::info!("Tunnel turned off or changed; closing connection");
+                    Reconnect::Now
+                }
+            );
+            self.disconnected();
+
+            match reconnect {
+                Reconnect::Now => {}
+                Reconnect::Later => select!(
+                    () = sleep(self.timing.retry_delay) => {}
+                    () = interrupted(&mut enabled_rx, &mut target_rx) => {}
+                ),
+                Reconnect::Never => return,
+            }
+        }
+    }
+
+    /// Clears what belonged to the connection that is gone.
+    fn disconnected(&self) {
+        self.sender.write().unwrap().take();
+        self.state.connected.store(false, Ordering::SeqCst);
+        // A new connection hears its client count from the tunnel server;
+        // until then, assume someone may be listening
+        self.state
+            .remote_client_count
+            .store(UNKNOWN_CLIENT_COUNT, Ordering::SeqCst);
+        // The tunnel server has already told the clients
+        self.in_flight.abort_all();
+    }
+
+    /// Connects to `target` and stays until the connection is lost.
+    ///
+    /// Uses `token` if it still can, and leaves the one it used there unless
+    /// the tunnel server refused it.
+    async fn connect_once(
+        &self,
+        target: &TunnelTarget,
+        token: &mut Option<SignatureToken>,
+        messages: &Sender<TunnelMessage>,
+    ) -> Reconnect {
+        let kept = token
+            .take()
+            .filter(|token| token.is_usable(target, self.timing.token_max_age));
+        let was_kept = kept.is_some();
+        let current = match kept {
+            Some(token) => token,
+            None => match self.fetch_token(target).await {
+                Some(token) => token,
+                None => return Reconnect::Later,
+            },
+        };
+
+        log::debug!("Connecting to websocket...");
+        let connection = timeout(self.timing.connect_timeout, async {
+            connect(connect_request(target, &current.token)?).await
+        })
+        .await;
+
+        let connection = match connection {
+            Ok(Ok(connection)) => {
+                token.replace(current);
+                connection
+            }
+            Ok(Err(Error::Http(response))) => {
+                let status = response.status().as_u16();
+                log::error!(
+                    "The tunnel server refused the connection ({status}): {}",
+                    String::from_utf8_lossy(response.body().as_deref().unwrap_or_default())
+                );
+                if !matches!(status, 401 | 403) {
+                    token.replace(current);
+                } else if was_kept {
+                    log::info!("Trying again with a new signature token");
+                    return Reconnect::Now;
+                }
+                return Reconnect::Later;
+            }
+            Ok(Err(err)) => {
+                log::error!("Failed to connect to websocket server: {err:?}");
+                token.replace(current);
+                return Reconnect::Later;
+            }
+            Err(_) => {
+                log::error!("Connecting to the websocket server took too long");
+                token.replace(current);
+                return Reconnect::Later;
+            }
+        };
+
+        log::info!("Connected to the tunnel server");
+        let connected = switchy_time::instant_now();
+        self.run_connection(connection, messages).await;
+        log::info!("WebSocket connection closed");
+
+        if messages.is_closed() {
+            Reconnect::Never
+        } else if switchy_time::instant_now().duration_since(connected) < self.timing.retry_delay {
+            // Don't keep a tunnel server busy that closes every connection
+            Reconnect::Later
+        } else {
+            Reconnect::Now
+        }
+    }
+
+    async fn fetch_token(&self, target: &TunnelTarget) -> Option<SignatureToken> {
+        let TunnelTarget {
+            host,
+            client_id,
+            access_token,
+            ..
+        } = target;
+        log::debug!("Fetching signature token from {host}...");
+        let fetched = switchy_time::now();
+        let response = timeout(
+            self.timing.connect_timeout,
+            moosicbox_auth::fetch_signature_token(host, client_id, access_token),
+        )
+        .await;
+
+        match response {
+            Ok(Ok(Some(token))) => {
+                return Some(SignatureToken {
+                    token,
+                    target: target.clone(),
+                    fetched,
+                });
+            }
+            Ok(Ok(None)) => log::error!("Failed to fetch token, no response"),
+            Ok(Err(AuthError::Unauthorized)) => {
+                log::error!("Unauthorized response from fetch_signature_token");
+            }
+            Ok(Err(err)) => log::error!("Failed to fetch signature token: {err:?}"),
+            Err(_) => log::error!("Fetching a signature token took too long"),
+        }
+        None
+    }
+
+    /// Passes messages on in both directions until the connection is lost.
+    async fn run_connection(&self, connection: Connection, messages: &Sender<TunnelMessage>) {
+        let Connection {
+            stream,
+            last_seen,
+            max_message_size,
+        } = connection;
+        let (tx, rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        let tx = prioritized(tx, self.priority_policy.clone());
+
+        self.sender.write().unwrap().replace(tx.clone());
+        self.state.connected.store(true, Ordering::SeqCst);
+
+        let (write, read) = stream.split();
+        select!(
+            () = write_messages(rx, write, max_message_size) => {}
+            () = self.read_messages(read, messages, &last_seen) => {}
+            () = self.keep_alive(&tx, &last_seen) => {}
+        );
+    }
+
+    /// Passes on what comes in, in order.
+    async fn read_messages(
+        &self,
+        mut read: impl Stream<Item = Result<Message, Error>> + Unpin,
+        messages: &Sender<TunnelMessage>,
+        last_seen: &LastSeen,
+    ) {
+        while let Some(message) = read.next().await {
+            let message = match message {
+                Ok(message) => message,
+                Err(err) => {
+                    log::error!("Lost the connection to the tunnel server: {err:?}");
+                    return;
+                }
+            };
+            log::trace!("Message from tunnel ws server: {message:?}");
+
+            let message = match message {
+                Message::Text(text) => {
+                    if let Some(TunnelClientCount { count }) =
+                        TunnelClientCount::from_message(&text)
+                    {
+                        log::debug!("Tunnel server has {count} remote client(s)");
+                        self.state
+                            .remote_client_count
+                            .store(count, Ordering::SeqCst);
+                        continue;
+                    }
+                    TunnelMessage::Text(text.to_string())
+                }
+                Message::Binary(bytes) => TunnelMessage::Binary(bytes),
+                Message::Ping(bytes) => TunnelMessage::Ping(bytes.to_vec()),
+                Message::Pong(bytes) => TunnelMessage::Pong(bytes.to_vec()),
+                Message::Close(_) => TunnelMessage::Close,
+                Message::Frame(frame) => TunnelMessage::Frame(frame),
+            };
+
+            // Nothing is read while this waits, which isn't the tunnel
+            // server's silence
+            let permit = loop {
+                select!(
+                    permit = messages.reserve() => break permit,
+                    () = sleep(self.timing.heartbeat_interval) => last_seen.touch(),
+                );
+            };
+            last_seen.touch();
+            match permit {
+                Ok(permit) => permit.send(message),
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// Pings the tunnel server, and returns once nothing comes back.
+    async fn keep_alive(
+        &self,
+        sender: &PrioritizedSender<TunnelResponseMessage>,
+        last_seen: &LastSeen,
+    ) {
+        loop {
+            sleep(self.timing.heartbeat_interval).await;
+
+            let silence = last_seen.elapsed();
+            if silence >= self.timing.connection_timeout {
+                log::warn!("No sign of life from the tunnel server for {silence:?}");
+                return;
+            }
+            if let Err(err) = sender.send(TunnelResponseMessage::Ping) {
+                log::error!("Failed to ping the tunnel server: {err:?}");
+                return;
+            }
+        }
+    }
+
+    /// Queues one packet of the response to `request_id` once enough of the
+    /// earlier ones are sent. A large response then neither fills the memory
+    /// nor keeps the others waiting until all of it is through.
+    async fn send_in_turn(
+        &self,
+        request_id: u64,
+        packet_id: u32,
+        message: Message,
+    ) -> Result<(), TunnelRequestError> {
+        let queued = match self.in_flight.get(request_id) {
+            Some(request) => Some(Queued::in_turn(request, message.len()).await),
+            None => None,
+        };
+        self.send_packet(request_id, packet_id, message, queued)
+            .map_err(|err| wrap_to_500(SendBytesError::Unknown(err)))
+    }
+
+    /// Queues one packet of the response to `request_id`.
+    fn send_packet(
+        &self,
+        request_id: u64,
+        packet_id: u32,
+        message: Message,
+        queued: Option<Queued>,
+    ) -> Result<(), String> {
+        let class = queued
+            .as_ref()
+            .map_or(TrafficClass::Api, |queued| queued.request.class);
+        if let Some(queued) = &queued {
+            queued.request.packet_sent(packet_id);
+        }
+
+        self.sender
             .read()
             .unwrap()
-            .get(&request_id)
-            .copied()
-            .unwrap_or(TrafficClass::Api)
+            .as_ref()
+            .ok_or("The tunnel is not connected")?
+            .send(TunnelResponseMessage::Packet(TunnelResponsePacket {
+                request_id,
+                packet_id,
+                broadcast: true,
+                except_id: None,
+                only_id: None,
+                message,
+                class,
+                request: queued.map(Box::new),
+            }))
+            .map_err(|err| format!("{err:?}"))
     }
 
     /// Sends raw bytes through the tunnel for a specific request.
+    ///
+    /// It doesn't wait for earlier packets to be sent.
     ///
     /// # Panics
     ///
@@ -976,28 +1256,18 @@ impl TunnelSender {
         packet_id: u32,
         bytes: impl Into<Vec<u8>>,
     ) -> Result<(), SendBytesError> {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
-            sender
-                .send(TunnelResponseMessage::Packet(TunnelResponsePacket {
-                    request_id,
-                    packet_id,
-                    broadcast: true,
-                    except_id: None,
-                    only_id: None,
-                    message: Message::Binary(Bytes::from(bytes.into())),
-                    class: self.request_class(request_id),
-                }))
-                .map_err(|err| SendBytesError::Unknown(format!("Failed to send_bytes: {err:?}")))?;
-        } else {
-            return Err(SendBytesError::Unknown(
-                "Failed to get sender for send_bytes".into(),
-            ));
-        }
-
-        Ok(())
+        self.send_packet(
+            request_id,
+            packet_id,
+            Message::Binary(Bytes::from(bytes.into())),
+            self.in_flight.get(request_id).map(Queued::at_once),
+        )
+        .map_err(|err| SendBytesError::Unknown(format!("Failed to send_bytes: {err}")))
     }
 
     /// Sends a text message through the tunnel for a specific request.
+    ///
+    /// It doesn't wait for earlier packets to be sent.
     ///
     /// # Panics
     ///
@@ -1013,46 +1283,58 @@ impl TunnelSender {
         packet_id: u32,
         message: impl Into<String>,
     ) -> Result<(), SendMessageError> {
-        if let Some(sender) = self.sender.read().unwrap().as_ref() {
-            sender
-                .send(TunnelResponseMessage::Packet(TunnelResponsePacket {
-                    request_id,
-                    packet_id,
-                    broadcast: true,
-                    except_id: None,
-                    only_id: None,
-                    message: Message::Text(Utf8Bytes::from(message.into())),
-                    class: self.request_class(request_id),
-                }))
-                .map_err(|err| {
-                    SendMessageError::Unknown(format!("Failed to send_message: {err:?}"))
-                })?;
-        } else {
-            return Err(SendMessageError::Unknown(
-                "Failed to get sender for send_message".into(),
-            ));
-        }
-
-        Ok(())
+        self.send_packet(
+            request_id,
+            packet_id,
+            Message::Text(Utf8Bytes::from(message.into())),
+            self.in_flight.get(request_id).map(Queued::at_once),
+        )
+        .map_err(|err| SendMessageError::Unknown(format!("Failed to send_message: {err}")))
     }
 
-    #[allow(clippy::unnecessary_wraps)]
-    fn send(
+    /// Sends a whole response.
+    async fn send(
         &self,
         request_id: u64,
         status: u16,
-        headers: &BTreeMap<String, String>,
-        reader: impl std::io::Read,
+        mut headers: BTreeMap<String, String>,
+        body: &[u8],
         encoding: TunnelEncoding,
     ) -> Result<(), TunnelRequestError> {
+        headers.insert("content-length".to_string(), body.len().to_string());
+
         match encoding {
-            TunnelEncoding::Binary => {
-                self.send_binary(request_id, status, headers, reader);
-                Ok(())
-            }
+            TunnelEncoding::Binary => self.send_binary(request_id, status, &headers, body).await,
             #[cfg(feature = "base64")]
-            TunnelEncoding::Base64 => self.send_base64(request_id, status, headers, reader),
+            TunnelEncoding::Base64 => self.send_base64(request_id, status, &headers, body).await,
         }
+    }
+
+    /// Ends the response to `request` with an error `status`, or if
+    /// a part of it is already on its way, by saying that the rest won't come.
+    async fn send_error(
+        &self,
+        request_id: u64,
+        encoding: TunnelEncoding,
+        request: &InFlight,
+        (status, message): (u16, String),
+    ) -> Result<(), TunnelRequestError> {
+        let last_packet = request.last_packet();
+        if last_packet == 0 {
+            let headers = BTreeMap::from([(
+                "content-type".to_string(),
+                "text/plain; charset=utf-8".to_string(),
+            )]);
+            return self
+                .send(request_id, status, headers, message.as_bytes(), encoding)
+                .await;
+        }
+
+        let packet_id = last_packet.saturating_add(1);
+        let packet =
+            Self::packet_header(request_id, packet_id, PACKET_ABORTED, 0, &BTreeMap::new());
+        self.send_bytes(request_id, packet_id, packet)
+            .map_err(wrap_to_500)
     }
 
     async fn send_stream<E: std::error::Error + Sized>(
@@ -1076,58 +1358,38 @@ impl TunnelSender {
         }
     }
 
-    fn init_binary_request_buffer(
+    /// The start of a binary packet. The first packet has the status and the
+    /// headers of the response in it.
+    fn packet_header(
         request_id: u64,
         packet_id: u32,
-        last: bool,
+        last: u8,
         status: u16,
         headers: &BTreeMap<String, String>,
-        buf: &mut [u8],
-    ) -> usize {
-        let mut offset = 0_usize;
-
-        let id_bytes = request_id.to_be_bytes();
-        let len = id_bytes.len();
-        buf[..len].copy_from_slice(&id_bytes);
-        offset += len;
-
-        let packet_id_bytes = packet_id.to_be_bytes();
-        let len = packet_id_bytes.len();
-        buf[offset..(offset + len)].copy_from_slice(&packet_id_bytes);
-        offset += len;
-
-        let last_bytes = u8::from(last).to_be_bytes();
-        let len = last_bytes.len();
-        buf[offset..(offset + len)].copy_from_slice(&last_bytes);
-        offset += len;
+    ) -> Vec<u8> {
+        let mut packet = vec![];
+        packet.extend_from_slice(&request_id.to_be_bytes());
+        packet.extend_from_slice(&packet_id.to_be_bytes());
+        packet.push(last);
 
         moosicbox_assert::assert!(
-            offset == *BINARY_REQUEST_BUFFER_OFFSET,
-            "Invalid binary request buffer offset {offset} != {}",
+            packet.len() == *BINARY_REQUEST_BUFFER_OFFSET,
+            "Invalid binary request buffer offset {} != {}",
+            packet.len(),
             *BINARY_REQUEST_BUFFER_OFFSET
         );
 
         if packet_id == 1 {
-            let status_bytes = status.to_be_bytes();
-            let len = status_bytes.len();
-            buf[offset..(offset + len)].copy_from_slice(&status_bytes);
-            offset += len;
-            let headers = serde_json::to_string(&headers).unwrap();
-            let headers_bytes = headers.as_bytes();
-            let headers_len = u32::try_from(headers_bytes.len()).unwrap();
-            let headers_len_bytes = headers_len.to_be_bytes();
-            let len = headers_len_bytes.len();
-            buf[offset..(offset + len)].copy_from_slice(&headers_len_bytes);
-            offset += len;
-            let len = headers_len as usize;
-            buf[offset..(offset + len)].copy_from_slice(headers_bytes);
-            offset += len;
+            let headers = serde_json::to_string(headers).unwrap();
+            let headers_len = u32::try_from(headers.len()).unwrap();
+            packet.extend_from_slice(&status.to_be_bytes());
+            packet.extend_from_slice(&headers_len.to_be_bytes());
+            packet.extend_from_slice(headers.as_bytes());
         }
 
-        offset
+        packet
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn send_binary_stream<E: std::error::Error + Sized>(
         &self,
         request_id: u64,
@@ -1135,128 +1397,44 @@ impl TunnelSender {
         headers: &BTreeMap<String, String>,
         mut stream: impl Stream<Item = Result<Bytes, E>> + std::marker::Unpin + Send,
     ) -> Result<(), TunnelRequestError> {
-        let mut bytes_read = 0_usize;
-        let mut packet_id = 1_u32;
-        let mut left_over: Option<Vec<u8>> = None;
-        let mut last = false;
+        let mut packets = BinaryPackets::new(self, request_id, status, headers);
+        // When to send the packet even if it isn't full
+        let mut deadline = Instant::now() + PACKET_DELAY;
 
-        while !last {
-            if Self::is_request_aborted(request_id, &self.abort_request_tokens) {
-                log::debug!("Aborting send_binary_stream");
-                break;
-            }
-            let mut buf = vec![0_u8; WS_MAX_PACKET_SIZE];
-            let header_offset = Self::init_binary_request_buffer(
-                request_id, packet_id, false, status, headers, &mut buf,
-            );
-            let mut offset = header_offset;
+        loop {
+            let next = if packets.is_empty() {
+                let next = stream.next().await;
+                deadline = Instant::now() + PACKET_DELAY;
+                next
+            } else if let Ok(next) = timeout_at(deadline, stream.next()).await {
+                next
+            } else {
+                packets.flush().await?;
+                continue;
+            };
 
-            if let Some(mut left_over_str) = left_over.take() {
-                if left_over_str.len() + offset > buf.len() {
-                    left_over.replace(left_over_str.split_off(buf.len() - offset));
+            match next {
+                Some(Ok(data)) => packets.push(&data).await?,
+                Some(Err(err)) => {
+                    return Err(TunnelRequestError::Request(format!(
+                        "The response was cut short: {err}"
+                    )));
                 }
-                let len = left_over_str.len();
-                buf[offset..offset + len].copy_from_slice(&left_over_str);
-                offset += len;
+                None => return packets.finish().await,
             }
-
-            let mut packet_bytes_read = 0;
-
-            if left_over.is_none() {
-                loop {
-                    match stream.next().await {
-                        Some(Ok(data)) => {
-                            let size = data.len();
-                            bytes_read += size;
-                            packet_bytes_read += size;
-                            if offset + size <= WS_MAX_PACKET_SIZE {
-                                buf[offset..offset + size].copy_from_slice(&data);
-                                offset += size;
-                            } else {
-                                let size_left_to_add = WS_MAX_PACKET_SIZE - offset;
-                                buf[offset..WS_MAX_PACKET_SIZE]
-                                    .copy_from_slice(&data[..size_left_to_add]);
-                                left_over = Some(data[size_left_to_add..].to_vec());
-                                offset = WS_MAX_PACKET_SIZE;
-                                break;
-                            }
-                        }
-                        Some(Err(err)) => {
-                            log::error!("Failed to read bytes: {err:?}");
-                            return Ok(());
-                        }
-                        None => {
-                            log::debug!("Received None");
-                            buf[*BINARY_REQUEST_BUFFER_OFFSET - 1] = 1;
-                            last = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            log::debug!(
-                "[{request_id}]: Read {packet_bytes_read} bytes ({bytes_read} total) last={last}"
-            );
-
-            let bytes = &buf[..offset];
-            if let Err(err) = self.send_bytes(request_id, packet_id, bytes) {
-                log::error!("Failed to send bytes: {err:?}");
-                break;
-            }
-            packet_id += 1;
         }
-
-        Ok(())
     }
 
-    fn send_binary(
+    async fn send_binary(
         &self,
         request_id: u64,
         status: u16,
         headers: &BTreeMap<String, String>,
-        mut reader: impl std::io::Read,
-    ) {
-        let mut bytes_read = 0_usize;
-        let mut packet_id = 0_u32;
-        let mut last = false;
-
-        while !last {
-            if Self::is_request_aborted(request_id, &self.abort_request_tokens) {
-                log::debug!("Aborting send_binary");
-                break;
-            }
-            packet_id += 1;
-            let mut buf = vec![0_u8; WS_MAX_PACKET_SIZE];
-            let offset = Self::init_binary_request_buffer(
-                request_id, packet_id, false, status, headers, &mut buf,
-            );
-
-            let mut read = 0;
-
-            while offset + read < WS_MAX_PACKET_SIZE {
-                match reader.read(&mut buf[offset + read..]) {
-                    Ok(size) => {
-                        if size == 0 {
-                            buf[*BINARY_REQUEST_BUFFER_OFFSET - 1] = 1;
-                            last = true;
-                            break;
-                        }
-
-                        bytes_read += size;
-                        read += size;
-                        log::debug!("Read {size} bytes ({bytes_read} total)");
-                    }
-                    Err(_err) => break,
-                }
-            }
-
-            let bytes = &buf[..(read + offset)];
-            if let Err(err) = self.send_bytes(request_id, packet_id, bytes) {
-                log::error!("Failed to send bytes: {err:?}");
-                break;
-            }
-        }
+        body: &[u8],
+    ) -> Result<(), TunnelRequestError> {
+        let mut packets = BinaryPackets::new(self, request_id, status, headers);
+        packets.push(body).await?;
+        packets.finish().await
     }
 
     #[cfg(feature = "base64")]
@@ -1288,12 +1466,12 @@ impl TunnelSender {
     }
 
     #[cfg(feature = "base64")]
-    fn send_base64(
+    async fn send_base64(
         &self,
         request_id: u64,
         status: u16,
         headers: &BTreeMap<String, String>,
-        mut reader: impl std::io::Read,
+        mut reader: impl std::io::Read + Send,
     ) -> Result<(), TunnelRequestError> {
         use std::cmp::min;
 
@@ -1304,10 +1482,6 @@ impl TunnelSender {
         let mut packet_id = 0_u32;
 
         loop {
-            if Self::is_request_aborted(request_id, &self.abort_request_tokens) {
-                log::debug!("Aborting send_base64");
-                break Ok(());
-            }
             let mut buf = vec![0_u8; buf_size];
             match reader.read(&mut buf) {
                 Ok(size) => {
@@ -1335,8 +1509,8 @@ impl TunnelSender {
                     let end = min(base64.len(), buf_size - prefix.len());
                     let data = &base64[..end];
                     overflow_buf.push_str(&base64[end..]);
-                    self.send_message(request_id, packet_id, format!("{prefix}{data}"))
-                        .map_err(wrap_to_500)?;
+                    self.send_in_turn(request_id, packet_id, format!("{prefix}{data}").into())
+                        .await?;
 
                     if size == 0 {
                         while !overflow_buf.is_empty() {
@@ -1346,14 +1520,18 @@ impl TunnelSender {
                             overflow_buf.push_str(&base64[end..]);
                             packet_id += 1;
                             let prefix = format!("{request_id}|{packet_id}|");
-                            self.send_message(request_id, packet_id, format!("{prefix}{data}"))
-                                .map_err(wrap_to_500)?;
+                            self.send_in_turn(
+                                request_id,
+                                packet_id,
+                                format!("{prefix}{data}").into(),
+                            )
+                            .await?;
                         }
 
                         packet_id += 1;
                         let prefix = format!("{request_id}|{packet_id}|");
-                        self.send_message(request_id, packet_id, prefix)
-                            .map_err(wrap_to_500)?;
+                        self.send_in_turn(request_id, packet_id, prefix.into())
+                            .await?;
                         break Ok(());
                     }
                 }
@@ -1379,10 +1557,6 @@ impl TunnelSender {
         let mut packet_id = 0_u32;
 
         loop {
-            if Self::is_request_aborted(request_id, &self.abort_request_tokens) {
-                log::debug!("Aborting send_base64_stream");
-                break Ok(());
-            }
             packet_id += 1;
 
             let mut buf = String::new();
@@ -1416,8 +1590,9 @@ impl TunnelSender {
                         }
                     }
                     Some(Err(err)) => {
-                        log::error!("Failed to read bytes: {err:?}");
-                        return Ok(());
+                        return Err(TunnelRequestError::Request(format!(
+                            "The response was cut short: {err}"
+                        )));
                     }
                     None => {
                         log::debug!("Received None");
@@ -1428,135 +1603,88 @@ impl TunnelSender {
 
             let end = min(buf.len(), buf_size - prefix.len());
             let data = &buf[..end];
-            self.send_message(request_id, packet_id, format!("{prefix}{data}"))
-                .map_err(wrap_to_500)?;
+            self.send_in_turn(request_id, packet_id, format!("{prefix}{data}").into())
+                .await?;
 
             if buf.is_empty() {
                 let prefix = format!("{request_id}|{packet_id}|");
-                self.send_message(request_id, packet_id, prefix)
-                    .map_err(wrap_to_500)?;
+                self.send_in_turn(request_id, packet_id, prefix.into())
+                    .await?;
                 break Ok(());
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Has this machine's server on `service_port` answer `request`.
     async fn proxy_localhost_request(
         &self,
         service_port: u16,
-        request_id: u64,
-        method: Method,
-        path: String,
-        query: Value,
-        payload: Option<Value>,
-        headers: Option<Value>,
-        profile: Option<String>,
-        encoding: TunnelEncoding,
+        request: TunnelHttpRequest,
     ) -> Result<(), TunnelRequestError> {
-        let host = format!("http://127.0.0.1:{service_port}");
-        let mut query_string = query
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(key, value)| {
-                format!(
-                    "{key}={}",
-                    if value.is_string() {
-                        value.as_str().unwrap().to_string()
-                    } else {
-                        value.to_string()
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
-
-        if !query_string.is_empty() {
-            query_string.insert(0, '?');
+        let mut url = format!("http://127.0.0.1:{service_port}/{}", request.path);
+        let query = query_string(&request)?;
+        if !query.is_empty() {
+            url.push('?');
+            url.push_str(&query);
         }
 
-        let url = format!("{host}/{path}{query_string}");
+        let mut builder = self
+            .http_client
+            .request(request.method, &url)
+            // A kept connection may be closed just as it's used again
+            .header("connection", "close");
 
-        self.proxy_request(
-            &url, request_id, method, payload, headers, profile, encoding,
-        )
-        .await
-    }
+        for (name, value) in header_map(request.headers.as_ref()) {
+            builder = builder.header(&name, &value);
+        }
+        if let Some(profile) = &request.profile {
+            builder = builder.header("moosicbox-profile", profile);
+        }
+        builder = builder.header("user-agent", "MOOSICBOX_TUNNEL");
+        // The tunnel server already checked who the request is from, and
+        // this only goes to this server's own address
+        if let Some(secret) = moosicbox_auth::internal_auth_secret() {
+            builder = builder.header(moosicbox_auth::INTERNAL_AUTH_HEADER, secret);
+        }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn proxy_request(
-        &self,
-        url: &str,
-        request_id: u64,
-        method: Method,
-        payload: Option<Value>,
-        headers: Option<Value>,
-        profile: Option<String>,
-        encoding: TunnelEncoding,
-    ) -> Result<(), TunnelRequestError> {
-        let mut response = self
-            .http_request(url, method, payload, headers, profile, true)
-            .await?;
+        if let Some(body) = request.body {
+            builder = builder.body(body);
+        } else if let Some(payload) = &request.payload {
+            builder = builder.json(payload);
+        }
 
+        let mut response = timeout(self.timing.response_timeout, builder.send())
+            .await
+            .map_err(|_| TunnelRequestError::Timeout)??;
+        let status = response.status().as_u16();
         let headers = response
             .headers()
             .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .filter(|(name, _)| !HOP_BY_HOP_HEADERS.contains(&name.to_ascii_lowercase().as_str()))
+            .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
 
         self.send_stream(
-            request_id,
-            response.status().as_u16(),
+            request.request_id,
+            status,
             &headers,
             response.bytes_stream(),
-            encoding,
+            request.encoding,
         )
         .await
     }
 
-    async fn http_request(
-        &self,
-        url: &str,
-        method: Method,
-        payload: Option<Value>,
-        headers: Option<Value>,
-        profile: Option<String>,
-        user_agent_header: bool,
-    ) -> Result<switchy_http::Response, switchy_http::Error> {
-        let client = switchy_http::Client::new();
-
-        let mut builder = client.request(method, url);
-
-        if let Some(headers) = headers {
-            for (key, value) in headers.as_object().unwrap() {
-                builder = builder.header(key, value.as_str().unwrap());
-            }
-        }
-
-        if let Some(profile) = profile {
-            builder = builder.header("moosicbox-profile", &profile);
-        }
-
-        if user_agent_header {
-            builder = builder.header("user-agent", "MOOSICBOX_TUNNEL");
-
-            // The tunnel server already checked who the request is from, and
-            // this only goes to this server's own address
-            if let Some(secret) = moosicbox_auth::internal_auth_secret() {
-                builder = builder.header(moosicbox_auth::INTERNAL_AUTH_HEADER, secret);
-            }
-        }
-
-        if let Some(body) = payload {
-            builder = builder.json(&body);
-        }
-
-        builder.send().await
+    /// Adds `request` to those being answered, so it can be aborted.
+    pub(crate) fn add_request(&self, request: &TunnelHttpRequest) -> Arc<InFlight> {
+        self.in_flight.add(request.request_id, &request.path)
     }
 
     /// Processes an HTTP tunnel request, forwarding it through the tunnel connection.
     ///
     /// Handles various routes including track streaming, album covers, and proxy requests.
+    ///
+    /// The client gets an answer in any case: when this fails, that is an
+    /// error status, or the end of a response that is cut short.
     ///
     /// # Panics
     ///
@@ -1568,12 +1696,13 @@ impl TunnelSender {
     /// * If request data is malformed (for example, invalid byte-range syntax).
     /// * If the route requires a `profile` and none is available.
     /// * If the route or method is unsupported by the tunnel sender.
+    /// * If the server on `service_port` takes too long to answer.
     /// * If downstream APIs, HTTP forwarding, streaming, serialization, I/O, regex, or task joins fail.
     ///
     /// # Examples
     ///
     /// ```rust,ignore
-    /// # use moosicbox_tunnel::TunnelEncoding;
+    /// # use moosicbox_tunnel::{TunnelEncoding, TunnelHttpRequest};
     /// # use moosicbox_tunnel_sender::sender::TunnelSender;
     /// # use serde_json::json;
     /// # use switchy_database::config::ConfigDatabase;
@@ -1590,353 +1719,286 @@ impl TunnelSender {
     /// sender
     ///     .tunnel_request(
     ///         8080,
-    ///         42,
-    ///         Method::Get,
-    ///         "files/media/info".to_string(),
-    ///         json!({"type": "TRACK", "id": "123"}),
-    ///         None,
-    ///         None,
-    ///         Some("default".to_string()),
-    ///         TunnelEncoding::Binary,
+    ///         TunnelHttpRequest {
+    ///             request_id: 42,
+    ///             method: Method::Get,
+    ///             path: "files/media/info".to_string(),
+    ///             query: json!({"type": "TRACK", "id": "123"}),
+    ///             query_string: Some("type=TRACK&id=123".to_string()),
+    ///             payload: None,
+    ///             body: None,
+    ///             headers: None,
+    ///             encoding: TunnelEncoding::Binary,
+    ///             profile: Some("default".to_string()),
+    ///         },
     ///     )
     ///     .await?;
     /// # Ok(())
     /// # }
     /// ```
-    #[allow(clippy::too_many_arguments)]
     pub async fn tunnel_request(
         &self,
         service_port: u16,
-        request_id: u64,
-        method: Method,
-        path: String,
-        query: Value,
-        payload: Option<Value>,
-        headers: Option<Value>,
-        profile: Option<String>,
-        encoding: TunnelEncoding,
+        request: TunnelHttpRequest,
     ) -> Result<(), TunnelRequestError> {
-        // Its packets are prioritized by what's asked for. Each is
-        // prioritized as it's queued, so the class can go once all are.
-        self.request_classes
-            .write()
-            .unwrap()
-            .insert(request_id, TrafficClass::for_path(&path));
+        let in_flight = self.add_request(&request);
+        self.answer_request(service_port, request, &in_flight).await
+    }
 
-        let result = self
-            .answer_tunnel_request(
-                service_port,
-                request_id,
-                method,
-                path,
-                query,
-                payload,
-                headers,
-                profile,
-                encoding,
-            )
-            .await;
+    /// Answers `request`, which [`Self::add_request`] returned `in_flight` for.
+    pub(crate) async fn answer_request(
+        &self,
+        service_port: u16,
+        request: TunnelHttpRequest,
+        in_flight: &InFlight,
+    ) -> Result<(), TunnelRequestError> {
+        let request_id = request.request_id;
+        let encoding = request.encoding;
+        let answer = AssertUnwindSafe(self.route_request(service_port, request)).catch_unwind();
 
-        self.request_classes.write().unwrap().remove(&request_id);
+        let result = select!(
+            () = in_flight.abort.cancelled() => {
+                log::debug!("Request {request_id} was aborted");
+                return Ok(());
+            }
+            result = answer => result.unwrap_or_else(|_| {
+                Err(TunnelRequestError::Other("Answering the request panicked".to_string()))
+            }),
+        );
 
+        let error = result.as_ref().err().map(error_answer);
+        if let Some(error) = error
+            && let Err(err) = self
+                .send_error(request_id, encoding, in_flight, error)
+                .await
+        {
+            log::error!("Failed to tell the client that request {request_id} failed: {err:?}");
+        }
         result
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        clippy::cognitive_complexity
-    )]
-    async fn answer_tunnel_request(
+    /// Answers `request` here, or passes it on to this machine's server.
+    async fn route_request(
         &self,
         service_port: u16,
-        request_id: u64,
-        method: Method,
-        path: String,
-        query: Value,
-        payload: Option<Value>,
-        headers: Option<Value>,
-        profile: Option<String>,
-        encoding: TunnelEncoding,
+        request: TunnelHttpRequest,
     ) -> Result<(), TunnelRequestError> {
-        let abort_token = CancellationToken::new();
+        static ALBUM_COVER: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^files/albums/(\d+)/(\d+)x(\d+)$").unwrap());
 
-        {
-            self.abort_request_tokens
-                .write()
-                .unwrap()
-                .insert(request_id, abort_token.clone());
-        }
-
-        let db = profile.as_ref().and_then(|x| PROFILES.get(x));
-        let media_apis = profile
-            .as_ref()
-            .and_then(|x| moosicbox_media_api::profiles::PROFILES.get(x));
-        let music_apis = media_apis
-            .as_ref()
-            .map(moosicbox_media_api::MediaApis::music_apis);
-
-        match path.to_lowercase().as_str() {
-            "files/media" => match method {
-                Method::Get => {
-                    let query = serde_json::from_value::<GetMediaQuery>(query)
-                        .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
-                    // The same response the HTTP endpoint sends: tiers, exact ranges, time
-                    // seeks, and errors that end the body (K21).
-                    let request_headers: BTreeMap<String, String> = headers
-                        .as_ref()
-                        .and_then(Value::as_object)
-                        .map_or_default(|headers| {
-                            headers
-                                .iter()
-                                .filter_map(|(name, value)| {
-                                    value
-                                        .as_str()
-                                        .map(|value| (name.to_ascii_lowercase(), value.to_string()))
-                                })
-                                .collect()
-                        });
-                    let header =
-                        move |name: &str| request_headers.get(&name.to_ascii_lowercase()).cloned();
-                    let quality = match (query.quality, query.video) {
-                        (None, None) => None,
-                        (quality, video) => Some(
-                            moosicbox_music_api::models::MediaQualityRequest::audio_only(
-                                quality.unwrap_or_default(),
-                            )
-                            .with_video(video.unwrap_or_default()),
-                        ),
-                    };
-                    let request = MediaRequest {
-                        media: parse_media_ref(query.kind, &query.id, query.source.as_deref())
-                            .map_err(|error| TunnelRequestError::BadRequest(error.to_string()))?,
-                        quality,
-                        format: query.format,
-                        bitrate: query.bitrate,
-                        compression_level: query.compression_level,
-                        seek: query.seek,
-                        header: &header,
-                    };
-                    let media_apis = media_apis.ok_or(TunnelRequestError::MissingProfile)?;
-                    match serve_media_request(&media_apis, request).await {
-                        Ok(response) => {
-                            let mut response_headers: BTreeMap<String, String> =
-                                response.headers.into_iter().collect();
-                            if let Some(length) = response.length {
-                                response_headers
-                                    .insert("content-length".to_string(), length.to_string());
-                            }
-                            self.send_stream(
-                                request_id,
-                                response.status,
-                                &response_headers,
-                                response.body,
-                                encoding,
-                            )
-                            .await?;
-                        }
-                        Err(error) => {
-                            log::error!("Failed to serve media: {error}");
-                            self.send(
-                                request_id,
-                                error.status(),
-                                &BTreeMap::new(),
-                                Cursor::new(error.to_string().into_bytes()),
-                                encoding,
-                            )?;
-                        }
-                    }
-                    Ok(())
-                }
-                Method::Head => {
-                    self.proxy_localhost_request(
-                        service_port,
-                        request_id,
-                        method,
-                        path,
-                        query,
-                        payload,
-                        headers,
-                        profile,
-                        encoding,
-                    )
-                    .await
-                }
-                _ => Err(TunnelRequestError::UnsupportedMethod),
-            },
-            "files/media/info" => match method {
-                Method::Get => {
-                    let query = serde_json::from_value::<GetMediaInfoQuery>(query)
-                        .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
-
-                    let mut headers = BTreeMap::new();
-                    headers.insert("content-type".to_string(), "application/json".to_string());
-
-                    let media_apis = media_apis.ok_or(TunnelRequestError::MissingProfile)?;
-                    let media = parse_media_ref(query.kind, &query.id, query.source.as_deref())
-                        .map_err(|error| TunnelRequestError::BadRequest(error.to_string()))?;
-
-                    if let Ok(info) = get_media_info(&media_apis, &media).await {
-                        let mut bytes: Vec<u8> = Vec::new();
-                        serde_json::to_writer(&mut bytes, &info)?;
-                        self.send(request_id, 200, &headers, Cursor::new(bytes), encoding)?;
-                    }
-
-                    Ok(())
-                }
-                _ => Err(TunnelRequestError::UnsupportedMethod),
-            },
+        let path = request.path.to_lowercase();
+        match (path.as_str(), request.method) {
+            ("files/media", Method::Get) => self.send_media(request).await,
+            ("files/media/info", Method::Get) => self.send_media_info(request).await,
+            ("files/media", Method::Head) => {
+                self.proxy_localhost_request(service_port, request).await
+            }
+            ("files/media" | "files/media/info", _) => Err(TunnelRequestError::UnsupportedMethod),
             _ => {
-                let re = Regex::new(r"^files/albums/(\d+)/(\d+)x(\d+)$")?;
-                if let Some(caps) = re.captures(&path) {
-                    match method {
-                        Method::Get => {
-                            let query = serde_json::from_value::<AlbumCoverQuery>(query)
-                                .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
-
-                            let album_id_string = caps
-                                .get(1)
-                                .ok_or(TunnelRequestError::BadRequest("Invalid album_id".into()))?
-                                .as_str();
-
-                            let source = query.source.clone().unwrap_or_else(ApiSource::library);
-                            let album_id = if source.is_library() {
-                                album_id_string.parse::<u64>().map(Id::Number)
-                            } else {
-                                Ok(Id::String(album_id_string.to_owned()))
-                            }
-                            .map_err(|_| {
-                                TunnelRequestError::BadRequest("Invalid album_id".into())
-                            })?;
-
-                            let width = caps
-                                .get(2)
-                                .ok_or(TunnelRequestError::BadRequest("Missing width".into()))?
-                                .as_str()
-                                .parse::<u32>()
-                                .map_err(|_| TunnelRequestError::BadRequest("Bad width".into()))?;
-                            let height = caps
-                                .get(3)
-                                .ok_or(TunnelRequestError::BadRequest("Missing height".into()))?
-                                .as_str()
-                                .parse::<u32>()
-                                .map_err(|_| TunnelRequestError::BadRequest("Bad height".into()))?;
-
-                            let music_apis =
-                                music_apis.ok_or(TunnelRequestError::MissingProfile)?;
-                            let api = music_apis
-                                .get(&query.source.clone().unwrap_or_else(ApiSource::library))
-                                .ok_or_else(|| {
-                                    TunnelRequestError::BadRequest("Invalid source".to_string())
-                                })?;
-
-                            let album = api
-                                .album(&album_id)
-                                .await
-                                .map_err(|e| {
-                                    TunnelRequestError::NotFound(format!(
-                                        "Failed to get album: {e:?}"
-                                    ))
-                                })?
-                                .ok_or_else(|| {
-                                    TunnelRequestError::NotFound(format!(
-                                        "Album not found: {}",
-                                        album_id.clone()
-                                    ))
-                                })?;
-
-                            let path = get_album_cover(
-                                &**api,
-                                &db.ok_or(TunnelRequestError::MissingProfile)?,
-                                &album,
-                                u16::try_from(std::cmp::max(width, height)).unwrap().into(),
-                            )
-                            .await
-                            .map_err(|e| TunnelRequestError::Request(e.to_string()))?;
-
-                            let mut headers = BTreeMap::new();
-                            let resized = {
-                                use moosicbox_image::{
-                                    Encoding, image::try_resize_local_file_async,
-                                };
-                                if let Some(resized) = try_resize_local_file_async(
-                                    width,
-                                    height,
-                                    &path,
-                                    Encoding::Webp,
-                                    80,
-                                )
-                                .await
-                                .map_err(|e| {
-                                    TunnelRequestError::InternalServerError(Box::new(
-                                        AlbumCoverError::File(path.clone(), e.to_string()),
-                                    ))
-                                })? {
-                                    headers.insert(
-                                        "content-type".to_string(),
-                                        "image/webp".to_string(),
-                                    );
-                                    resized
-                                } else {
-                                    headers.insert(
-                                        "content-type".to_string(),
-                                        "image/jpeg".to_string(),
-                                    );
-                                    try_resize_local_file_async(
-                                        width,
-                                        height,
-                                        &path,
-                                        Encoding::Jpeg,
-                                        80,
-                                    )
-                                    .await
-                                    .map_err(|e| {
-                                        TunnelRequestError::InternalServerError(Box::new(
-                                            AlbumCoverError::File(path.clone(), e.to_string()),
-                                        ))
-                                    })?
-                                    .ok_or_else(|| {
-                                        TunnelRequestError::InternalServerError(Box::new(
-                                            AlbumCoverError::File(
-                                                path,
-                                                "No cover from Option".to_string(),
-                                            ),
-                                        ))
-                                    })?
-                                }
-                            };
-
-                            headers.insert(
-                                "cache-control".to_string(),
-                                format!("max-age={}", 86400u32 * 14),
-                            );
-                            self.send(request_id, 200, &headers, Cursor::new(resized), encoding)?;
-
-                            Ok(())
-                        }
-                        _ => Err(TunnelRequestError::UnsupportedMethod),
+                if let Some(captures) = ALBUM_COVER.captures(&request.path)
+                    && request.method != Method::Head
+                {
+                    if request.method != Method::Get {
+                        return Err(TunnelRequestError::UnsupportedMethod);
                     }
+                    let (_, [album_id, width, height]) = captures.extract();
+                    self.send_album_cover(&request, album_id, width, height)
+                        .await
                 } else {
-                    self.proxy_localhost_request(
-                        service_port,
-                        request_id,
-                        method,
-                        path,
-                        query,
-                        payload,
-                        headers,
-                        profile,
-                        encoding,
-                    )
-                    .await?;
-
-                    Ok(())
+                    self.proxy_localhost_request(service_port, request).await
                 }
             }
         }
     }
 
+    /// Answers a `files/media` request with the response the HTTP endpoint
+    /// sends: tiers, exact ranges, time seeks, and errors that end the body
+    /// (K21).
+    async fn send_media(&self, request: TunnelHttpRequest) -> Result<(), TunnelRequestError> {
+        let TunnelHttpRequest {
+            request_id,
+            query,
+            headers,
+            profile,
+            encoding,
+            ..
+        } = request;
+        let query = serde_json::from_value::<GetMediaQuery>(query)
+            .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
+        let request_headers = header_map(headers.as_ref());
+        let header = move |name: &str| request_headers.get(&name.to_ascii_lowercase()).cloned();
+        let quality = match (query.quality, query.video) {
+            (None, None) => None,
+            (quality, video) => Some(
+                moosicbox_music_api::models::MediaQualityRequest::audio_only(
+                    quality.unwrap_or_default(),
+                )
+                .with_video(video.unwrap_or_default()),
+            ),
+        };
+        let request = MediaRequest {
+            media: parse_media_ref(query.kind, &query.id, query.source.as_deref())
+                .map_err(|error| TunnelRequestError::BadRequest(error.to_string()))?,
+            quality,
+            format: query.format,
+            bitrate: query.bitrate,
+            compression_level: query.compression_level,
+            seek: query.seek,
+            header: &header,
+        };
+        let media_apis = media_apis(profile.as_deref())?;
+
+        match serve_media_request(&media_apis, request).await {
+            Ok(response) => {
+                let mut headers: BTreeMap<String, String> = response.headers.into_iter().collect();
+                if let Some(length) = response.length {
+                    headers.insert("content-length".to_string(), length.to_string());
+                }
+                self.send_stream(
+                    request_id,
+                    response.status,
+                    &headers,
+                    response.body,
+                    encoding,
+                )
+                .await
+            }
+            Err(error) => {
+                log::error!("Failed to serve media: {error}");
+                self.send(
+                    request_id,
+                    error.status(),
+                    BTreeMap::new(),
+                    error.to_string().as_bytes(),
+                    encoding,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Answers a `files/media/info` request.
+    async fn send_media_info(&self, request: TunnelHttpRequest) -> Result<(), TunnelRequestError> {
+        let query = serde_json::from_value::<GetMediaInfoQuery>(request.query)
+            .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
+        let media_apis = media_apis(request.profile.as_deref())?;
+        let media = parse_media_ref(query.kind, &query.id, query.source.as_deref())
+            .map_err(|error| TunnelRequestError::BadRequest(error.to_string()))?;
+
+        let info = get_media_info(&media_apis, &media)
+            .await
+            .map_err(|error| match error {
+                TrackInfoError::MediaNotFound(_) | TrackInfoError::NotFound(_) => {
+                    TunnelRequestError::NotFound(error.to_string())
+                }
+                TrackInfoError::MediaApi(
+                    moosicbox_media_api::Error::ApiNotFound { .. }
+                    | moosicbox_media_api::Error::SourceNotFound(_),
+                ) => TunnelRequestError::BadRequest(error.to_string()),
+                _ => wrap_to_500(error),
+            })?;
+
+        let headers =
+            BTreeMap::from([("content-type".to_string(), "application/json".to_string())]);
+        self.send(
+            request.request_id,
+            200,
+            headers,
+            &serde_json::to_vec(&info)?,
+            request.encoding,
+        )
+        .await
+    }
+
+    /// Answers a `files/albums/{album_id}/{width}x{height}` request.
+    async fn send_album_cover(
+        &self,
+        request: &TunnelHttpRequest,
+        album_id: &str,
+        width: &str,
+        height: &str,
+    ) -> Result<(), TunnelRequestError> {
+        use moosicbox_image::{Encoding, image::try_resize_local_file_async};
+
+        // The largest size either side may have
+        let size = |value: &str, name: &str| {
+            value
+                .parse::<u16>()
+                .map_err(|_| TunnelRequestError::BadRequest(format!("Bad {name}")))
+        };
+
+        let query = serde_json::from_value::<AlbumCoverQuery>(request.query.clone())
+            .map_err(|e| TunnelRequestError::InvalidQuery(e.to_string()))?;
+        let source = query.source.unwrap_or_else(ApiSource::library);
+        let album_id = if source.is_library() {
+            album_id
+                .parse::<u64>()
+                .map(Id::Number)
+                .map_err(|_| TunnelRequestError::BadRequest("Invalid album_id".into()))?
+        } else {
+            Id::String(album_id.to_owned())
+        };
+        let width = size(width, "width")?;
+        let height = size(height, "height")?;
+
+        let music_apis = media_apis(request.profile.as_deref())?.music_apis();
+        let db = request
+            .profile
+            .as_ref()
+            .and_then(|profile| PROFILES.get(profile))
+            .ok_or(TunnelRequestError::MissingProfile)?;
+        let api = music_apis
+            .get(&source)
+            .ok_or_else(|| TunnelRequestError::BadRequest("Invalid source".to_string()))?;
+
+        let album = api
+            .album(&album_id)
+            .await
+            .map_err(|e| TunnelRequestError::NotFound(format!("Failed to get album: {e:?}")))?
+            .ok_or_else(|| TunnelRequestError::NotFound(format!("Album not found: {album_id}")))?;
+
+        let path = get_album_cover(&**api, &db, &album, width.max(height).into())
+            .await
+            .map_err(|e| match e {
+                AlbumCoverError::NotFound(_) => TunnelRequestError::NotFound(e.to_string()),
+                _ => wrap_to_500(e),
+            })?;
+
+        let resize = |encoding| {
+            let path = path.clone();
+            async move {
+                try_resize_local_file_async(width.into(), height.into(), &path, encoding, 80)
+                    .await
+                    .map_err(|e| wrap_to_500(AlbumCoverError::File(path.clone(), e.to_string())))
+            }
+        };
+        let (content_type, resized) = if let Some(resized) = resize(Encoding::Webp).await? {
+            ("image/webp", resized)
+        } else {
+            let resized = resize(Encoding::Jpeg).await?.ok_or_else(|| {
+                wrap_to_500(AlbumCoverError::File(
+                    path.clone(),
+                    "No cover from Option".to_string(),
+                ))
+            })?;
+            ("image/jpeg", resized)
+        };
+
+        let headers = BTreeMap::from([
+            ("content-type".to_string(), content_type.to_string()),
+            (
+                "cache-control".to_string(),
+                format!("max-age={}", 86400u32 * 14),
+            ),
+        ]);
+        self.send(request.request_id, 200, headers, &resized, request.encoding)
+            .await
+    }
+
     /// Processes a websocket tunnel request, handling player actions and message forwarding.
+    ///
+    /// The request takes effect even if the tunnel was disconnected since it
+    /// came in; only the replies to it are lost then.
     ///
     /// # Panics
     ///
@@ -1944,7 +2006,6 @@ impl TunnelSender {
     ///
     /// # Errors
     ///
-    /// * If the tunnel is not connected.
     /// * If websocket message processing fails.
     /// * If a tunnel response cannot be sent to the remote side.
     ///
@@ -1993,33 +2054,39 @@ impl TunnelSender {
         log::debug!(
             "Processing tunnel ws request request_id={request_id} packet_id={packet_id} conn_id={conn_id}"
         );
-        let sender =
-            TunnelWebsocketSender {
-                id: self.id,
-                propagate_id: conn_id,
-                packet_id,
-                request_id,
-                root_sender: sender,
-                tunnel_sender: self.sender.read().unwrap().clone().ok_or_else(|| {
-                    TunnelRequestError::Other("Tunnel is not connected".to_string())
-                })?,
-                profile,
-            };
+        let sender = TunnelWebsocketSender {
+            id: self.id,
+            propagate_id: conn_id,
+            packet_id,
+            request_id,
+            root_sender: sender,
+            // Without a connection, a sender that leads nowhere
+            tunnel_sender: self
+                .sender
+                .read()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| moosicbox_channel_utils::futures_channel::unbounded().0),
+            profile,
+        };
         moosicbox_ws::process_message(&self.config_db, value, context, &sender).await?;
         log::debug!("Processed tunnel ws request {request_id} {packet_id}");
         Ok(())
     }
 
-    /// Aborts an in-progress tunnel request by cancelling its token.
-    ///
-    /// # Panics
-    ///
-    /// * If the `abort_request_tokens` `RwLock` is poisoned
+    /// Stops answering an HTTP tunnel request that nobody waits for any more.
     pub fn abort_request(&self, request_id: u64) {
-        if let Some(token) = self.abort_request_tokens.read().unwrap().get(&request_id) {
-            token.cancel();
+        if let Some(request) = self.in_flight.get(request_id) {
+            request.abort.cancel();
         }
     }
+}
+
+/// The media APIs of `profile`.
+fn media_apis(profile: Option<&str>) -> Result<moosicbox_media_api::MediaApis, TunnelRequestError> {
+    profile
+        .and_then(|profile| moosicbox_media_api::profiles::PROFILES.get(profile))
+        .ok_or(TunnelRequestError::MissingProfile)
 }
 
 #[cfg(test)]
@@ -2029,6 +2096,7 @@ mod tests {
     use moosicbox_video_models::{ChannelRef, Video, VideoSource};
 
     use super::*;
+    use crate::in_flight;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
 
@@ -2052,21 +2120,20 @@ mod tests {
         );
         assert_eq!(request.headers()[AUTHORIZATION], "Bearer access");
         assert_eq!(request.headers()["upgrade"], "websocket");
+        assert_eq!(request.headers()[PROTOCOL_HEADER], "2");
     }
 
     #[test_log::test]
-    fn test_init_binary_request_buffer_first_packet() {
+    fn test_packet_header_first_packet() {
         let request_id = 12345_u64;
         let packet_id = 1_u32;
-        let last = false;
+        let last = 0;
         let status = 200_u16;
         let mut headers = BTreeMap::new();
         headers.insert("content-type".to_string(), "application/json".to_string());
 
-        let mut buf = vec![0_u8; 1024];
-        let offset = TunnelSender::init_binary_request_buffer(
-            request_id, packet_id, last, status, &headers, &mut buf,
-        );
+        let buf = TunnelSender::packet_header(request_id, packet_id, last, status, &headers);
+        let offset = buf.len();
 
         // Verify request_id is at the start
         let stored_request_id = u64::from_be_bytes(buf[0..8].try_into().unwrap());
@@ -2088,17 +2155,15 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_init_binary_request_buffer_subsequent_packet() {
+    fn test_packet_header_subsequent_packet() {
         let request_id = 67890_u64;
         let packet_id = 5_u32;
-        let last = true;
+        let last = PACKET_LAST;
         let status = 200_u16;
         let headers = BTreeMap::new();
 
-        let mut buf = vec![0_u8; 256];
-        let offset = TunnelSender::init_binary_request_buffer(
-            request_id, packet_id, last, status, &headers, &mut buf,
-        );
+        let buf = TunnelSender::packet_header(request_id, packet_id, last, status, &headers);
+        let offset = buf.len();
 
         // Verify request_id
         let stored_request_id = u64::from_be_bytes(buf[0..8].try_into().unwrap());
@@ -2116,17 +2181,15 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_init_binary_request_buffer_with_empty_headers() {
+    fn test_packet_header_with_empty_headers() {
         let request_id = 1_u64;
         let packet_id = 1_u32;
-        let last = false;
+        let last = 0;
         let status = 404_u16;
         let headers = BTreeMap::new();
 
-        let mut buf = vec![0_u8; 512];
-        let offset = TunnelSender::init_binary_request_buffer(
-            request_id, packet_id, last, status, &headers, &mut buf,
-        );
+        let buf = TunnelSender::packet_header(request_id, packet_id, last, status, &headers);
+        let offset = buf.len();
 
         // Even with empty headers, JSON serialization produces "{}"
         // Verify the headers length is stored
@@ -2135,26 +2198,6 @@ mod tests {
 
         // Verify offset accounts for empty headers
         assert!(offset > 19);
-    }
-
-    #[test_log::test]
-    fn test_init_binary_request_buffer_consistent_offset() {
-        let mut headers = BTreeMap::new();
-        headers.insert("key1".to_string(), "value1".to_string());
-        headers.insert("key2".to_string(), "value2".to_string());
-
-        let mut buf1 = vec![0_u8; 1024];
-        let offset1 =
-            TunnelSender::init_binary_request_buffer(1, 1, false, 200, &headers, &mut buf1);
-
-        let mut buf2 = vec![0_u8; 1024];
-        let offset2 =
-            TunnelSender::init_binary_request_buffer(1, 1, false, 200, &headers, &mut buf2);
-
-        // Same inputs should produce same offset
-        assert_eq!(offset1, offset2);
-        // Buffers should be identical up to the offset
-        assert_eq!(&buf1[..offset1], &buf2[..offset2]);
     }
 
     #[test_log::test]
@@ -2168,64 +2211,34 @@ mod tests {
     }
 
     #[test_log::test]
-    fn test_is_request_aborted_returns_false_for_unknown_request() {
-        // When a request_id doesn't exist in the tokens map, should return false
-        let tokens = Arc::new(RwLock::new(BTreeMap::new()));
-        let unknown_request_id = 99999_u64;
+    fn packets_of_an_aborted_request_are_skipped() {
+        let requests = InFlightRequests::default();
+        let (aborted, active) = (requests.add(1, "a"), requests.add(2, "b"));
+        let queued = |request| Some(Box::new(Queued::at_once(request)));
+        let packet = |request_id, request| {
+            TunnelResponseMessage::Packet(TunnelResponsePacket {
+                request_id,
+                packet_id: 1,
+                message: Message::Binary(Bytes::from_static(&[1])),
+                broadcast: true,
+                except_id: None,
+                only_id: None,
+                class: TrafficClass::Api,
+                request,
+            })
+        };
+        aborted.abort.cancel();
 
-        assert!(!TunnelSender::is_request_aborted(
-            unknown_request_id,
-            &tokens
-        ));
+        assert_eq!(outgoing(packet(1, queued(aborted)), 1024), None);
+        assert!(outgoing(packet(2, queued(active)), 1024).is_some());
+        assert!(outgoing(packet(3, None), 1024).is_some());
     }
 
     #[test_log::test]
-    fn test_is_request_aborted_returns_false_for_uncancelled_token() {
-        let tokens = Arc::new(RwLock::new(BTreeMap::new()));
-        let request_id = 12345_u64;
-        let token = CancellationToken::new();
-
-        tokens.write().unwrap().insert(request_id, token);
-
-        // Token exists but is not cancelled
-        assert!(!TunnelSender::is_request_aborted(request_id, &tokens));
-    }
-
-    #[test_log::test]
-    fn test_is_request_aborted_returns_true_for_cancelled_token() {
-        let tokens = Arc::new(RwLock::new(BTreeMap::new()));
-        let request_id = 12345_u64;
-        let token = CancellationToken::new();
-
-        // Cancel the token before checking
-        token.cancel();
-        tokens.write().unwrap().insert(request_id, token);
-
-        // Token exists and is cancelled
-        assert!(TunnelSender::is_request_aborted(request_id, &tokens));
-    }
-
-    #[test_log::test]
-    fn test_is_request_aborted_handles_multiple_requests() {
-        let tokens = Arc::new(RwLock::new(BTreeMap::new()));
-
-        let cancelled_id = 111_u64;
-        let active_id = 222_u64;
-
-        let cancelled_token = CancellationToken::new();
-        cancelled_token.cancel();
-
-        let active_token = CancellationToken::new();
-
-        {
-            let mut tokens_guard = tokens.write().unwrap();
-            tokens_guard.insert(cancelled_id, cancelled_token);
-            tokens_guard.insert(active_id, active_token);
-        }
-
-        // Verify each request is checked independently
-        assert!(TunnelSender::is_request_aborted(cancelled_id, &tokens));
-        assert!(!TunnelSender::is_request_aborted(active_id, &tokens));
+    fn a_message_the_tunnel_server_cant_take_is_dropped() {
+        assert!(outgoing(ws_event("{\"a\":1}"), 1024).is_some());
+        assert_eq!(outgoing(ws_event("{\"a\":1}"), 10), None);
+        assert_eq!(outgoing(ws_event("not json"), 1024), None);
     }
 
     type TestReceiver =
@@ -2426,6 +2439,7 @@ mod tests {
             except_id: None,
             only_id: None,
             class,
+            request: None,
         })
     }
 
@@ -2519,14 +2533,14 @@ mod tests {
             "token".to_string(),
             config_db().await,
         );
-        sender
-            .request_classes
-            .write()
-            .unwrap()
-            .insert(7, TrafficClass::for_path("files/media"));
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        sender.sender.write().unwrap().replace(tx);
+        let _request = sender.in_flight.add(7, "files/media");
 
-        assert_eq!(sender.request_class(7), TrafficClass::Audio);
-        assert_eq!(sender.request_class(8), TrafficClass::Api);
+        sender.send_bytes(7, 1, vec![]).unwrap();
+        sender.send_message(8, 1, "").unwrap();
+
+        assert_eq!(describe(&queued(&mut rx)), vec!["audio:7:1", "api:8:1"]);
     }
 
     #[test_log::test]
@@ -2711,6 +2725,141 @@ mod tests {
 
     const TUNNEL_MEDIA_PROFILE: &str = "tunnel_media";
 
+    /// A request as an older tunnel server sends it, without the query as the
+    /// client wrote it.
+    fn http_request(
+        request_id: u64,
+        method: Method,
+        path: &str,
+        query: Value,
+    ) -> TunnelHttpRequest {
+        TunnelHttpRequest {
+            request_id,
+            method,
+            path: path.to_string(),
+            query,
+            query_string: None,
+            payload: None,
+            body: None,
+            headers: None,
+            encoding: TunnelEncoding::Binary,
+            profile: Some(TUNNEL_MEDIA_PROFILE.to_string()),
+        }
+    }
+
+    #[test_log::test]
+    fn a_query_is_kept_or_escaped_again() {
+        let mut request = http_request(
+            1,
+            Method::Get,
+            "search",
+            serde_json::json!({"query": "R&B #1 100%+", "limit": 5}),
+        );
+        assert_eq!(
+            query_string(&request).unwrap(),
+            "limit=5&query=R%26B+%231+100%25%2B"
+        );
+
+        request.query_string = Some("a=1&a=%26&b".to_string());
+        assert_eq!(query_string(&request).unwrap(), "a=1&a=%26&b");
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn a_response_is_cut_into_packets() {
+        let (sender, _handle) = TunnelSender::with_target(None, config_db().await);
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        sender.sender.write().unwrap().replace(tx);
+        let body = (0..300_000_u32)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect::<Vec<_>>();
+
+        sender
+            .send(1, 200, BTreeMap::new(), &body, TunnelEncoding::Binary)
+            .await
+            .unwrap();
+
+        let responses = responses(&mut rx);
+        assert_eq!(response(&responses, 1), (200, body));
+        assert_eq!(responses.len(), 5);
+        assert_eq!(
+            responses.iter().map(|x| x.last).collect::<Vec<_>>(),
+            [false, false, false, false, true]
+        );
+        assert_eq!(
+            responses[0].headers.as_ref().unwrap()["content-length"],
+            "300000"
+        );
+    }
+
+    /// Sends an endless response, and returns how many bytes of it are queued
+    /// while none are sent, and how many more after those are.
+    async fn queued_of_an_endless_response(encoding: TunnelEncoding) -> [usize; 2] {
+        let (sender, _handle) = TunnelSender::with_target(None, config_db().await);
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        sender.sender.write().unwrap().replace(tx);
+        let _request = sender.in_flight.add(1, "file");
+        let part = Ok::<_, std::io::Error>(Bytes::from(vec![7; 10_000]));
+        let stream = futures_util::stream::repeat_with(|| part.as_ref().unwrap().clone()).map(Ok);
+        let headers = BTreeMap::new();
+        let mut answer =
+            Box::pin(sender.send_stream::<std::io::Error>(1, 200, &headers, stream, encoding));
+
+        let mut sizes = [0; 2];
+        for size in &mut sizes {
+            // It gets nowhere for as long as nothing is sent
+            timeout(Duration::from_millis(200), &mut answer)
+                .await
+                .unwrap_err();
+            *size = queued(&mut rx).iter().map(TunnelResponseMessage::len).sum();
+        }
+        sizes
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn a_large_response_waits_for_its_earlier_packets_to_be_sent() {
+        let window = in_flight::WINDOW as usize;
+        for encoding in [
+            TunnelEncoding::Binary,
+            #[cfg(feature = "base64")]
+            TunnelEncoding::Base64,
+        ] {
+            for size in queued_of_an_endless_response(encoding).await {
+                assert!(
+                    (window / 2..=window).contains(&size),
+                    "{encoding:?}: {size}"
+                );
+            }
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn a_response_that_fails_halfway_ends_as_aborted() {
+        let (sender, _handle) = TunnelSender::with_target(None, config_db().await);
+        let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        sender.sender.write().unwrap().replace(tx);
+        let request = sender.in_flight.add(1, "file");
+        let stream = futures_util::stream::iter([
+            Ok(Bytes::from(vec![7; 100_000])),
+            Err(std::io::Error::other("the disk is gone")),
+        ]);
+
+        let err = sender
+            .send_stream(1, 200, &BTreeMap::new(), stream, TunnelEncoding::Binary)
+            .await
+            .unwrap_err();
+        sender
+            .send_error(1, TunnelEncoding::Binary, &request, error_answer(&err))
+            .await
+            .unwrap();
+
+        let responses = responses(&mut rx);
+        assert_eq!(responses[0].status, Some(200));
+        let end = responses.last().unwrap();
+        assert!(end.aborted);
+        assert_eq!(end.packet_id, u32::try_from(responses.len()).unwrap());
+        assert!(responses.iter().all(|response| !response.last));
+    }
+
     /// The responses queued in `rx`, as the tunnel server reads them.
     fn responses(rx: &mut TestReceiver) -> Vec<moosicbox_tunnel::TunnelResponse> {
         queued(rx)
@@ -2776,17 +2925,7 @@ mod tests {
         let (tx, mut rx) = moosicbox_channel_utils::futures_channel::unbounded();
         sender.sender.write().unwrap().replace(tx);
         let request = |request_id, path: &str, query| {
-            sender.tunnel_request(
-                8080,
-                request_id,
-                Method::Get,
-                path.to_string(),
-                query,
-                None,
-                None,
-                Some(TUNNEL_MEDIA_PROFILE.to_string()),
-                TunnelEncoding::Binary,
-            )
+            sender.tunnel_request(8080, http_request(request_id, Method::Get, path, query))
         };
 
         request(
@@ -2833,6 +2972,10 @@ mod tests {
             matches!(unknown, Err(TunnelRequestError::BadRequest(ref error)) if error.contains("Nowhere")),
             "{unknown:?}"
         );
+        // The client hears of it too
+        let (status, body) = response(&responses, 4);
+        assert_eq!(status, 400);
+        assert!(String::from_utf8(body).unwrap().contains("Nowhere"));
         std::fs::remove_file(file).unwrap();
     }
 
@@ -2867,14 +3010,12 @@ mod tests {
         sender
             .tunnel_request(
                 port,
-                1,
-                Method::Post,
-                "files/media/prefetch".to_string(),
-                serde_json::json!({"type": "VIDEO", "id": "v1", "source": "Youtube"}),
-                None,
-                None,
-                Some(TUNNEL_MEDIA_PROFILE.to_string()),
-                TunnelEncoding::Binary,
+                http_request(
+                    1,
+                    Method::Post,
+                    "files/media/prefetch",
+                    serde_json::json!({"type": "VIDEO", "id": "v1", "source": "Youtube"}),
+                ),
             )
             .await
             .unwrap();
