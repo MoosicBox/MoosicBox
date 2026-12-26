@@ -339,9 +339,8 @@ impl IrohEndpoint {
         fallback: Vec<::iroh::RelayUrl>,
     ) -> io::Result<Self> {
         let relay_map = config.relay_map()?;
-        let endpoint = config
-            .builder()?
-            .bind()
+        // Boxed because iroh's future is so large that every caller's would be as well.
+        let endpoint = Box::pin(config.builder()?.bind())
             .await
             .map_err(|error| io::Error::other(format!("{error:#}")))?;
         let id = convert::peer_id(&endpoint.id());
