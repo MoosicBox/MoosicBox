@@ -41,8 +41,8 @@ use std::{collections::BTreeMap, io::Write};
 use async_trait::async_trait;
 use flume::Receiver;
 use html::{
-    color_to_css_string, element_classes_to_html, element_style_to_html, number_to_html_string,
-    write_css_attr_important,
+    color_to_css_string, css_for_style_element, element_classes_to_html, element_style_to_html,
+    number_to_html_string, write_attr, write_css_attr_important,
 };
 use hyperchad_renderer::{
     Color, Handle, HtmlTagRenderer, RenderRunner, Renderer, ToRenderRunner, View,
@@ -130,12 +130,48 @@ fn override_key(container: &Container) -> String {
     format!("{:x}", core::ptr::from_ref(container).addr())
 }
 
+/// `value` with every character that `plain` doesn't accept as a CSS escape,
+/// which is safe in a style element too.
+fn css_escape(value: &str, plain: impl Fn(usize, char) -> bool) -> String {
+    use std::fmt::Write as _;
+
+    let mut escaped = String::with_capacity(value.len());
+    for (i, c) in value.char_indices() {
+        if plain(i, c) {
+            escaped.push(c);
+        } else {
+            let _ = write!(escaped, "\\{:x} ", u32::from(c));
+        }
+    }
+    escaped
+}
+
+/// `value` as a double-quoted CSS string.
+fn css_string(value: &str) -> String {
+    let value = css_escape(value, |_, c| {
+        !matches!(c, '"' | '\\' | '<') && !c.is_ascii_control()
+    });
+    format!("\"{value}\"")
+}
+
+/// `value` as a CSS identifier, such as an ID in a selector.
+fn css_ident(value: &str) -> String {
+    // An identifier can't start with a digit, or a dash and a digit
+    let start = usize::from(value.starts_with('-'));
+    css_escape(value, |i, c| {
+        !c.is_ascii()
+            || c.is_ascii_alphabetic()
+            || matches!(c, '-' | '_')
+            || (i > start && c.is_ascii_digit())
+    })
+}
+
 /// The CSS selector of `container`'s override rules: its id, or else its
 /// `data-hc-o` key (see `override_key`).
 fn override_selector(container: &Container) -> String {
     container.str_id.as_ref().map_or_else(
         || format!("[data-hc-o=\"{}\"]", override_key(container)),
-        |id| format!("#{id}"),
+        |id| format!("#{}", css_ident(id)),
     )
 }
 
@@ -227,9 +263,7 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
         is_flex_child: bool,
     ) -> Result<(), std::io::Error> {
         if let Some(id) = &container.str_id {
-            f.write_all(b" id=\"")?;
-            f.write_all(id.as_bytes())?;
-            f.write_all(b"\"")?;
+            write_attr(f, b"id", id.as_bytes())?;
         } else if !container.overrides.is_empty() {
             // The handle its override rules select it by (see `override_key`)
             f.write_all(b" data-hc-o=\"")?;
@@ -251,11 +285,7 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
         element_classes_to_html(f, container)?;
 
         for (key, value) in &container.data {
-            f.write_all(b" data-")?;
-            f.write_all(key.as_bytes())?;
-            f.write_all(b"=\"")?;
-            f.write_all(html_escape::encode_quoted_attribute(value).as_bytes())?;
-            f.write_all(b"\"")?;
+            write_attr(f, format!("data-{key}").as_bytes(), value.as_bytes())?;
         }
 
         Ok(())
@@ -308,9 +338,9 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
             for (key, value) in &ui_states {
                 f.write_all(b"html[")?;
                 f.write_all(ui_state_attr(key).as_bytes())?;
-                f.write_all(b"=\"")?;
-                f.write_all(html_escape::encode_double_quoted_attribute(value).as_bytes())?;
-                f.write_all(b"\"] ")?;
+                f.write_all(b"=")?;
+                f.write_all(css_string(value).as_bytes())?;
+                f.write_all(b"] ")?;
             }
             f.write_all(override_selector(container).as_bytes())?;
             f.write_all(b"{")?;
@@ -565,7 +595,7 @@ impl HtmlTagRenderer for DefaultHtmlTagRenderer {
                         write_css_attr_important(
                             f,
                             override_item_to_css_name(o),
-                            x.join(",").as_bytes(),
+                            css_for_style_element(&x.join(",")).as_bytes(),
                         )?;
                     }
                     OverrideItem::FontWeight(x) => {
@@ -1315,6 +1345,21 @@ mod tests {
         },
     };
     use std::collections::BTreeMap;
+
+    #[test_log::test]
+    fn css_values_cannot_leave_their_string_or_selector() {
+        assert_eq!(css_string("dark é"), "\"dark é\"");
+        assert_eq!(
+            css_string("a\"b\\c</style>\n"),
+            "\"a\\22 b\\5c c\\3c /style>\\a \""
+        );
+        assert_eq!(css_ident("home-1_é"), "home-1_é");
+        assert_eq!(
+            css_ident("1 a.b</style>"),
+            "\\31 \\20 a\\2e b\\3c \\2f style\\3e "
+        );
+        assert_eq!(css_ident("-1"), "-\\31 ");
+    }
 
     #[test_log::test]
     fn title_headers_encode_like_encode_uri_component() {

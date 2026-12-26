@@ -349,9 +349,9 @@ fn value_to_js(value: &Value, serializable: bool) -> (String, bool) {
         Value::Key(key) => (format!("'{key}'"), true),
         Value::String(x) => (
             if serializable {
-                format!("{{String:'{x}'}}")
+                format!("{{String:{}}}", js_string(x))
             } else {
-                format!("'{x}'")
+                js_string(x)
             },
             true,
         ),
@@ -368,8 +368,8 @@ fn action_effect_to_js(effect: &ActionEffect) -> (String, Option<String>) {
 
 /// Converts an action effect to a JavaScript attribute string.
 ///
-/// Applies effect modifiers (delay, throttle) to the action and formats it as an
-/// HTML attribute value suitable for hyperchad event handlers.
+/// Applies effect modifiers (delay, throttle) to the action. The result is the
+/// script itself: `write_attr` escapes it, and only there.
 fn action_effect_to_js_attr(effect: &ActionEffect) -> String {
     let (action, reset) = action_effect_to_js(effect);
 
@@ -387,7 +387,7 @@ fn action_effect_to_js_attr(effect: &ActionEffect) -> String {
 
     format!(
         "{action}{}",
-        reset.map_or_else(String::new, |reset| format!("`{reset}`"))
+        reset.map_or_else(String::new, |reset| js_template(&reset))
     )
 }
 
@@ -404,12 +404,12 @@ fn element_target_to_js(target: &ElementTarget) -> String {
     #[allow(clippy::match_wildcard_for_single_variants)]
     match target {
         ElementTarget::ById(id) => match id {
-            Target::Literal(id) => format!("[document.getElementById('{id}')]"),
+            Target::Literal(id) => format!("[document.getElementById({})]", js_string(id)),
             Target::Ref(js_var) => format!("[document.getElementById({js_var})]"),
         },
         ElementTarget::Selector(selector) => match selector {
             Target::Literal(sel) => {
-                format!("Array.from(document.querySelectorAll('{sel}'))")
+                format!("Array.from(document.querySelectorAll({}))", js_string(sel))
             }
             Target::Ref(js_var) => {
                 format!("Array.from(document.querySelectorAll({js_var}))")
@@ -417,7 +417,10 @@ fn element_target_to_js(target: &ElementTarget) -> String {
         },
         ElementTarget::Class(class) => match class {
             Target::Literal(class) => {
-                format!("Array.from(document.querySelectorAll('.{class}'))")
+                format!(
+                    "Array.from(document.querySelectorAll({}))",
+                    js_string(&format!(".{class}"))
+                )
             }
             Target::Ref(js_var) => {
                 format!("Array.from(document.querySelectorAll({js_var}))")
@@ -425,7 +428,10 @@ fn element_target_to_js(target: &ElementTarget) -> String {
         },
         ElementTarget::ChildClass(class) => match class {
             Target::Literal(class) => {
-                format!("Array.from(ctx.element.querySelectorAll('.{class}'))")
+                format!(
+                    "Array.from(ctx.element.querySelectorAll({}))",
+                    js_string(&format!(".{class}"))
+                )
             }
             Target::Ref(js_var) => {
                 format!("Array.from(ctx.element.querySelectorAll({js_var}))")
@@ -490,7 +496,7 @@ const fn unary_op_to_js(op: &UnaryOp) -> &'static str {
 fn expression_to_js(expr: &Expression) -> String {
     match expr {
         Expression::Literal(lit) => match lit {
-            Literal::String(s) => format!("'{s}'"),
+            Literal::String(s) => js_string(s),
             Literal::Integer(i) => format!("{i}"),
             Literal::Float(f) => format!("{f}"),
             Literal::Bool(b) => format!("{b}"),
@@ -499,8 +505,7 @@ fn expression_to_js(expr: &Expression) -> String {
         Expression::Variable(name) => name.clone(),
         Expression::ElementRef(element_ref) => match &**element_ref {
             Expression::Literal(Literal::String(selector)) => {
-                let selector = selector.clone();
-                format!("document.querySelector('{selector}')")
+                format!("document.querySelector({})", js_string(selector))
             }
             Expression::Variable(selector) => {
                 let selector = selector.clone();
@@ -510,8 +515,7 @@ fn expression_to_js(expr: &Expression) -> String {
         },
         Expression::ElementByIdRef(element_ref) => match &**element_ref {
             Expression::Literal(Literal::String(id)) => {
-                let id = id.clone();
-                format!("document.getElementById('{id}')")
+                format!("document.getElementById({})", js_string(id))
             }
             Expression::Variable(id) => {
                 let id = id.clone();
@@ -632,6 +636,9 @@ fn bound_element_id(value: &Expression) -> Option<String> {
 }
 
 /// `value` as a single-quoted JS string literal.
+///
+/// It has no backtick, `$` or `%` of its own, so it stays the same when the
+/// client percent-decodes the attribute it's in.
 fn js_string(value: &str) -> String {
     let mut literal = String::with_capacity(value.len() + 2);
     literal.push('\'');
@@ -642,11 +649,43 @@ fn js_string(value: &str) -> String {
             '\n' => literal.push_str("\\n"),
             '\r' => literal.push_str("\\r"),
             '<' => literal.push_str("\\x3c"),
+            '`' => literal.push_str("\\x60"),
+            '$' => literal.push_str("\\x24"),
+            '%' => literal.push_str("\\x25"),
             c => literal.push(c),
         }
     }
     literal.push('\'');
     literal
+}
+
+/// `script` as a JS template literal, which holds it exactly.
+fn js_template(script: &str) -> String {
+    let script = script
+        .replace('\\', "\\\\")
+        .replace('`', "\\`")
+        .replace('$', "\\$");
+    format!("`{script}`")
+}
+
+/// The JS or JSON `action` of an app, with each `%` in its double-quoted
+/// strings escaped, since the client percent-decodes the attribute it's in.
+fn custom_action_to_js(action: &str) -> String {
+    let mut js = String::with_capacity(action.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in action.chars() {
+        if c == '%' && in_string {
+            js.push_str(if escaped { "u0025" } else { "\\u0025" });
+        } else {
+            js.push(c);
+        }
+        if c == '"' && !escaped {
+            in_string = !in_string;
+        }
+        escaped = in_string && c == '\\' && !escaped;
+    }
+    js
 }
 
 #[allow(clippy::too_many_lines)]
@@ -671,7 +710,7 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
             format!(
                 "let {name}={};",
                 bound_element_id(value)
-                    .map_or_else(|| expression_to_js(value), |id| format!("'{id}'"))
+                    .map_or_else(|| expression_to_js(value), |id| js_string(&id))
             ),
             None,
         ),
@@ -830,10 +869,6 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
                 .and_then(|x| x.strip_suffix("}"))
                 .unwrap_or(action.as_str());
 
-            let action = html_escape::encode_double_quoted_attribute(&action)
-                .to_string()
-                .replace('\n', "&#10;");
-
             let action = format!("{{action:{action},value:{}}}", value_to_js(value, true).0);
 
             let action = if trigger_action {
@@ -845,11 +880,7 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
             (action, reset)
         }
         ActionType::Custom { action } => {
-            let action = html_escape::encode_double_quoted_attribute(&action)
-                .to_string()
-                .replace('\n', "&#10;");
-
-            let action = format!("{{action:{action}}}");
+            let action = format!("{{action:{}}}", custom_action_to_js(action));
 
             let action = if trigger_action {
                 format!("triggerAction({action});")
@@ -861,7 +892,7 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
         }
         ActionType::Log { message, level } => (
             format!(
-                "console.{}(`{}`);",
+                "console.{}({});",
                 match level {
                     LogLevel::Error => "error",
                     LogLevel::Warn => "warn",
@@ -869,11 +900,11 @@ fn action_to_js(action: &ActionType, trigger_action: bool) -> (String, Option<St
                     LogLevel::Debug => "debug",
                     LogLevel::Trace => "trace",
                 },
-                message.replace('"', "&quot;")
+                js_string(message)
             ),
             None,
         ),
-        ActionType::Navigate { url } => (format!("navigate(`{url}`);"), None),
+        ActionType::Navigate { url } => (format!("navigate({});", js_string(url)), None),
     }
 }
 
@@ -2385,7 +2416,7 @@ mod tests {
                 level: LogLevel::Error,
             };
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.error(`Error occurred`);");
+            assert_eq!(result, "console.error('Error occurred');");
             assert_eq!(reset, None);
         }
 
@@ -2396,7 +2427,7 @@ mod tests {
                 level: LogLevel::Warn,
             };
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.warn(`Warning`);");
+            assert_eq!(result, "console.warn('Warning');");
             assert_eq!(reset, None);
         }
 
@@ -2407,7 +2438,7 @@ mod tests {
                 level: LogLevel::Info,
             };
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.log(`Info`);");
+            assert_eq!(result, "console.log('Info');");
             assert_eq!(reset, None);
         }
 
@@ -2418,7 +2449,7 @@ mod tests {
                 level: LogLevel::Debug,
             };
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.debug(`Debug`);");
+            assert_eq!(result, "console.debug('Debug');");
             assert_eq!(reset, None);
         }
 
@@ -2429,7 +2460,7 @@ mod tests {
                 level: LogLevel::Trace,
             };
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.trace(`Trace`);");
+            assert_eq!(result, "console.trace('Trace');");
             assert_eq!(reset, None);
         }
 
@@ -2440,7 +2471,7 @@ mod tests {
                 level: LogLevel::Info,
             };
             let (result, _) = action_to_js(&action, true);
-            assert_eq!(result, "console.log(`Message with &quot;quotes&quot;`);");
+            assert_eq!(result, "console.log('Message with \"quotes\"');");
         }
 
         #[test_log::test]
@@ -2449,7 +2480,7 @@ mod tests {
                 url: "/home".to_string(),
             };
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "navigate(`/home`);");
+            assert_eq!(result, "navigate('/home');");
             assert_eq!(reset, None);
         }
 
@@ -2468,7 +2499,7 @@ mod tests {
                 level: LogLevel::Info,
             }]);
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.log(`test`);");
+            assert_eq!(result, "console.log('test');");
             assert_eq!(reset, None);
         }
 
@@ -2485,7 +2516,7 @@ mod tests {
                 },
             ]);
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.log(`first`);console.log(`second`);");
+            assert_eq!(result, "console.log('first');console.log('second');");
             assert_eq!(reset, None);
         }
 
@@ -2506,7 +2537,7 @@ mod tests {
             });
             let (result, _) = action_to_js(&action, true);
             assert!(result.contains("if(5===5)"));
-            assert!(result.contains("console.log(`equal`);"));
+            assert!(result.contains("console.log('equal');"));
         }
 
         #[test_log::test]
@@ -2534,9 +2565,9 @@ mod tests {
             });
             let (result, _) = action_to_js(&action, true);
             assert!(result.contains("if(true)"));
-            assert!(result.contains("console.log(`true`);"));
+            assert!(result.contains("console.log('true');"));
             assert!(result.contains("else"));
-            assert!(result.contains("console.log(`false`);"));
+            assert!(result.contains("console.log('false');"));
         }
 
         #[test_log::test]
@@ -2580,7 +2611,7 @@ mod tests {
                 action: Box::new(inner_action),
             };
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.log(`event triggered`);");
+            assert_eq!(result, "console.log('event triggered');");
             assert_eq!(reset, None);
         }
 
@@ -2604,7 +2635,7 @@ mod tests {
                 unique: None,
             }]);
             let (result, reset) = action_to_js(&action, true);
-            assert_eq!(result, "console.log(`test`);");
+            assert_eq!(result, "console.log('test');");
             assert_eq!(reset, None);
         }
 
@@ -2725,7 +2756,7 @@ mod tests {
                 unique: None,
             };
             let result = action_effect_to_js_attr(&effect);
-            assert_eq!(result, "console.log(`test`);");
+            assert_eq!(result, "console.log('test');");
         }
 
         #[test_log::test]
@@ -2740,7 +2771,7 @@ mod tests {
                 unique: None,
             };
             let result = action_effect_to_js_attr(&effect);
-            assert_eq!(result, "ctx.throttle(()=>{console.log(`test`);},100);");
+            assert_eq!(result, "ctx.throttle(()=>{console.log('test');},100);");
         }
 
         #[test_log::test]
@@ -2826,6 +2857,80 @@ mod tests {
                 .element_attrs_to_html(&mut buf, container, false)
                 .expect("render failed");
             String::from_utf8(buf).expect("invalid utf8")
+        }
+
+        /// The value a browser reads for `attr`.
+        fn attr_value(html: &str, attr: &str) -> String {
+            let (_, value) = html.split_once(&format!(" {attr}=\"")).unwrap();
+            let (value, _) = value.split_once('"').unwrap();
+            html_escape::decode_html_entities(value).into_owned()
+        }
+
+        fn click(effect: impl Into<ActionEffect>) -> String {
+            let html = render_attrs(&Container {
+                actions: vec![Action {
+                    trigger: ActionTrigger::Click,
+                    effect: effect.into(),
+                }],
+                ..Default::default()
+            });
+            assert!(!html.contains(['<', '>']), "{html}");
+            attr_value(&html, "v-onclick")
+        }
+
+        #[test_log::test]
+        fn routes_read_back_as_they_were() {
+            let route = "/search?q=\"'<é>&page=1%27";
+            let html = render_attrs(&Container {
+                route: Some(Route::Post {
+                    route: route.to_string(),
+                    trigger: Some("\"><b>".to_string()),
+                    target: Selector::Id("a\"b".to_string()),
+                    strategy: SwapStrategy::This,
+                }),
+                ..Default::default()
+            });
+
+            assert_eq!(attr_value(&html, "hx-post"), route);
+            assert_eq!(attr_value(&html, "hx-trigger"), "\"><b>");
+            assert_eq!(attr_value(&html, "hx-target"), "#a\"b");
+        }
+
+        #[test_log::test]
+        fn text_in_an_action_stays_text() {
+            let text = "'\"&\\%27`${a}<b>é\n";
+            let js = r#"'\'"&\\\x2527\x60\x24{a}\x3cb>é\n'"#;
+
+            assert_eq!(
+                click(ActionType::Navigate {
+                    url: text.to_string()
+                }),
+                format!("navigate({js});")
+            );
+            assert_eq!(
+                click(ActionType::Log {
+                    message: text.to_string(),
+                    level: LogLevel::Info
+                }),
+                format!("console.log({js});")
+            );
+            // What undoes it is a script in a template literal
+            assert_eq!(
+                click(ActionType::hide_by_id("a'\\b")),
+                r"ctx.ss([document.getElementById('a\'\\b')],'visibility','hidden');".to_string()
+                    + r"`ctx.rs([document.getElementById('a\\'\\\\b')],'visibility');`"
+            );
+        }
+
+        #[test_log::test]
+        fn custom_actions_are_encoded_once() {
+            let action = r#"{"name":"a\"&<%27\\%","n":7 % 2}"#;
+            assert_eq!(
+                click(ActionType::Custom {
+                    action: action.to_string()
+                }),
+                r#"triggerAction({action:{"name":"a\"&<\u002527\\\u0025","n":7 % 2}});"#
+            );
         }
 
         #[test_log::test]
@@ -2940,7 +3045,7 @@ mod tests {
             };
             let result = render_attrs(&container);
             assert!(result.contains(r#"hx-patch="/api/patch""#));
-            assert!(result.contains(r#"hx-target="> .child""#));
+            assert!(result.contains(r#"hx-target="&gt; .child""#));
             assert!(result.contains(r#"hx-swap="none""#));
             assert!(result.contains(r#"hx-trigger="change""#));
         }
@@ -3351,10 +3456,11 @@ mod tests {
                 action: "action<with>special\"chars\"".to_string(),
             };
             let (result, _) = action_to_js(&action, true);
-            // The result should have the special characters HTML encoded
-            assert!(result.contains("&lt;"));
-            assert!(result.contains("&gt;"));
-            assert!(result.contains("&quot;"));
+            // Only writing it as an attribute encodes it
+            assert_eq!(
+                result,
+                "triggerAction({action:action<with>special\"chars\"});"
+            );
         }
     }
 

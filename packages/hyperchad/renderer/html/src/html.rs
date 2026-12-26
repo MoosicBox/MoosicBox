@@ -41,7 +41,8 @@ pub fn elements_to_html(
 
 /// Writes an HTML attribute with name and value to the output.
 ///
-/// Formats as ` name="value"` with proper escaping.
+/// Formats as ` name="value"`, with `value` escaped so that it reads back as it
+/// is. It must not be escaped yet.
 ///
 /// # Errors
 ///
@@ -50,9 +51,43 @@ pub fn write_attr(f: &mut dyn Write, attr: &[u8], value: &[u8]) -> Result<(), st
     f.write_all(b" ")?;
     f.write_all(attr)?;
     f.write_all(b"=\"")?;
-    f.write_all(value)?;
+    write_attr_value(f, value)?;
     f.write_all(b"\"")?;
     Ok(())
+}
+
+/// Writes `value` escaped to sit inside a double-quoted HTML attribute.
+fn write_attr_value(f: &mut dyn Write, value: &[u8]) -> Result<(), std::io::Error> {
+    let mut written = 0;
+    for (i, byte) in value.iter().enumerate() {
+        let escaped: &[u8] = match byte {
+            b'&' => b"&amp;",
+            b'"' => b"&quot;",
+            b'<' => b"&lt;",
+            b'>' => b"&gt;",
+            _ => continue,
+        };
+        f.write_all(&value[written..i])?;
+        f.write_all(escaped)?;
+        written = i + 1;
+    }
+    f.write_all(&value[written..])
+}
+
+/// Whether following `url` goes somewhere, rather than running the script in
+/// it as a `javascript:` URL does. Such a URL never comes from the app itself,
+/// so renderers leave it out.
+#[must_use]
+pub fn is_safe_url(url: &str) -> bool {
+    // Browsers skip these before and in a scheme
+    let start = url
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take("javascript:".len())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    !start.starts_with("javascript:") && !start.starts_with("vbscript:")
 }
 
 /// Writes a CSS property declaration to the output.
@@ -88,6 +123,11 @@ pub fn write_css_attr_important(
     f.write_all(value)?;
     f.write_all(b" !important;")?;
     Ok(())
+}
+
+/// `css` for a style element, which a `</style>` in it can't end.
+pub(crate) fn css_for_style_element(css: &str) -> String {
+    css.replace('<', "\\3c ")
 }
 
 /// CSS for an app's element defaults (see [`hyperchad_renderer::ElementDefaults`]).
@@ -131,6 +171,9 @@ pub fn element_defaults_css(defaults: &hyperchad_renderer::ElementDefaults) -> S
                 .strip_prefix(" style=\"")
                 .and_then(|attr| attr.strip_suffix('"'))
             {
+                // A style element holds the CSS as it is, not as an attribute
+                let declarations =
+                    css_for_style_element(&html_escape::decode_html_entities(declarations));
                 write!(css, "{selector}{{{declarations}}}").unwrap();
             }
         }
@@ -857,7 +900,10 @@ pub fn element_style_to_html(
     }
 
     if let Some(font_family) = &container.font_family {
-        write_css_attr!(b"font-family", font_family.join(",").as_bytes());
+        write_css_attr!(
+            b"font-family",
+            html_escape::encode_double_quoted_attribute(&font_family.join(",")).as_bytes()
+        );
     }
 
     if let Some(font_weight) = &container.font_weight {
@@ -980,7 +1026,7 @@ pub fn element_classes_to_html(
         }
 
         for class in &container.classes {
-            f.write_all(class.as_bytes())?;
+            write_attr_value(f, class.as_bytes())?;
             f.write_all(b" ")?;
         }
     }
@@ -1011,9 +1057,7 @@ fn render_option_child(
         f.write_all(b"<option")?;
 
         if let Some(value) = value {
-            f.write_all(b" value=\"")?;
-            f.write_all(value.as_bytes())?;
-            f.write_all(b"\"")?;
+            write_attr(f, b"value", value.as_bytes())?;
 
             // Mark as selected if this option's value matches the select's selected value
             if selected_value == Some(value.as_str()) {
@@ -1095,14 +1139,10 @@ pub fn element_to_html(
             f.write_all(b"<")?;
             f.write_all(TAG_NAME)?;
             if let Some(source) = source {
-                f.write_all(b" src=\"")?;
-                f.write_all(source.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"src", source.as_bytes())?;
             }
             if let Some(srcset) = source_set {
-                f.write_all(b" srcset=\"")?;
-                f.write_all(srcset.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"srcset", srcset.as_bytes())?;
             }
             if let Some(sizes) = sizes {
                 f.write_all(b" sizes=\"")?;
@@ -1110,9 +1150,7 @@ pub fn element_to_html(
                 f.write_all(b"\"")?;
             }
             if let Some(alt) = alt {
-                f.write_all(b" alt=\"")?;
-                f.write_all(alt.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"alt", alt.as_bytes())?;
             }
             if let Some(loading) = loading {
                 f.write_all(b" loading=\"")?;
@@ -1123,9 +1161,7 @@ pub fn element_to_html(
                 f.write_all(b"\"")?;
             }
             if let Some(placeholder) = placeholder {
-                f.write_all(b" sx-placeholder=\"")?;
-                f.write_all(html_escape::encode_double_quoted_attribute(placeholder).as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"sx-placeholder", placeholder.as_bytes())?;
             }
             tag_renderer.element_attrs_to_html(f, container, is_flex_child)?;
             f.write_all(b">")?;
@@ -1145,20 +1181,24 @@ pub fn element_to_html(
             f.write_all(b"<")?;
             f.write_all(TAG_NAME)?;
             if let Some(href) = href {
-                f.write_all(b" href=\"")?;
-                f.write_all(href.as_bytes())?;
-                f.write_all(b"\"")?;
+                if is_safe_url(href) {
+                    write_attr(f, b"href", href.as_bytes())?;
+                } else {
+                    log::warn!("Left out the href '{href}', which runs a script");
+                }
             }
             if let Some(target) = target {
-                f.write_all(b" target=\"")?;
-                f.write_all(match target {
-                    LinkTarget::SelfTarget => b"_self",
-                    LinkTarget::Blank => b"_blank",
-                    LinkTarget::Parent => b"_parent",
-                    LinkTarget::Top => b"_top",
-                    LinkTarget::Custom(target) => target.as_bytes(),
-                })?;
-                f.write_all(b"\"")?;
+                write_attr(
+                    f,
+                    b"target",
+                    match target {
+                        LinkTarget::SelfTarget => b"_self",
+                        LinkTarget::Blank => b"_blank",
+                        LinkTarget::Parent => b"_parent",
+                        LinkTarget::Top => b"_top",
+                        LinkTarget::Custom(target) => target.as_bytes(),
+                    },
+                )?;
             }
             tag_renderer.element_attrs_to_html(f, container, is_flex_child)?;
             f.write_all(b">")?;
@@ -1206,14 +1246,14 @@ pub fn element_to_html(
             f.write_all(b"<")?;
             f.write_all(TAG_NAME)?;
             if let Some(action) = action {
-                f.write_all(b" action=\"")?;
-                f.write_all(action.as_bytes())?;
-                f.write_all(b"\"")?;
+                if is_safe_url(action) {
+                    write_attr(f, b"action", action.as_bytes())?;
+                } else {
+                    log::warn!("Left out the action '{action}', which runs a script");
+                }
             }
             if let Some(method) = method {
-                f.write_all(b" method=\"")?;
-                f.write_all(method.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"method", method.as_bytes())?;
             }
             if *multipart {
                 f.write_all(b" enctype=\"multipart/form-data\"")?;
@@ -1249,27 +1289,19 @@ pub fn element_to_html(
                 Input::Text { value, placeholder } => {
                     f.write_all(b" type=\"text\"")?;
                     if let Some(value) = value {
-                        f.write_all(b" value=\"")?;
-                        f.write_all(value.as_bytes())?;
-                        f.write_all(b"\"")?;
+                        write_attr(f, b"value", value.as_bytes())?;
                     }
                     if let Some(placeholder) = placeholder {
-                        f.write_all(b" placeholder=\"")?;
-                        f.write_all(placeholder.as_bytes())?;
-                        f.write_all(b"\"")?;
+                        write_attr(f, b"placeholder", placeholder.as_bytes())?;
                     }
                 }
                 Input::Password { value, placeholder } => {
                     f.write_all(b" type=\"password\"")?;
                     if let Some(value) = value {
-                        f.write_all(b" value=\"")?;
-                        f.write_all(value.as_bytes())?;
-                        f.write_all(b"\"")?;
+                        write_attr(f, b"value", value.as_bytes())?;
                     }
                     if let Some(placeholder) = placeholder {
-                        f.write_all(b" placeholder=\"")?;
-                        f.write_all(placeholder.as_bytes())?;
-                        f.write_all(b"\"")?;
+                        write_attr(f, b"placeholder", placeholder.as_bytes())?;
                     }
                 }
                 Input::File => {
@@ -1278,21 +1310,17 @@ pub fn element_to_html(
                 Input::Hidden { value } => {
                     f.write_all(b" type=\"hidden\"")?;
                     if let Some(value) = value {
-                        f.write_all(b" value=\"")?;
-                        f.write_all(value.as_bytes())?;
-                        f.write_all(b"\"")?;
+                        write_attr(f, b"value", value.as_bytes())?;
                     }
                 }
             }
 
             if let Some(name) = name {
-                f.write_all(b" name=\"")?;
-                f.write_all(name.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"name", name.as_bytes())?;
             }
 
             if matches!(autofocus, Some(true)) {
-                f.write_all(b"autofocus")?;
+                f.write_all(b" autofocus")?;
             }
 
             tag_renderer.element_attrs_to_html(f, container, is_flex_child)?;
@@ -1313,14 +1341,10 @@ pub fn element_to_html(
             f.write_all(TAG_NAME)?;
 
             if let Some(name) = name {
-                f.write_all(b" name=\"")?;
-                f.write_all(name.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"name", name.as_bytes())?;
             }
             if let Some(placeholder) = placeholder {
-                f.write_all(b" placeholder=\"")?;
-                f.write_all(placeholder.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"placeholder", placeholder.as_bytes())?;
             }
             if let Some(rows) = rows {
                 f.write_all(b" rows=\"")?;
@@ -1335,7 +1359,11 @@ pub fn element_to_html(
 
             tag_renderer.element_attrs_to_html(f, container, is_flex_child)?;
             f.write_all(b">")?;
-            f.write_all(value.as_bytes())?;
+            if value.starts_with('\n') {
+                // Browsers drop the first line break
+                f.write_all(b"\n")?;
+            }
+            f.write_all(html_escape::encode_text(value).as_bytes())?;
             elements_to_html(
                 f,
                 &container.children,
@@ -1353,9 +1381,11 @@ pub fn element_to_html(
             f.write_all(b"<")?;
             f.write_all(TAG_NAME)?;
 
-            f.write_all(b" type=\"")?;
-            f.write_all(r#type.as_deref().map_or(b"button", str::as_bytes))?;
-            f.write_all(b"\"")?;
+            write_attr(
+                f,
+                b"type",
+                r#type.as_deref().map_or(b"button", str::as_bytes),
+            )?;
 
             tag_renderer.element_attrs_to_html(f, container, is_flex_child)?;
             f.write_all(b">")?;
@@ -1470,14 +1500,10 @@ pub fn element_to_html(
             f.write_all(TAG_NAME)?;
 
             if let Some(name) = name {
-                f.write_all(b" name=\"")?;
-                f.write_all(name.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"name", name.as_bytes())?;
             }
             if let Some(selected) = selected {
-                f.write_all(b" data-selected=\"")?;
-                f.write_all(selected.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"data-selected", selected.as_bytes())?;
             }
             if *multiple == Some(true) {
                 f.write_all(b" multiple")?;
@@ -1508,9 +1534,7 @@ pub fn element_to_html(
             f.write_all(TAG_NAME)?;
 
             if let Some(value) = value {
-                f.write_all(b" value=\"")?;
-                f.write_all(value.as_bytes())?;
-                f.write_all(b"\"")?;
+                write_attr(f, b"value", value.as_bytes())?;
             }
             if *disabled == Some(true) {
                 f.write_all(b" disabled")?;
@@ -1882,6 +1906,229 @@ mod tests {
             Box::new(Calculation::Number(Box::new(Number::Integer(10)))),
         );
         assert_eq!(calc_to_css_string(&calc, true), "50% * 2 + 10px");
+    }
+
+    /// Characters that end an attribute or a tag, start an entity or a percent
+    /// escape, or aren't ASCII.
+    const TRICKY: &str = "\"><img src=x onerror='a(1)'>&quot;&amp;%27%22é✓ \\";
+
+    /// The value a browser reads for `attr` in the first tag of `html`.
+    fn attr_value(html: &str, attr: &str) -> Option<String> {
+        let tag = &html[..html.find('>')?];
+        let value = &tag[tag.find(&format!(" {attr}=\""))? + attr.len() + 3..];
+        let value = &value[..value.find('"')?];
+        Some(html_escape::decode_html_entities(value).into_owned())
+    }
+
+    fn render(element: Element) -> String {
+        let container = Container {
+            element,
+            str_id: Some(TRICKY.to_string()),
+            classes: vec![TRICKY.to_string()],
+            data: [("name".to_string(), TRICKY.to_string())].into(),
+            font_family: Some(vec![TRICKY.to_string()]),
+            ..Default::default()
+        };
+        let mut html = vec![];
+        element_to_html(
+            &mut html,
+            &container,
+            &crate::DefaultHtmlTagRenderer::default(),
+            false,
+        )
+        .unwrap();
+        String::from_utf8(html).unwrap()
+    }
+
+    #[test_log::test]
+    fn every_attribute_reads_back_as_it_was() {
+        let value = || Some(TRICKY.to_string());
+        let input = |input| Element::Input {
+            input,
+            name: value(),
+            autofocus: Some(true),
+        };
+        let cases = [
+            (
+                Element::Image {
+                    source: value(),
+                    alt: value(),
+                    source_set: value(),
+                    sizes: None,
+                    loading: None,
+                    placeholder: value(),
+                    fit: None,
+                },
+                vec!["src", "srcset", "alt", "sx-placeholder"],
+            ),
+            (
+                Element::Anchor {
+                    href: value(),
+                    target: Some(LinkTarget::Custom(TRICKY.to_string())),
+                },
+                vec!["href", "target"],
+            ),
+            (
+                Element::Form {
+                    action: value(),
+                    method: value(),
+                    multipart: false,
+                },
+                vec!["action", "method"],
+            ),
+            (
+                input(Input::Text {
+                    value: value(),
+                    placeholder: value(),
+                }),
+                vec!["name", "value", "placeholder"],
+            ),
+            (
+                input(Input::Password {
+                    value: value(),
+                    placeholder: value(),
+                }),
+                vec!["name", "value", "placeholder"],
+            ),
+            (
+                input(Input::Hidden { value: value() }),
+                vec!["name", "value"],
+            ),
+            (input(Input::Checkbox { checked: None }), vec!["name"]),
+            (input(Input::File), vec!["name"]),
+            (
+                Element::Textarea {
+                    name: value(),
+                    placeholder: value(),
+                    rows: None,
+                    cols: None,
+                    value: String::new(),
+                },
+                vec!["name", "placeholder"],
+            ),
+            (Element::Button { r#type: value() }, vec!["type"]),
+            (
+                Element::Select {
+                    name: value(),
+                    selected: value(),
+                    multiple: None,
+                    disabled: None,
+                    autofocus: None,
+                },
+                vec!["name", "data-selected"],
+            ),
+            (
+                Element::Option {
+                    value: value(),
+                    disabled: None,
+                },
+                vec!["value"],
+            ),
+            (Element::Div, vec![]),
+        ];
+
+        for (element, attrs) in cases {
+            let html = render(element);
+            for attr in attrs.into_iter().chain(["id", "data-name"]) {
+                assert_eq!(attr_value(&html, attr), value(), "{attr} in {html}");
+            }
+            let class = attr_value(&html, "class").unwrap();
+            assert!(class.contains(TRICKY), "{html}");
+            let style = attr_value(&html, "style").unwrap();
+            assert!(style.contains(TRICKY), "{html}");
+            assert!(!html.contains("<img src=x"), "{html}");
+        }
+    }
+
+    #[test_log::test]
+    fn options_and_text_areas_read_back_as_they_were() {
+        let html = String::from_utf8({
+            let mut html = vec![];
+            render_option_child(
+                &mut html,
+                &Container {
+                    element: Element::Option {
+                        value: Some(TRICKY.to_string()),
+                        disabled: None,
+                    },
+                    ..Default::default()
+                },
+                &crate::DefaultHtmlTagRenderer::default(),
+                Some(TRICKY),
+            )
+            .unwrap();
+            html
+        })
+        .unwrap();
+        assert_eq!(attr_value(&html, "value").as_deref(), Some(TRICKY));
+        assert!(html.contains(" selected"), "{html}");
+
+        let text = format!("\n</textarea>{TRICKY}");
+        let html = render(Element::Textarea {
+            name: None,
+            placeholder: None,
+            rows: None,
+            cols: None,
+            value: text.clone(),
+        });
+        let content = &html[html.find('>').unwrap() + 1..html.rfind("</textarea>").unwrap()];
+        assert!(!content.contains('<'), "{html}");
+        // A browser drops the first line break
+        let content = content.strip_prefix('\n').unwrap();
+        assert_eq!(html_escape::decode_html_entities(content), text);
+    }
+
+    #[test_log::test]
+    fn links_that_run_a_script_are_left_out() {
+        for url in [
+            "javascript:alert(1)",
+            " \u{1}JaVa\tScr\nipt:alert(1)",
+            "vbscript:x",
+        ] {
+            let html = render(Element::Anchor {
+                href: Some(url.to_string()),
+                target: None,
+            });
+            assert_eq!(attr_value(&html, "href"), None, "{html}");
+            let html = render(Element::Form {
+                action: Some(url.to_string()),
+                method: None,
+                multipart: false,
+            });
+            assert_eq!(attr_value(&html, "action"), None, "{html}");
+        }
+        for url in [
+            "/albums?q=javascript:x",
+            "javascript",
+            "https://example.com",
+            "mailto:me@example.com",
+            "",
+        ] {
+            assert!(is_safe_url(url), "{url}");
+        }
+    }
+
+    #[test_log::test]
+    fn raw_elements_stay_raw() {
+        let html = render(Element::Raw {
+            value: "<b>\"&amp;\"</b>".to_string(),
+        });
+        assert_eq!(html, "<b>\"&amp;\"</b>");
+    }
+
+    #[test_log::test]
+    fn default_styles_hold_the_css_itself() {
+        let css = element_defaults_css(&hyperchad_renderer::ElementDefaults::new().style(
+            hyperchad_renderer::ElementKind::Heading,
+            [Container {
+                font_family: Some(vec!["\"Open Sans\"".to_string(), "</style>".to_string()]),
+                ..Default::default()
+            }],
+        ));
+        assert_eq!(
+            css,
+            "h1,h2,h3,h4,h5,h6{font-family:\"Open Sans\",\\3c /style>;}"
+        );
     }
 
     #[test_log::test]
