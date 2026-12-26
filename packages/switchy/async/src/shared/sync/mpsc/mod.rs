@@ -11,7 +11,8 @@ use super::chan as mpsc;
 /// [`Sender`] and [`Receiver`], they are no switch points of the simulator's faults.
 pub use super::chan::{
     OwnedPermit, Permit, Receiver as BoundedReceiver, Sender as BoundedSender, UnboundedReceiver,
-    UnboundedSender, channel, error, unbounded_channel,
+    UnboundedSender, WeakSender as WeakBoundedSender, WeakUnboundedSender, channel, error,
+    unbounded_channel,
 };
 
 /// Capacity-limited async channels without blocking or implicit timer operations.

@@ -251,6 +251,16 @@ impl<T> Chan<T> {
         self.state().senders += 1;
     }
 
+    /// Count one more sender, unless the last one is gone.
+    fn upgrade_sender(&self) -> bool {
+        let mut state = self.state();
+        if state.senders == 0 {
+            return false;
+        }
+        state.senders += 1;
+        true
+    }
+
     fn drop_sender(&self) {
         let mut state = self.state();
         state.senders -= 1;
@@ -884,6 +894,87 @@ impl<T> UnboundedReceiver<T> {
     receiver_methods!();
 }
 
+/// A [`Sender`] that does not keep its channel open: once every other sender is gone, the receiver
+/// ends and [`upgrade`](Self::upgrade) returns nothing.
+pub struct WeakSender<T> {
+    chan: Arc<Chan<T>>,
+}
+
+impl<T> WeakSender<T> {
+    /// The sender itself, while another one is left.
+    #[must_use]
+    pub fn upgrade(&self) -> Option<Sender<T>> {
+        self.chan.upgrade_sender().then(|| Sender {
+            chan: Arc::clone(&self.chan),
+        })
+    }
+}
+
+impl<T> Clone for WeakSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            chan: Arc::clone(&self.chan),
+        }
+    }
+}
+
+impl<T> fmt::Debug for WeakSender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeakSender").finish_non_exhaustive()
+    }
+}
+
+impl<T> Sender<T> {
+    /// A sender that does not keep the channel open.
+    #[must_use]
+    pub fn downgrade(&self) -> WeakSender<T> {
+        WeakSender {
+            chan: Arc::clone(&self.chan),
+        }
+    }
+}
+
+/// An [`UnboundedSender`] that does not keep its channel open: once every other sender is gone, the receiver
+/// ends and [`upgrade`](Self::upgrade) returns nothing.
+pub struct WeakUnboundedSender<T> {
+    chan: Arc<Chan<T>>,
+}
+
+impl<T> WeakUnboundedSender<T> {
+    /// The sender itself, while another one is left.
+    #[must_use]
+    pub fn upgrade(&self) -> Option<UnboundedSender<T>> {
+        self.chan.upgrade_sender().then(|| UnboundedSender {
+            chan: Arc::clone(&self.chan),
+        })
+    }
+}
+
+impl<T> Clone for WeakUnboundedSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            chan: Arc::clone(&self.chan),
+        }
+    }
+}
+
+impl<T> fmt::Debug for WeakUnboundedSender<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeakUnboundedSender")
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> UnboundedSender<T> {
+    /// A sender that does not keep the channel open.
+    #[must_use]
+    pub fn downgrade(&self) -> WeakUnboundedSender<T> {
+        WeakUnboundedSender {
+            chan: Arc::clone(&self.chan),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -943,5 +1034,28 @@ mod tests {
         assert!(rx.poll_recv(&mut cx).is_pending());
         drop(tx);
         assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn a_weak_sender_keeps_nothing_open() {
+        let (tx, mut rx) = channel::<u32>(1);
+        let weak = tx.downgrade();
+        weak.upgrade().unwrap().try_send(1).unwrap();
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        let last = weak.upgrade().unwrap();
+        drop(tx);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        drop(last);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(weak.upgrade().is_none());
+
+        let (tx, mut rx) = unbounded_channel::<u32>();
+        let weak = tx.downgrade();
+        weak.upgrade().unwrap().send(1).unwrap();
+        drop(tx);
+        assert_eq!(rx.try_recv(), Ok(1));
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(weak.upgrade().is_none());
     }
 }

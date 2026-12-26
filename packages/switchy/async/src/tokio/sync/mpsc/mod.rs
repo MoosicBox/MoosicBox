@@ -11,7 +11,8 @@ pub use tokio::*;
 /// [`BoundedReceiver`]) and [`unbounded_channel`], as on the other backends.
 pub use ::tokio::sync::mpsc::{
     OwnedPermit, Permit, Receiver as BoundedReceiver, Sender as BoundedSender, UnboundedReceiver,
-    UnboundedSender, channel, error, unbounded_channel,
+    UnboundedSender, WeakSender as WeakBoundedSender, WeakUnboundedSender, channel, error,
+    unbounded_channel,
 };
 
 /// Capacity-limited async channels, including reservations and explicit closure.
