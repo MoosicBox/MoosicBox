@@ -179,6 +179,7 @@ fn handle_server_playback_update(
                         }
                     }
                     .with_outputs(zone_outputs)
+                    .with_profile_config(moosicbox_config::AppType::Server)
                     // Listed by session, so clients can find the pipeline
                     // playing their session to monitor it
                     .with_pipeline_label(

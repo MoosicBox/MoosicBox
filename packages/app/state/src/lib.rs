@@ -1509,7 +1509,8 @@ impl AppState {
                             "Failed to initialize new local player: {e:?}"
                         ))
                     })?
-                    .with_output(output.clone());
+                    .with_output(output.clone())
+                    .with_profile_config(moosicbox_player::local::AppType::App);
 
                 let playback = local_player.playback.clone();
 

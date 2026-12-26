@@ -162,7 +162,10 @@ async fn get_player(
     }
     #[cfg(feature = "local")]
     {
-        use crate::{PlayerSource, local::LocalPlayer};
+        use crate::{
+            PlayerSource,
+            local::{AppType, LocalPlayer},
+        };
         use moosicbox_audio_output::default_output;
 
         Ok(PLAYER_CACHE
@@ -187,7 +190,8 @@ async fn get_player(
                     default_output()
                         .await
                         .ok_or_else(|| ErrorInternalServerError("Missing default audio output"))?,
-                );
+                )
+                .with_profile_config(AppType::Server);
 
                 let playback = local_player.playback.clone();
                 let output = local_player.output.clone();
@@ -210,7 +214,8 @@ async fn get_player(
                         .map_err(ErrorInternalServerError)?
                         .with_output(default_output().await.ok_or_else(|| {
                             ErrorInternalServerError("Missing default audio output")
-                        })?);
+                        })?)
+                        .with_profile_config(AppType::Server);
 
                 let playback = local_player.playback.clone();
                 let output = local_player.output.clone();
