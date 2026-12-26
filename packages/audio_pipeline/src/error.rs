@@ -9,6 +9,8 @@ use moosicbox_audio_pipeline_models::NodeId;
 pub enum ErrorKind {
     /// Reading or writing bytes failed.
     Io,
+    /// A server can't be reached, or can't serve now: what it has may be fine.
+    Unreachable,
     /// A format, codec, or operation is not supported.
     Unsupported,
     /// Two nodes could not agree on a format.
@@ -33,6 +35,7 @@ impl std::fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Io => "I/O",
+            Self::Unreachable => "unreachable",
             Self::Unsupported => "unsupported",
             Self::Negotiation => "negotiation",
             Self::Decode => "decode",

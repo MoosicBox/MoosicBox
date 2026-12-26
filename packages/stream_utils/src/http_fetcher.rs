@@ -9,7 +9,66 @@
 
 use bytes::Bytes;
 use futures::StreamExt;
-use switchy_http::Client;
+use switchy_http::{Client, models::StatusCode};
+
+/// A server's answer that isn't the bytes asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("{url} answered a request for bytes from {start} with {answer}")]
+pub struct RefusedRange {
+    url: String,
+    start: u64,
+    answer: String,
+    /// Whether asking again may help.
+    temporary: bool,
+    /// The status, if that is what was wrong with the answer.
+    status: Option<StatusCode>,
+}
+
+impl RefusedRange {
+    pub(crate) fn status(url: &str, start: u64, status: StatusCode) -> Self {
+        Self {
+            url: url.to_string(),
+            start,
+            answer: status.to_string(),
+            temporary: status.is_server_error()
+                || matches!(
+                    status,
+                    StatusCode::RequestTimeout | StatusCode::TooManyRequests
+                ),
+            status: Some(status),
+        }
+    }
+
+    /// Bytes that stop before the end of the resource.
+    pub(crate) fn unfinished(url: &str, start: u64) -> Self {
+        Self::other(url, start, "only a part of them")
+    }
+
+    /// An `answer` that isn't the bytes asked for, and won't be.
+    pub(crate) fn other(url: &str, start: u64, answer: impl Into<String>) -> Self {
+        Self {
+            url: url.to_string(),
+            start,
+            answer: answer.into(),
+            temporary: false,
+            status: None,
+        }
+    }
+
+    /// Whether the server may answer the same request with the bytes later (it is
+    /// overloaded, or starting).
+    #[must_use]
+    pub const fn is_temporary(&self) -> bool {
+        self.temporary
+    }
+
+    /// Whether the server refused the request itself (a 4xx status), so that nothing is
+    /// wrong with the server.
+    #[must_use]
+    pub fn is_client_error(&self) -> bool {
+        self.status.is_some_and(|status| status.is_client_error())
+    }
+}
 
 /// Trait for HTTP fetching to enable dependency injection in tests.
 ///
@@ -63,7 +122,7 @@ pub trait HttpFetcher: Send + Sync + Clone + 'static {
 ///
 /// # Errors
 ///
-/// * If either request fails
+/// * If either request fails, or the server can't answer now (a 5xx status)
 pub async fn probe_resource_len(
     url: &str,
     headers: &[(String, String)],
@@ -89,6 +148,10 @@ pub async fn probe_resource_len(
         request = request.header(name, value);
     }
     let mut response = request.send().await?;
+    let status = response.status();
+    if status.is_server_error() {
+        return Err(RefusedRange::status(url, 0, status).into());
+    }
     // `Content-Range: bytes 0-0/<total>`
     Ok(response
         .headers()
@@ -134,8 +197,7 @@ impl HttpFetcher for DefaultHttpFetcher {
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
 
         match response.status() {
-            switchy_http::models::StatusCode::Ok
-            | switchy_http::models::StatusCode::PartialContent => {
+            StatusCode::Ok | StatusCode::PartialContent => {
                 // Log the actual Content-Length from server
                 if let Some(content_length) = response.headers().get("content-length") {
                     log::debug!("Server reports Content-Length: {content_length:?}");
@@ -143,11 +205,7 @@ impl HttpFetcher for DefaultHttpFetcher {
                     log::debug!("No Content-Length header in response");
                 }
             }
-            _ => {
-                let error_msg = format!("Received error response ({})", response.status());
-                log::error!("{error_msg}");
-                return Err(error_msg.into());
-            }
+            status => return Err(RefusedRange::status(url, start, status).into()),
         }
 
         let stream = response.bytes_stream();
