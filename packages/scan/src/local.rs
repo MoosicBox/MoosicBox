@@ -127,7 +127,7 @@ pub async fn scan(
     let root = scan_root(&roots, directory);
     let listing = list_music(directory, &roots, &excluded, &scanner).await;
 
-    crate::missing::follow_moved_links(db, directory, root, &listing).await?;
+    crate::missing::follow_moved_links(db, &listing).await?;
     let changes = crate::missing::update_missing_tracks(db, directory, &listing).await?;
     let purged = crate::missing::purge_missing_tracks(db).await?;
 
@@ -903,8 +903,6 @@ pub struct Listing {
     /// The files and folders that couldn't be read, or links that weren't
     /// followed on purpose, so what's in them is unknown.
     pub unreadable: Vec<PathBuf>,
-    /// Whether a link was met, or led to the folder.
-    pub linked: bool,
     /// Why what couldn't be read couldn't be.
     pub issues: Vec<ScanIssue>,
 }
@@ -1032,10 +1030,10 @@ async fn list_music(
     let real_roots = RealRoots::new(roots.iter().map(PathBuf::as_path).chain([root])).await;
 
     // The folder itself can be a link in a scan path, or be in one
-    listing.linked = directory
+    let linked = directory
         .strip_prefix(root)
         .is_ok_and(|inside| real != real_root.join(inside));
-    if listing.linked && real_roots.scan(&real) {
+    if linked && real_roots.scan(&real) {
         return listing;
     }
 
@@ -1043,8 +1041,8 @@ async fn list_music(
     let mut folders = vec![Folder {
         path: directory.to_path_buf(),
         real,
-        linked: listing.linked,
-        link: listing.linked,
+        linked,
+        link: linked,
     }];
 
     while let Some(folder) = folders.pop() {
@@ -1084,7 +1082,6 @@ async fn list_music(
             };
 
             let linked = folder.linked || link;
-            listing.linked |= link;
             if metadata.is_dir() {
                 if linked && (real_roots.scan(&real) || seen.contains(&real)) {
                     continue;

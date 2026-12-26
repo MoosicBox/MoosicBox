@@ -169,8 +169,7 @@ pub async fn update_missing_tracks(
     Ok(changes)
 }
 
-/// Gives the library's tracks the paths that `listing`, of `directory` in the
-/// scan path `root`, has their files at.
+/// Gives the library's tracks the paths that `listing` has their files at.
 ///
 /// It's for files reached another way than before: a link to their folder was
 /// added, or the folder it leads to became a scan path. The tracks would go
@@ -182,12 +181,7 @@ pub async fn update_missing_tracks(
 /// # Errors
 ///
 /// * If the tracks can't be read from the database
-pub async fn follow_moved_links(
-    db: &LibraryDatabase,
-    directory: &Path,
-    root: &Path,
-    listing: &Listing,
-) -> Result<(), ScanError> {
+pub async fn follow_moved_links(db: &LibraryDatabase, listing: &Listing) -> Result<(), ScanError> {
     let tracks = library_db::get_local_track_files(db).await?;
     let known = tracks
         .iter()
@@ -195,20 +189,14 @@ pub async fn follow_moved_links(
         .collect::<BTreeSet<_>>();
     let found = listing.track_paths().collect::<BTreeSet<_>>();
 
-    // Looking up folders can be slow, and wake disks that sleep. The library
-    // can only have a new file by another path where links are, where tracks
-    // aren't where they were, or in a new scan path
-    let roots = scan_roots(db).await?;
-    let is_lost = |path: &&Path| path.starts_with(directory) && !found.contains(path);
-    if !listing.linked
-        && !known.iter().any(is_lost)
-        && known.iter().any(|path| scan_root(&roots, path) == root)
-    {
+    let new = found.difference(&known).copied().collect::<Vec<_>>();
+    if new.is_empty() {
         return Ok(());
     }
 
-    // Links to folders don't change what the files in them are called
-    let new = found.difference(&known).copied().collect::<Vec<_>>();
+    // Looking up folders can be slow, and wake disks that sleep, so only
+    // those with a file called the same as a new one are: links to folders
+    // don't change what the files in them are called
     let names = new
         .iter()
         .filter_map(|path| path.file_name())

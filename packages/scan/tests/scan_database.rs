@@ -904,6 +904,49 @@ async fn relinked_tracks_stay_the_same(db: &LibraryDatabase) {
     assert_eq!(ids().await, known);
 }
 
+/// Tracks reached through a link are the same ones when the folder it leads
+/// to becomes a scan path, also when some of that is in the library already.
+#[cfg(unix)]
+async fn relinked_tracks_join_ones_already_there(db: &LibraryDatabase) {
+    let config = tempfile::tempdir().unwrap();
+    moosicbox_config::set_root_dir(config.path().to_path_buf());
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (folder, drive) = (dir.path(), &other.path().canonicalize().unwrap());
+    add_mp3(folder, "Artist/Album/01 Song.mp3");
+    add_mp3(drive, "Artist/Far/02 Far.mp3");
+    std::os::unix::fs::symlink(drive, folder.join("usb")).unwrap();
+    add_scan_path(db, folder).await;
+    scan(db, folder).await;
+    let ids = async || {
+        db::get_local_track_files(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| (x.id, x.missing))
+            .collect::<Vec<_>>()
+    };
+    let mut known = ids().await;
+    assert_eq!(known.len(), 2);
+
+    // One folder is scanned first, as after a download or by the watcher
+    add_scan_path(db, drive).await;
+    add_mp3(drive, "Artist/New/03 New.mp3");
+    scan(db, &drive.join("Artist/New")).await;
+    let with_new = ids().await;
+    assert_eq!(with_new[..2], known);
+    known = with_new;
+    assert_eq!(known.len(), 3);
+
+    scan(db, drive).await;
+    assert_eq!(ids().await, known);
+    scan(db, folder).await;
+    assert_eq!(ids().await, known);
+    let files = files(db, drive).await;
+    for file in ["Artist/Far/02 Far.mp3", "Artist/New/03 New.mp3"] {
+        assert!(files.contains(&file.to_string()), "{files:?}");
+    }
+}
+
 /// Adding a folder behind a link as a scan path leaves the rest of what's
 /// behind the link in the library, and so does no longer following a link.
 #[cfg(unix)]
@@ -1329,6 +1372,13 @@ async fn links_up_on_sqlite() {
 #[serial_test::serial]
 async fn relinked_tracks_on_sqlite() {
     relinked_tracks_stay_the_same(&sqlite().await).await;
+}
+
+#[cfg(all(unix, feature = "flac", feature = "mp3"))]
+#[test_log::test(switchy_async::test)]
+#[serial_test::serial]
+async fn relinked_tracks_with_ones_already_there_on_sqlite() {
+    relinked_tracks_join_ones_already_there(&sqlite().await).await;
 }
 
 #[cfg(all(unix, feature = "flac", feature = "mp3"))]
