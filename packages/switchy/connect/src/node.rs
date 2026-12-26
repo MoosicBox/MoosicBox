@@ -55,7 +55,6 @@
 
 use std::fmt;
 use std::future::Future;
-use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -209,7 +208,7 @@ impl<K> fmt::Debug for NodeBuilder<K> {
 
 impl<K> NodeBuilder<K>
 where
-    K: Eq + Hash + Clone + Send + Sync + 'static,
+    K: Ord + Clone + Send + Sync + 'static,
 {
     /// A node known to peers by `secret`'s public key, with no backends,
     /// homes or protocols yet, the default route policy, and links kept
@@ -733,7 +732,7 @@ impl Node {
 
 impl<K> Node<K>
 where
-    K: Eq + Hash + Clone + Send + Sync + 'static,
+    K: Ord + Clone + Send + Sync + 'static,
 {
     /// Its connector.
     #[must_use]

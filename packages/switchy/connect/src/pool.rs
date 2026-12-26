@@ -35,9 +35,8 @@
 //! # }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
-use std::hash::Hash;
 use std::time::Duration;
 use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -201,9 +200,10 @@ enum Slot {
 }
 
 struct Table<K> {
-    entries: HashMap<K, Slot>,
+    /// In key order, so that dropping the pool closes its links in the same order every time.
+    entries: BTreeMap<K, Slot>,
     /// Keys whose peer refused the protocol, each until it is dialed again.
-    unsupported: HashMap<K, Instant>,
+    unsupported: BTreeMap<K, Instant>,
     next_dial: u64,
     /// The code and reason the pool closed with, once it has.
     closed: Option<(u64, Vec<u8>)>,
@@ -255,7 +255,7 @@ impl<K> fmt::Debug for LinkPool<K> {
 
 impl<K> LinkPool<K>
 where
-    K: Eq + Hash + Clone + Send + Sync + 'static,
+    K: Ord + Clone + Send + Sync + 'static,
 {
     /// A pool of links from `connector`.
     #[must_use]
@@ -264,8 +264,8 @@ where
             shared: Arc::new(Shared {
                 connector,
                 slots: Mutex::new(Table {
-                    entries: HashMap::new(),
-                    unsupported: HashMap::new(),
+                    entries: BTreeMap::new(),
+                    unsupported: BTreeMap::new(),
                     next_dial: 0,
                     closed: None,
                 }),
@@ -428,10 +428,9 @@ where
             let mut slots = self.shared.slots();
             slots.closed = Some((code, reason.to_vec()));
             slots.unsupported.clear();
-            slots
-                .entries
-                .drain()
-                .filter_map(|(_, slot)| match slot {
+            std::mem::take(&mut slots.entries)
+                .into_values()
+                .filter_map(|slot| match slot {
                     Slot::Live(link) => Some(link),
                     Slot::Dialing { .. } => None,
                 })
@@ -453,7 +452,7 @@ async fn run_dial<K>(
     dial: Dial,
     sender: watch::Sender<Outcome>,
 ) where
-    K: Eq + Hash + Clone + Send + Sync + 'static,
+    K: Ord + Clone + Send + Sync + 'static,
 {
     let connect =
         connect_unless_refused(&shared.connector, &dial.addr, &dial.protocol, &dial.limits);

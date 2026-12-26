@@ -122,7 +122,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -797,8 +797,10 @@ pub async fn accepted_kinds(opener: &dyn Opener, config: &ResumeConfig) -> io::R
         })?
 }
 
-/// An accepted stream's carriers, by stream id, with its kind.
-type Registry = HashMap<StreamId, (KindId, mpsc::UnboundedSender<Attach>)>;
+/// An accepted stream's carriers, by stream id, with its kind. In
+/// id order, so that dropping them ends the streams in the same order every
+/// time.
+type Registry = BTreeMap<StreamId, (KindId, mpsc::UnboundedSender<Attach>)>;
 
 /// How an acceptor learns the stream credit of its routes.
 type CreditFn = Arc<dyn Fn() -> Option<usize> + Send + Sync>;
@@ -852,7 +854,7 @@ impl Acceptor {
     ) -> Self {
         Self {
             inner: Arc::new(AcceptorInner {
-                streams: Mutex::new(HashMap::new()),
+                streams: Mutex::new(BTreeMap::new()),
                 changes,
                 limits: Mutex::new(config.accepted()),
                 config,
