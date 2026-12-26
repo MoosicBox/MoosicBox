@@ -735,7 +735,9 @@ pub struct PlaybackSession { handle: PipelineHandle, sequencer: SequencerHandle,
 - **Crossfade**: the `Sequencer` overlaps the outgoing and incoming tracks
   through `Mix` with an equal-power curve and configurable duration
   (0 = gapless): the profile's `playback.crossfadeDuration`, read when a session
-  is made.
+  is made. That much more of each track is decoded ahead, so only its end is held
+  back: a start or seek is heard at once, and audio that arrives too slowly
+  shortens the overlap instead of leaving a gap.
 - **Queue changes**: the player keeps the entries after the current one queued in the
   session (up to 16, following the repeat mode, so repeating is gapless) and updates them
   with `set_upcoming` on every change of the queue or repeat mode. A jump to another entry

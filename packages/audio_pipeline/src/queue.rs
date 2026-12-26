@@ -68,7 +68,8 @@ struct Counters {
 pub struct BoundedQueue {
     id: QueueId,
     unit: CostUnit,
-    capacity: u64,
+    /// Grows only, under the lock of `state`.
+    capacity: AtomicU64,
     state: Mutex<State>,
     not_full: Condvar,
     not_empty: Condvar,
@@ -80,7 +81,7 @@ impl std::fmt::Debug for BoundedQueue {
         f.debug_struct("BoundedQueue")
             .field("id", &self.id)
             .field("unit", &self.unit)
-            .field("capacity", &self.capacity)
+            .field("capacity", &self.capacity())
             .finish_non_exhaustive()
     }
 }
@@ -121,7 +122,7 @@ impl BoundedQueue {
         Self {
             id,
             unit,
-            capacity,
+            capacity: AtomicU64::new(capacity),
             state: Mutex::new(State {
                 entries: VecDeque::new(),
                 cost: 0,
@@ -148,8 +149,28 @@ impl BoundedQueue {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn capacity(&self) -> u64 {
+        self.capacity.load(Ordering::Relaxed)
+    }
+
+    /// Makes room for `capacity` units, if there is less.
+    pub(crate) fn grow(&self, capacity: u64) {
+        let mut state = self.lock();
+        self.capacity.fetch_max(capacity, Ordering::Relaxed);
+        let mut wakers = std::mem::take(&mut state.producer_wakers);
+        drop(state);
+        self.not_full.notify_all();
+        wake_all(&mut wakers);
+    }
+
+    /// The cost of what is queued, and whether nothing more will be.
+    pub(crate) fn queued(&self) -> (u64, bool) {
+        let state = self.lock();
+        (state.cost, state.closed.is_some())
+    }
+
     fn has_room(&self, state: &State) -> bool {
-        state.entries.is_empty() || state.cost < self.capacity
+        state.entries.is_empty() || state.cost < self.capacity()
     }
 
     fn closed_error(closed: &Closed) -> PipelineError {
@@ -493,7 +514,7 @@ impl BoundedQueue {
     pub fn stats(&self) -> QueueStats {
         QueueStats {
             unit: self.unit,
-            capacity: self.capacity,
+            capacity: self.capacity(),
             len: self.counters.len.load(Ordering::Relaxed),
             high_watermark: self.counters.high_watermark.load(Ordering::Relaxed),
             pushes: self.counters.pushes.load(Ordering::Relaxed),

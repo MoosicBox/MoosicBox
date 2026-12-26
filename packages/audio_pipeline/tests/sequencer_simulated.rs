@@ -620,6 +620,119 @@ fn seeking_a_seekable_track_reuses_feed_in_place() {
     }
 }
 
+/// Takes 5 ms per block, as a slow link would.
+struct Slow;
+
+impl Processor for Slow {
+    fn descriptor(&self) -> NodeDescriptor {
+        moosicbox_audio_pipeline::segment::processor_descriptor(
+            "slow",
+            PortKind::Pcm,
+            PortKind::Pcm,
+        )
+    }
+
+    fn negotiate(&mut self, input: &FormatInfo) -> moosicbox_audio_pipeline::Result<Negotiated> {
+        Ok(Negotiated::accept(input))
+    }
+
+    fn process(
+        &mut self,
+        data: Data,
+        out: &mut Emitter<'_>,
+    ) -> moosicbox_audio_pipeline::Result<()> {
+        thread::sleep(Duration::from_millis(5));
+        out.emit(data)
+    }
+}
+
+/// Three seconds of `value` that arrive at twice the speed they play at.
+fn slow(tag: u64, value: f32) -> SequencedTrack {
+    SequencedTrack {
+        tag: TrackTag(tag),
+        start: Duration::ZERO,
+        open: Arc::new(move |start| {
+            let plane = vec![value; 144_000];
+            let source = MemorySource::new(stereo(DEVICE_RATE), vec![plane.clone(), plane])?
+                .with_block_frames(480);
+            let mut builder = PipelineBuilder::new(StartAt::new(source, start));
+            builder.push(Slow);
+            // Much less than the crossfade
+            TrackFeed::start(builder, 9_600)
+        }),
+        crossfade_into: true,
+    }
+}
+
+/// A crossfade longer than what is usually buffered, of tracks that arrive slowly: the
+/// start and a seek are heard at once, and the overlap is whole.
+#[test]
+fn a_long_crossfade_delays_nothing() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let session = session(vec![]);
+            session.sequencer.set_crossfade(Duration::from_secs(1));
+            session.sequencer.replace([slow(1, 0.4), slow(2, 0.8)]);
+            let mut at = 0;
+            for _ in 0..2 {
+                at = session.capture.samples().len();
+                session.handle.blocking().seek(Duration::ZERO).unwrap();
+                thread::sleep(Duration::from_millis(100));
+                let heard = session.capture.samples()[at..].to_vec();
+                assert!(
+                    heard.iter().any(|sample| *sample != 0.0),
+                    "seed {seed}: silent for 0.1 s"
+                );
+            }
+            wait_until_ended(&session);
+            // Since the second seek
+            let left: Vec<f32> = session.capture.samples()[at..]
+                .iter()
+                .step_by(2)
+                .copied()
+                .collect();
+            let mixed = left.iter().position(|s| *s > 0.41).unwrap();
+            let end = left.iter().rposition(|s| *s != 0.0).unwrap() + 1;
+            assert!(left[mixed..end].iter().all(|s| *s != 0.0), "seed {seed}");
+            let heard = left[..end].iter().filter(|s| **s != 0.0).count();
+            // Both tracks but for the overlap (and what the device had on its way)
+            assert!(
+                (240_000..=240_960).contains(&heard),
+                "seed {seed}: {heard} frames"
+            );
+            session.handle.blocking().stop();
+        });
+    }
+}
+
+/// The next track opens when its crossfade should have begun: the current one plays on
+/// until it is there, and is mixed into it from then on.
+#[test]
+fn a_late_next_track_shortens_the_crossfade() {
+    for seed in 0..SEEDS {
+        simulate(seed, || {
+            let (open, opened) = switchy_thread::sync::mpsc::channel();
+            let session = session(vec![
+                constant(1, 48_000, 0.4, true),
+                gated(2, 48_000, |_| 0.8, opened),
+            ]);
+            // Due from 0.5 s on
+            session.sequencer.set_crossfade(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(700));
+            open.send(()).unwrap();
+            wait_until_ended(&session);
+            let played = audible(&session.capture);
+            assert!(played.iter().all(|s| *s != 0.0), "seed {seed}: a gap");
+            let overlap = 96_000 - played.len();
+            assert!(
+                (4_800..=16_800).contains(&overlap),
+                "seed {seed}: {overlap}"
+            );
+            session.handle.blocking().stop();
+        });
+    }
+}
+
 /// A track that opens only once `opened` is told to (a remote track the server is still
 /// resolving), playing `value(i)` like [`track`].
 fn gated(tag: u64, frames: usize, value: fn(usize) -> f32, opened: GateReceiver) -> SequencedTrack {
