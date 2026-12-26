@@ -83,15 +83,16 @@ impl<T: Send> PrioritizedSender<T> {
     /// * If the internal priority buffer lock is poisoned (when another thread panicked while
     ///   holding the lock)
     fn flush(&self) -> Result<(), TrySendError<T>> {
-        let empty_buffer = { self.buffer.read().unwrap().is_empty() };
-        if empty_buffer {
+        // Held while `ready_to_send` changes, so a message can't be buffered
+        // right after the buffer was found empty. Nothing would flush it then.
+        let mut buffer = self.buffer.write().unwrap();
+
+        if buffer.is_empty() {
             log::trace!("flush: already empty");
             self.ready_to_send
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             return Ok(());
         }
-
-        let mut buffer = self.buffer.write().unwrap();
 
         let (priority, item) = buffer.remove(0);
         let remaining_buffer_len = buffer.len();
@@ -124,14 +125,19 @@ impl<T: Send> MoosicBoxSender<T, TrySendError<T>> for PrioritizedSender<T> {
     /// * If the internal priority buffer lock is poisoned (when another thread panicked while
     ///   holding the lock)
     fn send(&self, msg: T) -> Result<(), TrySendError<T>> {
+        let Some(priority) = &self.priority else {
+            self.ready_to_send
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return self.unbounded_send(msg);
+        };
+
+        let mut buffer = self.buffer.write().unwrap();
+
         if !self
             .ready_to_send
             .swap(false, std::sync::atomic::Ordering::SeqCst)
-            && let Some(priority) = &self.priority
         {
             let priority = priority(&msg);
-
-            let mut buffer = self.buffer.write().unwrap();
 
             let index = buffer
                 .iter()
@@ -144,14 +150,11 @@ impl<T: Send> MoosicBoxSender<T, TrySendError<T>> for PrioritizedSender<T> {
                 buffer.push((priority, msg));
             }
 
-            drop(buffer);
-
             return Ok(());
         }
 
-        self.unbounded_send(msg)?;
-
-        Ok(())
+        drop(buffer);
+        self.unbounded_send(msg)
     }
 }
 
@@ -338,6 +341,43 @@ mod tests {
         }
 
         assert_eq!(results, vec![1, 2, 3]);
+    }
+
+    #[test_log::test]
+    fn no_message_is_left_behind_when_received_while_sending() {
+        let (tx, mut rx) = unbounded::<i32>();
+        let (sending, sending_rx) = std::sync::mpsc::channel();
+        let (received, received_rx) = std::sync::mpsc::channel::<()>();
+        let received_rx = std::sync::Mutex::new(received_rx);
+        // Asked for once the sender has seen that a message is on its way, and
+        // before the next one is in the buffer: just when the receiver takes
+        // the first. The receiver may have to wait for the sender, so this
+        // doesn't wait for it for long.
+        let tx = tx.with_priority(move |_| {
+            sending.send(()).unwrap();
+            let _ = received_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_millis(500));
+            1
+        });
+        tx.send(1).unwrap();
+
+        let thread = std::thread::spawn(move || {
+            let mut context = Context::from_waker(std::task::Waker::noop());
+            sending_rx.recv().unwrap();
+            let first = Pin::new(&mut rx).poll_next(&mut context);
+            let _ = received.send(());
+            (rx, first)
+        });
+        tx.send(2).unwrap();
+        let (mut rx, first) = thread.join().unwrap();
+
+        assert_eq!(first, Poll::Ready(Some(1)));
+        // Nothing comes later to flush a message that is left behind
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        let second = Pin::new(&mut rx).poll_next(&mut context);
+        assert_eq!(second, Poll::Ready(Some(2)));
     }
 
     #[test_log::test(switchy_async::test)]
