@@ -9,6 +9,7 @@ UPnP/DLNA library for the MoosicBox ecosystem, providing device discovery and ba
 - **Media Renderer Control**: Basic control of UPnP/DLNA media renderers
 - **Transport Control**: Play, pause, stop, and seek operations
 - **Volume Control**: Get and set volume levels on UPnP devices
+- **Bounded Answers**: At most 1 MiB of the answer to an action is read
 - **Service Management**: Access and interact with UPnP services
 - **Event Subscriptions**: Subscribe to UPnP device state changes
 - **Metadata Handling**: Basic media metadata support
@@ -181,30 +182,30 @@ pub struct UpnpService {
 }
 
 pub struct TransportInfo {
-    current_transport_status: String,
-    current_transport_state: String,
-    current_speed: String,
+    current_transport_status: Option<String>,
+    current_transport_state: Option<String>,
+    current_speed: Option<String>,
 }
 
 pub struct PositionInfo {
-    track: u32,
-    rel_time: u32,
-    abs_time: u32,
-    track_uri: String,
-    track_metadata: TrackMetadata,
-    rel_count: u32,
-    abs_count: u32,
-    track_duration: u32,
+    track: Option<u32>,
+    rel_time: Option<u32>,
+    abs_time: Option<u32>,
+    track_uri: Option<String>,
+    track_metadata: Option<TrackMetadata>,
+    rel_count: Option<u32>,
+    abs_count: Option<u32>,
+    track_duration: Option<u32>,
 }
 
 pub struct MediaInfo {
-    media_duration: u32,
-    record_medium: String,
-    write_status: String,
-    current_uri_metadata: TrackMetadata,
-    nr_tracks: u32,
-    play_medium: String,
-    current_uri: String,
+    media_duration: Option<u32>,
+    record_medium: Option<String>,
+    write_status: Option<String>,
+    current_uri_metadata: Option<TrackMetadata>,
+    nr_tracks: Option<u32>,
+    play_medium: Option<String>,
+    current_uri: Option<String>,
 }
 ```
 

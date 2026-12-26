@@ -31,7 +31,15 @@ utoipa    = { workspace = true, optional = true }
 
 async-recursion = { workspace = true }
 async-trait     = { workspace = true }
+bytes           = { workspace = true }
 futures         = { workspace = true }
+http            = { workspace = true }
+http-body-util  = { workspace = true }
+hyper-util      = { workspace = true, features = [
+    "client-legacy",
+    "http1",
+    "tokio",
+] }
 itertools       = { workspace = true }
 log             = { workspace = true }
 pin-utils       = { workspace = true }

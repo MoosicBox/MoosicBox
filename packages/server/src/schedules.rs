@@ -23,6 +23,13 @@ use switchy_async::util::CancellationToken;
 use switchy_database::profiles::{LibraryDatabase, PROFILES};
 
 use crate::ws::server::WsServerHandle;
+#[cfg(feature = "upnp")]
+use crate::{
+    CONFIG_DB,
+    players::upnp::{SessionVolume, session_volume},
+};
+#[cfg(feature = "upnp")]
+use moosicbox_session::models::Session;
 
 /// The longest the loop sleeps without looking again, so it notices
 /// changes to the clock.
@@ -141,7 +148,7 @@ async fn run_schedule(
     schedule: &SessionSchedule,
     fades: &mut Fades,
 ) -> Result<(), String> {
-    let session = moosicbox_session::get_session(db, schedule.session_id)
+    let mut session = moosicbox_session::get_session(db, schedule.session_id)
         .await
         .map_err(|e| {
             log::error!(
@@ -157,6 +164,13 @@ async fn run_schedule(
         session.id,
         schedule.action.as_ref().to_lowercase()
     );
+    let mut schedule = schedule.clone();
+    #[cfg(feature = "upnp")]
+    if schedule.fade_in_seconds.is_some() {
+        let volume = renderer_volume(&session, profile).await;
+        rise_to_renderer_volume(&mut schedule, &mut session, volume);
+    }
+    let schedule = &schedule;
     let fade = Fade::for_start(schedule, &session, now_millis());
     if let Err(e) = handle
         .update_session(schedule_update(schedule, &session, profile))
@@ -186,6 +200,39 @@ async fn run_schedule(
     }
 
     Ok(())
+}
+
+/// Reads how loud the `UPnP` renderer is that `session` plays on, if it's on one.
+#[cfg(feature = "upnp")]
+async fn renderer_volume(session: &Session, profile: &str) -> SessionVolume {
+    let config_db = { CONFIG_DB.read().unwrap().clone() };
+    let Some(config_db) = config_db else {
+        return SessionVolume::NotUpnp;
+    };
+    let update = volume_update(session, profile, 0.0);
+    match moosicbox_session::update_session_audio_output_ids(&update, &config_db).await {
+        Ok(ids) => session_volume(&ids).await,
+        Err(e) => {
+            log::error!("Failed to get session {}'s outputs: {e:?}", session.id);
+            SessionVolume::Unknown
+        }
+    }
+}
+
+/// Has the fade-in of `schedule` rise to the volume the renderer of `session` is at, rather
+/// than to the last one the session had, which nobody may have chosen. Where that isn't
+/// known, or silent, it starts without a fade, at whatever volume the renderer has.
+#[cfg(feature = "upnp")]
+fn rise_to_renderer_volume(
+    schedule: &mut SessionSchedule,
+    session: &mut Session,
+    volume: SessionVolume,
+) {
+    match volume {
+        SessionVolume::NotUpnp => {}
+        SessionVolume::Known(volume) if volume > 0.0 => session.volume = Some(volume),
+        SessionVolume::Known(_) | SessionVolume::Unknown => schedule.fade_in_seconds = None,
+    }
 }
 
 /// Raises the volume of each session fading in, and forgets the fades that
@@ -230,5 +277,44 @@ async fn step_fades(handle: &WsServerHandle, fades: &mut Fades) {
 
     for key in done {
         fades.remove(&key);
+    }
+}
+
+#[cfg(all(test, feature = "upnp"))]
+mod tests {
+    use moosicbox_session::models::{ScheduleAction, ScheduleTrigger};
+
+    use super::*;
+
+    #[test]
+    fn a_fade_in_on_a_renderer_never_rises_above_its_volume() {
+        let target = |volume| {
+            let mut schedule = SessionSchedule {
+                action: ScheduleAction::Start,
+                fade_in_seconds: Some(60),
+                id: 1,
+                session_id: 1,
+                trigger: ScheduleTrigger::At { at: 0 },
+                repeat: None,
+                time_zone: None,
+                stop_after_minutes: None,
+            };
+            // The volume every new session has
+            let mut session = Session {
+                volume: Some(1.0),
+                ..Session::default()
+            };
+            rise_to_renderer_volume(&mut schedule, &mut session, volume);
+            let fade = Fade::for_start(&schedule, &session, 0);
+            let update = schedule_update(&schedule, &session, "master");
+            // It only starts silent if it rises again
+            assert_eq!(update.volume.is_some(), fade.is_some());
+            assert_eq!(update.playing, Some(true));
+            fade.map(|fade| fade.target)
+        };
+        assert_eq!(target(SessionVolume::Known(0.3)), Some(0.3));
+        assert_eq!(target(SessionVolume::Known(0.0)), None);
+        assert_eq!(target(SessionVolume::Unknown), None);
+        assert_eq!(target(SessionVolume::NotUpnp), Some(1.0));
     }
 }

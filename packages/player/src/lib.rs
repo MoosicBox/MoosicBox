@@ -41,7 +41,7 @@
 //! #     async fn trigger_pause(&self) -> Result<(), moosicbox_player::PlayerError> { Ok(()) }
 //! #     async fn trigger_resume(&self) -> Result<(), moosicbox_player::PlayerError> { Ok(()) }
 //! #     fn player_status(&self) -> Result<moosicbox_player::ApiPlaybackStatus, moosicbox_player::PlayerError> { unimplemented!() }
-//! #     fn get_source(&self) -> &moosicbox_player::PlayerSource { unimplemented!() }
+//! #     fn get_source(&self) -> moosicbox_player::PlayerSource { unimplemented!() }
 //! # }
 //! # let player = MyPlayer;
 //! # let session_id = 1;
@@ -957,6 +957,11 @@ impl PlaybackHandler {
     ) -> Result<(), PlayerError> {
         let playback = { self.playback.read().unwrap().clone() };
 
+        // It stays as loud as it was
+        let volume_before = playback
+            .as_ref()
+            .map(|playback| playback.volume.load(std::sync::atomic::Ordering::SeqCst));
+
         if let Some(playback) = playback {
             log::debug!("Stopping existing playback {}", playback.id);
             self.stop(retry_options).await?;
@@ -966,7 +971,7 @@ impl PlaybackHandler {
             let playback = Playback::new(
                 items,
                 position,
-                AtomicF64::new(volume.unwrap_or(1.0)),
+                AtomicF64::new(volume.or(volume_before).unwrap_or(1.0)),
                 quality,
                 session_id,
                 profile,
@@ -977,7 +982,34 @@ impl PlaybackHandler {
             self.playback.write().unwrap().replace(playback);
         }
 
-        self.play_playback(seek, retry_options).await
+        let volume_set = self.change_volume(volume).await;
+        let played = self.play_playback(seek, retry_options).await;
+        self.both(played, volume_set)
+    }
+
+    /// Has the player set the volume of the playback, if `volume` was asked for.
+    async fn change_volume(&self, volume: Option<f64>) -> Result<(), PlayerError> {
+        if volume.is_some() {
+            self.player.trigger_volume().await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The result of an update that did something and set the volume: neither keeps the
+    /// other from being done. When both failed, the listeners are told of the volume.
+    fn both(
+        &self,
+        done: Result<(), PlayerError>,
+        volume_set: Result<(), PlayerError>,
+    ) -> Result<(), PlayerError> {
+        if done.is_ok() {
+            return volume_set;
+        }
+        if let Err(error) = volume_set {
+            self.report_error(&error);
+        }
+        done
     }
 
     /// Starts playback for the current playback session.
@@ -1053,7 +1085,7 @@ impl PlaybackHandler {
                     let seek = if seek.is_some() { seek.take() } else { None };
 
                     // The next item's stream resolves while this one plays.
-                    prefetch_next(&playback, player.repeat(), player.player.get_source());
+                    prefetch_next(&playback, player.repeat(), &player.player.get_source());
 
                     log::debug!("player cancelled={}", playback.abort.is_cancelled());
                     switchy_async::select! {
@@ -1168,6 +1200,13 @@ impl PlaybackHandler {
         let playback = playback.clone();
         drop(binding);
         trigger_playback_event(&playback, &old);
+    }
+
+    /// Has the player stream from `source` from now on, without a break in what it plays.
+    /// Returns whether it did: if not, only a new player can stream from there.
+    #[must_use]
+    pub fn change_source(&self, source: &PlayerSource) -> bool {
+        self.player.change_source(source)
     }
 
     /// Tells the listeners registered with [`on_playback_error`] that `error` happened to
@@ -1633,24 +1672,29 @@ impl PlaybackHandler {
             None
         };
 
-        if should_seek && let Some(seek) = seek {
-            log::debug!("update_playback: Seeking track to seek={seek}");
-            self.seek(seek, Some(DEFAULT_SEEK_RETRY_OPTIONS)).await?;
-        }
-        if should_stop {
-            self.stop(retry_options).await?;
-        } else if should_resume {
-            if let Err(e) = self.resume(retry_options).await {
-                log::error!("Failed to resume playback: {e:?}");
-                self.play_playback(progress, retry_options).await?;
+        let volume_set = self.change_volume(volume).await;
+        let done = async {
+            if should_seek && let Some(seek) = seek {
+                log::debug!("update_playback: Seeking track to seek={seek}");
+                self.seek(seek, Some(DEFAULT_SEEK_RETRY_OPTIONS)).await?;
             }
-        } else if should_start || should_restart_for_quality {
-            self.play_playback(progress, retry_options).await?;
-        } else if should_pause {
-            self.pause(retry_options).await?;
-        }
+            if should_stop {
+                self.stop(retry_options).await?;
+            } else if should_resume {
+                if let Err(e) = self.resume(retry_options).await {
+                    log::error!("Failed to resume playback: {e:?}");
+                    self.play_playback(progress, retry_options).await?;
+                }
+            } else if should_start || should_restart_for_quality {
+                self.play_playback(progress, retry_options).await?;
+            } else if should_pause {
+                self.pause(retry_options).await?;
+            }
 
-        Ok(())
+            Ok(())
+        }
+        .await;
+        self.both(done, volume_set)
     }
 
     /// Pauses the current playback.
@@ -1765,6 +1809,19 @@ pub trait Player: std::fmt::Debug + Send {
         Ok(())
     }
 
+    /// Sets the volume to the one of the playback, because somebody asked for it.
+    ///
+    /// This isn't called for a volume nobody asked for, such as the one a session had when
+    /// the player was made. A player that has a volume of its own changes it only here. One
+    /// that applies the playback's volume to what it plays has nothing to do.
+    ///
+    /// # Errors
+    ///
+    /// * If setting the volume fails
+    async fn trigger_volume(&self) -> Result<(), PlayerError> {
+        Ok(())
+    }
+
     /// Hook called when what follows the current item changed without an update of the
     /// playback: how it repeats did.
     fn after_repeat_change(&self) {}
@@ -1814,7 +1871,15 @@ pub trait Player: std::fmt::Debug + Send {
 
     /// Returns the player's source configuration.
     #[must_use]
-    fn get_source(&self) -> &PlayerSource;
+    fn get_source(&self) -> PlayerSource;
+
+    /// Has the player stream from `source` from now on, such as one with newer credentials,
+    /// while it goes on with what it does. Returns whether it did: if not, only a new player
+    /// can stream from there.
+    #[must_use]
+    fn change_source(&self, _source: &PlayerSource) -> bool {
+        false
+    }
 }
 
 /// The position to play once the current item finishes, given how
@@ -2546,8 +2611,8 @@ mod tests {
                         active_playbacks: None,
                     })
                 }
-                fn get_source(&self) -> &PlayerSource {
-                    &PlayerSource::Local
+                fn get_source(&self) -> PlayerSource {
+                    PlayerSource::Local
                 }
             }
 
@@ -3047,8 +3112,8 @@ mod tests {
                         active_playbacks: None,
                     })
                 }
-                fn get_source(&self) -> &PlayerSource {
-                    &PlayerSource::Local
+                fn get_source(&self) -> PlayerSource {
+                    PlayerSource::Local
                 }
             }
 
@@ -3100,8 +3165,8 @@ mod tests {
                         active_playbacks: None,
                     })
                 }
-                fn get_source(&self) -> &PlayerSource {
-                    &PlayerSource::Local
+                fn get_source(&self) -> PlayerSource {
+                    PlayerSource::Local
                 }
             }
 
@@ -3538,8 +3603,8 @@ mod tests {
                         active_playbacks: None,
                     })
                 }
-                fn get_source(&self) -> &PlayerSource {
-                    &PlayerSource::Local
+                fn get_source(&self) -> PlayerSource {
+                    PlayerSource::Local
                 }
             }
 
@@ -3601,8 +3666,8 @@ mod tests {
                         active_playbacks: None,
                     })
                 }
-                fn get_source(&self) -> &PlayerSource {
-                    &PlayerSource::Local
+                fn get_source(&self) -> PlayerSource {
+                    PlayerSource::Local
                 }
             }
 
@@ -3697,8 +3762,8 @@ mod tests {
                 active_playbacks: None,
             })
         }
-        fn get_source(&self) -> &PlayerSource {
-            &PlayerSource::Local
+        fn get_source(&self) -> PlayerSource {
+            PlayerSource::Local
         }
     }
 
@@ -3789,6 +3854,126 @@ mod tests {
         );
     }
 
+    /// A player whose own volume can't be set. It records what it's told.
+    #[derive(Debug)]
+    struct FixedVolumePlayer {
+        told: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+
+    impl FixedVolumePlayer {
+        fn tell(&self, what: &'static str) {
+            self.told.lock().unwrap().push(what);
+        }
+    }
+
+    #[async_trait]
+    impl Player for FixedVolumePlayer {
+        async fn trigger_play(&self, _seek: Option<f64>) -> Result<(), PlayerError> {
+            std::future::pending().await
+        }
+        async fn trigger_stop(&self) -> Result<(), PlayerError> {
+            self.tell("stop");
+            Ok(())
+        }
+        async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_pause(&self) -> Result<(), PlayerError> {
+            self.tell("pause");
+            Ok(())
+        }
+        async fn trigger_resume(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_volume(&self) -> Result<(), PlayerError> {
+            self.tell("volume");
+            Err(PlayerError::Renderer("no volume".to_string()))
+        }
+        fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError> {
+            Ok(ApiPlaybackStatus {
+                active_playbacks: None,
+            })
+        }
+        fn get_source(&self) -> PlayerSource {
+            PlayerSource::Local
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn only_a_volume_that_is_asked_for_is_set_and_it_keeps_nothing_from_being_done() {
+        let told = Arc::new(std::sync::Mutex::new(vec![]));
+        let mut handler = PlaybackHandler::new(FixedVolumePlayer { told: told.clone() });
+        let mut update = async |modify_playback, stop, playing, volume| {
+            let updated = handler
+                .update_playback(
+                    modify_playback,
+                    None,
+                    stop,
+                    playing,
+                    None,
+                    None,
+                    volume,
+                    (!modify_playback).then(|| vec![create_test_track(1)]),
+                    None,
+                    None,
+                    Some(1),
+                    Some("test".to_string()),
+                    None,
+                    false,
+                    None,
+                )
+                .await;
+            (updated.is_ok(), std::mem::take(&mut *told.lock().unwrap()))
+        };
+
+        // What a session brings along
+        let set_up = update(false, None, Some(true), Some(0.2)).await;
+        assert_eq!(set_up, (true, vec![]));
+        assert_eq!(
+            update(true, None, Some(false), None).await,
+            (true, vec!["pause"])
+        );
+        // What somebody asked for
+        assert_eq!(
+            update(true, None, None, Some(0.2)).await,
+            (false, vec!["volume"])
+        );
+        assert_eq!(
+            update(true, Some(true), None, Some(0.3)).await,
+            (false, vec!["volume", "stop"])
+        );
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn other_items_play_as_loud_as_the_ones_before() {
+        let mut handler = PlaybackHandler::new(FixedVolumePlayer {
+            told: Arc::default(),
+        });
+        let mut volume_after = async |volume| {
+            let played = handler
+                .play_items(
+                    1,
+                    "test".to_string(),
+                    vec![create_test_track(1)],
+                    None,
+                    None,
+                    volume,
+                    PlaybackQuality::default(),
+                    MediaQualityRequest::default(),
+                    None,
+                    None,
+                )
+                .await;
+            assert_eq!(played.is_ok(), volume.is_none());
+            let playback = handler.playback.read().unwrap().clone().unwrap();
+            assert!(playback.playing);
+            playback.volume.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert!((volume_after(None).await - 1.0).abs() < f64::EPSILON);
+        assert!((volume_after(Some(0.3)).await - 0.3).abs() < f64::EPSILON);
+        assert!((volume_after(None).await - 0.3).abs() < f64::EPSILON);
+    }
+
     #[cfg(feature = "format-flac")]
     #[test_log::test(switchy_async::test)]
     async fn changing_quality_while_playing_restarts_the_track_where_it_is() {
@@ -3821,8 +4006,8 @@ mod tests {
                         active_playbacks: None,
                     })
                 }
-                fn get_source(&self) -> &PlayerSource {
-                    &PlayerSource::Local
+                fn get_source(&self) -> PlayerSource {
+                    PlayerSource::Local
                 }
             }
 
@@ -3909,8 +4094,8 @@ mod tests {
                 active_playbacks: None,
             })
         }
-        fn get_source(&self) -> &PlayerSource {
-            &PlayerSource::Local
+        fn get_source(&self) -> PlayerSource {
+            PlayerSource::Local
         }
     }
 
@@ -4096,8 +4281,8 @@ mod tests {
                 active_playbacks: None,
             })
         }
-        fn get_source(&self) -> &PlayerSource {
-            &PlayerSource::Local
+        fn get_source(&self) -> PlayerSource {
+            PlayerSource::Local
         }
     }
 

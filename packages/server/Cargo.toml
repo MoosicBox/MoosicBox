@@ -86,10 +86,7 @@ moosicbox_scan = { workspace = true, features = [
 ], optional = true }
 moosicbox_search = { workspace = true, features = ["api"], optional = true }
 moosicbox_tidal = { workspace = true, features = ["db"], optional = true }
-moosicbox_upnp = { workspace = true, optional = true, features = [
-    "listener",
-    "player",
-] }
+moosicbox_upnp = { workspace = true, optional = true, features = ["player"] }
 moosicbox_video_api = { workspace = true, optional = true }
 moosicbox_video_api_api = { workspace = true, optional = true }
 moosicbox_youtube = { workspace = true, optional = true, features = [

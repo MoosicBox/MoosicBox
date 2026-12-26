@@ -12,7 +12,14 @@ use switchy_database::profiles::PROFILES;
 use switchy_upnp::UpnpDeviceScannerError;
 use thiserror::Error;
 
-use crate::{CONFIG_DB, UPNP_LISTENER_HANDLE, WS_SERVER_HANDLE};
+use crate::{CONFIG_DB, WS_SERVER_HANDLE};
+
+/// A `UPnP` player, with the output it's listed as and its handler.
+type KnownPlayer = (
+    moosicbox_audio_output::AudioOutputInfo,
+    UpnpPlayer,
+    moosicbox_player::PlaybackHandler,
+);
 
 /// Global collection of discovered `UPnP` players and their playback handlers.
 ///
@@ -20,27 +27,11 @@ use crate::{CONFIG_DB, UPNP_LISTENER_HANDLE, WS_SERVER_HANDLE};
 /// * The audio output descriptor
 /// * The concrete `UPnP` player instance
 /// * The associated playback handler
-pub static UPNP_PLAYERS: LazyLock<
-    switchy_async::sync::RwLock<
-        Vec<(
-            moosicbox_audio_output::AudioOutputInfo,
-            UpnpPlayer,
-            moosicbox_player::PlaybackHandler,
-        )>,
-    >,
-> = LazyLock::new(|| switchy_async::sync::RwLock::new(vec![]));
+pub static UPNP_PLAYERS: LazyLock<switchy_async::sync::RwLock<Vec<KnownPlayer>>> =
+    LazyLock::new(|| switchy_async::sync::RwLock::new(vec![]));
 
-static SESSION_UPNP_PLAYERS: LazyLock<
-    switchy_async::sync::RwLock<
-        BTreeMap<
-            u64,
-            (
-                moosicbox_audio_output::AudioOutputInfo,
-                moosicbox_player::PlaybackHandler,
-            ),
-        >,
-    >,
-> = LazyLock::new(|| switchy_async::sync::RwLock::new(BTreeMap::new()));
+static SESSION_UPNP_PLAYERS: LazyLock<switchy_async::sync::RwLock<BTreeMap<u64, KnownPlayer>>> =
+    LazyLock::new(|| switchy_async::sync::RwLock::new(BTreeMap::new()));
 
 /// Errors that can occur during `UPnP` player initialization.
 #[derive(Debug, Error)]
@@ -95,7 +86,8 @@ pub async fn init(
 /// Scans the network for `UPnP` media renderers and loads them as players.
 ///
 /// This function performs `UPnP` device discovery and creates a player instance for each discovered
-/// media renderer device. Players are stored in the [`UPNP_PLAYERS`] static collection.
+/// media renderer device. Players are stored in the [`UPNP_PLAYERS`] static collection. The
+/// players of a renderer that got another address go on at the new one.
 ///
 /// # Errors
 ///
@@ -103,8 +95,6 @@ pub async fn init(
 ///
 /// # Panics
 ///
-/// * If the global `UPNP_LISTENER_HANDLE` lock is poisoned
-/// * If the `UPNP_LISTENER_HANDLE` has not been initialized
 /// * If an audio output factory cannot be created for a discovered `UPnP` player
 /// * If a player playback handler lock is poisoned
 pub async fn load_upnp_players() -> Result<(), switchy_upnp::UpnpDeviceScannerError> {
@@ -118,14 +108,21 @@ pub async fn load_upnp_players() -> Result<(), switchy_upnp::UpnpDeviceScannerEr
     for device in switchy_upnp::devices().await {
         let mut players = UPNP_PLAYERS.write().await;
 
-        if players.iter().any(|(_, x, _)| x.device.udn() == device.udn) {
-            continue;
-        }
-
         let Ok((device, service)) = switchy_upnp::get_device_and_service(&device.udn, SERVICE_ID)
         else {
             continue;
         };
+
+        let mut is_known = false;
+        for (_, player, _) in players.iter() {
+            if player.device().udn() == device.udn() {
+                player.move_to(device.clone());
+                is_known = true;
+            }
+        }
+        if is_known {
+            continue;
+        }
 
         for profile in moosicbox_media_api::profiles::PROFILES.names() {
             let Some(music_apis) = moosicbox_media_api::profiles::PROFILES
@@ -140,7 +137,6 @@ pub async fn load_upnp_players() -> Result<(), switchy_upnp::UpnpDeviceScannerEr
                 device.clone(),
                 service.clone(),
                 PlayerSource::Local,
-                UPNP_LISTENER_HANDLE.read().unwrap().clone().unwrap(),
             );
 
             let playback = player.playback.clone();
@@ -161,6 +157,62 @@ pub async fn load_upnp_players() -> Result<(), switchy_upnp::UpnpDeviceScannerEr
     }
 
     Ok(())
+}
+
+/// The player of the renderer that is the one of `audio_output_ids`, if it's known.
+async fn find_player(audio_output_ids: &[String]) -> Option<KnownPlayer> {
+    // TODO: This needs to handle multiple players
+    UPNP_PLAYERS
+        .read()
+        .await
+        .iter()
+        .find(|(output, _, _)| !audio_output_ids.iter().any(|p| p != &output.id))
+        .cloned()
+}
+
+/// Like [`find_player`], but looks for the renderer on the network if it isn't known: it may
+/// have been switched on since.
+async fn look_for_player(
+    audio_output_ids: &[String],
+) -> Result<Option<KnownPlayer>, UpnpDeviceScannerError> {
+    load_upnp_players().await?;
+    if let Some(player) = find_player(audio_output_ids).await {
+        return Ok(Some(player));
+    }
+    switchy_upnp::rescan_devices().await?;
+    load_upnp_players().await?;
+    Ok(find_player(audio_output_ids).await)
+}
+
+/// How loud the renderer is that a session plays on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SessionVolume {
+    /// It doesn't play on a `UPnP` renderer.
+    NotUpnp,
+    /// The renderer doesn't tell its volume, or isn't there.
+    Unknown,
+    /// From 0.0 to 1.0.
+    Known(f64),
+}
+
+/// Reads the volume of the renderer that is the one of `audio_output_ids`. A renderer has a
+/// volume of its own, so what the session had last may be long outdated.
+pub async fn session_volume(audio_output_ids: &[String]) -> SessionVolume {
+    if !audio_output_ids.iter().any(|id| id.starts_with("upnp:")) {
+        return SessionVolume::NotUpnp;
+    }
+    let player = match look_for_player(audio_output_ids).await {
+        Ok(player) => player,
+        Err(e) => {
+            log::error!("Failed to load upnp players: {e:?}");
+            None
+        }
+    };
+    let volume = match player {
+        Some((_, player, _)) => player.volume().await,
+        None => None,
+    };
+    volume.map_or(SessionVolume::Unknown, SessionVolume::Known)
 }
 
 /// Handles playback update requests from WebSocket clients for `UPnP` players.
@@ -203,35 +255,31 @@ fn handle_upnp_playback_update(
                         }
                     };
                 let existing = existing
-                    .filter(|(output, _)| !audio_output_ids.iter().any(|p| p != &output.id));
+                    .filter(|(output, _, _)| !audio_output_ids.iter().any(|p| p != &output.id));
 
-                if let Some((_, player)) = existing {
+                if let Some((_, upnp_player, player)) = existing {
                     log::debug!(
                         "handle_upnp_playback_update: Using existing player for session_id={}",
                         update.session_id
                     );
+                    if update.playing == Some(false) {
+                        upnp_player.recognize_stream().await;
+                    }
                     player
                 } else {
                     log::debug!(
                         "handle_upnp_playback_update: No existing player for session_id={}",
                         update.session_id
                     );
-                    if let Err(e) = load_upnp_players().await {
-                        log::error!("Failed to load upnp players: {e:?}");
-                        return;
-                    }
+                    let found = match look_for_player(&audio_output_ids).await {
+                        Ok(found) => found,
+                        Err(e) => {
+                            log::error!("Failed to load upnp players: {e:?}");
+                            return;
+                        }
+                    };
 
-                    let binding = UPNP_PLAYERS.read().await;
-                    let existing = binding
-                        .iter()
-                        .filter(|(output, _, _)| !audio_output_ids.iter().any(|p| p != &output.id));
-
-                    // TODO: This needs to handle multiple players
-                    if let Some((output, _upnp_player, player)) = existing.into_iter().next() {
-                        let mut player = player.clone();
-                        let output = output.clone();
-                        drop(binding);
-
+                    if let Some((output, upnp_player, mut player)) = found {
                         if let Some(db) = PROFILES.get(&update.profile)
                             && let Ok(Some(session)) = get_session(&db, update.session_id).await
                         {
@@ -244,10 +292,14 @@ fn handle_upnp_playback_update(
                                 );
                             }
 
-                            SESSION_UPNP_PLAYERS
-                                .write()
-                                .await
-                                .insert(update.session_id, (output, player.clone()));
+                            SESSION_UPNP_PLAYERS.write().await.insert(
+                                update.session_id,
+                                (output, upnp_player.clone(), player.clone()),
+                            );
+                        }
+                        if update.playing == Some(false) {
+                            // It may play on from before the server was started again
+                            upnp_player.recognize_stream().await;
                         }
 
                         player
