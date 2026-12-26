@@ -881,6 +881,20 @@ impl Runtime {
         self.process_next_task();
     }
 
+    /// Processes ready tasks, those they wake included, until none is or `limit` were (with
+    /// several workers, that many batches). Returns how many were.
+    ///
+    /// A simulation that drives a program's runtime once per step of the clock gives the
+    /// program this much work per step: with [`Self::tick`] its computer polls one task per
+    /// millisecond.
+    #[allow(clippy::must_use_candidate)] // running them is the point; the count is optional
+    pub fn run_ready(&self, limit: usize) -> usize {
+        self.release_late_wakeups();
+        (0..limit)
+            .take_while(|_| !self.is_shut_down() && self.process_ready_task())
+            .count()
+    }
+
     /// Spawns a future onto the runtime.
     ///
     /// Returns a `JoinHandle` that can be awaited to get the future's result.

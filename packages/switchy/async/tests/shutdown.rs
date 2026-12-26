@@ -230,3 +230,20 @@ mod threads {
         }
     }
 }
+
+/// A program driven by hand gets as much work done per step as it is given.
+#[cfg(feature = "simulator")]
+#[test]
+fn run_ready_polls_what_is_ready_up_to_its_limit() {
+    let runtime = switchy_async::simulator::runtime::Runtime::new();
+    let chain = runtime.spawn(async {
+        for _ in 0..10 {
+            switchy_async::task::yield_now().await;
+        }
+    });
+    assert_eq!(runtime.run_ready(4), 4);
+    assert!(!chain.is_finished());
+    assert_eq!(runtime.run_ready(100), 7);
+    assert!(chain.is_finished());
+    assert_eq!(runtime.run_ready(100), 0);
+}
