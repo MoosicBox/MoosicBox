@@ -47,6 +47,8 @@ pub enum Message {
 const TAG_REGISTER: u8 = 1;
 const TAG_FORWARD: u8 = 2;
 const TAG_REGISTERED: u8 = 3;
+use std::net::SocketAddr;
+
 const TAG_DELIVER: u8 = 4;
 const TAG_PEER: u8 = 5;
 const TAG_REFUSED: u8 = 6;
@@ -128,6 +130,8 @@ pub struct Params {
 pub struct Hints {
     /// Its node.
     pub node: String,
+    /// Its socket addresses.
+    pub addrs: Vec<SocketAddr>,
     /// Its relays' nodes.
     pub relays: Vec<String>,
 }
@@ -639,6 +643,10 @@ impl Writer {
 
     fn hints(&mut self, hints: &Hints) {
         self.bytes(hints.node.as_bytes());
+        self.u32(u32::try_from(hints.addrs.len()).unwrap_or(u32::MAX));
+        for addr in &hints.addrs {
+            self.bytes(addr.to_string().as_bytes());
+        }
         self.u32(u32::try_from(hints.relays.len()).unwrap_or(u32::MAX));
         for relay in &hints.relays {
             self.bytes(relay.as_bytes());
@@ -710,11 +718,20 @@ impl<'a> Reader<'a> {
     fn hints(&mut self) -> Option<Hints> {
         let node = self.string()?;
         let count = self.u32()?;
+        let mut addrs = vec![];
+        for _ in 0..count {
+            addrs.push(self.string()?.parse().ok()?);
+        }
+        let count = self.u32()?;
         let mut relays = vec![];
         for _ in 0..count {
             relays.push(self.string()?);
         }
-        Some(Hints { node, relays })
+        Some(Hints {
+            node,
+            addrs,
+            relays,
+        })
     }
 
     fn ack(&mut self) -> Option<AckInfo> {
@@ -753,6 +770,7 @@ mod tests {
             },
             hints: Hints {
                 node: "a".into(),
+                addrs: vec!["10.0.0.1:4433".parse().unwrap()],
                 relays: vec!["r".into()],
             },
         });

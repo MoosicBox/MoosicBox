@@ -70,7 +70,7 @@ impl Harness for DirectPair {
 /// (with some latency and loss on every link).
 #[derive(Default)]
 struct RelayedPair {
-    relays: Mutex<Vec<SimRelay>>,
+    relay: Mutex<Option<SimRelay>>,
 }
 
 #[async_trait]
@@ -83,10 +83,10 @@ impl Harness for RelayedPair {
                 .with_latency(Duration::from_millis(2), Duration::from_millis(10))
                 .with_loss(0.01),
         );
-        self.relays
-            .lock()
-            .unwrap()
-            .push(SimRelay::spawn("relay", None).unwrap());
+        // An earlier pair's relay leaves its port to this one's.
+        let earlier = self.relay.lock().unwrap().take();
+        drop(earlier);
+        *self.relay.lock().unwrap() = Some(SimRelay::spawn("relay", None).unwrap());
         switchy_network::partition(["a"], ["b"]);
         let a = SimEndpoint::bind(config("a").with_relay("relay")).unwrap();
         let b = SimEndpoint::bind(config("b").with_relay("relay")).unwrap();
@@ -534,7 +534,7 @@ fn refusing_an_incoming_connection_fails_the_dial() {
         let acceptor = b.clone();
         let refuse = switchy_async::task::spawn(async move {
             let incoming = acceptor.accept().await.unwrap();
-            assert!(matches!(incoming.remote(), IncomingAddr::Other { .. }));
+            assert!(matches!(incoming.remote(), IncomingAddr::Direct(_)));
             incoming.refuse();
         });
         let error = a
@@ -626,7 +626,12 @@ fn an_endpoint_records_its_relay_coming_and_going() {
         a.online().await;
         let url = relay.url();
         let history = events(&a.observer());
-        assert_eq!(history[0], EndpointEvent::Bound { addrs: vec![] });
+        assert_eq!(
+            history[0],
+            EndpointEvent::Bound {
+                addrs: vec!["0.0.0.0:4433".parse().unwrap()]
+            }
+        );
         assert_eq!(history[1], EndpointEvent::AddrChanged { addr: a.addr() });
         assert!(
             matches!(
@@ -1002,4 +1007,176 @@ fn the_same_seed_records_the_same_events() {
     );
     assert_eq!(first, observed_trace(41));
     assert_ne!(first, observed_trace(42));
+}
+
+/// Whether a connection opens from `a` to `b`, and by what kind of route.
+async fn route_between(a: &SimEndpoint, b: &SimEndpoint) -> RouteKind {
+    let (dialed, accepted) = connect(a, b).await;
+    transfer(&dialed, &accepted, 1024).await;
+    selected(&dialed)
+}
+
+#[test_log::test]
+fn a_machine_has_several_endpoints_each_on_its_own_port() {
+    simulate(40, || async {
+        let any = "0.0.0.0:0".parse().unwrap();
+        let first = SimEndpoint::bind(config("a").with_bind_addr(any)).unwrap();
+        let second = SimEndpoint::bind(config("a").with_bind_addr(any)).unwrap();
+        let other = SimEndpoint::bind(config("b")).unwrap();
+        assert_ne!(first.addr().hints, second.addr().hints);
+        let ip = switchy_network::address_of("a");
+        for endpoint in [&first, &second] {
+            assert_eq!(
+                endpoint.addr().direct().collect::<Vec<_>>(),
+                [SocketAddr::new(
+                    ip.into(),
+                    endpoint.status().bound[0].port()
+                )]
+            );
+        }
+
+        assert_eq!(route_between(&other, &first).await, RouteKind::Direct);
+        assert_eq!(route_between(&other, &second).await, RouteKind::Direct);
+        assert_eq!(route_between(&first, &second).await, RouteKind::Direct);
+    });
+}
+
+#[test_log::test]
+fn a_port_is_free_again_once_its_endpoint_closes() {
+    simulate(41, || async {
+        let first = SimEndpoint::bind(config("a")).unwrap();
+        assert!(matches!(
+            SimEndpoint::bind(config("a")),
+            Err(BindError::Socket {
+                kind: io::ErrorKind::AddrInUse,
+                ..
+            })
+        ));
+        first.close().await;
+        let second = SimEndpoint::bind(config("a")).unwrap();
+        drop(second);
+        SimEndpoint::bind(config("a")).unwrap();
+
+        switchy_network::node_down("b");
+        assert_eq!(
+            SimEndpoint::bind(config("b")).unwrap_err(),
+            BindError::NodeDown("b".into())
+        );
+    });
+}
+
+#[test_log::test]
+fn a_loopback_endpoint_is_reached_on_its_machine_or_through_a_relay() {
+    simulate(42, || async {
+        let _relay = SimRelay::spawn("relay", None).unwrap();
+        let loopback = "127.0.0.1:0".parse().unwrap();
+        let local = |node| {
+            SimEndpoint::bind(config(node).with_bind_addr(loopback).with_relay("relay")).unwrap()
+        };
+        let (a, neighbour, b) = (local("a"), local("a"), local("b"));
+        for endpoint in [&a, &neighbour, &b] {
+            endpoint.online().await;
+        }
+        assert_eq!(route_between(&a, &neighbour).await, RouteKind::Direct);
+        assert_eq!(
+            route_between(&a, &b).await,
+            RouteKind::Relayed {
+                relay: relay_url("relay")
+            }
+        );
+    });
+}
+
+#[test_log::test]
+fn an_endpoint_that_dials_no_relays_ignores_relay_hints() {
+    simulate(43, || async {
+        let _relay = SimRelay::spawn("relay", None).unwrap();
+        let b = SimEndpoint::bind(config("b").with_relay("relay")).unwrap();
+        b.online().await;
+        let mut alone = config("a");
+        alone.dials_relays = false;
+        let a = SimEndpoint::bind(alone).unwrap();
+        let hint = AddrHint::Relay(relay_url("relay"));
+        assert!(!a.can_dial(&hint) && b.can_dial(&hint));
+        let through_relay = PeerAddr::new(b.id()).with_hint(hint);
+        let error = a
+            .connect(&through_relay, PROTOCOL, &TransportLimits::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.stage, crate::ConnectStage::Dial);
+    });
+}
+
+/// The relays an endpoint's address names.
+fn relays_of(endpoint: &SimEndpoint) -> Vec<String> {
+    endpoint.addr().relays().map(ToOwned::to_owned).collect()
+}
+
+#[test_log::test]
+fn fallback_relays_join_once_its_own_are_silent() {
+    simulate(44, || async {
+        let _spare = SimRelay::spawn("spare", None).unwrap();
+        let a = SimEndpoint::bind(config("a").with_relay("own").with_fallback("spare")).unwrap();
+        switchy_async::time::sleep(DEFAULT_FALLBACK_AFTER.saturating_sub(Duration::from_secs(1)))
+            .await;
+        assert_eq!(relays_of(&a), [relay_url("own")]);
+        a.online().await;
+        assert_eq!(a.status().relays[1].url, relay_url("spare"));
+        assert!(a.status().relays[1].home);
+        assert_eq!(
+            events(&a.observer())
+                .iter()
+                .filter(|event| matches!(event, EndpointEvent::RelaysAdded { .. }))
+                .collect::<Vec<_>>(),
+            [&EndpointEvent::RelaysAdded {
+                urls: vec![relay_url("spare")],
+                reason: "fallback relays joined: no home relay connected within 30s".into(),
+            }]
+        );
+
+        // Its own relay, back, is its home again.
+        let _own = SimRelay::spawn("own", None).unwrap();
+        switchy_async::time::sleep(REGISTER_REFRESH).await;
+        assert!(a.status().relays[0].home);
+    });
+}
+
+#[test_log::test]
+fn a_refusing_relay_gives_way_to_the_fallback_ones_at_once() {
+    simulate(45, || async {
+        let nobody = RelayAccess::Nobody {
+            reason: "over quota".into(),
+        };
+        let _own = SimRelay::spawn_with("own", SimRelayConfig::new().with_access(nobody)).unwrap();
+        let _spare = SimRelay::spawn("spare", None).unwrap();
+        let started = Instant::now();
+        let a = SimEndpoint::bind(config("a").with_relay("own").with_fallback("spare")).unwrap();
+        a.online().await;
+        assert!(started.elapsed() < DEFAULT_FALLBACK_AFTER);
+        assert_eq!(relays_of(&a), [relay_url("spare")]);
+        let history = events(&a.observer());
+        let removed = history
+            .iter()
+            .position(|event| matches!(event, EndpointEvent::RelaysRemoved { .. }));
+        let added = history
+            .iter()
+            .position(|event| matches!(event, EndpointEvent::RelaysAdded { .. }));
+        assert!(removed.is_some() && removed < added, "{history:#?}");
+    });
+}
+
+#[test]
+fn relay_urls_name_nodes() {
+    assert_eq!(relay_node(&relay_url("relay")), Some("relay"));
+    assert_eq!(relay_node("https://relay.example"), Some("relay.example"));
+    for other in [
+        "",
+        "relay",
+        "https://",
+        "http://relay/",
+        "https://relay:444/",
+        "https://relay/x",
+    ] {
+        assert_eq!(relay_node(other), None, "{other}");
+    }
 }

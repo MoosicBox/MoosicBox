@@ -1,8 +1,8 @@
 //! A peer-to-peer backend over [`switchy_network`], the deterministic
 //! simulated network of switchy simulations.
 //!
-//! Each [`SimEndpoint`] is bound to a network node (named by a string) and
-//! implements [`Endpoint`]. Since the network loses, duplicates, delays and
+//! Each [`SimEndpoint`] has a UDP socket ([`switchy_udp`]) of a network node
+//! (a machine, named by a string) and implements [`Endpoint`]. Since the network loses, duplicates, delays and
 //! reorders datagrams as its link policies say, connections run a small
 //! transport of their own (see the `conn` module): a three-way handshake that
 //! proves both identities (each side signs the other's challenge), a
@@ -17,13 +17,19 @@
 //!
 //! # Addresses and routes
 //!
-//! An endpoint's address carries its node as an [`AddrHint::Other`] with
-//! scheme `"sim"` and the node's name as value, and each of its relays as an
-//! [`AddrHint::Relay`] with URL `sim://<relay node>`. A [`SimRelay`] runs on its
-//! own node and forwards between the endpoints registered with it (an
+//! An endpoint's address carries the address of its socket as an
+//! [`AddrHint::Direct`] (its machine's, unless the socket is bound to another,
+//! and [`SimEndpointConfig::external_addrs`]), and each of its relays as an
+//! [`AddrHint::Relay`] with URL `https://<relay node>/`, the form other backends
+//! write relays in. Endpoints bind port [`PORT`] unless configured otherwise
+//! ([`SimEndpointConfig::bind_addr`]), so a machine can have several. They
+//! reach relays from a socket of their own, whatever address they are bound
+//! to. A [`SimRelay`] runs on its own node and forwards between the endpoints registered with it (an
 //! endpoint registers with its configured relays, and implicitly with any
 //! relay it sends through), optionally at a limited rate per sender (see
-//! [`SimRelay::spawn`] and [`MAX_QUEUE_DELAY`]).
+//! [`SimRelay::spawn`] and [`MAX_QUEUE_DELAY`]). An endpoint may have fallback
+//! relays, which join its own once those fail it
+//! ([`SimEndpointConfig::with_fallback`]).
 //!
 //! A dial sends its hello on every route it knows (direct and through each
 //! relay); the connection then uses the direct route whenever the peer
@@ -41,14 +47,15 @@
 //! Endpoints and connections record every [`EndpointEvent`] and
 //! [`ConnectionEvent`] that applies to them (see [`crate::observe`]):
 //!
-//! * an endpoint records `Bound` (with no socket addresses: a simulated
-//!   node has none) and its first `AddrChanged` when bound, then
+//! * an endpoint records `Bound` and its first `AddrChanged` when bound, then
 //!   `AddrChanged` whenever a relay starts or stops refusing it (refused
 //!   relays leave its address); `RelayConnected` when a relay acknowledges
 //!   its registration (with the round trip of that registration),
 //!   `RelayDisconnected` when a registration lapses (no answer for six
 //!   seconds), is refused, or the endpoint closes; `RelayRefused` when a
-//!   relay refuses it (see [`RelayAccess`]); `HomeRelayChanged` when its
+//!   relay refuses it (see [`RelayAccess`]); `RelaysAdded` when its fallback
+//!   relays join, `RelaysRemoved` when one of its own refuses it and it has
+//!   fallback ones; `HomeRelayChanged` when its
 //!   home relay (the first configured relay it is registered with) changes;
 //!   `DialStarted`, then `DialSucceeded` or `DialFailed`, for each dial;
 //!   `IncomingStarted`, then `IncomingAccepted`, `IncomingRefused` (by the
@@ -78,6 +85,7 @@
 
 mod conn;
 mod relay;
+mod socket;
 mod wire;
 
 #[cfg(test)]
@@ -86,6 +94,7 @@ mod tests;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::poll_fn;
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -113,10 +122,16 @@ use crate::identity::{PeerId, SecretKey, Signature};
 use crate::observe::{ConnectionEvent, Detail, Details, EndpointEvent, Observer, Recorder};
 use crate::route::{RelayStatus, RouteInfo};
 use conn::{Attempt, Conn, LocalSide, PathKey, Phase};
+use socket::Socket;
 use wire::{Hello, HelloReply, Hints, Message, Packet, Params};
 
-/// The [`AddrHint::Other`] scheme of a simulated node.
-pub const SCHEME: &str = "sim";
+/// The port an endpoint binds unless told otherwise.
+pub const PORT: u16 = 4433;
+/// The port relays serve.
+const RELAY_PORT: u16 = 443;
+/// How long an endpoint's own relays may fail it before its fallback relays
+/// join, unless told otherwise.
+pub const DEFAULT_FALLBACK_AFTER: Duration = Duration::from_secs(30);
 
 /// How often an endpoint runs its timers.
 const TICK: Duration = Duration::from_millis(1);
@@ -134,36 +149,56 @@ const REGISTER_EXPIRY: Duration = Duration::from_secs(6);
 /// (or ignore) the dialer's repeats alike: past any handshake.
 const HELLO_MEMORY: Duration = Duration::from_secs(20);
 
-/// The URL of the relay on `node`: `sim://<node>`.
+/// The URL of the relay on `node`: `https://<node>/`.
 #[must_use]
 pub fn relay_url(node: &str) -> String {
-    format!("{SCHEME}://{node}")
+    format!("https://{node}/")
 }
 
-/// The node of a relay URL made by [`relay_url`].
+/// The node a relay URL names, if it is one [`relay_url`] makes (with or
+/// without its trailing slash): simulated relays have no other schemes, ports
+/// or paths.
 #[must_use]
 pub fn relay_node(url: &str) -> Option<&str> {
-    url.strip_prefix(SCHEME)?.strip_prefix("://")
+    let node = url.strip_prefix("https://")?;
+    let node = node.strip_suffix('/').unwrap_or(node);
+    (!node.is_empty() && !node.contains(['/', ':', '?', '#', '@'])).then_some(node)
 }
 
-/// The address hint of a simulated node.
+/// Where the relay on `node` serves, if there is such a node.
+fn relay_socket(node: &str) -> Option<SocketAddr> {
+    switchy_network::lookup(node).map(|ip| SocketAddr::new(ip.into(), RELAY_PORT))
+}
+
+/// The address hint of an endpoint of the simulated `node` bound to [`PORT`].
 #[must_use]
 pub fn node_hint(node: &str) -> AddrHint {
-    AddrHint::Other {
-        scheme: SCHEME.to_owned(),
-        value: node.to_owned(),
-    }
+    AddrHint::Direct(SocketAddr::new(
+        switchy_network::address_of(node).into(),
+        PORT,
+    ))
 }
 
 /// How to bind a [`SimEndpoint`].
 #[derive(Clone, Debug)]
 pub struct SimEndpointConfig {
-    /// The network node the endpoint is bound to.
+    /// The network node the endpoint is on.
     pub node: String,
     /// Identity, protocols and limits.
     pub endpoint: EndpointConfig,
+    /// The address its socket is bound to; port 0 takes a free one. By
+    /// default, [`PORT`] on every address of the node.
+    pub bind_addr: SocketAddr,
+    /// Addresses to advertise besides its socket's.
+    pub external_addrs: Vec<SocketAddr>,
     /// The nodes of the relays it registers with (the first is its home).
     pub relays: Vec<String>,
+    /// The nodes of relays that join those once they fail it.
+    pub fallback_relays: Vec<String>,
+    /// How long none of its relays may answer before the fallback ones join.
+    pub fallback_after: Duration,
+    /// Whether it uses relays peers are said to be reachable through.
+    pub dials_relays: bool,
     /// Whether its connections carry datagrams.
     pub datagrams: bool,
 }
@@ -176,7 +211,12 @@ impl SimEndpointConfig {
         Self {
             node: node.into(),
             endpoint,
+            bind_addr: SocketAddr::new(socket::ANY.ip(), PORT),
+            external_addrs: vec![],
             relays: vec![],
+            fallback_relays: vec![],
+            fallback_after: DEFAULT_FALLBACK_AFTER,
+            dials_relays: true,
             datagrams: true,
         }
     }
@@ -185,6 +225,22 @@ impl SimEndpointConfig {
     #[must_use]
     pub fn with_relay(mut self, node: impl Into<String>) -> Self {
         self.relays.push(node.into());
+        self
+    }
+
+    /// This configuration with its socket bound to `addr`.
+    #[must_use]
+    pub const fn with_bind_addr(mut self, addr: SocketAddr) -> Self {
+        self.bind_addr = addr;
+        self
+    }
+
+    /// This configuration also using the relay on `node` once its own relays
+    /// fail it: one refuses it, or none answers for
+    /// [`fallback_after`](Self::fallback_after).
+    #[must_use]
+    pub fn with_fallback(mut self, node: impl Into<String>) -> Self {
+        self.fallback_relays.push(node.into());
         self
     }
 
@@ -199,13 +255,37 @@ impl SimEndpointConfig {
 /// Why an endpoint could not be bound.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BindError {
-    /// The network refused the node.
-    #[error(transparent)]
-    Network(#[from] switchy_network::Error),
+    /// The node is down.
+    #[error("node {0} is down")]
+    NodeDown(String),
+    /// The node has no such socket to give.
+    #[error("cannot bind {addr} on {node}: {message}")]
+    Socket {
+        /// The node.
+        node: String,
+        /// The address asked for.
+        addr: SocketAddr,
+        /// The kind of error.
+        kind: io::ErrorKind,
+        /// What went wrong.
+        message: String,
+    },
+}
+
+impl From<BindError> for io::Error {
+    fn from(error: BindError) -> Self {
+        let kind = match &error {
+            BindError::NodeDown(_) => io::ErrorKind::NetworkDown,
+            BindError::Socket { kind, .. } => *kind,
+        };
+        Self::new(kind, error)
+    }
 }
 
 struct RelayLink {
     node: String,
+    /// It joined as a fallback.
+    fallback: bool,
     registered: bool,
     refused: Option<String>,
     last_sent: Option<Instant>,
@@ -222,14 +302,37 @@ struct Refusal {
     at: Instant,
 }
 
+impl RelayLink {
+    fn new(node: &str, fallback: bool) -> Self {
+        Self {
+            node: node.to_owned(),
+            fallback,
+            registered: false,
+            refused: None,
+            last_sent: None,
+            last_ack: None,
+            latency: None,
+        }
+    }
+}
+
 struct State {
     node: String,
+    /// Where its socket is reached, and the external addresses.
+    addrs: Vec<SocketAddr>,
+    bound: SocketAddr,
     secret: SecretKey,
     id: PeerId,
     protocols: Vec<Vec<u8>>,
     limits: TransportLimits,
     datagrams: bool,
     relays: Vec<RelayLink>,
+    /// Relays that have not joined yet.
+    fallback: Vec<String>,
+    fallback_after: Duration,
+    /// Since when no relay serves it.
+    unserved: Option<Instant>,
+    dials_relays: bool,
     closed: bool,
     conns: BTreeMap<u64, Conn>,
     draining: BTreeMap<u64, (Conn, Instant)>,
@@ -243,11 +346,47 @@ struct State {
     addr: PeerAddr,
     wakers: Vec<Waker>,
     woken: Vec<Waker>,
-    raw_out: Vec<(String, Vec<u8>)>,
+    raw_out: Vec<(PathKey, Vec<u8>)>,
+}
+
+struct Sockets {
+    /// Peers reach the endpoint at this one.
+    direct: Socket,
+    /// It reaches relays from this one, whatever the other is bound to.
+    relay: Socket,
+}
+
+impl Sockets {
+    fn send(&self, path: &PathKey, bytes: &[u8]) {
+        match path {
+            PathKey::Direct(addr) => self.direct.send(*addr, bytes),
+            PathKey::Relay(node) => {
+                if let Some(addr) = relay_socket(node) {
+                    self.relay.send(addr, bytes);
+                }
+            }
+        }
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        buffer: &mut [u8],
+    ) -> Poll<io::Result<(SocketAddr, usize)>> {
+        match self.direct.poll_recv(cx, buffer) {
+            Poll::Pending => self.relay.poll_recv(cx, buffer),
+            ready @ Poll::Ready(_) => ready,
+        }
+    }
+
+    fn close(&self) {
+        self.direct.close();
+        self.relay.close();
+    }
 }
 
 struct Shared {
-    net: switchy_network::Endpoint,
+    sockets: Sockets,
     state: Mutex<State>,
 }
 
@@ -259,9 +398,10 @@ impl Shared {
         let mut woken = std::mem::take(&mut state.woken);
         let mut out = std::mem::take(&mut state.raw_out);
         let local = state.id;
-        let wrap = |out: &mut Vec<(String, Vec<u8>)>, conn: &mut Conn| {
+        let wrap = |out: &mut Vec<(PathKey, Vec<u8>)>, conn: &mut Conn| {
             for (path, bytes) in conn.out.drain(..) {
-                out.push(wrap(&path, &local, &conn.remote_id, bytes));
+                let bytes = wrap(&path, &local, &conn.remote_id, bytes);
+                out.push((path, bytes));
             }
         };
         for conn in state.conns.values_mut() {
@@ -274,10 +414,11 @@ impl Shared {
         }
         // Sending under the lock keeps each connection's packets in order;
         // the network never calls back into the endpoint.
-        for (to, bytes) in out {
-            if let Err(e) = self.net.send(&to, bytes) {
-                log::trace!("send to {to} failed: {e}");
-            }
+        for (path, bytes) in out {
+            self.sockets.send(&path, &bytes);
+        }
+        if state.closed {
+            self.sockets.close();
         }
         drop(state);
         for waker in woken {
@@ -301,19 +442,16 @@ impl Shared {
     }
 }
 
-fn wrap(path: &PathKey, local: &PeerId, remote: &PeerId, bytes: Vec<u8>) -> (String, Vec<u8>) {
+fn wrap(path: &PathKey, local: &PeerId, remote: &PeerId, bytes: Vec<u8>) -> Vec<u8> {
     match path {
-        PathKey::Direct(node) => (node.clone(), Message::Peer(bytes).encode()),
-        PathKey::Relay(node) => (
-            node.clone(),
-            Message::RelayForward {
-                from: *local.as_bytes(),
-                to: *remote.as_bytes(),
-                payload: bytes,
-            }
-            .encode(),
-        ),
+        PathKey::Direct(_) => Message::Peer(bytes),
+        PathKey::Relay(_) => Message::RelayForward {
+            from: *local.as_bytes(),
+            to: *remote.as_bytes(),
+            payload: bytes,
+        },
     }
+    .encode()
 }
 
 fn register(wakers: &mut Vec<Waker>, waker: &Waker) {
@@ -329,9 +467,7 @@ fn incoming_addr(path: Option<&PathKey>, peer: Option<PeerId>) -> IncomingAddr {
         (Some(PathKey::Relay(node)), None) => IncomingAddr::Other {
             description: relay_url(node),
         },
-        (Some(PathKey::Direct(node)), _) => IncomingAddr::Other {
-            description: format!("{SCHEME}:{node}"),
-        },
+        (Some(PathKey::Direct(addr)), _) => IncomingAddr::Direct(*addr),
         (None, _) => IncomingAddr::Other {
             description: String::from("unknown"),
         },
@@ -379,9 +515,11 @@ impl State {
         }
     }
 
-    /// Its address: its node, and each relay that does not refuse it.
+    /// Its address: its sockets', and each relay that does not refuse it.
     fn current_addr(&self) -> PeerAddr {
-        let mut addr = PeerAddr::new(self.id).with_hint(node_hint(&self.node));
+        let mut addr = self.addrs.iter().fold(PeerAddr::new(self.id), |addr, own| {
+            addr.with_hint(AddrHint::Direct(*own))
+        });
         for relay in self.relays.iter().filter(|x| x.refused.is_none()) {
             addr = addr.with_hint(AddrHint::Relay(relay_url(&relay.node)));
         }
@@ -446,6 +584,7 @@ impl State {
             },
             hints: Hints {
                 node: self.node.clone(),
+                addrs: self.addrs.clone(),
                 relays: self
                     .relays
                     .iter()
@@ -461,7 +600,8 @@ impl State {
             return;
         };
         let local = self.id;
-        self.raw_out.push(wrap(path, &local, &remote, bytes));
+        self.raw_out
+            .push((path.clone(), wrap(path, &local, &remote, bytes)));
     }
 
     fn tick(&mut self, now: Instant) {
@@ -496,13 +636,16 @@ impl State {
                 .is_none_or(|at| now.saturating_duration_since(at) >= every)
             {
                 relay.last_sent = Some(now);
-                self.raw_out
-                    .push((relay.node.clone(), Message::RelayRegister { peer }.encode()));
+                self.raw_out.push((
+                    PathKey::Relay(relay.node.clone()),
+                    Message::RelayRegister { peer }.encode(),
+                ));
             }
         }
         if lapsed {
             self.refresh();
         }
+        self.fall_back(now);
         for conn in self.conns.values_mut() {
             if !conn.is_closed()
                 && let Some((node, incarnation)) = &conn.peer_node
@@ -531,7 +674,58 @@ impl State {
         }
     }
 
-    fn on_datagram(&mut self, from: String, payload: &[u8], now: Instant) {
+    /// Add its fallback relays once its own fail it, and drop those of its own
+    /// that refuse it.
+    fn fall_back(&mut self, now: Instant) {
+        let own = |relay: &RelayLink| !relay.fallback;
+        let has_fallback = !self.fallback.is_empty() || self.relays.iter().any(|x| !own(x));
+        if !has_fallback {
+            return;
+        }
+        let refused: Vec<(String, String)> = self
+            .relays
+            .iter()
+            .filter(|relay| own(relay))
+            .filter_map(|relay| Some((relay_url(&relay.node), relay.refused.clone()?)))
+            .collect();
+        if self.relays.iter().any(|relay| relay.registered) {
+            self.unserved = None;
+        } else {
+            self.unserved.get_or_insert(now);
+        }
+        for (url, reason) in &refused {
+            self.events.record(EndpointEvent::RelaysRemoved {
+                urls: vec![url.clone()],
+                reason: format!("the relay refused the endpoint: {reason}"),
+            });
+        }
+        self.relays
+            .retain(|relay| !own(relay) || relay.refused.is_none());
+        let why = if let Some((url, reason)) = refused.first() {
+            format!("relay {url} refused the endpoint: {reason}")
+        } else if self
+            .unserved
+            .is_some_and(|since| now.saturating_duration_since(since) >= self.fallback_after)
+        {
+            format!("no home relay connected within {:?}", self.fallback_after)
+        } else {
+            return;
+        };
+        let fallback = std::mem::take(&mut self.fallback);
+        if fallback.is_empty() {
+            return;
+        }
+        log::debug!("{}: falls back to relays {fallback:?}: {why}", self.node);
+        self.relays
+            .extend(fallback.iter().map(|node| RelayLink::new(node, true)));
+        self.events.record(EndpointEvent::RelaysAdded {
+            urls: fallback.iter().map(|node| relay_url(node)).collect(),
+            reason: format!("fallback relays joined: {why}"),
+        });
+        self.refresh();
+    }
+
+    fn on_datagram(&mut self, from: SocketAddr, payload: &[u8], now: Instant) {
         let Some(message) = Message::decode(payload) else {
             log::trace!("{}: undecodable datagram from {from}", self.node);
             return;
@@ -539,35 +733,35 @@ impl State {
         let size = payload.len();
         match message {
             Message::RelayRegistered => {
-                if let Some(relay) = self.relays.iter_mut().find(|x| x.node == from) {
+                if let Some(relay) = self.relay_at(from) {
                     relay.last_ack = Some(now);
                     relay.latency = relay.last_sent.map(|at| now.saturating_duration_since(at));
                     relay.refused = None;
                     if !relay.registered {
-                        log::debug!("{}: registered with relay {from}", self.node);
                         relay.registered = true;
-                        self.events.record(EndpointEvent::RelayConnected {
-                            url: relay_url(&from),
-                            latency: relay.latency,
-                        });
+                        let url = relay_url(&relay.node);
+                        let latency = relay.latency;
+                        log::debug!("{}: registered with relay {url}", self.node);
+                        self.events
+                            .record(EndpointEvent::RelayConnected { url, latency });
                     }
                     self.refresh();
                     self.wake_endpoint();
                 }
             }
             Message::RelayRefused { reason } => {
-                if let Some(relay) = self.relays.iter_mut().find(|x| x.node == from) {
-                    let url = relay_url(&from);
-                    if relay.registered {
-                        relay.registered = false;
+                if let Some(relay) = self.relay_at(from) {
+                    let url = relay_url(&relay.node);
+                    let was_registered = std::mem::replace(&mut relay.registered, false);
+                    let known = relay.refused.replace(reason.clone());
+                    if was_registered {
                         self.events.record(EndpointEvent::RelayDisconnected {
                             url: url.clone(),
                             reason: Some(format!("refused: {reason}")),
                         });
                     }
-                    if relay.refused.as_ref() != Some(&reason) {
-                        log::debug!("{}: relay {from} refuses it: {reason}", self.node);
-                        relay.refused = Some(reason.clone());
+                    if known.as_ref() != Some(&reason) {
+                        log::debug!("{}: relay {url} refuses it: {reason}", self.node);
                         self.events
                             .record(EndpointEvent::RelayRefused { url, reason });
                     }
@@ -579,7 +773,10 @@ impl State {
                 from: peer,
                 payload,
             } => {
-                self.on_packet(&payload, &PathKey::Relay(from), peer, size, now);
+                let IpAddr::V4(ip) = from.ip() else { return };
+                if let Some(node) = switchy_network::host_at(ip) {
+                    self.on_packet(&payload, &PathKey::Relay(node), peer, size, now);
+                }
             }
             Message::Peer(payload) => {
                 // The sender's identity is in the packet (a hello) or its
@@ -824,6 +1021,13 @@ impl State {
         conn.flush(now);
     }
 
+    /// Its relay that serves at `addr`.
+    fn relay_at(&mut self, addr: SocketAddr) -> Option<&mut RelayLink> {
+        self.relays
+            .iter_mut()
+            .find(|relay| relay_socket(&relay.node) == Some(addr))
+    }
+
     /// Close the endpoint and its connections, telling peers.
     fn shut_down(&mut self, now: Instant) {
         if self.closed {
@@ -849,7 +1053,7 @@ impl State {
     }
 
     /// The node went down: everything ends, silently.
-    fn crash(&mut self, error: &switchy_network::Error) {
+    fn crash(&mut self, error: &io::Error) {
         if self.closed {
             return;
         }
@@ -904,23 +1108,36 @@ impl std::fmt::Debug for SimEndpoint {
 }
 
 impl SimEndpoint {
-    /// Bind an endpoint to `config.node`, replacing any socket bound there,
-    /// and start it (a task on the current runtime).
+    /// Bind an endpoint on `config.node` and start it (a task on the current
+    /// runtime). It holds its port until it closes.
     ///
     /// # Errors
     ///
-    /// * [`BindError::Network`] if the node is down
+    /// * [`BindError::NodeDown`] if the node is down
+    /// * [`BindError::Socket`] if another socket has its address, or the node
+    ///   has no such address
     ///
     /// # Panics
     ///
     /// * Outside an async runtime (it spawns the endpoint's task)
     pub fn bind(config: SimEndpointConfig) -> Result<Self, BindError> {
-        let net = switchy_network::Endpoint::bind(config.node.clone())?;
+        let direct = Socket::bind(&config.node, config.bind_addr)?;
+        let relay = Socket::bind(&config.node, socket::ANY)?;
+        let bound = direct.addr();
+        let mut addrs = vec![if bound.ip().is_unspecified() {
+            let ip = switchy_udp::simulator::address_of(&config.node, bound.ip());
+            SocketAddr::new(ip, bound.port())
+        } else {
+            bound
+        }];
+        addrs.extend(&config.external_addrs);
         let id = config.endpoint.secret.public();
         let events = Recorder::default();
         let observer = events.observer();
         let mut state = State {
             node: config.node.clone(),
+            addrs,
+            bound,
             secret: config.endpoint.secret,
             id,
             protocols: config.endpoint.protocols,
@@ -929,15 +1146,12 @@ impl SimEndpoint {
             relays: config
                 .relays
                 .iter()
-                .map(|node| RelayLink {
-                    node: node.clone(),
-                    registered: false,
-                    refused: None,
-                    last_sent: None,
-                    last_ack: None,
-                    latency: None,
-                })
+                .map(|node| RelayLink::new(node, false))
                 .collect(),
+            fallback: config.fallback_relays,
+            fallback_after: config.fallback_after,
+            unserved: None,
+            dials_relays: config.dials_relays,
             closed: false,
             conns: BTreeMap::new(),
             draining: BTreeMap::new(),
@@ -953,10 +1167,12 @@ impl SimEndpoint {
             woken: vec![],
             raw_out: vec![],
         };
-        state.events.record(EndpointEvent::Bound { addrs: vec![] });
+        state
+            .events
+            .record(EndpointEvent::Bound { addrs: vec![bound] });
         state.refresh();
         let shared = Arc::new(Shared {
-            net,
+            sockets: Sockets { direct, relay },
             state: Mutex::new(state),
         });
         switchy_async::task::spawn(drive(Arc::clone(&shared)));
@@ -985,39 +1201,36 @@ impl SimEndpoint {
 /// The endpoint's task: receive datagrams and run timers until it closes.
 async fn drive(shared: Arc<Shared>) {
     let mut next_tick = Instant::now();
+    let mut buffer = socket::buffer();
     loop {
-        if shared.with(|state| state.closed) {
-            break;
-        }
         let now = Instant::now();
         if now >= next_tick {
             shared.with(|state| state.tick(now));
             next_tick = now + TICK;
         }
         let wait = next_tick.saturating_duration_since(now).max(TICK);
-        match shared.net.recv_timeout(wait).await {
-            Ok(datagram) => {
+        match socket::within(Some(wait), |cx| shared.sockets.poll_recv(cx, &mut buffer)).await {
+            Some(Ok((from, length))) => {
                 shared.with(|state| {
-                    state.on_datagram(datagram.from, &datagram.payload, Instant::now());
+                    state.on_datagram(from, &buffer[..length], Instant::now());
                 });
             }
-            Err(switchy_network::Error::Timeout) => {}
-            Err(e) => {
+            Some(Err(e)) => {
+                // (Nothing more, if it is the endpoint that closed them.)
                 shared.with(|state| state.crash(&e));
                 break;
             }
+            None => {}
         }
     }
 }
 
-fn hint_paths(addr: &PeerAddr) -> Vec<PathKey> {
+fn hint_paths(addr: &PeerAddr, relays: bool) -> Vec<PathKey> {
     let mut paths = vec![];
     for hint in &addr.hints {
         match hint {
-            AddrHint::Other { scheme, value } if scheme == SCHEME => {
-                paths.push(PathKey::Direct(value.clone()));
-            }
-            AddrHint::Relay(url) => {
+            AddrHint::Direct(addr) => paths.push(PathKey::Direct(*addr)),
+            AddrHint::Relay(url) if relays => {
                 if let Some(node) = relay_node(url) {
                     paths.push(PathKey::Relay(node.to_owned()));
                 }
@@ -1096,7 +1309,7 @@ impl Endpoint for SimEndpoint {
     fn status(&self) -> EndpointStatus {
         self.shared().with(|state| EndpointStatus {
             addr: state.addr.clone(),
-            bound: vec![],
+            bound: vec![state.bound],
             relays: state
                 .relays
                 .iter()
@@ -1193,14 +1406,24 @@ impl Endpoint for SimEndpoint {
         })
     }
 
+    fn can_dial(&self, hint: &AddrHint) -> bool {
+        match hint {
+            AddrHint::Direct(_) => true,
+            AddrHint::Relay(url) => {
+                self.shared().with(|state| state.dials_relays) && relay_node(url).is_some()
+            }
+            AddrHint::Other { .. } => false,
+        }
+    }
+
     async fn online(&self) {
         poll_fn(|cx| {
             self.shared().with(|state| {
                 // Relays that all refuse it will not make it reachable.
                 if state.closed
-                    || state.relays.is_empty()
                     || state.relays.iter().any(|x| x.registered)
-                    || state.relays.iter().all(|x| x.refused.is_some())
+                    || (state.fallback.is_empty()
+                        && state.relays.iter().all(|x| x.refused.is_some()))
                 {
                     Poll::Ready(())
                 } else {
@@ -1219,9 +1442,9 @@ impl Endpoint for SimEndpoint {
         limits: &TransportLimits,
         options: DialOptions,
     ) -> Result<Self::Connection, ConnectError> {
-        let paths = hint_paths(addr);
         let shared = self.shared();
         let (cid, observer) = shared.with(|state| {
+            let paths = hint_paths(addr, state.dials_relays);
             let attempt = Attempt {
                 tag: options.tag,
                 ..state.attempt()
@@ -1247,7 +1470,7 @@ impl Endpoint for SimEndpoint {
             }
             if paths.is_empty() {
                 return refuse(ConnectError::dial(format!(
-                    "no route to {}: its address has no simulated node or relay",
+                    "no route to {}: its address has no socket or relay to dial",
                     addr.id.fmt_short()
                 )));
             }
@@ -1276,7 +1499,7 @@ impl Endpoint for SimEndpoint {
                 addr.id,
                 protocol.to_vec(),
                 nonce,
-                paths.clone(),
+                paths,
                 hello,
                 attempt,
                 Instant::now(),
@@ -1815,7 +2038,7 @@ where
     })
 }
 
-/// A peer address for `id` on simulated `node`, with no relays.
+/// A peer address for `id` on simulated `node` at [`PORT`], with no relays.
 #[must_use]
 pub fn sim_addr(id: PeerId, node: &str) -> PeerAddr {
     PeerAddr::new(id).with_hint(node_hint(node))

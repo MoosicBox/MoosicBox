@@ -20960,6 +20960,7 @@ dependencies = [
  "switchy_random",
  "switchy_simulation",
  "switchy_time",
+ "switchy_udp",
  "test-log",
  "thiserror 2.0.21",
  "tokio",

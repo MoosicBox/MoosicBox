@@ -54,7 +54,8 @@ selects (Tokio or the simulator, when anything in the build enables
 
 ## The simulator backend
 
-`SimEndpoint` binds an endpoint to a simulated network node. Since the network
+`SimEndpoint` binds an endpoint to a UDP socket (`switchy_udp`) of a simulated
+machine, which can have several, each on its own port. Since the network
 loses, duplicates, delays and reorders datagrams as its link policies say,
 connections run a small transport of their own:
 
@@ -75,9 +76,10 @@ connections run a small transport of their own:
   probes;
 - datagrams of up to `MAX_DATAGRAM` bytes.
 
-An endpoint's address names its node (`AddrHint::Other { scheme: "sim", value:
-node }`) and its relays (`AddrHint::Relay("sim://<relay node>")`). `SimRelay`
-runs a relay on its own node, optionally rate limited (bytes per second from
+An endpoint's address holds its socket's address (`AddrHint::Direct`) and its
+relays (`AddrHint::Relay("https://<relay node>/")`). Relays given as fallback
+ones (`SimEndpointConfig::with_fallback`) join once its own refuse it or stop
+answering, as the iroh backend's do. `SimRelay` runs a relay on its own node, optionally rate limited (bytes per second from
 each endpoint, behind a bounded queue: a sender past the limit sees its round
 trip rise and its excess dropped, as behind a real throttled relay) to model
 throttling, and (with `SimRelayConfig` and `RelayAccess`) refusing

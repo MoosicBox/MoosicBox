@@ -103,8 +103,9 @@ impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T {
     }
 }
 
-/// A node's address, of the family `like` is of: its IPv6 one holds its IPv4 one.
-fn address_of(node: &str, like: IpAddr) -> IpAddr {
+/// The address of the node `node`, of the family `like` is of: its IPv6 one holds its IPv4 one.
+#[must_use]
+pub fn address_of(node: &str, like: IpAddr) -> IpAddr {
     let v4 = switchy_network::address_of(node);
     if like.is_ipv4() {
         return v4.into();

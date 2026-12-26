@@ -26,6 +26,7 @@
 //! observed where it happens, whoever is waiting on it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::{IpAddr, SocketAddr};
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
@@ -92,8 +93,8 @@ const fn idle_timeout(millis: u64) -> Duration {
 /// A way to the peer.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PathKey {
-    /// Straight to the peer's node.
-    Direct(String),
+    /// Straight to the peer's socket.
+    Direct(SocketAddr),
     /// Through the relay on this node.
     Relay(String),
 }
@@ -114,14 +115,19 @@ impl PathKey {
 
     fn remote(&self) -> String {
         match self {
-            Self::Direct(node) => format!("{}:{node}", super::SCHEME),
+            Self::Direct(addr) => addr.to_string(),
             Self::Relay(node) => super::relay_url(node),
         }
     }
 
-    fn node(&self) -> &str {
+    /// The node it leads to first, if there is one.
+    fn node(&self) -> Option<String> {
         match self {
-            Self::Direct(node) | Self::Relay(node) => node,
+            Self::Direct(addr) => match addr.ip() {
+                IpAddr::V4(ip) => switchy_network::host_at(ip),
+                IpAddr::V6(_) => None,
+            },
+            Self::Relay(node) => Some(node.clone()),
         }
     }
 }
@@ -490,9 +496,9 @@ impl Conn {
     }
 
     fn add_hint_paths(&mut self, hints: &Hints) {
-        self.paths
-            .entry(PathKey::Direct(hints.node.clone()))
-            .or_default();
+        for addr in &hints.addrs {
+            self.paths.entry(PathKey::Direct(*addr)).or_default();
+        }
         for relay in &hints.relays {
             self.paths.entry(PathKey::Relay(relay.clone())).or_default();
         }
@@ -768,6 +774,7 @@ impl Conn {
         let params = self.peer_params.unwrap_or(self.local.params);
         let hints = Hints {
             node: String::new(),
+            addrs: vec![],
             relays: vec![],
         };
         self.establish(params, &hints, path, now);
@@ -1002,7 +1009,9 @@ impl Conn {
         let state = self.paths.get(key).unwrap_or(&default);
         let selected = self.selected.as_ref() == Some(key);
         let mut details = Details::new();
-        details.insert("node".into(), key.node().into());
+        if let Some(node) = key.node() {
+            details.insert("node".into(), node.into());
+        }
         details.insert("alive".into(), state.open.into());
         if let Some(heard) = state.heard {
             details.insert(

@@ -32,6 +32,7 @@ switchy_random = { workspace = true, features = ["rand"] }
 switchy_network    = { workspace = true, optional = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_time       = { workspace = true, features = ["std"] }
+switchy_udp        = { workspace = true, optional = true }
 
 async-trait   = { workspace = true }
 ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
@@ -66,6 +67,7 @@ fail-on-warnings = [
     "switchy_random/fail-on-warnings",
     "switchy_simulation?/fail-on-warnings",
     "switchy_time/fail-on-warnings",
+    "switchy_udp?/fail-on-warnings",
 ]
 
 # The iroh peer-to-peer backend (`switchy_p2p::iroh`). Iroh runs on Tokio,
@@ -90,9 +92,11 @@ serde = ["dep:serde", "ed25519-dalek/serde"]
 simulator = [
     "dep:switchy_network",
     "dep:switchy_simulation",
+    "dep:switchy_udp",
     "switchy_async/simulator",
     "switchy_random/simulator",
     "switchy_time/simulator",
+    "switchy_udp/simulator",
 ]
 
 # `switchy_p2p::conformance`, the test suite every backend passes, and (with

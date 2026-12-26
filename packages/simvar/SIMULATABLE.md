@@ -21,6 +21,7 @@ std or tokio natively, at no cost, and simulated under their `simulator` feature
 | Unix sockets, Windows named pipes | `switchy_local_socket` |
 | TCP sockets | `switchy_tcp` |
 | UDP sockets | `switchy_udp` |
+| Peer-to-peer connections, relays | `switchy_p2p` (`simulator::SimEndpoint`, `simulator::SimRelay`) |
 | HTTP clients and servers | `switchy_http`, `switchy_web_server` |
 | Signals and console events (`tokio::signal`) | `switchy_async::signal` |
 | `rand`, `Uuid::new_v4` | `switchy_random`, `switchy_uuid` |

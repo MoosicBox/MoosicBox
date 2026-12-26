@@ -17,12 +17,16 @@
 //! what gets through is a steady stream at the limited rate.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use switchy_network::Instant;
 
+use super::socket::{self, Socket};
 use super::wire::Message;
+use super::{BindError, RELAY_PORT};
 use crate::identity::PeerId;
 use crate::observe::{Detail, Details};
 
@@ -154,7 +158,8 @@ pub struct SimRelay {
     node: String,
     rate_limit: Option<u64>,
     handle: Handle,
-    task: switchy_async::task::JoinHandle<Result<(), switchy_network::Error>>,
+    socket: Arc<Socket>,
+    task: switchy_async::task::JoinHandle<io::Error>,
 }
 
 impl std::fmt::Debug for SimRelay {
@@ -174,11 +179,8 @@ impl SimRelay {
     ///
     /// # Errors
     ///
-    /// * [`switchy_network::Error::NodeDown`] if `node` is down
-    pub fn spawn(
-        node: impl Into<String>,
-        rate_limit: Option<u64>,
-    ) -> Result<Self, switchy_network::Error> {
+    /// * [`BindError`] if `node` is down or already has a relay
+    pub fn spawn(node: impl Into<String>, rate_limit: Option<u64>) -> Result<Self, BindError> {
         Self::spawn_with(
             node,
             SimRelayConfig {
@@ -193,19 +195,22 @@ impl SimRelay {
     ///
     /// # Errors
     ///
-    /// * [`switchy_network::Error::NodeDown`] if `node` is down
-    pub fn spawn_with(
-        node: impl Into<String>,
-        config: SimRelayConfig,
-    ) -> Result<Self, switchy_network::Error> {
+    /// * [`BindError`] if `node` is down or already has a relay
+    pub fn spawn_with(node: impl Into<String>, config: SimRelayConfig) -> Result<Self, BindError> {
         let node = node.into();
-        let socket = switchy_network::Endpoint::bind(node.clone())?;
+        let socket = Arc::new(bind(&node)?);
         let handle = Handle::new(config.access);
-        let task = switchy_async::task::spawn(serve(socket, config.rate_limit, handle.clone()));
+        let task = switchy_async::task::spawn(serve(
+            node.clone(),
+            Arc::clone(&socket),
+            config.rate_limit,
+            handle.clone(),
+        ));
         Ok(Self {
             node,
             rate_limit: config.rate_limit,
             handle,
+            socket,
             task,
         })
     }
@@ -214,12 +219,8 @@ impl SimRelay {
     ///
     /// # Errors
     ///
-    /// * [`switchy_network::Error::NodeDown`] if `node` is (or goes) down
-    /// * [`switchy_network::Error::Closed`] if another socket binds `node`
-    pub async fn run(
-        node: impl Into<String>,
-        rate_limit: Option<u64>,
-    ) -> Result<(), switchy_network::Error> {
+    /// * If `node` is (or goes) down, or already has a relay
+    pub async fn run(node: impl Into<String>, rate_limit: Option<u64>) -> io::Result<()> {
         Self::run_with(
             node,
             SimRelayConfig {
@@ -235,14 +236,11 @@ impl SimRelay {
     ///
     /// # Errors
     ///
-    /// * [`switchy_network::Error::NodeDown`] if `node` is (or goes) down
-    /// * [`switchy_network::Error::Closed`] if another socket binds `node`
-    pub async fn run_with(
-        node: impl Into<String>,
-        config: SimRelayConfig,
-    ) -> Result<(), switchy_network::Error> {
-        let socket = switchy_network::Endpoint::bind(node.into())?;
-        serve(socket, config.rate_limit, Handle::new(config.access)).await
+    /// * If `node` is (or goes) down, or already has a relay
+    pub async fn run_with(node: impl Into<String>, config: SimRelayConfig) -> io::Result<()> {
+        let node = node.into();
+        let socket = Arc::new(bind(&node)?);
+        Err(serve(node, socket, config.rate_limit, Handle::new(config.access)).await)
     }
 
     /// Its node.
@@ -317,40 +315,49 @@ impl SimRelay {
 impl Drop for SimRelay {
     fn drop(&mut self) {
         self.task.abort();
+        self.socket.close();
     }
 }
 
+/// The socket a relay serves `node` at.
+fn bind(node: &str) -> Result<Socket, BindError> {
+    Socket::bind(node, SocketAddr::new(socket::ANY.ip(), RELAY_PORT))
+}
+
 struct Queued {
-    to: String,
+    to: SocketAddr,
     bytes: Vec<u8>,
 }
 
 #[allow(clippy::too_many_lines)] // one relay's whole receive loop
+/// Forward until the node goes down, and return how that shows.
 async fn serve(
-    socket: switchy_network::Endpoint,
+    node: String,
+    socket: Arc<Socket>,
     rate_limit: Option<u64>,
     handle: Handle,
-) -> Result<(), switchy_network::Error> {
-    let mut peers: BTreeMap<[u8; 32], String> = BTreeMap::new();
+) -> io::Error {
+    let mut buffer = socket::buffer();
+    let mut peers: BTreeMap<[u8; 32], SocketAddr> = BTreeMap::new();
     let mut queue: BTreeMap<(Instant, u64), Queued> = BTreeMap::new();
     let mut next_seq = 0_u64;
     // When each sender's limit next lets a packet out.
     let mut next_free: BTreeMap<[u8; 32], Instant> = BTreeMap::new();
-    let refuse = |peers: &mut BTreeMap<[u8; 32], String>, peer: &[u8; 32], to: &str| {
+    let refuse = |peers: &mut BTreeMap<[u8; 32], SocketAddr>, peer: &[u8; 32], to: SocketAddr| {
         let mut state = handle.lock();
         let reason = state.access.refusal(peer).map(str::to_owned)?;
         if peers.remove(peer).is_some() {
             log::debug!(
                 "relay {}: {} no longer admitted",
-                socket.node(),
+                node,
                 hex::encode(&peer[..4])
             );
         }
         state.stats.registered = peers.len() as u64;
         drop(state);
-        let _ = socket.send(
+        socket.send(
             to,
-            Message::RelayRefused {
+            &Message::RelayRefused {
                 reason: reason.clone(),
             }
             .encode(),
@@ -364,52 +371,50 @@ async fn serve(
                 break;
             }
             let queued = entry.remove();
-            let _ = socket.send(&queued.to, queued.bytes);
+            socket.send(queued.to, &queued.bytes);
         }
-        let datagram = match queue.first_key_value() {
-            Some(((at, _), _)) => socket.recv_timeout(at.saturating_duration_since(now)).await,
-            None => socket.recv().await,
-        };
-        let datagram = match datagram {
-            Ok(datagram) => datagram,
-            Err(switchy_network::Error::Timeout) => continue,
-            Err(e) => {
-                log::debug!("relay {} stops: {e}", socket.node());
-                return Err(e);
+        let wait = queue
+            .first_key_value()
+            .map(|((at, _), _)| at.saturating_duration_since(now));
+        let received = socket::within(wait, |cx| socket.poll_recv(cx, &mut buffer)).await;
+        let (sender, length) = match received {
+            Some(Ok(received)) => received,
+            None => continue,
+            Some(Err(e)) => {
+                log::debug!("relay {node} stops: {e}");
+                return e;
             }
         };
-        let Some(message) = Message::decode(&datagram.payload) else {
+        let Some(message) = Message::decode(&buffer[..length]) else {
             continue;
         };
         match message {
             Message::RelayRegister { peer } => {
-                if let Some(reason) = refuse(&mut peers, &peer, &datagram.from) {
+                if let Some(reason) = refuse(&mut peers, &peer, sender) {
                     log::trace!(
-                        "relay {}: refused {} from {}: {reason}",
-                        socket.node(),
+                        "relay {node}: refused {} from {sender}: {reason}",
                         hex::encode(&peer[..4]),
-                        datagram.from
                     );
                     handle.lock().stats.refused += 1;
                     continue;
                 }
-                peers.insert(peer, datagram.from.clone());
+                peers.insert(peer, sender);
                 handle.lock().stats.registered = peers.len() as u64;
-                socket.send(&datagram.from, Message::RelayRegistered.encode())?;
+                socket.send(sender, &Message::RelayRegistered.encode());
             }
             Message::RelayForward { from, to, payload } => {
-                if refuse(&mut peers, &from, &datagram.from).is_some() {
+                if refuse(&mut peers, &from, sender).is_some() {
                     handle.lock().stats.dropped_refused += 1;
                     continue;
                 }
-                peers.insert(from, datagram.from);
+                peers.insert(from, sender);
                 let mut state = handle.lock();
                 state.stats.registered = peers.len() as u64;
                 if state.access.refusal(&to).is_some() {
                     state.stats.dropped_refused += 1;
                     continue;
                 }
-                let Some(node) = peers.get(&to) else {
+                let Some(addr) = peers.get(&to).copied() else {
                     state.stats.dropped_unknown += 1;
                     continue;
                 };
@@ -421,7 +426,7 @@ async fn serve(
                         state.stats.forwarded += 1;
                         state.stats.forwarded_bytes += size;
                         drop(state);
-                        let _ = socket.send(node, bytes);
+                        socket.send(addr, &bytes);
                     }
                     Some(rate) => {
                         let free = next_free.entry(from).or_insert(now);
@@ -435,13 +440,7 @@ async fn serve(
                         drop(state);
                         let nanos = size.saturating_mul(1_000_000_000) / rate.max(1);
                         *free = depart + Duration::from_nanos(nanos);
-                        queue.insert(
-                            (depart, next_seq),
-                            Queued {
-                                to: node.clone(),
-                                bytes,
-                            },
-                        );
+                        queue.insert((depart, next_seq), Queued { to: addr, bytes });
                         next_seq += 1;
                     }
                 }
