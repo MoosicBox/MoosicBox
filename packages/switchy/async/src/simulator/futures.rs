@@ -59,6 +59,7 @@ impl Future for Sleep {
 
         if polled {
             let duration = this.now.elapsed();
+            let left = this.duration.saturating_sub(duration);
             switchy_log::trace!(
                 "Sleep polled: {}ms/{}ms",
                 duration.as_millis(),
@@ -71,12 +72,11 @@ impl Future for Sleep {
                 this.completed = true;
                 return Poll::Ready(());
             }
+            switchy_time::simulator::wake_in(left, cx.waker());
+            return Poll::Pending;
         }
 
-        if !polled {
-            this.polled = true;
-        }
-
+        this.polled = true;
         cx.waker().wake_by_ref();
 
         Poll::Pending
@@ -154,12 +154,11 @@ impl Future for Instant {
                 this.completed = true;
                 return Poll::Ready(now);
             }
+            switchy_time::simulator::wake_in(this.instant.duration_since(now), cx.waker());
+            return Poll::Pending;
         }
 
-        if !polled {
-            this.polled = true;
-        }
-
+        this.polled = true;
         cx.waker().wake_by_ref();
 
         Poll::Pending
@@ -308,7 +307,7 @@ impl Interval {
                 .expect("interval deadline overflow");
             return Poll::Ready(deadline);
         }
-        cx.waker().wake_by_ref();
+        switchy_time::simulator::wake_in(self.now.duration_since(now), cx.waker());
         Poll::Pending
     }
 }

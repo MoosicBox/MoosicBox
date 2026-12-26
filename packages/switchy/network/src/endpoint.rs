@@ -160,31 +160,32 @@ impl Endpoint {
         now: Instant,
         deadline: Option<Instant>,
     ) -> Poll<Result<Datagram, Error>> {
-        let (poll, spin) = with_state(|state| {
+        let (poll, wait) = with_state(|state| {
             if let Err(e) =
                 state.check_binding(&self.node, self.channel, self.incarnation, self.binding)
             {
-                return (Poll::Ready(Err(e)), false);
+                return (Poll::Ready(Err(e)), None);
             }
             if let Some(message) = state.take(&self.node, self.channel) {
-                return (Poll::Ready(Ok(message)), false);
+                return (Poll::Ready(Ok(message)), None);
             }
             if deadline.is_some_and(|deadline| now >= deadline) {
-                return (Poll::Ready(Err(Error::Timeout)), false);
+                return (Poll::Ready(Err(Error::Timeout)), None);
             }
-            if deadline.is_none() && !state.has_in_flight(&self.node, self.channel) {
-                // Nothing on its way: a sender, or a change of the network, wakes us.
+            let arrival = state.next_arrival(&self.node, self.channel);
+            let until = [arrival, deadline].into_iter().flatten().min();
+            if until.is_none() || switchy_time::simulator::has_alarms() {
+                // A sender, or a change of the network, wakes us.
                 let node = state.node_mut(&self.node);
                 let channel = node.channels.entry(self.channel).or_default();
                 state::register(&mut channel.recv_wakers, cx.waker());
-                return (Poll::Pending, false);
             }
-            (Poll::Pending, true)
+            (Poll::Pending, until.map(Instant::remaining))
         });
-        if spin {
-            // Waiting for a time (a message's arrival or the deadline): like the simulator's
-            // sleep, poll again as the clock moves.
-            cx.waker().wake_by_ref();
+        if let Some(wait) = wait {
+            // Waiting for a time (a message's arrival or the deadline), like the simulator's
+            // sleep.
+            switchy_time::simulator::wake_in(wait, cx.waker());
         }
         poll
     }

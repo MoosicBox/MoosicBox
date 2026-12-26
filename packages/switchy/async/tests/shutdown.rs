@@ -247,3 +247,23 @@ fn run_ready_polls_what_is_ready_up_to_its_limit() {
     assert!(chain.is_finished());
     assert_eq!(runtime.run_ready(100), 0);
 }
+
+/// Tasks waiting for a time cost a program driven by hand nothing until it comes.
+#[cfg(all(feature = "simulator", feature = "time"))]
+#[test]
+fn run_ready_polls_a_sleeping_task_when_it_is_due() {
+    switchy_time::simulator::set_step_multiplier(1);
+    let runtime = switchy_async::simulator::runtime::Runtime::new();
+    let slept = runtime.spawn(async {
+        let start = switchy_time::Instant::now();
+        switchy_async::time::sleep(std::time::Duration::from_millis(20)).await;
+        start.elapsed()
+    });
+    let mut polls = 0;
+    for _ in 0..30 {
+        polls += runtime.run_ready(100);
+        let _ = switchy_time::simulator::next_step();
+    }
+    assert!(slept.is_finished());
+    assert_eq!(polls, 3, "to start, to wait, and as it is due");
+}

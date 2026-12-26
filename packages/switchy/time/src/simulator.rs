@@ -16,6 +16,10 @@
 //! daylight saving adjustments make it: see [`set_wall_clock_jumps`]. The monotonic clock
 //! ([`instant_now`], [`crate::Instant`]) never does.
 
+mod alarms;
+
+pub use alarms::{Alarms, has_alarms, wake_in, without_alarms};
+
 use std::{
     cell::Cell,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},

@@ -331,6 +331,9 @@ pub struct Runtime {
     registry: Registry,
     /// Woken tasks waiting to be queued (late wakeups).
     late: Late,
+    /// Its timers, once [`Runtime::run_ready`] drives it: until then they wake themselves.
+    #[cfg(feature = "time")]
+    alarms: Arc<std::sync::OnceLock<Arc<switchy_time::simulator::Alarms>>>,
     /// The `switchy_thread` group of the simulated threads its tasks start.
     #[cfg(feature = "thread-simulator")]
     thread_group: u64,
@@ -429,6 +432,8 @@ impl Runtime {
             shut_down: Arc::new(AtomicBool::new(false)),
             registry: Arc::new(Mutex::new(BTreeMap::new())),
             late: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(feature = "time")]
+            alarms: Arc::default(),
             #[cfg(feature = "thread-simulator")]
             thread_group: switchy_thread::simulator::new_key(),
             #[cfg(feature = "thread-simulator")]
@@ -665,8 +670,20 @@ impl Runtime {
     /// Run one step of `task` on the calling thread, with this runtime current.
     pub(crate) fn process_on_this_thread(&self, task: Arc<Task>) {
         RUNTIME.set(self, || {
-            self.in_thread_group(|| task.process());
+            self.with_alarms(|| self.in_thread_group(|| task.process()));
         });
+    }
+
+    /// Run `f` with this runtime's alarms, if it keeps any, and no other's.
+    #[cfg_attr(not(feature = "time"), allow(clippy::unused_self))]
+    fn with_alarms<R>(&self, f: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "time")]
+        return match self.alarms.get() {
+            Some(alarms) => alarms.scope(f),
+            None => switchy_time::simulator::without_alarms(f),
+        };
+        #[cfg(not(feature = "time"))]
+        f()
     }
 
     /// The `switchy_thread` group of the simulated threads its tasks (and workers) start.
@@ -785,6 +802,10 @@ impl Runtime {
         drop(queued);
         let late = std::mem::take(&mut *self.late.lock().unwrap_or_else(PoisonError::into_inner));
         drop(late);
+        #[cfg(feature = "time")]
+        if let Some(alarms) = self.alarms.get() {
+            alarms.clear();
+        }
     }
 
     /// Wait until no thread outside this runtime's group (one stepping it: a worker of another
@@ -887,8 +908,13 @@ impl Runtime {
     /// A simulation that drives a program's runtime once per step of the clock gives the
     /// program this much work per step: with [`Self::tick`] its computer polls one task per
     /// millisecond.
+    ///
+    /// Tasks waiting for a time are not polled until it comes, as the caller must call this
+    /// again for the clock to reach them.
     #[allow(clippy::must_use_candidate)] // running them is the point; the count is optional
     pub fn run_ready(&self, limit: usize) -> usize {
+        #[cfg(feature = "time")]
+        self.alarms.get_or_init(Arc::default).ring();
         self.release_late_wakeups();
         (0..limit)
             .take_while(|_| !self.is_shut_down() && self.process_ready_task())

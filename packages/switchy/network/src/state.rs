@@ -335,11 +335,10 @@ impl State {
         Ok((id, incarnation, wakers))
     }
 
-    /// Whether a message to `node`'s `channel` is still on its way.
-    pub fn has_in_flight(&self, node: &str, channel: u32) -> bool {
-        self.in_flight
-            .get(&(node.to_owned(), channel))
-            .is_some_and(|queue| !queue.is_empty())
+    /// When the first message still on its way to `node`'s `channel` arrives, if one is.
+    pub fn next_arrival(&self, node: &str, channel: u32) -> Option<Instant> {
+        let queue = self.in_flight.get(&(node.to_owned(), channel))?;
+        queue.keys().next().map(|(at, _)| *at)
     }
 }
 
