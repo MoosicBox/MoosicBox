@@ -2140,6 +2140,9 @@ pub async fn add_albums_and_get_albums(
 
 /// Adds multiple albums from field maps to the database and returns the created/existing albums.
 ///
+/// The albums don't need to have the same fields. An album that's already
+/// there keeps what it has in the fields that are left out.
+///
 /// # Errors
 ///
 /// * If there was a database error
@@ -2147,27 +2150,37 @@ pub async fn add_album_maps_and_get_albums(
     db: &LibraryDatabase,
     albums: Vec<Vec<(&str, DatabaseValue)>>,
 ) -> Result<Vec<LibraryAlbum>, DatabaseFetchError> {
-    let mut values = vec![];
+    // Albums added with one statement must all have the same fields
+    let mut groups = BTreeMap::<Vec<&str>, (Vec<usize>, Vec<Vec<(&str, DatabaseValue)>>)>::new();
 
-    for album in albums {
+    for (position, mut album) in albums.into_iter().enumerate() {
         if !album.iter().any(|(x, _)| *x == "artist_id")
             || !album.iter().any(|(x, _)| *x == "title")
         {
             return Err(DatabaseFetchError::InvalidRequest);
         }
 
-        let mut album_values = album.into_iter().collect::<Vec<_>>();
-        album_values.sort_by(|a, b| a.0.cmp(b.0));
-        values.push(album_values);
+        album.sort_by(|a, b| a.0.cmp(b.0));
+        let fields = album.iter().map(|(field, _)| *field).collect();
+        let (positions, values) = groups.entry(fields).or_default();
+        positions.push(position);
+        values.push(album);
     }
 
-    Ok(db
-        .upsert_multi("albums")
-        .unique(boxed![identifier("artist_id"), identifier("title")])
-        .values(values)
-        .execute(&**db)
-        .await?
-        .to_value_type()?)
+    let mut results = vec![];
+    for (positions, values) in groups.into_values() {
+        let albums: Vec<LibraryAlbum> = db
+            .upsert_multi("albums")
+            .unique(boxed![identifier("artist_id"), identifier("title")])
+            .values(values)
+            .execute(&**db)
+            .await?
+            .to_value_type()?;
+        results.extend(positions.into_iter().zip(albums));
+    }
+    results.sort_by_key(|(position, _)| *position);
+
+    Ok(results.into_iter().map(|(_, album)| album).collect())
 }
 
 /// Parameters for inserting a new track into the database.
