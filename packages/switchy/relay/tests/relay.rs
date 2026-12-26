@@ -50,6 +50,9 @@ fn v6() -> SocketAddr {
 
 /// The status code `GET url` answers with, over plain HTTP.
 async fn http_status(url: &str) -> u16 {
+    // Tokio's own traits for its socket: `switchy_async`'s are others in simulation.
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     let rest = url.strip_prefix("http://").expect("an http:// URL");
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     let mut stream = tokio::net::TcpStream::connect(authority).await.unwrap();
