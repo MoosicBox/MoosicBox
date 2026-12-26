@@ -102,6 +102,9 @@ where
         }
 
         if is_header_authorized(&req, &self.token) || is_query_authorized(&req, &self.token) {
+            #[cfg(feature = "tunnel")]
+            actix_web::HttpMessage::extensions_mut(&req)
+                .insert(moosicbox_auth::Principal::StaticToken);
             return Box::pin(self.service.call(req));
         }
 
@@ -173,6 +176,27 @@ mod tests {
     use actix_web::{App, HttpResponse, http::StatusCode, test, web};
 
     use super::StaticTokenAuth;
+
+    #[cfg(feature = "tunnel")]
+    #[actix_web::test]
+    async fn the_token_signs_a_request_in() {
+        let app = test::init_service(
+            App::new()
+                .wrap(StaticTokenAuth::new("secret".into()))
+                .route(
+                    "/tunnel",
+                    web::post().to(|_: moosicbox_auth::SignedInOrLocal| async { "" }),
+                ),
+        )
+        .await;
+
+        let authorized = test::TestRequest::post()
+            .uri("/tunnel")
+            .insert_header(("Authorization", "Bearer secret"))
+            .to_request();
+        let response = test::call_service(&app, authorized).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 
     #[actix_web::test]
     async fn lets_the_favicon_through_without_the_token() {

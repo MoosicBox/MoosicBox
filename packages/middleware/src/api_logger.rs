@@ -1,7 +1,7 @@
 //! Actix-web middleware for logging HTTP request and response details.
 //!
 //! This module provides [`ApiLogger`] middleware that logs:
-//! * Request method, path, query string, and relevant headers (e.g., Range)
+//! * Request method, path, query string (without its secrets), and relevant headers (e.g., Range)
 //! * Response status, duration, and relevant headers (e.g., Content-Range, Content-Length)
 //! * Different log levels for success (trace) vs. failure (error) responses
 //!
@@ -30,6 +30,39 @@ use actix_web::{
 };
 use futures_util::{FutureExt, future::LocalBoxFuture};
 use std::future::{Ready, ready};
+
+/// The query parameters that sign a request in, or are exchanged for something
+/// that does, in lower case and without `_` or `-`.
+const SECRET_PARAMS: [&str; 10] = [
+    "accesstoken",
+    "authorization",
+    "code",
+    "devicecode",
+    "magictoken",
+    "refreshtoken",
+    "signature",
+    "signaturetoken",
+    "state",
+    "token",
+];
+
+/// `query` with the values of its [`SECRET_PARAMS`] left out, so that a log
+/// doesn't let anyone in.
+fn mask_secrets(query: &str) -> String {
+    query
+        .split('&')
+        .map(|param| {
+            let name = param.split('=').next().unwrap_or_default();
+            let plain = name.replace(['_', '-'], "").to_ascii_lowercase();
+            if SECRET_PARAMS.contains(&plain.as_str()) {
+                format!("{name}=***")
+            } else {
+                param.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
 
 /// Actix-web middleware for logging API requests and responses.
 ///
@@ -117,7 +150,7 @@ where
             query = if req.query_string().is_empty() {
                 String::new()
             } else {
-                format!("?{}", req.query_string())
+                format!("?{}", mask_secrets(req.query_string()))
             },
             headers = relevant_headers,
         );
@@ -180,6 +213,17 @@ mod tests {
     use super::*;
 
     use actix_web::{App, HttpResponse, http::StatusCode, test, web};
+
+    #[test_log::test]
+    fn secrets_are_left_out_of_logged_queries() {
+        assert_eq!(
+            mask_secrets(
+                "trackId=1&Authorization=Bearer%20a&signature=b&magicToken=c&access_token=d&clientId=me"
+            ),
+            "trackId=1&Authorization=***&signature=***&magicToken=***&access_token=***&clientId=me"
+        );
+        assert_eq!(mask_secrets("flag&q=a=b&&token"), "flag&q=a=b&&token=***");
+    }
 
     async fn success_handler() -> HttpResponse {
         HttpResponse::Ok().body("success")

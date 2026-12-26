@@ -299,11 +299,21 @@ format and where else the file is looked for.
 | `TUNNEL_ACCESS_TOKEN`   | Tunnel server access token (requires `tunnel` feature)                            | -                            |
 | `TUNNEL_ENABLED`        | Set to `false` to start with the tunnel turned off (requires `tunnel` feature)    | `true`                       |
 | `TUNNEL_PRIORITY`       | Which tunnel messages go first, such as `audio,ws`, or `size` (requires `tunnel`) | `control,ws,api,image,audio` |
+| `ALLOWED_ORIGINS`       | More web pages' origins that may use the server, separated by commas (`*`: any)   | -                            |
 | `MOOSICBOX_TRAY`        | Set to `0` to run without the tray icon (requires `tray` feature)                 | on when there is a desktop   |
 | `YOUTUBE_SECRET_KEY`    | Key encrypting stored YouTube cookies and tokens (requires `youtube`)             | a key file in the data dir   |
 | `YOUTUBE_INNERTUBE_URL` | Another InnerTube endpoint for YouTube browsing (requires `youtube`)              | YouTube's own                |
 | `YOUTUBE_OAUTH_URL`     | Another base URL for YouTube's phone sign-in (requires `youtube`)                 | YouTube's own                |
 | `YOUTUBE_*`             | Every profile's default YouTube settings ([list](../youtube/README.md#settings))  | -                            |
+
+### Web Pages That Can Use the Server
+
+Browsers tell the server which site a page is from. The server only takes
+requests from pages on its own host, on the same machine or its network, from
+the MoosicBox apps, and from `https://app.moosicbox.com`. `ALLOWED_ORIGINS` adds
+others, such as `https://music.example.com` for a page behind a reverse proxy
+that passes on neither `Host` nor `X-Forwarded-Host`. Requests that don't come
+from a browser page aren't affected.
 
 ### Turning the Tunnel On and Off
 
@@ -317,9 +327,14 @@ another tunnel server, while the server runs, without a restart:
 - `POST /tunnel/disable` - disconnect and leave the tunnel off
 - `POST /tunnel/server-url?url=wss://tunnel.example.com/ws` - use another
   tunnel server. A connected tunnel reconnects to it. This server registers
-  with the tunnel server first if it has no credentials yet. It responds
+  with the tunnel server first if it has no credentials for it yet. It responds
   `400 Bad Request` for a URL that isn't `ws://` or `wss://`, and
   `502 Bad Gateway` when registering fails; nothing changes then.
+
+Whoever runs the tunnel server can use this server, so all but `status` need a
+signed-in device, even when the server doesn't require sign-in, or a program on
+the server's own machine (`curl`, for example). Others get `401 Unauthorized`.
+In a container, requests from the host don't count as the same machine.
 
 These choices are kept in the config database and survive restarts. Until
 they're made through the API, the tunnel uses `WS_HOST` and `TUNNEL_ENABLED`;

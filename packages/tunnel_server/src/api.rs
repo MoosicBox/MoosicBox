@@ -354,7 +354,7 @@ async fn handle_request(
     let abort_token = CancellationToken::new();
 
     debug!(
-        "Starting ws request for {request_id} method={method} path={path} query={query:?} headers={headers:?} profile={profile:?} (id {request_id})"
+        "Starting ws request for {request_id} method={method} path={path} headers={headers:?} profile={profile:?} (id {request_id})"
     );
 
     let (headers_rx, rx) = request(

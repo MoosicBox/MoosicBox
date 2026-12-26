@@ -106,6 +106,12 @@ server built with a static token always requires sign-in. Pairing,
 `/auth/token`, exchanging a magic link, `/health` and `/favicon.ico` never
 need it.
 
+Handlers that would let others in for good take `SignedInOrLocal`, which needs
+a signed-in request or a program on the server's own machine even when the
+server doesn't require sign-in: creating magic links, and changing the tunnel.
+Until a server has a signed-in device, the first app on its network becomes the
+owner, so pair your own first.
+
 ### Migrating
 
 Nothing changes for existing installs until you turn on "Require sign-in":
@@ -244,7 +250,7 @@ async fn main() -> std::io::Result<()> {
 This enables:
 
 - `GET /auth/magic-token?magicToken=<token>` - Retrieve credentials for a magic token
-- `POST /auth/magic-token?host=<host>` - Create a new magic token
+- `POST /auth/magic-token?host=<host>` - Create a new magic token (signed in, or from the server's own machine)
 
 ### Signature Token Retrieval
 

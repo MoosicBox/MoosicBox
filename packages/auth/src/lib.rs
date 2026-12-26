@@ -70,8 +70,10 @@ use thiserror::Error;
 
 use crate::db::{create_client_access_token, get_client_access_token};
 
+pub use db::adopt_client_access_tokens;
+
 pub use device::{DeviceAuth, DeviceAuthError, PairingError, PairingOrigin, Principal, TokenError};
-pub use middleware::{DeviceAuthMiddleware, SignedIn};
+pub use middleware::{DeviceAuthMiddleware, SignedIn, SignedInOrLocal};
 
 /// The header a server's own requests to itself carry, such as its tunnel
 /// passing on requests the tunnel server already checked, with
@@ -186,8 +188,8 @@ async fn tunnel_magic_token(
 /// Creates a new magic token for temporary authentication.
 ///
 /// Generates a UUID-based magic token and optionally synchronizes it with
-/// a tunnel server. The token is stored in the database with the current
-/// client credentials.
+/// a tunnel server. The token is stored in the database with the client
+/// credentials for that tunnel server, or the current ones without one.
 ///
 /// # Errors
 ///
@@ -201,7 +203,9 @@ pub(crate) async fn create_magic_token(
 ) -> Result<String, AuthError> {
     let magic_token = new_v4_string();
 
-    if let Some((client_id, access_token)) = { get_client_access_token(db).await? } {
+    if let Some((client_id, access_token)) =
+        { get_client_access_token(db, tunnel_host.as_deref()).await? }
+    {
         if let Some(tunnel_host) = tunnel_host {
             tunnel_magic_token(&tunnel_host, &client_id, &access_token, &magic_token).await?;
         }
@@ -221,8 +225,10 @@ fn create_client_id() -> String {
 
 /// Gets or creates a client ID and access token for authentication.
 ///
-/// If credentials already exist in the database, they are returned. Otherwise,
-/// a new client ID is created and registered with the host.
+/// If credentials for `host` already exist in the database, they are returned.
+/// Otherwise, a new client ID is created and registered with the host.
+/// Credentials for another host are never used, since whoever runs `host` gets
+/// to see them.
 ///
 /// # Errors
 ///
@@ -236,7 +242,7 @@ pub async fn get_client_id_and_access_token(
     db: &ConfigDatabase,
     host: &str,
 ) -> Result<(String, String), AuthError> {
-    if let Ok(Some((client_id, token))) = get_client_access_token(db).await {
+    if let Ok(Some((client_id, token))) = get_client_access_token(db, Some(host)).await {
         Ok((client_id, token))
     } else {
         let client_id = create_client_id();
@@ -245,7 +251,7 @@ pub async fn get_client_id_and_access_token(
             .await?
             .ok_or(AuthError::RegisterClient)?;
 
-        create_client_access_token(db, &client_id, &token).await?;
+        create_client_access_token(db, host, &client_id, &token).await?;
 
         Ok((client_id, token))
     }

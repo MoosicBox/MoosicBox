@@ -2702,11 +2702,7 @@ impl AppState {
                 drop(signature_token);
                 updated_connection_details = true;
             } else {
-                log::debug!(
-                    "set_state: updating SIGNATURE_TOKEN from '{:?}' -> '{:?}'",
-                    signature_token.as_ref(),
-                    state_signature_token
-                );
+                log::debug!("set_state: updating SIGNATURE_TOKEN");
                 (*signature_token).clone_from(state_signature_token);
                 drop(signature_token);
                 updated_connection_details = true;

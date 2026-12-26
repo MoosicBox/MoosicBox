@@ -185,6 +185,31 @@ fn bearer_token(req: &HttpRequest) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
+/// Whether `req` came straight to the server, rather than through its tunnel
+/// or a proxy, either of which would make an outside request look local.
+pub(crate) fn came_directly(req: &HttpRequest) -> bool {
+    let headers = req.headers();
+    let forwarded = ["forwarded", "x-forwarded-for", "x-real-ip"]
+        .iter()
+        .any(|name| headers.contains_key(*name));
+    let tunneled = headers.contains_key(crate::INTERNAL_AUTH_HEADER)
+        || headers
+            .get(http::header::USER_AGENT)
+            .is_some_and(|agent| agent.as_bytes() == b"MOOSICBOX_TUNNEL");
+
+    !forwarded && !tunneled
+}
+
+/// Whether `req` comes from a program on the server's own machine, and not
+/// from a page in a browser there, which any site can be.
+fn is_local_program(req: &HttpRequest) -> bool {
+    came_directly(req)
+        && !req.headers().contains_key(http::header::ORIGIN)
+        && req
+            .peer_addr()
+            .is_some_and(|address| address.ip().to_canonical().is_loopback())
+}
+
 impl FromRequest for Principal {
     type Error = actix_web::Error;
     type Future = Ready<Result<Self, actix_web::Error>>;
@@ -217,6 +242,42 @@ impl FromRequest for SignedIn {
                 log::warn!("Request to '{}' isn't signed in", req.path());
                 Err(unauthorized())
             }
+        })
+    }
+}
+
+/// Request guard for changes that would let others into the server for good,
+/// such as handing out credentials or moving the tunnel.
+///
+/// Even on a server that doesn't require sign-in, it only lets through
+/// signed-in requests and programs on the server's own machine.
+#[derive(Debug, Clone)]
+pub struct SignedInOrLocal;
+
+impl FromRequest for SignedInOrLocal {
+    type Error = actix_web::Error;
+    type Future = Ready<Result<Self, actix_web::Error>>;
+
+    fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
+        let signed_in = req
+            .extensions()
+            .get::<Principal>()
+            .is_some_and(Principal::is_signed_in);
+        // Without device sign-in, nothing checked the server's own secret yet
+        let internal = || {
+            req.headers()
+                .get(crate::INTERNAL_AUTH_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(crate::is_internal_auth_secret)
+        };
+        ready(if signed_in || internal() || is_local_program(req) {
+            Ok(Self)
+        } else {
+            log::warn!(
+                "Request to '{}' is neither signed in nor from this machine",
+                req.path()
+            );
+            Err(unauthorized())
         })
     }
 }

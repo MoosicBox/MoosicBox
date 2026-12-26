@@ -58,6 +58,7 @@ mod api;
 #[cfg(all(feature = "static-token-auth", not(feature = "auth-api")))]
 mod auth;
 mod backup;
+mod cors;
 #[cfg(feature = "sqlite")]
 pub(crate) mod db;
 mod events;
@@ -70,8 +71,7 @@ mod ws;
 #[cfg(feature = "youtube")]
 mod youtube;
 
-use actix_cors::Cors;
-use actix_web::{App, dev::ServerHandle, http, middleware};
+use actix_web::{App, dev::ServerHandle, middleware};
 use moosicbox_config::{AppType, get_or_init_server_identity};
 use moosicbox_music_models::ApiSource;
 use std::{
@@ -703,43 +703,12 @@ pub async fn run<T>(
     #[cfg(feature = "tunnel")]
     let tunnel_control = actix_web::web::Data::new(tunnel_control);
 
+    let allowed_origins = cors::AllowedOrigins::from_env();
+
     let app =
         {
             move || {
-                let cors = Cors::default()
-                    .allow_any_origin()
-                    .allowed_methods(vec!["GET", "POST", "OPTIONS", "DELETE", "PUT", "PATCH"])
-                    .allowed_headers(vec![
-                        http::header::AUTHORIZATION,
-                        http::header::ACCEPT,
-                        http::header::CONTENT_TYPE,
-                        http::header::HeaderName::from_static("moosicbox-profile"),
-                        http::header::HeaderName::from_static("hx-boosted"),
-                        http::header::HeaderName::from_static("hx-current-url"),
-                        http::header::HeaderName::from_static("hx-history-restore-request"),
-                        http::header::HeaderName::from_static("hx-prompt"),
-                        http::header::HeaderName::from_static("hx-request"),
-                        http::header::HeaderName::from_static("hx-target"),
-                        http::header::HeaderName::from_static("hx-trigger-name"),
-                        http::header::HeaderName::from_static("hx-trigger"),
-                    ])
-                    .expose_headers(vec![
-                        http::header::HeaderName::from_static("hx-location"),
-                        http::header::HeaderName::from_static("hx-push-url"),
-                        http::header::HeaderName::from_static("hx-redirect"),
-                        http::header::HeaderName::from_static("hx-refresh"),
-                        http::header::HeaderName::from_static("hx-replace-url"),
-                        http::header::HeaderName::from_static("hx-reswap"),
-                        http::header::HeaderName::from_static("hx-retarget"),
-                        http::header::HeaderName::from_static("hx-reselect"),
-                        http::header::HeaderName::from_static("hx-trigger"),
-                        http::header::HeaderName::from_static("hx-trigger-after-settle"),
-                        http::header::HeaderName::from_static("hx-trigger-after-swap"),
-                    ])
-                    .supports_credentials()
-                    .max_age(3600);
-
-                let app = App::new().wrap(cors);
+                let app = App::new().wrap(cors::middleware(allowed_origins.clone()));
 
                 #[cfg(feature = "telemetry")]
                 let app = app

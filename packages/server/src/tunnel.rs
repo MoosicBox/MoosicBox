@@ -17,7 +17,7 @@ use actix_web::{
     HttpResponse, Scope, get, post,
     web::{self, Json},
 };
-use moosicbox_auth::get_client_id_and_access_token;
+use moosicbox_auth::{SignedInOrLocal, adopt_client_access_tokens, get_client_id_and_access_token};
 use moosicbox_middleware::tunnel_info::TunnelInfo;
 use moosicbox_tunnel::TunnelRequest;
 use moosicbox_tunnel_sender::{
@@ -181,6 +181,11 @@ pub async fn setup_tunnel(
 
     let target = if let Some(url) = &server_url {
         log::debug!("Using tunnel server {url}");
+        if let Ok(host) = tunnel_host(url) {
+            adopt_client_access_tokens(&config_db, &host)
+                .await
+                .unwrap_or_else(|e| log::error!("Failed to update the credentials: {e:?}"));
+        }
         tunnel_target(&config_db, url)
             .await
             .inspect_err(|e| log::error!("Can't use the tunnel server {url}: {e}"))
@@ -476,7 +481,9 @@ pub struct TunnelStatus {
 /// * `POST disable` - turn the tunnel off
 /// * `POST server-url?url=...` - use another tunnel server
 ///
-/// The endpoints read the [`TunnelControl`] app data.
+/// The endpoints read the [`TunnelControl`] app data. All but `status` need a
+/// signed-in request or one from the server's own machine
+/// ([`SignedInOrLocal`]): whoever runs the tunnel server controls this server.
 pub fn bind_services<
     T: actix_web::dev::ServiceFactory<
             actix_web::dev::ServiceRequest,
@@ -503,14 +510,20 @@ pub async fn status_endpoint(control: web::Data<TunnelControl>) -> Json<TunnelSt
 /// Turns the tunnel on, so it connects to the tunnel server once one is
 /// set, and keeps it on across restarts.
 #[post("/enable")]
-pub async fn enable_endpoint(control: web::Data<TunnelControl>) -> HttpResponse {
+pub async fn enable_endpoint(
+    control: web::Data<TunnelControl>,
+    _: SignedInOrLocal,
+) -> HttpResponse {
     set_enabled(&control, true).await
 }
 
 /// Turns the tunnel off, so it disconnects from the tunnel server, and
 /// keeps it off across restarts.
 #[post("/disable")]
-pub async fn disable_endpoint(control: web::Data<TunnelControl>) -> HttpResponse {
+pub async fn disable_endpoint(
+    control: web::Data<TunnelControl>,
+    _: SignedInOrLocal,
+) -> HttpResponse {
     set_enabled(&control, false).await
 }
 
@@ -545,6 +558,7 @@ pub struct ServerUrlQuery {
 pub async fn server_url_endpoint(
     control: web::Data<TunnelControl>,
     query: web::Query<ServerUrlQuery>,
+    _: SignedInOrLocal,
 ) -> HttpResponse {
     match control.set_server_url(&query.url).await {
         Ok(()) => HttpResponse::Ok().json(control.status()),
@@ -630,6 +644,125 @@ mod tests {
         }
     }
 
+    /// A `POST` from the machine the server runs on.
+    #[cfg(feature = "sqlite-sqlx")]
+    fn local_post() -> actix_test::TestRequest {
+        actix_test::TestRequest::post().peer_addr("127.0.0.1:50000".parse().unwrap())
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[actix_web::test]
+    async fn only_this_machine_or_someone_signed_in_changes_the_tunnel() {
+        use actix_web::HttpMessage as _;
+        use moosicbox_auth::Principal;
+
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(web::Data::new(control(config_db().await)))
+                .service(bind_services(web::scope("/tunnel"))),
+        )
+        .await;
+
+        for path in [
+            "/tunnel/enable",
+            "/tunnel/disable",
+            "/tunnel/server-url?url=not-a-url",
+        ] {
+            let lan =
+                || actix_test::TestRequest::post().peer_addr("192.168.1.20:50000".parse().unwrap());
+            let refused = [
+                lan(),
+                actix_test::TestRequest::post(),
+                local_post().insert_header(("x-forwarded-for", "203.0.113.9")),
+                local_post().insert_header(("user-agent", "MOOSICBOX_TUNNEL")),
+                // A page in a browser on this machine
+                local_post().insert_header(("origin", "https://example.com")),
+            ];
+            for (i, request) in refused.into_iter().enumerate() {
+                let request = request.uri(path).to_request();
+                request.extensions_mut().insert(Principal::Anonymous);
+                let status = match actix_test::try_call_service(&app, request).await {
+                    Ok(response) => response.status(),
+                    Err(e) => e.as_response_error().status_code(),
+                };
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {i}");
+            }
+
+            let signed_in = lan().uri(path).to_request();
+            signed_in
+                .extensions_mut()
+                .insert(Principal::Device("phone".to_string()));
+            for request in [signed_in, local_post().uri(path).to_request()] {
+                let status = actix_test::call_service(&app, request).await.status();
+                assert_ne!(status, StatusCode::UNAUTHORIZED, "{path}");
+            }
+        }
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[actix_web::test]
+    async fn credentials_from_an_older_version_still_work_for_the_same_tunnel_server() {
+        let config_db = config_db().await;
+        config_db
+            .insert("client_access_tokens")
+            .value("client_id", "client")
+            .value("token", "token")
+            .execute(&*config_db)
+            .await
+            .unwrap();
+        set_tunnel_settings(
+            &config_db,
+            &TunnelSettings {
+                enabled: Some(false),
+                server_url: Some("ws://127.0.0.1:1/ws".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let (control, task) = setup_tunnel(config_db, 8001).await;
+        task.abort();
+
+        assert_eq!(
+            control.handle().target(),
+            Some(TunnelTarget {
+                host: "http://127.0.0.1:1".to_string(),
+                url: "ws://127.0.0.1:1/ws".to_string(),
+                client_id: "client".to_string(),
+                access_token: "token".to_string(),
+            })
+        );
+    }
+
+    #[cfg(feature = "sqlite-sqlx")]
+    #[actix_web::test]
+    async fn another_tunnel_server_never_gets_the_stored_credentials() {
+        let config_db = config_db().await;
+        config_db
+            .insert("client_access_tokens")
+            .value("client_id", "client")
+            .value("token", "token")
+            .execute(&*config_db)
+            .await
+            .unwrap();
+        let control = control(config_db);
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(web::Data::new(control.clone()))
+                .service(bind_services(web::scope("/tunnel"))),
+        )
+        .await;
+
+        // This server isn't registered there, and nothing listens there
+        let req = local_post()
+            .uri("/tunnel/server-url?url=ws%3A%2F%2F127.0.0.1%3A1%2Fws")
+            .to_request();
+        let resp = actix_test::call_service(&app, req).await;
+
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(control.handle().target(), None);
+    }
+
     #[cfg(feature = "sqlite-sqlx")]
     #[actix_web::test]
     async fn without_a_tunnel_server_the_status_says_so() {
@@ -671,9 +804,7 @@ mod tests {
         )
         .await;
 
-        let req = actix_test::TestRequest::post()
-            .uri("/tunnel/disable")
-            .to_request();
+        let req = local_post().uri("/tunnel/disable").to_request();
         let resp = actix_test::call_service(&app, req).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body: serde_json::Value = actix_test::read_body_json(resp).await;
@@ -684,9 +815,7 @@ mod tests {
             Some(false)
         );
 
-        let req = actix_test::TestRequest::post()
-            .uri("/tunnel/enable")
-            .to_request();
+        let req = local_post().uri("/tunnel/enable").to_request();
         let resp = actix_test::call_service(&app, req).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(control.handle().is_enabled());
@@ -707,7 +836,7 @@ mod tests {
         )
         .await;
 
-        let req = actix_test::TestRequest::post()
+        let req = local_post()
             .uri("/tunnel/server-url?url=https%3A%2F%2Ftunnel.example.com")
             .to_request();
         let resp = actix_test::call_service(&app, req).await;
@@ -732,7 +861,7 @@ mod tests {
         )
         .await;
 
-        let req = actix_test::TestRequest::post()
+        let req = local_post()
             .uri("/tunnel/server-url?url=ws%3A%2F%2F127.0.0.1%3A1%2Fws")
             .to_request();
         let resp = actix_test::call_service(&app, req).await;
@@ -761,6 +890,7 @@ mod tests {
             .insert("client_access_tokens")
             .value("client_id", "client")
             .value("token", "token")
+            .value("host", "https://tunnel.example.com")
             .execute(&*config_db)
             .await
             .unwrap();
@@ -772,7 +902,7 @@ mod tests {
         )
         .await;
 
-        let req = actix_test::TestRequest::post()
+        let req = local_post()
             .uri("/tunnel/server-url?url=wss%3A%2F%2Ftunnel.example.com%2Fws")
             .to_request();
         let resp = actix_test::call_service(&app, req).await;

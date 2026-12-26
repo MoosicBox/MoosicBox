@@ -38,8 +38,8 @@ use switchy_database::config::ConfigDatabase;
 use url::form_urlencoded;
 
 use crate::{
-    DeviceAuth, NonTunnelRequestAuthorized, PairingError, PairingOrigin, SignedIn, TokenError,
-    create_magic_token, get_credentials_from_magic_token,
+    DeviceAuth, NonTunnelRequestAuthorized, PairingError, PairingOrigin, SignedIn, SignedInOrLocal,
+    TokenError, create_magic_token, get_credentials_from_magic_token, middleware::came_directly,
 };
 
 /// Binds authentication API endpoints to an Actix-web scope.
@@ -186,7 +186,8 @@ pub struct CreateMagicTokenQuery {
                 description = "The host to generate a link with the magic token for"),
         ),
         responses(
-            (status = 200, description = "The magic token", body = Value)
+            (status = 200, description = "The magic token", body = Value),
+            (status = 401, description = "Neither signed in nor from the server's own machine")
         )
     )
 )]
@@ -195,16 +196,20 @@ pub struct CreateMagicTokenQuery {
 ///
 /// Creates a magic token that can be exchanged for client credentials.
 /// If a host is provided, returns a complete URL with the token embedded.
+/// Only signed-in requests and programs on the server's own machine can create
+/// one, whether or not the server requires sign-in.
 ///
 /// # Errors
 ///
+/// * If the request is neither signed in nor from the server's own machine
 /// * If database operations fail
 /// * If tunnel synchronization fails
 pub async fn create_magic_token_endpoint(
+    _: NonTunnelRequestAuthorized,
+    _: SignedInOrLocal,
     query: web::Query<CreateMagicTokenQuery>,
     tunnel_info: TunnelInfo,
     db: ConfigDatabase,
-    _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
     let token = create_magic_token(&db, tunnel_info.host())
         .await
@@ -253,18 +258,9 @@ fn form_or_json<T>(body: FormOrJson<T>) -> T {
 /// straight to the server rather than through the tunnel or a proxy, which
 /// would make an outside request look local.
 fn pairing_origin(req: &HttpRequest) -> PairingOrigin {
-    let headers = req.headers();
-    let forwarded = ["forwarded", "x-forwarded-for", "x-real-ip"]
-        .iter()
-        .any(|name| headers.contains_key(*name));
-    let tunneled = headers.contains_key(crate::INTERNAL_AUTH_HEADER)
-        || headers
-            .get(actix_web::http::header::USER_AGENT)
-            .is_some_and(|agent| agent.as_bytes() == b"MOOSICBOX_TUNNEL");
-
     PairingOrigin::new(
         req.peer_addr().map(|address| address.ip()),
-        !forwarded && !tunneled,
+        came_directly(req),
     )
 }
 
@@ -611,6 +607,45 @@ mod tests {
             )
             .await
         };
+    }
+
+    #[test_log::test(actix_web::test)]
+    async fn only_this_machine_or_someone_signed_in_creates_magic_tokens() {
+        let auth = device_auth().await;
+        let app = test::init_service(
+            App::new()
+                .service(create_magic_token_endpoint)
+                .wrap(DeviceAuthMiddleware::new(auth.clone())),
+        )
+        .await;
+        let create = |address| {
+            from(address)
+                .method(actix_web::http::Method::POST)
+                .uri("/magic-token")
+        };
+
+        for request in [
+            create("192.168.1.10:5000"),
+            create("127.0.0.1:5000").insert_header(("x-forwarded-for", "203.0.113.9")),
+            create("127.0.0.1:5000").insert_header(("origin", "https://example.com")),
+        ] {
+            let status = test::call_service(&app, request.to_request())
+                .await
+                .status();
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+
+        let secret = crate::internal_auth_secret().unwrap();
+        for request in [
+            create("127.0.0.1:5000"),
+            create("[::ffff:127.0.0.1]:5000"),
+            create("192.168.1.10:5000").insert_header((crate::INTERNAL_AUTH_HEADER, secret)),
+        ] {
+            let status = test::call_service(&app, request.to_request())
+                .await
+                .status();
+            assert_ne!(status, StatusCode::UNAUTHORIZED);
+        }
     }
 
     fn from(address: &str) -> TestRequest {

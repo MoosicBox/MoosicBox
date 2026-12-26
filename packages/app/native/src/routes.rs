@@ -4453,7 +4453,7 @@ pub struct TunnelServerUrlForm {
 /// Handles the tunnel settings: shows them (`GET`), turns the tunnel on or
 /// off (`POST` with `enabled` in the query), or uses another tunnel server
 /// (`POST` with the `url` form field). Answers with the refreshed settings,
-/// saying why a tunnel server the server couldn't use was refused.
+/// saying why a change the server refused didn't happen.
 ///
 /// # Errors
 ///
@@ -4487,6 +4487,9 @@ pub async fn settings_tunnel_route(req: RouteRequest) -> Result<Content, RouteEr
             let status = response.status();
             if status.is_success() {
                 None
+            } else if status.as_u16() == 401 {
+                // The server only takes this from apps that are signed in
+                Some("Pair this app with the server first, then try again".to_string())
             } else if matches!(status.as_u16(), 400 | 502) {
                 // The server says what was wrong with the tunnel server
                 let body = response.json::<serde_json::Value>().await.ok();
