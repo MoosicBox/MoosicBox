@@ -278,7 +278,17 @@ impl BundledStartup {
     }
 }
 
-static CANCELLATION_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
+/// Cancelled when the running server stops. Each server has its own: one started later in the same
+/// process, such as a simulated one that restarts, must not start cancelled.
+#[cfg(feature = "tunnel")]
+static CANCELLATION_TOKEN: LazyLock<std::sync::RwLock<CancellationToken>> =
+    LazyLock::new(|| std::sync::RwLock::new(CancellationToken::new()));
+
+/// The running server's [`CANCELLATION_TOKEN`].
+#[cfg(feature = "tunnel")]
+fn cancellation_token() -> CancellationToken {
+    CANCELLATION_TOKEN.read().unwrap().clone()
+}
 
 static WS_SERVER_HANDLE: LazyLock<switchy_async::sync::RwLock<Option<ws::server::WsServerHandle>>> =
     LazyLock::new(|| switchy_async::sync::RwLock::new(None));
@@ -493,6 +503,12 @@ pub async fn run<T>(
     #[cfg(feature = "profiling-puffin")]
     start_puffin_server();
 
+    let cancellation_token = CancellationToken::new();
+    #[cfg(feature = "tunnel")]
+    {
+        *CANCELLATION_TOKEN.write().unwrap() = cancellation_token.clone();
+    }
+
     let _ = ApiSource::register_library();
 
     #[cfg(feature = "tidal")]
@@ -578,7 +594,8 @@ pub async fn run<T>(
     let backups = Arc::new(backup::init(app_type));
     switchy_async::runtime::Handle::current().spawn_with_name("server: scheduled backups", {
         let backups = backups.clone();
-        async move { backups.run_schedule(CANCELLATION_TOKEN.clone()).await }
+        let cancellation_token = cancellation_token.clone();
+        async move { backups.run_schedule(cancellation_token).await }
     });
 
     #[cfg(feature = "tunnel")]
@@ -590,9 +607,9 @@ pub async fn run<T>(
     schedules::init().await;
     switchy_async::runtime::Handle::current().spawn_with_name(
         "server: session schedules",
-        schedules::run(server_tx.clone(), CANCELLATION_TOKEN.clone()),
+        schedules::run(server_tx.clone(), cancellation_token.clone()),
     );
-    WS_SERVER_HANDLE.write().await.replace(server_tx);
+    WS_SERVER_HANDLE.write().await.replace(server_tx.clone());
 
     #[cfg(feature = "player")]
     {
@@ -1085,10 +1102,8 @@ pub async fn run<T>(
             }
 
             log::debug!("Shutting down ws server...");
-            let server = WS_SERVER_HANDLE.write().await.take();
-            if let Some(x) = server {
-                x.shutdown();
-            }
+            WS_SERVER_HANDLE.write().await.take();
+            server_tx.shutdown();
 
             log::debug!("Cancelling scan...");
             #[cfg(feature = "scan")]
@@ -1101,7 +1116,7 @@ pub async fn run<T>(
                 log::debug!("Stopping downloads...");
                 moosicbox_downloader::stop_all_downloads().await;
             }
-            CANCELLATION_TOKEN.cancel();
+            cancellation_token.cancel();
 
             #[cfg(feature = "tunnel")]
             if let Some(handle) = tunnel_handle {

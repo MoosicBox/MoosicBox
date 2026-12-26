@@ -30,7 +30,7 @@ use switchy_database::config::ConfigDatabase;
 use thiserror::Error;
 use url::Url;
 
-use crate::{CANCELLATION_TOKEN, WS_SERVER_HANDLE};
+use crate::{WS_SERVER_HANDLE, cancellation_token};
 
 /// Whether the tunnel starts turned on when it was never turned on or off
 /// through the API. Set `TUNNEL_ENABLED` to `false` or `0` to start with it
@@ -192,7 +192,7 @@ pub async fn setup_tunnel(
     let retry_url = server_url.clone().filter(|_| target.is_none());
     let (tunnel, handle) = TunnelSender::with_target(target, config_db.clone());
     let tunnel = tunnel
-        .with_cancellation_token(CANCELLATION_TOKEN.clone())
+        .with_cancellation_token(cancellation_token())
         .with_enabled(enabled)
         .with_priority_policy(priority_policy_from_env());
 
@@ -339,10 +339,11 @@ impl TunnelControl {
     /// register with it. Stops once it works, once another tunnel server is
     /// set, or when the server shuts down.
     async fn retry_server_url(&self, url: &str) {
+        let cancellation_token = cancellation_token();
         loop {
             switchy_async::select! {
                 () = switchy_async::time::sleep(TARGET_RETRY_INTERVAL) => {}
-                () = CANCELLATION_TOKEN.cancelled() => return,
+                () = cancellation_token.cancelled() => return,
             }
 
             let _changing = self.changing.lock().await;
