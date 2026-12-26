@@ -150,6 +150,7 @@ impl Builder {
         let scheduler = scheduler();
         let context = switchy_simulation::current();
         let context_id = context.id();
+        let inheritance = switchy_simulation::Inheritance::capture();
         let name = self.name.unwrap_or_else(|| {
             let count = scheduler.snapshot().threads.len();
             format!("sim-thread-{count}")
@@ -180,7 +181,7 @@ impl Builder {
                 drop(f);
                 Err(Box::new(Killed) as Box<dyn std::any::Any + Send>)
             } else {
-                std::panic::catch_unwind(AssertUnwindSafe(f))
+                std::panic::catch_unwind(AssertUnwindSafe(|| inheritance.enter(f)))
             };
             let panicked = outcome
                 .as_ref()
@@ -360,6 +361,7 @@ impl<'scope> Scope<'scope, '_> {
         let scheduler = scheduler();
         let context = switchy_simulation::current();
         let context_id = context.id();
+        let inheritance = switchy_simulation::Inheritance::capture();
         let name = format!("sim-scoped-{}", scheduler.snapshot().threads.len());
         let group = super::current_group();
         scheduler.touch_any();
@@ -379,7 +381,7 @@ impl<'scope> Scope<'scope, '_> {
                 drop(f);
                 Err(Box::new(Killed) as Box<dyn std::any::Any + Send>)
             } else {
-                std::panic::catch_unwind(AssertUnwindSafe(f))
+                std::panic::catch_unwind(AssertUnwindSafe(|| inheritance.enter(f)))
             };
             let failed = outcome
                 .as_ref()

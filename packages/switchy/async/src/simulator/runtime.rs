@@ -1134,6 +1134,9 @@ impl Spawner {
         R: Send + 'static,
     {
         switchy_log::trace!("spawn_blocking");
+        // The work is the caller's, not the executor's that starts it.
+        let inheritance = switchy_simulation::Inheritance::capture();
+        let func = move || inheritance.enter(func);
         let (tx, rx) = slot();
 
         let (abort_handle, registration) = FutureAbortHandle::new_pair();

@@ -237,3 +237,22 @@ fn simulator_spawn_blocking_on_simulated_threads_is_deterministic() {
     sorted.sort_unstable();
     assert_eq!(sorted, (0..6).collect::<Vec<_>>());
 }
+
+/// Blocking work is on the machine of the code that asked for it, not of the executor.
+#[cfg(feature = "thread-simulator")]
+#[test]
+fn simulator_blocking_work_inherits_from_its_caller() {
+    switchy_thread::simulator::run(3, || {
+        let runtime = switchy_async::simulator::runtime::Runtime::new();
+        let seen = || switchy_simulation::inherited::<u8>().as_deref().copied();
+        let asked = switchy_simulation::with_inherited(std::sync::Arc::new(7_u8), || {
+            runtime.spawn_blocking(seen)
+        });
+        assert_eq!(runtime.block_on(asked).unwrap(), Some(7));
+        let asked = runtime.spawn_blocking(seen);
+        assert_eq!(runtime.block_on(asked).unwrap(), None);
+        runtime.wait().unwrap();
+    })
+    .result
+    .unwrap();
+}

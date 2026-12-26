@@ -72,7 +72,7 @@
 //! ```
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -407,16 +407,11 @@ fn observe_run_end() {
     }
 }
 
-thread_local! {
-    static SELECTED: RefCell<Option<Arc<Filesystem>>> = const { RefCell::new(None) };
-}
-
 /// The namespace filesystem operations on this thread currently use: the one selected by
 /// [`with_filesystem`]/[`scope_filesystem`], or else the current simulation run's default.
 #[must_use]
 pub fn current_filesystem() -> Arc<Filesystem> {
-    SELECTED
-        .with_borrow(Clone::clone)
+    switchy_simulation::inherited::<Filesystem>()
         .unwrap_or_else(|| switchy_simulation::state::<RunFilesystem>().0.clone())
 }
 
@@ -433,16 +428,7 @@ pub(crate) fn directory_locations() -> crate::directories::DirectoryLocations {
 /// # Panics
 /// * Propagates a panic from the callback after restoring the previous selection.
 pub fn with_filesystem<T>(filesystem: &Arc<Filesystem>, work: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Arc<Filesystem>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let previous = self.0.take();
-            SELECTED.with_borrow_mut(|current| *current = previous);
-        }
-    }
-    let previous = SELECTED.with_borrow_mut(|current| current.replace(filesystem.clone()));
-    let _restore = Restore(previous);
-    work()
+    switchy_simulation::with_inherited(Arc::clone(filesystem), work)
 }
 
 /// Execute work in an isolated namespace, rejecting active native filesystem mode.

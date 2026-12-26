@@ -68,3 +68,22 @@ fn namespaces_are_isolated_and_shareable() {
     .unwrap();
     with_filesystem(&second, || assert_eq!(read("data").unwrap(), b"second"));
 }
+
+#[test]
+fn a_programs_threads_use_its_filesystem() {
+    use std::sync::Arc;
+    use switchy_fs::simulator::{Filesystem, with_filesystem};
+    use switchy_fs::sync::write;
+    let outcome = switchy_thread::simulator::run(1, || {
+        let owner = Arc::new(Filesystem::new());
+        let written = with_filesystem(&owner, || {
+            switchy_thread::thread::spawn(|| write("from a thread", b"").unwrap())
+        });
+        written.join().unwrap();
+        assert!(!switchy_fs::exists("from a thread"));
+        assert!(with_filesystem(&owner, || switchy_fs::exists(
+            "from a thread"
+        )));
+    });
+    outcome.result.unwrap();
+}

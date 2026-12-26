@@ -1012,3 +1012,19 @@ fn a_once_lock_stays_empty_when_making_its_value_panics() {
         assert_eq!(cell.into_inner(), Some(3));
     }));
 }
+
+#[test]
+fn threads_have_what_their_starter_had() {
+    outcome(simulator::run(1, || {
+        let seen = || switchy_simulation::inherited::<u8>().as_deref().copied();
+        let nested = switchy_simulation::with_inherited(std::sync::Arc::new(7_u8), || {
+            thread::spawn(move || (seen(), thread::spawn(seen).join().unwrap()))
+        });
+        assert_eq!(nested.join().unwrap(), (Some(7), Some(7)));
+        assert_eq!(thread::spawn(seen).join().unwrap(), None);
+        let scoped = switchy_simulation::with_inherited(std::sync::Arc::new(8_u8), || {
+            thread::scope(|scope| scope.spawn(seen).join().unwrap())
+        });
+        assert_eq!(scoped, Some(8));
+    }));
+}

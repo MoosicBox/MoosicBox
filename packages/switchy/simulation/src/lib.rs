@@ -36,9 +36,11 @@
 #![allow(clippy::multiple_crate_versions)]
 
 pub mod digest;
+mod inherit;
 mod rng;
 
 pub use digest::{Digest, observe, observe_debug};
+pub use inherit::{Inheritance, inherited, with_inherited};
 pub use rng::Rng;
 
 use std::{

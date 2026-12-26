@@ -66,9 +66,9 @@ mod endpoint;
 mod state;
 
 use std::{
-    cell::RefCell,
     net::Ipv4Addr,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -495,29 +495,22 @@ pub fn wake_on_change(waker: &Waker) {
     with_state(|state| state::register(&mut state.change_wakers, waker));
 }
 
-thread_local! {
-    static CURRENT_NODE: RefCell<Option<String>> = const { RefCell::new(None) };
-}
+/// The node code runs as.
+struct CurrentNode(String);
 
 /// The node the current code runs as, if any (see [`with_node`]).
 #[must_use]
 pub fn current_node() -> Option<String> {
-    CURRENT_NODE.with_borrow(Clone::clone)
+    switchy_simulation::inherited::<CurrentNode>().map(|node| node.0.clone())
 }
 
-/// Run `f` as `node`: [`current_node`] returns it until `f` returns (or panics). Simulation
-/// harnesses wrap each actor's work in this, so transports know which node they act for.
+/// Run `f` as `node`.
+///
+/// [`current_node`] returns it until `f` returns (or panics), and in the simulated threads `f`
+/// starts. Simulation harnesses wrap each actor's work in this, so transports know which node
+/// they act for.
 pub fn with_node<T>(node: impl Into<String>, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<String>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let previous = self.0.take();
-            CURRENT_NODE.with_borrow_mut(|current| *current = previous);
-        }
-    }
-    let previous = CURRENT_NODE.with_borrow_mut(|current| current.replace(node.into()));
-    let _restore = Restore(previous);
-    f()
+    switchy_simulation::with_inherited(Arc::new(CurrentNode(node.into())), f)
 }
 
 /// Run every poll of `future` as `node` (see [`with_node`]).
