@@ -258,6 +258,10 @@ pub enum Packet {
     Close {
         /// The receiver's connection id.
         cid: u64,
+        /// The sender's: a dial that reached several endpoints of the peer
+        /// has a half-open connection at each, and only the one it settled on
+        /// may close it.
+        from: u64,
         /// Whether the application (not the transport) closed it.
         application: bool,
         /// The code.
@@ -359,12 +363,14 @@ impl Packet {
             }
             Self::Close {
                 cid,
+                from,
                 application,
                 code,
                 reason,
             } => {
                 w.u8(P_CLOSE);
                 w.u64(*cid);
+                w.u64(*from);
                 w.u8(u8::from(*application));
                 w.u64(*code);
                 w.bytes(reason);
@@ -435,6 +441,7 @@ impl Packet {
             },
             P_CLOSE => Self::Close {
                 cid: r.u64()?,
+                from: r.u64()?,
                 application: r.u8()? != 0,
                 code: r.u64()?,
                 reason: r.bytes()?.to_vec(),

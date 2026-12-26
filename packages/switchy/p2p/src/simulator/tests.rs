@@ -1041,6 +1041,50 @@ fn a_machine_has_several_endpoints_each_on_its_own_port() {
     });
 }
 
+/// A dial that reaches two endpoints of one identity connects to one of them; the
+/// other giving up its half of the handshake is nothing to that connection.
+#[test_log::test]
+fn another_endpoint_of_the_peer_giving_up_leaves_the_connection() {
+    simulate(40, || async {
+        let secret = SecretKey::generate();
+        let bind = || {
+            let endpoint =
+                EndpointConfig::new(secret.clone()).with_protocols(vec![PROTOCOL.to_vec()]);
+            SimEndpoint::bind(
+                SimEndpointConfig::new("b", endpoint).with_bind_addr("0.0.0.0:0".parse().unwrap()),
+            )
+            .unwrap()
+        };
+        let homes = [bind(), bind()];
+        let a = SimEndpoint::bind(config("a")).unwrap();
+        let mut addr = homes[0].addr();
+        addr.hints.extend(homes[1].addr().hints);
+
+        let from = a.clone();
+        let dial = switchy_async::task::spawn(async move {
+            from.connect(&addr, PROTOCOL, &TransportLimits::default())
+                .await
+                .unwrap()
+        });
+        // Both hear the dial, and answer it.
+        let mut accepted = vec![];
+        for home in &homes {
+            let incoming = home.accept().await.unwrap();
+            accepted.push(
+                switchy_async::time::timeout(Duration::from_secs(5), incoming.accept()).await,
+            );
+        }
+        let dialed = dial.await.unwrap();
+        // One got the connection. The other gave up on it, and said so.
+        let mut connected = accepted.into_iter().filter_map(|x| x.ok()?.ok());
+        let served = connected.next().unwrap();
+        assert!(connected.next().is_none());
+        switchy_async::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(dialed.close_reason(), None);
+        transfer(&dialed, &served, 1024).await;
+    });
+}
+
 #[test_log::test]
 fn a_port_is_free_again_once_its_endpoint_closes() {
     simulate(41, || async {

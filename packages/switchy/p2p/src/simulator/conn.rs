@@ -649,6 +649,7 @@ impl Conn {
             if let Some(path) = path {
                 let bytes = Packet::Close {
                     cid,
+                    from: self.cid,
                     application,
                     code,
                     reason: reason.to_vec(),
@@ -744,6 +745,11 @@ impl Conn {
         size: usize,
         now: Instant,
     ) {
+        if self.peer_cid.is_some_and(|peer| peer != server_cid) {
+            // Another endpoint of the peer heard the dial too; it is not on
+            // this connection, nor is the path to it.
+            return;
+        }
         self.heard(path, size, now);
         if self.phase != Phase::Dialing {
             // A repeated reply: our proof was lost.
@@ -1423,6 +1429,11 @@ impl Conn {
 
     /// A packet for this connection arrived on `path`.
     pub fn on_packet(&mut self, packet: Packet, path: &PathKey, size: usize, now: Instant) {
+        if let Packet::Close { from, .. } = &packet
+            && self.peer_cid.is_some_and(|peer| peer != *from)
+        {
+            return;
+        }
         if self.phase == Phase::Closed {
             if !matches!(packet, Packet::Close { .. })
                 && let Some((path, bytes)) = self.repeat_close(now)
