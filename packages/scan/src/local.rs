@@ -3,10 +3,14 @@
 //! This module provides functions to scan music files from local filesystem paths,
 //! extracting metadata from audio files using tag libraries and audio file parsers.
 
-use futures::Future;
+use futures::{Future, StreamExt as _};
 use moosicbox_audiotags::{AudioTag, Tag};
 use moosicbox_files::{sanitize_filename, search_for_cover};
 use moosicbox_json_utils::database::DatabaseFetchError;
+use moosicbox_library::db::{
+    LocalTrackFile, get_local_track_files,
+    scanned::{AlbumCovers, FileStamp, get_album_covers, set_file_stamps},
+};
 use moosicbox_lofty::{
     AudioFile, FileType, ItemKey, ParseOptions, Probe, TaggedFile, TaggedFileExt,
     mp4::{AdvisoryRating, Ilst, Mp4File},
@@ -14,13 +18,14 @@ use moosicbox_lofty::{
 use moosicbox_music_models::{Album, ApiSource, Artist, AudioFormat, Track, TrackApiSource};
 use regex::Regex;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs::Metadata,
     num::ParseIntError,
     path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, LazyLock},
+    time::{Duration, SystemTime},
 };
 use switchy_async::sync::RwLock;
 use switchy_async::task::JoinError;
@@ -32,7 +37,7 @@ use tokio::fs;
 use crate::{
     CACHE_DIR, Scanner,
     db::replace_scan_issues,
-    missing::{is_behind_a_link, is_reachable, scan_root, scan_roots},
+    missing::{is_behind_a_link, is_cover_gone, is_reachable, scan_root, scan_roots},
     output::{ScanOutput, UpdateDatabaseError},
     report::{ScanIssue, ScanIssueKind, display_path},
 };
@@ -86,26 +91,14 @@ impl ScanError {
     }
 }
 
-/// Scans a local filesystem directory for music files.
-///
-/// Trash cans and other programs' data are left out. Links are followed, but
-/// a file or folder is only scanned once: links to what's in a scan path
-/// anyway lead nowhere, as do links back to a folder already scanned. Links up
-/// to a folder around the music are skipped.
-///
-/// A file that can't be scanned doesn't stop the others. It's in `scanner`'s
-/// [`report`](Scanner::report), and kept with its reason until the folder is
-/// scanned again: see [`crate::db::get_scan_issues`].
-///
-/// The library's tracks in the directory whose files are gone are marked
-/// missing, and missing ones that are back are found again: see
-/// [`crate::missing`]. Tracks missing for longer than
-/// [`crate::missing::purge_after_days`] are then purged.
-///
-/// Music files removed from the library (see
-/// [`moosicbox_library::db::get_excluded_files`]) are left out, and so are downloaded
-/// videos' files (see [`moosicbox_library::db::video::get_video_files`]): they're the
-/// library's videos, not music.
+/// How many files are read at once.
+const READS_AT_ONCE: usize = 8;
+
+/// How long after a file was changed it can be changed again without getting
+/// another modification time. Some file systems only keep every other second.
+const COARSEST_TIME: Duration = Duration::from_secs(3);
+
+/// Scans a local filesystem directory for music files: see [`scan_folders`].
 ///
 /// # Errors
 ///
@@ -116,7 +109,46 @@ pub async fn scan(
     _token: CancellationToken,
     scanner: Scanner,
 ) -> Result<(), ScanError> {
-    let directory = Path::new(directory);
+    scan_folders(&[directory.to_string()], db, &scanner).await
+}
+
+/// Scans local filesystem directories for music files.
+///
+/// Trash cans and other programs' data are left out. Links are followed, but
+/// a file or folder is only scanned once: links to what's in a scan path
+/// anyway lead nowhere, as do links back to a folder already scanned. Links up
+/// to a folder around the music are skipped.
+///
+/// Files that have the size and modification time they had when they were last
+/// read aren't opened, unless `scanner` does a
+/// [full rescan](Scanner::with_full_rescan) or the pictures next to them changed.
+///
+/// A file that can't be scanned doesn't stop the others. It's in `scanner`'s
+/// [`report`](Scanner::report), and kept with its reason until the folder is
+/// scanned again: see [`crate::db::get_scan_issues`].
+///
+/// The library's tracks in the directories whose files are gone are marked
+/// missing, and missing ones that are back are found again: see
+/// [`crate::missing`]. Tracks missing for longer than
+/// [`crate::missing::purge_after_days`] are then purged.
+///
+/// Music files removed from the library (see
+/// [`moosicbox_library::db::get_excluded_files`]) are left out, and so are downloaded
+/// videos' files (see [`moosicbox_library::db::video::get_video_files`]): they're the
+/// library's videos, not music.
+///
+/// It waits for a running scan of the library to finish first.
+///
+/// # Errors
+///
+/// * If the scan fails
+pub async fn scan_folders(
+    directories: &[String],
+    db: &LibraryDatabase,
+    scanner: &Scanner,
+) -> Result<(), ScanError> {
+    let _scanning = crate::one_scan_at_a_time(db).await;
+    let started = switchy_time::now();
     let excluded = moosicbox_library::db::get_excluded_files(db)
         .await?
         .into_iter()
@@ -124,50 +156,151 @@ pub async fn scan(
         .map(PathBuf::from)
         .collect::<BTreeSet<_>>();
     let roots = scan_roots(db).await?;
-    let root = scan_root(&roots, directory);
-    let listing = list_music(directory, &roots, &excluded, &scanner).await;
+    let listings = futures::future::join_all(directories.iter().map(|directory| {
+        let directory = Path::new(directory);
+        let (roots, excluded) = (&roots, &excluded);
+        async move {
+            (
+                directory,
+                list_music(directory, roots, excluded, scanner).await,
+            )
+        }
+    }))
+    .await;
 
-    crate::missing::follow_moved_links(db, &listing).await?;
-    let changes = crate::missing::update_missing_tracks(db, directory, &listing).await?;
-    let purged = crate::missing::purge_missing_tracks(db).await?;
+    let mut is_changed = scanner.full;
+    let (mut items, mut issues, mut folders) = (BTreeMap::new(), vec![], vec![]);
+    for (directory, mut listing) in listings {
+        crate::missing::follow_moved_links(db, &listing).await?;
+        let changes = crate::missing::update_missing_tracks(db, directory, &listing).await?;
+        is_changed |= !changes.gone.is_empty() || !changes.back.is_empty();
+        issues.append(&mut listing.issues);
+        issues.extend(changes.left_out.iter().map(|path| {
+            ScanIssue::new(
+                path,
+                ScanIssueKind::Skipped,
+                "It's in the library, but scans leave out files with such a name",
+            )
+        }));
+        // A folder can be in another one that's scanned too
+        items.extend(
+            listing
+                .items
+                .into_iter()
+                .map(|item| (item.path().to_path_buf(), item)),
+        );
+        folders.push((directory, scan_root(&roots, directory), listing.unreadable));
+    }
 
-    let no_items = listing.items.is_empty();
-    let (output, mut issues) = read_items(listing.items, &scanner).await;
-    issues.extend(listing.issues);
-    issues.extend(changes.left_out.iter().map(|path| {
-        ScanIssue::new(
-            path,
-            ScanIssueKind::Skipped,
-            "It's in the library, but scans leave out files with such a name",
-        )
-    }));
+    let items = if scanner.full {
+        items.into_values().collect()
+    } else {
+        let all = items.len();
+        let changed = changed_items(db, &roots, items).await?;
+        scanner.on_unchanged_tracks(all - changed.len()).await;
+        changed
+    };
+    let mut read = read_items(items, scanner).await;
+    issues.append(&mut read.issues);
     scanner.add_issues(&issues);
+
+    if is_changed || !read.files.is_empty() {
+        save(&read, db, started).await?;
+    }
+    crate::missing::purge_missing_tracks(db).await?;
+
     // What's in a place that's out of reach wasn't scanned again
     let rescanned = |path: &str| {
         let path = Path::new(path);
-        (path.starts_with(directory) || path == root)
-            && !listing
-                .unreadable
-                .iter()
-                .any(|x| path.starts_with(x) && path != x)
+        folders.iter().any(|(directory, root, unreadable)| {
+            (path.starts_with(directory) || path == *root)
+                && !unreadable.iter().any(|x| path.starts_with(x) && path != x)
+        })
     };
-
-    // A folder that's gone, like a removed file the watcher took for one,
-    // has nothing to add; unless it took tracks with it, there's nothing to
-    // write or search again
-    if no_items
-        && changes == crate::missing::MissingTracks::default()
-        && purged == moosicbox_library::db::RemovedItems::default()
-        && !fs::try_exists(directory).await.unwrap_or(true)
-    {
-        keep_issues(db, rescanned, &issues).await;
-        return Ok(());
-    }
-
-    save(&output, db).await?;
     keep_issues(db, rescanned, &issues).await;
 
     Ok(())
+}
+
+/// The `items` whose files changed since they were last read, or have other
+/// pictures next to them than the library does.
+async fn changed_items(
+    db: &LibraryDatabase,
+    roots: &[PathBuf],
+    items: BTreeMap<PathBuf, ScanItem>,
+) -> Result<Vec<ScanItem>, ScanError> {
+    let known = get_local_track_files(db)
+        .await?
+        .into_iter()
+        .map(|track| (PathBuf::from(&track.file), track))
+        .collect::<BTreeMap<_, _>>();
+    let unchanged = |item: &ScanItem| {
+        known
+            .get(item.path())
+            .filter(|track| item.is_as_last_read(track))
+    };
+
+    let mut folders = BTreeMap::<u64, BTreeSet<&Path>>::new();
+    for item in items.values() {
+        if let (Some(track), Some(folder)) = (unchanged(item), item.path().parent()) {
+            folders.entry(track.album_id).or_default().insert(folder);
+        }
+    }
+    let covers = get_album_covers(db).await?;
+    let mut other_covers = BTreeSet::new();
+    for (album, folders) in folders {
+        let Some(covers) = covers.get(&album) else {
+            continue;
+        };
+        other_covers.extend(
+            folders_with_other_covers(roots, covers, folders)
+                .await
+                .into_iter()
+                .map(Path::to_path_buf),
+        );
+    }
+
+    Ok(items
+        .into_values()
+        .filter(|item| {
+            unchanged(item).is_none()
+                || item
+                    .path()
+                    .parent()
+                    .is_some_and(|folder| other_covers.contains(folder))
+        })
+        .collect())
+}
+
+/// Those of an album's `folders` that a scan has to read again for their
+/// pictures, as `covers` are gone or older than the ones in there.
+async fn folders_with_other_covers<'a>(
+    roots: &[PathBuf],
+    covers: &AlbumCovers,
+    folders: BTreeSet<&'a Path>,
+) -> BTreeSet<&'a Path> {
+    let mut others = BTreeSet::new();
+    for (name, cover) in [("cover", &covers.album), ("artist", &covers.artist)] {
+        let cover = cover.as_deref().map(Path::new);
+        if let Some(cover) = cover
+            && is_cover_gone(roots, cover).await
+        {
+            return folders;
+        }
+        for folder in &folders {
+            let found = search_for_cover(folder.to_path_buf(), name, None, None).await;
+            // One from another folder of the album or artist is as good
+            if let Some(found) = found_cover(found, folder)
+                && cover.is_none_or(|cover| {
+                    cover.starts_with(&*CACHE_DIR)
+                        || (cover.parent() == Some(folder) && cover != Path::new(&found))
+                })
+            {
+                others.insert(*folder);
+            }
+        }
+    }
+    others
 }
 
 /// Replaces the issues whose paths `rescanned` accepts with `issues`. When
@@ -196,32 +329,103 @@ pub async fn scan_items(
     _token: CancellationToken,
     scanner: Scanner,
 ) -> Result<(), ScanError> {
+    let started = switchy_time::now();
+    let _scanning = crate::one_scan_at_a_time(db).await;
     let paths = items
         .iter()
         .map(|item| display_path(item.path()))
         .collect::<BTreeSet<_>>();
-    let (output, issues) = read_items(items, &scanner).await;
-    scanner.add_issues(&issues);
-    save(&output, db).await?;
-    keep_issues(db, |path| paths.contains(path), &issues).await;
+    let read = read_items(items, &scanner).await;
+    scanner.add_issues(&read.issues);
+    save(&read, db, started).await?;
+    keep_issues(db, |path| paths.contains(path), &read.issues).await;
 
     Ok(())
 }
 
 /// Writes what was read to the library, and brings its caches and search
-/// index up to date.
-async fn save(output: &ScanOutput, db: &LibraryDatabase) -> Result<(), ScanError> {
-    output.update_database(db).await?;
+/// index up to date. The files were looked at when the scan `started` or later.
+async fn save(
+    read: &ReadItems,
+    db: &LibraryDatabase,
+    started: SystemTime,
+) -> Result<(), ScanError> {
+    crate::missing::follow_moved_files(db, &read.files).await?;
+    read.output.update_database(db).await?;
     moosicbox_library::cache::clear_cache();
-    output.reindex_global_search_index(db).await?;
+    read.output.reindex_global_search_index(db).await?;
+
+    // Last, so that a scan that's stopped on the way there is done again. A file
+    // that was just changed is read again next time, as another change could have
+    // left it with the same time. One from the future says nothing about that
+    let recent =
+        nanos(started.checked_sub(COARSEST_TIME).unwrap_or(started))..=nanos(switchy_time::now());
+    let stamps = read
+        .files
+        .iter()
+        .map(|(path, file)| FileStamp {
+            file: path.clone(),
+            size: file.size,
+            modified: file.modified.filter(|x| !recent.contains(&Some(*x))),
+        })
+        .collect::<Vec<_>>();
+    set_file_stamps(db, &stamps)
+        .await
+        .map_err(DatabaseFetchError::from)?;
 
     log::info!("Finished total scan");
 
     Ok(())
 }
 
-/// Reads `items`, returning what was read and which ones couldn't be.
-async fn read_items(items: Vec<ScanItem>, scanner: &Scanner) -> (ScanOutput, Vec<ScanIssue>) {
+/// What a music file is by itself, apart from where it is.
+#[derive(Debug, Clone)]
+pub(crate) struct ReadFile {
+    /// Its size in bytes.
+    pub size: u64,
+    /// When it was last changed, in nanoseconds since the Unix epoch.
+    pub modified: Option<i64>,
+    /// Its length in seconds.
+    pub duration: f64,
+    /// The title it's tagged with.
+    pub title: Option<String>,
+    /// The track number it's tagged with.
+    pub number: Option<u32>,
+    /// The album it's tagged with.
+    pub album: Option<String>,
+    /// The album artist, or else the artist, it's tagged with.
+    pub artist: Option<String>,
+}
+
+/// A music file's path, and the file.
+type ReadTrack = (String, ReadFile);
+
+/// What came of reading items.
+struct ReadItems {
+    /// What was read, for the library.
+    output: ScanOutput,
+    /// The music files read, by path.
+    files: BTreeMap<String, ReadFile>,
+    /// Which items couldn't be read, and why.
+    issues: Vec<ScanIssue>,
+}
+
+/// When what `metadata` is of was last changed, in nanoseconds since the Unix
+/// epoch, or `None` when the file system doesn't say.
+fn modified(metadata: &Metadata) -> Option<i64> {
+    metadata.modified().ok().and_then(nanos)
+}
+
+/// `time` in nanoseconds since the Unix epoch, unless it's out of range.
+fn nanos(time: SystemTime) -> Option<i64> {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_nanos()).ok(),
+        Err(before) => i64::try_from(before.duration().as_nanos()).ok().map(|x| -x),
+    }
+}
+
+/// Reads `items`, a few at a time.
+async fn read_items(items: Vec<ScanItem>, scanner: &Scanner) -> ReadItems {
     {
         let track_count = items
             .iter()
@@ -235,49 +439,60 @@ async fn read_items(items: Vec<ScanItem>, scanner: &Scanner) -> (ScanOutput, Vec
 
     let output = Arc::new(RwLock::new(ScanOutput::new()));
 
-    let mut paths = vec![];
-    let handles = items
-        .into_iter()
+    let mut results = futures::stream::iter(items)
         .map(|item| {
-            paths.push(item.path().to_path_buf());
+            let path = item.path().to_path_buf();
             let output = output.clone();
             let scanner = scanner.clone();
-            switchy_async::runtime::Handle::current().spawn_with_name(
+            let handle = switchy_async::runtime::Handle::current().spawn_with_name(
                 "scan: scan item",
                 async move {
                     match item {
                         ScanItem::Track { path, metadata, .. } => {
-                            scan_track(path, output, metadata, scanner).await
+                            scan_track(path, output, metadata, scanner).await.map(Some)
                         }
                         ScanItem::AlbumCover {
                             path,
                             metadata,
                             album,
-                        } => scan_album_cover(album, path, output, metadata, scanner).await,
+                        } => scan_album_cover(album, path, output, metadata, scanner)
+                            .await
+                            .map(|()| None),
                         ScanItem::ArtistCover {
                             path,
                             metadata,
                             artist,
-                        } => scan_artist_cover(artist, path, output, metadata, scanner).await,
+                        } => scan_artist_cover(artist, path, output, metadata, scanner)
+                            .await
+                            .map(|()| None),
                     }
                 },
-            )
+            );
+            async move { (path, handle.await) }
         })
-        .collect::<Vec<_>>();
+        .buffered(READS_AT_ONCE);
 
-    let mut issues = vec![];
-    for (path, result) in paths.iter().zip(futures::future::join_all(handles).await) {
+    let (mut files, mut issues) = (BTreeMap::new(), vec![]);
+    while let Some((path, result)) = results.next().await {
         // A parser that panics on a broken file ends up here too
-        if let Err(e) = result.map_err(ScanError::from).and_then(|x| x) {
-            log::warn!("Couldn't scan {}: {e:?}", path.display());
-            issues.push(ScanIssue::new(path, e.kind(), &e.to_string()));
+        match result.map_err(ScanError::from).and_then(|x| x) {
+            Ok(file) => files.extend(file),
+            Err(e) => {
+                log::warn!("Couldn't scan {}: {e:?}", path.display());
+                issues.push(ScanIssue::new(&path, e.kind(), &e.to_string()));
+            }
         }
     }
+    drop(results);
 
     log::info!("Finished initial scan");
 
     let output = output.read().await.clone();
-    (output, issues)
+    ReadItems {
+        output,
+        files,
+        issues,
+    }
 }
 
 /// Where the cover a search found is, or `None` when it found none or
@@ -332,7 +547,7 @@ fn scan_track(
     output: Arc<RwLock<ScanOutput>>,
     metadata: Metadata,
     scanner: Scanner,
-) -> Pin<Box<dyn Future<Output = Result<(), ScanError>> + Send>> {
+) -> Pin<Box<dyn Future<Output = Result<ReadTrack, ScanError>> + Send>> {
     Box::pin(async move {
         let file = path.to_str().ok_or(ScanError::NotUtf8)?.to_string();
 
@@ -353,6 +568,7 @@ fn scan_track(
             bit_depth,
             channels,
             explicit,
+            read,
         ) = switchy_async::runtime::Handle::current()
             .spawn_blocking_with_name("scan: scan_track", move || {
                 log::debug!("scan_track: path={}", path.display());
@@ -461,6 +677,18 @@ fn scan_track(
                 );
 
                 let album_artist = primary_album_artist(&album_artist).to_string();
+                let read = ReadFile {
+                    size: bytes,
+                    modified: modified(&metadata),
+                    duration,
+                    title: tag.as_ref().and_then(|x| x.title().map(Into::into)),
+                    number: tag.as_ref().and_then(|x| x.track_number()).map(Into::into),
+                    album: tag.as_ref().and_then(|x| x.album_title().map(Into::into)),
+                    artist: tag
+                        .as_ref()
+                        .is_some_and(|x| x.album_artist().or_else(|| x.artist()).is_some())
+                        .then(|| album_artist.clone()),
+                };
 
                 Ok::<_, ScanError>((
                     tag,
@@ -479,6 +707,7 @@ fn scan_track(
                     bit_depth,
                     channels,
                     explicit,
+                    read,
                 ))
             })
             .await??;
@@ -572,7 +801,7 @@ fn scan_track(
         drop(album);
         drop(output);
 
-        Ok(())
+        Ok((file, read))
     })
 }
 
@@ -892,6 +1121,16 @@ impl ScanItem {
             | Self::AlbumCover { path, .. }
             | Self::ArtistCover { path, .. } => path,
         }
+    }
+
+    /// Whether the item is `track`'s file as it was when it was last read.
+    fn is_as_last_read(&self, track: &LocalTrackFile) -> bool {
+        let Self::Track { metadata, .. } = self else {
+            return false;
+        };
+        track.size == Some(metadata.len())
+            && track.modified.is_some()
+            && track.modified == modified(metadata)
     }
 }
 

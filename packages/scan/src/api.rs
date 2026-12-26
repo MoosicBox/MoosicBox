@@ -183,6 +183,9 @@ pub struct Api;
 pub struct ScanQuery {
     /// Comma-separated list of scan origins to scan.
     origins: Option<String>,
+    /// Whether to read local files that haven't changed too.
+    #[serde(default)]
+    full: bool,
 }
 
 #[cfg_attr(
@@ -194,6 +197,7 @@ pub struct ScanQuery {
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("origins" = Option<String>, Query, description = "Comma-separated list of ScanOrigins"),
+            ("full" = Option<bool>, Query, description = "Whether to read local files that haven't changed too"),
         ),
         responses(
             (
@@ -241,10 +245,12 @@ pub async fn run_scan_endpoint(
         })
         .transpose()?;
 
-    let report = run_scan(origins, &db, music_apis).await.map_err(|e| {
-        log::error!("Failed to scan: {e:?}");
-        ErrorInternalServerError("Failed to scan")
-    })?;
+    let report = run_scan(origins, &db, music_apis, query.full)
+        .await
+        .map_err(|e| {
+            log::error!("Failed to scan: {e:?}");
+            ErrorInternalServerError("Failed to scan")
+        })?;
     let report = ApiScanReport::from(report);
 
     Ok(if report.success {
@@ -263,6 +269,7 @@ pub async fn run_scan_endpoint(
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("origins" = Option<String>, Query, description = "Comma-separated list of ScanOrigins"),
+            ("full" = Option<bool>, Query, description = "Whether to read local files that haven't changed too"),
         ),
         responses(
             (
@@ -303,7 +310,7 @@ pub async fn start_scan_endpoint(
 
     switchy_async::runtime::Handle::current().spawn_with_name("scan", async move {
         // An origin that can't be scanned is logged as it fails
-        if let Err(e) = run_scan(origins, &db, music_apis).await {
+        if let Err(e) = run_scan(origins, &db, music_apis, query.full).await {
             moosicbox_assert::die_or_error!("Scan error: {e:?}");
         }
     });
@@ -318,6 +325,9 @@ pub async fn start_scan_endpoint(
 pub struct ScanPathQuery {
     /// Filesystem path to scan.
     path: String,
+    /// Whether to read files that haven't changed too.
+    #[serde(default)]
+    full: bool,
 }
 
 #[cfg(feature = "local")]
@@ -330,6 +340,7 @@ pub struct ScanPathQuery {
         params(
             ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
             ("path" = String, Query, description = "Local file path to scan"),
+            ("full" = Option<bool>, Query, description = "Whether to read local files that haven't changed too"),
         ),
         responses(
             (
@@ -359,7 +370,8 @@ pub async fn run_scan_path_endpoint(
 
     let scanner = crate::Scanner::new(crate::event::ScanTask::Local {
         paths: vec![validated_path],
-    });
+    })
+    .with_full_rescan(query.full);
 
     let report = scanner.scan(music_apis, &db).await.map_err(|e| {
         log::error!("Failed to scan: {e:?}");

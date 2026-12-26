@@ -34,7 +34,8 @@ pub enum ScanError {
     UpdateDatabase(#[from] UpdateDatabaseError),
 }
 
-/// Scans a music API origin for all albums and tracks.
+/// Scans a music API origin for all albums and tracks. It waits for a running
+/// scan of the library to finish before it saves them.
 ///
 /// # Panics
 ///
@@ -103,6 +104,7 @@ pub async fn scan(
         end.duration_since(start).unwrap().as_millis()
     );
 
+    let _scanning = crate::one_scan_at_a_time(db).await;
     let output = output.read().await;
     output.update_database(db).await?;
     output.reindex_global_search_index(db).await?;

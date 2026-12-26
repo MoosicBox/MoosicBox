@@ -6,7 +6,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, atomic::AtomicU32},
 };
@@ -19,7 +19,8 @@ use moosicbox_library::{
     db::{
         self, InsertApiSource, InsertTrack, SetTrackSize, UpdateApiSource,
         add_album_maps_and_get_albums, add_api_sources, add_artist_maps_and_get_artists,
-        add_tracks, set_track_sizes, update_api_sources,
+        scanned::{self, KnownTrack},
+        set_track_sizes, update_api_sources,
     },
     models::{LibraryAlbum, LibraryArtist, LibraryTrack},
 };
@@ -598,14 +599,7 @@ async fn remove_gone_covers(
         let Some(path) = cover.as_deref().map(Path::new) else {
             continue;
         };
-        // Embedded and downloaded covers are in the cache, which is always
-        // within reach
-        let gone = if path.starts_with(&*CACHE_DIR) {
-            crate::missing::is_deleted(path).await
-        } else {
-            crate::missing::is_gone(&roots, path).await
-        };
-        if gone {
+        if crate::missing::is_cover_gone(&roots, path).await {
             log::debug!("The cover {} of {table} {id} is gone", path.display());
             db.update(table)
                 .value(column, DatabaseValue::Null)
@@ -617,6 +611,16 @@ async fn remove_gone_covers(
     }
 
     Ok(())
+}
+
+/// The tracks of `album` among those that are `known` by their file.
+async fn known_tracks(album: &ScanAlbum, known: &BTreeMap<String, KnownTrack>) -> Vec<KnownTrack> {
+    let mut tracks = vec![];
+    for track in album.tracks.read().await.iter() {
+        let track = track.read().await;
+        tracks.extend(track.path.as_ref().and_then(|path| known.get(path)));
+    }
+    tracks
 }
 
 /// Accumulates scanned items before writing to the database.
@@ -669,6 +673,13 @@ impl ScanOutput {
         }
     }
 
+    /// Writes the output to the library.
+    ///
+    /// A track whose file the library has already gets its new details, and an
+    /// album or artist all of whose tracks have another name for it gets that
+    /// name. Albums and artists that lose their last track go. Playlists, likes
+    /// and history are brought up to date with the tracks in them.
+    ///
     /// # Panics
     ///
     /// * If the ID failed to be retrieved from the row
@@ -726,6 +737,19 @@ impl ScanOutput {
             .map(|id| id.id().unwrap().try_into())
             .collect::<Result<BTreeSet<u64>, _>>()?;
 
+        let files = tracks
+            .iter()
+            .filter_map(|track| track.path.clone())
+            .collect::<Vec<_>>();
+        let known = scanned::get_tracks_of_files(db, &files).await?;
+        for artist in &artists {
+            let mut tracks = vec![];
+            for album in artist.albums.read().await.iter() {
+                tracks.extend(known_tracks(&*album.read().await, &known).await);
+            }
+            scanned::rename_artist_of(db, &artist.name, &tracks).await?;
+        }
+
         let mut db_artists = add_artist_maps_and_get_artists(
             db,
             artists
@@ -776,6 +800,16 @@ impl ScanOutput {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+
+        for (artist, db_artist) in artists.iter().zip(&db_artists) {
+            for album in artist.albums.read().await.iter() {
+                let (title, tracks) = {
+                    let album = album.read().await;
+                    (album.name.clone(), known_tracks(&album, &known).await)
+                };
+                scanned::rename_album_of(db, db_artist.id, &title, &tracks).await?;
+            }
+        }
 
         let mut db_albums = add_album_maps_and_get_albums(db, album_maps).await?;
         #[cfg(feature = "local")]
@@ -835,7 +869,15 @@ impl ScanOutput {
         .flatten()
         .collect::<Result<Vec<_>, _>>()?;
 
-        let db_tracks = add_tracks(db, insert_tracks).await?;
+        let left_albums = known.values().map(|x| x.album_id).collect::<BTreeSet<_>>();
+        let left_artists = known.values().map(|x| x.artist_id).collect::<BTreeSet<_>>();
+        let db_tracks = scanned::save_tracks(
+            db,
+            insert_tracks,
+            &left_albums.iter().copied().collect::<Vec<_>>(),
+            &left_artists.into_iter().collect::<Vec<_>>(),
+        )
+        .await?;
 
         let db_tracks_end = switchy_time::now();
         log::info!(
@@ -954,6 +996,19 @@ impl ScanOutput {
             .collect::<Vec<_>>();
 
         set_track_sizes(db, &track_sizes).await?;
+        let mut formats = BTreeMap::<&str, (AudioFormat, Vec<u64>)>::new();
+        for (track, db_track) in tracks.iter().zip(&db_tracks) {
+            if track.path.is_some() {
+                formats
+                    .entry(track.format.as_ref())
+                    .or_insert_with(|| (track.format, vec![]))
+                    .1
+                    .push(db_track.id);
+            }
+        }
+        for (format, tracks) in formats.into_values() {
+            scanned::delete_converted_sizes(db, format, &tracks).await?;
+        }
 
         let db_track_sizes_end = switchy_time::now();
         log::info!(
@@ -964,8 +1019,17 @@ impl ScanOutput {
                 .as_millis()
         );
 
+        let changed_albums = left_albums
+            .into_iter()
+            .chain(db_albums.iter().map(|x| x.id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        scanned::update_explicit_albums(db, &changed_albums).await?;
+
         // An album that was missing is back once it has a track that's there
         db::update_missing_albums_and_artists(db).await?;
+        crate::items::update_stored_tracks(db, &changed_albums).await?;
 
         let end = switchy_time::now();
         log::info!(

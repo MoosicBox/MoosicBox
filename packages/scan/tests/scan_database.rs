@@ -10,11 +10,11 @@
     allow(dead_code, unused_imports)
 )]
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+mod common;
 
+use std::path::{Path, PathBuf};
+
+use common::{add_scan_path, postgres, scan, sqlite};
 use moosicbox_date_utils::chrono::{TimeDelta, Utc};
 use moosicbox_library::{
     db::{self, Hidden},
@@ -59,16 +59,6 @@ fn music_folder() -> tempfile::TempDir {
         std::fs::copy(fixtures.join(fixture), path).unwrap();
     }
     dir
-}
-
-async fn scan(db: &LibraryDatabase, folder: &Path) {
-    let path = folder.to_str().unwrap().to_string();
-    let scanner = Scanner::new(ScanTask::Local {
-        paths: vec![path.clone()],
-    });
-    local::scan(&path, db, CancellationToken::new(), scanner)
-        .await
-        .unwrap();
 }
 
 async fn listings(db: &LibraryDatabase) -> (Vec<String>, Vec<String>, Vec<String>) {
@@ -158,15 +148,6 @@ async fn missing(db: &LibraryDatabase) -> Vec<u64> {
 
 async fn track_count(db: &LibraryDatabase) -> usize {
     db::get_local_track_files(db).await.unwrap().len()
-}
-
-async fn add_scan_path(db: &LibraryDatabase, path: &Path) {
-    db.insert("scan_locations")
-        .value("origin", "LOCAL")
-        .value("path", path.to_str().unwrap())
-        .execute(&**db)
-        .await
-        .unwrap();
 }
 
 /// Moves `file` in `folder` aside into `aside`, or back when `back`.
@@ -527,6 +508,7 @@ async fn bad_files_dont_stop_a_scan(db: &LibraryDatabase) {
         Some(vec![expired.clone(), ScanOrigin::Local]),
         db,
         MusicApis::default(),
+        false,
     )
     .await
     .unwrap();
@@ -660,10 +642,14 @@ async fn an_unmounted_scan_path_is_reported(db: &LibraryDatabase) {
         if empty {
             std::fs::create_dir(&folder).unwrap();
         }
-        let report =
-            moosicbox_scan::run_scan(Some(vec![ScanOrigin::Local]), db, MusicApis::default())
-                .await
-                .unwrap();
+        let report = moosicbox_scan::run_scan(
+            Some(vec![ScanOrigin::Local]),
+            db,
+            MusicApis::default(),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!((report.scanned, report.failed()), (0, 1));
         assert!(report.issues.contains_key(&root));
         assert_eq!(issues(db, &folder).await, known);
@@ -1279,14 +1265,6 @@ async fn a_removed_folder_takes_its_tracks(db: &LibraryDatabase) {
     assert_ne!(found("Second"), 0);
 }
 
-async fn sqlite() -> LibraryDatabase {
-    let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
-    moosicbox_schema::migrate_library_sqlite(&*db)
-        .await
-        .unwrap();
-    LibraryDatabase::from(Arc::new(db))
-}
-
 #[cfg(all(feature = "flac", feature = "mp3"))]
 #[test_log::test(switchy_async::test)]
 #[serial_test::serial]
@@ -1498,36 +1476,4 @@ async fn missing_files_on_postgres() {
         let month_ago = Utc::now() - TimeDelta::days(31);
         missing_files_come_and_go(&db, DatabaseValue::DateTime(month_ago.naive_utc())).await;
     }
-}
-
-/// A new, migrated `PostgreSQL` library database called `name`, or `None`
-/// when `POSTGRES_TEST_URL` is unset.
-async fn postgres(name: &str) -> Option<LibraryDatabase> {
-    use switchy_database::Database;
-    use switchy_database_connection::{Credentials, init_postgres_sqlx};
-
-    let url = std::env::var("POSTGRES_TEST_URL").ok()?;
-    let admin = Credentials::from_url(&url).unwrap();
-    let creds = Credentials::new(
-        admin.host().to_string(),
-        admin.port(),
-        name.to_string(),
-        admin.user().to_string(),
-        admin.password().map(ToString::to_string),
-    );
-    let admin = init_postgres_sqlx(admin).await.unwrap();
-    admin
-        .exec_raw(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
-        .await
-        .unwrap();
-    admin
-        .exec_raw(&format!("CREATE DATABASE {name}"))
-        .await
-        .unwrap();
-
-    let db: Box<dyn Database> = init_postgres_sqlx(creds).await.unwrap();
-    moosicbox_schema::migrate_library_postgres(&*db)
-        .await
-        .unwrap();
-    Some(LibraryDatabase::from(Arc::new(db)))
 }

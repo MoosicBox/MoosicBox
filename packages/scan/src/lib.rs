@@ -35,7 +35,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::{path::PathBuf, sync::atomic::AtomicUsize};
 
 use db::get_enabled_scan_origins;
@@ -45,8 +45,9 @@ use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_music_api::{MusicApi, MusicApis, SourceToMusicApi as _};
 use moosicbox_music_models::TrackApiSource;
 use report::{FailedOrigin, ScanIssue, ScanReport};
+use switchy_async::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use switchy_async::util::CancellationToken;
-use switchy_database::profiles::LibraryDatabase;
+use switchy_database::{Database, profiles::LibraryDatabase};
 use thiserror::Error;
 
 #[cfg(feature = "api")]
@@ -65,6 +66,7 @@ pub mod watch;
 pub mod db;
 /// Progress event types and listener registration for scan operations.
 pub mod event;
+mod items;
 /// Music API scanning functionality for remote streaming services.
 pub mod music_api;
 /// Data structures and database update operations for scan results.
@@ -83,6 +85,30 @@ static CANCELLATION_TOKEN: LazyLock<CancellationToken> = LazyLock::new(Cancellat
 /// Cancels any ongoing scan operations.
 pub fn cancel() {
     CANCELLATION_TOKEN.cancel();
+}
+
+/// The lock of each library being scanned, which goes by its connection as that's
+/// the same one wherever its profile is used.
+type ScanLocks = Vec<(Weak<Box<dyn Database>>, Arc<AsyncMutex<()>>)>;
+
+static SCAN_LOCKS: Mutex<ScanLocks> = Mutex::new(vec![]);
+
+/// Waits until no other scan of the library `db` runs, and keeps others waiting
+/// until the guard it returns is dropped.
+async fn one_scan_at_a_time(db: &LibraryDatabase) -> OwnedMutexGuard<()> {
+    let lock = {
+        let mut locks = SCAN_LOCKS.lock().unwrap();
+        locks.retain(|(library, _)| library.strong_count() > 0);
+        let library = Arc::downgrade(&db.database);
+        if let Some((_, lock)) = locks.iter().find(|(x, _)| x.ptr_eq(&library)) {
+            lock.clone()
+        } else {
+            let lock = Arc::new(AsyncMutex::new(()));
+            locks.push((library, lock.clone()));
+            lock
+        }
+    };
+    lock.lock_owned().await
 }
 
 /// Type alias for track API sources used as scan origins.
@@ -134,6 +160,7 @@ pub struct Scanner {
     total: Arc<AtomicUsize>,
     issues: Arc<Mutex<BTreeMap<String, ScanIssue>>>,
     task: Arc<ScanTask>,
+    full: bool,
 }
 
 impl Scanner {
@@ -168,7 +195,17 @@ impl Scanner {
             total: Arc::new(AtomicUsize::new(0)),
             issues: Arc::new(Mutex::new(BTreeMap::new())),
             task: Arc::new(task),
+            full: false,
         }
+    }
+
+    /// Sets whether local files are read even when they haven't changed since
+    /// they were last. It finds changes that left a file's size and modification
+    /// time as they were.
+    #[must_use]
+    pub const fn with_full_rescan(mut self, full: bool) -> Self {
+        self.full = full;
+        self
     }
 
     /// What has come of the scan so far.
@@ -223,6 +260,14 @@ impl Scanner {
         for listener in listeners.iter() {
             listener(&event).await;
         }
+    }
+
+    /// Counts `count` files that are as they were as scanned.
+    #[cfg(feature = "local")]
+    async fn on_unchanged_tracks(&self, count: usize) {
+        self.scanned
+            .fetch_add(count, std::sync::atomic::Ordering::SeqCst);
+        self.increase_total(0).await;
     }
 
     #[allow(unused)]
@@ -336,35 +381,19 @@ impl Scanner {
         Ok(())
     }
 
-    /// Scans the specified local filesystem paths for music files. Every path
-    /// is scanned, even when another fails.
+    /// Scans the specified local filesystem paths for music files, all together:
+    /// see [`local::scan_folders`].
     ///
     /// # Errors
     ///
-    /// * If the scan of a path fails, with the first one's error
-    /// * If a tokio task fails to join
+    /// * If the scan fails
     #[cfg(feature = "local")]
     pub async fn scan_local(
         &self,
         db: &LibraryDatabase,
         paths: &[String],
     ) -> Result<(), local::ScanError> {
-        let handles = paths.iter().map(|path| {
-            let db = db.clone();
-            let scanner = self.clone();
-            let path = path.to_owned();
-
-            switchy_async::runtime::Handle::current()
-                .spawn_with_name(&format!("scan_local: scan '{path}'"), async move {
-                    local::scan(&path, &db, CANCELLATION_TOKEN.clone(), scanner).await
-                })
-        });
-
-        for resp in futures::future::join_all(handles).await {
-            resp??;
-        }
-
-        Ok(())
+        local::scan_folders(paths, db, self).await
     }
 
     /// Checks if a scan origin is enabled in the database.
@@ -475,7 +504,8 @@ pub async fn disable_scan_origin(
 /// Runs a scan for the specified origins (or all enabled origins if none specified).
 ///
 /// Every origin is scanned, even when another fails. The report says which
-/// did, and which files were left out.
+/// did, and which files were left out. Unless it's a `full` rescan, local files
+/// that haven't changed aren't read.
 ///
 /// # Errors
 ///
@@ -484,15 +514,16 @@ pub async fn run_scan(
     origins: Option<Vec<ScanOrigin>>,
     db: &LibraryDatabase,
     music_apis: MusicApis,
+    full: bool,
 ) -> Result<ScanReport, ScanError> {
-    log::debug!("run_scan: origins={origins:?}");
+    log::debug!("run_scan: origins={origins:?} full={full}");
 
     let origins = get_origins_or_default(db, origins).await?;
     log::debug!("run_scan: get_origins_or_default={origins:?}");
 
     let mut report = ScanReport::default();
     for origin in origins {
-        match scan_origin(origin.clone(), db, music_apis.clone()).await {
+        match scan_origin(origin.clone(), db, music_apis.clone(), full).await {
             Ok(scanned) => report.merge(scanned),
             Err(e) => {
                 log::error!("Failed to scan {origin}: {e:?}");
@@ -511,9 +542,11 @@ async fn scan_origin(
     origin: ScanOrigin,
     db: &LibraryDatabase,
     music_apis: MusicApis,
+    full: bool,
 ) -> Result<ScanReport, ScanError> {
     Scanner::from_origin(db, origin)
         .await?
+        .with_full_rescan(full)
         .scan(music_apis, db)
         .await
 }
@@ -581,6 +614,8 @@ pub async fn remove_scan_path(db: &LibraryDatabase, path: &str) -> Result<(), Sc
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt as _;
+
     use super::*;
 
     #[cfg(feature = "local")]
@@ -589,6 +624,24 @@ mod tests {
     use std::sync::Arc;
     #[cfg(feature = "local")]
     use switchy_schema_test_utils::MigrationTestBuilder;
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_library_has_one_scan_at_a_time() {
+        let library = || async {
+            LibraryDatabase::from(Arc::new(
+                switchy::database_connection::init_sqlite_sqlx(None)
+                    .await
+                    .unwrap(),
+            ))
+        };
+        let (db, other) = (library().await, library().await);
+
+        let scanning = one_scan_at_a_time(&db).await;
+        assert!(one_scan_at_a_time(&db.clone()).now_or_never().is_none());
+        assert!(one_scan_at_a_time(&other).now_or_never().is_some());
+        drop(scanning);
+        assert!(one_scan_at_a_time(&db).now_or_never().is_some());
+    }
 
     #[test_log::test]
     fn test_scanner_new_initializes_with_zero_counters() {

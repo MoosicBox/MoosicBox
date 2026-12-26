@@ -12968,6 +12968,7 @@ dependencies = [
  "moosicbox_library",
  "moosicbox_lofty",
  "moosicbox_media_api",
+ "moosicbox_media_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
  "moosicbox_os_interop",

@@ -7,6 +7,10 @@
 //! tracks are missing drop out with them, as do artists all of whose albums
 //! are. If a later scan finds the file again, the track is back.
 //!
+//! A file that was moved or renamed is still the same track, also when it took the
+//! name of another. It's recognized when it has the same size, duration and tags, and
+//! no other file or track could be meant.
+//!
 //! A scan only marks tracks missing when it can tell their files are gone.
 //! When the scan path itself can't be reached, or is empty, as when the
 //! drive it's on is unplugged or a network share isn't mounted, its tracks
@@ -18,7 +22,9 @@
 //! * Whose files are there but that scans leave out for their names
 //!
 //! When a scan path is removed, its tracks that no other scan path has are
-//! marked missing at once, since no scan looks for them any more.
+//! marked missing at once, since no scan looks for them any more. One whose equal
+//! copy is in another scan path goes on there instead, as when the music was moved to
+//! another drive.
 //!
 //! Tracks missing for longer than [`purge_after_days`] are purged: deleted
 //! from the library, with the albums and artists they leave empty.
@@ -28,14 +34,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_library::db::{self as library_db, LocalTrackFile, RemovedItems};
-use switchy_database::profiles::LibraryDatabase;
+use moosicbox_json_utils::database::{DatabaseFetchError, ToValue as _};
+use moosicbox_library::{
+    db::{self as library_db, LocalTrackFile, RemovedItems, scanned::move_track_files},
+    models::LibraryTrack,
+};
+use moosicbox_music_models::id::Id;
+use switchy_database::{profiles::LibraryDatabase, query::FilterableQuery as _};
 use tokio::fs;
 
 use crate::{
     db::replace_scan_issues,
-    local::{Listing, ScanError, is_left_out_by_name},
+    local::{Listing, ReadFile, ScanError, is_left_out_by_name},
     output::ScanOutput,
 };
 
@@ -238,6 +248,246 @@ pub async fn follow_moved_links(db: &LibraryDatabase, listing: &Listing) -> Resu
     Ok(())
 }
 
+/// Gives the library's tracks the paths of the files `read` that they're in now.
+///
+/// A file is a track's when its size, duration and tags are, and the track isn't in
+/// the file it was: that's gone, or has another song in it, as when files swapped
+/// their names or were renumbered. It's only taken for a track's when it's the only
+/// one that could be, and the track is the only one it could be of: of equal copies,
+/// nothing tells which is which.
+///
+/// A track whose file has another song in it now, and that isn't in any other, is
+/// missing: what refers to it isn't about the new song.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub(crate) async fn follow_moved_files(
+    db: &LibraryDatabase,
+    read: &BTreeMap<String, ReadFile>,
+) -> Result<(), ScanError> {
+    let known = library_db::get_local_track_files(db).await?;
+    if known.is_empty() {
+        return Ok(());
+    }
+
+    // The files that aren't what the library has at their paths
+    let in_place = known
+        .iter()
+        .filter(|track| read.contains_key(&track.file))
+        .map(|track| (track.file.as_str(), track))
+        .collect::<BTreeMap<_, _>>();
+    let there = in_place.values().copied().collect::<Vec<_>>();
+    let mut tracks = tracks_by_id(db, &there).await?;
+    let unchanged = there
+        .into_iter()
+        .filter(|known| {
+            tracks
+                .get(&known.id)
+                .zip(read.get(&known.file))
+                .is_some_and(|(track, file)| is_same_file(track, known, file))
+        })
+        .map(|known| known.file.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut by_size = BTreeMap::<u64, Vec<(&str, &ReadFile)>>::new();
+    for (path, file) in read {
+        if !unchanged.contains(path.as_str()) {
+            by_size.entry(file.size).or_default().push((path, file));
+        }
+    }
+
+    // The tracks that could be in them. The folder a file was moved from may not
+    // have been scanned since
+    let roots = scan_roots(db).await?;
+    let mut elsewhere = vec![];
+    for track in &known {
+        if track.size.is_some_and(|size| by_size.contains_key(&size))
+            && !unchanged.contains(track.file.as_str())
+            && (track.missing
+                || read.contains_key(&track.file)
+                || is_gone(&roots, Path::new(&track.file)).await)
+        {
+            elsewhere.push(track);
+        }
+    }
+    let unread = elsewhere
+        .iter()
+        .copied()
+        .filter(|track| !tracks.contains_key(&track.id))
+        .collect::<Vec<_>>();
+    tracks.append(&mut tracks_by_id(db, &unread).await?);
+
+    let mut matches = vec![];
+    for known in elsewhere {
+        let files = known.size.and_then(|size| by_size.get(&size));
+        for (path, file) in files.into_iter().flatten() {
+            if *path != known.file && is_same_file(&tracks[&known.id], known, file) {
+                matches.push((*path, known));
+            }
+        }
+    }
+    // A track that got the tags of an equal copy that's gone stays where it is. Its file
+    // has another time than the copy then, while moving the copy there keeps it
+    let could_move = matches
+        .iter()
+        .map(|(_, known)| known.id)
+        .collect::<BTreeSet<_>>();
+    matches.retain(|(path, known)| {
+        let file = &read[*path];
+        in_place.get(path).is_none_or(|current| {
+            could_move.contains(&current.id)
+                || is_other_song(&tracks[&current.id], file)
+                || known.modified.is_none()
+                || file.modified.is_none()
+                || known.modified == file.modified
+        })
+    });
+    // New tags change a track where it is, even if a copy still has the old ones
+    let taken = matches
+        .iter()
+        .map(|(path, _)| *path)
+        .collect::<BTreeSet<_>>();
+    matches.retain(|(_, known)| {
+        read.get(&known.file).is_none_or(|file| {
+            taken.contains(known.file.as_str()) || is_other_song(&tracks[&known.id], file)
+        })
+    });
+
+    let taken = matches
+        .iter()
+        .map(|(path, _)| *path)
+        .collect::<BTreeSet<_>>();
+    let moves = only_matches(&matches);
+    let followed = moves.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>();
+    let replaced = in_place
+        .iter()
+        .filter(|(path, track)| {
+            !followed.contains(&track.id)
+                && (taken.contains(*path) || is_other_song(&tracks[&track.id], &read[**path]))
+        })
+        .map(|(_, track)| track.id)
+        .collect::<Vec<_>>();
+    move_track_files(db, &moves, &replaced).await?;
+
+    Ok(())
+}
+
+/// The tracks and files in `matches` that go only with each other, as IDs and paths.
+fn only_matches(matches: &[(&str, &LocalTrackFile)]) -> Vec<(u64, String)> {
+    let mut tracks_of = BTreeMap::<&str, usize>::new();
+    let mut files_of = BTreeMap::<u64, usize>::new();
+    for (path, known) in matches {
+        *tracks_of.entry(path).or_default() += 1;
+        *files_of.entry(known.id).or_default() += 1;
+    }
+    matches
+        .iter()
+        .filter(|(path, known)| tracks_of[path] == 1 && files_of[&known.id] == 1)
+        .map(|(path, known)| {
+            log::info!("The file of track {} was moved to {path}", known.id);
+            (known.id, (*path).to_string())
+        })
+        .collect()
+}
+
+/// The library's tracks among `files`, by ID.
+async fn tracks_by_id(
+    db: &LibraryDatabase,
+    files: &[&LocalTrackFile],
+) -> Result<BTreeMap<u64, LibraryTrack>, DatabaseFetchError> {
+    let ids = files.iter().map(|x| Id::from(x.id)).collect::<Vec<_>>();
+    let mut tracks = BTreeMap::new();
+    for ids in ids.chunks(500) {
+        for track in library_db::get_tracks(db, Some(ids)).await? {
+            tracks.insert(track.id, track);
+        }
+    }
+    Ok(tracks)
+}
+
+/// Whether two durations in seconds are those of the same recording.
+fn is_as_long(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.01
+}
+
+/// Whether `file` has the size, duration and tags of `track`, whose file is `known`.
+/// What the file has no tag for doesn't count, as the track has it from where the
+/// file was.
+fn is_same_file(track: &LibraryTrack, known: &LocalTrackFile, file: &ReadFile) -> bool {
+    let is_title = file.title.as_ref().map_or_else(
+        || {
+            // Many MP3 files of the same duration are equally big, whatever is in
+            // them, but moving one doesn't change its time
+            file.modified.is_some() && file.modified == known.modified
+                || !Path::new(&known.file)
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("mp3"))
+        },
+        |title| *title == track.title,
+    );
+    is_title
+        && Some(file.size) == known.size
+        && is_as_long(track.duration, file.duration)
+        && file.number.is_none_or(|x| x == track.number)
+        && file.album.as_ref().is_none_or(|x| *x == track.album)
+        && file.artist.as_ref().is_none_or(|x| *x == track.artist)
+}
+
+/// Whether `file` can't be `track` with new tags or in another recording.
+fn is_other_song(track: &LibraryTrack, file: &ReadFile) -> bool {
+    !is_as_long(track.duration, file.duration)
+        && file.title.as_ref().is_some_and(|x| *x != track.title)
+}
+
+/// The tracks only in `folder` that the library has the same of in another scan
+/// path, with that one's ID and path. There's only one of each.
+///
+/// They're there when the music was scanned at its new place before the old one was
+/// removed.
+async fn tracks_also_elsewhere(
+    db: &LibraryDatabase,
+    folder: &Path,
+) -> Result<Vec<(u64, LocalTrackFile)>, DatabaseFetchError> {
+    let roots = other_scan_roots(db, folder).await?;
+    let known = library_db::get_local_track_files(db).await?;
+    let mut by_size = BTreeMap::<u64, (Vec<&LocalTrackFile>, Vec<&LocalTrackFile>)>::new();
+    for track in known.iter().filter(|track| !track.missing) {
+        if let Some(size) = track.size {
+            let (here, there) = by_size.entry(size).or_default();
+            if is_only_in(folder, &roots, Path::new(&track.file)) {
+                here.push(track);
+            } else {
+                there.push(track);
+            }
+        }
+    }
+    by_size.retain(|_, (here, there)| !here.is_empty() && !there.is_empty());
+
+    let files = by_size
+        .values()
+        .flat_map(|(here, there)| here.iter().chain(there).copied())
+        .collect::<Vec<_>>();
+    let tracks = tracks_by_id(db, &files).await?;
+    let is_same = |a: &LocalTrackFile, b: &LocalTrackFile| {
+        let (a, b) = (&tracks[&a.id], &tracks[&b.id]);
+        is_as_long(a.duration, b.duration)
+            && (a.number, &a.title, &a.album, &a.artist)
+                == (b.number, &b.title, &b.album, &b.artist)
+    };
+    let mut pairs = vec![];
+    for (here, there) in by_size.values() {
+        for track in here {
+            let mut same = there.iter().filter(|x| is_same(track, x));
+            if let (Some(other), None) = (same.next(), same.next())
+                && here.iter().filter(|x| is_same(x, other)).count() == 1
+            {
+                pairs.push((track.id, (*other).clone()));
+            }
+        }
+    }
+    Ok(pairs)
+}
+
 /// Where folders really are, each looked up once.
 #[derive(Default)]
 struct RealFolders(BTreeMap<PathBuf, Option<PathBuf>>);
@@ -292,6 +542,9 @@ fn is_only_in(folder: &Path, roots: &[PathBuf], path: &Path) -> bool {
 /// another scan path has too, as `folder` stops being one. What scans left
 /// out of it is forgotten.
 ///
+/// A track with an equal copy in another scan path takes the copy's place, and what
+/// refers to the copy refers to it. It's only hidden if both were.
+///
 /// Unlike [`update_missing_tracks`], it does so whether or not their files
 /// are there: no scan looks for them any more.
 ///
@@ -300,11 +553,35 @@ fn is_only_in(folder: &Path, roots: &[PathBuf], path: &Path) -> bool {
 /// * If there was a database error
 /// * If the search index can't be rebuilt
 pub async fn leave_folder(db: &LibraryDatabase, folder: &Path) -> Result<MissingTracks, ScanError> {
+    let mut copies = tracks_also_elsewhere(db, folder).await?;
+    if !copies.is_empty() {
+        let _scanning = crate::one_scan_at_a_time(db).await;
+        copies = tracks_also_elsewhere(db, folder).await?;
+        // First, so that removing the folder again finishes the work if this fails
+        let ids = copies.iter().map(|(id, copy)| (copy.id, *id)).collect();
+        crate::items::refer_to_others(db, &ids).await?;
+        show_as_others(db, &ids).await?;
+        let moves = copies
+            .iter()
+            .map(|(id, copy)| (*id, copy.file.clone()))
+            .collect::<Vec<_>>();
+        let replaced = copies.iter().map(|(_, copy)| copy.id).collect::<Vec<_>>();
+        move_track_files(db, &moves, &replaced).await?;
+        let ids = copies.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        crate::items::update_stored(db, &ids).await?;
+        log::info!(
+            "{} tracks of {} are in another scan path",
+            ids.len(),
+            folder.display()
+        );
+    }
+
     let roots = other_scan_roots(db, folder).await?;
     let gone = tracks_only_in(db, folder).await?;
     replace_scan_issues(db, |path| is_only_in(folder, &roots, Path::new(path)), &[]).await?;
 
-    if library_db::set_tracks_missing(db, &gone, true).await? > 0 {
+    let missing = library_db::set_tracks_missing(db, &gone, true).await?;
+    if missing > 0 || !copies.is_empty() {
         log::info!(
             "{} tracks went missing with the scan path {}",
             gone.len(),
@@ -318,6 +595,36 @@ pub async fn leave_folder(db: &LibraryDatabase, folder: &Path) -> Result<Missing
         gone: gone.iter().map(|track| track.id).collect(),
         ..MissingTracks::default()
     })
+}
+
+/// Shows the hidden tracks that are values of `ids` and whose keys aren't hidden.
+async fn show_as_others(
+    db: &LibraryDatabase,
+    ids: &BTreeMap<u64, u64>,
+) -> Result<(), DatabaseFetchError> {
+    for others in ids.keys().copied().collect::<Vec<_>>().chunks(500) {
+        let shown = db
+            .select("tracks")
+            .columns(&["id"])
+            .where_in("id", others.to_vec())
+            .where_eq("hidden", 0)
+            .execute(&**db)
+            .await?
+            .iter()
+            .map(|row| Ok(ids[&row.to_value::<u64>("id")?]))
+            .collect::<Result<Vec<_>, DatabaseFetchError>>()?;
+        // PostgreSQL has no empty lists
+        if shown.is_empty() {
+            continue;
+        }
+        db.update("tracks")
+            .value("hidden", 0)
+            .where_in("id", shown)
+            .where_not_eq("hidden", 0)
+            .execute(&**db)
+            .await?;
+    }
+    Ok(())
 }
 
 /// The local scan paths.
@@ -337,6 +644,17 @@ pub(crate) async fn is_gone(roots: &[PathBuf], path: &Path) -> bool {
     };
     let root = scan_root(roots, folder);
     is_deleted(path).await && is_reachable(root).await && !is_behind_a_link(path, root).await
+}
+
+/// Whether the cover at `path` was deleted, as [`is_gone`] has it.
+pub(crate) async fn is_cover_gone(roots: &[PathBuf], path: &Path) -> bool {
+    // Embedded and downloaded covers are in the cache, which is always within
+    // reach
+    if path.starts_with(&*crate::CACHE_DIR) {
+        is_deleted(path).await
+    } else {
+        is_gone(roots, path).await
+    }
 }
 
 /// Whether there's nothing at `path`. It's false for anything but a full

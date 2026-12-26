@@ -206,6 +206,8 @@ let scan_scope = bind_services(web::scope("/scan"));
 - `GET /settings` - Get how the library is scanned (requires `local` feature)
 - `POST /settings?autoScan=true` - Change how the library is scanned; settings left out are kept (requires `local` feature)
 
+`/run-scan`, `/start-scan` and `/run-scan-path` take `full=true` to read every local file again: otherwise the ones whose size and modification time are the same as when they were last read aren't opened. A library has one scan at a time, so a scan waits for the one that's running.
+
 ## Feature Flags
 
 - `default`: `["all-formats", "api", "local", "openapi", "watch"]`
@@ -294,6 +296,14 @@ A scan only marks tracks missing when it can tell their files are gone:
 - A folder deleted from a scan path that's there takes its tracks with it
 - Removing a scan path marks its tracks missing at once, but for those in
   another scan path
+
+A track stays the same one when its file is moved or renamed, also when files
+swap names or are renumbered: its size, duration and tags say which it is. When
+several files or tracks are equal, or a file gets new tags and another name
+between two scans, it's a new track, and the old one is missing. So it is when
+another song, with another title and length, takes a file's place. To move music
+to another drive, either remove the old scan path first, or add and scan the new
+one first: the tracks go on in the equal files at the new place.
 
 Music files removed from the library (see the library package's Removing
 section) are left out of scans until they're let back in, and don't count
