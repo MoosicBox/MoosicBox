@@ -12,7 +12,7 @@ use switchy_database::config::ConfigDatabase;
 use switchy_database::profiles::PROFILES;
 use thiserror::Error;
 
-use crate::WS_SERVER_HANDLE;
+use crate::{WS_SERVER_HANDLE, events::playback_event::report_error};
 
 /// Global registry of local players managed by the server.
 ///
@@ -109,6 +109,7 @@ fn handle_server_playback_update(
             .playlist
             .take()
             .map(|playlist| playlist.items.into_iter().map(Into::into).collect());
+        let profile = update.profile.clone();
 
         let updated = {
             {
@@ -241,6 +242,7 @@ fn handle_server_playback_update(
             }
             Err(err) => {
                 log::error!("Failed to update server player playback: {err:?}");
+                report_error(update.session_id, profile, &err);
             }
         }
     })

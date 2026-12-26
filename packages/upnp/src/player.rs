@@ -3,6 +3,13 @@
 //! This module provides a [`Player`] implementation that controls
 //! playback on UPnP/DLNA devices. Requires the `player` feature to be enabled.
 //!
+//! While a track plays, the player asks the renderer once a second what it does, and follows
+//! it: the queue goes on when a track played to its end, and ends when somebody stops the
+//! renderer or has it play something else.
+//!
+//! The renderer keeps its own volume: it's read when a track begins and while it plays, and is
+//! the volume of the playback. Only a volume that somebody asked for is sent to it.
+//!
 //! [`Player`]: moosicbox_player::Player
 
 #![allow(clippy::module_name_repetitions)]
@@ -10,34 +17,36 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, RwLock,
-        atomic::{AtomicBool, AtomicUsize},
+        Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use async_trait::async_trait;
-use flume::{Receiver, Sender, unbounded};
+use futures::future::BoxFuture;
 use moosicbox_async_service::CancellationToken;
 use moosicbox_audio_output::{AudioOutputInfo, ChannelLayout, SampleFormat, StreamSpec};
-use moosicbox_media_models::{ArtworkRef, MediaItem, Playable as _};
+use moosicbox_media_models::{ArtworkRef, MediaItem, MediaRef, Playable as _};
 use moosicbox_music_api::{SourceToMusicApi, models::StreamFormat};
 use moosicbox_music_models::{AudioFormat, PlaybackQuality};
+use moosicbox_player::{
+    ApiPlaybackStatus, DEFAULT_PLAYBACK_RETRY_OPTIONS, Playback, PlaybackHandler,
+    PlaybackRetryOptions, Player, PlayerError, PlayerSource, get_media_url, send_playback_error,
+    send_playback_event, trigger_playback_event,
+};
 use moosicbox_session::models::UpdateSession;
 use rupnp::{Device, Service};
-use switchy_async::sync::RwLock as AsyncRwLock;
-
-use moosicbox_player::{
-    ApiPlaybackStatus, Playback, PlaybackHandler, PlaybackRetryOptions, Player, PlayerError,
-    PlayerSource, get_media_url, send_playback_event, trigger_playback_event,
+use switchy_async::{
+    sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock},
+    time::{Instant, sleep, timeout},
 };
+use switchy_upnp::{DidlItem, TransportState};
 
-use switchy_upnp::{
-    DidlItem, get_current_uri, get_transport_info, pause, play, seek as upnp_seek,
-    set_av_transport_uri, stop,
+use crate::{
+    follow::{End, Follower, Phase, is_same_uri},
+    renderer::{DeviceError, Handover, Renderer, Timing},
 };
-
-use crate::listener::Handle;
 
 /// Default retry options for seeking operations on `UPnP` devices.
 ///
@@ -45,8 +54,65 @@ use crate::listener::Handle;
 /// when a seek operation fails on a `UPnP` device.
 pub const DEFAULT_SEEK_RETRY_OPTIONS: PlaybackRetryOptions = PlaybackRetryOptions {
     max_attempts: 10,
-    retry_delay: std::time::Duration::from_millis(100),
+    retry_delay: Duration::from_millis(100),
 };
+
+/// A track the renderer was told to play.
+#[derive(Debug)]
+struct Stream {
+    id: u64,
+    playback_id: u64,
+    media: MediaRef,
+    /// Cancelled once something else is to play.
+    abort: CancellationToken,
+    started: Instant,
+    follower: Follower,
+    /// Where to go to once it plays, in seconds: renderers can't seek before.
+    pending_seek: Option<f64>,
+    /// Whether the listeners were told that it plays.
+    told_playing: Option<bool>,
+    told_start: bool,
+    /// Since when the renderer doesn't answer.
+    lost_since: Option<Instant>,
+    looked_at: Instant,
+    paused_since: Option<Instant>,
+    /// Whether the renderer tells its volume. One that doesn't isn't asked again.
+    tells_volume: bool,
+}
+
+impl Stream {
+    fn is_live(&self) -> bool {
+        !self.abort.is_cancelled()
+    }
+
+    /// Whether the next look at it can wait: it's paused for long, and was looked at just now.
+    fn is_resting(&self, timing: &Timing) -> bool {
+        self.follower.phase() == Phase::Paused
+            && self
+                .paused_since
+                .is_some_and(|since| since.elapsed() >= timing.rest)
+            && self.looked_at.elapsed() < timing.resting_poll
+    }
+}
+
+/// Finds the renderer with a UDN on the network, wherever it is now.
+type Find = Arc<dyn Fn(String) -> BoxFuture<'static, Option<Device>> + Send + Sync>;
+
+/// A volume somebody asked for that the renderer wasn't told yet, for as long as this lives.
+struct VolumeRequest(Arc<AtomicUsize>);
+
+impl VolumeRequest {
+    fn new(waiting: &Arc<AtomicUsize>) -> Self {
+        waiting.fetch_add(1, Ordering::SeqCst);
+        Self(waiting.clone())
+    }
+}
+
+impl Drop for VolumeRequest {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// `UPnP` player implementation that controls playback on `UPnP`/DLNA devices.
 #[derive(Clone)]
@@ -55,21 +121,19 @@ pub struct UpnpPlayer {
     pub source_to_music_api: Arc<Box<dyn SourceToMusicApi + Send + Sync>>,
     /// Unique identifier for this player instance.
     pub id: u64,
-    source: PlayerSource,
+    source: Arc<RwLock<PlayerSource>>,
     transport_uri: Arc<AsyncRwLock<Option<String>>>,
     /// Current playback state and information.
     pub playback: Arc<RwLock<Option<Playback>>>,
     /// Handler for managing playback operations.
     pub playback_handler: Arc<RwLock<Option<PlaybackHandler>>>,
-    /// Receiver for playback completion notifications.
-    pub receiver: Arc<AsyncRwLock<Option<Receiver<()>>>>,
-    handle: Handle,
-    /// The `UPnP` device being controlled.
-    pub device: Device,
-    service: Service,
-    instance_id: u32,
-    position_info_subscription_id: Arc<AsyncRwLock<usize>>,
-    expected_state: Arc<RwLock<Option<String>>>,
+    renderer: Renderer,
+    find: Find,
+    /// What the renderer was told to play. Locked while the renderer is told or asked
+    /// something, so that never two of them mix.
+    stream: Arc<AsyncMutex<Option<Stream>>>,
+    volume_requests: Arc<AtomicUsize>,
+    buffering: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for UpnpPlayer {
@@ -79,308 +143,338 @@ impl std::fmt::Debug for UpnpPlayer {
             .field("source", &self.source)
             .field("transport_uri", &self.transport_uri)
             .field("playback", &self.playback)
-            .field("receiver", &self.receiver)
-            .field("device", &self.device)
-            .field("service", &self.service)
-            .field("instance_id", &self.instance_id)
-            .field(
-                "position_info_subscription_id",
-                &self.position_info_subscription_id,
-            )
-            .field("expected_state", &self.expected_state)
+            .field("renderer", &self.renderer)
+            .field("stream", &self.stream)
             .finish_non_exhaustive()
     }
+}
+
+/// Reads `lock`, also when somebody panicked while they held it.
+fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes to `lock`, also when somebody panicked while they held it.
+fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[async_trait]
 impl Player for UpnpPlayer {
     async fn before_play_playback(&self, seek: Option<f64>) -> Result<(), PlayerError> {
-        let playing = {
-            self.playback
-                .read()
-                .unwrap()
-                .as_ref()
-                .ok_or(PlayerError::NoPlayersPlaying)?
-                .playing
-        };
-        log::trace!("before_play_playback: playing={playing:?} seek={seek:?}");
-        if playing {
-            log::trace!("before_play_playback: Aborting existing playback");
-            let mut binding = self.playback.write().unwrap();
-            let playback = binding.as_mut().unwrap();
-            playback.abort.cancel();
-            playback.abort = CancellationToken::new();
-            drop(binding);
-        }
-
+        log::trace!("before_play_playback: seek={seek:?}");
+        self.playback()?;
+        // Whatever plays, or is about to, makes way
+        self.renew_abort();
         Ok(())
     }
 
+    /// Plays the current track, and returns `Ok` once it played to its end.
     async fn trigger_play(&self, seek: Option<f64>) -> Result<(), PlayerError> {
         log::debug!("trigger_play: seek={seek:?}");
-        let transport_uri = self.update_av_transport().await?;
+        let playback = self.playback()?;
+        let abort = playback.abort.clone();
 
-        let Some(playback) = self.playback.read().unwrap().clone() else {
-            return Err(PlayerError::NoPlayersPlaying);
+        let played = async {
+            let track = self.handover(&playback).await?;
+            // On its own, so that a request to the renderer is never cut off halfway
+            let id = switchy_async::runtime::Handle::current()
+                .spawn_with_name("upnp: Start track", {
+                    let player = self.clone();
+                    async move { player.start(&track, &playback, seek).await }
+                })
+                .await??;
+            self.follow(id).await
         };
 
-        if let Some(seek) = seek
-            && seek > 0.0
-        {
-            log::debug!("trigger_play: Seeking track to seek={seek}");
-            self.trigger_seek(seek).await?;
+        let result = switchy_async::select! {
+            () = abort.cancelled() => Err(PlayerError::Cancelled),
+            result = played => result,
+        };
+        log::debug!("trigger_play: ended with {result:?}");
+        if !abort.is_cancelled() {
+            self.set_buffering(false);
         }
-
-        play(&self.service, self.device.url(), self.instance_id, 1.0)
-            .await
-            .map_err(|e| {
-                log::error!("play failed: {e:?}");
-                PlayerError::NoPlayersPlaying
-            })?;
-
-        self.expected_state
-            .write()
-            .unwrap()
-            .replace("PLAYING".to_string());
-
-        let (finished_tx, finished_rx) = unbounded();
-        let sent_playback_start_event = Arc::new(AtomicBool::new(false));
-
-        let sub_id = self
-            .subscribe(
-                finished_tx,
-                transport_uri,
-                Arc::new(RwLock::new(seek)),
-                sent_playback_start_event,
-            )
-            .await?;
-
-        switchy_async::select! {
-            () = playback.abort.cancelled() => {
-                log::debug!("playback cancelled");
-                self.unsubscribe(sub_id);
-            }
-            retry = finished_rx.recv_async() => {
-                self.unsubscribe(sub_id);
-                match retry {
-                    Ok(false) => {
-                        log::debug!("Playback finished and retry wasn't requested");
-                    }
-                    Ok(true) => {
-                        log::debug!("Retrying playback");
-                        return Err(PlayerError::RetryRequested);
-                    }
-                    Err(_e) => {
-                        log::debug!("Playback end requested");
-                    }
-                }
-            }
-        };
-
-        Ok(())
+        result
     }
 
     async fn trigger_stop(&self) -> Result<(), PlayerError> {
         log::info!("Stopping playback");
-        let Some(playback) = self.playback.read().unwrap().clone() else {
-            return Err(PlayerError::NoPlayersPlaying);
-        };
+        self.playback()?;
 
-        if let Err(e) = self.wait_for_expected_transport_state().await {
-            log::warn!("Playback not in a stoppable state: {e:?}");
-        }
-        stop(&self.service, self.device.url(), self.instance_id)
-            .await
-            .map_err(|e| {
-                log::error!("stop failed: {e:?}");
-                PlayerError::NoPlayersPlaying
-            })?;
-
-        self.expected_state
-            .write()
-            .unwrap()
-            .replace("STOPPED".to_string());
-
-        log::debug!("Aborting playback {playback:?} for stop");
-        playback.abort.cancel();
-
-        log::trace!("Waiting for playback completion response");
-        let receiver = self.receiver.write().await.take();
-        if let Some(receiver) = receiver {
-            switchy_async::select! {
-                resp = receiver.recv_async() => {
-                    match resp {
-                        Ok(()) => {
-                            log::trace!("Playback successfully stopped");
-                        }
-                        Err(e) => {
-                            log::info!("Sender associated with playback disconnected: {e:?}");
-                        }
-                    }
+        let mut stream = self.stream.lock().await;
+        // What somebody else plays there isn't ours to stop
+        if stream.is_some() || self.is_playing_own_stream().await {
+            if let Err(error) = self.renderer.stop().await {
+                if let Some(stream) = stream.as_mut() {
+                    // It still plays: tell so
+                    stream.told_playing = None;
                 }
-                () = switchy_async::time::sleep(std::time::Duration::from_secs(5)) => {
-                    log::error!("Playback timed out waiting for abort completion");
-                }
+                return Err(error.into());
             }
-        } else {
-            log::debug!("No receiver to wait for completion response with");
+            *stream = None;
         }
+        self.renew_abort();
+        drop(stream);
 
-        self.playback.write().unwrap().as_mut().unwrap().abort = CancellationToken::new();
-
+        self.set_buffering(false);
+        self.set_playing(false);
         Ok(())
     }
 
     async fn trigger_seek(&self, seek: f64) -> Result<(), PlayerError> {
         log::info!("trigger_seek: seek={seek}");
-
-        if self.expected_state.read().unwrap().is_none() {
-            log::debug!("trigger_seek: State not set. Initializing AV Transport URI");
-            self.update_av_transport().await?;
-            self.init_transport_state().await?;
-        }
-        if self.expected_state.read().unwrap().as_deref() == Some("STOPPED") {
-            log::debug!("trigger_seek: In STOPPED state. not seeking");
-            return Ok(());
+        if !seek.is_finite() || seek < 0.0 {
+            return Err(PlayerError::Seek(format!("Invalid position: {seek}")));
         }
 
-        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-        upnp_seek(
-            &self.service,
-            self.device.url(),
-            self.instance_id,
-            "ABS_TIME",
-            seek as u32,
-        )
-        .await
-        .map_err(|e| PlayerError::Seek(format!("{e:?}")))?;
+        let mut stream = self.stream.lock().await;
+        let playback = self.playback()?;
+        let media = playback.current_item().map(MediaItem::media_ref);
+        if let Some(stream) = stream
+            .as_mut()
+            .filter(|stream| stream.is_live() && Some(&stream.media) == media.as_ref())
+        {
+            match stream.follower.phase() {
+                Phase::Starting | Phase::Buffering => stream.pending_seek = Some(seek),
+                // It's started anew there next
+                Phase::Paused if playback.playing => {}
+                phase => match self.renderer.seek(seek).await {
+                    Ok(()) => {
+                        stream.pending_seek = None;
+                        stream.follower.seeked(seek, stream.started.elapsed());
+                    }
+                    // Some only seek while they play
+                    Err(DeviceError::Refused(_)) if phase == Phase::Paused => {
+                        stream.pending_seek = Some(seek);
+                        stream.follower.seeked(seek, stream.started.elapsed());
+                    }
+                    Err(error) => return Err(error.into()),
+                },
+            }
+        }
+        drop(stream);
 
+        self.change_playback(|playback| playback.progress = seek);
         Ok(())
     }
 
     async fn trigger_pause(&self) -> Result<(), PlayerError> {
         log::info!("trigger_pause: pausing playback");
-        let Some(playback) = self.playback.read().unwrap().clone() else {
-            return Err(PlayerError::NoPlayersPlaying);
-        };
+        self.playback()?;
 
-        let id = playback.id;
-        log::debug!("trigger_pause: playback id={id}");
-
-        if let Err(e) = self.wait_for_transport_state("PLAYING").await {
-            log::error!("Playback not in a pauseable state: {e:?}");
-            return Ok(());
+        let mut stream = self.stream.lock().await;
+        if let Some(stream) = stream.as_mut().filter(|stream| stream.is_live()) {
+            let starting = stream.follower.phase() == Phase::Starting;
+            if let Err(error) = self.renderer.pause(starting).await {
+                // It still plays: tell so
+                stream.told_playing = None;
+                return Err(error.into());
+            }
+            stream.follower.paused();
+            stream.told_playing = Some(false);
+        } else {
+            // The next track doesn't begin, and the one before it ends
+            if stream.is_some() {
+                self.renderer.stop().await?;
+                *stream = None;
+            } else if self.is_playing_own_stream().await {
+                // It plays on from before a restart
+                self.renderer.pause(false).await?;
+                if let Ok(position) = self.renderer.observe().await.map(|seen| seen.position) {
+                    self.change_playback(|playback| {
+                        playback.progress = position.unwrap_or(playback.progress);
+                    });
+                }
+            }
+            self.renew_abort();
         }
-        pause(&self.service, self.device.url(), self.instance_id)
-            .await
-            .map_err(|e| {
-                log::error!("pause failed: {e:?}");
-                PlayerError::NoPlayersPlaying
-            })?;
+        drop(stream);
 
-        self.expected_state
-            .write()
-            .unwrap()
-            .replace("PAUSED_PLAYBACK".to_string());
-
-        moosicbox_assert::die_or_propagate!(
-            self.wait_for_expected_transport_state().await,
-            "Failed to wait_for_transport_state",
-        );
-        log::debug!("trigger_pause: playback paused id={id}");
-
+        self.set_buffering(false);
+        self.set_playing(false);
         Ok(())
     }
 
     async fn trigger_resume(&self) -> Result<(), PlayerError> {
-        log::info!("Resuming playback id");
-        let Some(playback) = self.playback.read().unwrap().clone() else {
-            return Err(PlayerError::NoPlayersPlaying);
+        log::info!("trigger_resume: resuming playback");
+        let playback = self.playback()?;
+
+        let mut stream = self.stream.lock().await;
+        // Another track may have been chosen while it was paused
+        if let Some(stream) = stream.as_mut().filter(|stream| self.is_current(stream))
+            && !self
+                .renderer
+                .state()
+                .await?
+                .is_some_and(TransportState::is_stopped)
+        {
+            self.renderer.resume().await?;
+            stream.follower.resumed();
+            stream.told_playing = Some(true);
+            self.set_playing(true);
+            return Ok(());
+        }
+        drop(stream);
+
+        // It was stopped meanwhile, or has another track: play from where the playback is
+        let handler = read(&self.playback_handler).clone();
+        let Some(mut handler) = handler else {
+            return Err(PlayerError::Renderer(
+                self.renderer.complaint("has nothing to resume"),
+            ));
         };
-
-        let id = playback.id;
-
-        self.wait_for_expected_transport_state().await?;
-        play(&self.service, self.device.url(), self.instance_id, 1.0)
+        handler
+            .play_playback(
+                Some(playback.progress),
+                Some(DEFAULT_PLAYBACK_RETRY_OPTIONS),
+            )
             .await
-            .map_err(|e| {
-                log::error!("resume failed: {e:?}");
-                PlayerError::NoPlayersPlaying
-            })?;
+    }
 
-        self.expected_state
-            .write()
-            .unwrap()
-            .replace("PLAYING".to_string());
+    async fn trigger_volume(&self) -> Result<(), PlayerError> {
+        let request = VolumeRequest::new(&self.volume_requests);
+        let stream = self.stream.lock().await;
+        // Of several requests that waited, each sends the newest volume
+        let volume = self.playback()?.volume.load(Ordering::SeqCst);
+        drop(request);
 
-        self.wait_for_expected_transport_state().await?;
-        log::debug!("trigger_resume: playback resumed id={id}");
-
-        Ok(())
+        let mut set = self.renderer.set_volume(volume).await;
+        if stream.is_none()
+            && matches!(
+                set,
+                Err(DeviceError::Unreachable(_) | DeviceError::NoAnswer(_))
+            )
+            && self.find_again().await
+        {
+            set = self.renderer.set_volume(volume).await;
+        }
+        if matches!(set, Err(DeviceError::Refused(_))) {
+            // It's as loud as it was: tell so
+            self.follow_volume().await;
+        }
+        drop(stream);
+        Ok(set?)
     }
 
     fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError> {
         Ok(ApiPlaybackStatus {
-            active_playbacks: self
-                .playback
-                .clone()
-                .read()
-                .unwrap()
-                .clone()
-                .map(Into::into),
+            active_playbacks: read(&self.playback).clone().map(Into::into),
         })
     }
 
-    fn get_source(&self) -> &PlayerSource {
-        &self.source
+    fn get_source(&self) -> PlayerSource {
+        read(&self.source).clone()
+    }
+
+    fn change_source(&self, source: &PlayerSource) -> bool {
+        write(&self.source).clone_from(source);
+        true
     }
 }
 
 impl UpnpPlayer {
-    /// Creates a new `UPnP` player instance for controlling a `UPnP` device.
+    /// Creates a new `UPnP` player instance for controlling a `UPnP` device, whose
+    /// `AVTransport` service is `service`.
     #[must_use]
     pub fn new(
         source_to_music_api: Arc<Box<dyn SourceToMusicApi + Send + Sync>>,
         device: Device,
         service: Service,
         source: PlayerSource,
-        handle: Handle,
     ) -> Self {
         Self {
             id: switchy_random::rng().next_u64(),
             source_to_music_api,
-            source,
+            source: Arc::new(RwLock::new(source)),
             transport_uri: Arc::new(AsyncRwLock::new(None)),
             playback: Arc::new(RwLock::new(None)),
             playback_handler: Arc::new(RwLock::new(None)),
-            receiver: Arc::new(AsyncRwLock::new(None)),
-            handle,
-            device,
-            service,
-            instance_id: 1,
-            expected_state: Arc::new(RwLock::new(None)),
-            position_info_subscription_id: Arc::new(AsyncRwLock::new(0)),
+            renderer: Renderer::new(device, service),
+            find: Arc::new(|udn| {
+                Box::pin(async move {
+                    if let Err(error) = switchy_upnp::rescan_devices().await {
+                        log::warn!("Couldn't look for {udn} again: {error}");
+                    }
+                    switchy_upnp::get_device(&udn).ok()
+                })
+            }),
+            stream: Arc::new(AsyncMutex::new(None)),
+            volume_requests: Arc::default(),
+            buffering: Arc::default(),
         }
+    }
+
+    /// The `UPnP` device being controlled.
+    #[must_use]
+    pub fn device(&self) -> Device {
+        self.renderer.device()
+    }
+
+    /// Has the player reach the renderer where `device` is, which is the same renderer, for
+    /// one that got another address. Does nothing if it's still at the same.
+    pub fn move_to(&self, device: Device) {
+        self.renderer.move_to(device);
+    }
+
+    /// Reads the volume the renderer is at, from 0.0 to 1.0. Returns `None` if it has none,
+    /// or doesn't tell it.
+    pub async fn volume(&self) -> Option<f64> {
+        let volume = self.renderer.volume().await.ok()??;
+        Some(volume.level())
+    }
+
+    /// Looks whether the renderer still plays the current track from before this server or
+    /// app was started again, and marks the playback as playing if so: else there'd be
+    /// nothing to pause.
+    pub async fn recognize_stream(&self) {
+        let stream = self.stream.lock().await;
+        if stream.is_some() || self.playback().map_or(true, |playback| playback.playing) {
+            return;
+        }
+        if self.is_playing_own_stream().await
+            && matches!(
+                self.renderer.state().await,
+                Ok(Some(
+                    TransportState::Playing | TransportState::Transitioning
+                ))
+            )
+        {
+            log::debug!("recognize_stream: id={} plays on", self.id);
+            if let Some(playback) = write(&self.playback).as_mut() {
+                playback.playing = true;
+            }
+        }
+        drop(stream);
     }
 
     /// Whether the renderer is still playing the stream this player last handed it.
     ///
     /// Asks the renderer for the URI it's set to play and compares it to the one this player
-    /// gave it. A renderer this player never played on, one that moved on to something else
-    /// (another app or another server), or one that can't be reached is not ours.
+    /// gave it. A player that gave it none yet, such as after a restart, recognizes the
+    /// current track of its playback by where the player's server has it. A renderer that
+    /// moved on to something else (another app or another server), or one that can't be
+    /// reached is not ours.
     pub async fn is_playing_own_stream(&self) -> bool {
-        let Some(own_uri) = self.transport_uri.read().await.clone() else {
-            log::debug!("is_playing_own_stream: id={} never played here", self.id);
-            return false;
+        let handed = self.transport_uri.read().await.clone();
+        let own_uri = if let Some(uri) = &handed {
+            uri.clone()
+        } else {
+            let Some(uri) = self.current_track_uri().await else {
+                log::debug!("is_playing_own_stream: id={} never played here", self.id);
+                return false;
+            };
+            uri
         };
 
-        match get_current_uri(&self.service, self.device.url(), self.instance_id).await {
+        match self.renderer.current_uri().await {
             Ok(Some(current_uri)) => {
-                let own = is_same_uri(&own_uri, &current_uri);
-                log::debug!(
-                    "is_playing_own_stream: id={} own={own} (ours={own_uri} current={current_uri})",
-                    self.id,
-                );
+                let own = if handed.is_some() {
+                    is_same_uri(&own_uri, &current_uri)
+                } else {
+                    is_same_track(&own_uri, &current_uri)
+                };
+                log::debug!("is_playing_own_stream: id={} own={own}", self.id);
                 own
             }
             Ok(None) => {
@@ -389,12 +483,29 @@ impl UpnpPlayer {
             }
             Err(e) => {
                 log::warn!(
-                    "is_playing_own_stream: id={} could not read the current URI: {e:?}",
+                    "is_playing_own_stream: id={} could not read the current URI: {e}",
                     self.id
                 );
                 false
             }
         }
+    }
+
+    /// The URI the renderer is handed for the current track, but for its quality.
+    async fn current_track_uri(&self) -> Option<String> {
+        let playback = self.playback().ok()?;
+        let item = playback.current_item()?;
+        get_media_url(
+            &item.media_ref(),
+            &self.get_source(),
+            Some(&playback.profile),
+            playback.quality,
+            playback.source_quality(),
+            true,
+        )
+        .await
+        .ok()
+        .map(|(uri, _)| uri)
     }
 
     /// Stops playback through `handler` if the renderer is still playing this player's
@@ -440,267 +551,412 @@ impl UpnpPlayer {
         Ok(true)
     }
 
-    async fn update_av_transport(&self) -> Result<String, PlayerError> {
-        log::debug!("update_av_transport");
-        let Some(playback) = self.playback.read().unwrap().clone() else {
-            return Err(PlayerError::NoPlayersPlaying);
-        };
+    fn playback(&self) -> Result<Playback, PlayerError> {
+        read(&self.playback)
+            .clone()
+            .ok_or(PlayerError::NoPlayersPlaying)
+    }
 
+    /// Changes the playback, and tells the listeners.
+    fn change_playback(&self, change: impl FnOnce(&mut Playback)) {
+        let (playback, old) = {
+            let mut binding = write(&self.playback);
+            let Some(playback) = binding.as_mut() else {
+                return;
+            };
+            let old = playback.clone();
+            change(playback);
+            let playback = playback.clone();
+            drop(binding);
+            (playback, old)
+        };
+        trigger_playback_event(&playback, &old);
+    }
+
+    fn set_playing(&self, playing: bool) {
+        self.change_playback(|playback| playback.playing = playing);
+    }
+
+    /// Ends whatever plays. What plays next has a new token.
+    fn renew_abort(&self) {
+        if let Some(playback) = write(&self.playback).as_mut() {
+            playback.abort.cancel();
+            playback.abort = CancellationToken::new();
+        }
+    }
+
+    fn set_buffering(&self, buffering: bool) {
+        if self.buffering.swap(buffering, Ordering::SeqCst) == buffering {
+            return;
+        }
+        if let Ok(playback) = self.playback() {
+            tell(&playback, |update| update.buffering = Some(buffering));
+        }
+    }
+
+    /// Has the playback be as loud as the renderer is, and tells the listeners if that's
+    /// another volume than before. Returns whether the renderer tells its volume.
+    async fn follow_volume(&self) -> bool {
+        let volume = match self.renderer.volume().await {
+            Ok(volume) => volume,
+            Err(DeviceError::Unreachable(_)) => return true,
+            Err(_) => return false,
+        };
+        let Some(volume) = volume else {
+            return self.renderer.has_volume();
+        };
+        let Ok(playback) = self.playback() else {
+            return true;
+        };
+        if self.volume_requests.load(Ordering::SeqCst) == 0
+            && !volume.is_at(playback.volume.load(Ordering::SeqCst))
+        {
+            let level = volume.level();
+            log::debug!("follow_volume: the renderer is at {level}");
+            playback.volume.store(level, Ordering::SeqCst);
+            tell(&playback, |update| update.volume = Some(level));
+        }
+        true
+    }
+
+    /// Looks for the renderer on the network, after it didn't answer. Returns whether it's
+    /// at another address now.
+    async fn find_again(&self) -> bool {
+        let find = (self.find)(self.device().udn().to_string());
+        let Ok(Some(device)) = timeout(self.renderer.timing.start, find).await else {
+            return false;
+        };
+        self.renderer.move_to(device)
+    }
+
+    /// What the renderer has to know to load the current track.
+    async fn handover(&self, playback: &Playback) -> Result<Handover, PlayerError> {
         let item = playback
             .current_item()
             .ok_or(PlayerError::PositionOutOfBounds(playback.position))?;
         let media = item.media_ref();
-        log::info!(
-            "update_av_transport: Updating UPnP AV Transport URI: {media} {:?}",
-            playback.abort,
-        );
         let source_format = item.stream_format();
         let quality = renderer_quality(item, source_format.as_ref(), playback.quality);
+        let source = self.get_source();
+        let url = |use_local_network_ip| {
+            get_media_url(
+                &media,
+                &source,
+                Some(&playback.profile),
+                quality,
+                playback.source_quality(),
+                use_local_network_ip,
+            )
+        };
 
-        let (transport_uri, _) = get_media_url(
-            &media,
-            &self.source,
-            Some(&playback.profile),
-            quality,
-            playback.source_quality(),
-            true,
-        )
-        .await?;
-
-        self.transport_uri
-            .write()
-            .await
-            .replace(transport_uri.clone());
-
-        log::debug!("update_av_transport: Set transport_uri={transport_uri}");
+        let (transport_uri, _) = url(true).await?;
+        log::debug!("handover: transport_uri={transport_uri}");
         // Describe the bytes the renderer will actually get (spec/audio-pipeline D15).
         let (mime_type, features) = served_format(source_format.as_ref(), quality);
-
-        let (local_transport_uri, headers) = get_media_url(
-            &media,
-            &self.source,
-            Some(&playback.profile),
-            quality,
-            playback.source_quality(),
-            false,
-        )
-        .await?;
-
         // The size, only when the server states it exactly (a passthrough, or a transcode
         // with a fixed byte layout or a completed shared run).
-        let size = exact_size(&local_transport_uri, headers).await;
-        let didl = didl_item(item, &transport_uri);
-
-        set_av_transport_uri(
-            &self.service,
-            self.device.url(),
-            self.instance_id,
-            &transport_uri,
-            &mime_type,
-            Some(features.as_str()),
-            &didl,
-            size,
+        let (local_transport_uri, headers) = url(false).await?;
+        let size = timeout(
+            self.renderer.timing.start,
+            exact_size(&local_transport_uri, headers),
         )
         .await
-        .map_err(|e| {
-            log::error!("set_av_transport_uri failed: {e:?}");
-            PlayerError::InvalidState
-        })?;
+        .ok()
+        .flatten();
 
-        Ok(transport_uri)
+        Ok(Handover {
+            didl: didl_item(item, &transport_uri),
+            transport_uri,
+            mime_type,
+            features,
+            size,
+        })
     }
 
-    async fn init_transport_state(&self) -> Result<(), PlayerError> {
-        let transport_info = get_transport_info(&self.service, self.device.url(), self.instance_id)
-            .await
-            .map_err(|e| {
-                log::error!("get_transport_info failed: {e:?}");
-                PlayerError::InvalidState
-            })?;
-
-        log::trace!("update_av_transport: transport_info={transport_info:?}");
-
-        self.expected_state
-            .write()
-            .unwrap()
-            .replace(transport_info.current_transport_state);
-
-        Ok(())
-    }
-
-    async fn wait_for_expected_transport_state(&self) -> Result<(), PlayerError> {
-        let expected_state = self.expected_state.read().unwrap().clone().ok_or_else(|| {
-            log::error!("State not set");
-            PlayerError::InvalidState
-        })?;
-
-        self.wait_for_transport_state(&expected_state).await?;
-
-        Ok(())
-    }
-
-    async fn wait_for_transport_state(&self, desired_state: &str) -> Result<(), PlayerError> {
-        let mut state = String::new();
-        let mut attempt = 0;
-
-        while state.as_str() != desired_state {
-            let info = get_transport_info(&self.service, self.device.url(), self.instance_id)
-                .await
-                .expect("failed to get transport info");
-
-            log::debug!("Waiting for state={desired_state} (current info={info:?})");
-
-            info.current_transport_state.clone_into(&mut state);
-
-            if attempt >= 10 {
-                log::error!("Failed to wait for transport_state to be {desired_state}");
-                return Err(PlayerError::NoPlayersPlaying);
-            }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            attempt += 1;
-        }
-        log::debug!("wait_for_transport_state: state={state}");
-        Ok(())
-    }
-
-    async fn subscribe(
+    /// Has the renderer play `track`, the current one of `playback`. Returns the stream's id.
+    async fn start(
         &self,
-        finished_tx: Sender<bool>,
-        _track_url: String,
-        current_seek: Arc<RwLock<Option<f64>>>,
-        sent_playback_start_event: Arc<AtomicBool>,
-    ) -> Result<usize, PlayerError> {
-        log::debug!("subscribe: Subscribing events");
+        track: &Handover,
+        playback: &Playback,
+        seek: Option<f64>,
+    ) -> Result<u64, PlayerError> {
+        let mut stream = self.stream.lock().await;
+        if playback.abort.is_cancelled() {
+            return Err(PlayerError::Cancelled);
+        }
+        let item = playback
+            .current_item()
+            .ok_or(PlayerError::PositionOutOfBounds(playback.position))?;
 
-        let this_sub = Arc::new(AtomicUsize::new(0));
+        self.set_buffering(true);
+        self.renderer.forget_instances();
+        let mut state = self.renderer.state().await;
+        if matches!(
+            state,
+            Err(DeviceError::Unreachable(_) | DeviceError::NoAnswer(_))
+        ) && self.find_again().await
+        {
+            state = self.renderer.state().await;
+        }
+        let state = state.map_err(DeviceError::starting)?;
+        if !state.is_some_and(TransportState::is_stopped)
+            && let Err(error) = self.renderer.stop().await
+        {
+            // Many load a new track all the same
+            log::warn!("start: {error}");
+        }
+        *stream = None;
 
-        let position_sub = self
-            .handle
-            .subscribe_position_info(
-                Duration::from_secs(1),
-                self.instance_id,
-                self.device.udn().to_owned(),
-                self.service.service_id().to_owned(),
-                Box::new({
-                    let active_playback = self.playback.clone();
-                    let transport_uri = self.transport_uri.read().await.clone();
-                    let handle = self.handle.clone();
-                    let this_sub = this_sub.clone();
-                    move |position_info| {
-                        let active_playback = active_playback.clone();
-                        let current_seek = current_seek.clone();
-                        let finished_tx = finished_tx.clone();
-                        let sent_playback_start_event = sent_playback_start_event.clone();
-                        let transport_uri = transport_uri.clone();
-                        let handle = handle.clone();
-                        let this_sub = this_sub.clone();
-
-                        Box::pin(async move {
-                            moosicbox_logging::debug_or_trace!(
-                                ("position_info={position_info:?}"),
-                                ("position_info={position_info:?} active_playback={:?}", active_playback.read().unwrap())
-                            );
-                            if position_info.track == 0
-                                || transport_uri.as_ref().map(|x| xml::escape::escape_str_attribute(x).to_string()).is_some_and(|x| x != position_info.track_uri)
-                            {
-                                let sub_id = this_sub.load(std::sync::atomic::Ordering::SeqCst);
-                                log::debug!(
-                                    "playback finished. unsubscribing position_sub={sub_id}. track={} track_uri=(expected={:?} actual={:?})",
-                                    position_info.track,
-                                    transport_uri,
-                                    Some(position_info.track_uri),
-                                );
-                                if let Err(e) = finished_tx.send_async(false).await {
-                                    log::trace!("send error: {e:?}");
-                                }
-                                Self::unsubscribe_events(
-                                    &handle,
-                                    sub_id
-                                );
-                                return;
-                            }
-
-                            if position_info.track_duration == 0 {
-                                log::debug!("Waiting for track duration...");
-                                return;
-                            }
-
-                            let position = position_info.abs_time;
-
-                            let mut binding = active_playback.write().unwrap();
-                            if let Some(playback) = binding.as_mut() {
-                                if !sent_playback_start_event
-                                    .load(std::sync::atomic::Ordering::SeqCst)
-                                    && let Some(playback_target) = playback.playback_target.clone() {
-                                        sent_playback_start_event
-                                            .store(true, std::sync::atomic::Ordering::SeqCst);
-
-                                        let update = UpdateSession {
-                                            session_id: playback.session_id,
-                                            profile: playback.profile.clone(),
-                                            playback_target,
-                                            play: None,
-                                            stop: None,
-                                            name: None,
-                                            active: None,
-                                            playing: Some(true),
-                                            position: None,
-                                            seek: Some(f64::from(position)),
-                                            volume: None,
-                                            playlist: None,
-                                            quality: None,
-                                            media_quality: None,
-                                            repeat: None,
-                                            shuffle: None,
-                                            buffering: None,
-                                        };
-                                        send_playback_event(&update, playback);
-                                    }
-
-                                let old = playback.clone();
-                                playback.progress = f64::from(position);
-                                current_seek.write().unwrap().replace(playback.progress);
-                                trigger_playback_event(playback, &old);
-                            }
-                        })
-                    }
-                }),
-            )
+        *self.transport_uri.write().await = Some(track.transport_uri.clone());
+        self.renderer
+            .load(track)
             .await
-            .map_err(|e| {
-                log::error!("subscribe_position_info failed: {e:?}");
-                PlayerError::NoPlayersPlaying
-            })?;
+            .map_err(DeviceError::starting)?;
 
-        this_sub.store(position_sub, std::sync::atomic::Ordering::SeqCst);
-        *self.position_info_subscription_id.write().await = position_sub;
+        self.renderer.play_once().await;
+        let tells_volume = self.follow_volume().await;
 
-        log::debug!("subscribe: Subscribed position_sub={position_sub}");
-
-        Ok(position_sub)
+        if playback.abort.is_cancelled() {
+            return Err(PlayerError::Cancelled);
+        }
+        let id = switchy_random::rng().next_u64();
+        let duration = Some(item.duration()).filter(|duration| *duration > 0.0);
+        *stream = Some(Stream {
+            id,
+            playback_id: playback.id,
+            media: item.media_ref(),
+            abort: playback.abort.clone(),
+            started: Instant::now(),
+            follower: Follower::new(track.transport_uri.clone(), duration, self.renderer.timing),
+            pending_seek: seek.filter(|seek| *seek > 0.0),
+            told_playing: None,
+            told_start: false,
+            lost_since: None,
+            looked_at: Instant::now(),
+            paused_since: None,
+            tells_volume,
+        });
+        match self.renderer.play().await {
+            Ok(()) => {}
+            // It may only be slow, which is seen when it's followed
+            Err(DeviceError::NoAnswer(error)) => log::warn!("start: {error}"),
+            Err(error) => {
+                // It may play it all the same: the stream stays, but only to be stopped
+                if let Some(stream) = stream.as_mut() {
+                    stream.abort = CancellationToken::new();
+                    stream.abort.cancel();
+                }
+                return Err(error.starting());
+            }
+        }
+        if let Some(stream) = stream.as_mut() {
+            // Not the time the answer took
+            stream.started = Instant::now();
+        }
+        drop(stream);
+        Ok(id)
     }
 
-    fn unsubscribe_events(handle: &Handle, position_info_subscription_id: usize) {
-        if let Err(e) = handle.unsubscribe(position_info_subscription_id) {
-            log::error!("unsubscribe_position_info error: {e:?}");
-        } else {
-            log::debug!("unsubscribed position info");
+    /// Follows the renderer through the stream `id`, and tells the listeners how it goes.
+    /// Returns `Ok` once it played to its end.
+    async fn follow(&self, id: u64) -> Result<(), PlayerError> {
+        loop {
+            sleep(self.renderer.timing.poll).await;
+
+            let mut binding = self.stream.lock().await;
+            let Some(stream) = binding
+                .as_mut()
+                .filter(|stream| stream.id == id && stream.is_live())
+            else {
+                return Err(PlayerError::Cancelled);
+            };
+            if stream.is_resting(&self.renderer.timing) {
+                continue;
+            }
+            if let Some(end) = self.look(stream).await {
+                if matches!(end, Ok(End::Failed))
+                    && let Err(error) = self.renderer.stop().await
+                {
+                    // Nobody would follow it if it began after all
+                    log::warn!("follow: {error}");
+                }
+                let result = match end {
+                    Ok(End::Finished) if self.is_current(stream) => Ok(()),
+                    // Finished while something else was asked for, which comes next
+                    Ok(End::Finished | End::StoppedElsewhere | End::Replaced) => {
+                        Err(PlayerError::Cancelled)
+                    }
+                    Ok(End::Failed) => Err(PlayerError::Renderer(
+                        self.renderer.complaint("couldn't play the track"),
+                    )),
+                    Err(error) => Err(error),
+                };
+                *binding = None;
+                return result;
+            }
+            drop(binding);
+        }
+    }
+
+    /// Looks once at what the renderer does with `stream`. Returns how it ended, if it did.
+    async fn look(&self, stream: &mut Stream) -> Option<Result<End, PlayerError>> {
+        stream.looked_at = Instant::now();
+        let observation = match self.renderer.observe().await {
+            Ok(observation) => observation,
+            Err(error) => {
+                let since = *stream.lost_since.get_or_insert_with(Instant::now);
+                return (since.elapsed() >= self.renderer.timing.lost).then(|| {
+                    log::error!("look: {error}");
+                    Err(PlayerError::Renderer(
+                        self.renderer.complaint("stopped answering"),
+                    ))
+                });
+            }
+        };
+        stream.lost_since = None;
+        log::trace!("look: {observation:?}");
+
+        if let Some(end) = stream
+            .follower
+            .observe(stream.started.elapsed(), &observation)
+        {
+            log::debug!("look: the track ended: {end:?}");
+            return Some(Ok(end));
         }
 
-        log::debug!("unsubscribe_events: unsubscribed");
+        let phase = stream.follower.phase();
+        self.set_buffering(matches!(phase, Phase::Starting | Phase::Buffering));
+        if phase == Phase::Playing
+            && let Some(seek) = stream.pending_seek.take()
+        {
+            match self.renderer.seek(seek).await {
+                Ok(()) => stream.follower.seeked(seek, stream.started.elapsed()),
+                // It plays all the same
+                Err(error) => {
+                    if let Ok(playback) = self.playback() {
+                        send_playback_error(&playback, &error.into());
+                    }
+                }
+            }
+        }
+        if matches!(phase, Phase::Playing | Phase::Paused) {
+            self.tell_progress(stream, phase == Phase::Playing);
+        }
+        if phase == Phase::Paused {
+            stream.paused_since.get_or_insert_with(Instant::now);
+        } else {
+            stream.paused_since = None;
+        }
+        if stream.tells_volume {
+            stream.tells_volume = self.follow_volume().await;
+        }
+        None
     }
 
-    fn unsubscribe(&self, position_info_subscription_id: usize) {
-        Self::unsubscribe_events(&self.handle, position_info_subscription_id);
+    /// Whether `stream` is still what the playback is at.
+    fn is_current(&self, stream: &Stream) -> bool {
+        read(&self.playback)
+            .as_ref()
+            .is_some_and(|playback| is_playback_at(playback, stream))
     }
+
+    /// Tells the listeners where in `stream` the renderer is, and whether it plays.
+    fn tell_progress(&self, stream: &mut Stream, playing: bool) {
+        let progress = stream.follower.position();
+        let (playback, old) = {
+            let mut binding = write(&self.playback);
+            let Some(playback) = binding
+                .as_mut()
+                .filter(|playback| is_playback_at(playback, stream))
+            else {
+                return;
+            };
+            let old = playback.clone();
+            if stream.told_playing != Some(playing) {
+                playback.playing = playing;
+            }
+            // Where it's paused, it may have been moved to
+            if stream.pending_seek.is_none() {
+                playback.progress = progress;
+            }
+            let playback = playback.clone();
+            drop(binding);
+            (playback, old)
+        };
+        stream.told_playing = Some(playing);
+        if playing && !std::mem::replace(&mut stream.told_start, true) {
+            tell(&playback, |update| {
+                update.playing = Some(true);
+                update.seek = Some(progress);
+            });
+        }
+        trigger_playback_event(&playback, &old);
+    }
+}
+
+/// Whether the URI a renderer reports is of the same track as `own` on the same server, in
+/// whatever quality. Renderers report it either as given or still XML-escaped.
+fn is_same_track(own: &str, reported: &str) -> bool {
+    /// The address, the kind of media, its id, its source, and the profile
+    fn track(uri: &str) -> Option<(&str, [Option<&str>; 4])> {
+        let (address, query) = uri.split_once('?')?;
+        let value = |key: &str| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+        };
+        Some((
+            address,
+            ["type", "id", "source", "moosicboxProfile"].map(value),
+        ))
+    }
+    let reported = reported.trim().replace("&amp;", "&");
+    track(own).is_some_and(|own| track(&reported) == Some(own))
+}
+
+/// Whether `playback` is at the track of `stream`, and nothing else is to play.
+fn is_playback_at(playback: &Playback, stream: &Stream) -> bool {
+    playback.id == stream.playback_id
+        && stream.is_live()
+        && playback
+            .current_item()
+            .is_some_and(|item| item.media_ref() == stream.media)
+}
+
+/// Tells the listeners an update of `playback`.
+fn tell(playback: &Playback, change: impl FnOnce(&mut UpdateSession)) {
+    let Some(playback_target) = playback.playback_target.clone() else {
+        return;
+    };
+    let mut update = UpdateSession {
+        session_id: playback.session_id,
+        profile: playback.profile.clone(),
+        playback_target,
+        play: None,
+        stop: None,
+        name: None,
+        active: None,
+        playing: None,
+        position: None,
+        seek: None,
+        volume: None,
+        playlist: None,
+        quality: None,
+        media_quality: None,
+        repeat: None,
+        shuffle: None,
+        buffering: None,
+    };
+    change(&mut update);
+    send_playback_event(&update, playback);
 }
 
 impl From<UpnpPlayer> for AudioOutputInfo {
     // A renderer pulls the track over HTTP: there is no local device to open.
     fn from(player: UpnpPlayer) -> Self {
         Self {
-            id: format!("upnp:{}", player.device.udn()),
-            name: player.device.friendly_name().to_string(),
+            id: format!("upnp:{}", player.device().udn()),
+            name: player.device().friendly_name().to_string(),
             spec: StreamSpec::new(384_000, ChannelLayout::Stereo, SampleFormat::F32),
         }
     }
@@ -724,13 +980,6 @@ impl From<UpnpAvTransportService> for AudioOutputInfo {
             spec: StreamSpec::new(384_000, ChannelLayout::Stereo, SampleFormat::F32),
         }
     }
-}
-
-/// Whether the URI a renderer reports is the one it was handed. Renderers report it either
-/// as given or still XML-escaped.
-fn is_same_uri(handed: &str, reported: &str) -> bool {
-    let reported = reported.trim();
-    reported == handed || reported == xml::escape::escape_str_attribute(handed)
 }
 
 /// The quality a renderer is served `item` (its catalog's `source` format) at: `quality`,
@@ -1069,318 +1318,4 @@ mod served_format_tests {
 }
 
 #[cfg(test)]
-mod ownership_tests {
-    use std::sync::Mutex;
-
-    use moosicbox_music_api::MusicApi;
-    use moosicbox_music_models::ApiSource;
-    use tokio::{
-        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
-        net::TcpListener,
-    };
-
-    use super::*;
-
-    const SERVICE_TYPE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
-    const OUR_URI: &str = "http://192.168.1.2:8001/files/media?type=TRACK&id=1";
-    const OTHER_URI: &str = "http://other-server/stream.mp3";
-
-    struct NoMusicApis;
-
-    impl SourceToMusicApi for NoMusicApis {
-        fn get(&self, _source: &ApiSource) -> Option<Arc<Box<dyn MusicApi>>> {
-            None
-        }
-    }
-
-    /// The URIs a mock renderer reports: `CurrentURI` from `GetMediaInfo` and `TrackURI` from
-    /// `GetPositionInfo`.
-    #[derive(Clone, Copy)]
-    struct Reported<'a> {
-        media: Option<&'a str>,
-        track: Option<&'a str>,
-    }
-
-    impl<'a> Reported<'a> {
-        /// The renderer reports `uri` (or nothing) from both actions.
-        const fn both(uri: Option<&'a str>) -> Self {
-            Self {
-                media: uri,
-                track: uri,
-            }
-        }
-    }
-
-    /// A renderer on a local port that reports the given URIs as what it's playing and
-    /// records the actions it's sent.
-    struct MockRenderer {
-        url: rupnp::http::Uri,
-        actions: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl MockRenderer {
-        async fn start(reported: Reported<'_>) -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let actions = Arc::new(Mutex::new(vec![]));
-            let escape = |uri: Option<&str>| {
-                uri.map_or_default(|uri| xml::escape::escape_str_pcdata(uri).to_string())
-            };
-            let uris = Arc::new((escape(reported.media), escape(reported.track)));
-
-            tokio::spawn({
-                let actions = actions.clone();
-                async move {
-                    while let Ok((stream, _)) = listener.accept().await {
-                        let actions = actions.clone();
-                        let uris = uris.clone();
-                        tokio::spawn(async move {
-                            respond(stream, &actions, &uris.0, &uris.1).await;
-                        });
-                    }
-                }
-            });
-
-            Self {
-                url: format!("http://127.0.0.1:{port}/description.xml")
-                    .parse()
-                    .unwrap(),
-                actions,
-            }
-        }
-
-        fn actions(&self) -> Vec<String> {
-            self.actions.lock().unwrap().clone()
-        }
-
-        async fn player(&self) -> UpnpPlayer {
-            let device = Device::from_url(self.url.clone()).await.unwrap();
-            let service = device
-                .services_iter()
-                .find(|service| service.service_id() == "urn:upnp-org:serviceId:AVTransport")
-                .unwrap()
-                .clone();
-            let handle =
-                crate::listener::Service::new(crate::listener::UpnpContext::new()).handle();
-
-            UpnpPlayer::new(
-                Arc::new(Box::new(NoMusicApis)),
-                device,
-                service,
-                PlayerSource::Local,
-                handle,
-            )
-        }
-    }
-
-    async fn respond(
-        stream: tokio::net::TcpStream,
-        actions: &Mutex<Vec<String>>,
-        media_uri: &str,
-        track_uri: &str,
-    ) {
-        let mut reader = BufReader::new(stream);
-        let mut request_line = String::new();
-        reader.read_line(&mut request_line).await.unwrap();
-
-        let mut content_length = 0;
-        let mut action = None;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            let line = line.trim_end();
-            if line.is_empty() {
-                break;
-            }
-            let (name, value) = line.split_once(':').unwrap();
-            match name.to_ascii_lowercase().as_str() {
-                "content-length" => content_length = value.trim().parse().unwrap(),
-                "soapaction" => {
-                    action = value
-                        .trim()
-                        .trim_matches('"')
-                        .split_once('#')
-                        .map(|(_, action)| action.to_string());
-                }
-                _ => {}
-            }
-        }
-        let mut body = vec![0; content_length];
-        reader.read_exact(&mut body).await.unwrap();
-
-        let body = action.map_or_else(description, |action| {
-            let response = action_response(&action, media_uri, track_uri);
-            actions.lock().unwrap().push(action);
-            response
-        });
-
-        let response = format!(
-            "HTTP/1.1 200 OK\r\n\
-             Content-Type: text/xml; charset=\"utf-8\"\r\n\
-             Content-Length: {}\r\n\
-             Connection: close\r\n\r\n{body}",
-            body.len()
-        );
-        reader
-            .into_inner()
-            .write_all(response.as_bytes())
-            .await
-            .unwrap();
-    }
-
-    fn description() -> String {
-        format!(
-            r#"<?xml version="1.0"?>
-<root xmlns="urn:schemas-upnp-org:device-1-0">
-  <specVersion><major>1</major><minor>0</minor></specVersion>
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
-    <friendlyName>Mock Renderer</friendlyName>
-    <manufacturer>MoosicBox</manufacturer>
-    <modelName>Mock</modelName>
-    <UDN>uuid:mock-renderer</UDN>
-    <serviceList>
-      <service>
-        <serviceType>{SERVICE_TYPE}</serviceType>
-        <serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>
-        <SCPDURL>/AVTransport/scpd.xml</SCPDURL>
-        <controlURL>/AVTransport/control</controlURL>
-        <eventSubURL>/AVTransport/event</eventSubURL>
-      </service>
-    </serviceList>
-  </device>
-</root>"#
-        )
-    }
-
-    fn action_response(action: &str, media_uri: &str, track_uri: &str) -> String {
-        let values = match action {
-            "GetMediaInfo" => format!(
-                "<NrTracks>1</NrTracks><MediaDuration>00:03:00</MediaDuration>\
-                 <CurrentURI>{media_uri}</CurrentURI>\
-                 <CurrentURIMetaData>NOT_IMPLEMENTED</CurrentURIMetaData>\
-                 <PlayMedium>NETWORK</PlayMedium>"
-            ),
-            "GetPositionInfo" => format!(
-                "<Track>1</Track><TrackDuration>00:03:00</TrackDuration>\
-                 <TrackURI>{track_uri}</TrackURI><RelTime>00:00:10</RelTime>\
-                 <AbsTime>00:00:10</AbsTime><RelCount>0</RelCount><AbsCount>0</AbsCount>"
-            ),
-            "GetTransportInfo" => "<CurrentTransportState>PLAYING</CurrentTransportState>\
-                 <CurrentTransportStatus>OK</CurrentTransportStatus>\
-                 <CurrentSpeed>1</CurrentSpeed>"
-                .to_string(),
-            _ => String::new(),
-        };
-        format!(
-            r#"<?xml version="1.0"?>
-<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-  <s:Body><u:{action}Response xmlns:u="{SERVICE_TYPE}">{values}</u:{action}Response></s:Body>
-</s:Envelope>"#
-        )
-    }
-
-    /// A handler for `player` with a playback session, as after playing through it.
-    async fn handler_with_playback(player: &UpnpPlayer) -> PlaybackHandler {
-        let mut handler =
-            PlaybackHandler::new(player.clone()).with_playback(player.playback.clone());
-        handler
-            .update_playback(
-                false,
-                None,
-                None,
-                Some(true),
-                None,
-                None,
-                None,
-                Some(vec![]),
-                None,
-                None,
-                Some(1),
-                Some("test".to_string()),
-                None,
-                false,
-                None,
-            )
-            .await
-            .unwrap();
-        handler
-    }
-
-    /// A player on `renderer` that last handed it `handed` (if anything).
-    async fn player_that_handed(
-        renderer: &MockRenderer,
-        handed: Option<&str>,
-    ) -> (UpnpPlayer, PlaybackHandler) {
-        let player = renderer.player().await;
-        *player.transport_uri.write().await = handed.map(ToOwned::to_owned);
-        let handler = handler_with_playback(&player).await;
-        (player, handler)
-    }
-
-    #[test]
-    fn is_same_uri_accepts_the_uri_as_given_or_escaped() {
-        let escaped = xml::escape::escape_str_attribute(OUR_URI).to_string();
-        assert_ne!(escaped, OUR_URI);
-        assert!(is_same_uri(OUR_URI, OUR_URI));
-        assert!(is_same_uri(OUR_URI, &escaped));
-        assert!(is_same_uri(OUR_URI, &format!(" {OUR_URI}\n")));
-        assert!(!is_same_uri(OUR_URI, OTHER_URI));
-    }
-
-    #[tokio::test]
-    async fn stops_a_renderer_still_playing_our_stream() {
-        let renderer = MockRenderer::start(Reported::both(Some(OUR_URI))).await;
-        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
-
-        assert!(player.stop_if_own_stream(&mut handler).await.unwrap());
-        let actions = renderer.actions();
-        assert_eq!(actions.first().map(String::as_str), Some("GetMediaInfo"));
-        assert!(actions.iter().any(|action| action == "Stop"), "{actions:?}");
-    }
-
-    #[tokio::test]
-    async fn leaves_a_renderer_that_moved_on_alone() {
-        let renderer = MockRenderer::start(Reported::both(Some(OTHER_URI))).await;
-        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
-
-        assert!(!player.stop_if_own_stream(&mut handler).await.unwrap());
-        assert_eq!(renderer.actions(), ["GetMediaInfo"]);
-    }
-
-    #[tokio::test]
-    async fn leaves_a_renderer_with_nothing_loaded_alone() {
-        let renderer = MockRenderer::start(Reported::both(None)).await;
-        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
-
-        assert!(!player.stop_if_own_stream(&mut handler).await.unwrap());
-        assert_eq!(renderer.actions(), ["GetMediaInfo", "GetPositionInfo"]);
-    }
-
-    #[tokio::test]
-    async fn leaves_a_renderer_it_never_played_on_alone() {
-        let renderer = MockRenderer::start(Reported::both(Some(OTHER_URI))).await;
-        let (player, mut handler) = player_that_handed(&renderer, None).await;
-
-        assert!(!player.stop_if_own_stream(&mut handler).await.unwrap());
-        assert!(renderer.actions().is_empty(), "{:?}", renderer.actions());
-    }
-
-    #[tokio::test]
-    async fn falls_back_to_the_track_uri_when_the_media_uri_is_empty() {
-        let renderer = MockRenderer::start(Reported {
-            media: None,
-            track: Some(OUR_URI),
-        })
-        .await;
-        let (player, mut handler) = player_that_handed(&renderer, Some(OUR_URI)).await;
-
-        assert!(player.stop_if_own_stream(&mut handler).await.unwrap());
-        let actions = renderer.actions();
-        assert_eq!(
-            actions.get(..2),
-            Some(["GetMediaInfo".to_string(), "GetPositionInfo".to_string()].as_slice())
-        );
-        assert!(actions.iter().any(|action| action == "Stop"), "{actions:?}");
-    }
-}
+mod tests;

@@ -391,8 +391,8 @@ impl Player for LocalPlayer {
         })
     }
 
-    fn get_source(&self) -> &PlayerSource {
-        &self.source
+    fn get_source(&self) -> PlayerSource {
+        self.source.clone()
     }
 
     fn signal_path(&self, playback_target: &str) -> moosicbox_audio_pipeline::models::SignalPath {

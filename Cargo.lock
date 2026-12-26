@@ -11555,7 +11555,6 @@ dependencies = [
  "moosicbox_music_models",
  "moosicbox_player",
  "moosicbox_session",
- "moosicbox_upnp",
  "moosicbox_video_models",
  "moosicbox_ws",
  "ndk-context",
@@ -11733,6 +11732,7 @@ dependencies = [
 name = "moosicbox_app_state"
 version = "0.6.0"
 dependencies = [
+ "async-trait",
  "hostname",
  "hyperchad",
  "log 0.4.34",
@@ -13412,10 +13412,8 @@ dependencies = [
  "flume",
  "futures",
  "log 0.4.34",
- "moosicbox_assert",
  "moosicbox_async_service",
  "moosicbox_audio_output",
- "moosicbox_logging",
  "moosicbox_media_models",
  "moosicbox_music_api",
  "moosicbox_music_models",
@@ -21212,7 +21210,11 @@ dependencies = [
  "actix-web",
  "async-recursion",
  "async-trait",
+ "bytes",
  "futures",
+ "http 1.5.0",
+ "http-body-util",
+ "hyper-util",
  "itertools 0.15.0",
  "log 0.4.34",
  "pin-utils",

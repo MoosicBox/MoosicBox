@@ -47,6 +47,7 @@ Instead, it provides the core message processing logic that can be integrated wi
 - `AudioZoneWithSessions` - Audio zones with associated sessions
 - `DownloadEvent` - Download progress events
 - `ScanEvent` - Library scan progress events
+- `PlaybackError` - A player couldn't do what it was asked to
 - `Connections` - Active connections list
 - `SetSeek` - Seek position synchronization
 

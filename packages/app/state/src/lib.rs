@@ -93,14 +93,6 @@ static PROXY_CLIENT: LazyLock<switchy_http::Client> = LazyLock::new(switchy_http
 pub static REMOTE_MEDIA_APIS: LazyLock<moosicbox_media_api::profiles::MediaApisProfiles> =
     LazyLock::new(moosicbox_media_api::profiles::MediaApisProfiles::default);
 
-/// Global `UPnP` listener handle for managing `UPnP` device discovery and events.
-///
-/// This handle is initialized once when `UPnP` support is enabled and used throughout
-/// the application to interact with `UPnP`/DLNA devices on the network.
-#[cfg(feature = "upnp")]
-pub static UPNP_LISTENER_HANDLE: std::sync::OnceLock<moosicbox_upnp::listener::Handle> =
-    std::sync::OnceLock::new();
-
 /// Adapter for mapping music sources to remote library API instances.
 ///
 /// Used with `UPnP` players to provide access to the music library via
@@ -480,8 +472,6 @@ pub enum PlayerType {
         device: Box<switchy_upnp::Device>,
         /// `UPnP` service interface
         service: Box<switchy_upnp::Service>,
-        /// Handle for `UPnP` event listener
-        handle: moosicbox_upnp::listener::Handle,
     },
 }
 
@@ -1411,6 +1401,55 @@ impl AppState {
         self.default_download_location.read().unwrap().clone()
     }
 
+    /// Where players stream from: the server this is connected to, with the credentials it
+    /// takes now.
+    async fn player_source(&self) -> Result<PlayerSource, AppStateError> {
+        let profile = { self.profile.read().await.clone() };
+        let Some(profile) = profile else {
+            return Err(AppStateError::unknown("Missing profile"));
+        };
+
+        let mut headers = BTreeMap::new();
+        headers.insert("moosicbox-profile".to_string(), profile);
+
+        if self.api_token.read().await.is_some() {
+            headers.insert(
+                "Authorization".to_string(),
+                self.api_token.read().await.as_ref().unwrap().clone(),
+            );
+        }
+
+        let query = if self.client_id.read().await.is_some()
+            && self.signature_token.read().await.is_some()
+        {
+            let mut query = BTreeMap::new();
+            query.insert(
+                "clientId".to_string(),
+                self.client_id.read().await.as_ref().unwrap().clone(),
+            );
+            query.insert(
+                "signature".to_string(),
+                self.signature_token.read().await.as_ref().unwrap().clone(),
+            );
+            Some(query)
+        } else {
+            None
+        };
+
+        let host = self
+            .api_url
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| AppStateError::unknown("API_URL not set"))?;
+
+        Ok(PlayerSource::Remote {
+            host,
+            headers: Some(headers),
+            query,
+        })
+    }
+
     /// Creates a new audio player for the specified session and playback target.
     ///
     /// Initializes either a local or `UPnP` player depending on the player type, configures
@@ -1455,50 +1494,7 @@ impl AppState {
         output: AudioOutputInfo,
         player_type: PlayerType,
     ) -> Result<PlaybackHandler, AppStateError> {
-        let profile = { self.profile.read().await.clone() };
-        let Some(profile) = profile else {
-            return Err(AppStateError::unknown("Missing profile"));
-        };
-
-        let mut headers = BTreeMap::new();
-        headers.insert("moosicbox-profile".to_string(), profile);
-
-        if self.api_token.read().await.is_some() {
-            headers.insert(
-                "Authorization".to_string(),
-                self.api_token.read().await.as_ref().unwrap().clone(),
-            );
-        }
-
-        let query = if self.client_id.read().await.is_some()
-            && self.signature_token.read().await.is_some()
-        {
-            let mut query = BTreeMap::new();
-            query.insert(
-                "clientId".to_string(),
-                self.client_id.read().await.as_ref().unwrap().clone(),
-            );
-            query.insert(
-                "signature".to_string(),
-                self.signature_token.read().await.as_ref().unwrap().clone(),
-            );
-            Some(query)
-        } else {
-            None
-        };
-
-        let host = self
-            .api_url
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| AppStateError::unknown("API_URL not set"))?;
-
-        let player_source = PlayerSource::Remote {
-            host: host.clone(),
-            headers: Some(headers),
-            query,
-        };
+        let player_source = self.player_source().await?;
 
         let mut player = match player_type {
             PlayerType::Local => {
@@ -1531,14 +1527,12 @@ impl AppState {
                 source_to_music_api,
                 device,
                 service,
-                handle,
             } => {
                 let upnp_player = moosicbox_upnp::player::UpnpPlayer::new(
                     source_to_music_api,
                     *device,
                     *service,
                     player_source,
-                    handle,
                 );
 
                 let playback = upnp_player.playback.clone();
@@ -1714,11 +1708,11 @@ impl AppState {
         playback_handlers
     }
 
-    /// Reinitializes all active players with fresh instances.
+    /// Has all active players use the current connection.
     ///
-    /// Creates new player instances for each active player while preserving their
-    /// current playback state. This is useful when connection parameters or
-    /// authentication credentials have changed.
+    /// This is useful when connection parameters or authentication credentials have
+    /// changed. A player that can stream from elsewhere without a break goes on, along
+    /// with what it plays. The others are replaced by new ones with their playback state.
     ///
     /// # Errors
     ///
@@ -1729,6 +1723,10 @@ impl AppState {
     /// * If any of the required state properties are missing
     pub async fn reinit_players(&self) -> Result<(), AppStateError> {
         let mut players_map = self.active_players.write().await;
+        if players_map.is_empty() {
+            return Ok(());
+        }
+        let source = self.player_source().await?;
         let ids = {
             players_map
                 .iter()
@@ -1744,6 +1742,10 @@ impl AppState {
         };
 
         for (i, (playback_target, session_id, player, ptype)) in ids.into_iter().enumerate() {
+            if player.change_source(&source) {
+                log::debug!("reinit_players: player={} goes on", player.id);
+                continue;
+            }
             let output = player.output.as_ref().unwrap().lock().unwrap().clone();
             log::debug!(
                 "reinit_players: playback_target={playback_target:?} session_id={session_id} output={output:?}"
@@ -1818,8 +1820,11 @@ impl AppState {
         {
             let mut players_map = self.active_players.write().await;
             for (player, ptype, output) in &players {
+                // Another session can be on the same zone, with a player of its own
                 if let Some(existing) = players_map.iter().find(|x| match x.playback_target {
-                    ApiPlaybackTarget::AudioZone { audio_zone_id: id } => id == audio_zone_id,
+                    ApiPlaybackTarget::AudioZone { audio_zone_id: id } => {
+                        id == audio_zone_id && x.session_id == session_id
+                    }
                     ApiPlaybackTarget::ConnectionOutput { .. } => false,
                 }) {
                     let different_session = {
@@ -1953,7 +1958,8 @@ impl AppState {
     pub async fn init_upnp_players(&self) -> Result<(), AppStateError> {
         use moosicbox_session::models::RegisterPlayer;
 
-        switchy_upnp::scan_devices()
+        // Again: some may have been switched on, or moved, since the last connection
+        switchy_upnp::rescan_devices()
             .await
             .map_err(InitUpnpError::UpnpDeviceScanner)?;
 
@@ -1995,7 +2001,6 @@ impl AppState {
                 })),
                 device: Box::new(service.device.clone()),
                 service: Box::new(service.service.clone()),
-                handle: UPNP_LISTENER_HANDLE.get().unwrap().clone(),
             };
             let output = AudioOutputInfo::from(service);
 
@@ -2544,9 +2549,6 @@ impl AppState {
                 }
                 if update.seek.is_none() {
                     update.seek = session.seek;
-                }
-                if update.volume.is_none() {
-                    update.volume = session.volume;
                 }
                 if update.playlist.is_none() {
                     update.playlist = Some(ApiUpdateSessionPlaylist {
@@ -3312,6 +3314,82 @@ mod tests {
         assert_eq!(*next_run.current_playback_target.read().await, None);
         next_run.enter_connection_scope(&server_a).await;
         assert_eq!(*next_run.current_playback_target.read().await, zone);
+    }
+
+    /// A player that goes on when its source changes, as those of renderers do.
+    #[derive(Debug, Default)]
+    struct SourcePlayer {
+        source: Arc<std::sync::Mutex<Option<PlayerSource>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl moosicbox_player::Player for SourcePlayer {
+        async fn trigger_play(&self, _seek: Option<f64>) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_stop(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_seek(&self, _seek: f64) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_pause(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn trigger_resume(&self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        fn player_status(&self) -> Result<moosicbox_player::ApiPlaybackStatus, PlayerError> {
+            Ok(moosicbox_player::ApiPlaybackStatus {
+                active_playbacks: None,
+            })
+        }
+        fn get_source(&self) -> PlayerSource {
+            PlayerSource::Local
+        }
+        fn change_source(&self, source: &PlayerSource) -> bool {
+            self.source.lock().unwrap().replace(source.clone());
+            true
+        }
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn a_reconnect_keeps_a_player_that_can_go_on() {
+        let state = AppState::new();
+        // Without players there's nothing to do, whatever is missing
+        state.reinit_players().await.unwrap();
+
+        let source = Arc::default();
+        let handler = PlaybackHandler::new(SourcePlayer {
+            source: Arc::clone(&source),
+        });
+        let id = handler.id;
+        state
+            .active_players
+            .write()
+            .await
+            .push(PlaybackTargetSessionPlayer {
+                playback_target: ApiPlaybackTarget::AudioZone { audio_zone_id: 1 },
+                session_id: 1,
+                player: handler,
+                player_type: PlayerType::Local,
+            });
+        state.reinit_players().await.unwrap_err();
+
+        *state.profile.write().await = Some("master".to_string());
+        *state.api_url.write().await = Some("http://server".to_string());
+        *state.api_token.write().await = Some("new token".to_string());
+        state.reinit_players().await.unwrap();
+        assert_eq!(state.active_players.read().await[0].player.id, id);
+        let source = source.lock().unwrap().clone();
+        let Some(PlayerSource::Remote { host, headers, .. }) = source else {
+            panic!("{source:?}");
+        };
+        assert_eq!(host, "http://server");
+        assert_eq!(
+            headers.unwrap().get("Authorization").map(String::as_str),
+            Some("new token")
+        );
     }
 
     #[test_log::test(switchy_async::test)]

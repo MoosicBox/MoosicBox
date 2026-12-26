@@ -64,6 +64,7 @@ pub mod api;
 
 pub mod models;
 
+mod request;
 mod scanner;
 
 use async_recursion::async_recursion;
@@ -78,7 +79,7 @@ use std::{
     sync::{Arc, LazyLock},
     time::Duration,
 };
-use switchy_async::sync::Mutex;
+use switchy_async::{sync::Mutex, time::Instant};
 use thiserror::Error;
 
 mod cache {
@@ -144,7 +145,15 @@ mod cache {
     }
 
     /// Inserts a device into the cache, indexed by both URL and UDN.
+    ///
+    /// A device that is known at another URL has moved, and isn't found there any more.
     pub fn insert_device(device: Device) {
+        let url = device.url().to_string();
+        crate::request::forget_endpoints(device.url());
+        DEVICE_URL_MAPPINGS
+            .write()
+            .unwrap()
+            .retain(|known, mapping| *known == url || mapping.device.udn() != device.udn());
         DEVICE_URL_MAPPINGS.write().unwrap().insert(
             device.url().to_string(),
             DeviceMapping {
@@ -335,6 +344,9 @@ pub enum ActionError {
     /// Required property missing from `UPnP` action response.
     #[error("Missing property \"{0}\"")]
     MissingProperty(String),
+    /// The device refused the action, with this `UPnP` error code.
+    #[error("The device answered with the error code {0}")]
+    Fault(String),
 }
 
 /// Errors that can occur when scanning for `UPnP` devices and services.
@@ -369,20 +381,64 @@ pub enum ScanError {
     Rupnp(#[from] rupnp::Error),
 }
 
-/// Converts a duration string in the format "HH:MM:SS" to seconds.
+/// Reads a `UPnP` duration (`H+:MM:SS`, optionally with a fraction of a second such as
+/// `0:03:31.000`) as whole seconds.
 ///
-/// # Panics
-///
-/// * If the duration str is an invalid format
+/// Returns `None` for anything else: an empty text, `NOT_IMPLEMENTED`, or a length too long
+/// to count.
 #[must_use]
-pub fn str_to_duration(duration: &str) -> u32 {
-    let time_components = duration
-        .split(':')
-        .map(str::parse)
-        .collect::<Result<Vec<u32>, std::num::ParseIntError>>()
-        .expect("Failed to parse time...");
+pub fn str_to_duration(duration: &str) -> Option<u32> {
+    let duration = duration.trim();
+    let (whole, fraction) = duration.split_once('.').unwrap_or((duration, ""));
+    // A fraction is digits (`.500`) or a ratio (`.1/2`)
+    if !fraction.bytes().all(|x| x.is_ascii_digit() || x == b'/') {
+        return None;
+    }
 
-    time_components[0] * 60 * 60 + time_components[1] * 60 + time_components[2]
+    let mut components = 0;
+    let mut seconds = 0_u32;
+    for component in whole.split(':') {
+        if !component.bytes().all(|x| x.is_ascii_digit()) {
+            return None;
+        }
+        seconds = seconds
+            .checked_mul(60)?
+            .checked_add(component.parse::<u32>().ok()?)?;
+        components += 1;
+    }
+
+    // Some renderers leave the hours out
+    matches!(components, 2 | 3).then_some(seconds)
+}
+
+/// The text a device answered for `key`, unless it's empty or `NOT_IMPLEMENTED`.
+fn known_text(values: &BTreeMap<String, String>, key: &str) -> Option<String> {
+    values
+        .get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("NOT_IMPLEMENTED"))
+        .map(ToOwned::to_owned)
+}
+
+/// The number a device answered for `key`, unless it's not one or the largest `i4`, which
+/// `UPnP` has for a counter that's not implemented.
+fn known_count(values: &BTreeMap<String, String>, key: &str) -> Option<u32> {
+    known_text(values, key)?
+        .parse()
+        .ok()
+        .filter(|count| *count != i32::MAX.unsigned_abs())
+}
+
+/// The duration a device answered for `key`, if it's one.
+fn known_duration(values: &BTreeMap<String, String>, key: &str) -> Option<u32> {
+    str_to_duration(values.get(key)?)
+}
+
+/// The metadata a device answered for `key`, if it's readable `DIDL-Lite`.
+fn known_metadata(values: &BTreeMap<String, String>, key: &str) -> Option<TrackMetadata> {
+    parse_track_metadata(&known_text(values, key)?)
+        .inspect_err(|e| log::debug!("Unreadable {key}: {e:?}"))
+        .ok()
 }
 
 /// Converts a duration in seconds to a string in the format "HH:MM:SS".
@@ -563,11 +619,7 @@ pub async fn set_av_transport_uri(
     let args = compress_xml(&args);
     log::debug!("set_av_transport_uri args={args}");
 
-    Ok(service
-        .action(device_url, "SetAVTransportURI", &args)
-        .await?
-        .into_iter()
-        .collect())
+    request::act(service, device_url, "SetAVTransportURI", &args).await
 }
 
 /// Parsed track metadata from `UPnP` `DIDL-Lite` XML.
@@ -672,7 +724,7 @@ fn parse_track_metadata(track_metadata: &str) -> Result<TrackMetadata, ActionErr
                 dc_title: dc_title.and_then(|x| x.text()).map(ToOwned::to_owned),
                 dc_creator: dc_creator.and_then(|x| x.text()).map(ToOwned::to_owned),
                 res: TrackMetadataItemResource {
-                    duration: res.attribute("duration").map(str_to_duration),
+                    duration: res.attribute("duration").and_then(str_to_duration),
                     protocol_info: res.attribute("protocolInfo").map(ToOwned::to_owned),
                     source: res
                         .text()
@@ -686,17 +738,80 @@ fn parse_track_metadata(track_metadata: &str) -> Result<TrackMetadata, ActionErr
     Ok(TrackMetadata { items: items? })
 }
 
-/// `UPnP` `AVTransport` service transport information.
+/// What a `UPnP` `AVTransport` service is doing (its `TransportState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportState {
+    /// Nothing plays.
+    Stopped,
+    /// The media plays.
+    Playing,
+    /// Between states, such as loading or buffering the media.
+    Transitioning,
+    /// The media is paused.
+    PausedPlayback,
+    /// Nothing is loaded.
+    NoMediaPresent,
+}
+
+impl TransportState {
+    /// Reads a `TransportState`. Returns `None` for one that's not known here, such as a
+    /// recording or vendor-defined one.
+    #[must_use]
+    pub fn parse(state: &str) -> Option<Self> {
+        Some(match state.trim().to_ascii_uppercase().as_str() {
+            "STOPPED" => Self::Stopped,
+            "PLAYING" => Self::Playing,
+            "TRANSITIONING" => Self::Transitioning,
+            "PAUSED_PLAYBACK" => Self::PausedPlayback,
+            "NO_MEDIA_PRESENT" => Self::NoMediaPresent,
+            _ => return None,
+        })
+    }
+
+    /// Whether nothing plays and nothing is about to.
+    #[must_use]
+    pub const fn is_stopped(self) -> bool {
+        matches!(self, Self::Stopped | Self::NoMediaPresent)
+    }
+}
+
+/// `UPnP` `AVTransport` service transport information. What the device doesn't tell is `None`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TransportInfo {
     /// Current transport status (e.g., "OK", "`ERROR_OCCURRED`").
-    pub current_transport_status: String,
+    pub current_transport_status: Option<String>,
     /// Current transport state (e.g., "PLAYING", "`PAUSED_PLAYBACK`", "STOPPED").
-    pub current_transport_state: String,
+    pub current_transport_state: Option<String>,
     /// Current playback speed (typically "1" for normal speed).
-    pub current_speed: String,
+    pub current_speed: Option<String>,
+}
+
+impl TransportInfo {
+    /// The transport state, if it's a known one.
+    #[must_use]
+    pub fn state(&self) -> Option<TransportState> {
+        TransportState::parse(self.current_transport_state.as_deref()?)
+    }
+
+    /// Whether the device says that playing its media failed.
+    #[must_use]
+    pub fn is_error(&self) -> bool {
+        self.current_transport_status
+            .as_deref()
+            .is_some_and(|status| status.eq_ignore_ascii_case("ERROR_OCCURRED"))
+    }
+}
+
+impl From<&BTreeMap<String, String>> for TransportInfo {
+    fn from(values: &BTreeMap<String, String>) -> Self {
+        Self {
+            current_transport_status: known_text(values, "CurrentTransportStatus"),
+            current_transport_state: known_text(values, "CurrentTransportState"),
+            current_speed: known_text(values, "CurrentSpeed"),
+        }
+    }
 }
 
 /// Retrieves transport information from a `UPnP` `AVTransport` service.
@@ -704,59 +819,72 @@ pub struct TransportInfo {
 /// # Errors
 ///
 /// * If the action failed to execute
-/// * If the transport info is missing the required properties
 pub async fn get_transport_info(
     service: &Service,
     url: &Uri,
     instance_id: u32,
 ) -> Result<TransportInfo, ActionError> {
-    let map = service
-        .action(
-            url,
-            "GetTransportInfo",
-            &format!("<InstanceID>{instance_id}</InstanceID>"),
-        )
-        .await?;
+    let map = request::act(
+        service,
+        url,
+        "GetTransportInfo",
+        &format!("<InstanceID>{instance_id}</InstanceID>"),
+    )
+    .await?;
 
-    Ok(TransportInfo {
-        current_transport_status: map
-            .get("CurrentTransportStatus")
-            .ok_or(ActionError::MissingProperty(
-                "CurrentTransportStatus".into(),
-            ))?
-            .clone(),
-        current_transport_state: map
-            .get("CurrentTransportState")
-            .ok_or(ActionError::MissingProperty("CurrentTransportState".into()))?
-            .clone(),
-        current_speed: map
-            .get("CurrentSpeed")
-            .ok_or(ActionError::MissingProperty("TrackURI".into()))?
-            .clone(),
-    })
+    Ok((&map).into())
 }
 
-/// `UPnP` `AVTransport` service position information.
+/// `UPnP` `AVTransport` service position information. What the device doesn't tell is `None`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PositionInfo {
     /// Current track number in the playlist (1-based).
-    pub track: u32,
+    pub track: Option<u32>,
     /// Relative playback position in seconds within the current track.
-    pub rel_time: u32,
+    pub rel_time: Option<u32>,
     /// Absolute playback position in seconds across the entire playlist.
-    pub abs_time: u32,
+    pub abs_time: Option<u32>,
     /// URI of the current track.
-    pub track_uri: String,
+    pub track_uri: Option<String>,
     /// Metadata for the current track.
-    pub track_metadata: TrackMetadata,
+    pub track_metadata: Option<TrackMetadata>,
     /// Relative counter value.
-    pub rel_count: u32,
+    pub rel_count: Option<u32>,
     /// Absolute counter value.
-    pub abs_count: u32,
+    pub abs_count: Option<u32>,
     /// Total duration of the current track in seconds.
-    pub track_duration: u32,
+    pub track_duration: Option<u32>,
+}
+
+impl PositionInfo {
+    /// The position in the current track in seconds: `RelTime`, or `AbsTime` when the
+    /// device fills only that one (it may leave the other at zero).
+    #[must_use]
+    pub fn position(&self) -> Option<u32> {
+        let reported = [self.rel_time, self.abs_time];
+        reported
+            .into_iter()
+            .flatten()
+            .find(|time| *time > 0)
+            .or_else(|| reported.into_iter().flatten().next())
+    }
+}
+
+impl From<&BTreeMap<String, String>> for PositionInfo {
+    fn from(values: &BTreeMap<String, String>) -> Self {
+        Self {
+            track: known_count(values, "Track"),
+            rel_time: known_duration(values, "RelTime"),
+            abs_time: known_duration(values, "AbsTime"),
+            track_uri: known_text(values, "TrackURI"),
+            track_metadata: known_metadata(values, "TrackMetaData"),
+            rel_count: known_count(values, "RelCount"),
+            abs_count: known_count(values, "AbsCount"),
+            track_duration: known_duration(values, "TrackDuration"),
+        }
+    }
 }
 
 /// Retrieves position information from a `UPnP` `AVTransport` service.
@@ -764,57 +892,20 @@ pub struct PositionInfo {
 /// # Errors
 ///
 /// * If the action failed to execute
-/// * If the position info is missing the required properties
 pub async fn get_position_info(
     service: &Service,
     url: &Uri,
     instance_id: u32,
 ) -> Result<PositionInfo, ActionError> {
-    let map = service
-        .action(
-            url,
-            "GetPositionInfo",
-            &format!("<InstanceID>{instance_id}</InstanceID>"),
-        )
-        .await?;
+    let map = request::act(
+        service,
+        url,
+        "GetPositionInfo",
+        &format!("<InstanceID>{instance_id}</InstanceID>"),
+    )
+    .await?;
 
-    Ok(PositionInfo {
-        abs_time: str_to_duration(
-            map.get("AbsTime")
-                .ok_or(ActionError::MissingProperty("AbsTime".into()))?,
-        ),
-        rel_time: str_to_duration(
-            map.get("RelTime")
-                .ok_or(ActionError::MissingProperty("RelTime".into()))?,
-        ),
-        track_duration: str_to_duration(
-            map.get("TrackDuration")
-                .ok_or(ActionError::MissingProperty("TrackDuration".into()))?,
-        ),
-        abs_count: map
-            .get("AbsCount")
-            .ok_or(ActionError::MissingProperty("AbsCount".into()))?
-            .parse::<u32>()
-            .map_err(|e| ActionError::MissingProperty(format!("AbsCount (\"{e:?}\")")))?,
-        rel_count: map
-            .get("RelCount")
-            .ok_or(ActionError::MissingProperty("RelCount".into()))?
-            .parse::<u32>()
-            .map_err(|e| ActionError::MissingProperty(format!("RelCount (\"{e:?}\")")))?,
-        track: map
-            .get("Track")
-            .ok_or(ActionError::MissingProperty("Track".into()))?
-            .parse::<u32>()
-            .map_err(|e| ActionError::MissingProperty(format!("Track (\"{e:?}\")")))?,
-        track_uri: map
-            .get("TrackURI")
-            .ok_or(ActionError::MissingProperty("TrackURI".into()))?
-            .clone(),
-        track_metadata: parse_track_metadata(
-            map.get("TrackMetaData")
-                .ok_or(ActionError::MissingProperty("TrackMetaData".into()))?,
-        )?,
-    })
+    Ok((&map).into())
 }
 
 /// Seeks to a specific position in the current media on a `UPnP` `AVTransport` service.
@@ -832,21 +923,19 @@ pub async fn seek(
     let target_str = duration_to_string(target);
     log::trace!("seek: seeking to target={target_str} instance_id={instance_id} unit={unit}");
 
-    Ok(service
-        .action(
-            url,
-            "Seek",
-            &format!(
-                r"
+    request::act(
+        service,
+        url,
+        "Seek",
+        &format!(
+            r"
                 <InstanceID>{instance_id}</InstanceID>
                 <Unit>{unit}</Unit>
                 <Target>{target_str}</Target>
                 "
-            ),
-        )
-        .await?
-        .into_iter()
-        .collect())
+        ),
+    )
+    .await
 }
 
 /// Retrieves the volume from a `UPnP` `RenderingControl` service.
@@ -860,15 +949,13 @@ pub async fn get_volume(
     instance_id: u32,
     channel: &str,
 ) -> Result<BTreeMap<String, String>, ActionError> {
-    Ok(service
-        .action(
-            url,
-            "GetVolume",
-            &format!("<InstanceID>{instance_id}</InstanceID><Channel>{channel}</Channel>"),
-        )
-        .await?
-        .into_iter()
-        .collect())
+    request::act(
+        service,
+        url,
+        "GetVolume",
+        &format!("<InstanceID>{instance_id}</InstanceID><Channel>{channel}</Channel>"),
+    )
+    .await
 }
 
 /// Sets the volume on a `UPnP` `RenderingControl` service.
@@ -881,37 +968,213 @@ pub async fn set_volume(
     url: &Uri,
     instance_id: u32,
     channel: &str,
-    volume: u8,
+    volume: u16,
 ) -> Result<BTreeMap<String, String>, ActionError> {
-    Ok(service
-        .action(
-            url,
+    request::act(service, url,
             "SetVolume",
             &format!("<InstanceID>{instance_id}</InstanceID><Channel>{channel}</Channel><DesiredVolume>{volume}</DesiredVolume>"),
-        )
-        .await?.into_iter()
-        .collect())
+        ).await
 }
 
-/// `UPnP` `AVTransport` service media information.
+/// The volumes a `UPnP` `RenderingControl` service accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeRange {
+    /// The volume at which it's silent.
+    pub minimum: u16,
+    /// The loudest volume.
+    pub maximum: u16,
+    /// The distance between two volumes.
+    pub step: u16,
+}
+
+impl Default for VolumeRange {
+    /// Percent, which most devices use.
+    fn default() -> Self {
+        Self {
+            minimum: 0,
+            maximum: 100,
+            step: 1,
+        }
+    }
+}
+
+impl VolumeRange {
+    /// The range from the texts a device describes it with. Returns `None` if they aren't
+    /// one.
+    fn parse(minimum: &str, maximum: &str, step: Option<&str>) -> Option<Self> {
+        let minimum = minimum.trim().parse().ok()?;
+        let maximum = maximum.trim().parse().ok()?;
+        (minimum < maximum).then(|| Self {
+            minimum,
+            maximum,
+            step: step
+                .and_then(|step| step.trim().parse().ok())
+                .filter(|step| *step > 0)
+                .unwrap_or(1),
+        })
+    }
+
+    /// The device's volume for `level`, from 0.0 (silent) to 1.0 (the loudest).
+    #[must_use]
+    pub fn volume(&self, level: f64) -> u16 {
+        let level = if level.is_finite() {
+            level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let span = f64::from(self.maximum.saturating_sub(self.minimum));
+        let step = f64::from(self.step.max(1));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let above = ((level * span / step).round() * step).min(span) as u16;
+        self.minimum.saturating_add(above)
+    }
+
+    /// The level of the device's `volume`, from 0.0 (silent) to 1.0 (the loudest): what
+    /// [`Self::volume`] gives the volume for.
+    #[must_use]
+    pub fn level(&self, volume: u16) -> f64 {
+        let span = f64::from(self.maximum.saturating_sub(self.minimum).max(1));
+        (f64::from(volume.saturating_sub(self.minimum)) / span).min(1.0)
+    }
+}
+
+/// Retrieves the range of volumes a `UPnP` `RenderingControl` service accepts, from its
+/// description. A service whose description gives none has the default range.
+///
+/// # Errors
+///
+/// * If the service's description, or the range in it, can't be read
+pub async fn get_volume_range(service: &Service, url: &Uri) -> Result<VolumeRange, ActionError> {
+    let Some(range) = request::allowed_range(service, url, "Volume").await? else {
+        return Ok(VolumeRange::default());
+    };
+    VolumeRange::parse(&range.minimum, &range.maximum, range.step.as_deref())
+        .ok_or_else(|| ActionError::MissingProperty("allowedValueRange".to_string()))
+}
+
+/// Retrieves the volume a `UPnP` `RenderingControl` service is at, in its own
+/// [`VolumeRange`]. Returns `None` if it doesn't tell one.
+///
+/// # Errors
+///
+/// * If the action failed to execute
+pub async fn get_current_volume(
+    service: &Service,
+    url: &Uri,
+    instance_id: u32,
+    channel: &str,
+) -> Result<Option<u16>, ActionError> {
+    let values = get_volume(service, url, instance_id, channel).await?;
+    Ok(known_count(&values, "CurrentVolume").and_then(|volume| volume.try_into().ok()))
+}
+
+/// Sets how a `UPnP` `AVTransport` service plays its media, such as `NORMAL`, which is once,
+/// or `REPEAT_ONE`.
+///
+/// # Errors
+///
+/// * If the action failed to execute
+pub async fn set_play_mode(
+    service: &Service,
+    url: &Uri,
+    instance_id: u32,
+    mode: &str,
+) -> Result<BTreeMap<String, String>, ActionError> {
+    request::act(
+        service,
+        url,
+        "SetPlayMode",
+        &format!("<InstanceID>{instance_id}</InstanceID><NewPlayMode>{mode}</NewPlayMode>"),
+    )
+    .await
+}
+
+/// The instances of a `UPnP` device's services that belong to one of its connections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConnectionInstances {
+    /// The `AVTransport` instance.
+    pub av_transport: Option<u32>,
+    /// The `RenderingControl` instance.
+    pub rendering_control: Option<u32>,
+}
+
+/// Retrieves the service instances of a `UPnP` device's current connection from its
+/// `ConnectionManager` service: its first connection, or 0, the one of a device that doesn't
+/// manage connections.
+///
+/// # Errors
+///
+/// * If the action failed to execute
+pub async fn get_connection_instances(
+    service: &Service,
+    url: &Uri,
+) -> Result<ConnectionInstances, ActionError> {
+    let connection_id = request::act(service, url, "GetCurrentConnectionIDs", "")
+        .await
+        .ok()
+        .and_then(|values| {
+            known_text(&values, "ConnectionIDs")?
+                .split(',')
+                .find_map(|id| id.trim().parse::<u32>().ok())
+        })
+        .unwrap_or(0);
+
+    let values = request::act(
+        service,
+        url,
+        "GetCurrentConnectionInfo",
+        &format!("<ConnectionID>{connection_id}</ConnectionID>"),
+    )
+    .await?;
+
+    Ok(ConnectionInstances {
+        av_transport: known_count(&values, "AVTransportID"),
+        rendering_control: known_count(&values, "RcsID"),
+    })
+}
+
+/// The first service of `device` (or of a device within it) that has the type `service_type`,
+/// such as `RenderingControl`, in any version.
+#[must_use]
+pub fn find_service<'a>(device: &'a DeviceSpec, service_type: &str) -> Option<&'a Service> {
+    device
+        .services_iter()
+        .find(|service| service.service_type().typ() == service_type)
+}
+
+/// `UPnP` `AVTransport` service media information. What the device doesn't tell is `None`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct MediaInfo {
     /// Total duration of the media in seconds.
-    media_duration: u32,
-    /// Recording medium type (e.g., "`NOT_IMPLEMENTED`").
-    record_medium: String,
-    /// Write status of the media (e.g., "`NOT_IMPLEMENTED`").
-    write_status: String,
+    media_duration: Option<u32>,
+    /// Recording medium type.
+    record_medium: Option<String>,
+    /// Write status of the media.
+    write_status: Option<String>,
     /// Metadata for the current media URI.
-    current_uri_metadata: TrackMetadata,
+    current_uri_metadata: Option<TrackMetadata>,
     /// Number of tracks in the current playlist.
-    nr_tracks: u32,
+    nr_tracks: Option<u32>,
     /// Playback medium type (e.g., "NETWORK", "NONE").
-    play_medium: String,
+    play_medium: Option<String>,
     /// URI of the current media.
-    current_uri: String,
+    current_uri: Option<String>,
+}
+
+impl From<&BTreeMap<String, String>> for MediaInfo {
+    fn from(values: &BTreeMap<String, String>) -> Self {
+        Self {
+            media_duration: known_duration(values, "MediaDuration"),
+            record_medium: known_text(values, "RecordMedium"),
+            write_status: known_text(values, "WriteStatus"),
+            current_uri_metadata: known_metadata(values, "CurrentURIMetaData"),
+            nr_tracks: known_count(values, "NrTracks"),
+            play_medium: known_text(values, "PlayMedium"),
+            current_uri: known_text(values, "CurrentURI"),
+        }
+    }
 }
 
 /// Retrieves media information from a `UPnP` `AVTransport` service.
@@ -919,51 +1182,20 @@ pub struct MediaInfo {
 /// # Errors
 ///
 /// * If the action failed to execute
-/// * If the media info is missing the required properties
 pub async fn get_media_info(
     service: &Service,
     url: &Uri,
     instance_id: u32,
 ) -> Result<MediaInfo, ActionError> {
-    let map = service
-        .action(
-            url,
-            "GetMediaInfo",
-            &format!("<InstanceID>{instance_id}</InstanceID>"),
-        )
-        .await?;
+    let map = request::act(
+        service,
+        url,
+        "GetMediaInfo",
+        &format!("<InstanceID>{instance_id}</InstanceID>"),
+    )
+    .await?;
 
-    Ok(MediaInfo {
-        media_duration: str_to_duration(
-            map.get("MediaDuration")
-                .ok_or(ActionError::MissingProperty("MediaDuration".into()))?,
-        ),
-        record_medium: map
-            .get("RecordMedium")
-            .ok_or(ActionError::MissingProperty("MediaDuration".into()))?
-            .clone(),
-        write_status: map
-            .get("WriteStatus")
-            .ok_or(ActionError::MissingProperty("WriteStatus".into()))?
-            .clone(),
-        current_uri_metadata: parse_track_metadata(
-            map.get("CurrentURIMetaData")
-                .ok_or(ActionError::MissingProperty("CurrentURIMetaData".into()))?,
-        )?,
-        nr_tracks: map
-            .get("NrTracks")
-            .ok_or(ActionError::MissingProperty("NrTracks".into()))?
-            .parse::<u32>()
-            .map_err(|e| ActionError::MissingProperty(format!("NrTracks (\"{e:?}\")")))?,
-        play_medium: map
-            .get("PlayMedium")
-            .ok_or(ActionError::MissingProperty("PlayMedium".into()))?
-            .clone(),
-        current_uri: map
-            .get("CurrentURI")
-            .ok_or(ActionError::MissingProperty("CurrentURI".into()))?
-            .clone(),
-    })
+    Ok((&map).into())
 }
 
 /// Retrieves the URI a `UPnP` `AVTransport` service is currently set to play.
@@ -982,17 +1214,11 @@ pub async fn get_current_uri(
     url: &Uri,
     instance_id: u32,
 ) -> Result<Option<String>, ActionError> {
-    fn non_empty(uri: Option<&String>) -> Option<String> {
-        uri.map(|uri| uri.trim())
-            .filter(|uri| !uri.is_empty() && *uri != "NOT_IMPLEMENTED")
-            .map(ToOwned::to_owned)
-    }
-
     let args = format!("<InstanceID>{instance_id}</InstanceID>");
 
-    let media_error = match service.action(url, "GetMediaInfo", &args).await {
+    let media_error = match request::act(service, url, "GetMediaInfo", &args).await {
         Ok(map) => {
-            if let Some(uri) = non_empty(map.get("CurrentURI")) {
+            if let Some(uri) = known_text(&map, "CurrentURI") {
                 return Ok(Some(uri));
             }
             None
@@ -1000,9 +1226,9 @@ pub async fn get_current_uri(
         Err(e) => Some(e),
     };
 
-    match service.action(url, "GetPositionInfo", &args).await {
-        Ok(map) => Ok(non_empty(map.get("TrackURI"))),
-        Err(e) => Err(media_error.unwrap_or(e).into()),
+    match request::act(service, url, "GetPositionInfo", &args).await {
+        Ok(map) => Ok(known_text(&map, "TrackURI")),
+        Err(e) => Err(media_error.unwrap_or(e)),
     }
 }
 
@@ -1037,15 +1263,13 @@ pub async fn play(
     instance_id: u32,
     speed: f64,
 ) -> Result<BTreeMap<String, String>, ActionError> {
-    Ok(service
-        .action(
-            url,
-            "Play",
-            &format!("<InstanceID>{instance_id}</InstanceID><Speed>{speed}</Speed>"),
-        )
-        .await?
-        .into_iter()
-        .collect())
+    request::act(
+        service,
+        url,
+        "Play",
+        &format!("<InstanceID>{instance_id}</InstanceID><Speed>{speed}</Speed>"),
+    )
+    .await
 }
 
 /// Pauses playback on a `UPnP` `AVTransport` service.
@@ -1058,15 +1282,13 @@ pub async fn pause(
     url: &Uri,
     instance_id: u32,
 ) -> Result<BTreeMap<String, String>, ActionError> {
-    Ok(service
-        .action(
-            url,
-            "Pause",
-            &format!("<InstanceID>{instance_id}</InstanceID>"),
-        )
-        .await?
-        .into_iter()
-        .collect())
+    request::act(
+        service,
+        url,
+        "Pause",
+        &format!("<InstanceID>{instance_id}</InstanceID>"),
+    )
+    .await
 }
 
 /// Stops playback on a `UPnP` `AVTransport` service.
@@ -1079,15 +1301,13 @@ pub async fn stop(
     url: &Uri,
     instance_id: u32,
 ) -> Result<BTreeMap<String, String>, ActionError> {
-    Ok(service
-        .action(
-            url,
-            "Stop",
-            &format!("<InstanceID>{instance_id}</InstanceID>"),
-        )
-        .await?
-        .into_iter()
-        .collect())
+    request::act(
+        service,
+        url,
+        "Stop",
+        &format!("<InstanceID>{instance_id}</InstanceID>"),
+    )
+    .await
 }
 
 /// Scans and retrieves information about a `UPnP` service.
@@ -1230,16 +1450,32 @@ pub async fn scan_devices() -> Result<(), UpnpDeviceScannerError> {
     UPNP_DEVICE_SCANNER.lock().await.scan().await
 }
 
+/// Scans the network for `UPnP` devices again, for those that were switched on or moved to
+/// another address since the last scan. Devices that don't answer this time stay known.
+///
+/// Right after another scan this does nothing.
+///
+/// # Errors
+///
+/// * If failed to scan for `UPnP` devices
+pub async fn rescan_devices() -> Result<(), UpnpDeviceScannerError> {
+    UPNP_DEVICE_SCANNER.lock().await.rescan().await
+}
+
 /// Returns the list of cached `UPnP` devices from the last scan.
 #[must_use]
 pub async fn devices() -> Vec<UpnpDevice> {
     UPNP_DEVICE_SCANNER.lock().await.devices.clone()
 }
 
+/// How long after a scan another one isn't worth it.
+const RESCAN_INTERVAL: Duration = Duration::from_secs(10);
+
 /// Scanner for discovering `UPnP` devices on the network.
 #[derive(Default)]
 pub struct UpnpDeviceScanner {
-    scanning: bool,
+    /// When the last scan ended.
+    scanned_at: Option<Instant>,
     /// List of discovered `UPnP` devices from the most recent scan.
     pub devices: Vec<UpnpDevice>,
 }
@@ -1271,19 +1507,38 @@ impl UpnpDeviceScanner {
     ///
     /// This method discovers devices on the local network, caches them, and stores
     /// their information in the scanner's device list. If devices have already been
-    /// scanned or a scan is in progress, this method returns immediately without
-    /// performing another scan.
+    /// found, this method returns immediately without performing another scan: see
+    /// [`Self::rescan`].
     ///
     /// # Errors
     ///
     /// * If failed to scan for `UPnP` devices
     pub async fn scan(&mut self) -> Result<(), UpnpDeviceScannerError> {
-        if self.scanning || !self.devices.is_empty() {
+        if !self.devices.is_empty() {
             return Ok(());
         }
+        self.discover().await
+    }
 
-        self.scanning = true;
+    /// Scans the network for `UPnP` devices also when some have already been found, unless
+    /// it was only just scanned.
+    ///
+    /// Devices that don't answer this time stay in the device list.
+    ///
+    /// # Errors
+    ///
+    /// * If failed to scan for `UPnP` devices
+    pub async fn rescan(&mut self) -> Result<(), UpnpDeviceScannerError> {
+        if self
+            .scanned_at
+            .is_some_and(|at| at.elapsed() < RESCAN_INTERVAL)
+        {
+            return Ok(());
+        }
+        self.discover().await
+    }
 
+    async fn discover(&mut self) -> Result<(), UpnpDeviceScannerError> {
         let search_target = SearchTarget::RootDevice;
         let devices = SCANNER
             .discover(&search_target, Duration::from_secs(3))
@@ -1315,10 +1570,10 @@ impl UpnpDeviceScanner {
 
         self.devices = upnp_devices
             .into_iter()
+            .chain(std::mem::take(&mut self.devices))
             .unique_by(|x| x.udn.clone())
             .collect::<Vec<_>>();
-
-        self.scanning = false;
+        self.scanned_at = Some(Instant::now());
 
         Ok(())
     }
@@ -1330,13 +1585,137 @@ mod tests {
 
     #[test_log::test]
     fn test_str_to_duration_valid_formats() {
-        assert_eq!(str_to_duration("00:00:00"), 0);
-        assert_eq!(str_to_duration("00:00:01"), 1);
-        assert_eq!(str_to_duration("00:01:00"), 60);
-        assert_eq!(str_to_duration("01:00:00"), 3600);
-        assert_eq!(str_to_duration("00:03:31"), 211);
-        assert_eq!(str_to_duration("01:30:45"), 5445);
-        assert_eq!(str_to_duration("10:15:20"), 36_920);
+        assert_eq!(str_to_duration("00:00:00"), Some(0));
+        assert_eq!(str_to_duration("00:00:01"), Some(1));
+        assert_eq!(str_to_duration("00:01:00"), Some(60));
+        assert_eq!(str_to_duration("01:00:00"), Some(3600));
+        assert_eq!(str_to_duration("00:03:31"), Some(211));
+        assert_eq!(str_to_duration("01:30:45"), Some(5445));
+        assert_eq!(str_to_duration("10:15:20"), Some(36_920));
+    }
+
+    #[test_log::test]
+    fn durations_devices_answer_never_panic() {
+        for known in ["0:03:31.000", "0:03:31.1/2", " 00:03:31\n", "03:31"] {
+            assert_eq!(str_to_duration(known), Some(211), "{known:?}");
+        }
+        for unknown in [
+            "",
+            " ",
+            ":",
+            "::",
+            "NOT_IMPLEMENTED",
+            "END_OF_MEDIA",
+            "211",
+            "-0:00:01",
+            "+1:00:00",
+            "0:0a:00",
+            "0:00:00:00",
+            "0:03:31.abc",
+            "99999999999:00:00",
+            "4294967295:59:59",
+            "0:03:\u{663}\u{661}",
+        ] {
+            assert_eq!(str_to_duration(unknown), None, "{unknown:?}");
+        }
+    }
+
+    fn answer(values: &[(&str, &str)]) -> BTreeMap<String, String> {
+        values
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    #[test_log::test]
+    fn what_a_device_does_not_tell_is_none() {
+        let not_implemented = answer(&[
+            ("Track", "NOT_IMPLEMENTED"),
+            ("TrackDuration", "NOT_IMPLEMENTED"),
+            ("TrackMetaData", "NOT_IMPLEMENTED"),
+            ("TrackURI", ""),
+            ("RelTime", "NOT_IMPLEMENTED"),
+            ("AbsTime", ""),
+            ("RelCount", "2147483647"),
+            ("AbsCount", "-1"),
+        ]);
+        for values in [&answer(&[]), &not_implemented] {
+            let info = PositionInfo::from(values);
+            assert_eq!(info.track, None);
+            assert_eq!(info.track_duration, None);
+            assert!(info.track_metadata.is_none());
+            assert_eq!(info.track_uri, None);
+            assert_eq!((info.rel_time, info.abs_time), (None, None));
+            assert_eq!((info.rel_count, info.abs_count), (None, None));
+            assert_eq!(info.position(), None);
+        }
+        // Metadata that isn't DIDL-Lite doesn't take the rest of the answer with it
+        let info = PositionInfo::from(&answer(&[
+            ("TrackMetaData", "<unclosed"),
+            ("RelTime", "0:00:10"),
+        ]));
+        assert!(info.track_metadata.is_none());
+        assert_eq!(info.position(), Some(10));
+
+        let info = TransportInfo::from(&answer(&[("CurrentTransportState", "PLAYING")]));
+        assert_eq!(info.state(), Some(TransportState::Playing));
+        assert!(!info.is_error());
+        assert_eq!(TransportInfo::from(&answer(&[])).state(), None);
+        assert_eq!(TransportState::parse("VENDOR_DEFINED"), None);
+
+        let info = MediaInfo::from(&not_implemented);
+        assert_eq!(info.media_duration, None);
+        assert_eq!(info.nr_tracks, None);
+    }
+
+    #[test_log::test]
+    fn the_position_is_whichever_time_the_device_fills() {
+        let position = |rel: &str, abs: &str| {
+            PositionInfo::from(&answer(&[("RelTime", rel), ("AbsTime", abs)])).position()
+        };
+        assert_eq!(position("0:00:10", "NOT_IMPLEMENTED"), Some(10));
+        assert_eq!(position("0:00:10", "0:00:00"), Some(10));
+        assert_eq!(position("NOT_IMPLEMENTED", "0:00:10"), Some(10));
+        assert_eq!(position("0:00:00", "0:00:10"), Some(10));
+        assert_eq!(position("0:00:10", "0:10:10"), Some(10));
+        assert_eq!(position("0:00:00", "NOT_IMPLEMENTED"), Some(0));
+    }
+
+    #[test_log::test]
+    fn a_level_maps_to_the_devices_volumes() {
+        let percent = VolumeRange::default();
+        assert_eq!(percent.volume(0.0), 0);
+        assert_eq!(percent.volume(0.5), 50);
+        assert_eq!(percent.volume(1.0), 100);
+        assert_eq!(percent.volume(7.0), 100);
+        assert_eq!(percent.volume(-1.0), 0);
+        assert_eq!(percent.volume(f64::NAN), 0);
+
+        let range = VolumeRange::parse("10", "50", Some("5")).unwrap();
+        assert_eq!(range.volume(0.0), 10);
+        assert_eq!(range.volume(0.5), 30);
+        assert_eq!(range.volume(0.55), 30);
+        assert_eq!(range.volume(1.0), 50);
+        // A step that doesn't divide the range stays within it
+        let range = VolumeRange::parse("0", "10", Some("4")).unwrap();
+        assert_eq!(range.volume(1.0), 10);
+
+        // Back again: what a device tells is never changed by the way
+        for range in [
+            percent,
+            range,
+            VolumeRange::parse("10", "50", Some("5")).unwrap(),
+        ] {
+            for volume in (range.minimum..=range.maximum).step_by(range.step.into()) {
+                assert_eq!(range.volume(range.level(volume)), volume, "{range:?}");
+            }
+        }
+        assert!(percent.level(0).abs() < f64::EPSILON);
+        assert!((percent.level(300) - 1.0).abs() < f64::EPSILON);
+
+        assert_eq!(VolumeRange::parse("0", "", None), None);
+        assert_eq!(VolumeRange::parse("5", "5", None), None);
+        assert_eq!(VolumeRange::parse("0", "100", Some("0")).unwrap().step, 1);
     }
 
     #[test_log::test]
@@ -1357,7 +1736,7 @@ mod tests {
         ];
 
         for original in test_cases {
-            let seconds = str_to_duration(original);
+            let seconds = str_to_duration(original).unwrap();
             let converted = duration_to_string(seconds);
             assert_eq!(
                 original, converted,
@@ -1629,13 +2008,13 @@ mod tests {
     #[test_log::test]
     fn test_str_to_duration_boundary_values() {
         // Test boundary between time units
-        assert_eq!(str_to_duration("00:00:59"), 59);
-        assert_eq!(str_to_duration("00:59:59"), 3599);
-        assert_eq!(str_to_duration("23:59:59"), 86399);
+        assert_eq!(str_to_duration("00:00:59"), Some(59));
+        assert_eq!(str_to_duration("00:59:59"), Some(3599));
+        assert_eq!(str_to_duration("23:59:59"), Some(86399));
         // Test with leading zeros
-        assert_eq!(str_to_duration("00:00:09"), 9);
-        assert_eq!(str_to_duration("00:09:00"), 540);
-        assert_eq!(str_to_duration("09:00:00"), 32400);
+        assert_eq!(str_to_duration("00:00:09"), Some(9));
+        assert_eq!(str_to_duration("00:09:00"), Some(540));
+        assert_eq!(str_to_duration("09:00:00"), Some(32400));
     }
 
     #[test_log::test]
@@ -1729,65 +2108,48 @@ mod tests {
     mod upnp_device_scanner_tests {
         use super::*;
 
-        #[test_log::test(switchy_async::test)]
-        async fn test_scanner_returns_early_when_already_scanning() {
-            let mut scanner = UpnpDeviceScanner {
-                scanning: true,
-                devices: vec![],
-            };
-
-            // Should return Ok immediately without actually scanning
-            let result = scanner.scan().await;
-            assert!(result.is_ok());
-            // Devices should still be empty since scan was skipped
-            assert!(scanner.devices.is_empty());
-            // Scanning flag should remain true (it wasn't reset because scan was skipped)
-            assert!(scanner.scanning);
+        fn scanner_with_a_device() -> UpnpDeviceScanner {
+            UpnpDeviceScanner {
+                scanned_at: None,
+                devices: vec![UpnpDevice {
+                    name: "Test Device".to_string(),
+                    udn: "uuid:test-123".to_string(),
+                    volume: None,
+                    services: vec![],
+                }],
+            }
         }
 
         #[test_log::test(switchy_async::test)]
         async fn test_scanner_returns_early_when_devices_already_found() {
-            let existing_device = UpnpDevice {
-                name: "Test Device".to_string(),
-                udn: "uuid:test-123".to_string(),
-                volume: None,
-                services: vec![],
-            };
-
-            let mut scanner = UpnpDeviceScanner {
-                scanning: false,
-                devices: vec![existing_device.clone()],
-            };
-
-            // Should return Ok immediately without rescanning
-            let result = scanner.scan().await;
-            assert!(result.is_ok());
-            // Devices should still contain the original device
+            let mut scanner = scanner_with_a_device();
+            scanner.scan().await.unwrap();
             assert_eq!(scanner.devices.len(), 1);
             assert_eq!(scanner.devices[0].udn, "uuid:test-123");
-            // Scanning flag should remain false (scan was skipped)
-            assert!(!scanner.scanning);
+            assert!(scanner.scanned_at.is_none());
         }
 
-        #[test_log::test]
-        fn test_scanner_new_creates_default_state() {
-            let scanner = UpnpDeviceScanner::new();
-            assert!(!scanner.scanning);
-            assert!(scanner.devices.is_empty());
+        #[test_log::test(switchy_async::test)]
+        async fn test_scanner_rescans_and_keeps_devices_that_do_not_answer() {
+            // The simulator finds none
+            let mut scanner = scanner_with_a_device();
+            scanner.rescan().await.unwrap();
+            assert_eq!(scanner.devices.len(), 1);
+            let scanned_at = scanner.scanned_at;
+            assert!(scanned_at.is_some());
+
+            // Not again right after it
+            scanner.rescan().await.unwrap();
+            assert_eq!(scanner.scanned_at, scanned_at);
         }
 
         #[test_log::test(switchy_async::test)]
         async fn test_scanner_scan_completes_with_empty_device_list() {
             // Tests the scan path when no devices are found (simulator returns empty stream)
             let mut scanner = UpnpDeviceScanner::new();
-            assert!(!scanner.scanning);
             assert!(scanner.devices.is_empty());
-
-            let result = scanner.scan().await;
-            assert!(result.is_ok());
-            // After scan completes, scanning flag should be reset to false
-            assert!(!scanner.scanning);
-            // Devices list should still be empty (no devices discovered in simulator mode)
+            scanner.scan().await.unwrap();
+            assert!(scanner.scanned_at.is_some());
             assert!(scanner.devices.is_empty());
         }
     }

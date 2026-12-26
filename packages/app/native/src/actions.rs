@@ -5,6 +5,8 @@
 //! Actions are dispatched to the appropriate handlers and communicate with the backend via
 //! WebSocket messages.
 
+use std::collections::BTreeMap;
+
 use hyperchad::{
     actions::{self, logic::Value},
     renderer::View,
@@ -28,8 +30,49 @@ use crate::{
     queue::{self, QueueEdit},
 };
 
-/// The volume to restore when playback is unmuted.
-static VOLUME_BEFORE_MUTE: std::sync::RwLock<f64> = std::sync::RwLock::new(1.0);
+/// The volume to restore when a session is unmuted, by session.
+static VOLUME_BEFORE_MUTE: std::sync::RwLock<BTreeMap<u64, f64>> =
+    std::sync::RwLock::new(BTreeMap::new());
+
+/// The volume that pressing the mute button changes a session at `volume` to. Unmuting it
+/// brings back the volume it was muted at, which `before` holds, and is `None` where that
+/// isn't known: a guess could be far too loud.
+///
+/// On a renderer, which has a volume of its own, the full volume `is_default`: that's what a
+/// session has before anybody knows.
+fn toggle_mute(
+    before: &mut BTreeMap<u64, f64>,
+    session_id: u64,
+    volume: Option<f64>,
+    is_default: impl FnOnce(f64) -> bool,
+) -> Option<f64> {
+    match volume {
+        Some(volume) if volume <= 0.0 => before.get(&session_id).copied(),
+        volume => {
+            if let Some(volume) = volume.filter(|volume| !is_default(*volume)) {
+                before.insert(session_id, volume);
+            } else {
+                before.remove(&session_id);
+            }
+            Some(0.0)
+        }
+    }
+}
+
+/// Whether `target` is a `UPnP` renderer.
+async fn is_renderer(target: &PlaybackTarget) -> bool {
+    match target {
+        PlaybackTarget::AudioZone { audio_zone_id } => STATE
+            .current_audio_zones
+            .read()
+            .await
+            .iter()
+            .filter(|zone| zone.id == *audio_zone_id)
+            .flat_map(|zone| &zone.players)
+            .any(|player| player.audio_output_id.starts_with("upnp:")),
+        PlaybackTarget::ConnectionOutput { output_id, .. } => output_id.starts_with("upnp:"),
+    }
+}
 
 #[derive(Default)]
 struct PendingSeek {
@@ -467,13 +510,18 @@ pub(crate) async fn run_action(action: Action, value: Option<Value>) -> Result<(
                     }
                 }
                 Action::ToggleMute => {
-                    let volume = session.volume.unwrap_or(1.0);
-                    let volume = if volume > 0.0 {
-                        *VOLUME_BEFORE_MUTE.write().unwrap() = volume;
-                        0.0
-                    } else {
-                        *VOLUME_BEFORE_MUTE.read().unwrap()
-                    };
+                    let is_renderer = is_renderer(&base.playback_target).await;
+                    let volume = toggle_mute(
+                        &mut VOLUME_BEFORE_MUTE.write().unwrap(),
+                        session.session_id,
+                        session.volume,
+                        |volume| is_renderer && volume >= 1.0,
+                    )
+                    .ok_or_else(|| {
+                        AppStateError::unknown(
+                            "the volume before the mute isn't known; choose one with the slider",
+                        )
+                    })?;
 
                     send(UpdateSession {
                         volume: Some(volume),
@@ -1330,7 +1378,7 @@ async fn send(update: UpdateSession) -> Result<(), AppStateError> {
 
 /// Shows markup rendered into one of the page's slots, such as a dialog or
 /// a toast.
-async fn show(markup: Containers) {
+pub(crate) async fn show(markup: Containers) {
     let Some(renderer) = RENDERER.get() else {
         return;
     };
@@ -1384,11 +1432,35 @@ async fn close_dialog() {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use moosicbox_music_models::{ApiSource, id::Id};
     use moosicbox_session_models::{ApiSession, ApiSessionPlaylist};
     use moosicbox_video_models::api::ApiVideo;
 
-    use super::{ActionVideos, PlayFrom, moved_position, play_from};
+    use super::{ActionVideos, PlayFrom, moved_position, play_from, toggle_mute};
+
+    #[test]
+    fn unmuting_brings_back_the_volume_of_the_session_or_none() {
+        let mut before = BTreeMap::new();
+        let mut toggle = |id, volume, is_renderer: bool| {
+            toggle_mute(&mut before, id, volume, |volume| {
+                is_renderer && volume >= 1.0
+            })
+        };
+        assert_eq!(toggle(1, Some(0.3), true), Some(0.0));
+        assert_eq!(toggle(1, Some(0.0), true), Some(0.3));
+        // Another session was muted elsewhere, or is on a renderer that is silent
+        assert_eq!(toggle(2, Some(0.0), true), None);
+        // The volume a session has before its renderer told one isn't brought back
+        assert_eq!(toggle(1, Some(1.0), true), Some(0.0));
+        assert_eq!(toggle(1, Some(0.0), true), None);
+        // Elsewhere it's the session's own
+        assert_eq!(toggle(1, Some(1.0), false), Some(0.0));
+        assert_eq!(toggle(1, Some(0.0), false), Some(1.0));
+        assert_eq!(toggle(3, None, false), Some(0.0));
+        assert_eq!(toggle(3, Some(0.0), false), None);
+    }
 
     fn playing(ids: &[&str], position: u16, playing: bool) -> ApiSession {
         ApiSession {

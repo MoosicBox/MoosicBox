@@ -40,7 +40,7 @@ use std::{
     sync::{LazyLock, OnceLock},
 };
 
-use moosicbox_app_state::{AppStateError, UPNP_LISTENER_HANDLE};
+use moosicbox_app_state::AppStateError;
 use moosicbox_mdns::scanner::service::Commander;
 use moosicbox_media_models::{ArtworkRef, Playable as _};
 use moosicbox_player::{Playback, PlayerError};
@@ -529,7 +529,6 @@ async fn handle_http_request(
 /// * If the `HTTP_APP` has already been set
 /// * If sending the `WaitForStartup` command fails (with `bundled` feature)
 /// * If the bundled app server fails to start (with `bundled` feature)
-/// * If the `UPNP_LISTENER_HANDLE` has already been set
 /// * If the Tauri application builder fails to build
 ///
 /// # Examples
@@ -566,13 +565,6 @@ pub fn run() {
                     Result<(), moosicbox_mdns::scanner::service::Error>,
                 >,
             >,
-        >,
-    > = LazyLock::new(|| std::sync::Mutex::new(None));
-
-    #[allow(clippy::type_complexity)]
-    static JOIN_UPNP_SERVICE: LazyLock<
-        std::sync::Mutex<
-            Option<switchy::unsync::task::JoinHandle<Result<(), moosicbox_upnp::listener::Error>>>,
         >,
     > = LazyLock::new(|| std::sync::Mutex::new(None));
 
@@ -893,16 +885,6 @@ pub fn run() {
 
             moosicbox_player::on_playback_event(crate::on_playback_event);
 
-            let upnp_service =
-                moosicbox_upnp::listener::Service::new(moosicbox_upnp::listener::UpnpContext::new());
-
-            let upnp_service_handle = upnp_service.handle();
-            *JOIN_UPNP_SERVICE.lock().unwrap() = Some(upnp_service.start_on(&runtime_handle));
-
-            UPNP_LISTENER_HANDLE
-                .set(upnp_service_handle)
-                .unwrap_or_else(|_| panic!("Failed to set UPNP_LISTENER_HANDLE"));
-
             let (mdns_handle, join_mdns_service) = mdns::spawn_mdns_scanner(&runtime_handle);
             *MDNS_HANDLE.lock().unwrap() = Some(mdns_handle);
             *JOIN_MDNS_SERVICE.lock().unwrap() = Some(join_mdns_service);
@@ -1018,14 +1000,6 @@ pub fn run() {
                 log::error!("Failed to join app server: {e:?}");
             }
             _ => {}
-        }
-    }
-
-    log::debug!("Joining UPnP service..");
-    {
-        let handle = JOIN_UPNP_SERVICE.lock().unwrap().take();
-        if let Err(e) = tauri::async_runtime::block_on(handle.unwrap()) {
-            log::error!("Failed to join UPnP service: {e:?}");
         }
     }
 

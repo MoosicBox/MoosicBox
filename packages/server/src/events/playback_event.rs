@@ -7,9 +7,11 @@
 use std::{fmt::Display, sync::LazyLock};
 
 use moosicbox_async_service::Arc;
-use moosicbox_player::Playback;
+use moosicbox_player::{Playback, PlayerError};
 use moosicbox_session::models::UpdateSession;
-use moosicbox_ws::{WebsocketSender, update_session};
+use moosicbox_ws::{
+    WebsocketSender, models::PlaybackError, send_playback_error_event, update_session,
+};
 use service::Commander as _;
 use strum_macros::{AsRefStr, EnumString};
 use switchy_async::sync::RwLock;
@@ -44,6 +46,37 @@ pub fn on_event(update: &UpdateSession, _current: &Playback) {
     }
 }
 
+/// Error handler for what goes wrong while something plays: tells the connected clients.
+///
+/// # Panics
+///
+/// * If the static `PLAYBACK_EVENT_HANDLE` lock is poisoned
+pub fn on_error(playback: &Playback, error: &PlayerError) {
+    report_error(playback.session_id, playback.profile.clone(), error);
+}
+
+/// Tells the connected clients that the player of a session couldn't do what it was asked to.
+///
+/// # Panics
+///
+/// * If the static `PLAYBACK_EVENT_HANDLE` lock is poisoned
+pub fn report_error(session_id: u64, profile: String, error: &PlayerError) {
+    if matches!(error, PlayerError::Cancelled) {
+        return;
+    }
+    let Some(handle) = PLAYBACK_EVENT_HANDLE.read().unwrap().clone() else {
+        return;
+    };
+    let error = PlaybackError {
+        session_id,
+        profile,
+        message: error.to_string(),
+    };
+    if let Err(err) = handle.send_command(Command::PlaybackError { error }) {
+        moosicbox_assert::die_or_error!("Failed to broadcast playback error: {err:?}");
+    }
+}
+
 /// Commands processed by the playback event service.
 #[derive(Debug, EnumString, AsRefStr)]
 pub enum Command {
@@ -51,6 +84,11 @@ pub enum Command {
     UpdateSession {
         /// The session update to process and broadcast.
         update: UpdateSession,
+    },
+    /// Tells clients that a player couldn't do what it was asked to.
+    PlaybackError {
+        /// What went wrong, and where.
+        error: PlaybackError,
     },
 }
 
@@ -98,6 +136,13 @@ impl service::Processor for service::Service {
 
                 if let Err(err) = update_session(&config_db, &db, &handle, None, &update).await {
                     moosicbox_assert::die_or_error!("Failed to update_session: {err:?}");
+                }
+            }
+            Command::PlaybackError { error } => {
+                let handle = { ctx.read().await.sender.clone() };
+
+                if let Err(err) = send_playback_error_event(&handle, error).await {
+                    log::error!("Failed to broadcast the playback error: {err:?}");
                 }
             }
         }

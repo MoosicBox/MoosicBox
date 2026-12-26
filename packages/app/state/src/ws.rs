@@ -849,7 +849,7 @@ impl AppState {
                 player.set_repeat(repeat);
             }
 
-            player
+            let updated = player
                 .update_playback(
                     true,
                     update.play,
@@ -869,7 +869,12 @@ impl AppState {
                     false,
                     Some(DEFAULT_PLAYBACK_RETRY_OPTIONS),
                 )
-                .await?;
+                .await;
+            if let Err(e) = updated {
+                // Nobody waits for this: the listeners tell the user
+                player.report_error(&e);
+                return Err(e.into());
+            }
         }
 
         if trigger_events {

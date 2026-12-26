@@ -20,6 +20,28 @@ MIME type of the passthrough file or of the transcode (ADTS AAC, Ogg Opus, MP3),
 features matching the server's seek support (time seek always, byte seek when the response
 is byte addressable), and the size whenever the server states it exactly.
 
+While a track plays, the player asks the renderer once a second what it does and follows it:
+
+- A track that stops at its end is followed by the next one of the queue. One that stops
+  before that was stopped by somebody else, such as with the renderer's remote control: the
+  queue ends there, and playing resumes at the same position. The same goes for a renderer
+  that moves on to somebody else's stream, which is left alone.
+- Pausing and resuming with the remote control is followed too.
+- What a renderer refuses, or doesn't do in time, is an error (`PlayerError::Renderer`), as
+  is one that doesn't answer for 30 seconds.
+- A renderer that says that it plays, or is paused, at the end of a track for a few seconds,
+  or starts it over, is done with it. One that loads for a minute without getting anywhere
+  couldn't play it.
+- The renderer keeps its own volume. It's read when a track begins and while it plays, and is
+  the session's volume (0.0 to 1.0, mapped from the range of its `RenderingControl`). It's set
+  only when somebody asks for another one, and never when the range can't be read.
+- After a minute of pause, the player asks only every ten seconds.
+- A renderer that can't be reached when a track is to begin is looked for on the network, as
+  it may have another address by now.
+- After a restart, the player still pauses and stops the current track if the renderer plays
+  it from this server. The queue goes on once it's played from here again.
+- The instances of the services are those the renderer's `ConnectionManager` tells, or else 0.
+
 ## Installation
 
 Add to your `Cargo.toml`:
@@ -39,7 +61,6 @@ use moosicbox_upnp::player::UpnpPlayer;
 //     device,
 //     service,
 //     source,
-//     handle,
 // )
 ```
 
@@ -47,7 +68,7 @@ use moosicbox_upnp::player::UpnpPlayer;
 
 - `player::UpnpPlayer`
     - Main UPnP player type used by MoosicBox playback.
-    - Constructor: `UpnpPlayer::new(source_to_music_api, device, service, source, handle)`.
+    - Constructor: `UpnpPlayer::new(source_to_music_api, device, service, source)`.
     - Implements `moosicbox_player::Player` for playback control, and converts into an `AudioOutputInfo` (`upnp:<udn>`) to be listed as an output.
 - `player::UpnpAvTransportService`
     - Wrapper around a discovered UPnP AVTransport service.

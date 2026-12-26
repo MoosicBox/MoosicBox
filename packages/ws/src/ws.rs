@@ -34,8 +34,8 @@ use thiserror::Error;
 
 use crate::models::{
     AudioZoneWithSessionsPayload, ConnectionIdPayload, ConnectionsPayload, DownloadEventPayload,
-    InboundPayload, OutboundPayload, ScanEventPayload, SessionUpdatedPayload, SessionsPayload,
-    YoutubeAuthHealthPayload,
+    InboundPayload, OutboundPayload, PlaybackError, PlaybackErrorPayload, ScanEventPayload,
+    SessionUpdatedPayload, SessionsPayload, YoutubeAuthHealthPayload,
 };
 
 /// Response for websocket operations.
@@ -682,6 +682,27 @@ pub async fn send_youtube_auth_health_event<Event: Serialize + Send>(
     Ok(())
 }
 
+/// Broadcasts that a session's player couldn't do what it was asked to (`PLAYBACK_ERROR`)
+/// to every websocket client: each shows it for the profile it names.
+///
+/// # Errors
+///
+/// * If the `OutboundPayload::PlaybackError` fails to serialize
+/// * If the ws message fails to broadcast
+pub async fn send_playback_error_event(
+    sender: &impl WebsocketSender,
+    error: PlaybackError,
+) -> Result<(), WebsocketSendError> {
+    let message = serde_json::to_value(OutboundPayload::PlaybackError(PlaybackErrorPayload {
+        payload: error,
+    }))?
+    .to_string();
+
+    sender.send_all(&message).await?;
+
+    Ok(())
+}
+
 /// Errors that can occur when updating a session.
 #[derive(Debug, Error)]
 pub enum UpdateSessionError {
@@ -1316,6 +1337,40 @@ mod tests {
             serde_json::from_str::<OutboundPayload>(&sent[0]).unwrap(),
             OutboundPayload::YoutubeAuthHealth(_)
         ));
+    }
+
+    #[test_log::test(switchy_async::test)]
+    async fn test_send_playback_error_event_broadcasts_to_everyone() {
+        let sender = RecordingMockSender::new();
+        let error = PlaybackError {
+            session_id: 3,
+            profile: "master".to_string(),
+            message: "Living Room stopped answering".to_string(),
+        };
+
+        send_playback_error_event(&sender, error.clone())
+            .await
+            .unwrap();
+
+        assert!(!sender.send_all_except_called.load(Ordering::SeqCst));
+        let sent = sender.sent_to_all.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&sent[0]).unwrap(),
+            serde_json::json!({
+                "type": "PLAYBACK_ERROR",
+                "payload": {
+                    "sessionId": 3,
+                    "profile": "master",
+                    "message": "Living Room stopped answering",
+                },
+            })
+        );
+        let OutboundPayload::PlaybackError(received) = serde_json::from_str(&sent[0]).unwrap()
+        else {
+            panic!("Expected a playback error");
+        };
+        assert_eq!(received.payload, error);
     }
 
     #[test_log::test(switchy_async::test)]

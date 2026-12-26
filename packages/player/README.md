@@ -131,10 +131,20 @@ pub trait Player: std::fmt::Debug + Send {
     async fn after_update_playback(&self) -> Result<(), PlayerError> {
         Ok(())
     }
+    // Optional: sets the volume to the playback's, because somebody asked for it. Only for a
+    // player that has a volume of its own, such as a renderer on the network
+    async fn trigger_volume(&self) -> Result<(), PlayerError> {
+        Ok(())
+    }
     async fn trigger_pause(&self) -> Result<(), PlayerError>;
     async fn trigger_resume(&self) -> Result<(), PlayerError>;
     fn player_status(&self) -> Result<ApiPlaybackStatus, PlayerError>;
-    fn get_source(&self) -> &PlayerSource;
+    fn get_source(&self) -> PlayerSource;
+    // Optional: streams from another source from now on, without a break. Returns whether it
+    // does: if not, a new player is needed
+    fn change_source(&self, source: &PlayerSource) -> bool {
+        false
+    }
 }
 ```
 
