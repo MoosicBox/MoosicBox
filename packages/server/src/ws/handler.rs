@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use actix_ws::Message;
+use actix_ws::AggregatedMessage;
 use futures_util::{
     StreamExt as _,
     future::{Either, select},
@@ -25,6 +25,12 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 /// If no pong or message is received within 10 seconds, the connection is considered dead.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The largest message a client may send, whether in one frame or several.
+///
+/// The library's default for a frame, 64 KiB, is reached by a queue of some
+/// 130 tracks. The tunnel server allows the same.
+const MAX_MESSAGE_SIZE: usize = 8 * 1024 * 1024;
+
 /// Handles a WebSocket connection for a single client.
 ///
 /// This function manages the full lifecycle of a WebSocket connection including:
@@ -41,9 +47,14 @@ pub async fn handle_ws(
     ws_server: WsServerHandle,
     profile: String,
     mut session: actix_ws::Session,
-    mut msg_stream: actix_ws::MessageStream,
+    msg_stream: actix_ws::MessageStream,
 ) {
     log::debug!("connected");
+
+    let mut msg_stream = msg_stream
+        .max_frame_size(MAX_MESSAGE_SIZE)
+        .aggregate_continuations()
+        .max_continuation_size(MAX_MESSAGE_SIZE);
 
     let mut name = None;
     let mut last_heartbeat = switchy_time::instant_now();
@@ -71,35 +82,35 @@ pub async fn handle_ws(
 
         match select(messages, tick).await {
             // commands & messages received from client
-            Either::Left((Either::Left((Some(Ok(msg)), _)), _)) => match msg {
-                Message::Ping(bytes) => {
-                    last_heartbeat = switchy_time::instant_now();
-                    session.pong(&bytes).await.unwrap();
-                }
+            Either::Left((Either::Left((Some(Ok(msg)), _)), _)) => {
+                // Whatever it is, the client is still there
+                last_heartbeat = switchy_time::instant_now();
 
-                Message::Pong(_) => {
-                    last_heartbeat = switchy_time::instant_now();
-                }
+                match msg {
+                    AggregatedMessage::Ping(bytes) => {
+                        if session.pong(&bytes).await.is_err() {
+                            break None;
+                        }
+                    }
 
-                Message::Text(text) => {
-                    process_text_msg(&ws_server, &text, conn_id, &mut name).await;
-                }
+                    AggregatedMessage::Pong(_) => {}
 
-                Message::Binary(bytes) => match String::from_utf8(bytes.to_vec()) {
-                    Ok(text) => {
+                    AggregatedMessage::Text(text) => {
                         process_text_msg(&ws_server, &text, conn_id, &mut name).await;
                     }
-                    Err(e) => {
-                        log::warn!("unexpected binary message: {e:?}");
-                    }
-                },
 
-                Message::Close(reason) => break reason,
+                    AggregatedMessage::Binary(bytes) => match std::str::from_utf8(&bytes) {
+                        Ok(text) => {
+                            process_text_msg(&ws_server, text, conn_id, &mut name).await;
+                        }
+                        Err(e) => {
+                            log::warn!("unexpected binary message: {e:?}");
+                        }
+                    },
 
-                _ => {
-                    break None;
+                    AggregatedMessage::Close(reason) => break reason,
                 }
-            },
+            }
 
             // client WebSocket stream error
             Either::Left((Either::Left((Some(Err(err)), _)), _)) => {
