@@ -71,6 +71,7 @@ switchy_env                 = { workspace = true, features = ["std"] }
 switchy_fs                  = { workspace = true, features = ["std"] }
 switchy_mdns                = { workspace = true }
 switchy_random              = { workspace = true, features = ["rand"] }
+switchy_tcp                 = { workspace = true, optional = true }
 switchy_telemetry           = { workspace = true, features = ["actix"], optional = true }
 
 # APIs
@@ -119,11 +120,13 @@ subtle  = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 
 actix-cors       = { workspace = true }
+actix-http       = { workspace = true, optional = true }
 actix-web        = { workspace = true }
 actix-ws         = { workspace = true }
 async-trait      = { workspace = true }
 flume            = { workspace = true }
 futures-util     = { workspace = true }
+httparse         = { workspace = true, optional = true, features = ["std"] }
 local-ip-address = { workspace = true }
 log              = { workspace = true }
 openssl          = { workspace = true, optional = true }
@@ -235,6 +238,7 @@ fail-on-warnings = [
     "switchy_fs/fail-on-warnings",
     "switchy_mdns/fail-on-warnings",
     "switchy_random/fail-on-warnings",
+    "switchy_tcp?/fail-on-warnings",
     "switchy_telemetry?/fail-on-warnings",
     "switchy_time/fail-on-warnings",
     "switchy_upnp?/fail-on-warnings",
@@ -636,6 +640,8 @@ profiling-tracy = [
 ]
 
 simulator = [
+    "dep:actix-http",
+    "dep:httparse",
     "moosicbox_audio_pipeline?/simulator",
     "moosicbox_library_music_api?/simulator",
     "moosicbox_log_runtime/simulator",
@@ -648,6 +654,7 @@ simulator = [
     "switchy_fs/simulator",
     "switchy_mdns/simulator",
     "switchy_random/simulator",
+    "switchy_tcp/simulator",
     "switchy_telemetry?/simulator",
     "switchy_time/random",
     "switchy_time/simulator",

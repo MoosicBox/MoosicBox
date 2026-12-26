@@ -99,7 +99,14 @@ pub fn profile_file_layer(
 
 /// Puts every profile's yt-dlp provisioning in place in the background
 /// (installing a managed binary can take a while), logging what fails.
+///
+/// A simulated server doesn't: yt-dlp is a real program, which would run
+/// outside the simulation.
 pub fn apply_provisioning(profiles: &YoutubeProfiles) {
+    if cfg!(feature = "simulator") {
+        return;
+    }
+
     let profiles = profiles.clone();
     switchy_async::runtime::Handle::current().spawn_with_name(
         "server: apply YouTube provisioning",

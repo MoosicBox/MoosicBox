@@ -62,6 +62,7 @@ mod cors;
 #[cfg(feature = "sqlite")]
 pub(crate) mod db;
 mod events;
+mod http_server;
 #[cfg(feature = "player")]
 mod players;
 mod schedules;
@@ -71,7 +72,8 @@ mod ws;
 #[cfg(feature = "youtube")]
 mod youtube;
 
-use actix_web::{App, dev::ServerHandle, middleware};
+use actix_web::{App, middleware};
+pub use http_server::ServerHandle;
 use moosicbox_config::{AppType, get_or_init_server_identity};
 use moosicbox_music_models::ApiSource;
 use std::{
@@ -80,9 +82,8 @@ use std::{
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
-use switchy_async::util::CancellationToken;
+use switchy_async::{try_join, util::CancellationToken};
 use switchy_database::{Database, config::ConfigDatabase, profiles::PROFILES};
-use tokio::try_join;
 
 /// Error returned when a bundled server cannot reach readiness.
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
@@ -449,7 +450,9 @@ pub async fn run_basic_with_listener<T>(
 /// * `addr` - The network address to bind the server to
 /// * `service_port` - The port number for the service
 /// * `actix_workers` - Optional number of Actix worker threads
-/// * `listener` - Optional pre-configured TCP listener to use instead of binding to addr/port
+/// * `listener` - Optional pre-configured TCP listener to use instead of binding to addr/port.
+///   With the `simulator` feature, addr/port is an address of the simulated network, while a
+///   listener is still one of the operating system
 /// * `local_players` - Whether to enable local audio players (requires `player` feature)
 /// * `upnp_players` - Whether to enable `UPnP` player discovery (requires `upnp` feature)
 /// * `metrics_handler` - `HTTP` metrics handler for telemetry (requires `telemetry` feature)
@@ -878,110 +881,126 @@ pub async fn run<T>(
             }
         };
 
-    let http_server = {
-        let mut http_server = actix_web::HttpServer::new(app);
-
+    let (http_server_handle, http_server, ip) = match listener {
+        // In a simulation the address is one of the simulated network
         #[cfg(feature = "simulator")]
-        {
-            log::debug!("run: starting http_server listening on {addr}:{service_port}...");
-            http_server = http_server.disable_signals();
-            log::debug!("run: started http_server listening on {addr}:{service_port}");
+        None => {
+            let (handle, http_server, addr) =
+                http_server::simulated::start(format!("{addr}:{service_port}"), app).await?;
+            (
+                ServerHandle::from(handle),
+                http_server,
+                addr.ip().to_string(),
+            )
         }
+        listener => {
+            let mut http_server = actix_web::HttpServer::new(app);
 
-        if let Some(listener) = listener {
-            http_server = http_server.listen(listener)?;
-        } else {
-            #[cfg(feature = "tls")]
-            {
-                use openssl::ssl::{SslAcceptor, SslMethod};
-
-                let config_dir =
-                    moosicbox_config::get_config_dir_path().expect("Failed to get config dir");
-
-                let tls_dir = config_dir.join("tls");
-                let cert_path = tls_dir.join("cert.pem");
-                let key_path = tls_dir.join("key.pem");
-
-                if !tls_dir.is_dir() {
-                    std::fs::create_dir_all(&tls_dir).expect("Failed to create tls dir");
-                }
-
-                if !cert_path.is_file() || !key_path.is_file() {
-                    use rcgen::{CertifiedKey, generate_simple_self_signed};
-
-                    let subject_alt_names = vec!["localhost".to_string()];
-
-                    let CertifiedKey { cert, signing_key } =
-                        generate_simple_self_signed(subject_alt_names).unwrap();
-
-                    let mut cert_file = switchy_fs::sync::OpenOptions::new()
-                        .create(true) // To create a new file
-                        .truncate(true)
-                        .write(true)
-                        .open(&cert_path)
-                        .unwrap();
-                    cert_file
-                        .write_all(cert.pem().as_bytes())
-                        .expect("Failed to create cert file");
-
-                    let mut key_file = switchy_fs::sync::OpenOptions::new()
-                        .create(true) // To create a new file
-                        .truncate(true)
-                        .write(true)
-                        .open(&key_path)
-                        .unwrap();
-                    key_file
-                        .write_all(signing_key.serialize_pem().as_bytes())
-                        .expect("Failed to create key file");
-                }
-
-                let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
-
-                builder
-                    .set_private_key_file(&key_path, openssl::ssl::SslFiletype::PEM)
-                    .unwrap();
-
-                builder.set_certificate_chain_file(&cert_path).unwrap();
-
-                http_server = http_server.bind_openssl((addr, service_port), builder)?;
-            }
-            #[cfg(not(feature = "tls"))]
-            {
-                http_server = http_server.bind((addr, service_port))?;
-            }
-        }
-
-        if let Some(workers) = actix_workers {
-            log::debug!("Running with {workers} Actix workers");
-            http_server = http_server.workers(workers);
-        }
-
-        switchy_async::runtime::Handle::current().spawn_with_name("server: ctrl-c", async move {
             #[cfg(feature = "simulator")]
             {
-                Ok::<_, std::io::Error>(())
+                log::debug!("run: starting http_server listening on {addr}:{service_port}...");
+                http_server = http_server.disable_signals();
+                log::debug!("run: started http_server listening on {addr}:{service_port}");
             }
-            #[cfg(not(feature = "simulator"))]
-            {
-                tokio::signal::ctrl_c().await?;
-                log::debug!("Received ctrl-c");
-                Ok::<_, std::io::Error>(())
-            }
-        });
 
-        http_server.run()
+            if let Some(listener) = listener {
+                http_server = http_server.listen(listener)?;
+            } else {
+                #[cfg(feature = "tls")]
+                {
+                    use openssl::ssl::{SslAcceptor, SslMethod};
+
+                    let config_dir =
+                        moosicbox_config::get_config_dir_path().expect("Failed to get config dir");
+
+                    let tls_dir = config_dir.join("tls");
+                    let cert_path = tls_dir.join("cert.pem");
+                    let key_path = tls_dir.join("key.pem");
+
+                    if !tls_dir.is_dir() {
+                        std::fs::create_dir_all(&tls_dir).expect("Failed to create tls dir");
+                    }
+
+                    if !cert_path.is_file() || !key_path.is_file() {
+                        use rcgen::{CertifiedKey, generate_simple_self_signed};
+
+                        let subject_alt_names = vec!["localhost".to_string()];
+
+                        let CertifiedKey { cert, signing_key } =
+                            generate_simple_self_signed(subject_alt_names).unwrap();
+
+                        let mut cert_file = switchy_fs::sync::OpenOptions::new()
+                            .create(true) // To create a new file
+                            .truncate(true)
+                            .write(true)
+                            .open(&cert_path)
+                            .unwrap();
+                        cert_file
+                            .write_all(cert.pem().as_bytes())
+                            .expect("Failed to create cert file");
+
+                        let mut key_file = switchy_fs::sync::OpenOptions::new()
+                            .create(true) // To create a new file
+                            .truncate(true)
+                            .write(true)
+                            .open(&key_path)
+                            .unwrap();
+                        key_file
+                            .write_all(signing_key.serialize_pem().as_bytes())
+                            .expect("Failed to create key file");
+                    }
+
+                    let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+
+                    builder
+                        .set_private_key_file(&key_path, openssl::ssl::SslFiletype::PEM)
+                        .unwrap();
+
+                    builder.set_certificate_chain_file(&cert_path).unwrap();
+
+                    http_server = http_server.bind_openssl((addr, service_port), builder)?;
+                }
+                #[cfg(not(feature = "tls"))]
+                {
+                    http_server = http_server.bind((addr, service_port))?;
+                }
+            }
+
+            if let Some(workers) = actix_workers {
+                log::debug!("Running with {workers} Actix workers");
+                http_server = http_server.workers(workers);
+            }
+
+            switchy_async::runtime::Handle::current().spawn_with_name(
+                "server: ctrl-c",
+                async move {
+                    #[cfg(feature = "simulator")]
+                    {
+                        Ok::<_, std::io::Error>(())
+                    }
+                    #[cfg(not(feature = "simulator"))]
+                    {
+                        tokio::signal::ctrl_c().await?;
+                        log::debug!("Received ctrl-c");
+                        Ok::<_, std::io::Error>(())
+                    }
+                },
+            );
+
+            let http_server = http_server.run();
+            let handle = ServerHandle::from(http_server.handle());
+            let http_server = switchy_async::runtime::Handle::current()
+                .spawn_with_name("server: http", http_server);
+            let ip = local_ip_address::local_ip().map_or_else(
+                |e| {
+                    moosicbox_assert::die_or_warn!("Failed to get local ip address: {e:?}");
+                    "127.0.0.1".to_string()
+                },
+                |x| x.to_string(),
+            );
+            (handle, http_server, ip)
+        }
     };
-    let http_server_handle = http_server.handle();
-    let http_server =
-        switchy_async::runtime::Handle::current().spawn_with_name("server: http", http_server);
-
-    let ip = local_ip_address::local_ip().map_or_else(
-        |e| {
-            moosicbox_assert::die_or_warn!("Failed to get local ip address: {e:?}");
-            "127.0.0.1".to_string()
-        },
-        |x| x.to_string(),
-    );
 
     if let Err(e) = switchy_mdns::register_service(&server_id, &ip, service_port).await {
         moosicbox_assert::die_or_error!("Failed to register mdns service: {e:?}");

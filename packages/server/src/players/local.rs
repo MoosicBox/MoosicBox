@@ -57,6 +57,8 @@ pub async fn init(
         moosicbox_tunnel_sender::sender::TunnelSenderHandle,
     >,
 ) -> Result<(), InitError> {
+    // A simulated server has no outputs: the machine's own aren't part of the simulation
+    #[cfg(not(feature = "simulator"))]
     moosicbox_audio_output::scan_outputs().await?;
 
     let handle =

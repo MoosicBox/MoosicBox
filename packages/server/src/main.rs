@@ -87,7 +87,7 @@ fn main() -> std::io::Result<()> {
 #[allow(clippy::too_many_lines, clippy::vec_init_then_push)]
 fn serve(
     config: ServeConfig,
-    on_started: impl FnOnce(actix_web::dev::ServerHandle) + Send,
+    on_started: impl FnOnce(moosicbox_server::ServerHandle) + Send,
 ) -> std::io::Result<()> {
     let ServeConfig {
         file_config,
@@ -276,7 +276,7 @@ mod service {
     #[cfg(feature = "tray")]
     pub fn connect_tray(
         tray: &moosicbox_server_service::tray::TrayHandle,
-        handle: actix_web::dev::ServerHandle,
+        handle: moosicbox_server::ServerHandle,
     ) {
         use moosicbox_server_service::tray::ServerStatus;
 

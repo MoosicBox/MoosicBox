@@ -9,7 +9,10 @@ use simvar::{Sim, plan::InteractionPlan as _, switchy::random::rng};
 
 pub mod plan;
 
-use crate::{host::moosicbox_server::HOST, queue_bounce};
+use crate::{
+    host::moosicbox_server::{HOST, take_running_server},
+    queue_bounce,
+};
 
 /// Starts the fault injector client in the simulation.
 ///
@@ -38,30 +41,27 @@ async fn perform_interaction(
     match interaction {
         Interaction::Sleep(duration) => {
             log::debug!("perform_interaction: sleeping for duration={duration:?}");
-            tokio::time::sleep(*duration).await;
+            switchy_async::time::sleep(*duration).await;
         }
         Interaction::Bounce(host) => {
-            let handle = crate::host::moosicbox_server::HANDLE
-                .lock()
-                .unwrap()
-                .clone();
-            if let Some(handle) = handle {
-                log::debug!("perform_interaction: queueing bouncing '{host}'");
-                let token = crate::host::moosicbox_server::CANCELLATION_TOKEN
-                    .lock()
-                    .unwrap()
-                    .clone();
-                if let Some(token) = token {
-                    token.cancel();
-                }
-                let gracefully = rng().gen_bool(0.8);
-                log::info!("stopping '{HOST}' gracefully={gracefully}");
-                handle.stop(gracefully).await;
-                log::info!("stopped '{HOST}' gracefully={gracefully}");
-                queue_bounce(HOST.to_string());
-            }
+            log::debug!("perform_interaction: bouncing '{host}'");
+            bounce_server(rng().gen_bool(0.8)).await;
         }
     }
 
     Ok(())
+}
+
+/// Stops the current run's server and has its host restarted. Does nothing if no server has started
+/// since the last bounce.
+///
+/// If `gracefully`, requests that are being answered are finished first.
+pub async fn bounce_server(gracefully: bool) {
+    let Some(handle) = take_running_server() else {
+        return;
+    };
+    log::info!("stopping '{HOST}' gracefully={gracefully}");
+    handle.stop(gracefully).await;
+    log::info!("stopped '{HOST}' gracefully={gracefully}");
+    queue_bounce(HOST);
 }

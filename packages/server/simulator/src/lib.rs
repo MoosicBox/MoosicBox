@@ -21,7 +21,7 @@
 //! impl SimBootstrap for MySimulator {
 //!     fn on_start(&self, sim: &mut impl Sim) {
 //!         // Start the MoosicBox server in the simulation
-//!         host::moosicbox_server::start(sim, None);
+//!         host::moosicbox_server::start(sim);
 //!
 //!         // Start client simulators
 //!         client::health_checker::start(sim);
@@ -47,42 +47,41 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
-use simvar::{Sim, switchy::tcp::TcpStream};
+use simvar::{
+    Sim,
+    switchy::{tcp::TcpStream, time::simulator::step_multiplier},
+};
 
 pub mod client;
 pub mod host;
 pub mod http;
 
-static ACTIONS: LazyLock<Arc<Mutex<VecDeque<Action>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(VecDeque::new())));
+/// The run's queued actions. Runs execute next to each other in one process.
+#[derive(Default)]
+struct Actions(Mutex<VecDeque<Action>>);
 
 enum Action {
     Bounce(String),
 }
 
-/// Queues a bounce (restart) action for a host.
-///
-/// # Panics
-///
-/// * If the `ACTIONS` `Mutex` fails to lock
+/// Queues a bounce (restart) action for a host of the current run.
 pub fn queue_bounce(host: impl Into<String>) {
-    ACTIONS
-        .lock()
-        .unwrap()
-        .push_back(Action::Bounce(host.into()));
+    with_actions(|actions| actions.push_back(Action::Bounce(host.into())));
 }
 
-/// Handles all queued actions in the simulation.
-///
-/// # Panics
-///
-/// * If `ACTIONS` `Mutex` fails to lock
+fn with_actions<T>(f: impl FnOnce(&mut VecDeque<Action>) -> T) -> T {
+    let actions = switchy_simulation::state::<Actions>();
+    let mut actions = actions.0.lock().unwrap_or_else(PoisonError::into_inner);
+    f(&mut actions)
+}
+
+/// Handles all queued actions of the current run.
 pub fn handle_actions(sim: &mut impl Sim) {
-    let actions = ACTIONS.lock().unwrap().drain(..).collect::<Vec<_>>();
+    let actions = with_actions(std::mem::take);
     for action in actions {
         match action {
             Action::Bounce(host) => {
@@ -93,23 +92,13 @@ pub fn handle_actions(sim: &mut impl Sim) {
     }
 }
 
-/// Clears all queued actions.
-///
-/// # Panics
-///
-/// * If the `ACTIONS` `Mutex` fails to lock
-#[cfg(test)]
-fn clear_actions() {
-    ACTIONS.lock().unwrap().clear();
-}
-
 /// Attempts to connect to a TCP stream with retries.
 ///
 /// # Errors
 ///
 /// * If connecting fails with a non-retryable `std::io::ErrorKind`
 /// * If connecting keeps failing until `max_attempts` is reached
-/// * If the connection attempt times out after 5000ms
+/// * If the connection attempt times out after 5000 steps of the simulation
 ///
 /// # Examples
 ///
@@ -123,9 +112,11 @@ fn clear_actions() {
 /// # }
 /// ```
 pub async fn try_connect(addr: &str, max_attempts: usize) -> Result<TcpStream, std::io::Error> {
+    // In steps, as one alone may take longer than any fixed time
+    let timeout = Duration::from_millis(5000 * step_multiplier());
     let mut count = 0;
     Ok(loop {
-        tokio::select! {
+        switchy_async::select! {
             resp = TcpStream::connect(addr) => {
                 match resp {
                     Ok(x) => break x,
@@ -140,12 +131,12 @@ pub async fn try_connect(addr: &str, max_attempts: usize) -> Result<TcpStream, s
                             return Err(e);
                         }
 
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        switchy_async::time::sleep(timeout).await;
                     }
                 }
             }
-            () = tokio::time::sleep(Duration::from_secs(5)) => {
-                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Timed out after 5000ms"));
+            () = switchy_async::time::sleep(timeout) => {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Timed out after 5000 steps"));
             }
         }
     })
@@ -155,7 +146,6 @@ pub async fn try_connect(addr: &str, max_attempts: usize) -> Result<TcpStream, s
 mod tests {
     use std::future::Future;
 
-    use serial_test::serial;
     use simvar::{Sim, client::ClientResult, host::HostResult};
 
     use super::*;
@@ -199,45 +189,36 @@ mod tests {
         use super::*;
 
         #[test_log::test]
-        #[serial]
         fn queues_single_bounce_action() {
-            clear_actions();
             queue_bounce("test_host");
 
-            let actions = ACTIONS.lock().unwrap();
+            let actions = with_actions(std::mem::take);
             assert_eq!(actions.len(), 1);
             assert!(matches!(&actions[0], Action::Bounce(h) if h == "test_host"));
-            drop(actions);
         }
 
         #[test_log::test]
-        #[serial]
         fn queues_multiple_bounce_actions_in_order() {
-            clear_actions();
             queue_bounce("host1");
             queue_bounce("host2");
             queue_bounce("host3");
 
-            let actions = ACTIONS.lock().unwrap();
+            let actions = with_actions(std::mem::take);
             assert_eq!(actions.len(), 3);
             assert!(matches!(&actions[0], Action::Bounce(h) if h == "host1"));
             assert!(matches!(&actions[1], Action::Bounce(h) if h == "host2"));
             assert!(matches!(&actions[2], Action::Bounce(h) if h == "host3"));
-            drop(actions);
         }
 
         #[test_log::test]
-        #[serial]
         fn accepts_string_and_str_inputs() {
-            clear_actions();
             queue_bounce("str_host");
             queue_bounce(String::from("string_host"));
 
-            let actions = ACTIONS.lock().unwrap();
+            let actions = with_actions(std::mem::take);
             assert_eq!(actions.len(), 2);
             assert!(matches!(&actions[0], Action::Bounce(h) if h == "str_host"));
             assert!(matches!(&actions[1], Action::Bounce(h) if h == "string_host"));
-            drop(actions);
         }
     }
 
@@ -245,9 +226,7 @@ mod tests {
         use super::*;
 
         #[test_log::test]
-        #[serial]
         fn handles_empty_action_queue() {
-            clear_actions();
             let mut sim = MockSim::new();
 
             handle_actions(&mut sim);
@@ -256,9 +235,7 @@ mod tests {
         }
 
         #[test_log::test]
-        #[serial]
         fn drains_and_processes_all_bounce_actions() {
-            clear_actions();
             queue_bounce("host_a");
             queue_bounce("host_b");
 
@@ -271,13 +248,11 @@ mod tests {
             assert_eq!(sim.bounced_hosts[1], "host_b");
 
             // Verify queue is now empty
-            assert!(ACTIONS.lock().unwrap().is_empty());
+            assert!(with_actions(|x| x.is_empty()));
         }
 
         #[test_log::test]
-        #[serial]
         fn clears_queue_after_handling() {
-            clear_actions();
             queue_bounce("host1");
             queue_bounce("host2");
 
@@ -285,7 +260,7 @@ mod tests {
             handle_actions(&mut sim);
 
             // Queue should be empty after handling
-            assert!(ACTIONS.lock().unwrap().is_empty());
+            assert!(with_actions(|x| x.is_empty()));
 
             // Handle again should have no effect
             handle_actions(&mut sim);
@@ -293,9 +268,7 @@ mod tests {
         }
 
         #[test_log::test]
-        #[serial]
         fn processes_actions_in_fifo_order() {
-            clear_actions();
             queue_bounce("first");
             queue_bounce("second");
             queue_bounce("third");

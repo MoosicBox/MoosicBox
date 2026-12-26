@@ -13,20 +13,30 @@ version     = "0.6.0"
 [package.metadata]
 examples = false
 
+# The server does not start without a database
+[[test]]
+name              = "whole_run"
+required-features = ["sqlite"]
+
 [dependencies]
 moosicbox_assert = { workspace = true }
 moosicbox_config = { workspace = true }
 moosicbox_server = { workspace = true, features = ["simulator"] }
-switchy_async    = { workspace = true, features = ["io", "tokio"] }
-switchy_env      = { workspace = true, features = ["std"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "simulator",
+    "time",
+] }
+switchy_simulation = { workspace = true }
 
-openport = { workspace = true }
 simvar = { workspace = true, features = [
     "async",
     "database",
     "fs",
     "http",
     "mdns",
+    "pretty_env_logger",
     "random",
     "tcp",
     "telemetry",
@@ -36,16 +46,17 @@ simvar = { workspace = true, features = [
 ] }
 switchy_telemetry = { workspace = true }
 
-actix-web  = { workspace = true }
 log        = { workspace = true }
-net2       = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 strum      = { workspace = true, features = ["derive", "std"] }
-tokio      = { workspace = true }
 
 [dev-dependencies]
-serial_test = { workspace = true }
-test-log    = { workspace = true }
+moosicbox_schema  = { workspace = true, features = ["sqlite"] }
+moosicbox_session = { workspace = true, features = ["events"] }
+
+switchy_database = { workspace = true, features = ["simulator"] }
+
+test-log = { workspace = true }
 
 [features]
 default = ["player", "sqlite", "telemetry", "upnp"]
@@ -54,10 +65,9 @@ fail-on-warnings = [
     "moosicbox_assert/fail-on-warnings",
     "moosicbox_config/fail-on-warnings",
     "moosicbox_server/fail-on-warnings",
-    "openport/fail-on-warnings",
     "simvar/fail-on-warnings",
     "switchy_async/fail-on-warnings",
-    "switchy_env/fail-on-warnings",
+    "switchy_simulation/fail-on-warnings",
     "switchy_telemetry/fail-on-warnings",
 ]
 

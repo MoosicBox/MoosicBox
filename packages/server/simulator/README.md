@@ -102,7 +102,7 @@ struct Simulator;
 
 impl SimBootstrap for Simulator {
     fn on_start(&self, sim: &mut impl Sim) {
-        host::moosicbox_server::start(sim, None);
+        host::moosicbox_server::start(sim);
         client::health_checker::start(sim);
         client::fault_injector::start(sim);
     }
@@ -131,9 +131,16 @@ assert_eq!(parsed.status_code, 200);
 cargo run -p moosicbox_server_simulator
 ```
 
-Optional environment variable:
+It runs until it is stopped. Optional environment variables (`simvar` has more):
 
-- `PORT`: service port used by `host::moosicbox_server::start` in the simulator binary
+- `SIMULATOR_DURATION`: how long a run is, such as `130s`: one step for each millisecond. The
+  health is checked at the start and then about every 61,000 steps
+- `SIMULATOR_RUNS`: how many runs to make, each with a seed of its own
+- `SIMULATOR_SEED`: the first run's seed
+- `SIMULATOR_MAX_PARALLEL`: how many runs to execute at a time. One by default, as runs next to
+  each other share some of the server's state, and are then not deterministic
+- `SIMULATOR_VERIFY_DETERMINISM`: `process` replays each run and fails if it did anything else
+- `RUST_LOG`: what to log, such as `moosicbox_server=info`
 
 ## Modules
 
@@ -148,7 +155,7 @@ Client-side simulation actors and utilities:
 
 Host/server-side simulation implementations:
 
-- **moosicbox_server**: MoosicBox server host actor with TCP proxying
+- **moosicbox_server**: MoosicBox server host actor, serving on the simulated network
 
 ### http
 
@@ -170,17 +177,14 @@ HTTP request and response utilities:
 ### Retry Logic
 
 - **Max Attempts**: Configurable retry limit
-- **Backoff**: 5-second delay between attempts
-- **Timeout**: 5-second timeout per attempt
+- **Backoff**: 5,000 simulation steps between attempts
+- **Timeout**: 5,000 simulation steps per attempt
 
 ## Dependencies
 
 ### Core Dependencies
 
 - **simvar**: Deterministic simulation framework with async, TCP, HTTP, and network support
-- **tokio**: Async runtime and networking
-- **actix-web**: Web server framework (used by moosicbox_server host)
-- **openport**: Port allocation utilities
 
 ### MoosicBox Dependencies
 
@@ -193,13 +197,12 @@ HTTP request and response utilities:
 ### Switchy Dependencies
 
 - **switchy_async**: Async runtime abstraction
-- **switchy_env**: Environment variable abstraction
+- **switchy_simulation**: State of each run
 - **switchy_telemetry**: Telemetry support
 
 ### Other Dependencies
 
 - **log**: Logging facade
-- **net2**: Network utilities for TCP configuration
 - **serde_json**: JSON serialization
 - **strum**: Enum utilities
 

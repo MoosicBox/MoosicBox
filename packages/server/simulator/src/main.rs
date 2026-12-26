@@ -10,26 +10,16 @@
 //! cargo run -p moosicbox_server_simulator
 //! ```
 //!
-//! # Environment Variables
-//!
-//! * `PORT` - Optional port number for the `MoosicBox` server (default: auto-selected)
+//! Runs execute one after another, unless `SIMULATOR_MAX_PARALLEL` says otherwise.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::{process::ExitCode, sync::LazyLock};
+use std::process::ExitCode;
 
 use moosicbox_server_simulator::{client, handle_actions, host};
 use simvar::{Sim, SimBootstrap, run_simulation};
-
-/// Optional port number from environment variable for the `MoosicBox` server.
-///
-/// # Panics
-///
-/// * If `PORT` environment variable is set but cannot be parsed as a `u16`
-static PORT: LazyLock<Option<u16>> =
-    LazyLock::new(|| switchy_env::var_parse_opt("PORT").expect("Invalid PORT env var"));
 
 /// Main simulator bootstrap for running the `MoosicBox` server simulation.
 ///
@@ -38,7 +28,7 @@ pub struct Simulator;
 
 impl SimBootstrap for Simulator {
     fn on_start(&self, sim: &mut impl Sim) {
-        host::moosicbox_server::start(sim, *PORT);
+        host::moosicbox_server::start(sim);
 
         client::health_checker::start(sim);
         client::fault_injector::start(sim);
@@ -50,6 +40,13 @@ impl SimBootstrap for Simulator {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // The server keeps some of its state (profiles, databases, event listeners) for the whole
+    // process. Runs next to each other would share it, and a seed would not always do the same.
+    if std::env::var_os("SIMULATOR_MAX_PARALLEL").is_none() {
+        // SAFETY: no other thread has started yet
+        unsafe { std::env::set_var("SIMULATOR_MAX_PARALLEL", "1") };
+    }
+
     let results = run_simulation(Simulator)?;
 
     // A run cut short (by a failure, which is reported too, or a stop) did not fail.

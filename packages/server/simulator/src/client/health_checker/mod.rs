@@ -4,11 +4,12 @@
 //! health status by making HTTP requests to the health endpoint and validating
 //! the responses.
 
-use std::sync::LazyLock;
+use std::time::Duration;
 
 use plan::{HealthCheckInteractionPlan, Interaction};
 use serde_json::Value;
 use simvar::{Sim, plan::InteractionPlan as _, switchy::time::simulator::step_multiplier};
+use switchy_async::time::sleep;
 
 pub mod plan;
 
@@ -27,7 +28,7 @@ pub fn start(sim: &mut impl Sim) {
         loop {
             while let Some(interaction) = plan.step() {
                 perform_interaction(interaction).await?;
-                tokio::time::sleep(std::time::Duration::from_secs(step_multiplier() * 60)).await;
+                sleep(Duration::from_secs(step_multiplier() * 60)).await;
             }
 
             plan.gen_interactions(1000);
@@ -43,7 +44,7 @@ async fn perform_interaction(
     match interaction {
         Interaction::Sleep(duration) => {
             log::debug!("perform_interaction: sleeping for duration={duration:?}");
-            tokio::time::sleep(*duration).await;
+            sleep(*duration).await;
         }
         Interaction::HealthCheck(host) => {
             log::debug!("perform_interaction: checking health for host={host}");
@@ -54,17 +55,27 @@ async fn perform_interaction(
     Ok(())
 }
 
-async fn health_check(host: &str) -> Result<(), Box<dyn std::error::Error + Send>> {
-    static TIMEOUT: LazyLock<u64> = LazyLock::new(|| 10 * step_multiplier());
+/// Checks that the server at `host` answers as a healthy one does, waiting for it to start.
+///
+/// # Errors
+///
+/// * If there is no healthy answer within 10,000 steps of the simulation
+///
+/// # Panics
+///
+/// * If the server's answer is not that of a healthy one
+pub async fn health_check(host: &str) -> Result<(), Box<dyn std::error::Error + Send>> {
+    // Each run has its own step multiplier
+    let timeout = 10 * step_multiplier();
 
-    tokio::select! {
+    switchy_async::select! {
         resp = assert_health(host) => {
             resp?;
         }
-        () = tokio::time::sleep(std::time::Duration::from_secs(*TIMEOUT)) => {
+        () = sleep(Duration::from_secs(timeout)) => {
             return Err(Box::new(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                format!("Failed to get healthy response within {} seconds", *TIMEOUT)
+                format!("Failed to get healthy response within {timeout} seconds")
             )) as Box<dyn std::error::Error + Send>);
         }
     }
@@ -80,7 +91,7 @@ async fn assert_health(host: &str) -> Result<(), Box<dyn std::error::Error + Sen
             Ok(stream) => stream,
             Err(e) => {
                 log::error!("[Client] Failed to connect to server: {e:?}");
-                tokio::time::sleep(std::time::Duration::from_millis(step_multiplier())).await;
+                sleep(Duration::from_millis(step_multiplier())).await;
                 continue;
             }
         };
