@@ -1,0 +1,44 @@
+name: README accuracy
+
+on:
+    workflow_dispatch:
+        inputs:
+            packages:
+                description: Only these packages, separated by commas
+                type: string
+            all:
+                description: Every package, not only those that changed since the last run
+                type: boolean
+            guidance:
+                description: What the agents should observe besides
+                type: string
+            model:
+                description: Model to use
+                type: string
+            runners:
+                description: Runners to use at most
+                type: number
+                default: 10
+
+permissions:
+    contents: write
+    pull-requests: write
+
+concurrency:
+    group: agents-readme
+
+jobs:
+    agents:
+        uses: BSteffaniak/bcode/.github/workflows/agents.yml@master
+        with:
+            job: readme
+            bcode: master
+            packages: ${{ inputs.packages }}
+            all: ${{ inputs.all }}
+            guidance: ${{ inputs.guidance }}
+            model: ${{ inputs.model }}
+            runners: ${{ fromJSON(inputs.runners) }}
+            setup: bash .github/agents/setup.sh
+        secrets:
+            claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+            github-token: ${{ secrets.MOOSICBOX_BOT_UPGRADES_TOKEN }}

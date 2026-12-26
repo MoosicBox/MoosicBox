@@ -1,0 +1,3 @@
+context = [".github/agents/tests.md", "AGENTS.md"]
+extends = "tests"
+model   = "claude-opus-5-6"
