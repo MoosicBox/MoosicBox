@@ -15,9 +15,23 @@ use crate::RENDERER;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 enum ScanEvent {
-    Count { scanned: usize, total: usize },
-    Scanned { scanned: usize, total: usize },
-    Finished { scanned: usize, total: usize },
+    Count {
+        scanned: usize,
+        total: usize,
+    },
+    Scanned {
+        scanned: usize,
+        total: usize,
+    },
+    Finished {
+        scanned: usize,
+        total: usize,
+        // Older servers don't say
+        #[serde(default)]
+        skipped: usize,
+        #[serde(default)]
+        failed: usize,
+    },
 }
 
 impl From<ScanEvent> for ScanProgress {
@@ -26,11 +40,20 @@ impl From<ScanEvent> for ScanProgress {
             ScanEvent::Count { scanned, total } | ScanEvent::Scanned { scanned, total } => Self {
                 scanned,
                 total,
+                skipped: 0,
+                failed: 0,
                 finished: false,
             },
-            ScanEvent::Finished { scanned, total } => Self {
+            ScanEvent::Finished {
                 scanned,
                 total,
+                skipped,
+                failed,
+            } => Self {
+                scanned,
+                total,
+                skipped,
+                failed,
                 finished: true,
             },
         }
@@ -80,7 +103,38 @@ mod tests {
             ScanProgress {
                 scanned: 3,
                 total: 10,
+                skipped: 0,
+                failed: 0,
                 finished: false,
+            }
+        );
+
+        let finished =
+            |event| ScanProgress::from(serde_json::from_value::<ScanEvent>(event).unwrap());
+        let expected = ScanProgress {
+            scanned: 7,
+            total: 10,
+            skipped: 1,
+            failed: 2,
+            finished: true,
+        };
+        assert_eq!(
+            finished(serde_json::json!({
+                "type": "FINISHED",
+                "scanned": 7,
+                "total": 10,
+                "skipped": 1,
+                "failed": 2,
+            })),
+            expected
+        );
+        // As older servers send it
+        assert_eq!(
+            finished(serde_json::json!({ "type": "FINISHED", "scanned": 7, "total": 10 })),
+            ScanProgress {
+                skipped: 0,
+                failed: 0,
+                ..expected
             }
         );
     }

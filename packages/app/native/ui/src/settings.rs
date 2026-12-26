@@ -16,7 +16,7 @@ use moosicbox_app_models::{
     AccountDetails, AuthMethod, Connection, ConnectionStatus, DownloadSettings, MusicApiSettings,
     ScanSettings, ServerSelection, TunnelSettings,
 };
-use moosicbox_scan_models::api::ApiScanPathEstimate;
+use moosicbox_scan_models::api::{ApiScanIssues, ApiScanPathEstimate};
 use strum::{AsRefStr, EnumString};
 
 use crate::{
@@ -483,11 +483,15 @@ pub(crate) fn setting_switch(label: &str, route: &str, name: &str, on: bool) -> 
 
 /// Renders the scan settings section content.
 ///
-/// Displays the list of configured scan paths with delete controls, and a
+/// Displays the list of configured scan paths with delete controls, a
 /// switch for scanning folders again when their files change where the
-/// server has it.
+/// server has it, and the files scans left out, `issues`, if there are any.
 #[must_use]
-pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Containers {
+pub fn scan_settings_content(
+    scan_settings: &ScanSettings,
+    issues: &ApiScanIssues,
+    can_pick: bool,
+) -> Containers {
     container! {
         div #settings-scan-settings-section {
             h2 { "Scan Settings" }
@@ -531,9 +535,26 @@ pub fn scan_settings_content(scan_settings: &ScanSettings, can_pick: bool) -> Co
                     on,
                 ))
             }
+            @if !issues.issues.is_empty() {
+                h3 { "Left out of the library:" }
+                ul {
+                    @for issue in &issues.issues {
+                        li {
+                            (issue.path)
+                            div color=#888 { (issue.reason) }
+                        }
+                    }
+                }
+                @if issues.total > issues.issues.len() as u64 {
+                    (format!("and {} more", issues.total - issues.issues.len() as u64))
+                }
+            }
         }
     }
 }
+
+/// The most files scans left out that the scan settings list.
+pub const MAX_SCAN_ISSUES: usize = 50;
 
 /// Where scan paths are added and deleted.
 pub const SCAN_PATH_ROUTE: &str = "/settings/scan/scan-path";
@@ -2149,6 +2170,7 @@ mod tests {
                             scan_paths: vec!["/music".to_string()],
                             auto_scan,
                         },
+                        &ApiScanIssues::default(),
                         false,
                     ),
                     ..Container::default()
@@ -2169,6 +2191,41 @@ mod tests {
 
         let without = markup(None);
         assert!(!without.contains(AUTO_SCAN_ROUTE), "{without}");
+    }
+
+    #[test]
+    fn files_left_out_of_scans_are_listed_with_why() {
+        let markup = |count, total| {
+            let issues = (0..count)
+                .map(|i| moosicbox_scan_models::api::ApiScanIssue {
+                    path: format!("/music/{i}.flac"),
+                    kind: moosicbox_scan_models::api::ApiScanIssueKind::Failed,
+                    reason: "No stream marker".to_string(),
+                })
+                .collect();
+            let issues = ApiScanIssues { issues, total };
+            let settings = ScanSettings {
+                scan_paths: vec!["/music".to_string()],
+                auto_scan: None,
+            };
+            format!(
+                "{:?}",
+                Container {
+                    children: scan_settings_content(&settings, &issues, false),
+                    ..Container::default()
+                }
+            )
+        };
+
+        assert!(!markup(0, 0).contains("Left out"));
+
+        let one = markup(1, 1);
+        assert!(one.contains("/music/0.flac"), "{one}");
+        assert!(one.contains("No stream marker"), "{one}");
+        assert!(!one.contains(" more"), "{one}");
+
+        let many = markup(2, 5);
+        assert!(many.contains("and 3 more"), "{many}");
     }
 
     #[test]

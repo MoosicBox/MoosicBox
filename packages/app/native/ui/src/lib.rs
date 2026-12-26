@@ -2366,6 +2366,11 @@ pub struct ScanProgress {
     pub scanned: usize,
     /// Tracks found to scan.
     pub total: usize,
+    /// Files and folders left out because the library can't have them, once
+    /// the scan has finished.
+    pub skipped: usize,
+    /// Files and folders that couldn't be read, once the scan has finished.
+    pub failed: usize,
     /// Whether the scan has finished.
     pub finished: bool,
 }
@@ -2380,6 +2385,7 @@ pub fn scan_status(progress: Option<ScanProgress>) -> Containers {
             scanned,
             total,
             finished: false,
+            ..
         }) => notice(
             SCAN_STATUS_ID,
             &format!("Scanning: {scanned} of {total} tracks"),
@@ -2388,14 +2394,25 @@ pub fn scan_status(progress: Option<ScanProgress>) -> Containers {
         ),
         Some(ScanProgress {
             scanned,
+            skipped,
+            failed,
             finished: true,
             ..
-        }) => notice(
-            SCAN_STATUS_ID,
-            &format!("Scan finished: {scanned} tracks"),
-            10,
-            true,
-        ),
+        }) => {
+            use std::fmt::Write as _;
+
+            let mut message = format!("Scan finished: {scanned} tracks");
+            if failed > 0 {
+                let _ = write!(message, ", {failed} couldn't be read");
+            }
+            if skipped > 0 {
+                let _ = write!(message, ", {skipped} skipped");
+            }
+            if failed + skipped > 0 {
+                message.push_str(". See the scan settings");
+            }
+            notice(SCAN_STATUS_ID, &message, 10, true)
+        }
     }
 }
 

@@ -727,6 +727,7 @@ fn actual_named_producer_containers_preserve_shell_and_untouched_siblings() {
                 scan_paths: vec![],
                 auto_scan: Some(false),
             },
+            &moosicbox_scan_models::api::ApiScanIssues::default(),
             false,
         ),
     ];

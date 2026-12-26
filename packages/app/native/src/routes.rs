@@ -29,8 +29,8 @@ use moosicbox_app_native_ui::{
     downloads::DownloadTab,
     search::results_content,
     settings::{
-        Connections, ServerData, ServerProfiles, SignIn, download_settings_content,
-        scan_settings_content, tunnel_settings_content,
+        Connections, MAX_SCAN_ISSUES, ServerData, ServerProfiles, SignIn,
+        download_settings_content, scan_settings_content, tunnel_settings_content,
     },
     state::State,
 };
@@ -48,7 +48,9 @@ use moosicbox_music_models::{
     api::{ApiAlbum, ApiArtist},
 };
 use moosicbox_paging::Page;
-use moosicbox_scan_models::api::{ApiScanPath, ApiScanPathEstimate, ApiScanSettings};
+use moosicbox_scan_models::api::{
+    ApiScanIssues, ApiScanPath, ApiScanPathEstimate, ApiScanSettings,
+};
 use moosicbox_session_models::{
     ApiConnection, ApiPlayedItem, ApiSession, CreateSession, CreateSessionPlaylist, DeleteSession,
     PlaybackTarget, UpdateSession,
@@ -4373,6 +4375,34 @@ async fn fetch_scan_settings(host: &str) -> Option<ApiScanSettings> {
         .ok()
 }
 
+/// Fetches the first files the server's scans left out, which are none where
+/// the server doesn't say, such as an older one.
+async fn fetch_scan_issues(host: &str) -> ApiScanIssues {
+    let response = match CLIENT
+        .get(&format!("{host}/scan/issues"))
+        .query_param("limit", &MAX_SCAN_ISSUES.to_string())
+        .for_server()
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            log::debug!("fetch_scan_issues: {}", response.status());
+            return ApiScanIssues::default();
+        }
+        Err(e) => {
+            log::debug!("fetch_scan_issues: {e:?}");
+            return ApiScanIssues::default();
+        }
+    };
+
+    response
+        .json()
+        .await
+        .inspect_err(|e| log::debug!("fetch_scan_issues: invalid issues: {e:?}"))
+        .unwrap_or_default()
+}
+
 /// Handles changing whether folders are scanned again when their files
 /// change: the server's `autoScan` setting, given in the query. Answers with
 /// the refreshed scan settings.
@@ -4435,7 +4465,8 @@ async fn scan_settings(host: &str, fragments: Containers) -> Result<Content, Rou
         auto_scan: fetch_scan_settings(host).await.map(|x| x.auto_scan),
     };
 
-    let markup = scan_settings_content(&settings, crate::host::can_pick_folders());
+    let issues = fetch_scan_issues(host).await;
+    let markup = scan_settings_content(&settings, &issues, crate::host::can_pick_folders());
 
     Ok(Content::builder()
         .with_fragments(markup)
