@@ -11,24 +11,32 @@
 //! When the scan path itself can't be reached, or is empty, as when the
 //! drive it's on is unplugged or a network share isn't mounted, its tracks
 //! are left as they are. Tracks in a folder that's there but can't be read
-//! are left as they are too.
+//! are left as they are too, as are those:
+//!
+//! * On a drive that's away and is a scan path of its own inside another
+//! * Behind links that aren't followed because they lead up
+//! * Whose files are there but that scans leave out for their names
+//!
+//! When a scan path is removed, its tracks that no other scan path has are
+//! marked missing at once, since no scan looks for them any more.
 //!
 //! Tracks missing for longer than [`purge_after_days`] are purged: deleted
 //! from the library, with the albums and artists they leave empty.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
+use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_library::db::{self as library_db, RemovedItems};
-use moosicbox_music_models::TrackApiSource;
 use switchy_database::profiles::LibraryDatabase;
 use tokio::fs;
 
 use crate::{
-    db::get_scan_locations_for_origin,
-    local::{Listing, ScanError},
+    db::replace_scan_issues,
+    local::{Listing, ScanError, is_left_out_by_name},
+    output::ScanOutput,
 };
 
 /// The environment variable that sets how many days a track can be missing
@@ -69,6 +77,9 @@ pub struct MissingTracks {
     pub gone: Vec<u64>,
     /// The missing tracks found again.
     pub back: Vec<u64>,
+    /// The files of tracks that are where they were, but that scans leave
+    /// out for their names. The library keeps those tracks.
+    pub left_out: Vec<PathBuf>,
 }
 
 /// Compares the library's local tracks in `directory` with the music files a
@@ -76,6 +87,9 @@ pub struct MissingTracks {
 ///
 /// Tracks whose files weren't found are marked missing, and missing ones
 /// whose files were are found again.
+///
+/// A track whose file is there but left out for its name, as an earlier
+/// version didn't, is kept, and so is one that can't be looked for.
 ///
 /// Nothing is marked missing when the scan can't tell what's gone: when the
 /// scan path holding `directory` can't be reached or is empty, or for
@@ -89,11 +103,7 @@ pub async fn update_missing_tracks(
     directory: &Path,
     listing: &Listing,
 ) -> Result<MissingTracks, ScanError> {
-    let roots = get_scan_locations_for_origin(db, TrackApiSource::Local)
-        .await?
-        .into_iter()
-        .filter_map(|location| location.path.map(PathBuf::from))
-        .collect::<Vec<_>>();
+    let roots = scan_roots(db).await?;
     let root = scan_root(&roots, directory);
 
     let found = listing.track_paths().collect::<BTreeSet<_>>();
@@ -113,7 +123,21 @@ pub async fn update_missing_tracks(
         if !path.starts_with(directory) {
             continue;
         }
-        let there = found.contains(path);
+        let mut there = found.contains(path);
+        if !there && path.strip_prefix(root).is_ok_and(is_left_out_by_name) {
+            match fs::metadata(path).await {
+                Ok(metadata) => there = metadata.is_file(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                // It may be there
+                Err(e) => {
+                    log::warn!("Couldn't look for {}: {e}", path.display());
+                    continue;
+                }
+            }
+            if there {
+                changes.left_out.push(path.to_path_buf());
+            }
+        }
         if there && track.missing {
             changes.back.push(track.id);
         } else if !there
@@ -140,9 +164,175 @@ pub async fn update_missing_tracks(
     Ok(changes)
 }
 
+/// Gives the library's tracks the paths that `listing`, of `directory` in the
+/// scan path `root`, has their files at.
+///
+/// It's for files reached another way than before: a link to their folder was
+/// added, or the folder it leads to became a scan path. The tracks would go
+/// missing and be added again as other ones otherwise.
+///
+/// It goes by where the folders really are, so it doesn't see links to the
+/// files themselves. A track whose path can't be changed keeps the one it has.
+///
+/// # Errors
+///
+/// * If the tracks can't be read from the database
+pub async fn follow_moved_links(
+    db: &LibraryDatabase,
+    directory: &Path,
+    root: &Path,
+    listing: &Listing,
+) -> Result<(), ScanError> {
+    let tracks = library_db::get_local_track_files(db).await?;
+    let known = tracks
+        .iter()
+        .map(|track| Path::new(&track.file))
+        .collect::<BTreeSet<_>>();
+    let found = listing.track_paths().collect::<BTreeSet<_>>();
+
+    // Looking up folders can be slow, and wake disks that sleep. The library
+    // can only have a new file by another path where links are, where tracks
+    // aren't where they were, or in a new scan path
+    let roots = scan_roots(db).await?;
+    let is_lost = |path: &&Path| path.starts_with(directory) && !found.contains(path);
+    if !listing.linked
+        && !known.iter().any(is_lost)
+        && known.iter().any(|path| scan_root(&roots, path) == root)
+    {
+        return Ok(());
+    }
+
+    // Links to folders don't change what the files in them are called
+    let new = found.difference(&known).copied().collect::<Vec<_>>();
+    let names = new
+        .iter()
+        .filter_map(|path| path.file_name())
+        .collect::<BTreeSet<_>>();
+    let mut elsewhere = tracks
+        .iter()
+        .filter(|track| {
+            let path = Path::new(&track.file);
+            !found.contains(path) && path.file_name().is_some_and(|x| names.contains(x))
+        })
+        .collect::<Vec<_>>();
+    if elsewhere.is_empty() {
+        return Ok(());
+    }
+    // Of two tracks with the same file, the one that isn't missing goes first
+    elsewhere.sort_by_key(|track| track.missing);
+
+    let mut folders = RealFolders::default();
+    let mut moved = BTreeMap::new();
+    for path in new {
+        if let (Some(real), Some(file)) = (folders.real_path(path).await, path.to_str()) {
+            moved.insert(real, file);
+        }
+    }
+    // Tracks from different paths could be the same but for those
+    let mut taken = BTreeMap::new();
+    for track in elsewhere {
+        if let Some(real) = folders.real_path(Path::new(&track.file)).await
+            && let Some(file) = moved.get(&real)
+            && *taken.entry(file).or_insert(&track.file) == &track.file
+        {
+            log::info!("The track {} is at {file} now", track.file);
+            if let Err(e) = library_db::set_track_file(db, track.id, file).await {
+                log::error!("Couldn't change the path of {}: {e:?}", track.file);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Where folders really are, each looked up once.
+#[derive(Default)]
+struct RealFolders(BTreeMap<PathBuf, Option<PathBuf>>);
+
+impl RealFolders {
+    /// Where the file at `path` is, with the links to its folder followed.
+    async fn real_path(&mut self, path: &Path) -> Option<PathBuf> {
+        let (folder, name) = (path.parent()?, path.file_name()?);
+        if !self.0.contains_key(folder) {
+            let real = fs::canonicalize(folder).await.ok();
+            self.0.insert(folder.to_path_buf(), real);
+        }
+        Some(self.0.get(folder)?.as_ref()?.join(name))
+    }
+}
+
+/// Marks the tracks in the scan path `folder` missing, except for those that
+/// another scan path has too, as `folder` stops being one. What scans left
+/// out of it is forgotten.
+///
+/// Unlike [`update_missing_tracks`], it does so whether or not their files
+/// are there: no scan looks for them any more.
+///
+/// # Errors
+///
+/// * If there was a database error
+/// * If the search index can't be rebuilt
+pub async fn leave_folder(db: &LibraryDatabase, folder: &Path) -> Result<MissingTracks, ScanError> {
+    let mut roots = scan_roots(db).await?;
+    roots.retain(|root| root != folder);
+    let left =
+        |path: &Path| path.starts_with(folder) && !roots.iter().any(|root| path.starts_with(root));
+
+    let gone = library_db::get_local_track_files(db)
+        .await?
+        .into_iter()
+        .filter(|track| !track.missing && left(Path::new(&track.file)))
+        .map(|track| track.id)
+        .collect::<Vec<_>>();
+    replace_scan_issues(db, |path| left(Path::new(path)), &[]).await?;
+
+    if library_db::set_tracks_missing(db, &gone, true).await? > 0 {
+        log::info!(
+            "{} tracks went missing with the scan path {}",
+            gone.len(),
+            folder.display()
+        );
+        moosicbox_library::cache::clear_cache();
+        ScanOutput::new().reindex_global_search_index(db).await?;
+    }
+
+    Ok(MissingTracks {
+        gone,
+        ..MissingTracks::default()
+    })
+}
+
+/// The local scan paths.
+pub(crate) async fn scan_roots(db: &LibraryDatabase) -> Result<Vec<PathBuf>, DatabaseFetchError> {
+    Ok(crate::get_scan_paths(db)
+        .await?
+        .into_iter()
+        .map(PathBuf::from)
+        .collect())
+}
+
+/// Whether the file at `path` was deleted, rather than being out of reach
+/// with the scan path among `roots` that holds it or behind a link in there.
+pub(crate) async fn is_gone(roots: &[PathBuf], path: &Path) -> bool {
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    let root = scan_root(roots, folder);
+    is_deleted(path).await && is_reachable(root).await && !is_behind_a_link(path, root).await
+}
+
+/// Whether there's nothing at `path`. It's false for anything but a full
+/// path, such as a URL.
+pub(crate) async fn is_deleted(path: &Path) -> bool {
+    path.is_absolute()
+        && fs::symlink_metadata(path)
+            .await
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// The scan path among `roots` that holds `directory`, or `directory` itself
 /// when none does.
-fn scan_root<'a>(roots: &'a [PathBuf], directory: &'a Path) -> &'a Path {
+pub(crate) fn scan_root<'a>(roots: &'a [PathBuf], directory: &'a Path) -> &'a Path {
     roots
         .iter()
         .filter(|root| directory.starts_with(root))
@@ -153,11 +343,25 @@ fn scan_root<'a>(roots: &'a [PathBuf], directory: &'a Path) -> &'a Path {
 /// Whether the scan path `root` can be read and has anything in it. An
 /// unplugged drive or unmounted share is either not there or an empty
 /// folder.
-async fn is_reachable(root: &Path) -> bool {
+pub(crate) async fn is_reachable(root: &Path) -> bool {
     match fs::read_dir(root).await {
         Ok(mut entries) => matches!(entries.next_entry().await, Ok(Some(_))),
         Err(_) => false,
     }
+}
+
+/// Whether `file`, which isn't there, is out of reach behind a link in
+/// `root` whose target isn't there or is empty, rather than deleted.
+pub(crate) async fn is_behind_a_link(file: &Path, root: &Path) -> bool {
+    for path in file
+        .ancestors()
+        .take_while(|path| path.starts_with(root) && *path != root)
+    {
+        if let Ok(metadata) = fs::symlink_metadata(path).await {
+            return metadata.is_symlink() && !is_reachable(path).await;
+        }
+    }
+    false
 }
 
 /// Purges the tracks missing for longer than [`purge_after_days`], with the

@@ -1190,19 +1190,12 @@ impl DownloadQueue {
                     let _scanning = self.scanning.lock().await;
                     let metadata = tokio::fs::metadata(&path).await?;
 
-                    moosicbox_scan::local::scan_items(
-                        vec![ScanItem::Track {
-                            path,
-                            metadata,
-                            track: Some(saved.track),
-                        }],
-                        &database,
-                        CancellationToken::new(),
-                        scanner.clone(),
-                    )
-                    .await?;
-
-                    scanner.on_scan_finished().await;
+                    let item = ScanItem::Track {
+                        path,
+                        metadata,
+                        track: Some(saved.track),
+                    };
+                    scan_item(item, &database, &scanner).await?;
                 }
                 outcome
             }
@@ -1224,19 +1217,12 @@ impl DownloadQueue {
                     let _scanning = self.scanning.lock().await;
                     let metadata = tokio::fs::metadata(&path).await?;
 
-                    moosicbox_scan::local::scan_items(
-                        vec![ScanItem::AlbumCover {
-                            path,
-                            metadata,
-                            album: Some(album),
-                        }],
-                        &database,
-                        CancellationToken::new(),
-                        scanner.clone(),
-                    )
-                    .await?;
-
-                    scanner.on_scan_finished().await;
+                    let item = ScanItem::AlbumCover {
+                        path,
+                        metadata,
+                        album: Some(album),
+                    };
+                    scan_item(item, &database, &scanner).await?;
                 }
                 outcome
             }
@@ -1279,19 +1265,12 @@ impl DownloadQueue {
                     let _scanning = self.scanning.lock().await;
                     let metadata = tokio::fs::metadata(&path).await?;
 
-                    moosicbox_scan::local::scan_items(
-                        vec![ScanItem::ArtistCover {
-                            path,
-                            metadata,
-                            artist: Some(artist),
-                        }],
-                        &database,
-                        CancellationToken::new(),
-                        scanner.clone(),
-                    )
-                    .await?;
-
-                    scanner.on_scan_finished().await;
+                    let item = ScanItem::ArtistCover {
+                        path,
+                        metadata,
+                        artist: Some(artist),
+                    };
+                    scan_item(item, &database, &scanner).await?;
                 }
                 outcome
             }
@@ -1302,6 +1281,36 @@ impl DownloadQueue {
 
         Ok(ProcessDownloadTaskResponse { task_id: task.id })
     }
+}
+
+/// Adds a downloaded `item` to the library.
+///
+/// # Errors
+///
+/// * If the item can't be read, so the download isn't taken for a good one
+/// * If the library can't be updated
+async fn scan_item(
+    item: ScanItem,
+    database: &LibraryDatabase,
+    scanner: &moosicbox_scan::Scanner,
+) -> Result<(), moosicbox_scan::local::ScanError> {
+    moosicbox_scan::local::scan_items(
+        vec![item],
+        database,
+        CancellationToken::new(),
+        scanner.clone(),
+    )
+    .await?;
+    scanner.on_scan_finished().await;
+
+    scanner
+        .report()
+        .issues
+        .into_values()
+        .next()
+        .map_or(Ok(()), |issue| {
+            Err(moosicbox_scan::local::ScanError::LeftOut(issue))
+        })
 }
 
 impl DownloadQueue {

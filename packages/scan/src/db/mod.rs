@@ -4,10 +4,19 @@
 //! including adding/removing scan paths, enabling/disabling scan origins,
 //! and querying configured scan locations.
 
-use moosicbox_json_utils::{ToValueType, database::DatabaseFetchError};
-use switchy_database::{profiles::LibraryDatabase, query::FilterableQuery};
+use std::collections::BTreeMap;
 
-use crate::ScanOrigin;
+use moosicbox_json_utils::{
+    ToValueType,
+    database::{DatabaseFetchError, ToValue as _},
+};
+use switchy_database::{
+    Database, DatabaseError, DatabaseValue, boxed,
+    profiles::LibraryDatabase,
+    query::{FilterableQuery, SortDirection, count_all, identifier},
+};
+
+use crate::{ScanOrigin, report::ScanIssue};
 
 use self::models::{ScanLocation, ScanSettings};
 
@@ -179,6 +188,127 @@ pub async fn set_scan_settings(
         .value("auto_scan", i64::from(settings.auto_scan))
         .execute(&**db)
         .await?;
+
+    Ok(())
+}
+
+/// Counts the files and folders the last scans of their folders left out.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn count_scan_issues(db: &LibraryDatabase) -> Result<u64, DatabaseFetchError> {
+    let count = db
+        .select("scan_issues")
+        .project_as(count_all(), "count")
+        .execute_first(&**db)
+        .await?
+        .map(|row| row.to_value("count"))
+        .transpose()?;
+
+    Ok(count.unwrap_or_default())
+}
+
+/// Retrieves the first `limit` of the files and folders the last scans of
+/// their folders left out, in path order.
+///
+/// # Errors
+///
+/// * If a database error occurs
+pub async fn get_scan_issues(
+    db: &LibraryDatabase,
+    limit: usize,
+) -> Result<Vec<ScanIssue>, DatabaseFetchError> {
+    Ok(db
+        .select("scan_issues")
+        .sort("path", SortDirection::Asc)
+        .limit(limit)
+        .execute(&**db)
+        .await?
+        .to_value_type()?)
+}
+
+/// Forgets the files and folders whose paths `rescanned` accepts, and keeps
+/// `issues`, all or nothing.
+///
+/// # Errors
+///
+/// * If a database error occurs, in which case nothing changes
+pub async fn replace_scan_issues(
+    db: &LibraryDatabase,
+    rescanned: impl Fn(&str) -> bool + Send,
+    issues: &[ScanIssue],
+) -> Result<(), DatabaseFetchError> {
+    let mut old = vec![];
+    for row in &db
+        .select("scan_issues")
+        .columns(&["id", "path"])
+        .execute(&**db)
+        .await?
+    {
+        let path: String = row.to_value("path")?;
+        if rescanned(&path) {
+            old.push(row.to_value::<u64>("id")?);
+        }
+    }
+    if old.is_empty() && issues.is_empty() {
+        return Ok(());
+    }
+
+    let tx = db.begin_transaction().await?;
+    match write_scan_issues(&*tx, &old, issues).await {
+        Ok(()) => {
+            tx.commit().await?;
+            Ok(())
+        }
+        Err(e) => {
+            tx.rollback().await?;
+            Err(e.into())
+        }
+    }
+}
+
+/// [`replace_scan_issues`]'s work, in `db`'s transaction: `old` are the IDs
+/// to forget.
+async fn write_scan_issues(
+    db: &dyn Database,
+    old: &[u64],
+    issues: &[ScanIssue],
+) -> Result<(), DatabaseError> {
+    // Well under every database's limit on bound values
+    const ROWS_PER_QUERY: usize = 500;
+
+    for ids in old.chunks(ROWS_PER_QUERY) {
+        db.delete("scan_issues")
+            .where_in("id", ids.to_vec())
+            .execute(db)
+            .await?;
+    }
+
+    // One statement can't add the same path twice
+    let rows = issues
+        .iter()
+        .map(|issue| (&issue.path, issue))
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .map(|issue| {
+            vec![
+                ("path", DatabaseValue::String(issue.path.clone())),
+                (
+                    "kind",
+                    DatabaseValue::String(issue.kind.as_ref().to_string()),
+                ),
+                ("reason", DatabaseValue::String(issue.reason.clone())),
+            ]
+        })
+        .collect::<Vec<_>>();
+    for rows in rows.chunks(ROWS_PER_QUERY) {
+        db.upsert_multi("scan_issues")
+            .unique(boxed![identifier("path")])
+            .values(rows.to_vec())
+            .execute(db)
+            .await?;
+    }
 
     Ok(())
 }

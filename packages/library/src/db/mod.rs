@@ -1524,6 +1524,26 @@ pub async fn get_local_track_files(
         .collect()
 }
 
+/// Changes the path of the file of the track with `id` to `file`, for when
+/// the same file is found at another path.
+///
+/// # Errors
+///
+/// * If there was a database error
+pub async fn set_track_file(
+    db: &LibraryDatabase,
+    id: u64,
+    file: &str,
+) -> Result<(), DatabaseFetchError> {
+    db.update("tracks")
+        .value("file", file)
+        .where_eq("id", id)
+        .execute(&**db)
+        .await?;
+
+    Ok(())
+}
+
 /// Marks the tracks with `ids` missing, or found again when `missing` is
 /// false. Returns how many tracks changed.
 ///

@@ -12948,7 +12948,6 @@ name = "moosicbox_scan"
 version = "0.6.0"
 dependencies = [
  "actix-web",
- "async-recursion",
  "futures",
  "log 0.4.34",
  "moosicbox_assert",

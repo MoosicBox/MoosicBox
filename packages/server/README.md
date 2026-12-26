@@ -477,6 +477,9 @@ The server can automatically scan and index your music library:
 ```bash
 # Scan a directory
 curl -X POST "http://localhost:8001/scan/run-scan-path?path=/path/to/music"
+
+# List the files that scans left out, and why
+curl "http://localhost:8001/scan/issues"
 ```
 
 ## Multi-Zone Audio

@@ -40,7 +40,6 @@ moosicbox_auth = { workspace = true, optional = true }
 utoipa         = { workspace = true, optional = true }
 
 # Local Dependencies
-async-recursion     = { workspace = true, optional = true }
 moosicbox_audiotags = { workspace = true, optional = true }
 moosicbox_lofty     = { workspace = true, optional = true }
 mp3-duration        = { workspace = true, optional = true }
@@ -117,7 +116,6 @@ api = [
     "switchy_database/api",
 ]
 local = [
-    "dep:async-recursion",
     "dep:moosicbox_audiotags",
     "dep:moosicbox_lofty",
     "dep:moosicbox_os_interop",

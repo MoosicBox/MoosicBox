@@ -47,20 +47,16 @@ async fn search_for_cover(
     url: &str,
     headers: Option<&[(String, String)]>,
 ) -> Result<Option<PathBuf>, FetchAndSaveBytesFromRemoteUrlError> {
-    std::fs::create_dir_all(path)
-        .unwrap_or_else(|_| panic!("Failed to create config directory at {}", path.display()));
+    std::fs::create_dir_all(path)?;
 
     log::debug!("Searching for existing cover in {}...", path.display());
 
-    let mut entries: Vec<_> = std::fs::read_dir(path)
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
+    let mut entries: Vec<_> = std::fs::read_dir(path)?.filter_map(Result::ok).collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);
 
     if let Some(cover_file) = entries
         .into_iter()
-        .find(|p| p.file_name().to_str().unwrap() == name)
+        .find(|p| p.file_name() == name)
         .map(|dir| dir.path())
     {
         log::debug!(
@@ -297,10 +293,6 @@ impl ScanAlbum {
         }
     }
 
-    /// # Panics
-    ///
-    /// * If the cover path fails to be converted to a str
-    ///
     /// # Errors
     ///
     /// * If the HTTP request failed
@@ -332,7 +324,7 @@ impl ScanAlbum {
             self.searched_cover = true;
 
             if let Some(cover) = cover {
-                self.cover = Some(cover.to_str().unwrap().to_string());
+                self.cover = cover.to_str().map(ToString::to_string);
             }
         }
 
@@ -341,12 +333,15 @@ impl ScanAlbum {
 
     /// Converts this album to `SQLite` values for the `albums` table.
     ///
+    /// What isn't known about it is left out, so an album that's already
+    /// there keeps what it has.
+    ///
     /// # Panics
     ///
     /// * If failed to convert `artist_id` to a `i64`
     #[must_use]
     pub fn to_sqlite_values<'a>(self, artist_id: u64) -> Vec<(&'a str, DatabaseValue)> {
-        vec![
+        let mut values = vec![
             (
                 "artist_id",
                 DatabaseValue::Int64(i64::try_from(artist_id).unwrap()),
@@ -359,7 +354,9 @@ impl ScanAlbum {
             ("artwork", DatabaseValue::StringOpt(self.cover)),
             ("directory", DatabaseValue::StringOpt(self.directory)),
             ("explicit", DatabaseValue::Int64(i64::from(self.explicit))),
-        ]
+        ];
+        values.retain(|(_, value)| !value.is_null());
+        values
     }
 
     /// Converts this album to `SQLite` values for the `api_sources` table.
@@ -436,6 +433,16 @@ impl ScanArtist {
             drop(albums);
             maybe_entry
         } {
+            // What the album's first track didn't say, another may
+            {
+                let mut album = album.write().await;
+                if album.date_released.is_none() {
+                    album.date_released.clone_from(date_released);
+                }
+                if album.directory.is_none() {
+                    album.directory = directory.map(ToString::to_string);
+                }
+            }
             album
         } else {
             let album = Arc::new(RwLock::new(ScanAlbum::new(
@@ -452,10 +459,6 @@ impl ScanArtist {
         }
     }
 
-    /// # Panics
-    ///
-    /// * If the cover path fails to be converted to a str
-    ///
     /// # Errors
     ///
     /// * If the HTTP request failed
@@ -486,7 +489,7 @@ impl ScanArtist {
             let cover = search_for_cover(&IMAGE_CLIENT, &path, &filename, &url, headers).await?;
 
             if let Some(cover) = cover {
-                self.cover = Some(cover.to_str().unwrap().to_string());
+                self.cover = cover.to_str().map(ToString::to_string);
             }
         }
 
@@ -494,12 +497,17 @@ impl ScanArtist {
     }
 
     /// Converts this artist to `SQLite` values for the `artists` table.
+    ///
+    /// An unknown cover is left out, so an artist that's already there keeps
+    /// the one they have.
     #[must_use]
     pub fn to_sqlite_values<'a>(self) -> Vec<(&'a str, DatabaseValue)> {
-        vec![
-            ("title", DatabaseValue::String(self.name.clone())),
+        let mut values = vec![
+            ("title", DatabaseValue::String(self.name)),
             ("cover", DatabaseValue::StringOpt(self.cover)),
-        ]
+        ];
+        values.retain(|(_, value)| !value.is_null());
+        values
     }
 
     /// Converts this artist to `SQLite` values for the `api_sources` table.
@@ -563,6 +571,51 @@ pub enum UpdateDatabaseError {
     /// Failed to parse date/time.
     #[error(transparent)]
     ChronoParse(#[from] chrono::ParseError),
+}
+
+/// Takes the covers whose files were deleted off `artists` and `albums`, here
+/// and in the database.
+#[cfg(feature = "local")]
+async fn remove_gone_covers(
+    db: &LibraryDatabase,
+    artists: &mut [LibraryArtist],
+    albums: &mut [LibraryAlbum],
+) -> Result<(), DatabaseFetchError> {
+    use switchy_database::query::FilterableQuery as _;
+
+    let roots = crate::missing::scan_roots(db).await?;
+    let covers = artists
+        .iter_mut()
+        .map(|x| ("artists", "cover", x.id, &mut x.cover))
+        .chain(
+            albums
+                .iter_mut()
+                .map(|x| ("albums", "artwork", x.id, &mut x.artwork)),
+        );
+
+    for (table, column, id, cover) in covers {
+        let Some(path) = cover.as_deref().map(Path::new) else {
+            continue;
+        };
+        // Embedded and downloaded covers are in the cache, which is always
+        // within reach
+        let gone = if path.starts_with(&*CACHE_DIR) {
+            crate::missing::is_deleted(path).await
+        } else {
+            crate::missing::is_gone(&roots, path).await
+        };
+        if gone {
+            log::debug!("The cover {} of {table} {id} is gone", path.display());
+            db.update(table)
+                .value(column, DatabaseValue::Null)
+                .where_eq("id", id)
+                .execute(&**db)
+                .await?;
+            *cover = None;
+        }
+    }
+
+    Ok(())
 }
 
 /// Accumulates scanned items before writing to the database.
@@ -672,7 +725,7 @@ impl ScanOutput {
             .map(|id| id.id().unwrap().try_into())
             .collect::<Result<BTreeSet<u64>, _>>()?;
 
-        let db_artists = add_artist_maps_and_get_artists(
+        let mut db_artists = add_artist_maps_and_get_artists(
             db,
             artists
                 .iter()
@@ -723,7 +776,9 @@ impl ScanOutput {
         .flatten()
         .collect::<Vec<_>>();
 
-        let db_albums = add_album_maps_and_get_albums(db, album_maps).await?;
+        let mut db_albums = add_album_maps_and_get_albums(db, album_maps).await?;
+        #[cfg(feature = "local")]
+        remove_gone_covers(db, &mut db_artists, &mut db_albums).await?;
 
         let db_albums_end = switchy_time::now();
         log::info!(
@@ -2689,7 +2744,7 @@ mod test {
         let artist_id = 42u64;
         let values = album.to_sqlite_values(artist_id);
 
-        assert_eq!(values.len(), 6);
+        assert_eq!(values.len(), 5, "the unknown artwork is left out");
         assert_eq!(values[0], ("artist_id", DatabaseValue::Int64(42)));
         assert_eq!(
             values[1],
@@ -2702,15 +2757,14 @@ mod test {
                 DatabaseValue::StringOpt(Some("2024-01-15".to_string()))
             )
         );
-        assert_eq!(values[3], ("artwork", DatabaseValue::StringOpt(None)));
         assert_eq!(
-            values[4],
+            values[3],
             (
                 "directory",
                 DatabaseValue::StringOpt(Some("/path/to/album".to_string()))
             )
         );
-        assert_eq!(values[5], ("explicit", DatabaseValue::Int64(0)));
+        assert_eq!(values[4], ("explicit", DatabaseValue::Int64(0)));
     }
 
     #[test_log::test(switchy_async::test)]
@@ -2744,19 +2798,21 @@ mod test {
 
         assert!(album.explicit);
         let values = album.to_sqlite_values(1);
-        assert_eq!(values[5], ("explicit", DatabaseValue::Int64(1)));
+        assert_eq!(values[2], ("explicit", DatabaseValue::Int64(1)));
     }
 
     #[test_log::test]
-    fn test_scan_album_to_sqlite_values_handles_optional_fields() {
+    fn test_scan_album_to_sqlite_values_leaves_out_unknown_fields() {
         let api_source = ApiSource::register("TestApi", "TestApi");
         let artist = ScanArtist::new("Test Artist", &None, api_source.clone());
         let album = ScanAlbum::new(artist, "Test Album", &None, None, &None, api_source);
 
         let values = album.to_sqlite_values(1);
 
-        assert_eq!(values[2], ("date_released", DatabaseValue::StringOpt(None)));
-        assert_eq!(values[4], ("directory", DatabaseValue::StringOpt(None)));
+        assert_eq!(
+            values.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            ["artist_id", "title", "explicit"]
+        );
     }
 
     #[test_log::test]
@@ -2827,20 +2883,26 @@ mod test {
     }
 
     #[test_log::test]
-    fn test_scan_artist_to_sqlite_values_includes_all_fields() {
+    fn test_scan_artist_to_sqlite_values_leaves_out_an_unknown_cover() {
         let api_source = ApiSource::register("TestApiArtistSqlite", "TestApiArtistSqlite");
-        let artist = ScanArtist::new("The Artist Name", &None, api_source);
-
-        let values = artist.to_sqlite_values();
-
-        assert_eq!(values.len(), 2);
-        assert_eq!(
-            values[0],
-            (
-                "title",
-                DatabaseValue::String("The Artist Name".to_string())
-            )
+        let mut artist = ScanArtist::new("The Artist Name", &None, api_source);
+        let title = (
+            "title",
+            DatabaseValue::String("The Artist Name".to_string()),
         );
-        assert_eq!(values[1], ("cover", DatabaseValue::StringOpt(None)));
+
+        assert_eq!(artist.clone().to_sqlite_values(), vec![title.clone()]);
+
+        artist.cover = Some("/cover.jpg".to_string());
+        assert_eq!(
+            artist.to_sqlite_values(),
+            [
+                title,
+                (
+                    "cover",
+                    DatabaseValue::StringOpt(Some("/cover.jpg".to_string()))
+                )
+            ]
+        );
     }
 }

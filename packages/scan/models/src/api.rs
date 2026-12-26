@@ -5,7 +5,7 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,80 @@ impl ApiScanPathEstimate {
     pub const fn is_large(&self) -> bool {
         !self.complete || self.files > Self::LARGE_FILE_COUNT
     }
+}
+
+/// Why a scan left something out.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum ApiScanIssueKind {
+    /// The library can't have it, such as a file whose name can't be stored.
+    Skipped,
+    /// It couldn't be read, such as a file whose tags are broken.
+    Failed,
+}
+
+/// A file or folder that a scan left out.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiScanIssue {
+    /// Where it is. Bytes that aren't UTF-8 are written like `\xFF`.
+    pub path: String,
+    /// Whether it was skipped or failed.
+    pub kind: ApiScanIssueKind,
+    /// What was wrong with it.
+    pub reason: String,
+}
+
+/// The first files and folders that scans left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiScanIssues {
+    /// The first ones, in path order.
+    pub issues: Vec<ApiScanIssue>,
+    /// How many there are in all.
+    pub total: u64,
+}
+
+impl ApiScanIssues {
+    /// How many are listed unless a request says otherwise.
+    pub const DEFAULT_LIMIT: usize = 100;
+    /// The most that are listed.
+    pub const MAX_LIMIT: usize = 1000;
+}
+
+/// An origin that couldn't be scanned.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiFailedScanOrigin {
+    /// The origin, such as `LOCAL` or `API:Tidal`.
+    pub origin: String,
+    /// What went wrong.
+    pub error: String,
+}
+
+/// What came of a scan.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiScanReport {
+    /// Whether every origin was scanned. Files that were left out don't
+    /// make it `false`.
+    pub success: bool,
+    /// How many tracks were scanned.
+    pub scanned: usize,
+    /// How many files and folders were skipped.
+    pub skipped: usize,
+    /// How many files and folders couldn't be read.
+    pub failed: usize,
+    /// The files and folders that were left out, in path order, up to
+    /// [`ApiScanIssues::MAX_LIMIT`] of them.
+    pub issues: Vec<ApiScanIssue>,
+    /// The origins that couldn't be scanned.
+    pub failed_origins: Vec<ApiFailedScanOrigin>,
 }
 
 /// How a profile's library is scanned.

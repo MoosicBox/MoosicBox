@@ -8,7 +8,7 @@
 use std::str::FromStr;
 
 use actix_web::{
-    Result, Scope, delete,
+    HttpResponse, Result, Scope, delete,
     dev::{ServiceFactory, ServiceRequest},
     error::{ErrorBadRequest, ErrorInternalServerError},
     post,
@@ -17,6 +17,10 @@ use actix_web::{
 use moosicbox_auth::NonTunnelRequestAuthorized;
 use moosicbox_media_api::MediaApis;
 #[cfg(feature = "local")]
+use moosicbox_music_api::SourceToMusicApi as _;
+#[cfg(feature = "local")]
+use moosicbox_music_models::ApiSource;
+#[cfg(feature = "local")]
 use moosicbox_os_interop::path::to_native_path;
 #[cfg(feature = "watch")]
 use moosicbox_profiles::api::ProfileName;
@@ -24,7 +28,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use switchy_database::profiles::LibraryDatabase;
 
-use crate::{ScanError, ScanOrigin, disable_scan_origin, enable_scan_origin, run_scan};
+use crate::{
+    ScanOrigin, disable_scan_origin, enable_scan_origin,
+    models::api::{
+        ApiFailedScanOrigin, ApiScanIssue, ApiScanIssueKind, ApiScanIssues, ApiScanReport,
+    },
+    report::{ScanIssue, ScanIssueKind, ScanReport},
+    run_scan,
+};
 
 /// Validates a path to prevent path traversal attacks.
 ///
@@ -85,9 +96,48 @@ pub fn bind_services<
         .service(estimate_scan_path_endpoint)
         .service(remove_scan_path_endpoint)
         .service(get_scan_settings_endpoint)
-        .service(update_scan_settings_endpoint);
+        .service(update_scan_settings_endpoint)
+        .service(get_scan_issues_endpoint);
 
     scope
+}
+
+impl From<ScanIssue> for ApiScanIssue {
+    fn from(value: ScanIssue) -> Self {
+        Self {
+            path: value.path,
+            kind: match value.kind {
+                ScanIssueKind::Skipped => ApiScanIssueKind::Skipped,
+                ScanIssueKind::Failed => ApiScanIssueKind::Failed,
+            },
+            reason: value.reason,
+        }
+    }
+}
+
+impl From<ScanReport> for ApiScanReport {
+    fn from(value: ScanReport) -> Self {
+        Self {
+            success: value.failed_origins.is_empty(),
+            scanned: value.scanned,
+            skipped: value.skipped(),
+            failed: value.failed(),
+            issues: value
+                .issues
+                .into_values()
+                .take(ApiScanIssues::MAX_LIMIT)
+                .map(Into::into)
+                .collect(),
+            failed_origins: value
+                .failed_origins
+                .into_iter()
+                .map(|x| ApiFailedScanOrigin {
+                    origin: x.origin.to_string(),
+                    error: x.error,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[cfg(feature = "openapi")]
@@ -107,9 +157,15 @@ pub fn bind_services<
         remove_scan_path_endpoint,
         get_scan_settings_endpoint,
         update_scan_settings_endpoint,
+        get_scan_issues_endpoint,
     ),
     components(schemas(
         ScanOrigin,
+        ApiFailedScanOrigin,
+        ApiScanIssue,
+        ApiScanIssueKind,
+        ApiScanIssues,
+        ApiScanReport,
         crate::models::api::ApiScanPath,
         crate::models::api::ApiScanPathEstimate,
         crate::models::api::ApiScanSettings,
@@ -139,25 +195,33 @@ pub struct ScanQuery {
         responses(
             (
                 status = 200,
-                description = "The scan has successfully ran",
-                body = Value,
+                description = "Every origin was scanned; the report says which files were left out",
+                body = ApiScanReport,
+            ),
+            (
+                status = 500,
+                description = "An origin couldn't be scanned; the report says which, and what came of the others",
+                body = ApiScanReport,
             )
         )
     )
 )]
 /// Runs a synchronous scan for the specified origin(s), blocking until complete.
 ///
+/// It answers with an [`ApiScanReport`], with status 500 when an origin
+/// couldn't be scanned.
+///
 /// # Errors
 ///
 /// * If any provided scan origin string cannot be parsed
-/// * If the scan operation fails
+/// * If the enabled scan origins cannot be retrieved
 #[post("/run-scan")]
 pub async fn run_scan_endpoint(
     query: web::Query<ScanQuery>,
     db: LibraryDatabase,
     media_apis: MediaApis,
     _: NonTunnelRequestAuthorized,
-) -> Result<Json<Value>> {
+) -> Result<HttpResponse> {
     let music_apis = media_apis.music_apis();
     let origins = query
         .origins
@@ -174,12 +238,17 @@ pub async fn run_scan_endpoint(
         })
         .transpose()?;
 
-    run_scan(origins, &db, music_apis).await.map_err(|e| {
+    let report = run_scan(origins, &db, music_apis).await.map_err(|e| {
         log::error!("Failed to scan: {e:?}");
         ErrorInternalServerError("Failed to scan")
     })?;
+    let report = ApiScanReport::from(report);
 
-    Ok(Json(serde_json::json!({"success": true})))
+    Ok(if report.success {
+        HttpResponse::Ok().json(report)
+    } else {
+        HttpResponse::InternalServerError().json(report)
+    })
 }
 
 #[cfg_attr(
@@ -230,12 +299,10 @@ pub async fn start_scan_endpoint(
         .transpose()?;
 
     switchy_async::runtime::Handle::current().spawn_with_name("scan", async move {
-        run_scan(origins, &db, music_apis).await.map_err(|e| {
+        // An origin that can't be scanned is logged as it fails
+        if let Err(e) = run_scan(origins, &db, music_apis).await {
             moosicbox_assert::die_or_error!("Scan error: {e:?}");
-            e
-        })?;
-
-        Ok::<_, ScanError>(())
+        }
     });
 
     Ok(Json(serde_json::json!({"success": true})))
@@ -264,8 +331,8 @@ pub struct ScanPathQuery {
         responses(
             (
                 status = 200,
-                description = "The scan has successfully ran",
-                body = Value,
+                description = "The path was scanned; the report says which files were left out",
+                body = ApiScanReport,
             )
         )
     )
@@ -282,33 +349,21 @@ pub async fn run_scan_path_endpoint(
     db: LibraryDatabase,
     media_apis: MediaApis,
     _: NonTunnelRequestAuthorized,
-) -> Result<Json<Value>> {
+) -> Result<Json<ApiScanReport>> {
     let music_apis = media_apis.music_apis();
     // Validate and canonicalize the path to prevent path traversal attacks
     let validated_path = validate_path(&query.path)?;
 
     let scanner = crate::Scanner::new(crate::event::ScanTask::Local {
-        paths: vec![validated_path.clone()],
+        paths: vec![validated_path],
     });
 
-    scanner.scan(music_apis, &db).await.map_err(|e| {
+    let report = scanner.scan(music_apis, &db).await.map_err(|e| {
         log::error!("Failed to scan: {e:?}");
         ErrorInternalServerError("Failed to scan")
     })?;
 
-    crate::local::scan(
-        &validated_path,
-        &db,
-        crate::CANCELLATION_TOKEN.clone(),
-        scanner,
-    )
-    .await
-    .map_err(|e| {
-        log::error!("Scan failed: {e:?}");
-        ErrorInternalServerError("Failed to scan")
-    })?;
-
-    Ok(Json(serde_json::json!({"success": true})))
+    Ok(Json(report.into()))
 }
 
 /// Query parameters for the get scan origins endpoint.
@@ -657,7 +712,8 @@ pub struct RemoveScanPathQuery {
         )
     )
 )]
-/// Disables a local filesystem path to prevent scanning.
+/// Disables a local filesystem path to prevent scanning. Its tracks that are
+/// in no other scan path leave the library's listings and search.
 ///
 /// # Errors
 ///
@@ -666,6 +722,7 @@ pub struct RemoveScanPathQuery {
 pub async fn remove_scan_path_endpoint(
     query: web::Query<RemoveScanPathQuery>,
     db: LibraryDatabase,
+    media_apis: MediaApis,
     #[cfg(feature = "watch")] profile: ProfileName,
     _: NonTunnelRequestAuthorized,
 ) -> Result<Json<Value>> {
@@ -675,6 +732,11 @@ pub async fn remove_scan_path_endpoint(
             log::error!("Failed to remove scan path: {e:?}");
             ErrorInternalServerError("Failed to remove scan path")
         })?;
+
+    // What the library's music API remembers of its tracks is out of date
+    if let Some(api) = media_apis.music_apis().get(&ApiSource::library()) {
+        api.clear_cache().await;
+    }
 
     #[cfg(feature = "watch")]
     watch_scan_paths(&profile, &db).await;
@@ -689,6 +751,66 @@ async fn watch_scan_paths(profile: &ProfileName, db: &LibraryDatabase) {
     if let Err(e) = crate::watch::refresh(profile.as_ref(), db).await {
         log::error!("Failed to watch the scan paths for changes: {e:?}");
     }
+}
+
+/// Query parameters for the scan issues endpoint.
+#[cfg(feature = "local")]
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GetScanIssuesQuery {
+    /// The most to list.
+    limit: Option<usize>,
+}
+
+#[cfg(feature = "local")]
+#[cfg_attr(
+    feature = "openapi", utoipa::path(
+        tags = ["Scan"],
+        get,
+        path = "/issues",
+        description = "Get the first local files and folders that scans left out, and why",
+        params(
+            ("moosicbox-profile" = String, Header, description = "MoosicBox profile"),
+            ("limit" = Option<usize>, Query, description = "The most to list: 100 unless given, and up to 1000"),
+        ),
+        responses(
+            (
+                status = 200,
+                description = "What the last scan of each folder left out, in path order, and how much there is in all",
+                body = ApiScanIssues,
+            )
+        )
+    )
+)]
+/// Retrieves the first local files and folders that the last scan of their
+/// folder left out, and why, with how many there are in all.
+///
+/// # Errors
+///
+/// * If reading them from the database fails
+#[actix_web::get("/issues")]
+pub async fn get_scan_issues_endpoint(
+    query: web::Query<GetScanIssuesQuery>,
+    db: LibraryDatabase,
+    _: NonTunnelRequestAuthorized,
+) -> Result<Json<ApiScanIssues>> {
+    let limit = query
+        .limit
+        .unwrap_or(ApiScanIssues::DEFAULT_LIMIT)
+        .min(ApiScanIssues::MAX_LIMIT);
+    let failed = |e| {
+        log::error!("Failed to get scan issues: {e:?}");
+        ErrorInternalServerError("Failed to get scan issues")
+    };
+    let issues = crate::db::get_scan_issues(&db, limit)
+        .await
+        .map_err(failed)?;
+    let total = crate::db::count_scan_issues(&db).await.map_err(failed)?;
+
+    Ok(Json(ApiScanIssues {
+        issues: issues.into_iter().map(Into::into).collect(),
+        total,
+    }))
 }
 
 #[cfg(feature = "local")]

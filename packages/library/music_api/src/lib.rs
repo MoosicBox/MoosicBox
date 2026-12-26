@@ -831,6 +831,7 @@ impl MusicApi for LibraryMusicApi {
                 .await
                 .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
 
+        // A file that can't be scanned is in the scan's report, not an error
         scanner
             .scan_all_local(&self.db)
             .await

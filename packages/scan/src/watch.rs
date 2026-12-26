@@ -30,7 +30,11 @@ use switchy_async::util::CancellationToken;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
 
-use crate::{Scanner, event::ScanTask};
+use crate::{
+    Scanner,
+    event::ScanTask,
+    local::{MUSIC_EXTENSIONS, is_junk},
+};
 
 /// How long the files must stop changing before the changed folders are
 /// scanned.
@@ -41,9 +45,6 @@ pub const LONGEST_WAIT: Duration = Duration::from_mins(1);
 
 /// How long the watcher sleeps when nothing is waiting to be scanned.
 const IDLE: Duration = Duration::from_hours(1);
-
-/// The music file extensions a scan reads.
-const MUSIC_EXTENSIONS: [&str; 4] = ["flac", "m4a", "mp3", "opus"];
 
 /// The picture extensions a scan can use as covers.
 const PICTURE_EXTENSIONS: [&str; 5] = ["gif", "jpeg", "jpg", "png", "webp"];
@@ -65,7 +66,8 @@ pub enum WatchError {
 ///
 /// A changed music file or picture gives the folder it's in, and a changed
 /// folder (`is_folder`) gives itself. Anything outside the scan paths,
-/// hidden (or in a hidden folder), or another kind of file gives `None`.
+/// other programs' data, such as a trash can, or another kind of file gives
+/// `None`.
 #[must_use]
 pub fn folder_to_scan(roots: &[PathBuf], changed: &Path, is_folder: bool) -> Option<PathBuf> {
     let root = roots
@@ -74,10 +76,7 @@ pub fn folder_to_scan(roots: &[PathBuf], changed: &Path, is_folder: bool) -> Opt
         .max_by_key(|root| root.components().count())?;
     let inside = changed.strip_prefix(root).ok()?;
 
-    if inside
-        .components()
-        .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
-    {
+    if inside.iter().any(is_junk) {
         return None;
     }
     if is_folder {
@@ -426,13 +425,13 @@ mod tests {
     }
 
     #[test_log::test]
-    fn other_files_and_hidden_ones_are_ignored() {
+    fn other_files_and_junk_are_ignored() {
         for path in [
             "/music/Artist/Album/notes.txt",
             "/music/Artist/Album/01 Song.flac.part",
             "/music/Artist/Album/01 Song.flac~",
             "/music/Artist/Album/README",
-            "/music/Artist/Album/.01 Song.flac",
+            "/music/Artist/Album/._01 Song.flac",
             "/music/.Trash/01 Song.flac",
         ] {
             assert_eq!(
@@ -442,7 +441,7 @@ mod tests {
             );
         }
         assert_eq!(
-            folder_to_scan(&roots(), Path::new("/music/.hidden"), true),
+            folder_to_scan(&roots(), Path::new("/music/.stversions"), true),
             None
         );
     }
@@ -460,7 +459,7 @@ mod tests {
     }
 
     #[test_log::test]
-    fn the_innermost_scan_path_decides_what_is_hidden() {
+    fn the_innermost_scan_path_decides_what_is_junk() {
         let roots = vec![PathBuf::from("/home/me/.music")];
 
         assert_eq!(

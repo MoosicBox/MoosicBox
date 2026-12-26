@@ -3,11 +3,16 @@
 //! This module provides types representing scan locations stored in the database,
 //! including conversions from database rows to Rust types.
 
+use std::str::FromStr as _;
+
 use moosicbox_json_utils::{MissingValue, ParseError, ToValueType, database::ToValue as _};
 use serde::{Deserialize, Serialize};
 use switchy_database::{AsId, DatabaseValue};
 
-use crate::ScanOrigin;
+use crate::{
+    ScanOrigin,
+    report::{ScanIssue, ScanIssueKind},
+};
 
 /// Represents a configured scan location in the database.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -57,6 +62,20 @@ impl ToValueType<ScanSettings> for &switchy_database::Row {
     fn to_value_type(self) -> Result<ScanSettings, ParseError> {
         Ok(ScanSettings {
             auto_scan: self.to_value("auto_scan")?,
+        })
+    }
+}
+
+impl MissingValue<ScanIssue> for &switchy_database::Row {}
+impl ToValueType<ScanIssue> for &switchy_database::Row {
+    fn to_value_type(self) -> Result<ScanIssue, ParseError> {
+        let kind: String = self.to_value("kind")?;
+
+        Ok(ScanIssue {
+            path: self.to_value("path")?,
+            kind: ScanIssueKind::from_str(&kind)
+                .map_err(|_| ParseError::ConvertType(format!("ScanIssueKind from {kind}")))?,
+            reason: self.to_value("reason")?,
         })
     }
 }

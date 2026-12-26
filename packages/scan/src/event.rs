@@ -63,6 +63,13 @@ pub enum ApiProgressEvent {
         scanned: usize,
         /// Total number of items.
         total: usize,
+        /// Number of files and folders left out because the library can't
+        /// have them.
+        #[serde(default)]
+        skipped: usize,
+        /// Number of files and folders that couldn't be read.
+        #[serde(default)]
+        failed: usize,
         /// The scan task that finished.
         task: ApiScanTask,
     },
@@ -94,10 +101,14 @@ impl From<ProgressEvent> for Option<ApiProgressEvent> {
             ProgressEvent::ScanFinished {
                 scanned,
                 total,
+                skipped,
+                failed,
                 task,
             } => Some(ApiProgressEvent::Finished {
                 scanned,
                 total,
+                skipped,
+                failed,
                 task: task.into(),
             }),
             ProgressEvent::ScanCountUpdated {
@@ -136,6 +147,11 @@ pub enum ProgressEvent {
         scanned: usize,
         /// Total number of items.
         total: usize,
+        /// Number of files and folders left out because the library can't
+        /// have them.
+        skipped: usize,
+        /// Number of files and folders that couldn't be read.
+        failed: usize,
     },
     /// Total item count has been updated.
     ScanCountUpdated {
@@ -269,6 +285,8 @@ mod tests {
             task: task.clone(),
             scanned: 42,
             total: 100,
+            skipped: 1,
+            failed: 2,
         };
 
         let api_event: Option<ApiProgressEvent> = event.into();
@@ -278,6 +296,8 @@ mod tests {
             Some(ApiProgressEvent::Finished {
                 scanned: 42,
                 total: 100,
+                skipped: 1,
+                failed: 2,
                 task: task.into(),
             })
         );

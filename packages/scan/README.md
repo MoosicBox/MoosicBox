@@ -116,12 +116,22 @@ async fn scan_library(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tidal = ScanOrigin::from_str("API:TIDAL")?;
 
-    // Scan specific origins
-    run_scan(
+    // Scan specific origins. Every one is tried, whichever others fail
+    let report = run_scan(
         Some(vec![ScanOrigin::Local, tidal]),
         db,
-        music_apis,
+        music_apis.clone(),
     ).await?;
+
+    println!(
+        "{} scanned, {} skipped, {} failed",
+        report.scanned,
+        report.skipped(),
+        report.failed(),
+    );
+    for origin in &report.failed_origins {
+        println!("{:?} couldn't be scanned", origin.origin);
+    }
 
     // Scan all enabled origins
     run_scan(None, db, music_apis).await?;
@@ -182,15 +192,16 @@ use moosicbox_scan::api::bind_services;
 let scan_scope = bind_services(web::scope("/scan"));
 ```
 
-- `POST /run-scan?origins=LOCAL,API:TIDAL` - Run a scan synchronously
+- `POST /run-scan?origins=LOCAL,API:TIDAL` - Run a scan synchronously and get its report: how many files were scanned, skipped and failed, which were left out and why, and the origins that failed (then with status 500)
 - `POST /start-scan?origins=LOCAL` - Start a scan asynchronously
 - `GET /scan-origins` - Get enabled scan origins (requires `local` feature)
 - `POST /scan-origins?origin=API:TIDAL` - Enable a scan origin
 - `DELETE /scan-origins?origin=API:TIDAL` - Disable a scan origin
 - `GET /scan-paths` - Get local scan paths (requires `local` feature)
 - `POST /scan-paths?path=/music` - Add a local scan path (requires `local` feature)
-- `DELETE /scan-paths?path=/music` - Remove a local scan path (requires `local` feature)
-- `POST /run-scan-path?path=/music` - Scan a specific path (requires `local` feature)
+- `DELETE /scan-paths?path=/music` - Remove a local scan path, marking its tracks missing (requires `local` feature)
+- `POST /run-scan-path?path=/music` - Scan a specific path and get its report (requires `local` feature)
+- `GET /issues?limit=100` - Get the first files that scans left out, and why, with how many there are in all (100 unless given, up to 1000; requires `local` feature)
 - `GET /settings` - Get how the library is scanned (requires `local` feature)
 - `POST /settings?autoScan=true` - Change how the library is scanned; settings left out are kept (requires `local` feature)
 
@@ -230,12 +241,38 @@ moosicbox_search = { workspace = true }                      # Search index upda
 
 The local scanner (`local.rs`):
 
-1. Recursively walks directory trees
-2. Identifies audio files by extension (`.flac`, `.m4a`, `.mp3`, `.opus`)
+1. Walks directory trees, following links (see Links below)
+2. Identifies audio files by extension (`.flac`, `.m4a`, `.mp3`, `.opus`), in upper or lower case, leaving out trash cans and other programs' data (`._*`, `.Trash*`, `.stversions`, `.git` and the like). Other names that start with a dot, such as `...And Justice for All`, are scanned
 3. Extracts metadata using `moosicbox_audiotags` and `moosicbox_lofty`
 4. Searches for cover art in album directories or embedded in files
 5. Updates the library database with discovered tracks
 6. Marks the tracks whose files are gone missing, finds missing ones that are back, and purges ones missing for too long (`missing.rs`, see below)
+
+### Files Left Out
+
+A file that can't be scanned doesn't stop the others. It's left out, and kept
+in the `scan_issues` table with the reason until its folder is scanned again:
+
+- `FAILED`: it couldn't be read, such as a broken music file, or a scan path
+  that can't be reached or is empty
+- `SKIPPED`: it can't be stored, such as one whose path isn't UTF-8, or it's
+  a library track's file that scans leave out for its name (the library keeps
+  the track)
+
+A track that's in the library already stays there when its file breaks.
+What a scan doesn't know, such as an album's date or cover, is left as it is
+in the library. Covers whose files are deleted from disk are removed.
+
+### Links
+
+Symbolic links to files and folders are followed, once each: what's in the
+scan path anyway is only scanned where it is, two links to the same place
+count once, and links that go in circles end. A link up to a folder around the
+scan path or around the link itself, such as Wine's `z:`, is skipped and
+reported, and the tracks the library has from behind it stay. A track keeps its likes and playlists when another link to its
+folder, or the folder itself as a scan path, is added. While a link's target
+can't be reached or is an empty folder, the tracks behind it aren't marked
+missing.
 
 ### Missing Files
 
@@ -249,9 +286,13 @@ as it was.
 A scan only marks tracks missing when it can tell their files are gone:
 
 - When the scan path can't be reached, or is an empty folder, as an unplugged
-  drive or an unmounted network share leaves, none of its tracks are marked
+  drive or an unmounted network share leaves, none of its tracks are marked,
+  also when it's inside another scan path that is there
 - Tracks in a folder that's there but can't be read are left as they are
+- So are tracks whose files are there but that scans leave out for their names
 - A folder deleted from a scan path that's there takes its tracks with it
+- Removing a scan path marks its tracks missing at once, but for those in
+  another scan path
 
 Music files removed from the library (see the library package's Removing
 section) are left out of scans until they're let back in, and don't count
@@ -268,7 +309,7 @@ With the `watch` feature, a profile whose `autoScan` setting is on (it's off
 until turned on) has its local scan paths watched for changes (`watch.rs`):
 
 1. A new, changed, moved or deleted music file or picture marks the folder it's in, and a new folder marks itself
-2. Hidden files and folders, and other kinds of files (such as half-downloaded `.part` files), are ignored
+2. Trash cans, other programs' data, and other kinds of files (such as half-downloaded `.part` files), are ignored
 3. Marked folders are scanned together once nothing has changed for 5 seconds, or a minute after the first change while files keep changing
 4. A folder inside one already marked is only scanned once, with the folder around it
 
@@ -301,7 +342,7 @@ Scan results are processed through `ScanOutput` which:
 use moosicbox_scan::ScanError;
 
 match scanner.scan(music_apis, &db).await {
-    Ok(()) => println!("Scan completed successfully"),
+    Ok(report) => println!("Scanned {}, left out {}", report.scanned, report.issues.len()),
     Err(ScanError::DatabaseFetch(e)) => eprintln!("Database error: {}", e),
     Err(ScanError::Local(e)) => eprintln!("Local scan error: {}", e),
     Err(ScanError::MusicApi(e)) => eprintln!("Music API error: {}", e),

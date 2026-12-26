@@ -33,8 +33,9 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+use std::collections::BTreeMap;
 use std::ops::Deref;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::{path::PathBuf, sync::atomic::AtomicUsize};
 
 use db::get_enabled_scan_origins;
@@ -43,6 +44,7 @@ use moosicbox_config::get_cache_dir_path;
 use moosicbox_json_utils::database::DatabaseFetchError;
 use moosicbox_music_api::{MusicApi, MusicApis, SourceToMusicApi as _};
 use moosicbox_music_models::TrackApiSource;
+use report::{FailedOrigin, ScanIssue, ScanReport};
 use switchy_async::util::CancellationToken;
 use switchy_database::profiles::LibraryDatabase;
 use thiserror::Error;
@@ -67,6 +69,8 @@ pub mod event;
 pub mod music_api;
 /// Data structures and database update operations for scan results.
 pub mod output;
+/// What a scan read, and what it left out and why.
+pub mod report;
 
 /// Re-exports the scan models from `moosicbox_scan_models`.
 pub use moosicbox_scan_models as models;
@@ -128,15 +132,12 @@ pub enum ScanError {
 pub struct Scanner {
     scanned: Arc<AtomicUsize>,
     total: Arc<AtomicUsize>,
+    issues: Arc<Mutex<BTreeMap<String, ScanIssue>>>,
     task: Arc<ScanTask>,
 }
 
 impl Scanner {
     /// Creates a scanner from a scan origin by looking up its configured locations.
-    ///
-    /// # Panics
-    ///
-    /// * If the scan location path is missing
     ///
     /// # Errors
     ///
@@ -150,23 +151,9 @@ impl Scanner {
     ) -> Result<Self, DatabaseFetchError> {
         let task = match origin {
             #[cfg(feature = "local")]
-            ScanOrigin::Local => {
-                use crate::db::get_scan_locations_for_origin;
-
-                let locations = get_scan_locations_for_origin(db, origin).await?;
-                let paths = locations
-                    .iter()
-                    .map(|location| {
-                        location
-                            .path
-                            .as_ref()
-                            .expect("Local ScanLocation is missing path")
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-
-                ScanTask::Local { paths }
-            }
+            ScanOrigin::Local => ScanTask::Local {
+                paths: get_scan_paths(db).await?,
+            },
             _ => ScanTask::Api { origin },
         };
 
@@ -179,8 +166,39 @@ impl Scanner {
         Self {
             scanned: Arc::new(AtomicUsize::new(0)),
             total: Arc::new(AtomicUsize::new(0)),
+            issues: Arc::new(Mutex::new(BTreeMap::new())),
             task: Arc::new(task),
         }
+    }
+
+    /// What has come of the scan so far.
+    ///
+    /// # Panics
+    ///
+    /// * If the lock on the issues is poisoned
+    #[must_use]
+    pub fn report(&self) -> ScanReport {
+        ScanReport {
+            scanned: self.scanned.load(std::sync::atomic::Ordering::SeqCst),
+            issues: self.issues.lock().unwrap().clone(),
+            failed_origins: vec![],
+        }
+    }
+
+    /// Keeps what the scan left out for its report.
+    #[cfg(feature = "local")]
+    fn add_issues(&self, issues: &[ScanIssue]) {
+        self.issues
+            .lock()
+            .unwrap()
+            .extend(issues.iter().map(|x| (x.path.clone(), x.clone())));
+    }
+
+    /// Starts counting from nothing.
+    fn reset(&self) {
+        self.scanned.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.total.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.issues.lock().unwrap().clear();
     }
 
     #[allow(unused)]
@@ -228,14 +246,20 @@ impl Scanner {
     }
 
     /// Notifies listeners that the scan has finished.
+    ///
+    /// # Panics
+    ///
+    /// * If the lock on the issues is poisoned
     #[allow(unused)]
     pub async fn on_scan_finished(&self) {
-        let scanned = self.scanned.load(std::sync::atomic::Ordering::SeqCst);
+        let report = self.report();
         let total = self.total.load(std::sync::atomic::Ordering::SeqCst);
 
         let event = ProgressEvent::ScanFinished {
-            scanned,
+            scanned: report.scanned,
             total,
+            skipped: report.skipped(),
+            failed: report.failed(),
             task: self.task.deref().clone(),
         };
 
@@ -248,14 +272,24 @@ impl Scanner {
 
     /// Executes the scan operation for this scanner's configured task.
     ///
+    /// Files that can't be read don't fail it: they're left out, and in the
+    /// report it returns.
+    ///
+    /// # Panics
+    ///
+    /// * If the lock on the issues is poisoned
+    ///
     /// # Errors
     ///
     /// * If the scan fails
     /// * If a tokio task fails to join
     #[allow(clippy::uninhabited_references)]
-    pub async fn scan(&self, music_apis: MusicApis, db: &LibraryDatabase) -> Result<(), ScanError> {
-        self.scanned.store(0, std::sync::atomic::Ordering::SeqCst);
-        self.total.store(0, std::sync::atomic::Ordering::SeqCst);
+    pub async fn scan(
+        &self,
+        music_apis: MusicApis,
+        db: &LibraryDatabase,
+    ) -> Result<ScanReport, ScanError> {
+        self.reset();
 
         match &*self.task {
             #[cfg(feature = "local")]
@@ -273,10 +307,14 @@ impl Scanner {
 
         self.on_scan_finished().await;
 
-        Ok(())
+        Ok(self.report())
     }
 
     /// Scans all local filesystem paths configured for this scanner.
+    ///
+    /// # Panics
+    ///
+    /// * If the lock on the issues is poisoned
     ///
     /// # Errors
     ///
@@ -285,8 +323,7 @@ impl Scanner {
     #[allow(clippy::uninhabited_references)]
     #[cfg(feature = "local")]
     pub async fn scan_all_local(&self, db: &LibraryDatabase) -> Result<(), ScanError> {
-        self.scanned.store(0, std::sync::atomic::Ordering::SeqCst);
-        self.total.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.reset();
 
         match &*self.task {
             #[cfg(feature = "local")]
@@ -299,11 +336,12 @@ impl Scanner {
         Ok(())
     }
 
-    /// Scans the specified local filesystem paths for music files.
+    /// Scans the specified local filesystem paths for music files. Every path
+    /// is scanned, even when another fails.
     ///
     /// # Errors
     ///
-    /// * If the scan fails
+    /// * If the scan of a path fails, with the first one's error
     /// * If a tokio task fails to join
     #[cfg(feature = "local")]
     pub async fn scan_local(
@@ -436,35 +474,51 @@ pub async fn disable_scan_origin(
 
 /// Runs a scan for the specified origins (or all enabled origins if none specified).
 ///
+/// Every origin is scanned, even when another fails. The report says which
+/// did, and which files were left out.
+///
 /// # Errors
 ///
-/// * If a database error occurs
-/// * If the scan fails
+/// * If the origins can't be read from the database
 pub async fn run_scan(
     origins: Option<Vec<ScanOrigin>>,
     db: &LibraryDatabase,
     music_apis: MusicApis,
-) -> Result<(), ScanError> {
+) -> Result<ScanReport, ScanError> {
     log::debug!("run_scan: origins={origins:?}");
 
     let origins = get_origins_or_default(db, origins).await?;
     log::debug!("run_scan: get_origins_or_default={origins:?}");
 
+    let mut report = ScanReport::default();
     for origin in origins {
-        Scanner::from_origin(db, origin)
-            .await?
-            .scan(music_apis.clone(), db)
-            .await?;
+        match scan_origin(origin.clone(), db, music_apis.clone()).await {
+            Ok(scanned) => report.merge(scanned),
+            Err(e) => {
+                log::error!("Failed to scan {origin}: {e:?}");
+                report.failed_origins.push(FailedOrigin {
+                    origin,
+                    error: e.to_string(),
+                });
+            }
+        }
     }
 
-    Ok(())
+    Ok(report)
+}
+
+async fn scan_origin(
+    origin: ScanOrigin,
+    db: &LibraryDatabase,
+    music_apis: MusicApis,
+) -> Result<ScanReport, ScanError> {
+    Scanner::from_origin(db, origin)
+        .await?
+        .scan(music_apis, db)
+        .await
 }
 
 /// Retrieves all configured local scan paths from the database.
-///
-/// # Panics
-///
-/// * If the download location path is missing
 ///
 /// # Errors
 ///
@@ -474,15 +528,9 @@ pub async fn get_scan_paths(db: &LibraryDatabase) -> Result<Vec<String>, Databas
     let locations = db::get_scan_locations_for_origin(db, ScanOrigin::Local).await?;
 
     Ok(locations
-        .iter()
-        .map(|location| {
-            location
-                .path
-                .as_ref()
-                .expect("Local ScanLocation is missing path")
-        })
-        .cloned()
-        .collect::<Vec<_>>())
+        .into_iter()
+        .filter_map(|location| location.path)
+        .collect())
 }
 
 /// Adds a local filesystem path to the scan locations.
@@ -506,11 +554,16 @@ pub async fn add_scan_path(db: &LibraryDatabase, path: &str) -> Result<(), Datab
 
 /// Removes a local filesystem path from the scan locations.
 ///
+/// Its tracks that are in no other scan path are marked missing, so they
+/// leave the library's listings and search now and are purged later: see
+/// [`missing`].
+///
 /// # Errors
 ///
 /// * If a database error occurs
+/// * If the search index can't be rebuilt
 #[cfg(feature = "local")]
-pub async fn remove_scan_path(db: &LibraryDatabase, path: &str) -> Result<(), DatabaseFetchError> {
+pub async fn remove_scan_path(db: &LibraryDatabase, path: &str) -> Result<(), ScanError> {
     let locations = db::get_scan_locations(db).await?;
 
     if locations
@@ -520,7 +573,10 @@ pub async fn remove_scan_path(db: &LibraryDatabase, path: &str) -> Result<(), Da
         return Ok(());
     }
 
-    db::remove_scan_path(db, path).await
+    // First, so that removing it again finishes the work if this fails
+    missing::leave_folder(db, std::path::Path::new(path)).await?;
+
+    Ok(db::remove_scan_path(db, path).await?)
 }
 
 #[cfg(test)]
