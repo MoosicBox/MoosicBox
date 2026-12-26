@@ -114,6 +114,79 @@ processRoute(button, {
 });
 ```
 
+#### Routes that load by themselves
+
+A `load` or `revealed` route with `hx-get` that fails is tried again: after 1
+second, then after pauses that double up to 30 seconds, for as long as its
+element is in the page with that route. It's tried at once when the browser is
+back online or the page visible again. An answer resets the pause.
+
+| Answer                                                 | What happens             |
+| ------------------------------------------------------ | ------------------------ |
+| Network error, `5xx`, 408, 425, 429                    | Tried again, not swapped |
+| Not complete after 30 seconds                          | Tried again, not swapped |
+| Another `4xx`, such as 401, 403, 404 or 410            | Final, swapped if HTML   |
+| `204`, or another success that isn't HTML              | Final, nothing to swap   |
+| Comes after its element has left, or got another route | Dropped                  |
+
+A click, a form, a changed value, and any method other than GET are sent once.
+
+While its route fails, an element has the attribute `data-hc-load-failed`, with
+the value `retrying`, or `final` when it isn't tried again. Style it to tell the
+user that the content may be old:
+
+```css
+[data-hc-load-failed]::before {
+    content: 'Not up to date';
+}
+```
+
+### Open state of `<details>`
+
+Once a `<details>` is in the page, the user decides whether it's open: a render
+that repeats the server's earlier `open` leaves the element as it is. To change
+it on purpose, render the other state than in the render before. An element that
+a render adds takes the server's state.
+
+Give each `<details>` an `id`, so that it's recognized when elements around it
+come and go. Without one, a morph goes by its summary among its siblings, then
+by its place, and the state isn't kept across pages, or at all without the
+idiomorph plugin.
+
+#### Close it after saving a form inside
+
+The server rendered this one closed and the user opened it, so rendering it
+closed again leaves it open. Put something in its `id` that changes with each
+save, such as a revision: the saved one is then another element, which takes the
+server's state.
+
+```html
+<div id="name">
+    <details id="name-7">
+        <summary>Name: Ada</summary>
+        <form hx-post="/name" hx-target="#name">
+            <input name="name" value="Ada" />
+            <button type="submit">Save</button>
+        </form>
+    </details>
+</div>
+```
+
+Once it's saved, the answer to `/name` closes it with the next revision:
+
+```html
+<div id="name">
+    <details id="name-8">
+        <summary>Name: Grace</summary>
+        <!-- The form again -->
+    </details>
+</div>
+```
+
+If the input is refused, answer with `name-7` again and the error inside, and it
+stays open. Other updates in between repeat the current revision too, so they
+leave it as the user has it.
+
 ### Action System
 
 ```typescript
@@ -147,6 +220,12 @@ onMessage('update', (data) => {
     // Handle real-time updates
 });
 ```
+
+A stream that fails or ends is opened again, however often that happens, with
+pauses that grow up to 30 seconds. They start over once a connection brings a
+message or lasts 5 seconds. A server can set the first pause with `retry:`, to
+500 ms or more. Only a `204` or a `4xx` other than 408, 425 and 429 ends it for
+good, and the shared-state stream only a `204`.
 
 ### Navigation
 

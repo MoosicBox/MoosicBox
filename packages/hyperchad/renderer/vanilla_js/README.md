@@ -412,6 +412,9 @@ Enables intelligent DOM updates:
 
 - **Smart DOM Morphing**: Minimal DOM manipulation for updates
 - **State Preservation**: Maintains form state and element focus during updates
+- **Open `<details>`**: Stay as the user left them. The server changes one by
+  rendering another `open` than in its render before (see
+  [web/README.md](web/README.md))
 - **Performance**: Efficient diffing algorithm
 
 ### SSE Plugin (`plugin-sse`)
