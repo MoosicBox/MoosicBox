@@ -2,8 +2,8 @@
 //! and closing the connector closes them all.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use switchy_p2p::{CloseReason, PeerId};
 

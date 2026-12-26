@@ -3,9 +3,9 @@
 use std::fmt::{self, Write as _};
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, PoisonError, Weak};
 
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -219,7 +219,7 @@ pub struct Meters {
 }
 
 impl Meters {
-    fn live(&self) -> std::sync::MutexGuard<'_, Vec<Weak<Meter>>> {
+    fn live(&self) -> switchy_thread::sync::MutexGuard<'_, Vec<Weak<Meter>>> {
         self.inner
             .live
             .lock()

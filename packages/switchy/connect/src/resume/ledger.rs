@@ -1,7 +1,7 @@
 //! What all resumable streams of one link side share: each kind's streams
 //! and bytes, and the bytes they hold unacknowledged, bounded by a budget.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use switchy_thread::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use switchy_async::sync::watch;
 

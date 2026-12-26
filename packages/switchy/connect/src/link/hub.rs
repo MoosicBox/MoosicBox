@@ -19,9 +19,9 @@
 //! events while it might be such a repeat; [`Hub::redial_ended`] decides.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use switchy_async::time::Instant;
 use switchy_p2p::{AddrHint, ConnectError, PeerAddr, Recorder, RouteKind};

@@ -2,7 +2,7 @@
 //! carriers, and follows its routes.
 
 use std::io;
-use std::sync::{Arc, OnceLock, Weak};
+use switchy_thread::sync::{Arc, OnceLock, Weak};
 
 use switchy_async::io::DuplexStream;
 use switchy_async::sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch};

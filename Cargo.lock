@@ -20669,6 +20669,7 @@ dependencies = [
  "switchy_p2p",
  "switchy_random",
  "switchy_tcp",
+ "switchy_thread",
  "switchy_time",
  "test-log",
  "toml 1.1.8+spec-1.1.0",

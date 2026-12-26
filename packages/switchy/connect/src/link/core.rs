@@ -18,9 +18,9 @@
 //! by their connector attempt (`attempt=`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use switchy_async::sync::watch;
 use switchy_async::task::{JoinHandle, spawn};
@@ -432,10 +432,10 @@ pub struct LinkInner {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     registry: Weak<Registry>,
     /// What the admission of its first channel granted it (accepting side).
-    pub(crate) grant: std::sync::OnceLock<crate::admission::Credential>,
+    pub(crate) grant: switchy_thread::sync::OnceLock<crate::admission::Credential>,
     /// Its resumable streams, once it has used them.
     #[cfg(feature = "resume")]
-    pub(crate) resume: std::sync::OnceLock<Arc<crate::resume::LinkStreams>>,
+    pub(crate) resume: switchy_thread::sync::OnceLock<Arc<crate::resume::LinkStreams>>,
 }
 
 impl LinkInner {
@@ -473,9 +473,9 @@ impl LinkInner {
             datagrams_wanted: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
             registry,
-            grant: std::sync::OnceLock::new(),
+            grant: switchy_thread::sync::OnceLock::new(),
             #[cfg(feature = "resume")]
-            resume: std::sync::OnceLock::new(),
+            resume: switchy_thread::sync::OnceLock::new(),
         });
         let weak = Arc::downgrade(&inner);
         let interval = inner.policy.interval.max(Duration::from_millis(1));

@@ -3,8 +3,8 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream, ReadHalf, WriteHalf};
 use switchy_async::sync::{Notify, mpsc, watch};
@@ -99,7 +99,7 @@ impl Outbox {
         }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, Outgoing> {
+    fn state(&self) -> switchy_thread::sync::MutexGuard<'_, Outgoing> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

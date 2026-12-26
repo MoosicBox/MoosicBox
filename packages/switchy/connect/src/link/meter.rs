@@ -90,8 +90,8 @@
 //! loosen the band and the round-trip rise.
 
 use std::collections::VecDeque;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
+use switchy_thread::sync::atomic::Ordering;
 
 use switchy_async::time::Instant;
 use switchy_p2p::RouteInfo;
@@ -350,7 +350,7 @@ impl Meter {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
+    use switchy_thread::sync::atomic::Ordering;
 
     use switchy_p2p::RouteKind;
 

@@ -6,8 +6,8 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
+use switchy_thread::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};

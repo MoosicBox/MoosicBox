@@ -4,9 +4,9 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
+use switchy_thread::sync::Arc;
+use switchy_thread::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 use switchy_p2p::{RecvStream, SendStream, Stopped};
@@ -135,7 +135,7 @@ impl HeldBack {
 #[derive(Debug)]
 pub struct HoldBack {
     state: Arc<HeldBack>,
-    held: std::sync::atomic::AtomicBool,
+    held: switchy_thread::sync::atomic::AtomicBool,
 }
 
 impl HoldBack {
@@ -143,7 +143,7 @@ impl HoldBack {
     pub(crate) const fn new(state: Arc<HeldBack>) -> Self {
         Self {
             state,
-            held: std::sync::atomic::AtomicBool::new(false),
+            held: switchy_thread::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -321,7 +321,7 @@ impl RecvStream for CountedRecv {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use switchy_thread::sync::Arc;
 
     use super::{HeldBack, HoldBack};
 

@@ -38,8 +38,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use switchy_async::sync::watch;
 use switchy_async::task::spawn;

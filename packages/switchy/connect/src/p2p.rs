@@ -21,9 +21,9 @@
 //! records a handshake whose future is dropped as failed).
 
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use switchy_async::task::{JoinHandle, spawn};

@@ -84,8 +84,8 @@ pub(crate) mod stream;
 mod wire;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use switchy_thread::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use switchy_thread::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use switchy_async::task::{JoinHandle, spawn};
 use switchy_async::time::timeout;
@@ -145,7 +145,7 @@ impl Protocols {
     }
 }
 
-fn read(protocols: &RwLock<Protocols>) -> std::sync::RwLockReadGuard<'_, Protocols> {
+fn read(protocols: &RwLock<Protocols>) -> switchy_thread::sync::RwLockReadGuard<'_, Protocols> {
     protocols.read().unwrap_or_else(PoisonError::into_inner)
 }
 

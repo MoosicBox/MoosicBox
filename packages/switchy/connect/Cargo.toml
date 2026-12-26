@@ -29,6 +29,7 @@ switchy_log = { workspace = true, optional = true }
 switchy_p2p = { workspace = true }
 switchy_random = { workspace = true, features = ["rand"] }
 switchy_tcp = { workspace = true, optional = true }
+switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
 
 async-trait = { workspace = true }
@@ -81,6 +82,7 @@ fail-on-warnings = [
     "switchy_p2p/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "switchy_tcp?/fail-on-warnings",
+    "switchy_thread/fail-on-warnings",
     "switchy_time/fail-on-warnings",
 ]
 

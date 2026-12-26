@@ -3,7 +3,7 @@
 //! backend) and can be closed.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use switchy_thread::sync::Mutex;
 
 use switchy_async::sync::Notify;
 
@@ -35,10 +35,10 @@ impl<T> Queue<T> {
         }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State<T>> {
+    fn state(&self) -> switchy_thread::sync::MutexGuard<'_, State<T>> {
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     /// Add `item`; `false` (and `item` dropped) once the queue is closed.

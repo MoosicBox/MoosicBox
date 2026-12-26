@@ -18,9 +18,9 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use switchy_async::util::CancellationToken;
