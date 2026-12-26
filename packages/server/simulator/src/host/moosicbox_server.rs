@@ -76,7 +76,8 @@ pub fn start(sim: &mut impl Sim, service_port: Option<u16>) {
 
                 log::info!("'moosicbox' server TCP listener bound to addr={addr}");
 
-                let join_handle = moosicbox_server::run(
+                // Boxed because it is large: all of the server's startup
+                let join_handle = Box::pin(moosicbox_server::run(
                     AppType::Server,
                     &host,
                     service_port,
@@ -97,7 +98,7 @@ pub fn start(sim: &mut impl Sim, service_port: Option<u16>) {
                         log::info!("moosicbox server started");
                         start_tcp_listen(&addr, token)
                     },
-                )
+                ))
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send>)?;
 
