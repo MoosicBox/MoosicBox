@@ -570,6 +570,22 @@ playing the new track, and that drives `TrackStarted` events, which in turn driv
 the player's `position` and `progress`. `Sequencer` exposes `set_queue`,
 `skip`, and `clear` through the handle.
 
+**Changing the queue while it plays** (`SequencerHandle::set_upcoming(after, tracks)`):
+the decoder runs ahead of the device, so near the end of a track the start of the next one
+is buffered already. Track tags rise along the queue, so "everything after `after`" is a
+tag comparison:
+
+1. The device is held at once: `SinkClock` tells the callback to play no track after
+   `after`. If that ends now, silence follows, never the old next track.
+2. The sequencer drops what it holds of the tracks taken out, puts back the end of `after`
+   if it was mixed into one of them, and emits `StreamEvent::Retract { after, serial }`.
+   Nodes flush what they hold of `after`.
+3. The sink marks the runs in the ring as retracted (the callback skips them) and releases
+   the hold of that `serial`. The new tracks follow, without a gap if `after` still plays.
+
+If the stream had ended (the last track is playing out), `PipelineHandle::continue_stream`
+makes the source segment pull again. A next track the device had started is cut.
+
 ## 10. Observability
 
 Observability is layered from always-on and nearly free to opt-in:
@@ -718,7 +734,12 @@ pub struct PlaybackSession { handle: PipelineHandle, sequencer: SequencerHandle,
   1 s end-of-track progress assertion is replaced by `TrackEnded` events.
 - **Crossfade**: the `Sequencer` overlaps the outgoing and incoming tracks
   through `Mix` with an equal-power curve and configurable duration
-  (0 = gapless).
+  (0 = gapless): the profile's `playback.crossfadeDuration`, read when a session
+  is made.
+- **Queue changes**: the player keeps the entries after the current one queued in the
+  session (up to 16, following the repeat mode, so repeating is gapless) and updates them
+  with `set_upcoming` on every change of the queue or repeat mode. A jump to another entry
+  replaces the queue and seeks. The end of the queue closes the session.
 - **Multi-output zones** (`// TODO: handle more than one output`): the output
   segment ends in a `Tee` into N device sinks, each with its own converters and
   trim `Gain`, aligned by per-device latency. Outputs can be added or removed

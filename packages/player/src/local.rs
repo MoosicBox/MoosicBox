@@ -11,7 +11,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     sync::{
         Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -21,27 +21,27 @@ use std::{
 
 use async_trait::async_trait;
 use moosicbox_audio_output::AudioOutputInfo;
-use moosicbox_audio_pipeline::models::{PipelineEvent, TrackTag};
+use moosicbox_audio_pipeline::{
+    models::{PipelineEvent, TrackTag},
+    nodes::SequencedTrack,
+};
 use moosicbox_media_models::{MediaItem, Playable as _};
 use moosicbox_music_api::models::{MediaQualityRequest, MediaRef};
 use moosicbox_music_models::PlaybackQuality;
-use moosicbox_session::models::UpdateSession;
+use moosicbox_session::models::{RepeatMode, UpdateSession};
 use switchy_async::{sync::watch, util::CancellationToken};
+
+pub use moosicbox_config::AppType;
 
 use crate::{
     ApiPlaybackStatus, Playback, PlaybackHandler, PlaybackType, Player, PlayerError, PlayerSource,
-    send_playback_event,
+    position_after, send_playback_event,
     session::{PlaybackSession, SinkFactory, TrackContext, playback_rate, sequenced},
 };
 
-/// The tag of playlist position `position` in queue `generation`.
-const fn tag(generation: u64, position: u16) -> TrackTag {
-    TrackTag((generation << 16) | position as u64)
-}
-
-const fn position_of(tag: TrackTag) -> u16 {
-    (tag.0 & 0xFFFF) as u16
-}
+/// How many entries after the current one the session has queued (repeating a queue, there
+/// is always another).
+const UPCOMING_ENTRIES: usize = 16;
 
 /// What the session is playing, as the event listener last saw it.
 #[derive(Debug, Clone, Default)]
@@ -51,21 +51,66 @@ struct Status {
     failed: Option<String>,
 }
 
-/// The playlist the session's queue was built from.
+/// An entry of the playlist queued in the session.
 #[derive(Debug, Clone)]
+struct Entry {
+    /// What the session calls it: higher than every entry's before.
+    tag: TrackTag,
+    position: u16,
+    media: MediaRef,
+}
+
+/// What of the playlist is queued in the session.
 struct Queued {
-    generation: u64,
     playback_id: u64,
-    first: u16,
-    items: Vec<MediaRef>,
     quality: PlaybackQuality,
     media_quality: MediaQualityRequest,
+    /// The playlist it was made from.
+    items: Vec<MediaRef>,
+    /// The entry the handler is at, and those that follow it.
+    entries: VecDeque<Entry>,
+    /// How the session opens the items.
+    context: TrackContext,
+    /// The first entry was started (not only loaded).
+    started: bool,
+}
+
+impl Queued {
+    /// Whether its items are streamed as `playback` says.
+    fn is_of(&self, playback: &Playback) -> bool {
+        (self.playback_id, self.quality, self.media_quality)
+            == (playback.id, playback.quality, playback.source_quality())
+    }
+
+    /// The entry `playback` is at, if it is the first queued.
+    ///
+    /// An entry is its position while the playlist stays the same (the same item elsewhere
+    /// is another entry). When the playlist itself changed, the entry may have moved: it is
+    /// the first one still if its item is at the position the playback is now at.
+    fn current(&self, playback: &Playback) -> Option<&Entry> {
+        let entry = self.entries.front().filter(|_| self.is_of(playback))?;
+        let media = playback.current_item()?.media_ref();
+        let moved = || {
+            !self
+                .items
+                .iter()
+                .cloned()
+                .eq(playback.items.iter().map(MediaItem::media_ref))
+        };
+        (media == entry.media && (entry.position == playback.position || moved())).then_some(entry)
+    }
 }
 
 struct Shared {
     session: Mutex<Option<Arc<PlaybackSession>>>,
-    crossfade: Mutex<Duration>,
-    generation: AtomicU64,
+    /// Held while the session is replaced, so a device is released before it is opened
+    /// again.
+    opening: switchy_async::sync::Mutex<()>,
+    /// Set by [`LocalPlayer::set_crossfade`].
+    crossfade: Mutex<Option<Duration>>,
+    /// The tag the next entry queued gets.
+    next_tag: AtomicU64,
+    /// Locked after [`LocalPlayer::playback`] if both are.
     queued: Mutex<Option<Queued>>,
     status: watch::Sender<Status>,
     /// Whether the player last reported waiting for audio.
@@ -92,7 +137,28 @@ pub struct LocalPlayer {
     pub playback_handler: Arc<RwLock<Option<PlaybackHandler>>>,
     /// What this player's pipelines are listed as among the live pipelines
     pipeline_label: Option<String>,
+    /// The app whose profile config files the playback preferences are in
+    profile_config: Option<AppType>,
     shared: Arc<Shared>,
+}
+
+/// The entries of `queued` for the session, the first from `start`.
+fn tracks(queued: &Queued, playback: &Playback, start: Duration) -> Vec<SequencedTrack> {
+    let mut previous = None;
+    let mut tracks = vec![];
+    for entry in &queued.entries {
+        let Some(item) = playback.items.get(usize::from(entry.position)) else {
+            break;
+        };
+        let from = if tracks.is_empty() {
+            start
+        } else {
+            Duration::ZERO
+        };
+        tracks.push(sequenced(item, entry.tag, from, previous, &queued.context));
+        previous = Some(item);
+    }
+    tracks
 }
 
 /// What a player playing session `session_id` lists its pipelines as among
@@ -129,7 +195,58 @@ impl Player for LocalPlayer {
         if let Some(session) = self.current_session() {
             session.set_volume(self.volume());
         }
+        self.sync_queue();
         Ok(())
+    }
+
+    fn after_repeat_change(&self) {
+        self.sync_queue();
+    }
+
+    fn after_advance(&self, playback: &Playback) {
+        let mut queued = lock(&self.shared.queued);
+        if let Some(queued) = queued.as_mut()
+            && queued.is_of(playback)
+            && queued
+                .entries
+                .get(1)
+                .is_some_and(|next| next.position == playback.position)
+        {
+            // The session went on to it by itself
+            queued.entries.pop_front();
+            self.update_upcoming(queued, playback);
+            if let Some(entry) = queued.entries.front() {
+                let first = entry.tag.0;
+                self.shared.status.send_modify(|status| {
+                    status.ended = status.ended.split_off(&first);
+                });
+            }
+        }
+    }
+
+    // Decided and done in one step, so nothing starts to play meanwhile
+    #[allow(clippy::significant_drop_tightening)]
+    async fn after_playback_finished(&self) {
+        let _opening = self.shared.opening.lock().await;
+        let session = {
+            // Unless something plays again already
+            let playback = self.playback.read().unwrap_or_else(PoisonError::into_inner);
+            let mut queued = lock(&self.shared.queued);
+            let finished = !playback.as_ref().is_some_and(|playback| playback.playing)
+                && queued
+                    .as_ref()
+                    .and_then(|queued| queued.entries.front())
+                    .is_some_and(|entry| self.has_ended(entry.tag));
+            if !finished {
+                return;
+            }
+            queued.take();
+            lock(&self.shared.session).take()
+        };
+        if let Some(session) = session {
+            log::debug!("LocalPlayer {}: releasing the outputs", self.id);
+            session.close().await;
+        }
     }
 
     async fn before_play_playback(&self, _seek: Option<f64>) -> Result<(), PlayerError> {
@@ -139,76 +256,46 @@ impl Player for LocalPlayer {
         Ok(())
     }
 
+    #[allow(clippy::significant_drop_tightening)]
     async fn trigger_play(&self, seek: Option<f64>) -> Result<(), PlayerError> {
-        let playback = self
-            .playback
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or(PlayerError::NoPlayersPlaying)?;
-        let position = playback.position;
-        let session = self
-            .current_session()
-            .filter(|session| !session.is_failed());
         let seek = seek.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+        self.sync_queue();
+        // The session playing the wanted item, if one is, and what it calls it. (Queued at
+        // another quality, the items are streamed again at the new one.)
+        let playing = {
+            let binding = self.playback.read().unwrap_or_else(PoisonError::into_inner);
+            let playback = binding.as_ref().ok_or(PlayerError::NoPlayersPlaying)?;
+            lock(&self.shared.queued)
+                .as_ref()
+                .filter(|queued| queued.started)
+                .and_then(|queued| queued.current(playback))
+                .map(|entry| entry.tag)
+        }
+        .filter(|tag| !self.has_ended(*tag))
+        .and_then(|tag| Some((self.current_session()?, tag)))
+        .filter(|(session, _)| !session.is_failed());
 
-        let queued = lock(&self.shared.queued).clone();
-        // Queued at another quality, the items are streamed again at the new one
-        let in_queue = queued.as_ref().is_some_and(|queued| {
-            (queued.playback_id, queued.quality, queued.media_quality)
-                == (playback.id, playback.quality, playback.source_quality())
-                && position >= queued.first
-                && playback.items[usize::from(position)..]
-                    .iter()
-                    .map(MediaItem::media_ref)
-                    .eq(queued.items[usize::from(position - queued.first)..]
-                        .iter()
-                        .cloned())
-        });
-        let generation = queued.as_ref().map_or(0, |queued| queued.generation);
-        let wanted = tag(generation, position);
-        let status = self.shared.status.borrow().clone();
-        // The session playing the wanted track, if one is
-        let playing = session.filter(|_| in_queue && !status.ended.contains(&wanted.0));
-        let current = status.current == Some(wanted);
-
-        match (playing, seek) {
-            (Some(session), seek) if session.is_paused() && current => {
+        let wanted = match (playing, seek) {
+            // Already playing it.
+            (Some((session, tag)), None) => {
+                session.resume();
+                tag
+            }
+            (Some((session, tag)), Some(seek)) if session.is_playing(tag) => {
                 // Resume in place when asked to continue from where it paused.
-                let here = playback.progress;
-                match seek {
-                    Some(seek) if (seek.as_secs_f64() - here).abs() > 0.5 => {
-                        session.seek(seek).await.map_err(playback_error)?;
-                    }
-                    _ => {}
+                let here = session.is_paused()
+                    && session
+                        .position()
+                        .is_some_and(|here| here.abs_diff(seek) <= Duration::from_millis(500));
+                if !here {
+                    session.seek(seek).await.map_err(playback_error)?;
                 }
                 session.set_volume(self.volume());
                 session.resume();
+                tag
             }
-            // Already playing it.
-            (Some(_), None) => {}
-            (Some(session), Some(seek)) if current => {
-                session.seek(seek).await.map_err(playback_error)?;
-                session.resume();
-            }
-            (_, seek) => {
-                // Its outputs opened at the first item's rate, to play it unresampled
-                let rate = playback
-                    .current_item()
-                    .and_then(|item| playback_rate(item, playback.quality));
-                let session = self.session_at(rate).await?;
-                self.queue(&session, &playback, seek.unwrap_or_default())
-                    .await?;
-                session.resume();
-            }
-        }
-
-        let wanted = tag(
-            lock(&self.shared.queued)
-                .as_ref()
-                .map_or(0, |queued| queued.generation),
-            position,
-        );
+            (_, seek) => self.start(seek.unwrap_or_default()).await?,
+        };
         self.wait_for_end(wanted).await
     }
 
@@ -332,10 +419,12 @@ impl LocalPlayer {
             playback: Arc::new(RwLock::new(None)),
             playback_handler: Arc::new(RwLock::new(None)),
             pipeline_label: None,
+            profile_config: None,
             shared: Arc::new(Shared {
                 session: Mutex::new(None),
-                crossfade: Mutex::new(Duration::ZERO),
-                generation: AtomicU64::new(0),
+                opening: switchy_async::sync::Mutex::new(()),
+                crossfade: Mutex::new(None),
+                next_tag: AtomicU64::new(1),
                 queued: Mutex::new(None),
                 status: watch::Sender::new(Status::default()),
                 buffering: AtomicBool::new(false),
@@ -395,11 +484,46 @@ impl LocalPlayer {
     /// Overlaps consecutive tracks by `duration` with an equal-power crossfade (zero, the
     /// default, plays them gaplessly). Changeable while playing; consecutive tracks of one
     /// album stay gapless.
+    ///
+    /// Without a call, it is the `crossfadeDuration` of the profile played in (see
+    /// [`Self::with_profile_config`]).
     pub fn set_crossfade(&self, duration: Duration) {
-        *lock(&self.shared.crossfade) = duration;
+        lock(&self.shared.crossfade).replace(duration);
         if let Some(session) = self.current_session() {
             session.set_crossfade(duration);
         }
+    }
+
+    /// Takes the playback preferences from the config file `app` has for the profile
+    /// played in, read each time a playback session is made: the crossfade between tracks
+    /// (`playback.crossfadeDuration`).
+    #[must_use]
+    pub const fn with_profile_config(mut self, app: AppType) -> Self {
+        self.profile_config = Some(app);
+        self
+    }
+
+    /// How long consecutive tracks overlap in a new session.
+    fn crossfade(&self) -> Duration {
+        let set = *lock(&self.shared.crossfade);
+        set.or_else(|| {
+            let app = self.profile_config?;
+            let profile = self
+                .playback
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()?
+                .profile
+                .clone();
+            moosicbox_config::file::load_profile_config(app, &profile)
+                .inspect_err(|error| {
+                    log::error!("Playing without the settings of profile {profile}: {error}");
+                })
+                .ok()?
+                .playback?
+                .crossfade()
+        })
+        .unwrap_or_default()
     }
 
     /// The session, if playback has started.
@@ -508,6 +632,7 @@ impl LocalPlayer {
     /// use, or restarted if the previous session's pipeline failed or was opened for
     /// another rate.
     async fn session_at(&self, rate: Option<u32>) -> Result<Arc<PlaybackSession>, PlayerError> {
+        let _opening = self.shared.opening.lock().await;
         let stale = {
             let mut slot = lock(&self.shared.session);
             match slot.take() {
@@ -532,14 +657,6 @@ impl LocalPlayer {
             }
         }
 
-        let mut slot = lock(&self.shared.session);
-        if let Some(session) = slot
-            .as_ref()
-            .filter(|session| !session.is_failed() && session.rate() == rate)
-        {
-            // Started meanwhile
-            return Ok(Arc::clone(session));
-        }
         let session = Arc::new(
             PlaybackSession::start_at_rate(
                 &self.sink_factories()?,
@@ -552,22 +669,150 @@ impl LocalPlayer {
             .map_err(playback_error)?,
         );
         session.set_volume(self.volume());
-        session.set_crossfade(*lock(&self.shared.crossfade));
+        session.set_crossfade(self.crossfade());
         self.listen(&session);
-        slot.replace(Arc::clone(&session));
-        drop(slot);
+        lock(&self.shared.session).replace(Arc::clone(&session));
         Ok(session)
     }
 
-    /// Queues the playlist from its current position, the first track from `start`.
-    async fn queue(
+    /// Whether the session played the entry `tag` to its end.
+    fn has_ended(&self, tag: TrackTag) -> bool {
+        self.shared.status.borrow().ended.contains(&tag.0)
+    }
+
+    fn next_tag(&self) -> TrackTag {
+        TrackTag(self.shared.next_tag.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// How playback repeats.
+    fn repeat(&self) -> RepeatMode {
+        self.playback_handler
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(RepeatMode::Off, PlaybackHandler::repeat)
+    }
+
+    /// Makes the session play what follows the current item in the playlist now, if that
+    /// changed, without a break in the item. Does nothing when the current item is another
+    /// than the session plays: playing it queues what follows it.
+    // The playback stays as it is until the session follows it
+    #[allow(clippy::significant_drop_tightening)]
+    fn sync_queue(&self) {
+        let playback = self.playback.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(playback) = playback.as_ref() else {
+            return;
+        };
+        let mut queued = lock(&self.shared.queued);
+        let Some(queued) = queued.as_mut() else {
+            return;
+        };
+        // One that ended when playback stopped stays ended
+        let follows = queued
+            .current(playback)
+            .is_some_and(|entry| playback.playing || !self.has_ended(entry.tag));
+        if follows {
+            self.update_upcoming(queued, playback);
+        }
+    }
+
+    /// Queues what follows the current entry, the first of `queued`, in `playback`.
+    fn update_upcoming(&self, queued: &mut Queued, playback: &Playback) {
+        let Some(current) = queued.entries.front_mut() else {
+            return;
+        };
+        current.position = playback.position;
+        let current = current.clone();
+        let entries = self.entries_from(current.clone(), &queued.entries, playback);
+        let changed = !entries
+            .iter()
+            .map(|entry| entry.tag)
+            .eq(queued.entries.iter().map(|entry| entry.tag));
+        queued.items = playback.items.iter().map(MediaItem::media_ref).collect();
+        queued.entries = entries;
+        if changed && let Some(session) = self.current_session() {
+            let mut tracks = tracks(queued, playback, Duration::ZERO);
+            tracks.remove(0);
+            if !session.set_upcoming(current.tag, tracks) {
+                log::debug!("LocalPlayer {}: {current:?} isn't playing", self.id);
+            }
+        }
+    }
+
+    /// `current` and the entries that follow it in `playback`. Those that follow it in
+    /// `queued` too, in the same places, stay what they are.
+    fn entries_from(
         &self,
-        session: &PlaybackSession,
+        current: Entry,
+        queued: &VecDeque<Entry>,
         playback: &Playback,
-        start: Duration,
-    ) -> Result<(), PlayerError> {
-        let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let first = playback.position;
+    ) -> VecDeque<Entry> {
+        let repeat = self.repeat();
+        let mut position = current.position;
+        let mut entries = VecDeque::from([current]);
+        let mut same = true;
+        while entries.len() <= UPCOMING_ENTRIES
+            && let Some(next) = position_after(position, playback.items.len(), repeat)
+        {
+            position = next;
+            let media = playback.items[usize::from(position)].media_ref();
+            let kept = queued
+                .get(entries.len())
+                .filter(|entry| same && entry.media == media)
+                .map(|entry| entry.tag);
+            same = kept.is_some();
+            entries.push_back(Entry {
+                tag: kept.unwrap_or_else(|| self.next_tag()),
+                position,
+                media,
+            });
+        }
+        entries
+    }
+
+    /// Plays the playlist from its current position, that item from `start`; returns what
+    /// the session calls it.
+    async fn start(&self, start: Duration) -> Result<TrackTag, PlayerError> {
+        // Its outputs opened at the first item's rate, to play it unresampled
+        let rate = self
+            .playback
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|playback| playback_rate(playback.current_item()?, playback.quality));
+        let session = self.session_at(rate).await?;
+        let tag = self.load(&session, start)?;
+        session.set_volume(self.volume());
+        // Waiting for the first track's audio until the device starts playing it
+        self.set_buffering(true);
+        session
+            .start_from(start)
+            .await
+            .inspect_err(|_| self.set_buffering(false))
+            .map_err(playback_error)?;
+        if let Some(queued) = lock(&self.shared.queued).as_mut()
+            && queued.entries.front().is_some_and(|entry| entry.tag == tag)
+        {
+            queued.started = true;
+        }
+        Ok(tag)
+    }
+
+    /// Queues the playlist from its current position in `session`, in place of what is.
+    // Edits of the playlist wait until it is, so none is lost.
+    #[allow(clippy::significant_drop_tightening)]
+    fn load(&self, session: &PlaybackSession, start: Duration) -> Result<TrackTag, PlayerError> {
+        let binding = self.playback.read().unwrap_or_else(PoisonError::into_inner);
+        let playback = binding.as_ref().ok_or(PlayerError::NoPlayersPlaying)?;
+        let item = playback
+            .current_item()
+            .ok_or(PlayerError::PositionOutOfBounds(playback.position))?;
+        let tag = self.next_tag();
+        let current = Entry {
+            tag,
+            position: playback.position,
+            media: item.media_ref(),
+        };
         let context = TrackContext {
             playback_type: self.playback_type,
             player_source: self.source.clone(),
@@ -578,37 +823,23 @@ impl LocalPlayer {
             runtime: switchy_async::runtime::Handle::current(),
             telemetry: Some(Arc::clone(&self.shared.http_telemetry)),
         };
-        let upcoming = &playback.items[usize::from(first)..];
-        let tracks = upcoming
-            .iter()
-            .enumerate()
-            .map(|(offset, item)| {
-                let position = first + u16::try_from(offset).unwrap_or(u16::MAX);
-                let from = if offset == 0 { start } else { Duration::ZERO };
-                let previous = offset.checked_sub(1).map(|offset| &upcoming[offset]);
-                sequenced(item, tag(generation, position), from, previous, &context)
-            })
-            .collect();
-        lock(&self.shared.queued).replace(Queued {
-            generation,
+        let queued = Queued {
             playback_id: playback.id,
-            first,
-            items: upcoming.iter().map(MediaItem::media_ref).collect(),
             quality: playback.quality,
             media_quality: playback.source_quality(),
-        });
+            items: playback.items.iter().map(MediaItem::media_ref).collect(),
+            entries: self.entries_from(current, &VecDeque::new(), playback),
+            context,
+            started: false,
+        };
+        let mut slot = lock(&self.shared.queued);
+        session.load(tracks(&queued, playback, start));
+        slot.replace(queued);
         self.shared.status.send_modify(|status| {
             status.ended.clear();
             status.failed = None;
         });
-        session.set_volume(self.volume());
-        // Waiting for the first track's audio until the device starts playing it
-        self.set_buffering(true);
-        session
-            .play(tracks, start)
-            .await
-            .inspect_err(|_| self.set_buffering(false))
-            .map_err(playback_error)
+        Ok(tag)
     }
 
     /// Waits until `wanted` has been played to its end (or playback failed).
@@ -701,11 +932,12 @@ impl LocalPlayer {
         );
     }
 
-    /// Whether `track` is the playlist's current track in the queue being played.
+    /// Whether `track` is the playlist's current entry.
     fn is_current(&self, track: TrackTag, playback: &Playback) -> bool {
-        lock(&self.shared.queued).as_ref().is_some_and(|queued| {
-            queued.playback_id == playback.id && tag(queued.generation, playback.position) == track
-        })
+        lock(&self.shared.queued)
+            .as_ref()
+            .and_then(|queued| queued.current(playback))
+            .is_some_and(|entry| entry.tag == track)
     }
 
     /// Reports whether the player is waiting for audio, when that changed:
@@ -750,7 +982,7 @@ impl LocalPlayer {
         let Some(playback_target) = playback.playback_target.clone() else {
             return;
         };
-        let rolled_over = position_of(track) != playback.position;
+        let rolled_over = !self.is_current(track, &playback);
         let update = UpdateSession {
             session_id: playback.session_id,
             profile: playback.profile.clone(),

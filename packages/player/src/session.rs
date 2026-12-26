@@ -26,7 +26,9 @@ use moosicbox_audio_pipeline::{
     ErrorKind, EventStream, PipelineBuilder, PipelineError, PipelineHandle, PipelineOptions,
     SinkClock,
     models::{ChannelLayout, OutputFormat, SampleFormat, StreamSpec},
-    nodes::{SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener},
+    nodes::{
+        SequencedTrack, Sequencer, SequencerHandle, StartAt, TrackFeed, TrackOpener, UpcomingChange,
+    },
 };
 use moosicbox_media_models::{MediaItem, Playable as _};
 use moosicbox_music_api::models::{ContainerFormat, MediaQualityRequest, StreamFormat};
@@ -140,6 +142,7 @@ impl PlaybackSession {
             ChannelLayout::Stereo,
             SampleFormat::F32,
         ));
+        control.set_clocks(clocks.iter().cloned());
         let mut builder = PipelineBuilder::new(sequencer)
             .with_options(PipelineOptions {
                 linger: true,
@@ -188,22 +191,74 @@ impl PlaybackSession {
         tracks: Vec<SequencedTrack>,
         start: Duration,
     ) -> Result<(), PipelineError> {
-        // Paused until the seek lands: the replaced first track opens from `start`, and
+        self.load(tracks);
+        self.start_from(start).await
+    }
+
+    /// Replaces whatever is queued with `tracks`, silent until [`Self::start_from`] plays
+    /// them ([`Self::play`] is both).
+    pub fn load(&self, tracks: Vec<SequencedTrack>) {
+        // Paused until the seek lands: the replaced first track opens from its start, and
         // the seek opens it there again, so audio heard in between would play twice.
         self.handle.pause();
         self.sequencer.replace(tracks);
+    }
+
+    /// Plays the tracks loaded, the first from `start`.
+    ///
+    /// # Errors
+    ///
+    /// * If the first track cannot be opened, or the session stopped
+    pub async fn start_from(&self, start: Duration) -> Result<(), PipelineError> {
         let seeked = self.handle.seek(start).await;
         self.handle.resume();
         seeked.map(drop)
     }
 
-    /// Moves to `to` in the playing track.
+    /// Makes `tracks` the ones that follow `after`, the track being heard, without a break
+    /// in it: they are heard from its end on, gaplessly, and nothing buffered of the tracks
+    /// they replace is (see [`SequencerHandle::set_upcoming`] for the tags they need).
+    /// `false` if `after` isn't playing.
+    pub fn set_upcoming(
+        &self,
+        after: moosicbox_audio_pipeline::models::TrackTag,
+        tracks: Vec<SequencedTrack>,
+    ) -> bool {
+        match self.sequencer.set_upcoming(after, tracks) {
+            UpcomingChange::NotPlaying => false,
+            UpcomingChange::Applied { resume } => {
+                if resume {
+                    self.handle.continue_stream();
+                }
+                true
+            }
+        }
+    }
+
+    /// Moves to `to` in the track being heard.
     ///
     /// # Errors
     ///
     /// * If the track cannot be reopened there, or the session stopped
     pub async fn seek(&self, to: Duration) -> Result<(), PipelineError> {
+        // Near its end, the next one is being decoded already.
+        if let Some(track) = self.clock().stats().track {
+            self.sequencer.seek_next_in(track);
+        }
         self.handle.seek(to).await.map(drop)
+    }
+
+    /// Whether `track` is the one being heard (or paused in).
+    #[must_use]
+    pub fn is_playing(&self, track: moosicbox_audio_pipeline::models::TrackTag) -> bool {
+        self.clock().stats().track == Some(track)
+    }
+
+    /// Where the track being heard is, once the device has played some of one.
+    #[must_use]
+    pub fn position(&self) -> Option<Duration> {
+        let played = self.clock().stats().played?;
+        Some(played.as_duration())
     }
 
     /// Pauses: the device fades out within a few milliseconds and holds its place.

@@ -680,7 +680,10 @@ impl PlaybackHandler {
     ///
     /// * If the repeat mode lock is poisoned
     pub fn set_repeat(&self, repeat: RepeatMode) {
-        *self.repeat.write().unwrap() = repeat;
+        let previous = std::mem::replace(&mut *self.repeat.write().unwrap(), repeat);
+        if previous != repeat {
+            self.player.after_repeat_change();
+        }
     }
 
     /// Applies a session update's repeat mode, if it has one.
@@ -1054,14 +1057,7 @@ impl PlaybackHandler {
                             if let Err(err) = resp {
                                 log::error!("Playback error occurred: {err:?}");
 
-                                {
-                                    let old = playback.clone();
-                                        playback.playing = false;
-                                        player.playback.write().unwrap().replace(playback.clone());
-                                    trigger_playback_event(&playback, &old);
-                                }
-
-
+                                player.end_playback(&playback);
                                 return Err(err);
                             }
                         }
@@ -1072,26 +1068,10 @@ impl PlaybackHandler {
                         playback.abort.is_cancelled()
                     );
 
-                    if playback.abort.is_cancelled() {
-                        break;
-                    }
-
-                    if let Some(current) = player.playback.read().unwrap().clone()
-                        && current.id == playback.id
-                    {
-                        playback = current;
-                    }
-
-                    let Some(next) = next_position(&playback, player.repeat()) else {
-                        log::debug!("Playback position at end of the queue. Breaking");
-                        break;
+                    let Some(advanced) = player.advance(&playback) else {
+                        return Err(PlayerError::Cancelled);
                     };
-
-                    let old = playback.clone();
-                    playback.position = next;
-                    playback.progress = 0.0;
-                    player.playback.write().unwrap().replace(playback.clone());
-                    trigger_playback_event(&playback, &old);
+                    playback = advanced;
                 }
 
                 log::debug!(
@@ -1101,18 +1081,60 @@ impl PlaybackHandler {
                     playback.items.len()
                 );
 
-                {
-                    let old = playback.clone();
-                    playback.playing = false;
-                    player.playback.write().unwrap().replace(playback.clone());
-                    trigger_playback_event(&playback, &old);
+                if playback.playing {
+                    // There was nothing at the position
+                    player.end_playback(&playback);
                 }
+                player.player.after_playback_finished().await;
 
                 Ok::<_, PlayerError>(0)
             },
         );
 
         Ok(())
+    }
+
+    /// The current item was played to its end: moves the playback to the next one, or
+    /// stops it after the last, and returns it. `None` if the play loop that plays `played`
+    /// was cancelled, so the playback is another's to change.
+    ///
+    /// What is next is decided and stored in one step, so a queue edit is either seen here
+    /// or finds the playback where it is now.
+    fn advance(&self, played: &Playback) -> Option<Playback> {
+        let repeat = self.repeat();
+        let mut binding = self.playback.write().unwrap();
+        let playback = binding
+            .as_mut()
+            .filter(|playback| playback.id == played.id && !played.abort.is_cancelled())?;
+        let old = playback.clone();
+        if let Some(next) = next_position(playback, repeat) {
+            playback.position = next;
+            playback.progress = 0.0;
+            self.player.after_advance(playback);
+        } else {
+            log::debug!("Playback position at end of the queue");
+            playback.playing = false;
+        }
+        let playback = playback.clone();
+        drop(binding);
+        trigger_playback_event(&playback, &old);
+        Some(playback)
+    }
+
+    /// Marks the playback as not playing, unless the play loop that plays `played` was
+    /// cancelled.
+    fn end_playback(&self, played: &Playback) {
+        let mut binding = self.playback.write().unwrap();
+        let Some(playback) = binding.as_mut().filter(|playback| {
+            playback.id == played.id && playback.playing && !played.abort.is_cancelled()
+        }) else {
+            return;
+        };
+        let old = playback.clone();
+        playback.playing = false;
+        let playback = playback.clone();
+        drop(binding);
+        trigger_playback_event(&playback, &old);
     }
 
     /// Triggers playback of the current track.
@@ -1384,85 +1406,124 @@ impl PlaybackHandler {
 
         self.before_update_playback().await?;
 
-        let original = self.playback.read().unwrap().clone();
+        // Read and replaced in one step: the play loop moves to the next item meanwhile
+        let (
+            original,
+            playback,
+            should_start,
+            should_seek,
+            should_stop,
+            should_resume,
+            should_pause,
+            should_restart_for_quality,
+        ) = {
+            let mut binding = self.playback.write().unwrap();
+            let original = binding.clone();
 
-        let (session_id, profile) = if let Some(original) = &original {
-            log::trace!("update_playback: existing playback={original:?}");
-            (
-                session_id.unwrap_or(original.session_id),
-                profile.unwrap_or_else(|| original.profile.clone()),
-            )
-        } else {
-            (
-                session_id.ok_or(PlayerError::MissingSessionId)?,
-                profile.ok_or(PlayerError::MissingProfile)?,
-            )
-        };
+            let (session_id, profile) = if let Some(original) = &original {
+                log::trace!("update_playback: existing playback={original:?}");
+                (
+                    session_id.unwrap_or(original.session_id),
+                    profile.unwrap_or_else(|| original.profile.clone()),
+                )
+            } else {
+                (
+                    session_id.ok_or(PlayerError::MissingSessionId)?,
+                    profile.ok_or(PlayerError::MissingProfile)?,
+                )
+            };
 
-        let original = original.unwrap_or_else(|| {
-            Playback::new(
-                items.clone().unwrap_or_default(),
-                position,
-                AtomicF64::new(volume.unwrap_or(1.0)),
-                quality.unwrap_or_default(),
+            let original = original.unwrap_or_else(|| {
+                Playback::new(
+                    items.clone().unwrap_or_default(),
+                    position,
+                    AtomicF64::new(volume.unwrap_or(1.0)),
+                    quality.unwrap_or_default(),
+                    session_id,
+                    profile.clone(),
+                    playback_target.clone(),
+                )
+                .with_media_quality(media_quality.unwrap_or_default())
+            });
+
+            let playing = playing.unwrap_or(original.playing);
+            let same_track = same_active_track(position, items.as_deref(), &original);
+            let wants_to_play = play.unwrap_or(false) || playing;
+            let should_start = wants_to_play && (!original.playing || !same_track);
+            // Playing on needs an item at the position: a queue emptied while playing stops
+            let emptied = original.playing
+                && items
+                    .as_ref()
+                    .unwrap_or(&original.items)
+                    .get(usize::from(position.unwrap_or(original.position)))
+                    .is_none();
+            let should_stop = stop.unwrap_or(false) || emptied;
+            let is_playing = (playing || should_start) && !should_stop;
+            let should_resume = same_track && !original.playing && playing && seek.is_none();
+            let should_pause = same_track && original.playing && !playing;
+            // The current item only picks up a new quality when it's streamed again, so
+            // restart it where it is
+            let should_restart_for_quality = same_track
+                && original.playing
+                && playing
+                && (quality.is_some_and(|quality| quality != original.quality)
+                    || media_quality.is_some_and(|media_quality| {
+                        MediaQualityRequest::audio_only(media_quality.audio)
+                            != original.source_quality()
+                    }));
+            // An item that is started (or stopped) isn't sought in first: the seek would be in
+            // the item playing until then, heard again from there
+            let should_seek = items.is_none()
+                && seek.is_some()
+                && same_track
+                && !should_stop
+                && !should_start
+                && !should_restart_for_quality;
+
+            let playback = Playback {
+                id: original.id,
                 session_id,
-                profile.clone(),
-                playback_target.clone(),
+                profile,
+                playback_target: playback_target.or_else(|| original.playback_target.clone()),
+                items: items.clone().unwrap_or_else(|| original.items.clone()),
+                playing: is_playing,
+                quality: quality.unwrap_or(original.quality),
+                media_quality: media_quality.unwrap_or(original.media_quality),
+                position: position.unwrap_or(original.position),
+                progress: if play.unwrap_or(false) {
+                    seek.unwrap_or(0.0)
+                } else {
+                    // Another item starts at its own start
+                    seek.unwrap_or(if same_track { original.progress } else { 0.0 })
+                },
+                volume: original.volume.clone(),
+                abort: if original.abort.is_cancelled() {
+                    CancellationToken::new()
+                } else {
+                    original.abort.clone()
+                },
+            };
+
+            if let Some(volume) = volume {
+                playback
+                    .volume
+                    .store(volume, std::sync::atomic::Ordering::SeqCst);
+            }
+
+            log::debug!("update_playback: updating active playback to {playback:?}");
+            binding.replace(playback.clone());
+            drop(binding);
+            (
+                original,
+                playback,
+                should_start,
+                should_seek,
+                should_stop,
+                should_resume,
+                should_pause,
+                should_restart_for_quality,
             )
-            .with_media_quality(media_quality.unwrap_or_default())
-        });
-
-        let playing = playing.unwrap_or(original.playing);
-        let same_track = same_active_track(position, items.as_deref(), &original);
-        let wants_to_play = play.unwrap_or(false) || playing;
-        let should_start = wants_to_play && (!original.playing || !same_track);
-        let should_seek = items.is_none() && seek.is_some();
-        let should_stop = stop.unwrap_or(false);
-        let is_playing = (playing || should_start) && !should_stop;
-        let should_resume = same_track && !original.playing && playing && seek.is_none();
-        let should_pause = same_track && original.playing && !playing;
-        // The current item only picks up a new quality when it's streamed again, so
-        // restart it where it is
-        let should_restart_for_quality = same_track
-            && original.playing
-            && playing
-            && (quality.is_some_and(|quality| quality != original.quality)
-                || media_quality.is_some_and(|media_quality| {
-                    MediaQualityRequest::audio_only(media_quality.audio)
-                        != original.source_quality()
-                }));
-
-        let playback = Playback {
-            id: original.id,
-            session_id,
-            profile,
-            playback_target: playback_target.or_else(|| original.playback_target.clone()),
-            items: items.clone().unwrap_or_else(|| original.items.clone()),
-            playing: is_playing,
-            quality: quality.unwrap_or(original.quality),
-            media_quality: media_quality.unwrap_or(original.media_quality),
-            position: position.unwrap_or(original.position),
-            progress: if play.unwrap_or(false) {
-                seek.unwrap_or(0.0)
-            } else {
-                seek.unwrap_or(original.progress)
-            },
-            volume: original.volume.clone(),
-            abort: if original.abort.is_cancelled() {
-                CancellationToken::new()
-            } else {
-                original.abort.clone()
-            },
         };
-
-        if let Some(volume) = volume {
-            playback
-                .volume
-                .store(volume, std::sync::atomic::Ordering::SeqCst);
-        }
-
-        log::debug!("update_playback: updating active playback to {playback:?}");
-        self.playback.write().unwrap().replace(playback.clone());
 
         // Call after_update_playback AFTER the volume has been updated
         // This ensures the player can sync the correct volume to shared atomics
@@ -1628,6 +1689,17 @@ pub trait Player: std::fmt::Debug + Send {
         Ok(())
     }
 
+    /// Hook called when what follows the current item changed without an update of the
+    /// playback: how it repeats did.
+    fn after_repeat_change(&self) {}
+
+    /// Hook called when an item was played to its end and `playback` moved to the next.
+    /// The playback is locked meanwhile, so the hook must not lock it.
+    fn after_advance(&self, _playback: &Playback) {}
+
+    /// Hook called when the last item was played to its end and playback stopped.
+    async fn after_playback_finished(&self) {}
+
     /// Pauses the current playback.
     ///
     /// # Errors
@@ -1672,14 +1744,21 @@ pub trait Player: std::fmt::Debug + Send {
 /// The position to play once the current item finishes, given how
 /// playback repeats, or `None` when playback should stop.
 fn next_position(playback: &Playback, repeat: RepeatMode) -> Option<u16> {
-    let next = playback.position + 1;
-    let at_end = usize::from(next) >= playback.items.len();
+    position_after(playback.position, playback.items.len(), repeat)
+}
+
+/// The position that follows `position` in a queue of `len` items, given how playback
+/// repeats.
+fn position_after(position: u16, len: usize, repeat: RepeatMode) -> Option<u16> {
+    let next = position
+        .checked_add(1)
+        .filter(|next| usize::from(*next) < len);
 
     match repeat {
-        RepeatMode::One => Some(playback.position),
-        _ if !at_end => Some(next),
-        RepeatMode::All => Some(0),
-        RepeatMode::Off => None,
+        _ if len == 0 => None,
+        RepeatMode::One => Some(position),
+        RepeatMode::All => Some(next.unwrap_or(0)),
+        RepeatMode::Off => next,
     }
 }
 

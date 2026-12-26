@@ -83,6 +83,8 @@ handle.resume();
   flush act within one callback.
 * **`nodes::Sequencer`**: a source playing a queue of tracks gaplessly (each track opened
   ahead of time on its own small pipeline), with optional equal-power crossfades.
+  `SequencerHandle::set_upcoming` changes what follows the track being heard without a
+  break in it, taking back what was buffered of the tracks it replaces.
 * **Branches** (`PipelineBuilder::branch`): one stream to several sinks (audio zones),
   detaching a failing one without stopping the rest.
 

@@ -39,8 +39,18 @@ The MoosicBox Player is the core audio playback component that provides:
 `LocalPlayer` plays through a persistent `session::PlaybackSession`: one long-lived audio
 pipeline per player (or audio zone) ending in its device sinks. Seek, pause, resume, stop,
 and volume act on the running pipeline (nothing is rebuilt or reopened), playlists play
-gaplessly with optional crossfades (`LocalPlayer::set_crossfade`), and progress comes from
-what the device actually played. A zone plays to all its outputs at once
+gaplessly with optional crossfades, and progress comes from what the device actually
+played. The crossfade is the `playback.crossfadeDuration` of the profile's config file
+(`LocalPlayer::with_profile_config`), unless `LocalPlayer::set_crossfade` sets one.
+
+Changing the queue, its order, or how it repeats changes what follows the current track
+without a break in it. Nothing buffered of a track that is no longer next is heard: the
+device stops at the end of the current track until the new next one is there, which is in
+time unless the change comes in the track's last moments. (A next track that has started
+already, but was not reported yet, is cut.) Repeating a track or the queue is gapless too.
+The end of the queue closes the session and frees its devices.
+
+A zone plays to all its outputs at once
 (`LocalPlayer::with_outputs`), each converted for its device and trimmed separately; a
 failing device is detached while the others keep playing. Playing a local file at another
 quality (for example MP3) encodes and decodes it in process and stays seekable.

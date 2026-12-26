@@ -18,6 +18,7 @@ moosicbox_audio_decoder  = { workspace = true }
 moosicbox_audio_encoder  = { workspace = true }
 moosicbox_audio_output   = { workspace = true }
 moosicbox_audio_pipeline = { workspace = true, features = ["resample"] }
+moosicbox_config         = { workspace = true, features = ["file"] }
 moosicbox_json_utils     = { workspace = true, features = ["serde_json"] }
 moosicbox_logging        = { workspace = true, features = ["macros"] }
 moosicbox_media_api      = { workspace = true }
@@ -79,6 +80,7 @@ fail-on-warnings = [
     "moosicbox_audio_encoder/fail-on-warnings",
     "moosicbox_audio_output/fail-on-warnings",
     "moosicbox_audio_pipeline/fail-on-warnings",
+    "moosicbox_config/fail-on-warnings",
     "moosicbox_json_utils/fail-on-warnings",
     "moosicbox_logging/fail-on-warnings",
     "moosicbox_media_api/fail-on-warnings",
@@ -103,6 +105,7 @@ api = [
     "moosicbox_audio_output/api",
     "moosicbox_audio_pipeline/api",
     "moosicbox_audio_pipeline/serde",
+    "moosicbox_config/api",
     "moosicbox_logging/api",
     "moosicbox_media_api/api",
     "moosicbox_music_api/api",
@@ -114,6 +117,7 @@ api = [
 openapi = [
     "dep:utoipa",
     "moosicbox_audio_output/openapi",
+    "moosicbox_config/openapi",
     "moosicbox_media_api/openapi",
     "moosicbox_media_models/openapi",
     "moosicbox_music_api/openapi",
