@@ -29,7 +29,7 @@ use std::{
 };
 
 use moosicbox_json_utils::database::DatabaseFetchError;
-use moosicbox_library::db::{self as library_db, RemovedItems};
+use moosicbox_library::db::{self as library_db, LocalTrackFile, RemovedItems};
 use switchy_database::profiles::LibraryDatabase;
 use tokio::fs;
 
@@ -118,6 +118,7 @@ pub async fn update_missing_tracks(
     }
 
     let mut changes = MissingTracks::default();
+    let (mut gone, mut back) = (vec![], vec![]);
     for track in library_db::get_local_track_files(db).await? {
         let path = Path::new(&track.file);
         if !path.starts_with(directory) {
@@ -139,18 +140,22 @@ pub async fn update_missing_tracks(
             }
         }
         if there && track.missing {
-            changes.back.push(track.id);
+            back.push(track);
         } else if !there
             && !track.missing
             && reachable
             && !listing.unreadable.iter().any(|x| path.starts_with(x))
         {
-            changes.gone.push(track.id);
+            gone.push(track);
         }
     }
 
-    let updated = library_db::set_tracks_missing(db, &changes.back, false).await?
-        + library_db::set_tracks_missing(db, &changes.gone, true).await?;
+    // Another scan can give a track the path its file is at now in the
+    // meantime. That track is left as it is
+    let updated = library_db::set_tracks_missing(db, &back, false).await?
+        + library_db::set_tracks_missing(db, &gone, true).await?;
+    changes.gone = gone.iter().map(|track| track.id).collect();
+    changes.back = back.iter().map(|track| track.id).collect();
     if updated > 0 {
         log::info!(
             "In {}: {} tracks went missing and {} came back",
@@ -270,14 +275,13 @@ impl RealFolders {
 pub async fn tracks_only_in(
     db: &LibraryDatabase,
     folder: &Path,
-) -> Result<Vec<u64>, DatabaseFetchError> {
+) -> Result<Vec<LocalTrackFile>, DatabaseFetchError> {
     let roots = other_scan_roots(db, folder).await?;
 
     Ok(library_db::get_local_track_files(db)
         .await?
         .into_iter()
         .filter(|track| !track.missing && is_only_in(folder, &roots, Path::new(&track.file)))
-        .map(|track| track.id)
         .collect())
 }
 
@@ -323,7 +327,7 @@ pub async fn leave_folder(db: &LibraryDatabase, folder: &Path) -> Result<Missing
     }
 
     Ok(MissingTracks {
-        gone,
+        gone: gone.iter().map(|track| track.id).collect(),
         ..MissingTracks::default()
     })
 }

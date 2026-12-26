@@ -20,8 +20,8 @@ use switchy_database::{
     profiles::LibraryDatabase,
     query::{
         BooleanExpression, FilterableQuery, JoinCondition, SelectQuery, SortDirection, coalesce,
-        count_all, identifier, qualified_column, schema_predicate, select, where_eq, where_in,
-        where_not_eq,
+        count_all, identifier, qualified_column, schema_predicate, select, where_and, where_eq,
+        where_in, where_not_eq,
     },
     schema::SchemaExpression,
 };
@@ -1544,8 +1544,11 @@ pub async fn set_track_file(
     Ok(())
 }
 
-/// Marks the tracks with `ids` missing, or found again when `missing` is
-/// false. Returns how many tracks changed.
+/// Marks `tracks` missing, or found again when `missing` is false. Returns
+/// how many tracks changed.
+///
+/// A track whose path isn't the one in `tracks` any more is left as it is:
+/// another scan found its file elsewhere in the meantime.
 ///
 /// A track already marked missing keeps the time it went missing. Their
 /// albums and artists are then brought up to date with
@@ -1561,20 +1564,32 @@ pub async fn set_track_file(
 /// * If there was a database error
 pub async fn set_tracks_missing(
     db: &LibraryDatabase,
-    ids: &[u64],
+    tracks: &[LocalTrackFile],
     missing: bool,
 ) -> Result<usize, DatabaseFetchError> {
+    // Each takes two bound values and a condition of its own
+    const TRACKS_PER_QUERY: usize = 200;
+
     let mut changed = 0;
-    for ids in ids.chunks(IDS_PER_QUERY) {
+    for tracks in tracks.chunks(TRACKS_PER_QUERY) {
         let (value, filter) = if missing {
             (DatabaseValue::Now, not_missing("tracks"))
         } else {
             (DatabaseValue::Null, is_missing("tracks"))
         };
+        let unmoved = tracks
+            .iter()
+            .map(|track| {
+                Box::new(where_and(boxed![
+                    where_eq("tracks.id", track.id),
+                    where_eq("tracks.file", track.file.clone()),
+                ])) as Box<dyn BooleanExpression>
+            })
+            .collect();
         changed += db
             .update("tracks")
             .value("missing_since", value)
-            .where_in("tracks.id", ids.to_vec())
+            .where_or(unmoved)
             .filter(filter)
             .execute(&**db)
             .await?
@@ -2734,6 +2749,48 @@ mod tests {
             .unwrap();
     }
 
+    /// Marks the tracks with `ids` missing, or found again.
+    async fn mark_missing(db: &LibraryDatabase, ids: &[u64], missing: bool) -> usize {
+        let mut tracks = get_local_track_files(db).await.unwrap();
+        tracks.retain(|track| ids.contains(&track.id));
+        set_tracks_missing(db, &tracks, missing).await.unwrap()
+    }
+
+    /// A scan that listed the tracks before another one moved one of them
+    /// doesn't take that for missing.
+    #[test_log::test(switchy_async::test)]
+    async fn test_a_track_moved_in_the_meantime_doesnt_go_missing() {
+        let Library { db, .. } = two_artists().await;
+        let listed = get_local_track_files(&db).await.unwrap();
+        // More than fit in one query, with the real ones on both sides
+        let mut many = (1000..1500)
+            .map(|id| LocalTrackFile {
+                id,
+                file: format!("/gone/{id}.flac"),
+                missing: false,
+            })
+            .collect::<Vec<_>>();
+        many.insert(0, listed[0].clone());
+        many.extend_from_slice(&listed[1..]);
+
+        set_track_file(&db, listed[0].id, "/elsewhere/a.flac")
+            .await
+            .unwrap();
+        assert_eq!(set_tracks_missing(&db, &many, true).await.unwrap(), 2);
+        let missing = async || {
+            get_local_track_files(&db)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|track| track.missing)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(missing().await, [false, true, true]);
+
+        assert_eq!(set_tracks_missing(&db, &many, false).await.unwrap(), 2);
+        assert_eq!(missing().await, [false, false, false]);
+    }
+
     /// The IDs of the tracks "a", "b" and "c".
     async fn track_ids(db: &LibraryDatabase) -> Vec<u64> {
         get_local_track_files(db)
@@ -2749,9 +2806,9 @@ mod tests {
     async fn test_a_missing_track_is_left_out_of_listings_but_found_by_id() {
         let Library { db, one, a, .. } = two_artists().await;
 
-        assert_eq!(set_tracks_missing(&db, &[a], true).await.unwrap(), 1);
+        assert_eq!(mark_missing(&db, &[a], true).await, 1);
         // Marking it again changes nothing
-        assert_eq!(set_tracks_missing(&db, &[a], true).await.unwrap(), 0);
+        assert_eq!(mark_missing(&db, &[a], true).await, 0);
 
         assert_eq!(all_tracks(&db).await, ["b", "c"]);
         assert_eq!(count_tracks(&db, None, Hidden::Include).await.unwrap(), 2);
@@ -2772,7 +2829,7 @@ mod tests {
             [true, false, false]
         );
 
-        assert_eq!(set_tracks_missing(&db, &[a], false).await.unwrap(), 1);
+        assert_eq!(mark_missing(&db, &[a], false).await, 1);
         assert_eq!(all_tracks(&db).await, ["a", "b", "c"]);
     }
 
@@ -2784,7 +2841,7 @@ mod tests {
         } = two_artists().await;
         let ids = track_ids(&db).await;
 
-        set_tracks_missing(&db, &ids[..2], true).await.unwrap();
+        mark_missing(&db, &ids[..2], true).await;
 
         assert_eq!(all_tracks(&db).await, ["c"]);
         for hidden in [Hidden::Exclude, Hidden::ExcludeOwn, Hidden::Include] {
@@ -2809,7 +2866,7 @@ mod tests {
         );
 
         // One track coming back brings back the album and the artist
-        set_tracks_missing(&db, &[a], false).await.unwrap();
+        mark_missing(&db, &[a], false).await;
         assert_eq!(albums(&db, Hidden::Exclude).await, ["One", "Two"]);
         assert_eq!(artists(&db).await, ["First", "Second"]);
         assert_eq!(
@@ -2824,7 +2881,7 @@ mod tests {
         let ids = track_ids(&db).await;
         let (a, b) = (ids[0], ids[1]);
 
-        set_tracks_missing(&db, &[a, b], true).await.unwrap();
+        mark_missing(&db, &[a, b], true).await;
         // Missing only since now, nothing is old enough
         assert_eq!(
             purge_missing_tracks(&db, 30).await.unwrap(),
