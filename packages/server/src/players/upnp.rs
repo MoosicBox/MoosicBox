@@ -6,13 +6,14 @@
 use std::sync::LazyLock;
 use std::{collections::BTreeMap, sync::Arc};
 
+use moosicbox_player::PlayerError;
 use moosicbox_session::update_session_audio_output_ids;
 use moosicbox_upnp::player::UpnpPlayer;
 use switchy_database::profiles::PROFILES;
 use switchy_upnp::UpnpDeviceScannerError;
 use thiserror::Error;
 
-use crate::{CONFIG_DB, WS_SERVER_HANDLE};
+use crate::{CONFIG_DB, WS_SERVER_HANDLE, events::playback_event::report_error};
 
 /// A `UPnP` player, with the output it's listed as and its handler.
 type KnownPlayer = (
@@ -237,6 +238,7 @@ fn handle_upnp_playback_update(
             .playlist
             .clone()
             .map(|playlist| playlist.items.into_iter().map(Into::into).collect());
+        let profile = update.profile.clone();
         let updated = {
             {
                 let existing = {
@@ -275,6 +277,9 @@ fn handle_upnp_playback_update(
                         Ok(found) => found,
                         Err(e) => {
                             log::error!("Failed to load upnp players: {e:?}");
+                            let error =
+                                PlayerError::Renderer(format!("Couldn't look for players: {e}"));
+                            report_error(update.session_id, profile, &error);
                             return;
                         }
                     };
@@ -304,7 +309,11 @@ fn handle_upnp_playback_update(
 
                         player
                     } else {
-                        moosicbox_assert::die_or_panic!("No UPNP player found");
+                        log::error!("No UPnP player found for {audio_output_ids:?}");
+                        let error =
+                            PlayerError::Renderer("The player isn't on the network".to_string());
+                        report_error(update.session_id, profile, &error);
+                        return;
                     }
                 }
             }
@@ -335,6 +344,7 @@ fn handle_upnp_playback_update(
             }
             Err(err) => {
                 log::error!("Failed to update UPnP player playback: {err:?}");
+                report_error(update.session_id, profile, &err);
             }
         }
     })
