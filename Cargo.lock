@@ -21182,6 +21182,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchy_udp"
+version = "0.6.0"
+dependencies = [
+ "pretty_assertions",
+ "switchy_async",
+ "switchy_network",
+ "switchy_simulation",
+ "switchy_time",
+]
+
+[[package]]
 name = "switchy_unicode_normalization"
 version = "0.6.0"
 dependencies = [

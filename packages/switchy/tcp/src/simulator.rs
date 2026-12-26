@@ -97,12 +97,6 @@ thread_local! {
         const { RefCell::new(AtomicU16::new(40000)) };
     static NEXT_PORT: RefCell<AtomicU16> = RefCell::new(AtomicU16::new(ephemeral_port_start()));
 
-
-    static IP_START: RefCell<Ipv4Addr> =
-        const { RefCell::new(Ipv4Addr::new(192, 168, 1, 1)) };
-    static NEXT_IP: RefCell<Ipv4Addr> = RefCell::new(ip_start());
-
-    static DNS: RefCell<BTreeMap<String, Ipv4Addr>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Returns the starting port number for ephemeral port allocation.
@@ -151,48 +145,29 @@ pub fn next_port() -> u16 {
 /// * If ran out of 3rd octet available IPs
 #[must_use]
 pub fn next_ip() -> Ipv4Addr {
-    NEXT_IP.with_borrow_mut(|x| {
-        let mut octets = x.octets();
-
-        if octets[3] == u8::MAX {
-            assert!(octets[2] < u8::MAX, "ran out of available IPs");
-
-            octets[2] += 1;
-            octets[3] = 1;
-        } else {
-            octets[3] += 1;
-        }
-
-        let current = *x;
-
-        *x = Ipv4Addr::from(octets);
-
-        current
-    })
+    switchy_network::next_address()
 }
 
 /// Returns the starting IP address for IP allocation.
 ///
 /// This is the first IP address that will be allocated when simulating connections.
 #[must_use]
-pub fn ip_start() -> Ipv4Addr {
-    IP_START.with_borrow(|x| *x)
+pub const fn ip_start() -> Ipv4Addr {
+    switchy_network::FIRST_ADDRESS
 }
 
 /// Resets the IP address counter to its starting value.
 ///
 /// This is useful for test isolation to ensure deterministic IP allocation.
 pub fn reset_next_ip() {
-    NEXT_IP.with_borrow_mut(|x| {
-        *x = ip_start();
-    });
+    switchy_network::set_next_address(ip_start());
 }
 
 /// Clears all DNS hostname-to-IP mappings.
 ///
 /// This is useful for test isolation to ensure a clean DNS state.
 pub fn reset_dns() {
-    DNS.with_borrow_mut(BTreeMap::clear);
+    switchy_network::reset_hosts();
 }
 
 /// The size of the queue of connections not yet accepted of listeners bound from now on.
@@ -303,18 +278,13 @@ fn parse_addr(mut addr: String, host: bool) -> Result<(SocketAddr, Option<String
 
             // A name keeps its address, so one host can bind several ports, and bind them again
             // after a restart.
-            let ip = DNS.with_borrow_mut(|x| {
-                *x.entry(host_name.clone()).or_insert_with(|| {
-                    let ip = Ipv4Addr::from_str(&host_name).ok().unwrap_or_else(next_ip);
-                    log::debug!("inserting ip={ip} for host_name={host_name}");
-                    ip
-                })
-            });
+            let ip = switchy_network::address_of(&host_name);
+            log::debug!("ip={ip} for host_name={host_name}");
 
             return Ok((SocketAddr::new(ip.into(), port), Some(host_name)));
         }
 
-        let ip = DNS.with_borrow(|x| x.get(&host_name).copied());
+        let ip = switchy_network::lookup(&host_name);
         log::debug!("ip={ip:?} from host_name={host_name}");
 
         if let Some(ip) = ip {
@@ -1418,9 +1388,7 @@ mod test {
         reset_next_ip();
 
         // Manually set IP to near overflow of 4th octet
-        NEXT_IP.with_borrow_mut(|x| {
-            *x = Ipv4Addr::new(192, 168, 1, 255);
-        });
+        switchy_network::set_next_address(Ipv4Addr::new(192, 168, 1, 255));
 
         let current = next_ip();
         assert_eq!(current, Ipv4Addr::new(192, 168, 1, 255));
@@ -1449,20 +1417,16 @@ mod test {
         reset_dns();
 
         // Add some DNS entries by binding
-        DNS.with_borrow_mut(|dns| {
-            dns.insert("test1.local".to_string(), Ipv4Addr::new(10, 0, 0, 1));
-            dns.insert("test2.local".to_string(), Ipv4Addr::new(10, 0, 0, 2));
-        });
-
-        DNS.with_borrow(|dns| {
-            assert_eq!(dns.len(), 2);
-        });
+        for name in ["test1.local", "test2.local"] {
+            let ip = switchy_network::address_of(name);
+            assert_eq!(switchy_network::lookup(name), Some(ip));
+        }
 
         reset_dns();
 
-        DNS.with_borrow(|dns| {
-            assert!(dns.is_empty());
-        });
+        for name in ["test1.local", "test2.local"] {
+            assert_eq!(switchy_network::lookup(name), None);
+        }
     }
 
     #[test_log::test]
@@ -1472,9 +1436,7 @@ mod test {
         let _p1 = next_port();
         let _p2 = next_port();
         let _ip1 = next_ip();
-        DNS.with_borrow_mut(|dns| {
-            dns.insert("test.local".to_string(), Ipv4Addr::new(10, 0, 0, 1));
-        });
+        let _named = switchy_network::address_of("test.local");
 
         // Reset everything
         reset();
@@ -1486,9 +1448,7 @@ mod test {
         let ip = next_ip();
         assert_eq!(ip, ip_start());
 
-        DNS.with_borrow(|dns| {
-            assert!(dns.is_empty());
-        });
+        assert_eq!(switchy_network::lookup("test.local"), None);
     }
 
     #[test_log::test]
@@ -1521,9 +1481,7 @@ mod test {
         assert_eq!(host_name, Some("myhost".to_string()));
 
         // Verify DNS entry was created
-        DNS.with_borrow(|dns| {
-            assert!(dns.contains_key("myhost"));
-        });
+        assert!(switchy_network::lookup("myhost").is_some());
     }
 
     #[test_log::test]
@@ -1559,7 +1517,7 @@ mod test {
         // First register the hostname
         let _result = parse_addr("resolved.host:8080".to_string(), true).unwrap();
 
-        let registered_ip = DNS.with_borrow(|dns| dns.get("resolved.host").copied().unwrap());
+        let registered_ip = switchy_network::lookup("resolved.host").unwrap();
 
         // Now parse as client (host=false) and verify it resolves to same IP
         let result = parse_addr("resolved.host:9090".to_string(), false);
@@ -1882,9 +1840,7 @@ mod test {
         reset_next_ip();
 
         // Set IP to the maximum before third octet overflow
-        NEXT_IP.with_borrow_mut(|x| {
-            *x = Ipv4Addr::new(192, 168, 255, 255);
-        });
+        switchy_network::set_next_address(Ipv4Addr::new(192, 168, 255, 255));
 
         // First call returns the current IP (192.168.255.255)
         let _ip1 = next_ip();

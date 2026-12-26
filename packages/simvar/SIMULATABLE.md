@@ -19,6 +19,8 @@ std or tokio natively, at no cost, and simulated under their `simulator` feature
 | `std::env::var` | `switchy_env` |
 | `std::process::Command`, tokio's `process` | `switchy_process`, `switchy_async::process` |
 | Unix sockets, Windows named pipes | `switchy_local_socket` |
+| UDP sockets | `switchy_udp` |
+| Signals and console events (`tokio::signal`) | `switchy_async::signal` |
 | `rand`, `Uuid::new_v4` | `switchy_random`, `switchy_uuid` |
 | `HashMap`, `HashSet` (iteration order follows a per-process seed) | `BTreeMap`, `BTreeSet` |
 | `static` caches, registries and counters | per-run state (`switchy_simulation::state`) |

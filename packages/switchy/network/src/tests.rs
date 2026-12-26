@@ -416,3 +416,48 @@ fn with_node_scopes_the_current_node() {
     });
     assert_eq!(current_node(), None);
 }
+
+#[test_log::test]
+fn channels_of_a_node_are_apart() {
+    run(1, || {
+        let a = Endpoint::bind("a").unwrap();
+        let first = Endpoint::bind_channel("b", 1).unwrap();
+        let second = Endpoint::bind_channel("b", 2).unwrap();
+        a.send_to("b", 1, *b"one").unwrap();
+        a.send_to("b", 2, *b"two").unwrap();
+        a.send("b", *b"to no channel").unwrap();
+        assert_eq!(first.try_recv().unwrap().unwrap().payload, b"one");
+        assert_eq!(first.try_recv().unwrap(), None);
+        assert_eq!(second.try_recv().unwrap().unwrap().payload, b"two");
+
+        // Unlike `bind`, taking a channel does not close who has it.
+        assert_eq!(
+            Endpoint::bind_channel("b", 1).unwrap_err(),
+            Error::InUse("b".to_owned(), 1)
+        );
+        assert!(is_bound("b", 1));
+        drop(first);
+        assert!(!is_bound("b", 1));
+        let again = Endpoint::bind_channel("b", 1).unwrap();
+        node_down("b");
+        assert_eq!(
+            again.try_recv().unwrap_err(),
+            Error::NodeDown("b".to_owned())
+        );
+        assert!(!is_bound("b", 2));
+    });
+}
+
+#[test_log::test]
+fn hosts_keep_the_addresses_their_names_got() {
+    run(1, || {
+        assert_eq!(lookup("a"), None);
+        let a = address_of("a");
+        assert_eq!(a, FIRST_ADDRESS);
+        assert_ne!(address_of("b"), a);
+        assert_eq!(address_of("a"), a);
+        assert_eq!(lookup("a"), Some(a));
+        assert_eq!(host_at(a).as_deref(), Some("a"));
+        assert_eq!(address_of("10.0.0.1").to_string(), "10.0.0.1");
+    });
+}

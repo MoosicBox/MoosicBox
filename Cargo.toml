@@ -205,6 +205,7 @@ default-members = [
     "packages/switchy/telemetry",
     "packages/switchy/thread",
     "packages/switchy/time",
+    "packages/switchy/udp",
     "packages/switchy/unicode_normalization",
     "packages/switchy/upnp",
     "packages/switchy/url",
@@ -449,6 +450,7 @@ members = [
     "packages/switchy/telemetry",
     "packages/switchy/thread",
     "packages/switchy/time",
+    "packages/switchy/udp",
     "packages/switchy/unicode_normalization",
     "packages/switchy/upnp",
     "packages/switchy/url",
@@ -661,6 +663,7 @@ switchy_tcp                   = { version = "0.6.0", default-features = false, p
 switchy_telemetry             = { version = "0.6.0", default-features = false, path = "packages/switchy/telemetry" }
 switchy_thread                = { version = "0.6.0", default-features = false, path = "packages/switchy/thread" }
 switchy_time                  = { version = "0.6.0", default-features = false, path = "packages/switchy/time" }
+switchy_udp                   = { version = "0.6.0", default-features = false, path = "packages/switchy/udp" }
 switchy_unicode_normalization = { version = "0.6.0", default-features = false, path = "packages/switchy/unicode_normalization" }
 switchy_upnp                  = { version = "0.6.0", default-features = false, path = "packages/switchy/upnp" }
 switchy_url                   = { version = "0.6.0", default-features = false, path = "packages/switchy/url" }

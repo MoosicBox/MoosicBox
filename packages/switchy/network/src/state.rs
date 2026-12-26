@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
     sync::{Mutex, PoisonError},
     task::Waker,
     time::Duration,
@@ -38,18 +39,19 @@ pub struct Message {
     pub payload: Vec<u8>,
 }
 
-/// An endpoint bound to a node.
-#[derive(Clone, Copy)]
-pub struct Binding {
-    pub id: u64,
+/// One of a node's channels: where one endpoint receives.
+#[derive(Default)]
+pub struct Channel {
+    /// The identifier of the endpoint bound to it.
+    pub binding: Option<u64>,
+    /// Receivers waiting for a message.
+    pub recv_wakers: Vec<Waker>,
 }
 
 pub struct Node {
     pub up: bool,
     pub incarnation: u64,
-    pub binding: Option<Binding>,
-    /// Receivers waiting for a message to this node.
-    pub recv_wakers: Vec<Waker>,
+    pub channels: BTreeMap<u32, Channel>,
 }
 
 impl Default for Node {
@@ -57,9 +59,39 @@ impl Default for Node {
         Self {
             up: true,
             incarnation: 0,
-            binding: None,
-            recv_wakers: vec![],
+            channels: BTreeMap::new(),
         }
+    }
+}
+
+/// The addresses of the run's hosts, by name.
+pub struct Hosts {
+    pub addresses: BTreeMap<String, Ipv4Addr>,
+    pub next: Ipv4Addr,
+}
+
+impl Default for Hosts {
+    fn default() -> Self {
+        Self {
+            addresses: BTreeMap::new(),
+            next: crate::FIRST_ADDRESS,
+        }
+    }
+}
+
+impl Hosts {
+    pub fn allocate(&mut self) -> Ipv4Addr {
+        let current = self.next;
+        let [a, b, mut c, mut d] = current.octets();
+        if d == u8::MAX {
+            assert!(c < u8::MAX, "ran out of available IPs");
+            c += 1;
+            d = 1;
+        } else {
+            d += 1;
+        }
+        self.next = Ipv4Addr::new(a, b, c, d);
+        current
     }
 }
 
@@ -71,8 +103,9 @@ pub struct State {
     pub blocked: BTreeSet<(String, String)>,
     pub isolated: BTreeSet<String>,
     pub nodes: BTreeMap<String, Node>,
-    /// Messages by receiver, in order of arrival time (then of sending).
-    pub in_flight: BTreeMap<String, BTreeMap<(Instant, u64), Message>>,
+    pub hosts: Hosts,
+    /// Messages by receiver and channel, in order of arrival time (then of sending).
+    pub in_flight: BTreeMap<(String, u32), BTreeMap<(Instant, u64), Message>>,
     /// The latest arrival scheduled on each link that keeps its messages in order.
     pub last_arrival: BTreeMap<(String, String), Instant>,
     pub next_seq: u64,
@@ -102,14 +135,22 @@ impl State {
         self.policies
             .get(&(from.to_owned(), to.to_owned()))
             .copied()
-            .unwrap_or(self.default_policy)
+            .unwrap_or_else(|| {
+                if from == to {
+                    LinkPolicy::reliable()
+                } else {
+                    self.default_policy
+                }
+            })
     }
 
     /// Every waker waiting on the network, to wake after a change.
     pub fn all_wakers(&mut self) -> Vec<Waker> {
         let mut wakers = std::mem::take(&mut self.change_wakers);
         for node in self.nodes.values_mut() {
-            wakers.append(&mut node.recv_wakers);
+            for channel in node.channels.values_mut() {
+                wakers.append(&mut channel.recv_wakers);
+            }
         }
         wakers
     }
@@ -117,7 +158,7 @@ impl State {
     /// Drop the messages still in flight (arriving after `now`) whose link matches `matches`.
     pub fn purge(&mut self, now: Instant, matches: impl Fn(&str, &str) -> bool, reason: Reason) {
         let mut dropped = 0;
-        for (to, queue) in &mut self.in_flight {
+        for ((to, _), queue) in &mut self.in_flight {
             queue.retain(|(at, _), message| {
                 let keep = *at <= now || !matches(&message.from, to);
                 if !keep {
@@ -131,10 +172,14 @@ impl State {
 
     /// Drop every message to `node` (arrived or not) and those from it still in flight.
     pub fn purge_down(&mut self, now: Instant, node: &str) {
-        let mut dropped = self
-            .in_flight
-            .remove(node)
-            .map_or(0, |queue| u64::try_from(queue.len()).unwrap_or(u64::MAX));
+        let mut dropped = 0;
+        self.in_flight.retain(|(to, _), queue| {
+            let keep = to != node;
+            if !keep {
+                dropped += u64::try_from(queue.len()).unwrap_or(u64::MAX);
+            }
+            keep
+        });
         for queue in self.in_flight.values_mut() {
             queue.retain(|(at, _), message| {
                 let keep = *at <= now || message.from != node;
@@ -156,8 +201,14 @@ impl State {
         }
     }
 
-    /// Send a message, returning the wakers of its receiver.
-    pub fn send(&mut self, from: &str, to: &str, payload: Vec<u8>) -> Result<Vec<Waker>, Error> {
+    /// Send a message to a node's channel, returning the wakers of its receivers.
+    pub fn send(
+        &mut self,
+        from: &str,
+        to: &str,
+        channel: u32,
+        payload: Vec<u8>,
+    ) -> Result<Vec<Waker>, Error> {
         if !self.is_up(from) {
             return Err(Error::NodeDown(from.to_owned()));
         }
@@ -199,37 +250,53 @@ impl State {
             }
             let seq = self.next_seq;
             self.next_seq += 1;
-            self.in_flight.entry(to.to_owned()).or_default().insert(
-                (at, seq),
-                Message {
-                    from: from.to_owned(),
-                    payload,
-                },
-            );
+            self.in_flight
+                .entry((to.to_owned(), channel))
+                .or_default()
+                .insert(
+                    (at, seq),
+                    Message {
+                        from: from.to_owned(),
+                        payload,
+                    },
+                );
         }
         drop(rng);
-        Ok(std::mem::take(&mut self.node_mut(to).recv_wakers))
+        let channel = self.node_mut(to).channels.entry(channel).or_default();
+        Ok(std::mem::take(&mut channel.recv_wakers))
     }
 
-    /// Check that the endpoint `binding` of `node` (bound in `incarnation`) still works.
-    pub fn check_binding(&self, node: &str, incarnation: u64, binding: u64) -> Result<(), Error> {
+    /// The endpoint bound to `node`'s `channel`.
+    pub fn binding(&self, node: &str, channel: u32) -> Option<u64> {
+        self.nodes.get(node)?.channels.get(&channel)?.binding
+    }
+
+    /// Check that the endpoint `binding` of `node`'s `channel` (bound in `incarnation`) still
+    /// works.
+    pub fn check_binding(
+        &self,
+        node: &str,
+        channel: u32,
+        incarnation: u64,
+        binding: u64,
+    ) -> Result<(), Error> {
         let Some(entry) = self.nodes.get(node) else {
             return Err(Error::Closed(node.to_owned()));
         };
         if !entry.up || entry.incarnation != incarnation {
             return Err(Error::NodeDown(node.to_owned()));
         }
-        if entry.binding.is_none_or(|x| x.id != binding) {
+        if self.binding(node, channel) != Some(binding) {
             return Err(Error::Closed(node.to_owned()));
         }
         Ok(())
     }
 
-    /// Take the next message that has arrived at `node`, if any.
-    pub fn take(&mut self, node: &str) -> Option<Datagram> {
-        self.nodes.get(node)?.binding?;
+    /// Take the next message that has arrived at `node`'s `channel`, if any.
+    pub fn take(&mut self, node: &str, channel: u32) -> Option<Datagram> {
+        self.binding(node, channel)?;
         let now = Instant::now();
-        let queue = self.in_flight.get_mut(node)?;
+        let queue = self.in_flight.get_mut(&(node.to_owned(), channel))?;
         if let Some(entry) = queue.first_entry() {
             let (at, _) = *entry.key();
             if at > now {
@@ -246,8 +313,9 @@ impl State {
         None
     }
 
-    /// Bind a new endpoint to `node`, dropping the messages that arrived while none was.
-    pub fn bind(&mut self, node: &str) -> Result<(u64, u64, Vec<Waker>), Error> {
+    /// Bind a new endpoint to `node`'s `channel`, dropping the messages that arrived while none
+    /// was.
+    pub fn bind(&mut self, node: &str, channel: u32) -> Result<(u64, u64, Vec<Waker>), Error> {
         let id = self.next_binding;
         self.next_binding += 1;
         let now = Instant::now();
@@ -255,10 +323,11 @@ impl State {
         if !entry.up {
             return Err(Error::NodeDown(node.to_owned()));
         }
-        entry.binding = Some(Binding { id });
         let incarnation = entry.incarnation;
-        let wakers = std::mem::take(&mut entry.recv_wakers);
-        if let Some(queue) = self.in_flight.get_mut(node) {
+        let bound = entry.channels.entry(channel).or_default();
+        bound.binding = Some(id);
+        let wakers = std::mem::take(&mut bound.recv_wakers);
+        if let Some(queue) = self.in_flight.get_mut(&(node.to_owned(), channel)) {
             let before = queue.len();
             queue.retain(|(at, _), _| *at > now);
             self.stats.dropped_unbound += u64::try_from(before - queue.len()).unwrap_or(u64::MAX);
@@ -266,10 +335,10 @@ impl State {
         Ok((id, incarnation, wakers))
     }
 
-    /// Whether a message to `node` is still on its way.
-    pub fn has_in_flight(&self, node: &str) -> bool {
+    /// Whether a message to `node`'s `channel` is still on its way.
+    pub fn has_in_flight(&self, node: &str, channel: u32) -> bool {
         self.in_flight
-            .get(node)
+            .get(&(node.to_owned(), channel))
             .is_some_and(|queue| !queue.is_empty())
     }
 }

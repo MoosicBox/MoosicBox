@@ -17,11 +17,15 @@
 //! `"switchy_network"` RNG stream, so the same seed replays the same deliveries and drops.
 //! Time is the run's simulated clock ([`switchy_time::Instant`]).
 //!
+//! Hosts have addresses too ([`address_of`]), which transports share: a name means the same host
+//! to TCP and UDP.
+//!
 //! There are two ways to use it:
 //!
 //! * The message API: [`send`] and [`Endpoint`], a datagram socket per node whose
 //!   [`recv`](Endpoint::recv) waits (asynchronously, on the simulated clock) until a message
-//!   arrives or a timeout passes.
+//!   arrives or a timeout passes. A transport with ports binds an endpoint per port
+//!   ([`Endpoint::bind_channel`]), as `switchy_udp`'s simulator does.
 //! * The fault model for other transports: [`is_blocked`], [`is_up`], [`incarnation`],
 //!   [`sample_latency`] and [`wake_on_change`]. `switchy_tcp`'s simulator uses these, so TCP
 //!   applications see the same partitions, crashes and latency.
@@ -63,6 +67,7 @@ mod state;
 
 use std::{
     cell::RefCell,
+    net::Ipv4Addr,
     pin::Pin,
     task::{Context, Poll, Waker},
     time::Duration,
@@ -75,7 +80,8 @@ use state::with_state;
 
 /// How a directed link between two nodes treats the messages sent over it.
 ///
-/// The default, [`LinkPolicy::reliable`], delivers every message immediately and in order.
+/// The default, [`LinkPolicy::reliable`], delivers every message immediately and in order. A
+/// node's link to itself is reliable unless it has a policy of its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinkPolicy {
     /// The least time a message spends in flight.
@@ -166,6 +172,9 @@ pub enum Error {
     /// The endpoint was replaced by another endpoint bound to the same node.
     #[error("endpoint of node '{0}' is closed")]
     Closed(String),
+    /// Another endpoint is bound to the channel ([`Endpoint::bind_channel`]).
+    #[error("channel {1} of node '{0}' is in use")]
+    InUse(String, u32),
     /// No message arrived before the timeout.
     #[error("timed out waiting for a message")]
     Timeout,
@@ -342,7 +351,9 @@ pub fn node_down(node: &str) {
         }
         entry.up = false;
         entry.incarnation += 1;
-        entry.binding = None;
+        for channel in entry.channels.values_mut() {
+            channel.binding = None;
+        }
         let now = Instant::now();
         state.purge_down(now, node);
     });
@@ -391,9 +402,78 @@ pub fn sample_latency(from: &str, to: &str) -> Duration {
 /// * [`Error::NodeDown`] if `from` is down
 pub fn send(from: &str, to: &str, payload: impl Into<Vec<u8>>) -> Result<(), Error> {
     let payload = payload.into();
-    let wakers = with_state(|state| state.send(from, to, payload))?;
+    let wakers = with_state(|state| state.send(from, to, MESSAGES, payload))?;
     wake_all(wakers);
     Ok(())
+}
+
+/// The channel of [`send`] and [`Endpoint::bind`].
+const MESSAGES: u32 = 0;
+
+/// The address the run's first host gets.
+pub const FIRST_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 1);
+
+/// The address of the host `name`, given one the first time it is asked for: the name itself if
+/// it is an address, else the run's next. A host keeps its address, whatever happens to it.
+///
+/// # Panics
+///
+/// * If the run used up its addresses (over sixty thousand hosts)
+#[must_use]
+pub fn address_of(name: &str) -> Ipv4Addr {
+    with_state(|state| {
+        if let Some(address) = state.hosts.addresses.get(name) {
+            return *address;
+        }
+        let address = name.parse().unwrap_or_else(|_| state.hosts.allocate());
+        state.hosts.addresses.insert(name.to_owned(), address);
+        address
+    })
+}
+
+/// The address of the host `name`, if it has been [given one](address_of).
+#[must_use]
+pub fn lookup(name: &str) -> Option<Ipv4Addr> {
+    with_state(|state| state.hosts.addresses.get(name).copied())
+}
+
+/// The name of the host with `address`, if there is one.
+#[must_use]
+pub fn host_at(address: Ipv4Addr) -> Option<String> {
+    with_state(|state| {
+        state
+            .hosts
+            .addresses
+            .iter()
+            .find(|(_, x)| **x == address)
+            .map(|(name, _)| name.clone())
+    })
+}
+
+/// Take the run's next address, for no host in particular.
+///
+/// # Panics
+///
+/// * If the run used up its addresses
+#[must_use]
+pub fn next_address() -> Ipv4Addr {
+    with_state(|state| state.hosts.allocate())
+}
+
+/// Give out addresses from `address` on, keeping those given so far.
+pub fn set_next_address(address: Ipv4Addr) {
+    with_state(|state| state.hosts.next = address);
+}
+
+/// Forget every host's address.
+pub fn reset_hosts() {
+    with_state(|state| state.hosts.addresses.clear());
+}
+
+/// Whether an endpoint is bound to `node`'s `channel`.
+#[must_use]
+pub fn is_bound(node: &str, channel: u32) -> bool {
+    with_state(|state| state.binding(node, channel).is_some())
 }
 
 /// The current run's message counts.

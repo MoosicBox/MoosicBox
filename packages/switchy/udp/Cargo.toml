@@ -1,0 +1,49 @@
+[package]
+authors     = { workspace = true }
+categories  = ["asynchronous", "network-programming", "simulation"]
+description = "UDP sockets, with a deterministic simulator"
+edition     = { workspace = true }
+keywords    = ["datagram", "network", "simulation", "socket", "udp"]
+license     = { workspace = true }
+name        = "switchy_udp"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = "0.6.0"
+
+[package.metadata]
+examples = false
+
+[package.metadata.workspaces]
+group = "switchy"
+
+[dependencies]
+switchy_async      = { workspace = true, features = ["io"] }
+switchy_network    = { workspace = true, optional = true }
+switchy_simulation = { workspace = true, optional = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+switchy_async     = { workspace = true, features = ["rt-multi-thread", "time"] }
+switchy_time      = { workspace = true, features = ["simulator"] }
+
+[features]
+default = []
+
+fail-on-warnings = [
+    "switchy_async/fail-on-warnings",
+    "switchy_network?/fail-on-warnings",
+    "switchy_simulation?/fail-on-warnings",
+]
+
+# The operating system's sockets, on the runtime the build's `switchy_async` has.
+net = ["switchy_async/net"]
+# Those on switchy's own runtime.
+native = ["net", "switchy_async/native"]
+# Those on Tokio's.
+tokio = ["net", "switchy_async/tokio"]
+# Sockets of the simulation run. Takes precedence over the others.
+simulator = [
+    "dep:switchy_network",
+    "dep:switchy_simulation",
+    "switchy_async/simulator",
+]
