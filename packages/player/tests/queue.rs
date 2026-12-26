@@ -18,7 +18,7 @@ use moosicbox_player::{
     Playback, PlaybackHandler, PlaybackType, PlayerSource,
     local::{AppType, LocalPlayer},
 };
-use moosicbox_session::models::RepeatMode;
+use moosicbox_session::models::{PlaybackTarget, RepeatMode};
 
 const RATE: u32 = 44_100;
 
@@ -595,14 +595,28 @@ async fn the_end_of_the_queue_is_heard_on_a_slow_device() {
     rig.assert_played(&[whole(1), whole(2)], "0.7 s behind");
 }
 
-/// Emptying the queue stops playback.
+/// What the clients were told about [`an_emptied_queue_stops`].
+static STOPPED: std::sync::Mutex<Vec<Option<bool>>> = std::sync::Mutex::new(vec![]);
+
+/// Emptying the queue stops playback, and the clients learn that it did.
 #[test_log::test(switchy_async::test(real_fs, real_time))]
 async fn an_emptied_queue_stops() {
+    const SESSION: u64 = 77;
     let mut rig = Rig::play(&[1, 2]).await;
     rig.wait_for(1, 5_000).await;
+    if let Some(playback) = rig.player.playback.write().unwrap().as_mut() {
+        playback.session_id = SESSION;
+        playback.playback_target = Some(PlaybackTarget::AudioZone { audio_zone_id: 1 });
+    }
+    moosicbox_player::on_playback_event(|update, _| {
+        if update.session_id == SESSION && update.playing.is_some() {
+            STOPPED.lock().unwrap().push(update.playing);
+        }
+    });
     rig.edit(&[], 0).await;
     let at = rig.frames_played();
     assert!(!rig.playing());
+    assert_eq!(*STOPPED.lock().unwrap(), [Some(false)]);
     switchy_async::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(rig.runs_from(at + PERIOD).0, []);
     rig.close().await;

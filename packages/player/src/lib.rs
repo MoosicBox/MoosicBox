@@ -1558,6 +1558,11 @@ impl PlaybackHandler {
                 edited.position = position;
                 edited.playing = original.playing;
                 trigger_playback_event(&playback, &edited);
+            } else if emptied && !trigger_event {
+                // Nobody asked for the stop, so everybody learns of it
+                let mut edited = playback.clone();
+                edited.playing = true;
+                trigger_playback_event(&playback, &edited);
             }
             (
                 original,
