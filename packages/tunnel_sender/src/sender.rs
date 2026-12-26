@@ -1655,7 +1655,9 @@ impl TunnelSender {
 
         let mut response = timeout(self.timing.response_timeout, builder.send())
             .await
-            .map_err(|_| TunnelRequestError::Timeout)??;
+            .map_err(|_| TunnelRequestError::Timeout)?
+            // The query may hold a token, and errors are logged
+            .map_err(switchy_http::Error::without_url)?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -1668,7 +1670,9 @@ impl TunnelSender {
             request.request_id,
             status,
             &headers,
-            response.bytes_stream(),
+            response
+                .bytes_stream()
+                .map(|part| part.map_err(switchy_http::Error::without_url)),
             request.encoding,
         )
         .await
@@ -2830,6 +2834,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn an_error_doesnt_tell_the_query() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // The first answer is cut off, and then nobody listens any more
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            assert_ne!(std::io::Read::read(&mut socket, &mut request).unwrap(), 0);
+            std::io::Write::write_all(
+                &mut socket,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf",
+            )
+            .unwrap();
+        });
+        let (sender, _handle) = TunnelSender::with_target(None, config_db().await);
+        let (tx, _rx) = moosicbox_channel_utils::futures_channel::unbounded();
+        sender.sender.write().unwrap().replace(tx);
+
+        for expected in ["cut short", "Connect"] {
+            let query = serde_json::json!({"magicToken": "secret"});
+            let request = http_request(1, Method::Get, "auth/magic-token", query);
+            let error = sender.tunnel_request(port, request).await.unwrap_err();
+
+            let error = format!("{error:?} {error}");
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+        server.join().unwrap();
     }
 
     #[test_log::test(tokio::test)]

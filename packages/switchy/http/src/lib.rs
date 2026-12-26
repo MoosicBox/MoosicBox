@@ -175,6 +175,19 @@ impl Error {
         }
         false
     }
+
+    /// The same error without the URL of the request in it, which may hold
+    /// secrets that don't belong in a log. Only the `reqwest` backend adds it.
+    #[must_use]
+    // Not const with the `reqwest` backend, whose error's method is not.
+    #[cfg_attr(not(feature = "reqwest"), allow(clippy::missing_const_for_fn))]
+    pub fn without_url(self) -> Self {
+        #[cfg(feature = "reqwest")]
+        if let Self::Reqwest(error) = self {
+            return Self::Reqwest(error.without_url());
+        }
+        self
+    }
 }
 
 /// Common HTTP header names.
