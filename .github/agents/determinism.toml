@@ -1,0 +1,54 @@
+check = [
+    "cargo clippy -p {package} --all-targets --keep-going -- --no-deps -D warnings",
+    "cargo test -p {package} --no-fail-fast",
+]
+commit = "fix({package}): make simulations of it repeatable"
+context = ["AGENTS.md", "packages/simvar/SIMULATABLE.md"]
+edits = ["src/**/*.rs"]
+minutes = 45
+model = "claude-opus-5-6"
+needs = "src"
+prompt = '''
+Find what would make two simulations with the same seed differ in the package `{package}` in `{path}`,
+and correct it.
+
+`packages/simvar/SIMULATABLE.md` says what simulated code uses in place of std and tokio. Look for what
+goes around that: clocks, timers and timeouts, tasks and threads, files, the network, processes,
+environment variables, random numbers and identifiers, the order of a `HashMap` or `HashSet`, and
+statics that keep something from one run to the next. Look inside `select!` and other macros too.
+
+First find out whether a simulation can run the code. It can when the code belongs to the server or to
+a library that other code uses, unless a manifest's `[package.metadata.switchy.simulation]` leaves it
+out.
+
+Before you keep a change, name to yourself what differs between two runs of one seed, such as an order,
+a time, a value or a file, and how a simulation gets there. If you cannot, undo the change. In particular
+these are no reasons:
+
+* `std::time::Duration`, and types that only hold a time that was read elsewhere.
+* Code that no simulation runs: command line tools, build scripts, benchmarks, examples, windows and
+  drawing, native backends of the switchy packages, and what `cfg` leaves out of a simulated build.
+* Tests that ask for the real thing with `real_time`, `real_fs` or `no_simulator`.
+* A lock of std that guards plain data and is never held across an `.await` or another switch point.
+* Lines that say why they are safe, with `simulation-safe:` or `native-only`.
+* A type that another library asks for.
+
+One rule holds without such a reason: the repository uses `BTreeMap` and `BTreeSet`, never `HashMap` and
+`HashSet`, unless another library asks for them.
+
+Outside of simulations the code has to do the same as before. Read the switchy function that you use:
+its arguments, errors and features can differ from what it replaces. Add no branches or hooks for
+simulations.
+
+You cannot change manifests. When the package lacks the switchy dependency or the feature that a
+correction needs, or a switchy package lacks a function, leave the code as it is and report the place
+and what is missing at the end.
+
+Finding nothing is a good and common result, but only after you looked: a real clock that you overlook
+is as bad as a needless change.
+
+Change files in `{path}/src` only. The package's lints and tests run when you are done.
+'''
+tidy = "cargo fmt -p {package}"
+title = "Determinism"
+verify = "cargo clippy --locked --all-targets -- -D warnings"

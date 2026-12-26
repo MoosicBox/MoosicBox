@@ -1,0 +1,36 @@
+check = '''
+cargo clippy --locked -p {package} --examples -- --no-deps -D warnings || exit 1
+for manifest in $(git ls-files '{path}/examples/*Cargo.toml'); do
+    cargo clippy --locked --manifest-path "$manifest" --all-targets -- --no-deps -D warnings || exit 1
+done
+'''
+commit = "docs({package}): correct the examples"
+context = ["AGENTS.md"]
+edits = ["examples/**"]
+minutes = 45
+model = "claude-opus-5-6"
+needs = "examples"
+prompt = '''
+Make the examples of the package `{package}` in `{path}/examples` right. If `{path}/AGENTS_EXAMPLES.md`
+exists, read it first, and check what it says against the code.
+
+Read each example with its README, and the code of the package that it shows. Then correct:
+
+* What does not do what its text, its README or its comments say.
+* A command, feature, address, path or output in a README that is not what one gets.
+* A use of the package that its documentation advises against, or that hides an error which the reader
+  would have to handle.
+* An example that is missing from a list of the examples, or is listed and gone.
+
+Before you keep a change, name to yourself what somebody who follows or copies the old example would get
+wrong. If there is nothing, undo it. Style, wording, more features, more comments and more error
+handling than the example needs are no reasons.
+
+Do not add examples. When an important use of the package has none, report it at the end.
+
+Finding nothing to change is a good and common result, but only after you checked: a broken example that
+you overlook is as bad as a needless change.
+
+Change files in `{path}/examples` only, and no dependencies. The examples are compiled when you are done.
+'''
+title = "Examples accuracy"
