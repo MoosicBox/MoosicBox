@@ -1,4 +1,5 @@
 import { on, splitHtml, triggerHandlers, clearProcessedElements } from './core';
+import { captureDetails } from './details-state';
 
 export function htmlToElement(html: string): HTMLElement {
     const { html: elementText, style } = splitHtml(html);
@@ -29,6 +30,7 @@ export function swapOuterHtml(
     const parent = element.parentElement;
     if (!parent) return;
 
+    const restoreDetails = captureDetails(element);
     const newChildren: HTMLElement[] = [];
 
     if (typeof html === 'string') {
@@ -56,6 +58,7 @@ export function swapOuterHtml(
         element.replaceWith(html);
         newChildren.push(html);
     }
+    newChildren.forEach(restoreDetails);
 
     triggerHandlers('domLoad', {
         initial: false,
@@ -74,7 +77,9 @@ export function swapInnerHtml(
         element = target as HTMLElement;
     }
     const newElement = typeof html === 'string' ? htmlToElement(html) : html;
+    const restoreDetails = captureDetails(element);
     element.innerHTML = newElement.innerHTML;
+    restoreDetails(element);
     triggerHandlers('domLoad', {
         initial: false,
         navigation: false,
@@ -91,8 +96,10 @@ export function swapDom(html: string | HTMLElement, url?: string | undefined) {
     // Clear processed elements cache for full document swaps
     clearProcessedElements();
 
+    const restoreDetails = captureDetails(document);
     document.documentElement.innerHTML =
         typeof html === 'string' ? html : html.outerHTML;
+    restoreDetails(document);
     triggerHandlers('domLoad', {
         initial: true,
         navigation: false,

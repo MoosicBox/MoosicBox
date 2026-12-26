@@ -4,11 +4,52 @@ import {
     clearProcessedElements,
     renewDelivered,
 } from './core';
-import { Idiomorph } from './vendored/idiomorph.esm';
+import { recordDetails, trackDetails } from './details-state';
+import { ConfigCallbacks, Idiomorph } from './vendored/idiomorph.esm';
 import {
     captureReadingPosition,
     restoreReadingPosition,
 } from './reading-position';
+
+/**
+ * Keeps the `open` state that the user chose for each <details> through a
+ * morph of `root` (see details-state.ts)
+ */
+function keepDetails(root: Element, anotherPage: boolean): ConfigCallbacks {
+    const renderDetails = trackDetails(root, anotherPage);
+    // The new node that is being added, either as a clone or by morphing an
+    // empty element into it
+    let adding: Node | undefined;
+
+    const render = (element: Node, node: Node | undefined, added: boolean) => {
+        if (
+            element instanceof HTMLDetailsElement &&
+            node instanceof HTMLDetailsElement
+        ) {
+            renderDetails(element, node, added);
+        }
+    };
+
+    return {
+        beforeNodeAdded: (node) => {
+            adding = node;
+            return true;
+        },
+        beforeNodeMorphed: (element, node) => {
+            render(element, node, node === adding);
+            adding = undefined;
+            return true;
+        },
+        afterNodeAdded: (node) => {
+            // Unless it was morphed, and so rendered above
+            render(node, adding, true);
+            adding = undefined;
+            if (node instanceof Element) recordDetails(node);
+        },
+        beforeAttributeUpdated: (attr, element) =>
+            attr !== 'open' || !(element instanceof HTMLDetailsElement),
+    };
+}
 
 on('swapDom', ({ html, url, replace }) => {
     if (typeof url === 'string') {
@@ -29,6 +70,10 @@ on('swapDom', ({ html, url, replace }) => {
 
     Idiomorph.morph(document.documentElement, html, {
         head: { style: 'morph' },
+        callbacks: keepDetails(
+            document.documentElement,
+            typeof url === 'string' && !replace,
+        ),
     });
     renewDelivered(document.documentElement, true);
 
@@ -93,6 +138,7 @@ on('swapHtml', ({ target, html, strategy }) => {
 
     Idiomorph.morph(resolvedTarget, html, {
         morphStyle: strategy === 'children' ? 'innerHTML' : 'outerHTML',
+        callbacks: keepDetails(resolvedTarget, false),
     });
 
     restoreReadingPosition(readingPosition);
