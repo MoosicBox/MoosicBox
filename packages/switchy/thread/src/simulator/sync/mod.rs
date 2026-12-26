@@ -2,6 +2,9 @@
 
 pub mod atomic;
 pub mod mpsc;
+mod once_lock;
+
+pub use once_lock::OnceLock;
 
 use std::{
     fmt,

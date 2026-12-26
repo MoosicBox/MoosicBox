@@ -1,6 +1,6 @@
 # Switchy Thread
 
-Threads and blocking synchronization (`Mutex`, `RwLock`, `Condvar`, `mpsc`,
+Threads and blocking synchronization (`Mutex`, `RwLock`, `OnceLock`, `Condvar`, `mpsc`,
 atomics) with the API of `std::thread` and `std::sync`, plus a deterministic
 simulator backend.
 

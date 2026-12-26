@@ -9,7 +9,7 @@ use std::time::Duration;
 use switchy_thread::{
     simulator::{self, Config, Outcome},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -966,4 +966,49 @@ fn a_scoped_thread_panic_reaches_its_joiner_or_the_scope() {
         });
     });
     assert!(unjoined.result.is_err(), "the scope panics");
+}
+
+/// Threads that need the value wait, scheduled, while one makes it, even when making it gives
+/// way to them.
+#[test]
+fn a_once_lock_is_filled_once_while_others_wait() {
+    for seed in 0..50 {
+        outcome(simulator::run(seed, || {
+            let cell = Arc::new(OnceLock::new());
+            let made = Arc::new(Mutex::new(0_u32));
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let (cell, made) = (Arc::clone(&cell), Arc::clone(&made));
+                    thread::spawn(move || {
+                        assert!(matches!(cell.get(), None | Some(1)));
+                        let value = *cell.get_or_init(|| {
+                            let mut made = made.lock().unwrap();
+                            thread::yield_now();
+                            *made += 1;
+                            *made
+                        });
+                        assert_eq!((value, cell.get()), (1, Some(&1)));
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+            assert_eq!(cell.set(2), Err(2));
+        }));
+    }
+}
+
+#[test]
+fn a_once_lock_stays_empty_when_making_its_value_panics() {
+    outcome(simulator::run(1, || {
+        let cell = OnceLock::<u32>::new();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cell.get_or_init(|| panic!("not made"));
+        }));
+        assert!(failed.is_err());
+        assert_eq!(cell.get(), None);
+        assert_eq!(cell.set(3), Ok(()));
+        assert_eq!(cell.into_inner(), Some(3));
+    }));
 }
