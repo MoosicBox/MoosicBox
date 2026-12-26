@@ -18,7 +18,7 @@
 use actix_web::{
     Result, Scope,
     dev::{ServiceFactory, ServiceRequest},
-    error::{ErrorBadRequest, ErrorInternalServerError, ErrorNotFound},
+    error::{ErrorBadRequest, ErrorFailedDependency, ErrorInternalServerError, ErrorNotFound},
     get, post,
     web::{self, Json},
 };
@@ -126,6 +126,7 @@ impl From<PlayerError> for actix_web::Error {
                 ErrorBadRequest(format!("Unsupported format: {format:?}"))
             }
             PlayerError::Playback(message) => ErrorInternalServerError(message),
+            PlayerError::Renderer(message) => ErrorFailedDependency(message),
             PlayerError::Send(err) => ErrorInternalServerError(err),
             PlayerError::IO(err) => ErrorInternalServerError(err),
             PlayerError::InvalidSession { .. }
