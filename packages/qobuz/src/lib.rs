@@ -2492,7 +2492,13 @@ pub(crate) fn search_app_config(bundle: &str) -> Result<AppConfig, Error> {
 
 impl From<Error> for moosicbox_music_api::Error {
     fn from(err: Error) -> Self {
-        Self::Other(Box::new(err))
+        match err {
+            Error::HttpRequestFailed(status, _) => Self::HttpStatus {
+                status,
+                source: Box::new(err),
+            },
+            err => Self::Other(Box::new(err)),
+        }
     }
 }
 
@@ -3378,6 +3384,21 @@ mod tests {
                 ])
             }
         );
+    }
+
+    #[test_log::test]
+    fn an_answers_status_is_told_and_other_errors_are_not_answers() {
+        let error = moosicbox_music_api::Error::from(Error::HttpRequestFailed(429, "busy".into()));
+        let text = Error::HttpRequestFailed(429, "busy".into()).to_string();
+        assert_eq!(error.to_string(), text);
+        assert!(matches!(
+            error,
+            moosicbox_music_api::Error::HttpStatus { status: 429, .. }
+        ));
+        assert!(matches!(
+            moosicbox_music_api::Error::from(Error::Unauthorized),
+            moosicbox_music_api::Error::Other(_)
+        ));
     }
 
     #[test_log::test(switchy_async::test)]

@@ -7,7 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use async_trait::async_trait;
@@ -140,6 +140,8 @@ impl FakeStreams {
 pub struct FakeMusicApi {
     source: ApiSource,
     tracks: Vec<Track>,
+    /// What the next track lookups fail with.
+    track_failures: Arc<Mutex<VecDeque<u16>>>,
     albums: Vec<Album>,
     auth: Option<ApiAuth>,
     settings: Vec<SourceSetting>,
@@ -157,6 +159,7 @@ impl FakeMusicApi {
         Self {
             source,
             tracks: vec![],
+            track_failures: Arc::new(Mutex::new(VecDeque::new())),
             albums: vec![],
             auth: None,
             settings: vec![],
@@ -170,6 +173,13 @@ impl FakeMusicApi {
     #[must_use]
     pub fn with_tracks(mut self, tracks: Vec<Track>) -> Self {
         self.tracks = tracks;
+        self
+    }
+
+    /// Answers its first track lookups with these HTTP statuses, one each.
+    #[must_use]
+    pub fn with_track_failures(mut self, statuses: impl IntoIterator<Item = u16>) -> Self {
+        self.track_failures = Arc::new(Mutex::new(statuses.into_iter().collect()));
         self
     }
 
@@ -311,6 +321,17 @@ impl MusicApi for FakeMusicApi {
     }
 
     async fn track(&self, track_id: &Id) -> Result<Option<Track>, moosicbox_music_api::Error> {
+        let failure = self
+            .track_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front();
+        if let Some(status) = failure {
+            return Err(moosicbox_music_api::Error::HttpStatus {
+                status,
+                source: format!("the API answered with {status}").into(),
+            });
+        }
         Ok(self.tracks.iter().find(|x| &x.id == track_id).cloned())
     }
 

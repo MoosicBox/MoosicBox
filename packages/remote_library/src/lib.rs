@@ -69,6 +69,14 @@ pub enum RequestError {
     Unsuccessful(String),
 }
 
+/// The error of a request answered with `status`.
+fn unsuccessful(status: StatusCode) -> moosicbox_music_api::Error {
+    moosicbox_music_api::Error::HttpStatus {
+        status: status.into(),
+        source: Box::new(RequestError::Unsuccessful(format!("Status {status}"))),
+    }
+}
+
 /// A [`MusicApi`] implementation that proxies requests to a remote `MoosicBox` server.
 ///
 /// This implementation allows accessing a remote `MoosicBox` instance's music library
@@ -194,9 +202,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(PagingResponse::empty());
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let value: Vec<ApiArtist> = response
@@ -264,9 +270,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(None);
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let value: ApiArtist = response
@@ -330,9 +334,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(None);
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let value: ApiArtist = response
@@ -370,9 +372,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(None);
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         Ok(Some(ImageCoverSource::RemoteUrl {
@@ -470,9 +470,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(PagingResponse::empty());
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let page: Page<ApiAlbum> = response
@@ -528,9 +526,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(None);
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let value: ApiAlbum = response
@@ -583,9 +579,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(PagingResponse::empty());
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let value: Vec<ApiAlbumVersion> = response
@@ -714,9 +708,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(None);
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         Ok(Some(ImageCoverSource::RemoteUrl {
@@ -780,9 +772,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
 
         if !response.status().is_success() {
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let tracks: Vec<Track> = response
@@ -868,9 +858,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(PagingResponse::empty());
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let value: Vec<ApiTrack> = response
@@ -941,9 +929,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             if response.status() == StatusCode::NotFound {
                 return Ok(None);
             }
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let mut tracks = response
@@ -1066,9 +1052,7 @@ impl MusicApi for RemoteLibraryMusicApi {
             .map_err(|e| moosicbox_music_api::Error::Other(Box::new(e)))?;
 
         if !response.status().is_success() {
-            return Err(moosicbox_music_api::Error::Other(Box::new(
-                RequestError::Unsuccessful(format!("Status {}", response.status())),
-            )));
+            return Err(unsuccessful(response.status()));
         }
 
         let results = response
@@ -1092,6 +1076,19 @@ mod tests {
             ApiSource::library(),
             "test-profile".to_string(),
         )
+    }
+
+    #[test_log::test]
+    fn an_answers_status_is_told() {
+        let error = unsuccessful(StatusCode::ServiceUnavailable);
+        assert!(matches!(
+            error,
+            moosicbox_music_api::Error::HttpStatus { status: 503, .. }
+        ));
+        assert!(
+            error.to_string().starts_with("Unsuccessful: Status "),
+            "{error}"
+        );
     }
 
     #[test_log::test]

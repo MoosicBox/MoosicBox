@@ -2755,7 +2755,13 @@ impl TryFrom<AlbumType> for TidalAlbumType {
 
 impl From<Error> for moosicbox_music_api::Error {
     fn from(err: Error) -> Self {
-        Self::Other(Box::new(err))
+        match err {
+            Error::HttpRequestFailed(status, _) => Self::HttpStatus {
+                status,
+                source: Box::new(err),
+            },
+            err => Self::Other(Box::new(err)),
+        }
     }
 }
 
@@ -3948,6 +3954,21 @@ mod tests {
 
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test_log::test]
+    fn an_answers_status_is_told_and_other_errors_are_not_answers() {
+        let error = moosicbox_music_api::Error::from(Error::HttpRequestFailed(429, "busy".into()));
+        let text = Error::HttpRequestFailed(429, "busy".into()).to_string();
+        assert_eq!(error.to_string(), text);
+        assert!(matches!(
+            error,
+            moosicbox_music_api::Error::HttpStatus { status: 429, .. }
+        ));
+        assert!(matches!(
+            moosicbox_music_api::Error::from(Error::Unauthorized),
+            moosicbox_music_api::Error::Other(_)
+        ));
+    }
 
     #[test]
     fn lyrics_are_synced_when_tidal_has_them_synced() {

@@ -18,14 +18,15 @@ use std::{
 };
 
 use crate::{
+    cover::is_whole_image,
     fetch::{FetchError, Progress, fetch_source, fetch_stream, flattened, within},
-    partial::{PartialDownload, has_content},
+    partial::PartialDownload,
     queue::GenericProgressEvent,
 };
 use async_trait::async_trait;
 use atomic_float::AtomicF64;
 use db::{
-    create_download_task,
+    claim_track_path, create_download_task,
     models::{CreateDownloadTask, DownloadItem, DownloadTask, DownloaderSettings},
 };
 use id3::Timestamp;
@@ -73,6 +74,7 @@ pub use moosicbox_music_api::models::AudioQualityTier;
 #[cfg(feature = "api")]
 pub mod api;
 
+mod cover;
 pub(crate) mod db;
 pub mod fetch;
 pub mod partial;
@@ -844,6 +846,9 @@ pub enum CreateDownloadTasksError {
     DatabaseFetch(#[from] DatabaseFetchError),
 }
 
+/// Stores `tasks`, those of tracks with a path no other track was downloaded to (see
+/// [`db::claim_track_path`]).
+///
 /// # Errors
 ///
 /// * If the download tasks fail to be created in the database
@@ -853,7 +858,13 @@ pub async fn create_download_tasks(
 ) -> Result<Vec<DownloadTask>, CreateDownloadTasksError> {
     let mut results = vec![];
 
-    for task in tasks {
+    for mut task in tasks {
+        if let DownloadItem::Track {
+            source, track_id, ..
+        } = &task.item
+        {
+            task.file_path = claim_track_path(db, &task.file_path, source, track_id).await?;
+        }
         results.push(create_download_task(db, &task).await?);
     }
 
@@ -1141,6 +1152,7 @@ async fn download_track(
         }
     }
     let file = partial.bytes().to_path_buf();
+    progress.tell(GenericProgressEvent::Publishing).await;
     let outcome = partial.publish(&file).await?;
 
     log::debug!(
@@ -1371,7 +1383,8 @@ pub async fn download_album_id(
 }
 
 /// Saves the cover `cover` gets to `path`, unless a file is there already (it may be one
-/// the user chose), which is skipped.
+/// the user chose), which is skipped. One that ends partway, as a download that was
+/// stopped used to leave it, is replaced.
 async fn download_cover<E>(
     path: &str,
     progress: &Progress,
@@ -1383,7 +1396,7 @@ where
 {
     let path = Path::new(path);
     let partial = PartialDownload::acquire(path).await?;
-    if has_content(path).await {
+    if is_whole_image(path).await {
         log::debug!("The cover {} is already downloaded", path.display());
         partial.discard().await;
         return Ok(DownloadOutcome::Skipped);
@@ -1399,6 +1412,7 @@ where
     )
     .await?;
     let file = partial.bytes().to_path_buf();
+    progress.tell(GenericProgressEvent::Publishing).await;
     Ok(partial.publish(&file).await?)
 }
 
@@ -2236,7 +2250,7 @@ mod test {
         let again = result.unwrap();
         assert_eq!(PathBuf::from(&again.path), saved_path);
         assert_eq!(again.outcome, DownloadOutcome::Replaced);
-        assert!(std::fs::read(&saved_path).unwrap() == before);
+        assert_eq!(std::fs::read(&saved_path).unwrap(), before);
         assert!(announced.is_empty(), "{announced:?}");
     }
 

@@ -163,6 +163,14 @@ pub enum Error {
     /// Authentication failed.
     #[error(transparent)]
     Auth(#[from] moosicbox_api_auth::Error),
+    /// The source's API answered with an error status.
+    #[error("{source}")]
+    HttpStatus {
+        /// The status it answered with.
+        status: u16,
+        /// The source's own error.
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     /// Other error occurred.
     #[error(transparent)]
     Other(#[from] Box<dyn std::error::Error + Send + Sync>),

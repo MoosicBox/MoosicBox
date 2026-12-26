@@ -22,7 +22,8 @@ use moosicbox_files::{
     SaveBytesStreamToFileError,
     files::{
         remote::{
-            ContentChanged, ContentIdentity, RemoteLocation, SourceRefresher, UnexpectedStatus,
+            ContentChanged, ContentIdentity, DEFAULT_CHUNK_SIZE, RemoteLocation, SourceRefresher,
+            UnexpectedStatus, WrongRange,
         },
         track::{GetTrackBytesError, MediaSourceError, passthrough_bytes},
     },
@@ -36,6 +37,10 @@ use crate::{
     partial::PartialDownload,
     queue::{GenericProgressEvent, ProgressListener},
 };
+
+/// Asks for a source's bytes in one request, as far as a signed length goes: some servers
+/// can't read a larger one.
+const WHOLE: u64 = i64::MAX.unsigned_abs();
 
 /// A download's bytes, or why they stop.
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>;
@@ -115,6 +120,14 @@ const fn is_transient_status(status: u16) -> bool {
     )
 }
 
+/// Whether a source's API may answer otherwise the next time: it's busy or failing.
+///
+/// Unlike a file's URL, which is resolved again, an API that refuses a request (`401`,
+/// `403`) does so until someone signs in again.
+const fn is_transient_api_status(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599)
+}
+
 /// Whether reading a source failed in a way that may pass.
 #[must_use]
 pub fn is_transient_io(error: &std::io::Error) -> bool {
@@ -142,13 +155,14 @@ pub fn is_transient_io(error: &std::io::Error) -> bool {
     if let Some(answer) = inner.downcast_ref::<UnexpectedStatus>() {
         return is_transient_status(answer.status);
     }
-    inner.is::<ContentChanged>() || is_transient_chain(inner)
+    inner.is::<ContentChanged>() || inner.is::<WrongRange>() || is_transient_chain(inner)
 }
 
 /// Whether a music source's API failed in a way that may pass.
 #[must_use]
 pub fn is_transient_music_api(error: &moosicbox_music_api::Error) -> bool {
     match error {
+        moosicbox_music_api::Error::HttpStatus { status, .. } => is_transient_api_status(*status),
         moosicbox_music_api::Error::Other(e) => is_transient_chain(e.as_ref()),
         _ => false,
     }
@@ -267,15 +281,16 @@ struct Opened {
 }
 
 /// Opens `source` (a file or a URL) at `start`, for the content `expected` when some of it
-/// is kept already.
+/// is kept already. A URL is asked for at most `chunk_size` bytes per request.
 async fn open(
     source: &MediaStreamSource,
     refresh: Option<SourceRefresher>,
     start: u64,
     expected: ContentIdentity,
+    chunk_size: u64,
 ) -> Result<Opened, FetchError> {
     if let Some(location) = RemoteLocation::new(source, refresh) {
-        let location = location.expecting(expected);
+        let location = location.with_chunk_size(chunk_size).expecting(expected);
         let stream = location
             .open_range(start, None)
             .await
@@ -325,14 +340,26 @@ pub fn flattened(
     Box::pin(stream.map(|item| item.and_then(|bytes| bytes)))
 }
 
+/// Whether `error` says the source has other content than it had.
+fn is_changed(error: &FetchError) -> bool {
+    let (FetchError::Source(error) | FetchError::Interrupted { source: error, .. }) = error else {
+        return false;
+    };
+    error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<ContentChanged>())
+        .is_some()
+}
+
 /// Whether `error` says the bytes kept can't be continued from this source: it ignored
-/// the offset (`200`), has nothing there (`416`), or its content changed.
+/// the offset (`200`), has nothing there (`416`), sent other bytes, or its content changed.
 fn cannot_resume(error: &FetchError) -> bool {
     let FetchError::Source(error) = error else {
         return false;
     };
     error.get_ref().is_some_and(|error| {
         error.is::<ContentChanged>()
+            || error.is::<WrongRange>()
             || error
                 .downcast_ref::<UnexpectedStatus>()
                 .is_some_and(|answer| matches!(answer.status, 200 | 416))
@@ -342,7 +369,9 @@ fn cannot_resume(error: &FetchError) -> bool {
 /// Fetches `source`, a file or a URL, whole into `partial`, continuing what an earlier
 /// attempt kept of `content` (which names the item, its quality, and its format).
 ///
-/// A source that says nothing for `timeout` has failed.
+/// A source that says nothing for `timeout` has failed. One whose content changes on the
+/// way is fetched from its start again, in a single request: the servers a URL leads to
+/// may not agree on its version, and one answer is all from the same one.
 ///
 /// # Errors
 ///
@@ -358,30 +387,49 @@ pub async fn fetch_source(
     progress: &Progress,
     timeout: Option<Duration>,
 ) -> Result<(), FetchError> {
-    let mut resumed = None;
     if let Some((start, identity)) = partial.resumable(content).await {
-        match within(timeout, open(source, refresh.clone(), start, identity)).await? {
+        let opened = open(source, refresh.clone(), start, identity, DEFAULT_CHUNK_SIZE);
+        let result = match within(timeout, opened).await? {
             Ok(opened) => {
                 log::debug!("Resuming {} at byte {start}", partial.bytes().display());
-                resumed = Some((start, opened));
+                save_source(opened, start, partial, progress, timeout).await
             }
-            Err(e) if cannot_resume(&e) => {
+            Err(e) => Err(e),
+        };
+        match result {
+            Err(e) if is_changed(&e) || cannot_resume(&e) => {
                 log::debug!("Starting {} over: {e}", partial.bytes().display());
             }
-            Err(e) => return Err(e),
+            result => return result,
         }
     }
-    let (start, opened) = if let Some(resumed) = resumed {
-        resumed
-    } else {
+
+    let from_start = async |chunk_size| {
         let expected = ContentIdentity::default();
-        let opened = within(timeout, open(source, refresh, 0, expected)).await??;
+        let opened = open(source, refresh.clone(), 0, expected, chunk_size);
+        let opened = within(timeout, opened).await??;
         partial
             .restart(content, Some(opened.identity.clone()))
             .await?;
-        (0, opened)
+        save_source(opened, 0, partial, progress, timeout).await
     };
+    match from_start(DEFAULT_CHUNK_SIZE).await {
+        Err(e) if is_changed(&e) => {
+            log::debug!("Fetching {} in one go: {e}", partial.bytes().display());
+            from_start(WHOLE).await
+        }
+        result => result,
+    }
+}
 
+/// Saves what's `opened` at `start` into `partial`, and checks that all of it is there.
+async fn save_source(
+    opened: Opened,
+    start: u64,
+    partial: &PartialDownload,
+    progress: &Progress,
+    timeout: Option<Duration>,
+) -> Result<(), FetchError> {
     let size = opened.identity.len;
     save(opened.stream, size, start, partial, progress, timeout).await?;
     let fetched = switchy_fs::unsync::metadata(partial.bytes()).await?.len();
@@ -392,12 +440,12 @@ pub async fn fetch_source(
 }
 
 /// Saves `stream`, a whole file that can't be asked for from an offset, into `partial`,
-/// `size` bytes long as far as is known.
+/// at least `size` bytes long when that's known.
 ///
 /// # Errors
 ///
 /// * [`FetchError::TimedOut`], [`FetchError::Interrupted`] and [`FetchError::Incomplete`]
-///   if the stream fails or is empty
+///   if the stream fails, or is empty or shorter
 /// * [`FetchError::IO`] if the bytes can't be written
 pub async fn fetch_stream(
     stream: ByteStream,
@@ -407,7 +455,12 @@ pub async fn fetch_stream(
     timeout: Option<Duration>,
 ) -> Result<(), FetchError> {
     partial.restart("", None).await?;
-    save(stream, size, 0, partial, progress, timeout).await
+    save(stream, size, 0, partial, progress, timeout).await?;
+    let fetched = switchy_fs::unsync::metadata(partial.bytes()).await?.len();
+    if size.is_some_and(|size| fetched < size) {
+        return Err(FetchError::Incomplete { fetched, size });
+    }
+    Ok(())
 }
 
 async fn save(

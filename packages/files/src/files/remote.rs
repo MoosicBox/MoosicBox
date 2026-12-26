@@ -115,6 +115,18 @@ pub struct UnexpectedStatus {
     pub status: u16,
 }
 
+/// An upstream answer with other bytes than the ones asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("{url} answered a request for bytes from {start} with bytes from {answered}")]
+pub struct WrongRange {
+    /// The URL asked, without its query.
+    pub url: String,
+    /// Where the bytes asked for started.
+    pub start: u64,
+    /// Where the bytes it answered with start.
+    pub answered: u64,
+}
+
 /// A resource whose content isn't what it was, by its length or validators (see
 /// [`RemoteLocation::expecting`]).
 #[derive(Debug, thiserror::Error)]
@@ -492,6 +504,7 @@ impl RemoteLocation {
     ///
     /// * If the first range can't be requested, or is answered with an unusable status
     ///   ([`UnexpectedStatus`]: anything but `206`, or `200` for a request from the start)
+    ///   or with other bytes ([`WrongRange`])
     pub async fn open_range(
         &self,
         start: u64,
@@ -547,6 +560,13 @@ fn content_range_total(value: &str) -> Option<u64> {
     value.rsplit_once('/')?.1.trim().parse().ok()
 }
 
+/// Where the bytes of a `Content-Range: bytes a-b/total` start (`a`).
+fn content_range_start(value: &str) -> Option<u64> {
+    let (range, _) = value.rsplit_once('/')?;
+    let (first, _) = range.rsplit_once('-')?;
+    first.rsplit(' ').next()?.parse().ok()
+}
+
 /// Where the bytes of a `Content-Range: bytes a-b/total` end (`b + 1`).
 fn content_range_end(value: &str) -> Option<u64> {
     let (range, _) = value.rsplit_once('/')?;
@@ -583,6 +603,15 @@ impl Chunked {
         match status {
             206 => {
                 let content_range = header(&mut response, "content-range");
+                if let Some(answered) = content_range.as_deref().and_then(content_range_start)
+                    && answered != self.offset
+                {
+                    return Err(std::io::Error::other(WrongRange {
+                        url: redacted(&self.location.url()),
+                        start: self.offset,
+                        answered,
+                    }));
+                }
                 let total = content_range.as_deref().and_then(content_range_total);
                 self.location.identify(ContentIdentity {
                     len: total,
@@ -1125,6 +1154,30 @@ mod tests {
         assert_eq!(bytes, b"");
         assert_eq!(*requests.lock().unwrap(), ["/a bytes=30-39"]);
         assert_eq!(location.known_len(), Some(25));
+    }
+
+    #[test_log::test]
+    fn a_range_that_starts_elsewhere_is_not_read() {
+        let (address, _) = serve(|_, range| {
+            // Two bytes early, but for the first range
+            let range = range.map(|range| range.replace("bytes=10-", "bytes=8-"));
+            ranged(FILE, range.as_deref(), true)
+        });
+        let location = RemoteLocation::new(&remote(&address, webm(), None), None)
+            .unwrap()
+            .with_chunk_size(10);
+
+        let error = block_on(async { collect(location.open_range(0, None).await?).await })
+            .expect_err("the second range is not the one asked for");
+        let wrong = error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<WrongRange>())
+            .unwrap();
+        assert_eq!((wrong.start, wrong.answered), (10, 8));
+
+        assert_eq!(content_range_start("bytes 5-9/10"), Some(5));
+        assert_eq!(content_range_start("bytes */10"), None);
+        assert_eq!(content_range_start("nonsense"), None);
     }
 
     #[test_log::test]

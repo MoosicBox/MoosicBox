@@ -574,6 +574,11 @@ source says what it is. The download announces the new path before writing
 progress and cancellation (which removes what was fetched) follow the renamed file. A
 segmented stream is saved transcoded to its codec's own file format.
 
+Two tracks of an album can have the same file name (one per disc, or titles that differ only
+in characters a file name can't have). The library remembers which track each file is, also
+once the download history is cleared, and gives the second one a name with its id added
+(`1_Intro_12345.flac`).
+
 ### Audio Tagging
 
 Downloaded audio files are tagged in their container's tag format (Vorbis comments for
@@ -592,24 +597,27 @@ ADTS, WAV) are saved untagged. The tags are:
 A download is written to a hidden temporary file beside its target (`.{name}.part`), and
 renamed into place once its bytes are complete and tagged, so neither the library nor a
 player ever sees a partial file. What becomes of a file that's there already is the task's
-outcome: a track replaces it as a whole, a cover is skipped, and so is a video that's
-downloaded already.
+outcome: a track replaces it as a whole, a cover is skipped (unless the image ends partway),
+and so is a video that's downloaded already. While a temporary file is written, a lock file
+beside it (`.{name}.part.lock`) keeps other servers with the same folder from writing it too.
 
 What an attempt fetched is kept, with a record of what it is part of. The next attempt asks
 the source for the rest before it writes anything, and starts over when the source ignores
-the range or its content is another (by its length, `ETag`, or `Last-Modified`). Segmented
-streams and covers always start over.
+the range or its content is another (by its length, `ETag`, or `Last-Modified`). When the
+content changes between two requests of an attempt, as with mirrors that don't agree, it's
+fetched in a single one. Segmented streams and covers always start over.
 
 ### Queue
 
 Each profile has a queue of its own, with its own accounts, library, and task ids. A queue
 runs up to three tasks at once, so one that's stuck doesn't hold up the others. A task whose
-source or connection fails is tried again after a wait that doubles each time (up to 6 times
+source (its files or its API, when busy or failing) or connection fails is tried again after a wait that doubles each time (up to 6 times
 in all, see `RetryPolicy`), and then fails with a reason; one that can't succeed (not found,
 disk full) fails at once. A source that says nothing for 30 seconds has failed.
 
 Tasks waiting or running when the server stops go on when it starts again. Cancelling works
-in every state: it removes what was fetched, never a finished file.
+in every state: it removes what was fetched, never a finished file. A task whose file is
+being put in place, or scanned, finishes instead.
 
 ### Automatic Scanning
 

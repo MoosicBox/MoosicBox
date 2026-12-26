@@ -514,7 +514,7 @@ pub async fn download_video_id(
         .await
         .ok()
         .flatten();
-    let outcome = make_file(file, partial, VideoTags::new(&video, cover)).await?;
+    let outcome = make_file(file, partial, VideoTags::new(&video, cover), &progress).await?;
     log::debug!(
         "download_video_id: saved video {video_id} at {}: {outcome:?}",
         saved.display()
@@ -540,6 +540,7 @@ async fn make_file(
     file: VideoAudioFile,
     partial: PartialDownload,
     tags: VideoTags,
+    progress: &Progress,
 ) -> Result<DownloadOutcome, DownloadVideoError> {
     let fetched = partial.bytes().to_path_buf();
     let (made, result) = match file {
@@ -564,6 +565,7 @@ async fn make_file(
         }
         return Err(e);
     }
+    progress.tell(GenericProgressEvent::Publishing).await;
     Ok(partial.publish(&made).await?)
 }
 

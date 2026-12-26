@@ -958,6 +958,78 @@ mod download_task_fixtures {
         rows
     }
 
+    /// Tasks of every state as the version before
+    /// `2026-12-26-180000_add_download_files` left them, some of the same file.
+    pub const UNFINISHED_DOWNLOAD_TASKS: &str = r#"
+        INSERT INTO download_tasks (state, type, track_id, source, quality, file_path) VALUES
+            ('FINISHED', 'TRACK', '1', '{"source":"API","url":"Tidal"}', 'HIGHEST', '/m/1_Intro.flac'),
+            ('ERROR', 'TRACK', '2', '{"source":"API","url":"Tidal"}', 'HIGHEST', '/m/1_Intro.flac'),
+            ('PENDING', 'TRACK', '3', '{"source":"API","url":"Tidal"}', 'HIGHEST', '/m/3.flac'),
+            ('STARTED', 'TRACK', '4', '{"source":"API","url":"Tidal"}', 'HIGHEST', '/m/4.flac'),
+            ('CANCELLED', 'ALBUM_COVER', NULL, '{"source":"API","url":"Tidal"}', NULL, '/m/cover.jpg');
+    "#;
+
+    /// Asserts the tasks of [`UNFINISHED_DOWNLOAD_TASKS`] that weren't finished have
+    /// failed, with a reason, and that each file is one track's.
+    pub async fn check_unfinished_download_tasks(db: &dyn Database) {
+        let text = |row: &switchy_database::Row, column: &str| {
+            row.get(column)
+                .and_then(|value| value.as_str().map(str::to_string))
+        };
+        let mut tasks = db
+            .select("download_tasks")
+            .columns(&["id", "state", "error"])
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row.get("id").unwrap().as_u64().unwrap(),
+                    text(row, "state").unwrap(),
+                    text(row, "error").is_some(),
+                )
+            })
+            .collect::<Vec<_>>();
+        tasks.sort();
+        assert_eq!(
+            tasks,
+            [
+                (1, "FINISHED", false),
+                (2, "ERROR", false),
+                (3, "ERROR", true),
+                (4, "ERROR", true),
+                (5, "CANCELLED", false),
+            ]
+            .map(|(id, state, error)| (id, state.to_string(), error))
+        );
+
+        let mut files = db
+            .select("download_files")
+            .execute(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                assert_eq!(
+                    text(row, "source").as_deref(),
+                    Some(r#"{"source":"API","url":"Tidal"}"#)
+                );
+                (text(row, "path").unwrap(), text(row, "track_id").unwrap())
+            })
+            .collect::<Vec<_>>();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                ("/m/1_intro.flac", "1"),
+                ("/m/3.flac", "3"),
+                ("/m/4.flac", "4")
+            ]
+            .map(|(path, id)| (path.to_string(), id.to_string()))
+        );
+    }
+
     pub const LEGACY_DOWNLOAD_TASKS: &str = "
         INSERT INTO download_tasks (state, type, track_id, source, quality, file_path) VALUES
             ('FINISHED', 'TRACK', '1', 'Tidal', 'FLAC_HIGHEST_RES', '/m/1.flac'),
@@ -2171,6 +2243,31 @@ mod sqlite_tests {
 
     #[test_log::test(switchy_async::test)]
     #[serial_test::serial]
+    async fn test_unfinished_download_tasks_have_failed_and_files_are_one_tracks() {
+        let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
+        migrate_library_sqlite_until(&*db, Some("2026-12-26-120000_add_download_task_outcomes"))
+            .await
+            .unwrap();
+        db.exec_raw(crate::download_task_fixtures::UNFINISHED_DOWNLOAD_TASKS)
+            .await
+            .unwrap();
+
+        migrate_library_sqlite_until(&*db, None).await.unwrap();
+        crate::download_task_fixtures::check_unfinished_download_tasks(&*db).await;
+
+        let migrations = get_sqlite_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-26-180000_add_download_files")
+            .expect("download files migration is registered");
+        migration.down(&*db).await.unwrap();
+        assert!(!db.table_exists("download_files").await.unwrap());
+        migration.up(&*db).await.unwrap();
+        crate::download_task_fixtures::check_unfinished_download_tasks(&*db).await;
+    }
+
+    #[test_log::test(switchy_async::test)]
+    #[serial_test::serial]
     async fn test_legacy_track_rows_migrate_to_tagged_media_items() {
         items::register_sources();
         let db = switchy_database_connection::init_sqlite_rusqlite(None).unwrap();
@@ -2593,6 +2690,54 @@ mod postgres_tests {
         assert!(db.table_exists("yt_config").await.unwrap());
         migration.up(&*db).await.unwrap();
         assert!(!db.table_exists("yt_config").await.unwrap());
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn download_task_outcomes_are_added_and_dropped() {
+        let Some(db) = fresh_database("moosicbox_schema_download_task_outcomes").await else {
+            return;
+        };
+
+        migrate_library_postgres(&*db).await.unwrap();
+        assert!(db.column_exists("download_tasks", "outcome").await.unwrap());
+
+        let migrations = get_postgres_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-26-120000_add_download_task_outcomes")
+            .expect("download task outcomes migration is registered");
+        migration.down(&*db).await.unwrap();
+        assert!(!db.column_exists("download_tasks", "outcome").await.unwrap());
+        migration.up(&*db).await.unwrap();
+        assert!(db.column_exists("download_tasks", "outcome").await.unwrap());
+    }
+
+    #[test_log::test(tokio::test)]
+    #[serial_test::serial]
+    async fn unfinished_download_tasks_have_failed_and_files_are_one_tracks() {
+        let Some(db) = fresh_database("moosicbox_schema_download_files").await else {
+            return;
+        };
+        migrate_library_postgres_until(&*db, Some("2026-12-26-120000_add_download_task_outcomes"))
+            .await
+            .unwrap();
+        db.exec_raw(crate::download_task_fixtures::UNFINISHED_DOWNLOAD_TASKS)
+            .await
+            .unwrap();
+
+        migrate_library_postgres(&*db).await.unwrap();
+        crate::download_task_fixtures::check_unfinished_download_tasks(&*db).await;
+
+        let migrations = get_postgres_library_migrations().await.unwrap();
+        let migration = migrations
+            .iter()
+            .find(|migration| migration.id() == "2026-12-26-180000_add_download_files")
+            .expect("download files migration is registered");
+        migration.down(&*db).await.unwrap();
+        assert!(!db.table_exists("download_files").await.unwrap());
+        migration.up(&*db).await.unwrap();
+        crate::download_task_fixtures::check_unfinished_download_tasks(&*db).await;
     }
 
     #[test_log::test(tokio::test)]

@@ -161,8 +161,9 @@ impl Profile {
                     GenericProgressEvent::Size { bytes } => {
                         events.lock().unwrap().push(format!("size {bytes:?}"));
                     }
-                    GenericProgressEvent::BytesRead { .. } | GenericProgressEvent::Speed { .. } => {
-                    }
+                    GenericProgressEvent::BytesRead { .. }
+                    | GenericProgressEvent::Speed { .. }
+                    | GenericProgressEvent::Publishing => {}
                 }
                 Box::pin(async {})
             }

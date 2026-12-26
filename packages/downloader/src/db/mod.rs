@@ -3,11 +3,18 @@
 //! Provides functions for creating, retrieving, and managing download tasks and
 //! download locations in the database.
 
+use std::{path::Path, sync::LazyLock};
+
+use moosicbox_files::sanitize_filename;
 use moosicbox_json_utils::{ToValueType, database::DatabaseFetchError};
+use moosicbox_music_models::id::Id;
+use switchy_async::sync::Mutex;
 use switchy_database::{
     profiles::LibraryDatabase,
     query::{FilterableQuery, where_eq},
 };
+
+use crate::DownloadApiSource;
 
 pub mod models;
 
@@ -121,6 +128,102 @@ pub async fn set_downloader_settings(
         .await?;
 
     Ok(())
+}
+
+/// The extensions a track may be downloaded with: which one is known once it's resolved.
+const TRACK_EXTENSIONS: [&str; 13] = [
+    "flac", "mp3", "m4a", "mp4", "ogg", "opus", "ogv", "webm", "mka", "mkv", "aac", "wav", "ts",
+];
+
+/// Held while a name is looked up and taken.
+static CLAIMING: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+/// The path track `track_id` of `source` is downloaded to, given the one it's named: that
+/// one, whatever its extension, unless another track was downloaded there (one of another
+/// disc with the same number and title, or whose title differs in what a file name can't
+/// have). It has the track's id added then.
+///
+/// The name is the track's from then on, so it always gets the same one.
+///
+/// # Errors
+///
+/// * If the database operation fails
+pub async fn claim_track_path(
+    db: &LibraryDatabase,
+    path: &str,
+    source: &DownloadApiSource,
+    track_id: &Id,
+) -> Result<String, DatabaseFetchError> {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let stem = extension.map_or(path, |extension| &path[..path.len() - extension.len() - 1]);
+    let named = |stem: &str, extension: Option<&str>| {
+        extension.map_or_else(
+            || stem.to_string(),
+            |extension| format!("{stem}.{extension}"),
+        )
+    };
+    let track_id = track_id.to_string();
+
+    let _claiming = CLAIMING.lock().await;
+    let mut number = 0;
+    loop {
+        let stem = match number {
+            0 => stem.to_string(),
+            1 => format!("{stem}_{}", sanitize_filename(&track_id)),
+            number => format!("{stem}_{}_{number}", sanitize_filename(&track_id)),
+        };
+        number += 1;
+
+        let path = named(&stem, extension);
+        let candidates = TRACK_EXTENSIONS
+            .iter()
+            .map(|extension| named(&stem, Some(extension)))
+            .chain([path.clone()])
+            .map(|name| name.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let taken = db
+            .select("download_files")
+            .where_in("path", candidates)
+            .execute(&**db)
+            .await?;
+        if taken.is_empty() {
+            let claimed = db
+                .insert("download_files")
+                .value("path", path.to_ascii_lowercase())
+                .value("source", serde_json::to_string(source).unwrap_or_default())
+                .value("track_id", track_id.clone())
+                .execute(&**db)
+                .await;
+            let Err(error) = claimed else {
+                return Ok(path);
+            };
+            let taken_since = db
+                .select("download_files")
+                .where_eq("path", path.to_ascii_lowercase())
+                .execute(&**db)
+                .await?;
+            if taken_since.is_empty() {
+                return Err(error.into());
+            }
+            // Another server with this library took the name since: see for which track
+            number -= 1;
+            continue;
+        }
+        let is_own = taken.iter().all(|row| {
+            let text = |column| row.get(column).and_then(|x| x.as_str().map(str::to_string));
+            // A source that can't be read is an old way to write one
+            let other_source = text("source")
+                .and_then(|x| serde_json::from_str::<DownloadApiSource>(&x).ok())
+                .is_some_and(|x| &x != source);
+            text("track_id").as_ref() == Some(&track_id) && !other_source
+        });
+        if is_own {
+            return Ok(path);
+        }
+        log::debug!("{path} is another track than {track_id}");
+    }
 }
 
 /// Creates or updates a download task in the database.

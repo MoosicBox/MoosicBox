@@ -122,6 +122,7 @@ fn listener() -> (
                 GenericProgressEvent::Size { bytes } => format!("size {bytes:?}"),
                 GenericProgressEvent::BytesRead { .. } => "read".to_string(),
                 GenericProgressEvent::Speed { .. } => "speed".to_string(),
+                GenericProgressEvent::Publishing => "publishing".to_string(),
             };
             {
                 let mut events = events.lock().unwrap();
@@ -424,10 +425,7 @@ async fn a_youtube_opus_stream_is_saved_as_a_tagged_ogg_opus_linked_to_the_libra
     let folder = directory.path().join("Musical_Acoustics");
     let saved = folder.join("Sine_Sweep__20_Hz___20_kHz__dl_opus_001.opus");
     assert_eq!(downloaded.path, saved.to_str().unwrap());
-    assert_eq!(
-        events,
-        vec!["size Some(121422)".to_string(), "read".to_string()]
-    );
+    assert_eq!(events, vec!["size Some(121422)", "read", "publishing"]);
     assert_eq!(downloaded.outcome, DownloadOutcome::Downloaded);
     // The WebM was fetched, remuxed, and removed; nothing partial is left.
     let mut files = std::fs::read_dir(&folder)
@@ -579,6 +577,7 @@ async fn a_youtube_aac_stream_is_kept_as_a_tagged_m4a_linked_to_the_library() {
             format!("path {}", saved.display()),
             "size Some(125918)".to_string(),
             "read".to_string(),
+            "publishing".to_string(),
         ]
     );
     let tag = Tag::new()
