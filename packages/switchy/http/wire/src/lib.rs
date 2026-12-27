@@ -4,7 +4,8 @@
 //! socket, reads a clock or spawns a task, so the same code serves blocking clients,
 //! async clients and servers, and simulations.
 //!
-//! * [`parse_request`] / [`parse_response`] read a message head (RFC 9112 sections 2-5).
+//! * [`parse_request`] / [`parse_response`] read a message head (RFC 9112 sections 2-5), and
+//!   [`HeadReader`] one that comes in pieces.
 //! * [`request_body`] / [`response_body`] decide how the body is framed (section 6) and
 //!   reject the ambiguous framings request smuggling relies on.
 //! * [`BodyDecoder`] reads a body of any framing, under a size limit.
@@ -26,10 +27,12 @@ mod sha1;
 mod url;
 pub mod ws;
 
-pub use body::{BodyDecoder, BodyKind, ChunkedDecoder, encode_chunk, encode_last_chunk};
+pub use body::{
+    BodyDecoder, BodyKind, ChunkedDecoder, encode_chunk, encode_last_chunk, encode_trailers,
+};
 pub use head::{
-    Headers, Parsed, Request, Response, Version, keep_alive, parse_request, parse_response,
-    request_body, response_body,
+    HeadReader, Headers, Parsed, Request, Response, Version, keep_alive, parse_request,
+    parse_response, request_body, response_body,
 };
 pub use url::{Host, Scheme, Url};
 

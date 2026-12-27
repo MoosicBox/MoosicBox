@@ -1,6 +1,6 @@
 //! Message bodies: length-delimited, chunked and close-delimited (RFC 9112 sections 6-7).
 
-use crate::{Error, Limits};
+use crate::{Error, Headers, Limits, head};
 
 /// How a message body is delimited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,11 +59,15 @@ enum ChunkState {
 }
 
 /// Incremental decoder of the chunked transfer coding (RFC 9112 section 7.1). Chunk
-/// extensions are validated and dropped; trailer fields are validated and dropped.
+/// extensions are validated and dropped, and so are trailer fields unless they are kept
+/// ([`ChunkedDecoder::keep_trailers`]).
 #[derive(Debug, Clone)]
 pub struct ChunkedDecoder {
     state: ChunkState,
     limits: Limits,
+    /// The trailer section so far, if it is kept.
+    section: Option<Vec<u8>>,
+    trailers: Headers,
 }
 
 impl ChunkedDecoder {
@@ -78,7 +82,23 @@ impl ChunkedDecoder {
                 line: 0,
             },
             limits,
+            section: None,
+            trailers: Headers::new(),
         }
+    }
+
+    /// Keep the trailer fields, for [`ChunkedDecoder::trailers`]. What they say is the peer's
+    /// word: they must not replace fields of the head (RFC 9110 section 6.5.1).
+    #[must_use]
+    pub fn keep_trailers(mut self) -> Self {
+        self.section = Some(Vec::new());
+        self
+    }
+
+    /// The trailer fields, once the body is done and if they are kept.
+    #[must_use]
+    pub const fn trailers(&self) -> &Headers {
+        &self.trailers
     }
 
     /// Whether the last chunk and trailer section have been read.
@@ -189,12 +209,18 @@ impl ChunkedDecoder {
                     if *total > self.limits.max_trailer_bytes {
                         return Err(Error::InvalidTrailer);
                     }
+                    if let Some(section) = &mut self.section {
+                        section.push(byte);
+                    }
                     if *cr {
                         if byte != b'\n' {
                             return Err(Error::InvalidTrailer);
                         }
                         if *line == 0 {
                             self.state = ChunkState::Done;
+                            if let Some(section) = self.section.take() {
+                                self.trailers = head::trailers(&section, &self.limits)?;
+                            }
                             return Ok(index);
                         }
                         *line = 0;
@@ -267,6 +293,24 @@ impl BodyDecoder {
             max_body,
             received: 0,
         })
+    }
+
+    /// Keep the trailer fields of a chunked body, for [`BodyDecoder::trailers`].
+    #[must_use]
+    pub fn keep_trailers(mut self) -> Self {
+        if let Framing::Chunked(decoder) = self.framing {
+            self.framing = Framing::Chunked(decoder.keep_trailers());
+        }
+        self
+    }
+
+    /// The trailer fields of a chunked body, once it is done and if they are kept.
+    #[must_use]
+    pub const fn trailers(&self) -> Option<&Headers> {
+        match &self.framing {
+            Framing::Chunked(decoder) => Some(decoder.trailers()),
+            _ => None,
+        }
     }
 
     /// Whether the body is complete.
@@ -346,5 +390,11 @@ pub fn encode_chunk(data: &[u8], out: &mut Vec<u8>) {
 
 /// Write the last chunk and an empty trailer section.
 pub fn encode_last_chunk(out: &mut Vec<u8>) {
-    out.extend_from_slice(b"0\r\n\r\n");
+    encode_trailers(&Headers::new(), out);
+}
+
+/// Write the last chunk and a trailer section with `trailers`.
+pub fn encode_trailers(trailers: &Headers, out: &mut Vec<u8>) {
+    out.extend_from_slice(b"0\r\n");
+    trailers.encode(out);
 }

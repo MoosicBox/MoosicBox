@@ -21243,6 +21243,7 @@ dependencies = [
  "pretty_assertions",
  "scoped-tls",
  "serial_test",
+ "socket2 0.6.5",
  "switchy_async",
  "switchy_network",
  "switchy_simulation",

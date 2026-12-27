@@ -31,7 +31,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::{marker::PhantomData, net::SocketAddr};
+use std::{marker::PhantomData, net::SocketAddr, time::Duration};
 
 use async_trait::async_trait;
 use switchy_async::io::{AsyncRead, AsyncWrite};
@@ -67,6 +67,25 @@ pub enum Error {
     #[cfg(feature = "simulator")]
     #[error("Send error")]
     Send,
+}
+
+/// How a listener is bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListenOptions {
+    /// The most connections that wait to be accepted. A system may have a lower limit.
+    pub backlog: u32,
+    /// An IPv6 listener on all addresses takes no IPv4 connections. (Without this it does, on
+    /// every system that can. The simulator's listeners take what names their address.)
+    pub ipv6_only: bool,
+}
+
+impl Default for ListenOptions {
+    fn default() -> Self {
+        Self {
+            backlog: 1024,
+            ipv6_only: false,
+        }
+    }
 }
 
 /// Generic trait for TCP listeners that can accept connections.
@@ -196,6 +215,17 @@ macro_rules! impl_http {
             }
 
             impl ModuleTcpListener {
+                /// Binds a listener to `addr` as `options` say.
+                ///
+                /// # Errors
+                ///
+                /// * If the address cannot be bound
+                /// * If the operating system refuses an option
+                pub async fn bind_with(addr: SocketAddr, options: ListenOptions) -> Result<Self, Error> {
+                    let listener = $module::TcpListener::bind_with(addr, options).await?;
+                    Ok(Self(listener, PhantomData, PhantomData, PhantomData))
+                }
+
                 /// The address the listener is bound to (with the port chosen when port 0
                 /// was asked for).
                 ///
@@ -237,6 +267,31 @@ macro_rules! impl_http {
                 #[allow(clippy::missing_const_for_fn)]
                 pub fn set_nodelay(&self, nodelay: bool) -> std::io::Result<()> {
                     self.0.set_nodelay(nodelay)
+                }
+
+                /// Has the operating system ask a silent peer whether it is still there, after
+                /// `idle` without anything from it. `None` stops that.
+                ///
+                /// # Errors
+                ///
+                /// * If the operating system refuses the option
+                // Const only for the simulator's (this macro expands for each backend).
+                #[allow(clippy::missing_const_for_fn)]
+                pub fn set_keepalive(&self, idle: Option<Duration>) -> std::io::Result<()> {
+                    self.0.set_keepalive(idle)
+                }
+
+                /// From now on, closing the stream (dropping it) resets the connection: what was
+                /// not sent is lost, and the peer's reads fail. Not for a stream that is split
+                /// later: its write half ends the connection before that.
+                ///
+                /// # Errors
+                ///
+                /// * If the operating system refuses the option
+                // Mutable for the simulator's (this macro expands for each backend).
+                #[allow(clippy::missing_const_for_fn, clippy::needless_pass_by_ref_mut)]
+                pub fn reset_on_close(&mut self) -> std::io::Result<()> {
+                    self.0.reset_on_close()
                 }
 
                 /// Returns the remote peer socket address of this stream.

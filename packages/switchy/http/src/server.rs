@@ -13,7 +13,8 @@ use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Durati
 
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use switchy_http_wire::{
-    BodyDecoder, BodyKind, Limits, Parsed, Request as Head, Response as ResponseHead, keep_alive,
+    BodyDecoder, BodyKind, HeadReader, Limits, Parsed, Request as Head, Response as ResponseHead,
+    keep_alive,
     ws::{self, Role},
 };
 
@@ -360,10 +361,9 @@ async fn read_request(
     buffer: &mut Vec<u8>,
     config: &ServerConfig,
 ) -> Result<Option<(Head, Vec<u8>)>, Failure> {
+    let mut reader = HeadReader::new(config.limits);
     let head = loop {
-        if let Parsed::Complete(head, used) =
-            switchy_http_wire::parse_request(buffer, &config.limits)?
-        {
+        if let Parsed::Complete(head, used) = reader.request(buffer)? {
             buffer.drain(..used);
             break head;
         }

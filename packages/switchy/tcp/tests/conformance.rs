@@ -20,7 +20,9 @@ use switchy_async::{
     task,
     time::timeout,
 };
-use switchy_tcp::{GenericTcpListener as _, GenericTcpStream as _, TcpListener, TcpStream};
+use switchy_tcp::{
+    GenericTcpListener as _, GenericTcpStream as _, ListenOptions, TcpListener, TcpStream,
+};
 
 /// Longer than anything here takes.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -68,6 +70,74 @@ fn an_address_is_bound_once_and_free_again_after() {
         let refused = TcpStream::connect(&address).await.err().unwrap();
         assert_eq!(refused.kind(), ErrorKind::ConnectionRefused);
         TcpListener::bind(&address).await.unwrap();
+    });
+}
+
+#[test]
+fn listeners_with_options_behave_like_others() {
+    run(async {
+        let options = ListenOptions {
+            backlog: 5,
+            ..ListenOptions::default()
+        };
+        let local = "127.0.0.1:0".parse().unwrap();
+        let listener = TcpListener::bind_with(local, options).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let again = TcpListener::bind_with(address, options)
+            .await
+            .err()
+            .unwrap();
+        let switchy_tcp::Error::IO(again) = again else {
+            panic!("not an I/O error: {again}");
+        };
+        assert_eq!(again.kind(), ErrorKind::AddrInUse);
+        let mut client = TcpStream::connect(&address.to_string()).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        for stream in [&client, &server] {
+            stream.set_nodelay(true).unwrap();
+            stream.set_keepalive(Some(LIMIT)).unwrap();
+            stream.set_keepalive(None).unwrap();
+        }
+        client.write_all(b"hello").await.unwrap();
+        let mut received = [0; 5];
+        server.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"hello");
+        drop((client, server, listener));
+        TcpListener::bind_with(address, options).await.unwrap();
+    });
+}
+
+#[cfg(not(feature = "simulator"))]
+#[test]
+fn a_listener_on_all_addresses_takes_ipv4_unless_told_not_to() {
+    run(async {
+        for ipv6_only in [false, true] {
+            let options = ListenOptions {
+                ipv6_only,
+                ..ListenOptions::default()
+            };
+            let all = "[::]:0".parse().unwrap();
+            // (Some systems have no IPv6.)
+            let Ok(listener) = TcpListener::bind_with(all, options).await else {
+                return;
+            };
+            let port = listener.local_addr().unwrap().port();
+            TcpStream::connect(&format!("[::1]:{port}")).await.unwrap();
+            let by_ipv4 = TcpStream::connect(&format!("127.0.0.1:{port}")).await;
+            assert_eq!(by_ipv4.is_err(), ipv6_only);
+        }
+    });
+}
+
+#[test]
+fn a_reset_connection_fails_at_the_peer() {
+    run(async {
+        let (mut client, mut server) = pair().await;
+        client.write_all(b"lost or not").await.unwrap();
+        client.reset_on_close().unwrap();
+        drop(client);
+        let error = server.read_to_end(&mut Vec::new()).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ConnectionReset);
     });
 }
 

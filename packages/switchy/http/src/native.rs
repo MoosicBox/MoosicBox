@@ -48,8 +48,8 @@ use std::{
 use crate::net::{SIMULATED, rt::time::Instant};
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use switchy_http_wire::{
-    BodyDecoder, BodyKind, Headers, Limits, Parsed, Request, Response as Head, Scheme, Url,
-    redirect,
+    BodyDecoder, BodyKind, HeadReader, Headers, Limits, Parsed, Request, Response as Head, Scheme,
+    Url, redirect,
 };
 use switchy_rustls::ClientTlsStream;
 
@@ -1193,8 +1193,9 @@ impl Client {
         transport.flush().await.map_err(Error::io)?;
         let limits = self.inner.limits;
         let mut buffer = Vec::new();
+        let mut reader = HeadReader::new(limits);
         loop {
-            match switchy_http_wire::parse_response(&buffer, &limits).map_err(Error::Protocol)? {
+            match reader.response(&buffer).map_err(Error::Protocol)? {
                 Parsed::Complete(head, used) => {
                     buffer.drain(..used);
                     if (100..200).contains(&head.status) && head.status != 101 {
@@ -1298,10 +1299,10 @@ impl Client {
         transport.write_all(&bytes).await.map_err(Error::io)?;
         transport.flush().await.map_err(Error::io)?;
         let mut buffer = Vec::new();
+        let mut reader = HeadReader::new(self.inner.limits);
         let head = loop {
             if let Parsed::Complete(head, used) =
-                switchy_http_wire::parse_response(&buffer, &self.inner.limits)
-                    .map_err(Error::Protocol)?
+                reader.response(&buffer).map_err(Error::Protocol)?
             {
                 buffer.drain(..used);
                 break head;
@@ -1350,6 +1351,7 @@ async fn tunnel(
     head.encode(&mut bytes);
     transport.write_all(&bytes).await.map_err(Error::io)?;
     let mut buffer = Vec::new();
+    let mut reader = HeadReader::new(limits);
     loop {
         let mut byte = [0; 1];
         if transport.read(&mut byte).await.map_err(Error::io)? == 0 {
@@ -1359,9 +1361,7 @@ async fn tunnel(
             )));
         }
         buffer.push(byte[0]);
-        if let Parsed::Complete(response, _) =
-            switchy_http_wire::parse_response(&buffer, &limits).map_err(Error::Protocol)?
-        {
+        if let Parsed::Complete(response, _) = reader.response(&buffer).map_err(Error::Protocol)? {
             if !(200..300).contains(&response.status) {
                 return Err(Error::Connect(io::Error::other(format!(
                     "proxy refused the tunnel with status {}",

@@ -36,8 +36,8 @@ use std::{
 };
 
 use switchy_http_wire::{
-    BodyDecoder, BodyKind, Headers, Limits, Parsed, Request, Response as Head, Scheme, Url,
-    redirect,
+    BodyDecoder, BodyKind, HeadReader, Headers, Limits, Parsed, Request, Response as Head, Scheme,
+    Url, redirect,
 };
 
 pub use crate::common::{Error, platform_tls};
@@ -446,10 +446,9 @@ impl Client {
         transport.flush().map_err(Error::io)?;
         let limits = self.inner.limits;
         let mut buffer = Vec::new();
+        let mut reader = HeadReader::new(limits);
         loop {
-            let head = match switchy_http_wire::parse_response(&buffer, &limits)
-                .map_err(Error::Protocol)?
-            {
+            let head = match reader.response(&buffer).map_err(Error::Protocol)? {
                 Parsed::Complete(head, used) => {
                     buffer.drain(..used);
                     Some(head)
@@ -596,6 +595,7 @@ fn tunnel(transport: &mut Transport, url: &Url, proxy: &Url, limits: Limits) -> 
     // Read byte by byte: nothing after the proxy's head may be consumed, since it belongs
     // to the tunnelled TLS stream.
     let mut buffer = Vec::new();
+    let mut reader = HeadReader::new(limits);
     loop {
         let mut byte = [0; 1];
         if transport.read(&mut byte).map_err(Error::io)? == 0 {
@@ -605,9 +605,7 @@ fn tunnel(transport: &mut Transport, url: &Url, proxy: &Url, limits: Limits) -> 
             )));
         }
         buffer.push(byte[0]);
-        if let Parsed::Complete(response, _) =
-            switchy_http_wire::parse_response(&buffer, &limits).map_err(Error::Protocol)?
-        {
+        if let Parsed::Complete(response, _) = reader.response(&buffer).map_err(Error::Protocol)? {
             if !(200..300).contains(&response.status) {
                 return Err(Error::Connect(io::Error::other(format!(
                     "proxy refused the tunnel with status {}",

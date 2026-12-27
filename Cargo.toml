@@ -954,6 +954,7 @@ sha2 = "0.11.1"
 sha2-const-stable = "0.1.0"
 shell-words = "1.1.1"
 snow = { version = "0.10.3", default-features = false }
+socket2 = { version = "0.6.5", default-features = false }
 souvlaki = { version = "0.9.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = [
     "chrono",

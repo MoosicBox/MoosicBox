@@ -30,6 +30,7 @@ switchy_simulation = { workspace = true, optional = true }
 async-trait = { workspace = true }
 log         = { workspace = true }
 paste       = { workspace = true }
+socket2     = { workspace = true, optional = true }
 thiserror   = { workspace = true, features = ["std"] }
 tokio       = { workspace = true, optional = true, features = ["net"] }
 
@@ -61,4 +62,4 @@ simulator = [
     "dep:switchy_simulation",
     "switchy_async/simulator",
 ]
-tokio = ["dep:tokio", "switchy_async/tokio"]
+tokio = ["dep:socket2", "dep:tokio", "switchy_async/tokio"]

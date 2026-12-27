@@ -10,9 +10,11 @@ streams, or the simulator.
 ## What it covers
 
 - **Messages** (RFC 9112): request and status lines, header fields, strict
-  parsing with explicit size limits (`Limits`).
+  parsing with explicit size limits (`Limits`). `HeadReader` reads heads that
+  come in pieces without looking at any byte twice.
 - **Body framing** (RFC 9112 section 6): `Content-Length`, `chunked`, and
-  close-delimited bodies, with a body size limit.
+  close-delimited bodies, with a body size limit. Trailer fields are checked,
+  and kept on request.
 - **Request smuggling defences**: a request carrying both `Content-Length` and
   `Transfer-Encoding`, differing `Content-Length` values, `Transfer-Encoding`
   whose final coding is not `chunked`, obs-fold, whitespace before a colon,

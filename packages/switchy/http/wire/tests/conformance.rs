@@ -3,9 +3,9 @@
 #![allow(clippy::unwrap_used)]
 
 use switchy_http_wire::{
-    BodyDecoder, BodyKind, ChunkedDecoder, Error, Headers, Limits, Parsed, Request, Response, Url,
-    Version, encode_chunk, encode_last_chunk, keep_alive, parse_request, parse_response, redirect,
-    request_body, response_body,
+    BodyDecoder, BodyKind, ChunkedDecoder, Error, HeadReader, Headers, Limits, Parsed, Request,
+    Response, Url, Version, encode_chunk, encode_last_chunk, encode_trailers, keep_alive,
+    parse_request, parse_response, redirect, request_body, response_body,
 };
 
 fn request(raw: &[u8]) -> Result<Request, Error> {
@@ -57,6 +57,85 @@ fn partial_heads_wait_for_more_bytes() {
         parse_request(full, &Limits::DEFAULT),
         Ok(Parsed::Complete(_, 27))
     ));
+}
+
+/// What a reader finds when `raw` comes one byte at a time, and after how many bytes.
+fn in_pieces<T>(
+    raw: &[u8],
+    limits: Limits,
+    read: impl Fn(&mut HeadReader, &[u8]) -> Result<Parsed<T>, Error>,
+) -> (Result<Parsed<T>, Error>, usize) {
+    let mut reader = HeadReader::new(limits);
+    for end in 0..=raw.len() {
+        match read(&mut reader, &raw[..end]) {
+            Ok(Parsed::Partial) => {}
+            found => return (found, end),
+        }
+    }
+    (Ok(Parsed::Partial), raw.len())
+}
+
+#[test]
+fn heads_in_pieces_are_read_as_whole_ones() {
+    let limits = Limits {
+        max_head_bytes: 80,
+        ..Limits::DEFAULT
+    };
+    for raw in [
+        &b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"[..],
+        b"\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\nX: y\r\n\r\nbody\r\n\r\n",
+        b"\r\n\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"\r\n\r\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET / HTTP/1.1\nHost: a\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\rb\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost a\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nX: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &b"\r\n".repeat(50),
+        b"HTTP/1.1 200 OK\r\nA: b\r\n c\r\n\r\nbody",
+        b"\r\nHTTP/1.1 200 OK\r\n\r\n",
+    ] {
+        let text = String::from_utf8_lossy(raw);
+        let (found, at) = in_pieces(raw, limits, HeadReader::request);
+        assert_eq!(found, parse_request(&raw[..at], &limits), "{text}");
+        if at < raw.len() {
+            assert_eq!(found, parse_request(raw, &limits), "{text}");
+        }
+        let (found, at) = in_pieces(raw, limits, HeadReader::response);
+        assert_eq!(found, parse_response(&raw[..at], &limits), "{text}");
+        if at < raw.len() {
+            assert_eq!(found, parse_response(raw, &limits), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_reader_reads_one_head_after_the_other() {
+    let mut reader = HeadReader::new(Limits::DEFAULT);
+    let mut buffer = Vec::new();
+    let mut targets = Vec::new();
+    for piece in b"GET /1 HTTP/1.1\r\nHost: a\r\n\r\n\r\nGET /22 HTTP/1.1\r\nHost: a\r\n\r\nGET /3 HTTP/1.0\r\n\r\n".chunks(7) {
+        buffer.extend_from_slice(piece);
+        while let Parsed::Complete(request, used) = reader.request(&buffer).unwrap() {
+            targets.push(request.target);
+            buffer.drain(..used);
+        }
+    }
+    assert_eq!(targets, ["/1", "/22", "/3"]);
+}
+
+#[test]
+fn a_long_head_in_small_pieces_takes_no_long_time() {
+    // (From the start each time, these would be 500 000 000 000 bytes to look at.)
+    let mut raw = b"GET / HTTP/1.1\r\nHost: a\r\nX: ".to_vec();
+    raw.resize(1024 * 1024, b'x');
+    raw.extend_from_slice(b"\r\n\r\n");
+    let limits = Limits {
+        max_head_bytes: raw.len(),
+        ..Limits::DEFAULT
+    };
+    let (found, at) = in_pieces(&raw, limits, HeadReader::request);
+    assert!(matches!(found, Ok(Parsed::Complete(..))));
+    assert_eq!(at, raw.len());
 }
 
 #[test]
@@ -128,6 +207,17 @@ fn http11_requires_exactly_one_host() {
 }
 
 // ---- line endings and field syntax (RFC 9112 sections 2.2, 5) ----
+
+#[test]
+fn hosts_can_be_optional() {
+    let read = |raw: &[u8]| {
+        let mut reader = HeadReader::new(Limits::DEFAULT).host_optional();
+        reader.request(raw).map(|_| ())
+    };
+    assert_eq!(read(b"GET / HTTP/1.1\r\n\r\n"), Ok(()));
+    let two = b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n";
+    assert_eq!(read(two), Err(Error::HostField));
+}
 
 #[test]
 fn bare_lf_and_bare_cr_are_rejected() {
@@ -525,6 +615,44 @@ fn chunked_decoding_is_incremental() {
     }
     assert!(decoder.is_done());
     assert_eq!(out, b"Wikipedia");
+}
+
+#[test]
+fn trailers_are_there_if_they_are_kept() {
+    let decode = |input: &[u8], limits| {
+        let decoder = BodyDecoder::new(BodyKind::Chunked, limits, None)?;
+        let mut decoder = decoder.keep_trailers();
+        let mut out = Vec::new();
+        for byte in input {
+            decoder.decode(std::slice::from_ref(byte), &mut out)?;
+        }
+        assert!(decoder.is_done());
+        Ok(decoder.trailers().cloned().unwrap())
+    };
+    let mut sent = Headers::new();
+    sent.append("Checksum", "abc").unwrap();
+    sent.append("X", "").unwrap();
+    let mut input = Vec::new();
+    encode_chunk(b"abc", &mut input);
+    encode_trailers(&sent, &mut input);
+    assert_eq!(decode(&input, Limits::DEFAULT), Ok(sent));
+    assert_eq!(decode(b"0\r\n\r\n", Limits::DEFAULT), Ok(Headers::new()));
+
+    // Kept, they must be fields, and not too many.
+    for input in [&b"0\r\nno colon\r\n\r\n"[..], b"0\r\nT : v\r\n\r\n"] {
+        assert_eq!(decode(input, Limits::DEFAULT), Err(Error::InvalidTrailer));
+    }
+    let limits = Limits {
+        max_headers: 1,
+        ..Limits::DEFAULT
+    };
+    let two = b"0\r\nA: 1\r\nB: 2\r\n\r\n";
+    assert_eq!(decode(two, limits), Err(Error::InvalidTrailer));
+
+    let mut decoder = BodyDecoder::new(BodyKind::Chunked, limits, None).unwrap();
+    decoder.decode(two, &mut Vec::new()).unwrap();
+    assert!(decoder.is_done());
+    assert_eq!(decoder.trailers(), Some(&Headers::new()));
 }
 
 #[test]

@@ -3,13 +3,14 @@
 //! This module provides wrapper types around tokio's TCP primitives that implement
 //! the generic TCP traits defined in the parent module.
 
-use std::{marker::PhantomData, net::SocketAddr};
+use std::{io, marker::PhantomData, net::SocketAddr, time::Duration};
 
 use async_trait::async_trait;
+use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
 
 use crate::{
     Error, GenericTcpListener, GenericTcpStream, GenericTcpStreamReadHalf,
-    GenericTcpStreamWriteHalf, impl_read_inner, impl_write_inner,
+    GenericTcpStreamWriteHalf, ListenOptions, impl_read_inner, impl_write_inner,
 };
 
 /// TCP listener backed by tokio's networking.
@@ -51,6 +52,28 @@ impl TcpListener {
     /// ```
     pub async fn bind(addr: &str) -> Result<Self, crate::Error> {
         Ok(Self(tokio::net::TcpListener::bind(addr).await?))
+    }
+
+    /// Binds a TCP listener to `addr` as `options` say.
+    ///
+    /// # Errors
+    ///
+    /// * If the address cannot be bound
+    /// * If the operating system refuses an option
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As `bind`
+    pub async fn bind_with(addr: SocketAddr, options: ListenOptions) -> io::Result<Self> {
+        let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+        if addr.is_ipv6() {
+            socket.set_only_v6(options.ipv6_only)?;
+        }
+        // As the standard library: an address is free again as soon as its listener is gone.
+        // (On Windows this would let others take it from a listener.)
+        #[cfg(not(windows))]
+        socket.set_reuse_address(true)?;
+        socket.bind(&addr.into())?;
+        socket.listen(i32::try_from(options.backlog).unwrap_or(i32::MAX))?;
+        socket.set_nonblocking(true)?;
+        Ok(Self(tokio::net::TcpListener::from_std(socket.into())?))
     }
 
     /// The address the listener is bound to (with the port chosen when port 0 was asked for).
@@ -125,6 +148,29 @@ impl TcpStream {
     /// * If the operating system refuses the option
     pub fn set_nodelay(&self, nodelay: bool) -> std::io::Result<()> {
         self.0.set_nodelay(nodelay)
+    }
+
+    /// Has the operating system ask a silent peer whether it is still there, after `idle`
+    /// without anything from it. `None` stops that.
+    ///
+    /// # Errors
+    ///
+    /// * If the operating system refuses the option
+    pub fn set_keepalive(&self, idle: Option<Duration>) -> io::Result<()> {
+        let socket = SockRef::from(&self.0);
+        idle.map_or_else(
+            || socket.set_keepalive(false),
+            |idle| socket.set_tcp_keepalive(&TcpKeepalive::new().with_time(idle)),
+        )
+    }
+
+    /// From now on, closing the stream resets the connection, if it is not split.
+    ///
+    /// # Errors
+    ///
+    /// * If the operating system refuses the option
+    pub fn reset_on_close(&self) -> io::Result<()> {
+        SockRef::from(&self.0).set_linger(Some(Duration::ZERO))
     }
 
     /// Connects to a remote TCP server at the specified address.

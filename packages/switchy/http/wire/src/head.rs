@@ -146,7 +146,7 @@ impl Headers {
         self.fields.is_empty()
     }
 
-    fn encode(&self, out: &mut Vec<u8>) {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         for (name, value) in &self.fields {
             out.extend_from_slice(name.as_bytes());
             out.extend_from_slice(b": ");
@@ -326,34 +326,124 @@ fn is_target(target: &[u8]) -> bool {
     !target.is_empty() && target.iter().all(|&byte| (0x21..=0x7E).contains(&byte))
 }
 
-/// Find the end of the head (after the empty line). Bare CR or LF anywhere is an error.
-fn head_end(buf: &[u8], limits: &Limits) -> Result<Option<usize>, Error> {
-    let scan = &buf[..buf.len().min(limits.max_head_bytes)];
-    let mut line_start = 0;
-    let mut index = 0;
-    while index < scan.len() {
-        match scan[index] {
-            b'\r' => {
-                let Some(&next) = scan.get(index + 1) else {
-                    break;
-                };
-                if next != b'\n' {
-                    return Err(Error::BareLineEnding);
-                }
-                if index == line_start {
-                    return Ok(Some(index + 2));
-                }
-                index += 2;
-                line_start = index;
-            }
-            b'\n' => return Err(Error::BareLineEnding),
-            _ => index += 1,
+/// Reads message heads from the start of a buffer that grows.
+///
+/// It goes on where it stopped: a peer that sends a head in many small pieces does not make it
+/// look at the same bytes again. After a complete head, it reads the next one, from the start
+/// of a buffer without the bytes of the first.
+#[derive(Debug, Clone)]
+pub struct HeadReader {
+    limits: Limits,
+    host_optional: bool,
+    /// Where the head starts, after the empty lines before it.
+    start: usize,
+    /// Where the current line starts, and the next byte to look at.
+    line: usize,
+    at: usize,
+}
+
+impl HeadReader {
+    /// A reader at the start of a buffer.
+    #[must_use]
+    pub const fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            host_optional: false,
+            start: 0,
+            line: 0,
+            at: 0,
         }
     }
-    if buf.len() >= limits.max_head_bytes {
-        return Err(Error::HeadTooLarge);
+
+    /// Accept HTTP/1.1 requests without `Host` (RFC 9112 section 3.2 wants them rejected).
+    /// More than one is still an error.
+    #[must_use]
+    pub const fn host_optional(mut self) -> Self {
+        self.host_optional = true;
+        self
     }
-    Ok(None)
+
+    /// Read a request head from the start of `buf`, which is what it was before and maybe
+    /// more. Empty lines before the request line are skipped (RFC 9112 section 2.2).
+    ///
+    /// # Errors
+    ///
+    /// * Any [`Error`] describing the first violation found; a server should answer it with
+    ///   [`Error::status`] and close the connection.
+    pub fn request(&mut self, buf: &[u8]) -> Result<Parsed<Request>, Error> {
+        if self.at == self.start {
+            while buf[self.start..].starts_with(b"\r\n") {
+                self.start += 2;
+            }
+            (self.line, self.at) = (self.start, self.start);
+            if buf.get(self.start) == Some(&b'\n') {
+                return Err(Error::BareLineEnding);
+            }
+        }
+        let Some(end) = self.end(buf)? else {
+            return Ok(Parsed::Partial);
+        };
+        let request = request(&buf[self.start..end], &self.limits, self.host_optional)?;
+        self.reset();
+        Ok(Parsed::Complete(request, end))
+    }
+
+    /// Read a response head from the start of `buf`, which is what it was before and maybe
+    /// more. Folded field lines are joined with a space, as RFC 9112 section 5.2 requires of a
+    /// user agent.
+    ///
+    /// # Errors
+    ///
+    /// * Any [`Error`] describing the first violation found.
+    pub fn response(&mut self, buf: &[u8]) -> Result<Parsed<Response>, Error> {
+        let Some(end) = self.end(buf)? else {
+            return Ok(Parsed::Partial);
+        };
+        let response = response(&buf[..end], &self.limits)?;
+        self.reset();
+        Ok(Parsed::Complete(response, end))
+    }
+
+    const fn reset(&mut self) {
+        (self.start, self.line, self.at) = (0, 0, 0);
+    }
+
+    /// Find the end of the head (after the empty line). Bare CR or LF anywhere is an error.
+    fn end(&mut self, buf: &[u8]) -> Result<Option<usize>, Error> {
+        let scan = &buf[..buf.len().min(self.limits.max_head_bytes)];
+        while let Some(&byte) = scan.get(self.at) {
+            match byte {
+                b'\r' => {
+                    let Some(&next) = scan.get(self.at + 1) else {
+                        break;
+                    };
+                    if next != b'\n' {
+                        return Err(Error::BareLineEnding);
+                    }
+                    let is_empty = self.at == self.line;
+                    self.at += 2;
+                    self.line = self.at;
+                    if is_empty {
+                        return Ok(Some(self.at));
+                    }
+                }
+                b'\n' => return Err(Error::BareLineEnding),
+                _ => self.at += 1,
+            }
+        }
+        if buf.len() >= self.limits.max_head_bytes {
+            return Err(Error::HeadTooLarge);
+        }
+        Ok(None)
+    }
+}
+
+/// The trailer section of a chunked body, up to and with its empty line.
+pub fn trailers(section: &[u8], limits: &Limits) -> Result<Headers, Error> {
+    if section.len() == 2 {
+        return Ok(Headers::new());
+    }
+    parse_fields(lines(section), limits, false).map_err(|_| Error::InvalidTrailer)
 }
 
 /// Split a complete head into lines (without CRLF), excluding the final empty line.
@@ -425,31 +515,18 @@ fn check_value(value: &[u8]) -> Result<(), Error> {
 }
 
 /// Parse a request head from the start of `buf`. Empty lines before the request line
-/// are skipped (RFC 9112 section 2.2).
+/// are skipped (RFC 9112 section 2.2). [`HeadReader`] is for a buffer that grows.
 ///
 /// # Errors
 ///
 /// * Any [`Error`] describing the first violation found; a server should answer it with
 ///   [`Error::status`] and close the connection.
 pub fn parse_request(buf: &[u8], limits: &Limits) -> Result<Parsed<Request>, Error> {
-    let mut skip = 0;
-    while buf[skip..].starts_with(b"\r\n") {
-        skip += 2;
-    }
-    if buf.get(skip) == Some(&b'\n') {
-        return Err(Error::BareLineEnding);
-    }
-    if skip >= limits.max_head_bytes {
-        return Err(Error::HeadTooLarge);
-    }
-    let limits_after = Limits {
-        max_head_bytes: limits.max_head_bytes - skip,
-        ..*limits
-    };
-    let Some(end) = head_end(&buf[skip..], &limits_after)? else {
-        return Ok(Parsed::Partial);
-    };
-    let mut lines = lines(&buf[skip..skip + end]);
+    HeadReader::new(*limits).request(buf)
+}
+
+fn request(head: &[u8], limits: &Limits, host_optional: bool) -> Result<Request, Error> {
+    let mut lines = lines(head);
     let line = lines.next().ok_or(Error::InvalidStartLine)?;
     let mut parts = line.split(|&b| b == b' ');
     let (Some(method), Some(target), Some(version), None) =
@@ -473,36 +550,36 @@ pub fn parse_request(buf: &[u8], limits: &Limits) -> Result<Parsed<Request>, Err
     }
     let version = Version::parse(version)?;
     let headers = parse_fields(lines, limits, false)?;
-    if version == Version::Http11 && headers.get_all("host").count() != 1 {
-        // RFC 9112 section 3.2: a server must reject a 1.1 request without exactly one Host.
+    // RFC 9112 section 3.2: a server must reject a 1.1 request without exactly one Host.
+    let hosts = headers.get_all("host").count();
+    if version == Version::Http11 && hosts != 1 && !(hosts == 0 && host_optional) {
         return Err(Error::HostField);
     }
-    Ok(Parsed::Complete(
-        Request {
-            // Tokens and targets are visible ASCII.
-            method: String::from_utf8_lossy(method).into_owned(),
-            target: String::from_utf8_lossy(target).into_owned(),
-            version,
-            headers,
-        },
-        skip + end,
-    ))
+    Ok(Request {
+        // Tokens and targets are visible ASCII.
+        method: String::from_utf8_lossy(method).into_owned(),
+        target: String::from_utf8_lossy(target).into_owned(),
+        version,
+        headers,
+    })
 }
 
 /// Parse a response head from the start of `buf`. Folded field lines are joined with a
-/// space, as RFC 9112 section 5.2 requires of a user agent.
+/// space, as RFC 9112 section 5.2 requires of a user agent. [`HeadReader`] is for a buffer
+/// that grows.
 ///
 /// # Errors
 ///
 /// * Any [`Error`] describing the first violation found.
 pub fn parse_response(buf: &[u8], limits: &Limits) -> Result<Parsed<Response>, Error> {
-    let Some(end) = head_end(buf, limits)? else {
-        return Ok(Parsed::Partial);
-    };
-    if end == 2 {
+    HeadReader::new(*limits).response(buf)
+}
+
+fn response(head: &[u8], limits: &Limits) -> Result<Response, Error> {
+    if head.len() == 2 {
         return Err(Error::InvalidStartLine);
     }
-    let mut lines = lines(&buf[..end]);
+    let mut lines = lines(head);
     let line = lines.next().ok_or(Error::InvalidStartLine)?;
     let (version, rest) = line
         .iter()
@@ -525,15 +602,12 @@ pub fn parse_response(buf: &[u8], limits: &Limits) -> Result<Parsed<Response>, E
     };
     check_value(reason)?;
     let headers = parse_fields(lines, limits, true)?;
-    Ok(Parsed::Complete(
-        Response {
-            version,
-            status,
-            reason: String::from_utf8_lossy(reason).into_owned(),
-            headers,
-        },
-        end,
-    ))
+    Ok(Response {
+        version,
+        status,
+        reason: String::from_utf8_lossy(reason).into_owned(),
+        headers,
+    })
 }
 
 /// Every `Content-Length` value must be the same decimal number (RFC 9110 section 8.6).

@@ -58,7 +58,7 @@ use switchy_network::Instant;
 
 use crate::{
     Error, GenericTcpListener, GenericTcpStream, GenericTcpStreamReadHalf,
-    GenericTcpStreamWriteHalf,
+    GenericTcpStreamWriteHalf, ListenOptions,
 };
 
 /// The default size of a listener's queue of connections not yet accepted.
@@ -367,7 +367,21 @@ impl TcpListener {
     /// ```
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // Tokio's signature
     pub async fn bind(addr: impl Into<String>) -> Result<Self, crate::Error> {
-        let addr = addr.into();
+        Self::listen(addr.into(), listener_backlog())
+    }
+
+    /// Binds a TCP listener to `addr` in the simulator as `options` say.
+    ///
+    /// # Errors
+    ///
+    /// * As [`TcpListener::bind`]
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // Tokio's signature
+    pub async fn bind_with(addr: SocketAddr, options: ListenOptions) -> Result<Self, crate::Error> {
+        let backlog = usize::try_from(options.backlog).unwrap_or(usize::MAX);
+        Self::listen(addr.to_string(), backlog)
+    }
+
+    fn listen(addr: String, backlog: usize) -> Result<Self, crate::Error> {
         log::debug!("Binding TCP listener to addr={addr}");
 
         let (mut addr, _host_name) = parse_addr(addr, true)?;
@@ -395,7 +409,7 @@ impl TcpListener {
             let entry = ListenerEntry {
                 id,
                 queue: VecDeque::new(),
-                backlog: state.backlog,
+                backlog,
                 accepting: vec![],
                 node,
                 incarnation,
@@ -598,6 +612,8 @@ enum End {
     Open,
     /// It does not, which the reader learns at the instant (at once without).
     Ended(Option<Instant>),
+    /// It reset the connection, and what was on its way is lost.
+    Reset,
 }
 
 /// One direction of a connection.
@@ -751,6 +767,27 @@ impl TcpStream {
         Ok(())
     }
 
+    /// Has the peer asked whether it is still there (a no-op in the simulator, where a stream
+    /// hears at once that its peer's node went down).
+    ///
+    /// # Errors
+    ///
+    /// * Never (the `Result` matches the tokio stream's)
+    pub const fn set_keepalive(&self, idle: Option<Duration>) -> io::Result<()> {
+        let _ = idle;
+        Ok(())
+    }
+
+    /// From now on, closing the stream resets the connection.
+    ///
+    /// # Errors
+    ///
+    /// * Never (the `Result` matches the tokio stream's)
+    pub const fn reset_on_close(&mut self) -> io::Result<()> {
+        self.write_half.resets = true;
+        Ok(())
+    }
+
     /// Connects to a remote TCP server at the specified address in the simulator.
     ///
     /// # Errors
@@ -892,6 +929,8 @@ pub struct TcpStreamWriteHalf {
     link: Link,
     /// When the last segment sent arrives: later ones never overtake it.
     last_arrival: Option<Instant>,
+    /// Dropping it resets the connection.
+    resets: bool,
 }
 impl GenericTcpStreamWriteHalf for TcpStreamWriteHalf {}
 
@@ -901,6 +940,7 @@ impl TcpStreamWriteHalf {
             pipe,
             link,
             last_arrival: None,
+            resets: false,
         }
     }
 
@@ -931,7 +971,17 @@ impl TcpStreamWriteHalf {
 
 impl Drop for TcpStreamWriteHalf {
     fn drop(&mut self) {
-        self.end();
+        if !self.resets {
+            self.end();
+            return;
+        }
+        let mut direction = self.pipe.lock();
+        direction.segments.clear();
+        direction.held = 0;
+        direction.end = End::Reset;
+        let reader = direction.reader.take();
+        drop(direction);
+        wake(reader);
     }
 }
 
@@ -979,6 +1029,12 @@ impl AsyncRead for TcpStreamReadHalf {
             let blocked = this.link.inbound_blocked();
             let mut direction = this.pipe.lock();
             let next = match (direction.segments.front(), direction.end) {
+                (_, End::Reset) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::ConnectionReset,
+                        "Connection reset by the peer",
+                    )));
+                }
                 (Some(segment), _) => Some(segment.at),
                 (None, End::Ended(at)) => Some(at),
                 (None, End::Open) => None,
